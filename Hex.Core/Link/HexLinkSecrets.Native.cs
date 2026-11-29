@@ -93,13 +93,23 @@ internal static partial class HexLinkSecrets
     private static partial int SecKeychainGetUserInteractionAllowed(out byte state);
 
     /// <summary>
-    /// The wrapping key in the login Keychain, made and added when there's none and <paramref name="create"/>. Null when
+    /// The wrapping key in the login Keychain, made and added when there's none and <paramref name="create"/>.
+    /// Uses the modern <see cref="HexKeychain"/> (<c>SecItem*</c>) API under service <c>"com.bogzxo.hex"</c> first,
+    /// with graceful fallback to any existing item stored under the legacy <c>SecKeychain*</c> API. Null when
     /// the Keychain can't be reached: locked with nobody to ask (an ssh session), no default keychain, or no Security
     /// framework. The Keychain is asked with its dialogs turned off, so Hex never hangs behind one nobody can see.
     /// </summary>
     [SupportedOSPlatform("macos")]
     private static unsafe byte[]? KeychainKey(bool create)
     {
+        // 1. Check the modern SecItem* Keychain store first.
+        if (HexKeychain.TryGetSecret(ACCOUNT, out byte[]? modernKey, HexKeychain.DEFAULT_SERVICE)
+            && modernKey is { Length: KEY })
+        {
+            return modernKey;
+        }
+
+        // 2. Gracefully fall back to any pre-existing item stored in the legacy SecKeychain* store.
         try
         {
             byte allowed = 1;
@@ -123,10 +133,18 @@ internal static partial class HexLinkSecrets
                         }
                     }
 
-                    if (found != ERR_SEC_ITEM_NOT_FOUND || !create)
+                    if (!create)
                         return null;
 
                     byte[] key = RandomNumberGenerator.GetBytes(KEY);
+
+                    // 3. Store newly created keys in the modern SecItem* Keychain first, falling back to legacy if needed.
+                    if (HexKeychain.TrySetSecret(ACCOUNT, key, HexKeychain.DEFAULT_SERVICE))
+                        return key;
+
+                    if (found != ERR_SEC_ITEM_NOT_FOUND)
+                        return null;
+
                     fixed (byte* keyBytes = key)
                     {
                         if (SecKeychainAddGenericPassword(0, (uint)service.Length, serviceBytes, (uint)account.Length, accountBytes, KEY, keyBytes, 0) != 0)

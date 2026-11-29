@@ -138,16 +138,32 @@ internal sealed partial class DawnScene
         return new PlatformMenu("Hex", items);
     }
 
-    // The system lists the windows in it
+    // The system lists the windows in it, with a Sequoia-style Move & Resize submenu.
     private PlatformMenu MacWindowMenu() => new(Said("mac_menu.window"),
     [
         new() { Label = Said("mac_menu.minimize"), Role = PlatformMenuRole.Minimize },
         new() { Label = Said("mac_menu.zoom"), Role = PlatformMenuRole.Zoom },
         PlatformMenuItem.Separator(),
+        new() { Label = "Move & Resize", Submenu = BuildMoveAndResizeMenu(TileCurrentWindow) },
+        PlatformMenuItem.Separator(),
         new() { Label = Said("mac_menu.full_screen"), Role = PlatformMenuRole.FullScreen },
         PlatformMenuItem.Separator(),
         new() { Label = Said("mac_menu.bring_all"), Role = PlatformMenuRole.BringAllToFront },
     ], PlatformMenuRole.WindowList);
+
+    /// <summary>Builds the macOS Sequoia-style "Move &amp; Resize" tiling submenu.</summary>
+    internal static PlatformMenu BuildMoveAndResizeMenu(Action<WindowTileKind> tile) => new("Move & Resize",
+    [
+        new() { Label = "Left", Picked = () => tile(WindowTileKind.LeftHalf) },
+        new() { Label = "Right", Picked = () => tile(WindowTileKind.RightHalf) },
+        new() { Label = "Top", Picked = () => tile(WindowTileKind.TopHalf) },
+        new() { Label = "Bottom", Picked = () => tile(WindowTileKind.BottomHalf) },
+        PlatformMenuItem.Separator(),
+        new() { Label = "Center", Picked = () => tile(WindowTileKind.CenterStage) },
+        new() { Label = "Fill", Picked = () => tile(WindowTileKind.Fill) },
+    ]);
+
+    private void TileCurrentWindow(WindowTileKind kind) => Engine.WindowManager.Host.Window?.TileWindow(kind);
 
     /// <summary>Every tick: what was picked in the system's menu bar is done, and a menu that came or went (the Layout menu) is told to the bar.</summary>
     private void UpdateMacMenu()

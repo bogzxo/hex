@@ -62,9 +62,9 @@ internal sealed class HexHorizon
     /// the title bar ends, <paramref name="across"/> how wide the window is, <paramref name="progress"/> how far a run got
     /// from 0 to 1, null when it can't say.
     /// </summary>
-    public void Update(UISkin skin, float under, float across, HexHorizonState state, float? progress)
+    public void Update(UISkin skin, float under, float across, HexHorizonState state, float? progress, bool glassy = false)
     {
-        bool wanted = HexLooks.Flush(skin) && under > 0.0f && across > 0.0f;
+        bool wanted = HexLooks.Flush(skin, glassy) && under > 0.0f && across > 0.0f;
         if (wanted != shown)
         {
             shown = wanted;

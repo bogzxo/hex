@@ -22,7 +22,7 @@ internal sealed partial class DawnScene
     /// menus it is in and its keys, the way VS Code's does.
     /// </summary>
     private void CommandPalette() =>
-        ChooseFrom(Said("palette.title"), Said("palette.message"), PaletteChoices(), recent: RecentCommands);
+        ChooseFrom(Said("palette.title"), Said("palette.message"), PaletteChoices(), recent: RecentCommands, inlineCalc: true);
 
     /// <summary>
     /// The palette's commands each written as one line, <c>"File: Save   (Ctrl+S)"</c>, the way they were before rows had
@@ -86,19 +86,54 @@ internal sealed partial class DawnScene
     /// </param>
     /// <param name="recent">The ones picked last, over the rest and remembered in it, the palette's commands, quick open's files.</param>
     private void ChooseFrom(string title, string message, List<(string Text, Action Picked)> choices, bool shortestFirst = false,
-        Func<char, List<UIChoice>?>? prefixed = null, UIRecentList? recent = null, string typed = "") =>
-        ChooseFrom(title, message, UIChooser.Rows(choices), shortestFirst, prefixed, recent, typed);
+        Func<char, List<UIChoice>?>? prefixed = null, UIRecentList? recent = null, string typed = "", bool inlineCalc = false) =>
+        ChooseFrom(title, message, UIChooser.Rows(choices), shortestFirst, prefixed, recent, typed, inlineCalc: inlineCalc);
 
     /// <summary>The same with rows in their parts, a symbol, a folder or an author dim after, each piece of a commit in its colour.</summary>
     /// <param name="searched">The lists searched off the editor's thread rather than narrowed down, by prefix, Go to All's.</param>
     private void ChooseFrom(string title, string message, List<UIChoice> choices, bool shortestFirst = false,
         Func<char, List<UIChoice>?>? prefixed = null, UIRecentList? recent = null, string typed = "", Func<char, UIChoiceSearch?>? searched = null,
-        Action? escaped = null, string chosen = "")
+        Action? escaped = null, string chosen = "", bool inlineCalc = false)
     {
         if (textDialog is { IsOpen: true })
             textDialog.Close();
 
+        UIChooser.OnQuickLook = HandleChooserQuickLook;
+        UIChooser.OnInlineEvaluate = inlineCalc ? EvaluateSpotlightChoice : null;
         textDialog = UIChooser.Show(chrome, title, message, choices, "@choose.placeholder", shortestFirst, prefixed, recent, typed, searched, escaped, chosen);
+        UIDialog opened = textDialog;
+        opened.Closed += () =>
+        {
+            if (ReferenceEquals(textDialog, opened))
+            {
+                UIChooser.OnInlineEvaluate = null;
+                if (quickLookFromPalette)
+                    CloseQuickLook();
+            }
+        };
+    }
+
+    /// <summary>Evaluates math expressions, color literals, and developer unit conversions as a Spotlight row inside scoped palettes.</summary>
+    internal UIChoice? EvaluateSpotlightChoice(string query)
+    {
+        if (!HexSpotlightCalc.TryEvaluate(query, out SpotlightCalcResult res))
+            return null;
+
+        string copyText = res.CopyText;
+        return new UIChoice($"= {res.Answer}", () =>
+        {
+            UIClipboard.Copy(copyText);
+            Say($"Copied {copyText}");
+        })
+        {
+            Id = $"__spotlight:{copyText}",
+            Detail = res.Secondary,
+            Quiet = "Spotlight",
+            Keys = "Enter to Copy",
+            Icon = res.Icon,
+            IconColor = res.SwatchColor,
+            Preview = res.MarkdownDetail
+        };
     }
 
     /// <summary>

@@ -22,8 +22,9 @@ internal sealed partial class DawnScene
     private HexPictureView imagePicture = null!;
     private Label imageInfo = null!;
 
-    /// <summary>Whether a file is one of the pictures that's shown rather than opened as text.</summary>
-    internal static bool IsPicture(string path) => PictureKinds.Contains(Path.GetExtension(path));
+    /// <summary>Whether a file is one of the pictures (standard or HDR/EXR) that's shown rather than opened as text.</summary>
+    internal static bool IsPicture(string path) =>
+        PictureKinds.Contains(Path.GetExtension(path)) || HexHdrInspector.IsHdrExtension(path);
 
     // Pictures asked for before there was a GPU to put them on (Hex started with one to open), opened once there is
     private readonly List<string> picturesWaiting = [];
@@ -85,9 +86,12 @@ internal sealed partial class DawnScene
         }
     }
 
-    /// <summary>Opens a picture in a tab of its own, or shows the one it has open already. False when it couldn't be read.</summary>
+    /// <summary>Opens a picture (SDR or .hdr/.exr) in a tab of its own, or shows the one it has open already. False when it couldn't be read.</summary>
     private bool OpenPicture(string path)
     {
+        if (HexHdrInspector.IsHdrExtension(path))
+            return OpenHdrPicture(path);
+
         // Too early, there's nowhere to put a picture before the GPU is made, so it waits for it
         if (Engine.WindowManager.Graphics is null)
         {
@@ -136,6 +140,46 @@ internal sealed partial class DawnScene
         return true;
     }
 
+    private bool OpenHdrPicture(string path)
+    {
+        if (!HexHdrInspector.TryLoadFile(path, out HdrImageBuffer hdr, out string? error))
+        {
+            Say(Said("images.not_read", ("name", Path.GetFileName(path))), error: true, details: error);
+            return false;
+        }
+
+        if (document is { Path: null, IsText: false } && !document.Module.Root.Children.Any() && !document.Modified)
+        {
+            stage.RemoveModule(document.Module);
+            documents.Remove(document);
+        }
+
+        var opened = new HexDocument(Path.GetFileNameWithoutExtension(path), stage.CreateModule())
+        {
+            IsText = true,
+            Path = path,
+            HdrImage = hdr,
+            FallbackDirectory = browseDirectory
+        };
+
+        opened.Module.Interactive = false;
+        PrepareEditor(opened);
+        opened.Editor.ReadOnly = true;
+        opened.Editor.Highlighter = null;
+        opened.SavedCode = opened.Editor.Text;
+
+        documents.Add(opened);
+        Show(opened);
+        Remember(path);
+
+        long bytes = new FileInfo(path).Length;
+        Say(Said("images.opened", ("name", Path.GetFileName(path)), ("width", hdr.Width.ToString()), ("height", hdr.Height.ToString())));
+        Console.WriteLine($"[Hex] Opened '{path}' as an HDR picture ({hdr.FormatLabel}), {hdr.Width} by {hdr.Height}, peak {hdr.PeakFactor:0.0}x, {bytes / 1024} KB.");
+        return true;
+    }
+
+    private HdrImageBuffer? imageHdrShown;
+
     /// <summary>Every tick a picture is on screen, it's fitted to the view and its size said in the corner.</summary>
     private void UpdateImageView()
     {
@@ -147,12 +191,37 @@ internal sealed partial class DawnScene
                 OpenPicture(path);
         }
 
-        if (document.Picture is not { } picture || !imageView.Visible)
+        if (!imageView.Visible)
+            return;
+
+        if (document.HdrImage is { } hdr)
+        {
+            imagePicture.Inspector.DisplayHeadroom = MathF.Max(1.0f, EffectiveHdrHeadroom);
+            imagePicture.Inspector.SdrWhiteNits = hdrSdrWhiteNits;
+
+            if (imageHdrShown != hdr)
+            {
+                imageHdrShown = hdr;
+                imagePicture.Picture = null;
+                imagePicture.LoadHdrBuffer(hdr);
+                imagePicture.Fit();
+            }
+
+            string hdrInfo = $"{hdr.FormatLabel} · {hdr.Width} × {hdr.Height} px · Peak {hdr.PeakFactor:0.0}× · {imagePicture.Shown * 100.0f:0}%";
+            if (imageInfo.Text != hdrInfo)
+                imageInfo.Text = hdrInfo;
+            return;
+        }
+
+        if (document.Picture is not { } picture)
             return;
 
         // Another picture starts fitted, a tab gone back to keeps nothing of how the last one was looked at
-        if (!ReferenceEquals(imagePicture.Picture, picture))
+        if (imageHdrShown is not null || !ReferenceEquals(imagePicture.Picture, picture))
         {
+            imageHdrShown = null;
+            imagePicture.Inspector.SetSource(null);
+            imagePicture.HdrInspectorOpen = false;
             imagePicture.Picture = picture;
             imagePicture.Fit();
         }

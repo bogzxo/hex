@@ -272,7 +272,7 @@ internal sealed partial class DuskScene : Scene
 
         // The horizon under the title bar in a flush look, Dawn's runs with its tasks and Dusk's is the line alone
         if (!Engine.WindowManager.IsMinimized && compositor.Skin is { } worn && !top.Bounds.IsEmpty)
-            frame.UpdateHorizon(chrome.Root, worn, top.Bounds.Height, chrome.Root.Bounds.Width, Hex.Shell.HexHorizonState.Idle, null);
+            frame.UpdateHorizon(chrome.Root, worn, top.Bounds.Height, chrome.Root.Bounds.Width, Hex.Shell.HexHorizonState.Idle, null, effectGlass);
         host.Update(dt);
         UpdateSession(dt);
 

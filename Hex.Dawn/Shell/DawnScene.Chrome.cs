@@ -41,14 +41,36 @@ internal sealed partial class DawnScene
     // Where a trackpad's zoom really is, before it's drawn to a quarter, null when the last zoom wasn't one
     private float? smoothCodeZoom;
 
+    // Last quarter-zoom detent haptic triggered during smooth zoom, NaN while between detents.
+    private float lastZoomDetent = float.NaN;
+
     // How near a quarter a smooth zoom is held on it, a share of the zoom
     private const float CODE_ZOOM_HOLD = 0.025f;
 
     /// <summary>A smooth zoom near a quarter (100%, 125%, 150%...) is that quarter, a gentle catch as it passes.</summary>
-    private static float CodeZoomHeld(float zoom)
+    private float CodeZoomHeld(float zoom, bool haptic = false)
     {
         float quarter = MathF.Round(zoom * 4.0f) / 4.0f;
-        return MathF.Abs(zoom - quarter) < CODE_ZOOM_HOLD * zoom ? quarter : zoom;
+        bool caught = MathF.Abs(zoom - quarter) < CODE_ZOOM_HOLD * zoom;
+        float snapped = caught ? quarter : zoom;
+
+        if (haptic)
+        {
+            if (caught)
+            {
+                if (lastZoomDetent != snapped)
+                {
+                    lastZoomDetent = snapped;
+                    Horizon.Platform.PlatformHaptics.Perform(Horizon.Platform.HapticPattern.LevelChange);
+                }
+            }
+            else
+            {
+                lastZoomDetent = float.NaN;
+            }
+        }
+
+        return snapped;
     }
 
     /// <summary>Makes the code bigger or smaller by a factor, in every file that is open, 0 for the size it comes at.</summary>
@@ -62,7 +84,9 @@ internal sealed partial class DawnScene
         float zoom = factor <= 0.0f ? 1.0f : Math.Clamp(from * factor, MIN_CODE_ZOOM, MAX_CODE_ZOOM);
         smoothCodeZoom = smooth && factor > 0.0f ? zoom : null;
         if (smooth)
-            zoom = CodeZoomHeld(zoom);
+            zoom = CodeZoomHeld(zoom, haptic: true);
+        else
+            lastZoomDetent = float.NaN;
 
         // Close enough to the size it comes at is that size, a few steps in and out land back on it. Not for a trackpad's
         // smooth zoom, whose steps are smaller than that and would never leave it
@@ -319,6 +343,7 @@ internal sealed partial class DawnScene
         int TabCount,
         float TabsWidth,
         float AllTabsWidth,
+        float TabOverviewWidth,
         int TreeChildren,
         int LayersChildren,
         int ProblemsChildren,
@@ -395,6 +420,7 @@ internal sealed partial class DawnScene
             docTabs.Tabs.Count,
             docTabs.TabsWidth,
             allTabs.Size.X,
+            tabOverviewButton is { Visible: true } ? tabOverviewButton.Size.X : 0.0f,
             tree.Children.Count,
             layers.Children.Count,
             problems.Children.Count,
@@ -512,10 +538,12 @@ internal sealed partial class DawnScene
             nameBox.Size = nameBox.Size with { X = Math.Clamp(centerWidth - otherTools, 48.0f, 160.0f) };
         }
         float tabRoom = MathF.Max(MIN_FLEXIBLE, centerWidth - (stacked ? 0.0f : toolbarWidth));
-        docTabs.MaxTabWidth = MathF.Max(MIN_FLEXIBLE, MathF.Min(240.0f, tabRoom - allTabs.Size.X));
-        bool overflow = docTabs.Tabs.Count > 1 && docTabs.TabsWidth > tabRoom;
+        float overviewWidth = tabOverviewButton is { Visible: true } ? tabOverviewButton.Size.X : 0.0f;
+        float tabSpace = MathF.Max(MIN_FLEXIBLE, tabRoom - overviewWidth);
+        docTabs.MaxTabWidth = MathF.Max(MIN_FLEXIBLE, MathF.Min(240.0f, tabSpace - allTabs.Size.X));
+        bool overflow = docTabs.Tabs.Count > 1 && docTabs.TabsWidth > tabSpace;
         allTabs.Visible = overflow;
-        docTabs.Size = docTabs.Size with { X = MathF.Max(MIN_FLEXIBLE, tabRoom - (overflow ? allTabs.Size.X : 0.0f)) };
+        docTabs.Size = docTabs.Size with { X = MathF.Max(MIN_FLEXIBLE, tabSpace - (overflow ? allTabs.Size.X : 0.0f)) };
         crumbs.Size = crumbs.Size with { X = centerWidth };
         if (linkEditorNotices is not null)
             FitLinkEditorNotices(centerWidth);

@@ -151,7 +151,7 @@ internal sealed class HexFrame
     {
         Vector4 card = skin.PanelColor with { W = 1.0f };
         bool square = skin.CornerRadius <= 0.0f;
-        bool flush = HexLooks.Flush(skin);
+        bool flush = HexLooks.Flush(skin, glassy);
         Vector4 window = square ? card : skin.FieldColor with { W = 1.0f };
 
         Glow.Visible = true;
@@ -170,11 +170,11 @@ internal sealed class HexFrame
         statusBar.Glass = null;
         statusBar.Hairline = false;
 
-        HexModeSwitch.Dress(modeToggle, skin);
+        HexModeSwitch.Dress(modeToggle, skin, glassy);
         return new HexFrameShape(square, flush, window, card);
     }
 
     /// <summary>The line under the title bar set for the skin and what's going, see <see cref="HexHorizon"/>. Made over <paramref name="root"/> the first time.</summary>
-    public void UpdateHorizon(UIComponent root, UISkin skin, float under, float across, HexHorizonState state, float? progress) =>
-        (horizon ??= new HexHorizon(root)).Update(skin, under, across, state, progress);
+    public void UpdateHorizon(UIComponent root, UISkin skin, float under, float across, HexHorizonState state, float? progress, bool glassy = false) =>
+        (horizon ??= new HexHorizon(root)).Update(skin, under, across, state, progress, glassy);
 }

@@ -521,7 +521,7 @@ internal sealed partial class DawnScene
         if (document.Modified || document.CodeEdited || document.GenerateCode() != document.SavedCode)
         {
             HexDocument closing = document;
-            UIDialog.Show(chrome, Said("documents.unsaved_title"), Said("documents.unsaved_text", ("name", closing.Name)),
+            UIDialog.ShowSheet(chrome, Said("documents.unsaved_title"), Said("documents.unsaved_text", ("name", closing.Name)),
                 new DialogChoice(Said("documents.save"), () =>
                 {
                     Save();

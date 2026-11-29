@@ -66,9 +66,8 @@ internal sealed partial class DawnScene
         editor.OverloadCounter = Said("code.overload_counter", ("index", "{0}"), ("count", "{1}"));
         editor.DiagnosticWords = (Said("code.diagnostic_error"), Said("code.diagnostic_warning"), Said("code.diagnostic_hint"));
         ShowBackdrop(editor);
-        // The code on the middle card's own colour, one surface with the tabs over it and the terminal under it. It was a
-        // charcoal of its own written in here, a third colour in the one card
-        editor.Color = compositor.Skin is { } skin ? skin.PanelColor with { W = 1.0f } : new Vector4(0.08f, 0.14f, 0.2f, 1.0f);
+        // Transparent over the glass island when fluid/frosted glass is active, otherwise matching the middle card
+        editor.Color = EditorSurfaceColor();
         editor.OnChanged = () => CodeChanged(prepared);
         editor.OnTyped = character => languages.FormatTyped(prepared, character);
         editor.OnTab = () => extensions.Tab(prepared);

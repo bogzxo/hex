@@ -1,9 +1,185 @@
 ﻿
+using System.Numerics;
+
 using Horizon.HIDL;
 using Horizon.HIDL.Library;
 using Horizon.HIDL.Runtime;
 
 namespace Hex.Core;
+
+/// <summary>macOS Finder-style color tag bitmask attached to workspace files and folders.</summary>
+[Flags]
+internal enum HexFinderTag : byte
+{
+    None = 0,
+    Red = 1 << 0,
+    Orange = 1 << 1,
+    Yellow = 1 << 2,
+    Green = 1 << 3,
+    Blue = 1 << 4,
+    Purple = 1 << 5,
+    Gray = 1 << 6
+}
+
+/// <summary>Authentic macOS Finder color definitions, names, and allocation-free bitmask lookups for <see cref="HexFinderTag"/>.</summary>
+internal static class HexFinderTags
+{
+    private const byte ALL_MASK = (byte)(HexFinderTag.Red | HexFinderTag.Orange | HexFinderTag.Yellow | HexFinderTag.Green | HexFinderTag.Blue | HexFinderTag.Purple | HexFinderTag.Gray);
+
+    /// <summary>All seven Finder color tags in canonical macOS order.</summary>
+    public static readonly HexFinderTag[] All =
+    [
+        HexFinderTag.Red,
+        HexFinderTag.Orange,
+        HexFinderTag.Yellow,
+        HexFinderTag.Green,
+        HexFinderTag.Blue,
+        HexFinderTag.Purple,
+        HexFinderTag.Gray
+    ];
+
+    public static readonly Vector4 RedColor = HexColor(0xFF, 0x45, 0x3A);
+    public static readonly Vector4 OrangeColor = HexColor(0xFF, 0x9F, 0x0A);
+    public static readonly Vector4 YellowColor = HexColor(0xFF, 0xD6, 0x0A);
+    public static readonly Vector4 GreenColor = HexColor(0x32, 0xD7, 0x4B);
+    public static readonly Vector4 BlueColor = HexColor(0x0A, 0x84, 0xFF);
+    public static readonly Vector4 PurpleColor = HexColor(0xBF, 0x5A, 0xF2);
+    public static readonly Vector4 GrayColor = HexColor(0x8E, 0x8E, 0x93);
+
+    // Precomputed bitmask-to-color-array lookup for all 128 valid masks so status-dot queries allocate nothing when idle.
+    private static readonly Dictionary<byte, Vector4[]> ColorsByMask = BuildMaskCache();
+
+    private static Vector4 HexColor(byte r, byte g, byte b) => new(r / 255.0f, g / 255.0f, b / 255.0f, 1.0f);
+
+    private static Dictionary<byte, Vector4[]> BuildMaskCache()
+    {
+        var table = new Dictionary<byte, Vector4[]>(128);
+        for (int mask = 0; mask <= ALL_MASK; mask++)
+        {
+            if (mask == 0)
+            {
+                table[0] = [];
+                continue;
+            }
+
+            var colors = new List<Vector4>(7);
+            foreach (HexFinderTag tag in All)
+            {
+                if (((HexFinderTag)mask & tag) != 0)
+                    colors.Add(ColorOf(tag));
+            }
+            table[(byte)mask] = [.. colors];
+        }
+
+        return table;
+    }
+
+    /// <summary>Returns the display color for a single Finder tag flag.</summary>
+    public static Vector4 ColorOf(HexFinderTag tag) => tag switch
+    {
+        HexFinderTag.Red => RedColor,
+        HexFinderTag.Orange => OrangeColor,
+        HexFinderTag.Yellow => YellowColor,
+        HexFinderTag.Green => GreenColor,
+        HexFinderTag.Blue => BlueColor,
+        HexFinderTag.Purple => PurpleColor,
+        HexFinderTag.Gray => GrayColor,
+        _ => Vector4.Zero
+    };
+
+    /// <summary>Returns the display name of a single Finder tag flag.</summary>
+    public static string NameOf(HexFinderTag tag) => tag switch
+    {
+        HexFinderTag.Red => "Red",
+        HexFinderTag.Orange => "Orange",
+        HexFinderTag.Yellow => "Yellow",
+        HexFinderTag.Green => "Green",
+        HexFinderTag.Blue => "Blue",
+        HexFinderTag.Purple => "Purple",
+        HexFinderTag.Gray => "Gray",
+        _ => "None"
+    };
+
+    /// <summary>Parses a single Finder tag name (case-insensitive) into its flag.</summary>
+    public static bool TryParseName(string? name, out HexFinderTag tag)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            tag = HexFinderTag.None;
+            return false;
+        }
+
+        switch (name.Trim().ToLowerInvariant())
+        {
+            case "red": tag = HexFinderTag.Red; return true;
+            case "orange": tag = HexFinderTag.Orange; return true;
+            case "yellow": tag = HexFinderTag.Yellow; return true;
+            case "green": tag = HexFinderTag.Green; return true;
+            case "blue": tag = HexFinderTag.Blue; return true;
+            case "purple": tag = HexFinderTag.Purple; return true;
+            case "gray":
+            case "grey": tag = HexFinderTag.Gray; return true;
+            default: tag = HexFinderTag.None; return false;
+        }
+    }
+
+    /// <summary>Returns the canonical lowercase names of every flag set in <paramref name="tags"/>.</summary>
+    public static List<string> NamesOf(HexFinderTag tags)
+    {
+        var names = new List<string>(7);
+        foreach (HexFinderTag tag in All)
+        {
+            if ((tags & tag) != 0)
+                names.Add(NameOf(tag).ToLowerInvariant());
+        }
+        return names;
+    }
+
+    /// <summary>Returns the cached color array for a Finder tag bitmask without allocating.</summary>
+    public static Vector4[] ColorsOf(HexFinderTag tags) => ColorsByMask[(byte)((byte)tags & ALL_MASK)];
+
+    /// <summary>Toggles a tag flag on or off in a bitmask.</summary>
+    public static HexFinderTag Toggle(HexFinderTag current, HexFinderTag tag) => (HexFinderTag)((byte)(current ^ tag) & ALL_MASK);
+
+    /// <summary>Merges Finder tag colors with optional collaborator presence dots for an explorer row, allocating zero objects when only one source is active.</summary>
+    public static IReadOnlyList<Vector4>? MergeExplorerDots(IReadOnlyList<Vector4>? presence, HexFinderTag tags)
+    {
+        byte mask = (byte)((byte)tags & ALL_MASK);
+        bool hasPresence = presence is { Count: > 0 };
+        if (mask == 0)
+            return hasPresence ? presence : null;
+
+        Vector4[] tagColors = ColorsByMask[mask];
+        if (!hasPresence)
+            return tagColors;
+
+        return Combine(tagColors, presence!);
+    }
+
+    /// <summary>Merges Finder tag colors with tab presence dots, allocating zero objects when only one source is active.</summary>
+    public static IReadOnlyList<Vector4> MergeTabDots(IReadOnlyList<Vector4>? presence, HexFinderTag tags)
+    {
+        byte mask = (byte)((byte)tags & ALL_MASK);
+        bool hasPresence = presence is { Count: > 0 };
+        if (mask == 0)
+            return hasPresence ? presence! : [];
+
+        Vector4[] tagColors = ColorsByMask[mask];
+        if (!hasPresence)
+            return tagColors;
+
+        return Combine(tagColors, presence!);
+    }
+
+    private static Vector4[] Combine(Vector4[] tagColors, IReadOnlyList<Vector4> presence)
+    {
+        var combined = new Vector4[tagColors.Length + presence.Count];
+        Array.Copy(tagColors, combined, tagColors.Length);
+        for (int i = 0; i < presence.Count; i++)
+            combined[tagColors.Length + i] = presence[i];
+        return combined;
+    }
+}
 
 /// <summary>
 /// The folders the editor has open, VS Code style. Any number of them, from anywhere, their files in the explorer and
@@ -64,6 +240,9 @@ internal sealed class HexWorkspace
 
     /// <summary>The launch profile picked for each project that has one picked, by the project's file, what F5 and Ctrl+F5 start it with.</summary>
     public Dictionary<string, string> LaunchProfiles { get; } = new(PlatformPaths.Comparer);
+
+    /// <summary>macOS Finder-style color tags assigned to workspace files and folders, keyed by full path.</summary>
+    public Dictionary<string, HexFinderTag> FileTags { get; } = new(PlatformPaths.Comparer);
 
     public List<string> Watches { get; } = [];
 
@@ -142,6 +321,48 @@ internal sealed class HexWorkspace
                     LaunchProfiles[WorkspacePaths.Read(project.Value, relativeTo)] = profile.Value;
             }
         }
+
+        FileTags.Clear();
+        if (values.GetValueOrDefault("file_tags") is ListValue taggedItems)
+        {
+            foreach (IRuntimeValue item in taggedItems.Items)
+            {
+                if (item is not ObjectValue { Properties: var said } || said.GetValueOrDefault("path") is not StringValue { Value.Length: > 0 } rawPath)
+                    continue;
+
+                HexFinderTag parsed = ReadFinderTags(said.GetValueOrDefault("tags"));
+                if (parsed != HexFinderTag.None)
+                    FileTags[WorkspacePaths.Read(rawPath.Value, relativeTo)] = parsed;
+            }
+        }
+    }
+
+    private static HexFinderTag ReadFinderTags(IRuntimeValue? value)
+    {
+        if (value is NumberValue number)
+            return (HexFinderTag)((byte)number.Value & 0x7F);
+
+        HexFinderTag mask = HexFinderTag.None;
+        if (value is ListValue list)
+        {
+            foreach (IRuntimeValue entry in list.Items)
+            {
+                if (entry is StringValue name && HexFinderTags.TryParseName(name.Value, out HexFinderTag flag))
+                    mask |= flag;
+            }
+            return mask;
+        }
+
+        if (value is StringValue text)
+        {
+            foreach (string part in text.Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (HexFinderTags.TryParseName(part, out HexFinderTag flag))
+                    mask |= flag;
+            }
+        }
+
+        return mask;
     }
 
     private static IEnumerable<string> Paths(Dictionary<string, IRuntimeValue> values, string key)
@@ -186,6 +407,17 @@ internal sealed class HexWorkspace
         {
             workspace.Add("launch_profiles", new ListValue([.. LaunchProfiles.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
                 .Select(pair => (IRuntimeValue)Natives.Object(("project", new StringValue(WorkspacePaths.Write(pair.Key, relativeTo))), ("profile", new StringValue(pair.Value))))]));
+        }
+        if (FileTags.Count > 0)
+        {
+            var writtenTags = FileTags.Where(pair => pair.Value != HexFinderTag.None)
+                .OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase)
+                .Select(pair => (IRuntimeValue)Natives.Object(
+                    ("path", new StringValue(WorkspacePaths.Write(pair.Key, relativeTo))),
+                    ("tags", new ListValue([.. HexFinderTags.NamesOf(pair.Value).Select(name => (IRuntimeValue)new StringValue(name))]))))
+                .ToList();
+            if (writtenTags.Count > 0)
+                workspace.Add("file_tags", new ListValue(writtenTags));
         }
 
         return new HIDLDocument()

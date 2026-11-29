@@ -306,6 +306,15 @@ internal sealed partial class DawnScene : Scene
         BuildConflicts();
         BuildMergeEditor();
         BuildPeek();
+        BuildActivityPill();
+        BuildQuickLook();
+        BuildTimeMachine();
+        BuildFinderTags();
+        BuildTabOverview();
+        BuildFocusMode();
+        BuildQuickNote();
+        BuildLookUp();
+        BuildHdrCommands();
         AddLanguageModeCommands();
         if (HexModules.IsEnabled(HexModuleId.LocalAi))
         {
@@ -423,6 +432,9 @@ internal sealed partial class DawnScene : Scene
         // A Mac's menu bar along the top of the screen, mirrored from the menus that are made by now (DawnScene.MacMenu)
         BuildMacMenu();
 
+        // Native macOS ecosystem services (hex:// deep links, status bar item, notifications, Services, Continuity Camera)
+        InitMacNative();
+
         if (options.SelfTest)
             StartSelfTest();
         else if (options.Check.Length == 0)
@@ -537,10 +549,6 @@ internal sealed partial class DawnScene : Scene
         Profile.Mark("collection");
 
         UpdateZoomSettings(dt);
-
-        // A three finger swipe of a trackpad goes through the open files, left to the next one and right to the one before
-        if (Engine.Input.Mouse.Swipe is var swiped and not 0 && !options.SelfTest)
-            CycleDocuments(swiped > 0 ? 1 : -1);
         UpdateShortcutHints();
         UpdateWindow(dt);
         UpdateMacMenu();
@@ -590,6 +598,7 @@ internal sealed partial class DawnScene : Scene
         UpdateDialog();
         UpdateClosing();
         UpdateOpening();
+        UpdateMotion(dt);
         UpdateHosted();
         UpdateFileDrops();
         UpdateRenderScale();
@@ -723,10 +732,12 @@ internal sealed partial class DawnScene : Scene
             .Add("backups", UpdateBackups)
             .Add("find_bar", codeEditing.UpdateFindBar)
             .Add("places", UpdatePlaces)
+            .Add("swipe_places", UpdateSwipePlaces)
             .Add("backdrop", UpdateBackdrop)
             .Add("split", UpdateSplit)
             .Add("running_item", UpdateRunningItem)
             .Add("folders", TakeFolderChanges)
+            .Add("spring_load", UpdateSpringLoad)
             .Add("values", running.UpdateValues)
             .Add(properties)
             .Add("peek", UpdatePeek)
@@ -738,6 +749,17 @@ internal sealed partial class DawnScene : Scene
             .Add("visual_studio_offer", UpdateVisualStudioOffer);
 
         lateTicks = new HexTicks("late", Profile)
+            .Add("activity_pill", UpdateActivityPill)
+            .Add("quick_look", UpdateQuickLook)
+            .Add("time_machine", UpdateTimeMachine)
+            .Add("tab_overview", UpdateTabOverview)
+            .Add("focus_mode", UpdateFocusMode)
+            .Add("dock_magnify", UpdateDockMagnify)
+            .Add("quick_note", UpdateQuickNote)
+            .Add("lookup", UpdateLookUp)
+            .Add("handoff", UpdateHandoff)
+            .Add("mac_native", UpdateMacNative)
+            .Add("hdr", UpdateHdr)
             .Add("extension_ui", UpdateExtensionUI)
             .Add("effects", UpdateEffects)
             .Add("auto_save", UpdateAutoSave)

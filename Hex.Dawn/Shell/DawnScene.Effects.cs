@@ -41,8 +41,8 @@ internal sealed partial class DawnScene
     /// <summary>Whether a save throws a burst.</summary>
     private bool SaveSparks => EffectsOn && settings.EffectSparks;
 
-    /// <summary>Whether the dialogs, menus, palette and sides are on glass, its own switch whatever the effects are.</summary>
-    private bool Glassy => settings.EffectGlass;
+    /// <summary>Whether the dialogs, menus, palette and sides are on glass, disabled when OS requests Reduce Transparency.</summary>
+    private bool Glassy => settings.EffectGlass && !OsReduceTransparency;
 
     /// <summary>Whether typing throws sparks off the caret.</summary>
     private bool TypingSparks => settings.Effects == "all" && settings.EffectSparks;
@@ -69,6 +69,7 @@ internal sealed partial class DawnScene
         // glass, which lights are on and nothing left flying that is switched off: what Dusk does the same way, the
         // frame's. Not the stage, a layout being designed moves the way the game it is for will have it
         frame.ApplyEffects(settings, settings.UiAnimation);
+        compositor.PopupGlass = Glassy ? PopupGlass : null;
         ApplyTerminalMotion();
 
         // The frame on glass over its field of light, or solid, see DawnScene.Materials

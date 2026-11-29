@@ -45,7 +45,7 @@ internal sealed partial class DuskScene
         // The picture behind the terminals laid out with the mouse, see DuskScene.BackdropArrange
         choices.Add(UIChoice.Of(HexText.Get("settings_palette.arrange_backdrop"), ArrangeBackdrop) with { Icon = "layout" });
 
-        ChooseFrom(HexText.Get("dusk_chrome.command_palette"), HexText.Get("dusk_chrome.palette_hint"), choices, RecentCommands);
+        ChooseFrom(HexText.Get("dusk_chrome.command_palette"), HexText.Get("dusk_chrome.palette_hint"), choices, RecentCommands, inlineCalc: true);
     }
 
     // Menu-wired commands share their glyph with the menu. Names, rather than translated titles, identify the
@@ -89,14 +89,44 @@ internal sealed partial class DuskScene
     /// Helper method to ask for one of a list of things, Hex.Shell's chooser (the same Dawn asks with), narrowed down by
     /// what is typed, enter, the first button or a double click picks.
     /// </summary>
-    private void ChooseFrom(string title, string message, List<(string Text, Action Picked)> choices, UIRecentList? recent = null)
-        => ChooseFrom(title, message, UIChooser.Rows(choices), recent);
+    private void ChooseFrom(string title, string message, List<(string Text, Action Picked)> choices, UIRecentList? recent = null, bool inlineCalc = false)
+        => ChooseFrom(title, message, UIChooser.Rows(choices), recent, inlineCalc);
 
-    private void ChooseFrom(string title, string message, List<UIChoice> choices, UIRecentList? recent = null)
+    private void ChooseFrom(string title, string message, List<UIChoice> choices, UIRecentList? recent = null, bool inlineCalc = false)
     {
         if (chooser is { IsOpen: true })
             chooser.Close();
 
+        UIChooser.OnInlineEvaluate = inlineCalc ? EvaluateSpotlightChoice : null;
         chooser = UIChooser.Show(chrome, title, message, choices, recent: recent);
+        UIDialog opened = chooser;
+        opened.Closed += () =>
+        {
+            if (ReferenceEquals(chooser, opened))
+                UIChooser.OnInlineEvaluate = null;
+        };
+    }
+
+    /// <summary>Evaluates math expressions, color literals, and developer unit conversions inline in Dusk's Command Palette.</summary>
+    private UIChoice? EvaluateSpotlightChoice(string query)
+    {
+        if (!HexSpotlightCalc.TryEvaluate(query, out SpotlightCalcResult res))
+            return null;
+
+        string copyText = res.CopyText;
+        return new UIChoice($"= {res.Answer}", () =>
+        {
+            UIClipboard.Copy(copyText);
+            Say($"Copied {copyText}");
+        })
+        {
+            Id = $"__spotlight:{copyText}",
+            Detail = res.Secondary,
+            Quiet = "Spotlight",
+            Keys = "Enter to Copy",
+            Icon = res.Icon,
+            IconColor = res.SwatchColor,
+            Preview = res.MarkdownDetail
+        };
     }
 }

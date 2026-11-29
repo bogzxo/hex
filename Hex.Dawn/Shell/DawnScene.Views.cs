@@ -44,7 +44,7 @@ internal sealed partial class DawnScene
         // A view an extension made for the file goes where the code is, see DawnScene.UIScriptedLayout
         ApplyExtensionViews();
         bool extension = document.View == HexView.Extension;
-        bool picture = document.Picture is not null;
+        bool picture = document.Picture is not null || document.HdrImage is not null;
         if (document.View == HexView.Notebook && !IsNotebook(document))
             document.View = HexView.Code;
         bool notebook = document.View == HexView.Notebook && IsNotebook(document);
@@ -53,6 +53,7 @@ internal sealed partial class DawnScene
         bool markdown = MarkdownShown;
 
         canvas.Visible = tools;
+        UpdateCenterGlass();
         codeScroll.Visible = !tools && !table && !extension && !picture && !notebook && !markdown;
         imageView.Visible = picture;
 
@@ -101,7 +102,7 @@ internal sealed partial class DawnScene
         if (HexDebugging.IsDebuggerSourcePath(shown.Path)) return debugger.DebugStopped;
         if (!shown.IsText || debugger.DebugStopped)
             return true;
-        if (shown.Picture is not null || shown.Path is not { } path)
+        if (shown.Picture is not null || shown.HdrImage is not null || shown.Path is not { } path)
             return false;
 
         return IsHidl(path) || runnableExtensions.Contains(Path.GetExtension(path).ToLowerInvariant()) || tasks.RunTaskFor(path) is not null;

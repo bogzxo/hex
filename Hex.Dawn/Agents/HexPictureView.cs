@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Numerics;
 
+using Horizon.Engine;
 using Horizon.Graphics;
 using Horizon.Input;
 using Horizon.UI;
@@ -12,15 +14,39 @@ namespace Hex.Dawn;
 /// <summary>
 /// A picture to look at closely, the whole of it fitted at first (a small one at its own size) and zoomed by the wheel
 /// round the pointer, by + and - and their buttons round the middle of what's in sight, 0 back to fitted and 1 to one pixel a pixel, dragged to see another
-/// part of it, Escape asking for it to be closed. For the pictures in the agents' chat seen full screen.
+/// part of it, Escape asking for it to be closed. For the pictures in the agents' chat seen full screen and HDR/EXR asset inspection.
 /// </summary>
 internal sealed class HexPictureView : UIComponent
 {
     // The most and least it's zoomed, and by how much a step
     private const float MOST = 32.0f, LEAST = 0.05f, STEP = 1.25f;
+    private const float SPLIT_HIT_HALF_WIDTH = 12.0f;
+    private const float PILL_HEIGHT = 26.0f;
+    private const float PILL_MARGIN = 12.0f;
+    private const float PILL_TEXT_SCALE = 0.125f;
 
     /// <summary>The picture, null for none.</summary>
     public Texture? Picture { get; set; }
+
+    /// <summary>Optional path of the loaded asset; automatically activates HDR inspection for .hdr/.exr files.</summary>
+    public string? ImagePath
+    {
+        get => imagePath;
+        set
+        {
+            if (string.Equals(imagePath, value, StringComparison.Ordinal))
+                return;
+            imagePath = value;
+            if (HexHdrInspector.IsHdrExtension(value) && value is not null)
+                LoadHdrFile(value);
+        }
+    }
+
+    /// <summary>Pure HDR asset decoder and preview math controller attached to this picture view.</summary>
+    public HexHdrInspector Inspector { get; } = new();
+
+    /// <summary>Whether the HDR inspector bar is expanded (auto-opened for .hdr/.exr, opt-in toggle for SDR images).</summary>
+    public bool HdrInspectorOpen { get; set; }
 
     /// <summary>How big it's drawn, a pixel of it to so many of the screen's, 0 for fitted to the room.</summary>
     public float Zoom { get; private set; }
@@ -34,15 +60,81 @@ internal sealed class HexPictureView : UIComponent
     // Where its middle is from the room's, moved by dragging, and where the pointer was as the drag went on
     private Vector2 offset;
     private Vector2? grabbed;
+    private bool draggingSplit;
+    private string? imagePath;
+
+    // Preview texture generated from Inspector.Source on demand; replaced textures are queued for render-thread disposal.
+    private Texture? hdrPreviewTexture;
+    private byte[]? hdrPreviewBytes;
+    private int renderedRevision = -1;
+    private readonly List<(Texture Texture, int Frames)> retiredPreviewTextures = [];
+    private Action<float>? previewUploadHook;
+    private bool previewUploadPending;
+    private bool detached;
+
+    protected override void OnParentChanged()
+    {
+        detached = Parent is null;
+        if (detached && previewUploadHook is not null)
+        {
+            previewUploadPending = false;
+            if (hdrPreviewTexture is { IsValid: true } current)
+            {
+                retiredPreviewTextures.Add((current, 4));
+                hdrPreviewTexture = null;
+            }
+            GameEngine.Instance?.WindowManager?.RequestExclusive();
+        }
+    }
+
+    // Cached interactive rects computed during Paint for crisp hit testing without extra child widgets.
+    private UIRect togglePillRect;
+    private UIRect evMinusRect;
+    private UIRect evResetRect;
+    private UIRect evPlusRect;
+    private UIRect falseColorRect;
+    private UIRect zebrasRect;
+    private UIRect splitToggleRect;
+    private UIRect lastImageRect;
+
+    /// <summary>Loads an .hdr or .exr asset from disk into the HDR inspector and opens the inspector bar.</summary>
+    public bool LoadHdrFile(string path)
+    {
+        imagePath = path;
+        if (!HexHdrInspector.TryLoadFile(path, out HdrImageBuffer buffer, out _))
+            return false;
+
+        LoadHdrBuffer(buffer);
+        return true;
+    }
+
+    /// <summary>Attaches a decoded linear float buffer to the inspector and activates the inspector bar for HDR assets.</summary>
+    public void LoadHdrBuffer(in HdrImageBuffer buffer)
+    {
+        Inspector.SetSource(buffer);
+        if (buffer.IsHdrAsset)
+            HdrInspectorOpen = true;
+        SchedulePreviewUpload();
+    }
+
+    /// <summary>The active texture drawn by the view: HDR inspector preview when an HDR buffer is loaded, else <see cref="Picture"/>.</summary>
+    private Texture? ActiveTexture => hdrPreviewTexture is { IsValid: true } preview ? preview : Picture;
 
     /// <summary>How big it's drawn now, the fitted size worked out for the room it has, never bigger than itself.</summary>
     public new float Shown
     {
         get
         {
-            if (Zoom > 0.0f || Picture is not { Width: > 0, Height: > 0 } picture || Bounds.IsEmpty)
+            if (Zoom > 0.0f || Bounds.IsEmpty)
                 return Zoom > 0.0f ? Zoom : 1.0f;
-            return MathF.Min(1.0f, MathF.Min(Bounds.Width / picture.Width, Bounds.Height / picture.Height));
+
+            if (ActiveTexture is { Width: > 0, Height: > 0 } texture)
+                return MathF.Min(1.0f, MathF.Min(Bounds.Width / texture.Width, Bounds.Height / texture.Height));
+
+            if (Inspector.Source is { Width: > 0, Height: > 0 } src)
+                return MathF.Min(1.0f, MathF.Min(Bounds.Width / src.Width, Bounds.Height / src.Height));
+
+            return 1.0f;
         }
     }
 
@@ -97,6 +189,22 @@ internal sealed class HexPictureView : UIComponent
         OnZoomed?.Invoke();
     }
 
+    protected override void Update(float dt)
+    {
+        if (Inspector.Source is not null)
+        {
+            if (HdrInspectorOpen && Inspector.AdvanceZebraAnimation(dt))
+            {
+                SchedulePreviewUpload();
+                GameEngine.Instance?.WindowManager?.RequestSmooth();
+            }
+            else if (renderedRevision != Inspector.Revision)
+            {
+                SchedulePreviewUpload();
+            }
+        }
+    }
+
     protected override bool OnMagnify(float amount)
     {
         Vector2? pointer = Module is { } module ? module.ToLocal(module.Compositor.Pointer.Position) : null;
@@ -123,17 +231,44 @@ internal sealed class HexPictureView : UIComponent
         return true;
     }
 
-    protected override void OnPointerDown(Vector2 point) => grabbed = point;
+    protected override void OnPointerDown(Vector2 point)
+    {
+        if (TryHandleInspectorClick(point))
+            return;
+
+        if (HdrInspectorOpen && Inspector.SplitCompare && !lastImageRect.IsEmpty)
+        {
+            float splitX = lastImageRect.Min.X + lastImageRect.Width * Inspector.SplitRatio;
+            if (MathF.Abs(point.X - splitX) <= SPLIT_HIT_HALF_WIDTH && point.Y >= lastImageRect.Min.Y && point.Y <= lastImageRect.Max.Y)
+            {
+                draggingSplit = true;
+                UpdateSplitFromPointer(point);
+                return;
+            }
+        }
+
+        grabbed = point;
+    }
 
     protected override void OnPointerDrag(Vector2 point)
     {
+        if (draggingSplit)
+        {
+            UpdateSplitFromPointer(point);
+            return;
+        }
+
         if (grabbed is not { } from)
             return;
         offset += point - from;
         grabbed = point;
     }
 
-    protected override void OnPointerUp(Vector2 point) => grabbed = null;
+    protected override void OnPointerUp(Vector2 point)
+    {
+        draggingSplit = false;
+        grabbed = null;
+    }
 
     protected override void OnKeyDown(in UIKeyPress press)
     {
@@ -166,17 +301,403 @@ internal sealed class HexPictureView : UIComponent
             case Key.Down:
                 offset.Y += 40.0f;
                 break;
+            case Key.I:
+                HdrInspectorOpen = !HdrInspectorOpen;
+                break;
+            case Key.LeftBracket when HdrInspectorOpen:
+                Inspector.StepExposure(-1);
+                SchedulePreviewUpload();
+                break;
+            case Key.RightBracket when HdrInspectorOpen:
+                Inspector.StepExposure(1);
+                SchedulePreviewUpload();
+                break;
+            case Key.F when HdrInspectorOpen:
+                Inspector.FalseColor = !Inspector.FalseColor;
+                SchedulePreviewUpload();
+                break;
+            case Key.Z when HdrInspectorOpen:
+                Inspector.OutOfGamutZebras = !Inspector.OutOfGamutZebras;
+                SchedulePreviewUpload();
+                break;
+            case Key.S when HdrInspectorOpen:
+                Inspector.SplitCompare = !Inspector.SplitCompare;
+                SchedulePreviewUpload();
+                break;
+        }
+    }
+
+    private bool TryHandleInspectorClick(Vector2 point)
+    {
+        if (!togglePillRect.IsEmpty && togglePillRect.Contains(point))
+        {
+            HdrInspectorOpen = !HdrInspectorOpen;
+            return true;
+        }
+
+        if (!HdrInspectorOpen)
+            return false;
+
+        if (!evMinusRect.IsEmpty && evMinusRect.Contains(point))
+        {
+            Inspector.StepExposure(-1);
+            SchedulePreviewUpload();
+            return true;
+        }
+
+        if (!evResetRect.IsEmpty && evResetRect.Contains(point))
+        {
+            Inspector.ResetExposure();
+            SchedulePreviewUpload();
+            return true;
+        }
+
+        if (!evPlusRect.IsEmpty && evPlusRect.Contains(point))
+        {
+            Inspector.StepExposure(1);
+            SchedulePreviewUpload();
+            return true;
+        }
+
+        if (!falseColorRect.IsEmpty && falseColorRect.Contains(point))
+        {
+            Inspector.FalseColor = !Inspector.FalseColor;
+            SchedulePreviewUpload();
+            return true;
+        }
+
+        if (!zebrasRect.IsEmpty && zebrasRect.Contains(point))
+        {
+            Inspector.OutOfGamutZebras = !Inspector.OutOfGamutZebras;
+            SchedulePreviewUpload();
+            return true;
+        }
+
+        if (!splitToggleRect.IsEmpty && splitToggleRect.Contains(point))
+        {
+            Inspector.SplitCompare = !Inspector.SplitCompare;
+            SchedulePreviewUpload();
+            return true;
+        }
+
+        return false;
+    }
+
+    private void UpdateSplitFromPointer(Vector2 point)
+    {
+        if (lastImageRect.Width <= 1.0f)
+            return;
+
+        Inspector.SplitRatio = (point.X - lastImageRect.Min.X) / lastImageRect.Width;
+        SchedulePreviewUpload();
+    }
+
+    private void SchedulePreviewUpload()
+    {
+        if (Inspector.Source is not { Width: > 0, Height: > 0 } src)
+            return;
+
+        hdrPreviewBytes = Inspector.RenderPreviewRgba8(src, hdrPreviewBytes);
+        renderedRevision = Inspector.Revision;
+
+        var window = GameEngine.Instance?.WindowManager;
+        if (window?.Graphics is null)
+            return;
+
+        if (previewUploadHook is null)
+        {
+            previewUploadHook = _ => ProcessPreviewGpuQueue();
+            window.Exclusive += previewUploadHook;
+        }
+
+        previewUploadPending = true;
+        window.RequestExclusive();
+    }
+
+    // Runs exclusively on the render thread so GPU texture creation and retirement follow Horizon threading invariants.
+    private void ProcessPreviewGpuQueue()
+    {
+        if (previewUploadPending && Inspector.Source is { Width: > 0, Height: > 0 } src && hdrPreviewBytes is { Length: > 0 } pixels)
+        {
+            previewUploadPending = false;
+            bool smooth = src.Width > 512 || src.Height > 512;
+            TextureDefinition def = smooth ? TextureDefinition.RgbaUnsignedByte : TextureDefinition.RgbaUnsignedByteNearest;
+            Texture next = Texture.FromPixels((uint)src.Width, (uint)src.Height, pixels, def);
+            if (next.IsValid)
+            {
+                if (hdrPreviewTexture is { IsValid: true } old)
+                    retiredPreviewTextures.Add((old, 4));
+                hdrPreviewTexture = next;
+            }
+        }
+
+        for (int i = retiredPreviewTextures.Count - 1; i >= 0; i--)
+        {
+            var (tex, frames) = retiredPreviewTextures[i];
+            if (frames > 0)
+            {
+                retiredPreviewTextures[i] = (tex, frames - 1);
+                continue;
+            }
+
+            tex.Dispose();
+            retiredPreviewTextures.RemoveAt(i);
+        }
+
+        if (retiredPreviewTextures.Count > 0)
+        {
+            GameEngine.Instance?.WindowManager?.RequestExclusive();
+        }
+        else if (detached && previewUploadHook is not null && GameEngine.Instance?.WindowManager is { } window)
+        {
+            window.Exclusive -= previewUploadHook;
+            previewUploadHook = null;
         }
     }
 
     protected override void Paint(UIDrawList list)
     {
-        if (Picture is not { IsValid: true } picture)
+        Texture? picture = ActiveTexture;
+        lastImageRect = default;
+        togglePillRect = default;
+        evMinusRect = evResetRect = evPlusRect = falseColorRect = zebrasRect = splitToggleRect = default;
+
+        if (picture is not { IsValid: true })
             return;
+
         float shown = Shown;
         var size = new Vector2(picture.Width * shown, picture.Height * shown);
+        UIRect imageRect = UIRect.FromCenter(Bounds.Center + offset, size);
+        lastImageRect = imageRect;
+
         list.PushClip(Bounds);
-        list.Image(picture, UIRect.FromCenter(Bounds.Center + offset, size), Vector4.One);
+        list.Image(picture, imageRect, Vector4.One);
+
+        if (Bounds.Width >= 180.0f && Bounds.Height >= 100.0f)
+        {
+            if (HdrInspectorOpen && Inspector.SplitCompare)
+                PaintSplitWipeHandle(list, imageRect);
+
+            PaintInspectorTogglePill(list);
+
+            if (HdrInspectorOpen)
+            {
+                PaintInspectorToolbar(list);
+                PaintHoverProbePill(list, imageRect, (int)picture.Width, (int)picture.Height);
+            }
+        }
+
         list.PopClip();
+    }
+
+    private void PaintInspectorTogglePill(UIDrawList list)
+    {
+        UISkin skin = list.Skin;
+        const string label = "HDR Inspect";
+        float textW = skin.Font.Measure(label, PILL_TEXT_SCALE, markup: false).X;
+        float width = textW + 20.0f;
+        float right = Bounds.Max.X - PILL_MARGIN;
+        float top = Bounds.Max.Y - PILL_MARGIN;
+        togglePillRect = new UIRect(new Vector2(right - width, top - PILL_HEIGHT), new Vector2(right, top));
+
+        bool active = HdrInspectorOpen;
+        Vector4 fill = active
+            ? skin.AccentColor with { W = 0.88f }
+            : skin.Palette.Raised with { W = 0.72f };
+        Vector4 outline = active
+            ? new Vector4(1.0f, 1.0f, 1.0f, 0.35f)
+            : skin.BorderColor;
+        Vector4 textColor = active
+            ? new Vector4(1.0f, 1.0f, 1.0f, 1.0f)
+            : skin.TextColor with { W = 0.88f };
+
+        PaintGlassPill(list, togglePillRect, fill, outline);
+        DrawCenteredText(list, togglePillRect, label, PILL_TEXT_SCALE, textColor);
+    }
+
+    private void PaintInspectorToolbar(UIDrawList list)
+    {
+        UISkin skin = list.Skin;
+        float top = Bounds.Max.Y - PILL_MARGIN;
+        float bottom = top - PILL_HEIGHT;
+        float x = Bounds.Min.X + PILL_MARGIN;
+        float maxRight = togglePillRect.Min.X - 8.0f;
+
+        if (maxRight - x < 180.0f)
+            return;
+
+        string evLabel = string.Create(CultureInfo.InvariantCulture, $"{(Inspector.ExposureEv >= 0.0f ? "+" : string.Empty)}{Inspector.ExposureEv:0.00} EV");
+        float evTextW = MathF.Max(66.0f, skin.Font.Measure(evLabel, PILL_TEXT_SCALE, markup: false).X + 12.0f);
+
+        evMinusRect = new UIRect(new Vector2(x, bottom), new Vector2(x + 24.0f, top));
+        x = evMinusRect.Max.X + 2.0f;
+        evResetRect = new UIRect(new Vector2(x, bottom), new Vector2(x + evTextW, top));
+        x = evResetRect.Max.X + 2.0f;
+        evPlusRect = new UIRect(new Vector2(x, bottom), new Vector2(x + 24.0f, top));
+        x = evPlusRect.Max.X + 8.0f;
+
+        float fcW = skin.Font.Measure("False Color", PILL_TEXT_SCALE, markup: false).X + 16.0f;
+        if (x + fcW <= maxRight)
+        {
+            falseColorRect = new UIRect(new Vector2(x, bottom), new Vector2(x + fcW, top));
+            x = falseColorRect.Max.X + 6.0f;
+        }
+
+        float zbW = skin.Font.Measure("Zebras", PILL_TEXT_SCALE, markup: false).X + 16.0f;
+        if (x + zbW <= maxRight)
+        {
+            zebrasRect = new UIRect(new Vector2(x, bottom), new Vector2(x + zbW, top));
+            x = zebrasRect.Max.X + 6.0f;
+        }
+
+        float spW = skin.Font.Measure("SDR | HDR", PILL_TEXT_SCALE, markup: false).X + 16.0f;
+        if (x + spW <= maxRight)
+        {
+            splitToggleRect = new UIRect(new Vector2(x, bottom), new Vector2(x + spW, top));
+            x = splitToggleRect.Max.X + 8.0f;
+        }
+
+        Vector4 pillFill = skin.Palette.Raised with { W = 0.78f };
+        Vector4 activeFill = skin.AccentColor with { W = 0.85f };
+        Vector4 outline = skin.BorderColor;
+        Vector4 textColor = skin.TextColor;
+        Vector4 activeText = Vector4.One;
+
+        PaintGlassPill(list, evMinusRect, pillFill, outline);
+        DrawCenteredText(list, evMinusRect, "−", PILL_TEXT_SCALE, textColor);
+
+        PaintGlassPill(list, evResetRect, pillFill, outline);
+        DrawCenteredText(list, evResetRect, evLabel, PILL_TEXT_SCALE, textColor);
+
+        PaintGlassPill(list, evPlusRect, pillFill, outline);
+        DrawCenteredText(list, evPlusRect, "+", PILL_TEXT_SCALE, textColor);
+
+        if (!falseColorRect.IsEmpty)
+        {
+            PaintGlassPill(list, falseColorRect, Inspector.FalseColor ? activeFill : pillFill, outline);
+            DrawCenteredText(list, falseColorRect, "False Color", PILL_TEXT_SCALE, Inspector.FalseColor ? activeText : textColor);
+        }
+
+        if (!zebrasRect.IsEmpty)
+        {
+            PaintGlassPill(list, zebrasRect, Inspector.OutOfGamutZebras ? activeFill : pillFill, outline);
+            DrawCenteredText(list, zebrasRect, "Zebras", PILL_TEXT_SCALE, Inspector.OutOfGamutZebras ? activeText : textColor);
+        }
+
+        if (!splitToggleRect.IsEmpty)
+        {
+            PaintGlassPill(list, splitToggleRect, Inspector.SplitCompare ? activeFill : pillFill, outline);
+            DrawCenteredText(list, splitToggleRect, "SDR | HDR", PILL_TEXT_SCALE, Inspector.SplitCompare ? activeText : textColor);
+        }
+
+        if (Inspector.Source is { Width: > 0 } src)
+        {
+            string badge = string.Create(
+                CultureInfo.InvariantCulture,
+                $"Peak {src.PeakFactor:0.0}× ({(src.PeakStops >= 0.0f ? "+" : string.Empty)}{src.PeakStops:0.0} EV) · {HexHdrInspector.GamutLabel(src.Gamut)}");
+            float badgeW = skin.Font.Measure(badge, PILL_TEXT_SCALE, markup: false).X + 16.0f;
+            if (x + badgeW <= maxRight)
+            {
+                var badgeRect = new UIRect(new Vector2(x, bottom), new Vector2(x + badgeW, top));
+                PaintGlassPill(list, badgeRect, skin.Palette.Raised with { W = 0.62f }, outline);
+                DrawCenteredText(list, badgeRect, badge, PILL_TEXT_SCALE, skin.DimTextColor);
+            }
+        }
+    }
+
+    private void PaintSplitWipeHandle(UIDrawList list, UIRect imageRect)
+    {
+        float splitX = imageRect.Min.X + imageRect.Width * Inspector.SplitRatio;
+        UIRect clamped = imageRect.Intersect(Bounds);
+        if (clamped.IsEmpty)
+            return;
+
+        // Vertical hairline divider with subtle dark halo for legibility on bright HDR highlights
+        list.Rect(new UIRect(new Vector2(splitX - 2.0f, clamped.Min.Y), new Vector2(splitX + 2.0f, clamped.Max.Y)), new Vector4(0.0f, 0.0f, 0.0f, 0.35f));
+        list.Rect(new UIRect(new Vector2(splitX - 0.75f, clamped.Min.Y), new Vector2(splitX + 0.75f, clamped.Max.Y)), new Vector4(1.0f, 1.0f, 1.0f, 0.88f));
+
+        // Center draggable frosted handle pill
+        var handle = UIRect.FromCenter(new Vector2(splitX, clamped.Center.Y), new Vector2(18.0f, 36.0f));
+        PaintGlassPill(list, handle, new Vector4(0.12f, 0.13f, 0.16f, 0.72f), new Vector4(1.0f, 1.0f, 1.0f, 0.45f));
+        list.Rect(new UIRect(new Vector2(splitX - 2.5f, handle.Center.Y - 6.0f), new Vector2(splitX - 1.0f, handle.Center.Y + 6.0f)), new Vector4(1.0f, 1.0f, 1.0f, 0.75f));
+        list.Rect(new UIRect(new Vector2(splitX + 1.0f, handle.Center.Y - 6.0f), new Vector2(splitX + 2.5f, handle.Center.Y + 6.0f)), new Vector4(1.0f, 1.0f, 1.0f, 0.75f));
+
+        // Left "SDR 1.0×" and right "EDR {headroom:0.0}×" floating labels
+        float labelTop = MathF.Min(clamped.Max.Y - 10.0f, Bounds.Max.Y - PILL_MARGIN - PILL_HEIGHT - 10.0f);
+        float labelBottom = labelTop - 22.0f;
+        if (labelBottom <= clamped.Min.Y + 24.0f)
+            return;
+
+        const string leftText = "SDR 1.0×";
+        string rightText = string.Create(CultureInfo.InvariantCulture, $"EDR {Inspector.DisplayHeadroom:0.0}×");
+        float leftW = list.Skin.Font.Measure(leftText, PILL_TEXT_SCALE, markup: false).X + 14.0f;
+        float rightW = list.Skin.Font.Measure(rightText, PILL_TEXT_SCALE, markup: false).X + 14.0f;
+
+        if (splitX - leftW - 8.0f >= clamped.Min.X)
+        {
+            var leftRect = new UIRect(new Vector2(splitX - leftW - 8.0f, labelBottom), new Vector2(splitX - 8.0f, labelTop));
+            PaintGlassPill(list, leftRect, new Vector4(0.08f, 0.09f, 0.12f, 0.72f), new Vector4(1.0f, 1.0f, 1.0f, 0.24f));
+            DrawCenteredText(list, leftRect, leftText, PILL_TEXT_SCALE, Vector4.One);
+        }
+
+        if (splitX + 8.0f + rightW <= clamped.Max.X)
+        {
+            var rightRect = new UIRect(new Vector2(splitX + 8.0f, labelBottom), new Vector2(splitX + 8.0f + rightW, labelTop));
+            PaintGlassPill(list, rightRect, new Vector4(0.08f, 0.09f, 0.12f, 0.72f), new Vector4(1.0f, 1.0f, 1.0f, 0.24f));
+            DrawCenteredText(list, rightRect, rightText, PILL_TEXT_SCALE, Vector4.One);
+        }
+    }
+
+    private void PaintHoverProbePill(UIDrawList list, UIRect imageRect, int texWidth, int texHeight)
+    {
+        if (!IsHovered || Module is not { } module || texWidth <= 0 || texHeight <= 0 || imageRect.IsEmpty)
+            return;
+
+        Vector2 pointer = module.ToLocal(module.Compositor.Pointer.Position);
+        if (!imageRect.Contains(pointer))
+            return;
+
+        float u = (pointer.X - imageRect.Min.X) / imageRect.Width;
+        float v = (imageRect.Max.Y - pointer.Y) / imageRect.Height; // UI Y points up, texture row 0 is top
+        int px = Math.Clamp((int)MathF.Floor(u * texWidth), 0, texWidth - 1);
+        int py = Math.Clamp((int)MathF.Floor(v * texHeight), 0, texHeight - 1);
+
+        string telemetry;
+        if (Inspector.Source is { Width: > 0, Height: > 0 } src)
+        {
+            int sx = Math.Clamp((int)MathF.Floor(u * src.Width), 0, src.Width - 1);
+            int sy = Math.Clamp((int)MathF.Floor(v * src.Height), 0, src.Height - 1);
+            HdrPixelProbe probe = Inspector.ProbePixel(src, sx, sy);
+            telemetry = HexHdrInspector.FormatProbeTelemetry(probe);
+        }
+        else
+        {
+            telemetry = string.Create(
+                CultureInfo.InvariantCulture,
+                $"({px}, {py}) | {(Inspector.ExposureEv >= 0.0f ? "+" : string.Empty)}{Inspector.ExposureEv:0.00} EV | {Inspector.SdrWhiteNits:0} nits | sRGB");
+        }
+
+        UISkin skin = list.Skin;
+        float pillW = MathF.Min(Bounds.Width - PILL_MARGIN * 2.0f, skin.Font.Measure(telemetry, PILL_TEXT_SCALE, markup: false).X + 24.0f);
+        float bottom = Bounds.Min.Y + PILL_MARGIN;
+        var pillRect = new UIRect(new Vector2(Bounds.Center.X - pillW * 0.5f, bottom), new Vector2(Bounds.Center.X + pillW * 0.5f, bottom + PILL_HEIGHT));
+
+        PaintGlassPill(list, pillRect, skin.Palette.Raised with { W = 0.80f }, skin.BorderColor);
+        DrawCenteredText(list, pillRect, telemetry, PILL_TEXT_SCALE, skin.TextColor);
+    }
+
+    private static void PaintGlassPill(UIDrawList list, UIRect rect, Vector4 fill, Vector4 outline)
+    {
+        float radius = rect.Height * 0.5f;
+        list.Glass(rect, radius, blur: 14.0f, bend: 4.0f);
+        list.RoundRect(rect, radius, fill);
+        list.RoundOutline(rect, radius, 1.0f, outline);
+    }
+
+    private static void DrawCenteredText(UIDrawList list, UIRect rect, string text, float scale, Vector4 color)
+    {
+        Vector2 measured = list.Skin.Font.Measure(text, scale, markup: false);
+        var pos = new Vector2(rect.Center.X - measured.X * 0.5f, rect.Center.Y + measured.Y * 0.5f);
+        list.Text(text, pos, scale, color, markup: false);
     }
 }

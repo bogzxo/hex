@@ -39,7 +39,11 @@ public static class HexGlass
 
     public static UIGlass Side(float blur, float clarity, float bend = 0.0f) => Broad(Popup(blur, clarity, bend));
 
-    public static float Veil(float clarity) => Math.Clamp(0.95f - clarity * 0.85f, 0.1f, 0.7f);
+    /// <summary>Translucent liquid glass for broad editor islands, blurring the glow behind while keeping code crisp.</summary>
+    public static UIGlass Island(float blur, float clarity, float bend) =>
+        new(Blur: MathF.Max(blur, 14.0f), Clarity: Math.Clamp(clarity * 0.52f, 0.18f, 0.46f), Bend: MathF.Min(bend * 0.45f, 6.0f));
+
+    public static float Veil(float clarity) => Math.Clamp(0.76f - clarity * 0.72f, 0.05f, 0.54f);
 
     /// <summary>The popups' glass as the editor's section of the settings has it, for Dusk, which reads the file.</summary>
     public static UIGlass Popup(IReadOnlyDictionary<string, IRuntimeValue> editor) =>

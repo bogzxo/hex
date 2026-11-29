@@ -54,6 +54,7 @@ internal sealed partial class DawnScene
     {
         dropOverlay?.Hide();
         DropPlan plan = PlanFileDrop(paths, at);
+        springLastDropFolder = plan.Into;
         if (plan.Into is { } folder)
         {
             explorer.TransferAsync([.. paths.Where(path => File.Exists(path) || Directory.Exists(path))], folder, cut: false);

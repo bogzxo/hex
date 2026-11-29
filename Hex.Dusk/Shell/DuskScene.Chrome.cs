@@ -49,6 +49,11 @@ internal sealed partial class DuskScene
 
     /* The panel */
 
+    private HexActivityPill? activityPill;
+    private TerminalView? duskActivityView;
+    private int duskFinishedSeen;
+    private bool duskActivityRunning;
+
     /// <summary>What Dusk wants of the panel on top of what the host set up, its title and the tab's menu.</summary>
     private void BuildPanel()
     {
@@ -57,6 +62,14 @@ internal sealed partial class DuskScene
         panel.PaneTitlesAlways = false;
         panel.OnChanged += PanelChanged;
         panel.OnTabMenu = ShowTabMenu;
+
+        activityPill = top.Add(new HexActivityPill
+        {
+            Anchor = Horizon.Rendering.Origin.Center,
+            Pivot = Horizon.Rendering.Origin.Center,
+            Visible = false
+        });
+        top.CenterAccessory = activityPill;
     }
 
     /// <summary>
@@ -248,5 +261,63 @@ internal sealed partial class DuskScene
             themeShown = settings.Theme;
             themeItem.Text = $"$(color-mode) {TitleOfTheme(settings.Theme)}";
         }
+
+        UpdateActivityPill(view);
+    }
+
+    private void UpdateActivityPill(TerminalView? view)
+    {
+        if (activityPill is null || compositor.Skin is not { } skin)
+            return;
+
+        bool waitingHandoff = handoffWaitingSince != 0;
+        bool commandRunning = !waitingHandoff && view is not null && view.Screen.CommandRunning;
+        bool active = waitingHandoff || commandRunning;
+
+        if (!ReferenceEquals(view, duskActivityView))
+        {
+            duskActivityView = view;
+            duskFinishedSeen = view?.Screen.Finished ?? 0;
+        }
+
+        bool succeeded = false;
+        bool failed = false;
+        if (!active && duskActivityRunning)
+        {
+            if (view is not null && view.Screen.Finished != duskFinishedSeen)
+            {
+                duskFinishedSeen = view.Screen.Finished;
+                failed = view.Screen.LastExit != 0;
+                succeeded = !failed;
+            }
+            else
+            {
+                succeeded = true;
+            }
+        }
+        else if (view is not null)
+        {
+            duskFinishedSeen = view.Screen.Finished;
+        }
+
+        duskActivityRunning = active;
+
+        string label = waitingHandoff
+            ? "Waiting for console handoff"
+            : commandRunning
+                ? (panel.Current?.Title is { Length: > 0 } current ? current : "Running command")
+                : string.Empty;
+
+        activityPill.SetState(
+            active,
+            succeeded,
+            failed,
+            attention: false,
+            progress: -1.0f,
+            label,
+            string.Empty,
+            skin.AccentColor,
+            effectGlass,
+            effectGlass ? popupGlass : null);
     }
 }

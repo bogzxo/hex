@@ -17,7 +17,7 @@ internal sealed partial class DuskScene
     private Hex.Shell.HexFrame frame = null!;
 
     // How round a pane is, and the room round the panes inside the panel, under the tabs and along the window's edges
-    private const float PANE_RADIUS = 12.0f;
+    private const float PANE_RADIUS = 14.0f;
     private static readonly UIEdges PaneRoom = new(6.0f, 0.0f, 6.0f, 6.0f);
 
     /// <summary>The field of light, a module of the compositor under Dusk's own, behind everything.</summary>
@@ -33,11 +33,35 @@ internal sealed partial class DuskScene
         // glass, the title bar and the status bar the one surface. And what shape the skin makes it
         bool glassy = effectGlass;
         Hex.Shell.HexFrameShape shape = frame.Dress(skin, glassy, shared.GlassClarity, statusBar, modeToggle, top);
+
+        // Respect OS Low Power Mode and battery saver by pausing or softening ambient glow bloom layers
+        if (Horizon.Platform.PlatformPower.IsLowPowerMode)
+        {
+            frame.Glow.Veil = shape.Window;
+        }
+        else if (Horizon.Platform.PlatformPower.SavesEnergy && glassy)
+        {
+            for (int i = 0; i < frame.Glow.Blooms.Count; i++)
+            {
+                GlowBloom bloom = frame.Glow.Blooms[i];
+                frame.Glow.Blooms[i] = bloom with { Color = bloom.Color with { W = bloom.Color.W * 0.5f } };
+            }
+        }
+
         panel.StripColor = null;
 
-        // The panes cards on it, or against each other and the window's edges in a flush look (Solstice)
+        // The panes float as cards on the aurora veil, or sit flush in Solstice/square looks.
+        // Keep terminal panes subtly translucent in glass mode while preserving crisp text contrast.
         panel.PaneRadius = shape.Flush ? 0.0f : PANE_RADIUS;
         panel.RoomPadding = shape.Flush ? default : PaneRoom;
+
+        float paneAlpha = glassy && !shape.Flush ? 0.88f : 1.0f;
+        Vector4 targetBg = TerminalPalette.FromPalette(skin.Palette).Background with { W = paneAlpha };
+        if (panel.Palette.Background != targetBg)
+        {
+            panel.Palette.Background = targetBg;
+            panel.ApplyPalette();
+        }
 
         if (settingsView?.Window is { } settingsWindow)
             settingsWindow.Glass = glassy ? Hex.Shell.HexGlass.Window(popupGlass) : null;

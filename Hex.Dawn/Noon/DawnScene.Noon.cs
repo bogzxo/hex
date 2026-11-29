@@ -291,7 +291,7 @@ internal sealed partial class DawnScene
         HexModeSwitch.Select(modeToggle, face, PickFace);
         UseFaceTheme();
         if (Skin is { } skin)
-            HexModeSwitch.Dress(modeToggle, skin);
+            HexModeSwitch.Dress(modeToggle, skin, Glassy);
         Engine.WindowManager.NoteChange();
     }
 
@@ -304,20 +304,26 @@ internal sealed partial class DawnScene
         if (noonView is null)
             return;
 
+        bool square = Square(skin);
+        bool flush = HexLooks.Flush(skin, glassy);
+        Vector4 glassEdge = skin.Palette.IsDark ? new Vector4(1.0f, 1.0f, 1.0f, 0.16f) : new Vector4(1.0f, 1.0f, 1.0f, 0.55f);
+
         foreach (StackPanel side in (ReadOnlySpan<StackPanel>)[noonFleet, noonContext])
         {
             side.Inset = inset;
             side.Radius = radius;
             side.Color = card;
             side.Glass = glassy ? SideGlass : null;
-            side.Outline = skin.BorderColor;
+            side.Outline = glassy && !square ? glassEdge : skin.BorderColor;
+            side.Lift = glassy && !flush ? 10.0f : 0.0f;
         }
 
         noonCenter.Inset = inset;
         noonCenter.Radius = radius;
         noonCenter.Color = card;
         noonCenter.Glass = null;
-        noonCenter.Outline = skin.BorderColor;
+        noonCenter.Outline = glassy && !square ? glassEdge with { W = glassEdge.W * 0.8f } : skin.BorderColor;
+        noonCenter.Lift = glassy && !flush ? 10.0f : 0.0f;
         noonView.Color = card with { W = 0.0f };
         noonFleetScroll.Color = noonContextScroll.Color = card with { W = 0.0f };
     }

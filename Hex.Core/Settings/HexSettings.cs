@@ -189,6 +189,31 @@ internal sealed partial class HexSettings
     public float RenderScalePercent = 75.0f, RenderSharpness = 0.0f;
 
     /// <summary>
+    /// High dynamic range / extended dynamic range output policy: auto uses EDR headroom when hardware supports it,
+    /// on enables simulated/inspected headroom tooling, and off forces strict 1.0x SDR.
+    /// </summary>
+    public string HdrMode = "auto";
+
+    /// <summary>Allowed values for <see cref="HdrMode"/>.</summary>
+    public static readonly string[] HdrModes = ["auto", "on", "off"];
+
+    /// <summary>The least and most <see cref="HdrHeadroomCap"/> goes to.</summary>
+    public const float LEAST_HDR_HEADROOM_CAP = 1.0f, MOST_HDR_HEADROOM_CAP = 4.0f;
+
+    /// <summary>Maximum specular/accent luminance headroom multiplier above SDR white (1.0x to 4.0x).</summary>
+    public float HdrHeadroomCap = 2.5f;
+
+    /// <summary>Whether EDR headroom automatically compresses back to 1.0x SDR on battery or Low Power Mode.</summary>
+    public bool HdrBatterySdr = true;
+
+    private static HexSettingRow[] HdrRows =>
+    [
+        Choice("hdr_mode", settings => settings.HdrMode, (settings, value) => settings.HdrMode = value, HdrModes),
+        Number("hdr_headroom_cap", settings => settings.HdrHeadroomCap, (settings, value) => settings.HdrHeadroomCap = value, LEAST_HDR_HEADROOM_CAP, MOST_HDR_HEADROOM_CAP),
+        Flag("hdr_battery_sdr", settings => settings.HdrBatterySdr, (settings, value) => settings.HdrBatterySdr = value)
+    ];
+
+    /// <summary>
     /// Whether the effects that are on throw sparks, whether the caret glides, and whether the dialogs, menus, palette and
     /// side panels sit over a blur of what is behind them. New settings start in the Flat look; saved choices are read below.
     /// </summary>

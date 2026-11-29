@@ -229,6 +229,25 @@ public static class EditorSettingsCatalog
         Choice("render_upscaler", RENDERING, ["cas", "fsr1", "gsr1", "bilinear", "nearest"]),
         new("render_sharpness", HexText.Get("settings_catalog.render_sharpness_title"), UIFormKind.Number, HexText.Get("settings_catalog.render_sharpness_help"), RENDERING, Least: 0.0f, Most: 1.0f, Step: 0.05f, Slider: true),
         Choice("text_smoothing", RENDERING, ["auto", "subpixel", "grayscale"]),
+        new("hdr_mode", "HDR / EDR Mode", UIFormKind.Choice,
+            "Controls extended dynamic range headroom for HDR displays and asset inspection.",
+            RENDERING, Hex.Core.HexSettings.HdrModes,
+            ChoiceLabels: ["Auto", "On", "Off"],
+            ChoiceHelp:
+            [
+                "Use EDR headroom automatically when the active display supports HDR.",
+                "Enable HDR headroom and simulated inspection tooling even on SDR displays.",
+                "Clamp luminance strictly to 1.0× SDR."
+            ],
+            Keywords: "hdr edr headroom nits gamut p3 display"),
+        new("hdr_headroom_cap", "HDR Headroom Cap", UIFormKind.Number,
+            "Caps the maximum specular and accent luminance multiplier above SDR white.",
+            RENDERING, Least: Hex.Core.HexSettings.LEAST_HDR_HEADROOM_CAP, Most: Hex.Core.HexSettings.MOST_HDR_HEADROOM_CAP, Step: 0.1f, Slider: true, Unit: "×",
+            Keywords: "hdr edr headroom nits peak brightness"),
+        new("hdr_battery_sdr", "SDR on Battery / Low Power", UIFormKind.Flag,
+            "Automatically compresses EDR headroom back to 1.0× SDR when running on battery or Low Power Mode.",
+            RENDERING,
+            Keywords: "hdr edr battery power energy sdr"),
 
         new("low_latency", HexText.Get("settings_catalog.low_latency_title"), UIFormKind.Flag, HexText.Get("settings_catalog.low_latency_help"), LATENCY),
         // A note and nothing else: a row with no control and no buttons, its name and its sentence. It keeps nothing of its own
@@ -411,7 +430,11 @@ public static class EditorSettingsCatalog
     /// wrap_code), and the switch it hangs off when it's one of the rows that only mean something while that's on.
     /// </summary>
     private static UISetting[] Linked(UISetting[] rows) =>
-        [.. rows.Select(row => row with { Keywords = KeywordsOf(row.Key), DependsOn = ParentOf(row.Key) })];
+        [.. rows.Select(row =>
+        {
+            string keywords = KeywordsOf(row.Key);
+            return row with { Keywords = keywords.Length > 0 ? keywords : row.Keywords, DependsOn = ParentOf(row.Key) };
+        })];
 
     // The words a row is found by besides its own, nothing for a row with none, and the section it used to be in. HexText.Get
     // gives a missing key back with an @ in front, which the search would have found
@@ -483,6 +506,9 @@ public static class EditorSettingsCatalog
         ["render_upscaler"] = new StringValue("cas"),
         ["render_sharpness"] = new NumberValue(0.0f),
         ["text_smoothing"] = new StringValue("auto"),
+        ["hdr_mode"] = new StringValue("auto"),
+        ["hdr_headroom_cap"] = new NumberValue(2.5f),
+        ["hdr_battery_sdr"] = Values.Bool(true),
         ["effects"] = new StringValue("none"),
         ["effect_glass"] = Values.Bool(false),
         ["effect_sparks"] = Values.Bool(false),

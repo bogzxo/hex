@@ -78,6 +78,8 @@ internal sealed partial class HexExplorer
             shown.Add(context.Strings.Said("explorer_files.take_out"), () => RemoveFolder(entry.Path), icon: "remove");
         }
 
+        TagsMenuOf?.Invoke(shown, entry.Path);
+
         // Last, where Windows and Visual Studio have it
         if (PropertiesOf is { } properties)
         {
@@ -90,6 +92,9 @@ internal sealed partial class HexExplorer
 
     /// <summary>The Add menu a folder's row has in the Solution view put into its menu, the scene's.</summary>
     internal Action<Menu, string>? AddMenuOf { get; set; }
+
+    /// <summary>Finder color tags submenu appended to Explorer context menus, wired by the scene.</summary>
+    internal Action<Menu, string>? TagsMenuOf { get; set; }
 
     /// <summary>The Properties panel brought up for a row (and the rows selected with it), the scene's.</summary>
     internal Action<string>? PropertiesOf { get; set; }
@@ -465,6 +470,23 @@ internal sealed partial class HexExplorer
         if (Path.GetDirectoryName(to) is { } shownIn)
             workspace.Expanded.Add(shownIn);
 
+        if (workspace.FileTags.Count > 0)
+        {
+            var moved = new List<(string Old, string New, HexFinderTag Tags)>();
+            foreach (var (taggedPath, tags) in workspace.FileTags)
+            {
+                string full = Path.GetFullPath(taggedPath);
+                if (string.Equals(full, from, PlatformPaths.Comparison))
+                    moved.Add((taggedPath, to, tags));
+                else if (full.StartsWith(from + Path.DirectorySeparatorChar, PlatformPaths.Comparison))
+                    moved.Add((taggedPath, to + full[from.Length..], tags));
+            }
+            foreach (var (oldPath, newPath, tags) in moved)
+            {
+                workspace.FileTags.Remove(oldPath);
+                workspace.FileTags[newPath] = tags;
+            }
+        }
     }
 
     /// <summary>What is open of a file or a folder that moved goes by its new path, a layout or a file by its new name.</summary>

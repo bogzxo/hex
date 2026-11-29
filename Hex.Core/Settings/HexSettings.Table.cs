@@ -139,6 +139,7 @@ internal sealed partial class HexSettings
         Number("render_sharpness", settings => settings.RenderSharpness, (settings, value) => settings.RenderSharpness = value, 0.0f, 1.0f),
         Choice("text_smoothing", settings => settings.TextSmoothing, (settings, value) => settings.TextSmoothing = value, "auto", "subpixel", "grayscale"),
         Choice("render_composition", settings => settings.RenderComposition, (settings, value) => settings.RenderComposition = value, "native_ui", "whole_frame"),
+        .. HdrRows,
         Choice("effects", settings => settings.Effects, (settings, value) => settings.Effects = value, "none", "subtle", "all"),
         Flag("effect_sparks", settings => settings.EffectSparks, (settings, value) => settings.EffectSparks = value),
         Flag("effect_motion", settings => settings.EffectMotion, (settings, value) => settings.EffectMotion = value),

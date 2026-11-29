@@ -95,6 +95,9 @@ internal sealed partial class HexDocument
     /// <summary>The picture a picture file is, shown in place of any code, null for every other file. Never saved.</summary>
     public Horizon.Graphics.Texture? Picture { get; set; }
 
+    /// <summary>Decoded linear floating-point HDR/EXR image buffer for native HDR asset tabs, null for all other files.</summary>
+    internal HdrImageBuffer? HdrImage { get; set; }
+
     /// <summary>The file a diff tab shows the changes of, null for every tab that isn't one. A diff is only looked at, never saved.</summary>
     public string? DiffOf { get; set; }
 

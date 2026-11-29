@@ -112,7 +112,9 @@ internal sealed partial class DawnScene
         float offset = sideTree.ScrollOffset;
         bool follow = !existing || !string.Equals(explorerFollowedDocument, document.Path, PlatformPaths.Comparison);
         explorerFollowedDocument = document.Path;
-        treeTitle.Text = Said("side.explorer_of", ("workspace", explorer.workspace.Name));
+        treeTitle.Text = explorerTagFilter is { } activeTag
+            ? $"{Said("side.explorer_of", ("workspace", explorer.workspace.Name))} · {HexFinderTags.NameOf(activeTag)}"
+            : Said("side.explorer_of", ("workspace", explorer.workspace.Name));
         explorer.explorerRows.Clear();
         LinkUpdateExplorerPresence(rowsOnly: true);
         solutionHeads.Clear();
@@ -141,6 +143,10 @@ internal sealed partial class DawnScene
 
         if (items.Count == 0)
             items.Add(NoteItem(Said("side_tree.no_folders"), DimColor));
+        else if (explorerTagFilter is { } activeFilter)
+        {
+            items.Insert(0, HexNotes.Link($"Filtered by {HexFinderTags.NameOf(activeFilter)} tag (click to clear)", "clear-all", compositor.Skin?.Palette.Accent, () => SetExplorerTagFilter(null)));
+        }
 
         // Every row was coloured for git and its problems as it was made (FolderItem, FileRow), coloured all over again
         // here it was the same work twice for every row of the explorer
@@ -171,7 +177,7 @@ internal sealed partial class DawnScene
 
     private UITreeItem FolderItem(ExplorerEntry entry, string? label = null)
     {
-        bool open = explorer.workspace.Expanded.Contains(entry.Path);
+        bool open = explorer.workspace.Expanded.Contains(entry.Path) || FolderHasFilteredTaggedDescendant(entry.Path);
         var item = new UITreeItem(label ?? Path.GetFileName(entry.Path.TrimEnd('\\', '/')), open ? "folder-opened" : "folder")
         {
             IconColor = FolderColor,
@@ -179,7 +185,8 @@ internal sealed partial class DawnScene
             Bold = entry.IsRoot,
             Tooltip = entry.Path,
             Expandable = true,
-            Expanded = open
+            Expanded = open,
+            StatusDots = ExplorerStatusDots(entry.Path)
         };
 
         item.Tag = new SideTag(
@@ -247,10 +254,12 @@ internal sealed partial class DawnScene
                 continue;
             if (project is not null && name is "bin" or "obj")
                 continue;
+            if (!MatchesExplorerTagFilter(directory, isFolder: true))
+                continue;
 
             // A folder with only a folder in it is one row with the other, assets/ui/flat, VS Code's compact folders
             string? label = null;
-            string shown = project is null ? Compacted(directory, Hidden, out label) : directory;
+            string shown = project is null && explorerTagFilter is null ? Compacted(directory, Hidden, out label) : directory;
             item.Add(FolderItem(new ExplorerEntry(shown, true, depth, false), label));
         }
 
@@ -260,6 +269,8 @@ internal sealed partial class DawnScene
             if (name.StartsWith("~syncthing~") || name.Contains(".sync-conflict") || explorerMade >= HexExplorer.MAX_EXPLORER_ROWS || Hidden(file, false))
                 continue;
             if (project is not null && PlatformPaths.Same(file, project))
+                continue;
+            if (!MatchesExplorerTagFilter(file, isFolder: false))
                 continue;
 
             item.Add(FileRow(file, depth));
@@ -322,7 +333,7 @@ internal sealed partial class DawnScene
         };
 
         row.Pip = openInTabs.Contains(file) ? openInTabMark : null;
-        row.StatusDots = linkExplorerPresence?.GetValueOrDefault(file);
+        row.StatusDots = ExplorerStatusDots(file);
         explorer.explorerRows.Add((file, false, row));
         explorerMade++;
         DecorateRow(row, file, false, null);

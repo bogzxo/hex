@@ -152,6 +152,13 @@ internal static partial class HexLooks
     public static bool Flush(Horizon.UI.Skinning.UISkin skin) =>
         skin.CornerRadius <= 0.0f || (skin.Theme is { } theme && theme.StartsWith("solstice", StringComparison.Ordinal));
 
+    /// <summary>
+    /// Whether a skin's window is drawn flush given whether glass is active. Liquid and frosted glass always float as
+    /// rounded islands even on Solstice colour themes, while square themes remain flush.
+    /// </summary>
+    public static bool Flush(Horizon.UI.Skinning.UISkin skin, bool glassy) =>
+        skin.CornerRadius <= 0.0f || (!glassy && Flush(skin));
+
     /// <summary>Hex's own and then the user's, in the order they were saved.</summary>
     public static List<HexLook> All(HexSettings settings) =>
         [.. BuiltIn, .. settings.Looks.Select(saved => new HexLook(saved.Name, saved.Values))];

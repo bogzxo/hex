@@ -1,5 +1,6 @@
 using System.Numerics;
 
+using Horizon.Platform;
 using Horizon.UI;
 using Horizon.UI.Components;
 
@@ -9,10 +10,14 @@ namespace Hex.Dawn;
 // is in the status bar. The edges of what's selected are Handles, zooming and panning Canvas, a double click Texts.
 internal sealed partial class HexDesigner
 {
+    // Tolerance in layout units for snapping alignment guide haptics
+    private const float ALIGN_HAPTIC_TOLERANCE = 1.0f;
+
     // Dragging a component around the canvas
     private bool pointerWasDown;
     internal bool dragging, dragMoved;
     private Vector2 dragLast;
+    private bool wasSnappedX, wasSnappedY;
 
     // Something that was selected already and pressed on, it's all that's selected if it isn't dragged
     private UIComponent? clickedSelected;
@@ -30,6 +35,7 @@ internal sealed partial class HexDesigner
         {
             pointerWasDown = pointer.Down;
             dragging = false;
+            wasSnappedX = wasSnappedY = false;
             ShowCoords(false, default);
             return;
         }
@@ -60,6 +66,7 @@ internal sealed partial class HexDesigner
         if (UpdateCanvasView(inChrome, overCanvas, pressed))
         {
             dragging = false;
+            wasSnappedX = wasSnappedY = false;
             return;
         }
 
@@ -91,6 +98,9 @@ internal sealed partial class HexDesigner
             dragging = document.Selection.Count > 0 && (hit is null || document.IsSelected(hit));
             dragMoved = false;
             dragLast = inLayout;
+            // Seed initial alignment state so pressing on an already-aligned element does not fire a spurious pulse.
+            wasSnappedX = settings.Snap > 0.0f || IsAlignedToGuide(document.Selected, horizontal: true);
+            wasSnappedY = settings.Snap > 0.0f || IsAlignedToGuide(document.Selected, horizontal: false);
         }
         else if (dragging && pointer.Down)
         {
@@ -105,11 +115,25 @@ internal sealed partial class HexDesigner
                 dragMoved = true;
                 codeDirty = true;
             }
+
+            // Fire alignment haptic feedback once per snap edge transition (never continuously while staying aligned).
+            float gridMargin = settings.Snap > 0.0f ? MathF.Min(1.5f, settings.Snap * 0.2f) : 0.0f;
+            bool snappedX = (settings.Snap > 0.0f && MathF.Abs(inLayout.X - dragLast.X) <= gridMargin)
+                || IsAlignedToGuide(document.Selected, horizontal: true);
+            bool snappedY = (settings.Snap > 0.0f && MathF.Abs(inLayout.Y - dragLast.Y) <= gridMargin)
+                || IsAlignedToGuide(document.Selected, horizontal: false);
+
+            if ((!wasSnappedX && snappedX) || (!wasSnappedY && snappedY))
+                PlatformHaptics.Perform(HapticPattern.Alignment);
+
+            wasSnappedX = snappedX;
+            wasSnappedY = snappedY;
         }
 
         if (released && dragging)
         {
             dragging = false;
+            wasSnappedX = wasSnappedY = false;
 
             if (!dragMoved && clickedSelected is { } only)
                 Select(only);
@@ -118,6 +142,52 @@ internal sealed partial class HexDesigner
             // The numbers in the inspector are from before the drag
             inspectorDirty = true;
         }
+    }
+
+    private static bool IsAlignedToGuide(UIComponent? component, bool horizontal)
+    {
+        if (component is null)
+            return false;
+
+        UIRect bounds = component.Bounds;
+        float min = horizontal ? bounds.Min.X : bounds.Min.Y;
+        float center = horizontal ? bounds.Center.X : bounds.Center.Y;
+        float max = horizontal ? bounds.Max.X : bounds.Max.Y;
+
+        if (MathF.Abs(center) <= ALIGN_HAPTIC_TOLERANCE)
+            return true;
+
+        if (component.Parent is not { } parent)
+            return false;
+
+        UIRect parentBounds = parent.Bounds;
+        float parentCenter = horizontal ? parentBounds.Center.X : parentBounds.Center.Y;
+        if (MathF.Abs(center - parentCenter) <= ALIGN_HAPTIC_TOLERANCE)
+            return true;
+
+        var siblings = parent.Children;
+        for (int i = 0; i < siblings.Count; i++)
+        {
+            UIComponent sibling = siblings[i];
+            if (ReferenceEquals(sibling, component) || !sibling.Visible)
+                continue;
+
+            UIRect other = sibling.Bounds;
+            float otherMin = horizontal ? other.Min.X : other.Min.Y;
+            float otherCenter = horizontal ? other.Center.X : other.Center.Y;
+            float otherMax = horizontal ? other.Max.X : other.Max.Y;
+
+            if (MathF.Abs(min - otherMin) <= ALIGN_HAPTIC_TOLERANCE
+                || MathF.Abs(center - otherCenter) <= ALIGN_HAPTIC_TOLERANCE
+                || MathF.Abs(max - otherMax) <= ALIGN_HAPTIC_TOLERANCE
+                || MathF.Abs(min - otherMax) <= ALIGN_HAPTIC_TOLERANCE
+                || MathF.Abs(max - otherMin) <= ALIGN_HAPTIC_TOLERANCE)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // Where the pointer was last said to be, in whole units of the layout, null for off the canvas

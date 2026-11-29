@@ -119,6 +119,8 @@ internal sealed partial class DawnScene
         chatsKept?.Flush();
         debugger?.DetachOnClose();
         extensions?.StopWatching();
+        DisposeMacNative();
+        DisposeAppearance();
         StopRemote();
         _ = linkPortMapping?.SetPort(0);
         // The llama-server Hex started goes with it, its memory and the card let go

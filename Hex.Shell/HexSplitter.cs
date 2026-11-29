@@ -14,8 +14,8 @@ namespace Hex.Shell;
 /// laid over that half made two handles on one line that lit one after the other as the pointer crossed it.
 /// <para>
 /// So the line has this and nothing else: a strip centred on it, laid over the window above both parts, that takes the
-/// press, drags the list's edge the way the list's own grip would, and lights a line on the boundary while the pointer
-/// is on it or has hold of it. The list has no grip of its own any more.
+/// press, drags the list's edge the way the list's own grip would (or invokes <see cref="OnDrag"/> for a custom split
+/// divider), and lights a line on the boundary while the pointer is on it or has hold of it.
 /// </para>
 /// </summary>
 internal sealed class HexSplitter : Panel
@@ -26,6 +26,7 @@ internal sealed class HexSplitter : Panel
     private readonly Panel line;
     private UIComponent? target, held;
     private UIResize edge;
+    private bool customActive, customDragging;
     private bool lit;
 
     // When it was last pressed, a second press soon after is a double click
@@ -50,10 +51,10 @@ internal sealed class HexSplitter : Panel
     }
 
     // There to be pressed whenever there's an edge under it, with nothing drawn of its own
-    protected override bool HitTestVisible => target is not null;
+    protected override bool HitTestVisible => target is not null || customActive;
 
     /// <summary>Whether it has hold of an edge right now.</summary>
-    public bool Dragging => held is not null;
+    public bool Dragging => held is not null || customDragging;
 
     /// <summary>Whether its line is lit, the pointer on it or holding it.</summary>
     public bool Lit => lit;
@@ -67,6 +68,15 @@ internal sealed class HexSplitter : Panel
     /// </summary>
     public Action? OnReset { get; set; }
 
+    /// <summary>Optional custom drag handler when placed without a resizable target component (e.g., split editor divider).</summary>
+    public Action<Vector2>? OnDrag { get; set; }
+
+    /// <summary>Optional callback invoked when a custom drag starts.</summary>
+    public Action? OnDragStart { get; set; }
+
+    /// <summary>Optional callback invoked when a custom drag finishes.</summary>
+    public Action? OnDragEnd { get; set; }
+
     /// <summary>
     /// Laid over the boundary for a panel's edge, or put away for no panel.
     /// </summary>
@@ -75,13 +85,32 @@ internal sealed class HexSplitter : Panel
     public void Place(UIComponent? panel, UIResize which, Vector2 boundary, float hold, float height, Vector4 accent)
     {
         // What's held is held until it's let go of, whatever the layout does under it
-        if (held is null)
+        if (held is null && !customDragging)
         {
             target = panel;
             edge = which;
+            customActive = false;
         }
 
-        bool wanted = target is not null && hold > 0.0f && height > 0.0f;
+        PlaceGeometry(target is not null && hold > 0.0f && height > 0.0f, boundary, hold, height, accent);
+    }
+
+    /// <summary>
+    /// Laid over a custom boundary driven by <see cref="OnDrag"/>, or put away when <paramref name="active"/> is false.
+    /// </summary>
+    public void Place(bool active, Vector2 boundary, float hold, float height, Vector4 accent)
+    {
+        if (held is null && !customDragging)
+        {
+            target = null;
+            customActive = active;
+        }
+
+        PlaceGeometry(customActive && hold > 0.0f && height > 0.0f, boundary, hold, height, accent);
+    }
+
+    private void PlaceGeometry(bool wanted, Vector2 boundary, float hold, float height, Vector4 accent)
+    {
         if (Visible != wanted)
             Visible = wanted;
         if (!wanted)
@@ -101,7 +130,7 @@ internal sealed class HexSplitter : Panel
             line.Position = new Vector2((hold - LINE) * 0.5f, 0.0f);
         }
 
-        bool light = IsHovered || held is not null;
+        bool light = IsHovered || Dragging;
         if (light != lit)
         {
             lit = light;
@@ -112,7 +141,7 @@ internal sealed class HexSplitter : Panel
 
     protected override void OnPointerDown(Vector2 point)
     {
-        if (target is not { } panel)
+        if (target is null && !customActive)
             return;
 
         // A second press straight after the first puts the panel back, not another drag
@@ -125,20 +154,45 @@ internal sealed class HexSplitter : Panel
         }
 
         pressed = now;
-        held = panel;
-        panel.BeginResize(edge, point);
+        if (target is { } panel)
+        {
+            held = panel;
+            panel.BeginResize(edge, point);
+        }
+        else if (customActive)
+        {
+            customDragging = true;
+            OnDragStart?.Invoke();
+        }
     }
 
     // A press that moved the edge was a drag, the next press is a press of its own and not the second of a double click
     protected override void OnPointerDrag(Vector2 point)
     {
-        if (held?.DragResize(point) == true)
+        if (held is not null)
+        {
+            if (held.DragResize(point))
+                pressed = 0;
+        }
+        else if (customDragging)
+        {
             pressed = 0;
+            OnDrag?.Invoke(point);
+        }
     }
 
     protected override void OnPointerUp(Vector2 point)
     {
-        held?.EndResize();
-        held = null;
+        if (held is not null)
+        {
+            held.EndResize();
+            held = null;
+        }
+
+        if (customDragging)
+        {
+            customDragging = false;
+            OnDragEnd?.Invoke();
+        }
     }
 }
