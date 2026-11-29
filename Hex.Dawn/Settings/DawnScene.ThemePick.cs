@@ -29,14 +29,14 @@ internal sealed partial class DawnScene
         bool kept = false, closed = false;
         string? showing = null;
 
-        // The editor in a theme for as long as the list is on it, nothing saved
+        // The editor in a theme for as long as the list is on it, nothing saved; bypass system-follow so light/dark previews are visible
         void Show(string text)
         {
             if (closed || text == showing || !byText.TryGetValue(text, out var choice))
                 return;
 
             showing = text;
-            UseEditorSkin(choice.Skin.Name, choice.Theme, save: false);
+            UseEditorSkin(choice.Skin.Name, choice.Theme, save: false, followSystem: false);
             SettingsPage?.Refresh("editor_skin");
         }
 

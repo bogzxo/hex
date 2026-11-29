@@ -18,6 +18,7 @@ namespace Hex.Shell;
 public sealed class HexActivityPill : UIComponent
 {
     private const float PILL_HEIGHT = 22.0f;
+    private const float IDLE_MIN_WIDTH = 84.0f;
     private const float MIN_WIDTH = 190.0f;
     private const float MAX_WIDTH = 280.0f;
     private const float HOVER_EXPAND = 44.0f;
@@ -26,7 +27,7 @@ public sealed class HexActivityPill : UIComponent
     private const float HOLD_SECONDS = 2.2f;
     private const float TEXT_SCALE_FACTOR = 0.88f;
     private const float LEFT_RESERVE = 26.0f;
-    private const float RIGHT_RESERVE = 12.0f;
+    private const float RIGHT_RESERVE = 14.0f;
 
     // Pre-allocated percentage labels (0%..100%) so hovering the pill while active allocates 0 bytes per frame.
     private static readonly string[] PercentLabels = BuildPercentLabels();
@@ -66,7 +67,7 @@ public sealed class HexActivityPill : UIComponent
     private UISpring opacitySpring = new(0.0f);
     private UISpring pressScaleSpring = new(1.0f);
     private float phase;
-    private float targetWidth = MIN_WIDTH;
+    private float targetWidth = IDLE_MIN_WIDTH;
     private bool wasHovered;
 
     // Cached text measurement and truncation so steady ticks allocate 0 bytes.
@@ -102,10 +103,11 @@ public sealed class HexActivityPill : UIComponent
     /// <summary>Current progress fraction in [0, 1], or negative when indeterminate.</summary>
     public float Progress => progress;
 
-    /// <summary>Computes the target pill width, expanding by +44px (up to 320px) when hovered while active.</summary>
+    /// <summary>Computes the target pill width: compact content-sized when idle, expanding when active and +44px on active hover.</summary>
     internal static float ComputeTargetWidth(float measuredLabelWidth, bool isActive, bool isHovered)
     {
-        float baseWidth = Math.Clamp(LEFT_RESERVE + measuredLabelWidth + RIGHT_RESERVE, MIN_WIDTH, MAX_WIDTH);
+        float minWidth = isActive ? MIN_WIDTH : IDLE_MIN_WIDTH;
+        float baseWidth = Math.Clamp(LEFT_RESERVE + measuredLabelWidth + RIGHT_RESERVE, minWidth, MAX_WIDTH);
         return isActive && isHovered
             ? MathF.Min(MAX_HOVER_WIDTH, baseWidth + HOVER_EXPAND)
             : baseWidth;
@@ -229,6 +231,23 @@ public sealed class HexActivityPill : UIComponent
         shownLabel = nextLabel;
         shownDetail = nextDetail;
 
+        if (Module?.Compositor.Skin is { } skin)
+        {
+            float scale = skin.TextScale * TEXT_SCALE_FACTOR;
+            if (!ReferenceEquals(measuredLabel, shownLabel) || !ReferenceEquals(measuredFont, skin.Font) || measuredScale != scale)
+            {
+                measuredLabel = shownLabel;
+                measuredFont = skin.Font;
+                measuredScale = scale;
+                measuredWidth = shownLabel.Length > 0 ? skin.Font.Measure(shownLabel, scale, markup: false).X : 0.0f;
+            }
+            targetWidth = ComputeTargetWidth(measuredWidth, active, IsHovered);
+        }
+        else if (!active)
+        {
+            targetWidth = ComputeTargetWidth(measuredWidth, isActive: false, isHovered: false);
+        }
+
         float speed = MotionSpeed;
         bool animate = speed > 0.0f && UIDrawList.Motion;
 
@@ -244,7 +263,7 @@ public sealed class HexActivityPill : UIComponent
                 }
                 else
                 {
-                    widthSpring.Snap(MIN_WIDTH * 0.72f);
+                    widthSpring.Snap(targetWidth * 0.72f);
                     opacitySpring.Snap(0.0f);
                 }
             }
@@ -273,7 +292,7 @@ public sealed class HexActivityPill : UIComponent
             }
             else if (Visible)
             {
-                widthSpring.SetTarget(MIN_WIDTH * 0.72f);
+                widthSpring.SetTarget(targetWidth * 0.72f);
                 opacitySpring.SetTarget(0.0f);
             }
         }
@@ -397,7 +416,8 @@ public sealed class HexActivityPill : UIComponent
         if ((active || attention || holdRemaining > 0.0f || Expanded) && MathF.Abs(widthSpring.Target - targetWidth) > 0.5f)
             widthSpring.SetTarget(targetWidth);
 
-        float width = widthSpring.Value > 1.0f ? Math.Clamp(widthSpring.Value, MIN_WIDTH * 0.65f, MAX_HOVER_WIDTH) : targetWidth;
+        float floorWidth = IDLE_MIN_WIDTH * 0.65f;
+        float width = widthSpring.Value > 1.0f ? Math.Clamp(widthSpring.Value, floorWidth, MAX_HOVER_WIDTH) : targetWidth;
         return new Vector2(MathF.Round(width), PILL_HEIGHT);
     }
 

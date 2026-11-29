@@ -75,7 +75,7 @@ internal sealed partial class HexDocument
     /// as, which a change to the layout writes again, and which goes back into the layout when it is applied (see
     /// <see cref="CodeEdited"/>). Every document has its own, so its undo history goes with it.
     /// </summary>
-    public CodeEditor Editor { get; } = new() { Fill = UIFill.Both };
+    public CodeEditor Editor { get; }
 
     /// <summary>Whether the file had its lines ended with \r\n, which saving keeps. The code itself is always \n.</summary>
     public bool CrLf { get; set; }
@@ -201,10 +201,11 @@ internal sealed partial class HexDocument
     /// <summary>How many changes there are to undo.</summary>
     public int UndoCount => undone.Count;
 
-    public HexDocument(string name, UIModule module)
+    public HexDocument(string name, UIModule module, CodeEditor? editor = null)
     {
         Name = name;
         Module = module;
+        Editor = editor ?? new CodeEditor { Fill = UIFill.Both };
 
         // A layout that is being edited is looked at, not used. Clicking a button in it selects the button.
         Module.Interactive = false;

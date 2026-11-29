@@ -4999,7 +4999,7 @@ local_ai_picker: {
     noon: {
         command: "View: Show Agents",
         fleet: "Agents",
-        fleet_empty: "No agents yet. Ask one in the middle, and the agents it starts show up here under it.",
+        fleet_empty: "Start a chat in the middle, and any agents it spawns show up here under it.",
         summary: "{agents} agents · {running} running · ${cost} · {mail} unread",
         summary_one: "1 agent · {running} running · ${cost} · {mail} unread",
         context: "Details",

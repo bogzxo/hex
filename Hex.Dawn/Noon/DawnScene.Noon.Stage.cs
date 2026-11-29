@@ -74,7 +74,7 @@ internal sealed partial class DawnScene
                 count.Position = new Vector2(button.Padding.Left + words + TAB_COUNT_GAP, 0);
                 label += badge + TAB_COUNT_GAP;
             }
-            float hint = TAB_GAP + skin.Font.Measure(STAGE_KEYS[i], noonTabKeys[i].TextScale).X + 8.0f;
+            float hint = TAB_GAP + skin.Font.Measure(UIShortcutText.Shown(STAGE_KEYS[i]), noonTabKeys[i].TextScale).X + 8.0f;
             compact[i] = MathF.Max(TAB_MIN, MathF.Ceiling(label));
             expanded[i] = MathF.Max(TAB_MIN, MathF.Ceiling(label + hint));
             withKeys += expanded[i];
@@ -134,11 +134,12 @@ internal sealed partial class DawnScene
         noonFleetBack = noonTabs.Add(new Button
         {
             Icon = "layout-sidebar-left", Style = "button_flat", Size = new Vector2(30, 26), Animated = false, Visible = false,
-            Tooltip = Said("noon.fleet_show", ("key", FLEET_KEY)), OnPressed = () => ShowFleet(true)
+            Tooltip = Said("noon.fleet_show", ("key", UIShortcutText.Shown(FLEET_KEY))), OnPressed = () => ShowFleet(true)
         });
         foreach (NoonStage stage in Enum.GetValues<NoonStage>())
         {
             NoonStage shown = stage;
+            string shownKey = UIShortcutText.Shown(STAGE_KEYS[(int)stage]);
             // The key dim at the tab's right, over the button so a press still lands on it, the keys were only in tooltips
             var tab = noonTabs.Add(new Panel { Size = new Vector2(TAB_MIN, 26), Color = Vector4.Zero });
             noonTabPanels[(int)stage] = tab;
@@ -146,13 +147,13 @@ internal sealed partial class DawnScene
             {
                 Icon = StageIcon(stage), Label = TabLabel(stage), Style = "button_flat", Fill = UIFill.Both, Align = Origin.Left,
                 LabelScale = 0.13f, Animated = false, Padding = new UIEdges(8, 0, 8, 0),
-                Tooltip = Said("noon.stage_tip", ("name", Said($"noon.stage_{stage.ToString().ToLowerInvariant()}")), ("key", STAGE_KEYS[(int)stage])),
+                Tooltip = Said("noon.stage_tip", ("name", Said($"noon.stage_{stage.ToString().ToLowerInvariant()}")), ("key", shownKey)),
                 OnPressed = () => ShowStage(shown)
             });
             noonTabCounts[(int)stage] = tab.Add(new Badge { Anchor = Origin.Left, Pivot = Origin.Left, TextScale = TAB_COUNT_SCALE, Visible = false });
             noonTabKeys[(int)stage] = tab.Add(new Label
             {
-                Text = UIRichText.Literal(STAGE_KEYS[(int)stage]), TextScale = 0.11f, Dim = true, Anchor = Origin.Right, Pivot = Origin.Right, Position = new Vector2(-8, 0)
+                Text = UIRichText.Literal(shownKey), TextScale = 0.11f, Dim = true, Anchor = Origin.Right, Pivot = Origin.Right, Position = new Vector2(-8, 0)
             });
             // The selected tab's mark, an accent line under it besides its fill
             noonTabLines[(int)stage] = tab.Add(new Panel { Anchor = Origin.Bottom, Pivot = Origin.Bottom, Size = new Vector2(TAB_MIN, 2), Radius = 1, Visible = false });
@@ -348,7 +349,7 @@ internal sealed partial class DawnScene
         var buttons = rows.Add(new StackPanel { Direction = UIDirection.Horizontal, Spacing = 6, Size = new Vector2(0, 28) });
         if (also is var (label, mark, then))
             buttons.Add(new Button { Label = label, Icon = mark, Primary = true, Size = new Vector2(MathF.Ceiling(label.Length * 6.6f) + 40, 26), LabelScale = 0.125f, Animated = false, OnPressed = then });
-        string back = $"{Said("noon.stage_back")} ({STAGE_KEYS[(int)NoonStage.Chat]})";
+        string back = $"{Said("noon.stage_back")} ({UIShortcutText.Shown(STAGE_KEYS[(int)NoonStage.Chat])})";
         buttons.Add(new Button { Label = back, Icon = "comment-discussion", Size = new Vector2(MathF.Ceiling(back.Length * 6.6f) + 40, 26), LabelScale = 0.125f, Animated = false, OnPressed = () => ShowStage(NoonStage.Chat) });
     }
 
@@ -458,6 +459,6 @@ internal sealed partial class DawnScene
 
     // Allow and Deny for a request, saying their keys when they're the ones the keys answer
     private (string Allow, string Deny) DecideLabels(HexAgentEntry request) => KeyedRequest()?.Request == request
-        ? (Said("noon.allow_key", ("key", ALLOW_KEY)), Said("noon.deny_key", ("key", DENY_KEY)))
+        ? (Said("noon.allow_key", ("key", UIShortcutText.Shown(ALLOW_KEY))), Said("noon.deny_key", ("key", UIShortcutText.Shown(DENY_KEY))))
         : (Said("agents_panel.allow"), Said("agents_panel.deny"));
 }

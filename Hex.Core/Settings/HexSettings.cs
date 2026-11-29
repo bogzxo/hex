@@ -95,7 +95,7 @@ internal sealed partial class HexSettings
     /// Whether the editor follows the system's light or dark appearance (a Mac's) and its accent colour, see
     /// HexAppearance. On by default on a Mac and off elsewhere (<see cref="ThemeFollowSystemDefault"/>), and a settings file
     /// that was there before the key existed has it written as off once (<see cref="PinFollowSystem"/>), so what a person already
-    /// has is never changed under them. The theme picked stays <see cref="EditorTheme"/>, following only changes which one is shown.
+    /// has is never changed under them. An explicit look or theme pick turns this off so the chosen theme takes effect.
     /// </summary>
     public bool ThemeFollowSystem = ThemeFollowSystemDefault(OperatingSystem.IsMacOS());
 

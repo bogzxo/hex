@@ -194,12 +194,16 @@ internal static partial class HexLooks
 
     /// <summary>
     /// A look's values put into the settings, its themes as well (the editor's skin and theme into the settings, Dusk's
-    /// is the mode's to put in force, see <see cref="TerminalTheme"/>). Nothing is kept or put on screen, that's the mode's.
+    /// is the mode's to put in force, see <see cref="TerminalTheme"/>). When the look carries an editor theme of its own,
+    /// following the system appearance is turned off so an explicit pick is shown immediately instead of being overridden.
+    /// Nothing is kept or put on screen, that's the mode's.
     /// </summary>
     public static void Apply(HexLook look, HexSettings settings)
     {
         foreach (var (key, value) in look.Values)
             Set(settings, key, value);
+        if (HasEditorTheme(look))
+            settings.ThemeFollowSystem = false;
         settings.Look = look.Name;
     }
 

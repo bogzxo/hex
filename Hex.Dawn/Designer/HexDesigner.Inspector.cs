@@ -89,6 +89,7 @@ internal sealed partial class HexDesigner
     {
         var box = Editor(EditorTemplate.Text, into).Get<TextBox>("box");
         box.Text = document.NameOf(selected);
+        box.Placeholder = "Component name";
         box.MaxLength = 32;
         box.Size = box.Size with { X = EditorWidth };
         box.OnChanged = text =>
@@ -203,6 +204,29 @@ internal sealed partial class HexDesigner
     // The menu of art that was opened last, for the self-test to find its tiles
     internal ArtPicker? artPicker;
 
+    /// <summary>Formats an internal snake_case property key into sentence-case display text (e.g. "slide_time" -> "Slide time").</summary>
+    internal static string FormatPropertyLabel(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+            return name;
+
+        string spaced = name.Replace('_', ' ');
+        return char.ToUpperInvariant(spaced[0]) + spaced[1..];
+    }
+
+    private static string PlaceholderFor(string name) => name switch
+    {
+        "name" => "Component name",
+        "tooltip" => "Hover tip",
+        "layer" => "Default",
+        "style" or "background" or "region" or "handle" => "Skin default",
+        "icon" or "icon_file" or "image" => "None",
+        "template" or "file" => "Path to .hor",
+        "text" or "label" or "title" => "Empty",
+        "placeholder" => "Hint text",
+        _ => "None"
+    };
+
     /// <summary>
     /// Helper method to add a row for a property, the row out of the inspector's template and its editor made inside of
     /// the room it leaves for one. A property with nothing to edit it with gets no row.
@@ -212,7 +236,7 @@ internal sealed partial class HexDesigner
         var row = layout.Item(inspector, section);
 
         var caption = row.Get<Label>("caption");
-        caption.Text = name.Replace('_', ' ');
+        caption.Text = FormatPropertyLabel(name);
         caption.Size = caption.Size with { X = CaptionWidth };
 
         var room = row.Get<StackPanel>("editor");
@@ -243,7 +267,10 @@ internal sealed partial class HexDesigner
         var shownSections = new HashSet<UIComponent>();
         foreach (var (name, (row, section)) in inspectorRows)
         {
-            row.Visible = text.Length == 0 || name.Replace('_', ' ').Contains(text, StringComparison.OrdinalIgnoreCase) || name.Contains(text, StringComparison.OrdinalIgnoreCase);
+            row.Visible = text.Length == 0
+                || name.Replace('_', ' ').Contains(text, StringComparison.OrdinalIgnoreCase)
+                || name.Contains(text, StringComparison.OrdinalIgnoreCase)
+                || FormatPropertyLabel(name).Contains(text, StringComparison.OrdinalIgnoreCase);
             if (row.Visible)
                 shownSections.Add(section);
         }
@@ -323,6 +350,7 @@ internal sealed partial class HexDesigner
             {
                 var box = Editor(EditorTemplate.Text, into).Get<TextBox>("box");
                 box.Text = text.Value;
+                box.Placeholder = PlaceholderFor(name);
                 box.Size = box.Size with { X = EditorWidth };
 
                 // A quote can't be written into a script, so one never gets as far as the component

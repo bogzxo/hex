@@ -41,14 +41,22 @@ internal sealed partial class DawnScene
     /// <summary>The view over the side tree, made the first time search is shown, and shown only on search.</summary>
     private void PlaceSearchView(bool shown)
     {
+        bool built = false;
         if (searchView is null)
         {
             if (!shown)
                 return;
             BuildSearchView();
+            built = true;
         }
 
+        bool changed = built || searchView!.Visible != shown;
         searchView!.Visible = shown;
+        if (changed)
+        {
+            hasChromeFit = false;
+            FitChrome();
+        }
     }
 
     private void BuildSearchView()
@@ -126,6 +134,8 @@ internal sealed partial class DawnScene
         }
 
         FocusSearchBox();
+        hasChromeFit = false;
+        FitChrome();
     }
 
     private void FocusSearchBox()
@@ -136,15 +146,27 @@ internal sealed partial class DawnScene
 
     private void ShowSearchReplace(bool shown)
     {
+        bool changed = searchReplaceRow.Visible != shown;
         searchReplaceRow.Visible = shown;
         searchExpand.Icon = shown ? "chevron-down" : "chevron-right";
         treeDirty |= Side == HexSide.Search;
+        if (changed)
+        {
+            hasChromeFit = false;
+            FitChrome();
+        }
     }
 
     private void ShowSearchScope(bool shown)
     {
+        bool changed = searchScope.Visible != shown;
         searchScope.Visible = shown;
         searchMore.Selected = shown;
+        if (changed)
+        {
+            hasChromeFit = false;
+            FitChrome();
+        }
     }
 
     // A toggle of the view's is the find bar's as well, the bar's buttons and what it lights in the code go along
@@ -253,7 +275,14 @@ internal sealed partial class DawnScene
             : results is null || ResultsTreeShown ? string.Empty
             : results.Count == 0 ? Said("search.none")
             : Said("search.summary", ("results", HexText.Count("result", results.Count)), ("files", HexText.Count("file", ResultFiles(results))));
-        searchMessage.Visible = searchMessage.Text.Length > 0;
+        bool nextVisible = searchMessage.Text.Length > 0;
+        bool changed = searchMessage.Visible != nextVisible;
+        searchMessage.Visible = nextVisible;
+        if (changed)
+        {
+            hasChromeFit = false;
+            FitChrome();
+        }
     }
 
     private static int ResultFiles(List<HexResult> found) => found.Select(result => result.Path).Distinct(PlatformPaths.Comparer).Count();

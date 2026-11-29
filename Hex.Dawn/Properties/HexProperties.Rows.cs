@@ -78,7 +78,7 @@ internal sealed partial class HexProperties
         // Several have how many they are in the head and no name of their own to change, and the folder they share is
         // said as that rather than as a path of theirs
         if (one)
-            rows.Add(new UISetting(NAME, Said(NAME), UIFormKind.Text, Said("name_help_rename"), group));
+            rows.Add(new UISetting(NAME, Said(NAME), UIFormKind.Text, Said("name_help_rename"), group, Placeholder: Said(NAME)));
         rows.Add(one ? ReadOnly(PATH, group, "path_help") : new UISetting(PATH, Said("common_folder"), UIFormKind.Text, Said("paths_help"), group, ReadOnly: true));
         rows.Add(ReadOnly(SIZE, group, "size_help"));
 

@@ -20,6 +20,7 @@ internal sealed partial class DawnScene
     private bool languageStarting;
 
     private StatusItem caretItem = null!, selectionItem = null!, indentItem = null!, endingsItem = null!, languageItem = null!;
+    private StatusItem imageStatusItem = null!;
     private StatusItem coordsItem = null!, componentsItem = null!, zoomItem = null!, skinItem = null!, screenItem = null!;
     private StatusItem codeZoomItem = null!, runningItem = null!, setupItem = null!;
 
@@ -47,6 +48,7 @@ internal sealed partial class DawnScene
 
     // What the items were last written from, so a number is only made into text when it changes
     private (int Line, int Column, int Selected, int Version)? caretShown;
+    private (Horizon.Graphics.Texture? Picture, HdrImageBuffer? Hdr, string? Path) imageStatusShown;
     private (int Errors, int Warnings)? problemsShown;
     private (int Count, int Selected)? componentsShown;
     private float zoomShown = -1.0f;
@@ -59,8 +61,10 @@ internal sealed partial class DawnScene
         statusBar = layout.Get<StatusBar>("status_bar");
         BuildBranchItem();
 
-        // The plain welcome is over an empty layout nobody opened, it isn't HIDL at Ln 1, Col 1 to anybody looking at it
-        bool Code() => !LayoutTools && document.Picture is null && !plainShown;
+        // The plain welcome is over an empty layout nobody opened, it isn't HIDL at Ln 1, Col 1 to anybody looking at it;
+        // neither is an SDR or HDR picture tab
+        bool Picture() => !LayoutTools && (document.Picture is not null || document.HdrImage is not null);
+        bool Code() => !LayoutTools && !Picture() && !plainShown;
         bool Design() => LayoutTools;
 
         problemsItem = statusBar.Add("$(error) 0  $(warning) 0", pressed: () => ShowPanel(PROBLEMS_PAGE), tooltip: Said("status_bar.problems_tip"));
@@ -99,8 +103,10 @@ internal sealed partial class DawnScene
         setupItem.IsVisible = () => Code() && setupItemFor is not null;
         languageItem = statusBar.Add("HIDL", right: true, pressed: ChangeLanguageMode, tooltip: Said("language_mode.status_tip"));
         languageItem.IsVisible = Code;
+        imageStatusItem = statusBar.Add(string.Empty, right: true);
+        imageStatusItem.IsVisible = Picture;
         codeZoomItem = statusBar.Add(string.Empty, right: true, pressed: () => ZoomCode(0.0f), tooltip: Said("status_bar.code_zoom_tip"));
-        codeZoomItem.IsVisible = () => !LayoutTools && settings.CodeZoom != 1.0f;
+        codeZoomItem.IsVisible = () => Code() && settings.CodeZoom != 1.0f;
 
         coordsItem = statusBar.Add(string.Empty, right: true, tooltip: Said("status_bar.coords_tip"));
         coordsItem.IsVisible = Design;
@@ -176,6 +182,27 @@ internal sealed partial class DawnScene
 
         if (!LayoutTools)
         {
+            if (document.Picture is not null || document.HdrImage is not null)
+            {
+                var pictureKey = (document.Picture, document.HdrImage, document.Path);
+                if (imageStatusShown != pictureKey)
+                {
+                    imageStatusShown = pictureKey;
+                    if (document.HdrImage is { } hdr)
+                    {
+                        imageStatusItem.Text = $"$(file-media) {hdr.FormatLabel} · {hdr.Width} × {hdr.Height}";
+                    }
+                    else if (document.Picture is { } pic)
+                    {
+                        string format = document.Path is { Length: > 0 } path ? Path.GetExtension(path).TrimStart('.').ToUpperInvariant() : string.Empty;
+                        imageStatusItem.Text = format.Length > 0
+                            ? $"$(file-media) {format} · {pic.Width} × {pic.Height}"
+                            : $"$(file-media) {pic.Width} × {pic.Height}";
+                    }
+                }
+                return;
+            }
+
             UITextPosition caret = code.Document.Caret;
             int selected = code.Document.HasSelection ? code.Document.SelectedLength : 0;
             if (caretShown != (caret.Line, caret.Column, selected, code.Document.Version))

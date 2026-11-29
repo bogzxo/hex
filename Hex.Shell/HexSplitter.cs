@@ -138,7 +138,8 @@ internal sealed class HexSplitter : Panel
 
         bool light = IsHovered || Dragging;
         Vector4? wantedRest = rest is { W: > 0.0f } ? rest : null;
-        if (light != lit || wantedRest != restColour || resized)
+        Vector4 litColour = accent with { W = 0.85f };
+        if (light != lit || wantedRest != restColour || resized || (light && line.Color != litColour))
         {
             lit = light;
             restColour = wantedRest;
@@ -147,7 +148,7 @@ internal sealed class HexSplitter : Panel
                 line.Visible = true;
                 line.Size = new Vector2(LINE, placedHeight);
                 line.Position = new Vector2((placedHold - LINE) * 0.5f, 0.0f);
-                line.Color = accent with { W = 0.85f };
+                line.Color = litColour;
             }
             else if (wantedRest is { } seam)
             {

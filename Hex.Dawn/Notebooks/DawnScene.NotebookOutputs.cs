@@ -285,6 +285,8 @@ internal sealed partial class DawnScene
         var strip = new NotebookOutputStrip
         {
             Error = true,
+            // Match OutputText's left text inset (Padding.Left 6 + CodeEditor TEXT_PAD 4) so error header aligns with traceback lines
+            Padding = new UIEdges(10.0f, 0.0f, 6.0f, 0.0f),
             Said = new Label
             {
                 Text = UIRichText.Literal(value.Length > 0 ? $"{name}: {value}" : name),
@@ -525,7 +527,7 @@ internal sealed class NotebookOutputStrip : StackPanel
             buttons += child.Size.X + Spacing;
         }
 
-        Said.Size = Said.Size with { X = MathF.Max(80.0f, width - buttons - 4.0f) };
+        Said.Size = Said.Size with { X = MathF.Max(80.0f, width - Padding.Total.X - buttons - 4.0f) };
         Size = Size with { X = width };
     }
 }

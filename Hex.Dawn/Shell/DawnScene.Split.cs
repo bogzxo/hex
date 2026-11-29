@@ -31,6 +31,10 @@ internal sealed partial class DawnScene
 
     private bool Split => splitLeft is not null && splitRight is not null;
 
+    /// <summary>Only editable code/text tabs (never pictures, HDR assets, or merge views) participate in split editors.</summary>
+    private static bool CanSplit(HexDocument doc) =>
+        doc.IsText && doc.Picture is null && doc.HdrImage is null && doc.Merge is null;
+
     /// <summary>Current horizontal share given to the left split editor (0.25 to 0.75, default 0.5).</summary>
     internal float SplitShare => splitShare;
 
@@ -49,8 +53,16 @@ internal sealed partial class DawnScene
             return;
         }
 
-        HexDocument? other = documents.LastOrDefault(open => open != document && open.IsText && open.Path is not null);
-        if (other is null || !document.IsText)
+        if (!CanSplit(document))
+        {
+            Say(document.Picture is not null || document.HdrImage is not null
+                ? "Only code files can be split side by side."
+                : Said("split.needs_other"), error: true);
+            return;
+        }
+
+        HexDocument? other = documents.LastOrDefault(open => open != document && CanSplit(open) && open.Path is not null);
+        if (other is null)
         {
             Say(Said("split.needs_other"), error: true);
             return;
@@ -65,8 +77,15 @@ internal sealed partial class DawnScene
     /// <summary>A file opened in the side that isn't on screen, the middle split for it first if it wasn't.</summary>
     private void OpenToSide(HexDocument opened)
     {
-        if (!opened.IsText || opened == document || opened.Merge is not null || document.Merge is not null)
+        if (opened == document || opened.Merge is not null || document.Merge is not null)
             return;
+
+        if (!CanSplit(opened) || !CanSplit(document))
+        {
+            if (opened.Picture is not null || opened.HdrImage is not null || document.Picture is not null || document.HdrImage is not null)
+                Say("Only code files can be split side by side.", error: true);
+            return;
+        }
 
         HexDocument here = document;
         if (!Split)
@@ -99,15 +118,19 @@ internal sealed partial class DawnScene
     /// </summary>
     private void SplitFollows(HexDocument was, HexDocument shown)
     {
-        if (!Split || shown == splitLeft || shown == splitRight)
+        if (!Split)
             return;
 
-        if (!shown.IsText || shown.Merge is not null || !documents.Contains(splitLeft!) || !documents.Contains(splitRight!))
+        if (!CanSplit(shown) || !documents.Contains(splitLeft!) || !documents.Contains(splitRight!)
+            || !CanSplit(splitLeft!) || !CanSplit(splitRight!))
         {
             splitLeft = splitRight = null;
             splitDivider?.Place(false, default, 0.0f, 0.0f, Vector4.Zero);
             return;
         }
+
+        if (shown == splitLeft || shown == splitRight)
+            return;
 
         if (was == splitLeft)
             splitLeft = shown;
@@ -118,6 +141,7 @@ internal sealed partial class DawnScene
     /// <summary>The editors in the code panel, the one on screen alone filling it, or the two of a split side by side.</summary>
     private void PlaceEditors()
     {
+        codeScroll.Clip = true;
         foreach (var child in codeScroll.Children.ToArray())
         {
             if (child is CodeEditor)
@@ -136,6 +160,8 @@ internal sealed partial class DawnScene
             splitDivider?.Place(false, default, 0.0f, 0.0f, Vector4.Zero);
             document.Editor.Fill = UIFill.Both;
             document.Editor.Anchor = Origin.Center;
+            document.Editor.Pivot = Origin.Center;
+            document.Editor.Position = Vector2.Zero;
             codeScroll.Add(document.Editor);
             return;
         }
@@ -144,6 +170,8 @@ internal sealed partial class DawnScene
         {
             side.Editor.Fill = UIFill.Vertical;
             side.Editor.Anchor = anchor;
+            side.Editor.Pivot = anchor;
+            side.Editor.Position = Vector2.Zero;
             codeScroll.Add(side.Editor);
         }
 
@@ -171,7 +199,7 @@ internal sealed partial class DawnScene
     private void PlaceSplitDivider()
     {
         UIRect window = chrome.Root.Bounds;
-        bool active = Split && !LayoutTools && body.Visible && !window.IsEmpty && !codeScroll.Bounds.IsEmpty
+        bool active = Split && !LayoutTools && body.Visible && codeScroll.Visible && !window.IsEmpty && !codeScroll.Bounds.IsEmpty
             && document.Merge is null && compositor.Skin is not null;
 
         if (!active)
@@ -195,9 +223,13 @@ internal sealed partial class DawnScene
 
         UIRect area = codeScroll.Bounds;
         float available = MathF.Max(1.0f, area.Width - SPLIT_GAP);
-        float boundaryX = area.Min.X + available * splitShare + SPLIT_GAP * 0.5f - window.Min.X;
+        float boundaryX = !splitLeft!.Editor.Bounds.IsEmpty
+            ? splitLeft.Editor.Bounds.Max.X + SPLIT_GAP * 0.5f - window.Min.X
+            : area.Min.X + available * splitShare + SPLIT_GAP * 0.5f - window.Min.X;
         float boundaryY = window.Max.Y - area.Max.Y;
-        splitDivider.Place(true, new Vector2(boundaryX, boundaryY), GRIP_HOLD, area.Height, compositor.Skin!.AccentColor);
+        var skin = compositor.Skin!;
+        Vector4 restSeam = ApplyContrastOutline(skin.BorderColor, skin.TextColor, OsIncreaseContrast);
+        splitDivider.Place(true, new Vector2(boundaryX, boundaryY), GRIP_HOLD, area.Height, skin.AccentColor, rest: restSeam);
     }
 
     private void DragSplitDivider(Vector2 point)
@@ -245,7 +277,7 @@ internal sealed partial class DawnScene
             return;
         }
 
-        if (!documents.Contains(splitLeft!) || !documents.Contains(splitRight!))
+        if (!documents.Contains(splitLeft!) || !documents.Contains(splitRight!) || !CanSplit(splitLeft!) || !CanSplit(splitRight!))
         {
             HexDocument? leftDoc = documents.Contains(splitLeft!) ? splitLeft : documents.Contains(splitRight!) ? splitRight : null;
             Unsplit();

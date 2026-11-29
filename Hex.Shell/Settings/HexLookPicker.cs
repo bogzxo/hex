@@ -186,7 +186,9 @@ internal sealed class HexLookPicker : StackPanel
     /// </summary>
     private sealed class LookCards(HexLookPicker picker, float width) : UIComponent
     {
-        private const float CARD_WIDTH = 140.0f, PICTURE = 84.0f, NAME = 22.0f, ABOUT = 18.0f, GAP = 12.0f, ROUND = 12.0f;
+        private const float CARD_WIDTH = 140.0f, PICTURE = 84.0f, NAME = 22.0f, ABOUT = 32.0f, GAP = 12.0f, ROUND = 12.0f;
+
+        private readonly List<(int Start, int Length)> wrapLines = [];
 
         private float CardHeight => PICTURE + NAME + ABOUT + 6.0f;
 
@@ -272,7 +274,7 @@ internal sealed class HexLookPicker : StackPanel
             }
         }
 
-        private static void PaintCard(UIDrawList list, UISkin skin, UIRect card, HexLook? look, UIGlass? glass, bool picked, bool over)
+        private void PaintCard(UIDrawList list, UISkin skin, UIRect card, HexLook? look, UIGlass? glass, bool picked, bool over)
         {
             UIPalette palette = skin.Palette;
             UIPalette preview = PreviewPalette(look, skin);
@@ -333,12 +335,55 @@ internal sealed class HexLookPicker : StackPanel
             list.RoundOutline(picture.Shrink(new UIEdges(-3.0f)), ROUND + 3.0f, 2.0f, palette.Accent with { W = picked ? 1.0f : 0.0f });
             list.RoundOutline(picture, ROUND, 1.0f, picked ? palette.Border with { W = 0.0f } : over ? ink with { W = 0.35f } : palette.Border);
 
-            // Its name and a line about it
+            // Its name and up to two wrapped lines about it, strictly clipped inside the card so descriptions never collide.
             float scale = skin.TextScale;
-            var name = new UIRect(new Vector2(card.Min.X + 2.0f, picture.Min.Y - 6.0f - NAME), new Vector2(card.Max.X, picture.Min.Y - 6.0f));
-            list.Text(look?.Name ?? HexText.Get("looks.custom"), name, Origin.Left, scale, picked ? ink : ink with { W = ink.W * 0.85f }, markup: false);
-            var about = new UIRect(new Vector2(card.Min.X + 2.0f, name.Min.Y - ABOUT), new Vector2(card.Max.X, name.Min.Y));
-            list.Text(About(look), about, Origin.Left, scale * 0.85f, palette.DimText, markup: false);
+            float aboutScale = scale * 0.85f;
+            float textLeft = card.Min.X + 2.0f;
+            float textRight = card.Max.X - 2.0f;
+            float textWidth = MathF.Max(16.0f, textRight - textLeft);
+
+            var textClip = new UIRect(new Vector2(card.Min.X, card.Min.Y - 2.0f), new Vector2(card.Max.X, picture.Min.Y));
+            list.PushClip(textClip);
+
+            string title = FitLine(skin.Font, look?.Name ?? HexText.Get("looks.custom"), scale, textWidth);
+            var name = new UIRect(new Vector2(textLeft, picture.Min.Y - 6.0f - NAME), new Vector2(textRight, picture.Min.Y - 6.0f));
+            list.Text(title, name, Origin.Left, scale, picked ? ink : ink with { W = ink.W * 0.85f }, markup: false);
+
+            string aboutText = About(look);
+            wrapLines.Clear();
+            skin.Font.Wrap(aboutText, aboutScale, textWidth, wrapLines, markup: false);
+            float lineHeight = MathF.Ceiling(skin.Font.LineHeight * aboutScale * 1.15f);
+            int linesShown = Math.Min(2, wrapLines.Count);
+            for (int line = 0; line < linesShown; line++)
+            {
+                var (start, length) = wrapLines[line];
+                string segment = line == 1 && wrapLines.Count > 2
+                    ? FitLine(skin.Font, aboutText[start..].Trim(), aboutScale, textWidth)
+                    : aboutText.Substring(start, length).Trim();
+                float lineTop = name.Min.Y - line * lineHeight;
+                var lineRect = new UIRect(new Vector2(textLeft, lineTop - lineHeight), new Vector2(textRight, lineTop));
+                list.Text(segment, lineRect, Origin.Left, aboutScale, palette.DimText, markup: false);
+            }
+
+            list.PopClip();
+        }
+
+        private static string FitLine(UIFont font, string text, float scale, float room)
+        {
+            if (text.Length == 0 || font.Measure(text, scale, markup: false).X <= room)
+                return text;
+
+            float dots = font.Measure("…", scale, markup: false).X;
+            if (room <= dots)
+                return string.Empty;
+
+            int length = text.Length;
+            while (length > 0 && font.Measure(text.AsSpan(0, length), scale, markup: false).X > room - dots)
+                length--;
+            if (length > 0 && char.IsHighSurrogate(text[length - 1]))
+                length--;
+
+            return length > 0 ? text[..length].TrimEnd() + "…" : string.Empty;
         }
 
         // A bloom of light in the picture, where as a share of it, how far as a share of its width

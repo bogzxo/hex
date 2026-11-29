@@ -1,9 +1,11 @@
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 
 using Horizon.Content;
 using Horizon.Core.Platform;
+using Horizon.UI;
 
 namespace Hex.Shell;
 
@@ -17,7 +19,7 @@ namespace Hex.Shell;
 /// Say(HexText.Get("files.saved", ("file", name)));
 /// </code>
 /// </summary>
-public static class HexText
+public static partial class HexText
 {
     /// <summary>The file of texts, from the program's folder.</summary>
     public const string FILE = "Assets/hex/localisation/en-gb.hor";
@@ -276,8 +278,31 @@ public static class HexText
         foreach (var (name, value) in filled)
             text = text.Replace("{" + name + "}", value);
 
-        return text;
+        return FormatShortcuts(text, Horizon.Input.Keyboard.PrimaryIsCommand);
     }
+
+    /// <summary>
+    /// Formats inline shortcut tokens written in canonical Ctrl+/Alt+/Shift+ form as macOS glyphs when <paramref name="mac"/>
+    /// is true, leaving Windows and Linux text completely untouched.
+    /// </summary>
+    public static string FormatShortcuts(string text, bool mac)
+    {
+        if (!mac || text.Length == 0 || !text.Contains('+'))
+            return text;
+
+        return ShortcutTokenRegex().Replace(text, static match =>
+        {
+            string value = match.Value;
+            if (value.EndsWith("/Down", StringComparison.Ordinal))
+                return UIShortcutText.Shown(value[..^5], mac: true) + "/↓";
+            if (value.EndsWith("/Right", StringComparison.Ordinal))
+                return UIShortcutText.Shown(value[..^6], mac: true) + "/→";
+            return UIShortcutText.Shown(value, mac: true);
+        });
+    }
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9+])(?:(?:RawCtrl|Ctrl|Alt|Shift)\+)+(?:Up/Down|Left/Right|F1[0-2]|F[1-9]|PageUp|PageDown|Backspace|Delete|Del|Enter|Return|Escape|Esc|Space|Tab|Home|End|Left|Right|Up|Down|Click|click|Mouse|arrows|[A-Za-z0-9](?![A-Za-z0-9])|[\\\[\]`'=\-+;/,.])", RegexOptions.CultureInvariant)]
+    private static partial Regex ShortcutTokenRegex();
 
     /// <summary>
     /// So many of something, said right whether it's one or more, "1 file", "3 files", by the counts' keys (file, line,

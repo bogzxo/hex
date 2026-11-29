@@ -158,7 +158,7 @@ internal sealed partial class DawnScene
         head.Add(new Button
         {
             Icon = "layout-sidebar-left-off", Style = "button_flat", Size = new Vector2(24, 22), Anchor = Origin.Right, Pivot = Origin.Right, Position = new Vector2(-28, 0),
-            Animated = false, Tooltip = Said("noon.fleet_hide", ("key", FLEET_KEY)), OnPressed = () => ShowFleet(false)
+            Animated = false, Tooltip = Said("noon.fleet_hide", ("key", UIShortcutText.Shown(FLEET_KEY))), OnPressed = () => ShowFleet(false)
         });
         noonFleetSummary = noonFleet.Add(new Label { Text = string.Empty, TextScale = 0.125f, Dim = true, Align = Origin.Left, Fill = UIFill.Horizontal });
         // Narrowed to the chats whose name, agent system or number has what's typed, for a fleet longer than the column

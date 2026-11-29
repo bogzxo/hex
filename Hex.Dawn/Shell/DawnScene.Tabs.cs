@@ -61,7 +61,7 @@ internal sealed partial class DawnScene
         {
             Size = new Vector2(28.0f, 28.0f),
             Icon = "editor-layout",
-            Tooltip = "Tab Overview (Shift+Alt+O)",
+            Tooltip = $"Tab Overview ({UIShortcutText.Shown("Shift+Alt+O")})",
             Style = "button_flat",
             Animated = false,
             OnPressed = ShowTabOverview

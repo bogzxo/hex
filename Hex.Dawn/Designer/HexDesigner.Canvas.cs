@@ -38,9 +38,94 @@ internal sealed partial class HexDesigner
     private float previousCanvasFit;
     private float previewAspect;
 
+    // Content-fitted baseline frame latched per opened document (null fits the full preview screen)
+    private HexDocument? fitDocument;
+    private UIRect? fitTarget;
+
+    // Tracks whether componentCount reflects the current document so status bar never shows stale 0 components
+    private HexDocument? countedDocument;
+    private bool countSynced;
+
+    // Maximum automatic zoom-to-fit scale on initial open so compact HUDs open comfortably readable without over-zooming tiny controls
+    private const float MAX_INITIAL_FIT_SCALE = 1.25f;
+
     // Dragging the canvas about with the middle button, or space and the left one
     private bool panning;
     private Vector2 panLast;
+
+    /// <summary>Keeps <see cref="componentCount"/> synchronized even before the Design sidebar tree is opened.</summary>
+    internal void SyncComponentCount()
+    {
+        bool hasRootChildren = document.Module.Root.Children.Count > 0;
+        if (countedDocument == document && countSynced && !treeDirty && !codeDirty && !(componentCount == 0 && hasRootChildren))
+            return;
+
+        int count = 0;
+        foreach (var _ in document.Walk())
+            count++;
+        componentCount = count;
+        countedDocument = document;
+        countSynced = true;
+    }
+
+    private bool TryGetContentBounds(out UIRect bounds)
+    {
+        bounds = default;
+        bool any = false;
+        foreach (var (component, _) in document.Walk())
+        {
+            if (!component.Visible || component.IsHiddenByLayer)
+                continue;
+            UIRect item = component.Bounds;
+            if (item.Width <= 0.0f || item.Height <= 0.0f)
+                continue;
+
+            bounds = any
+                ? new UIRect(Vector2.Min(bounds.Min, item.Min), Vector2.Max(bounds.Max, item.Max))
+                : item;
+            any = true;
+        }
+
+        return any;
+    }
+
+    /// <summary>
+    /// Computes a comfortable padded content frame inside <paramref name="screen"/> when the layout's components
+    /// occupy a small fraction of a large virtual screen (e.g. a HUD on a Retina display), or null to fit the full screen.
+    /// </summary>
+    private UIRect? ComputeContentFitTarget(UIRect area, UIRect screen)
+    {
+        float screenFit = CanvasFit(area, screen);
+        if (screenFit <= 0.0f || !TryGetContentBounds(out UIRect content))
+            return null;
+
+        float padX = MathF.Max(48.0f, content.Width * 0.24f);
+        float padY = MathF.Max(48.0f, content.Height * 0.24f);
+        var padded = new UIRect(content.Min - new Vector2(padX, padY), content.Max + new Vector2(padX, padY));
+
+        float rawFit = CanvasFit(area, padded);
+        if (rawFit <= screenFit * 1.15f)
+            return null;
+
+        float maxScale = MathF.Max(screenFit, MathF.Min(MAX_INITIAL_FIT_SCALE * MathF.Max(1.0f, compositor.Scale), 2.0f));
+        float targetScale = Math.Clamp(rawFit, screenFit, maxScale);
+        var targetSize = new Vector2(
+            MathF.Min(screen.Width, area.Width / targetScale),
+            MathF.Min(screen.Height, area.Height / targetScale));
+
+        Vector2 center = content.Center;
+        float halfW = targetSize.X * 0.5f, halfH = targetSize.Y * 0.5f;
+        if (targetSize.X < screen.Width)
+            center.X = Math.Clamp(center.X, screen.Min.X + halfW, screen.Max.X - halfW);
+        else
+            center.X = screen.Center.X;
+        if (targetSize.Y < screen.Height)
+            center.Y = Math.Clamp(center.Y, screen.Min.Y + halfH, screen.Max.Y - halfH);
+        else
+            center.Y = screen.Center.Y;
+
+        return UIRect.FromCenter(center, targetSize);
+    }
 
     /// <summary>
     /// Helper method to work out the screen the layout is previewed on, in the layout's own units: the one it's made for,
@@ -66,12 +151,35 @@ internal sealed partial class HexDesigner
     /// </summary>
     internal void PlaceCanvas()
     {
+        SyncComponentCount();
+
         UIRect area = canvas.Bounds;
         if (!canvas.Visible || area.IsEmpty)
             return;
 
         UIRect screen = PreviewScreen();
-        float fit = CanvasFit(area, screen);
+        if (fitDocument != document)
+        {
+            if (document.Module.Root.Children.Count == 0)
+            {
+                fitTarget = null;
+                fitDocument = document;
+                canvasZoom = 1.0f;
+                canvasPan = Vector2.Zero;
+                previousCanvasFit = 0.0f;
+            }
+            else if (TryGetContentBounds(out _))
+            {
+                fitTarget = ComputeContentFitTarget(area, screen);
+                fitDocument = document;
+                canvasZoom = 1.0f;
+                canvasPan = Vector2.Zero;
+                previousCanvasFit = 0.0f;
+            }
+        }
+
+        UIRect frameRect = fitTarget ?? screen;
+        float fit = CanvasFit(area, frameRect);
         // Pan is stored in viewport units. Keep its corresponding layout point
         // at the viewport centre when resizing changes the fit scale.
         if (previousCanvasFit > 0 && fit > 0)
@@ -83,7 +191,7 @@ internal sealed partial class HexDesigner
         var module = document.Module;
         module.Viewport = screen;
         module.Scale = new Vector2(scale);
-        module.Position = area.Center + canvasPan;
+        module.Position = area.Center - frameRect.Center * scale + canvasPan;
         module.Clip = new UIRect((area.Min - module.Position) / scale, (area.Max - module.Position) / scale);
         // The look's accent, the one colour that says where you are, not a blue of the designer's own beside it
         module.FrameColor = compositor.Skin?.Palette.Accent is { } accent ? accent with { W = 0.9f } : FrameColor;
@@ -109,8 +217,9 @@ internal sealed partial class HexDesigner
         float after = before / canvasZoom * zoom;
 
         // What's under the point stays under it: the layout moves the other way as it grows
+        Vector2 focus = (fitTarget ?? PreviewScreen()).Center;
         Vector2 local = (around - module.Position) / before;
-        canvasPan = around - local * after - canvas.Bounds.Center;
+        canvasPan = around - canvas.Bounds.Center + (focus - local) * after;
         canvasZoom = zoom;
 
         context.Notices.Say(context.Strings.Said("designer_canvas.zoomed_to", ("percent", (after * 100.0f / compositor.Scale).ToString("0"))));
@@ -118,6 +227,13 @@ internal sealed partial class HexDesigner
 
     internal void ZoomToFit()
     {
+        if (!canvas.Bounds.IsEmpty && (fitTarget is not null || fitDocument != document))
+        {
+            fitTarget = ComputeContentFitTarget(canvas.Bounds, PreviewScreen());
+            fitDocument = document;
+            previousCanvasFit = 0.0f;
+        }
+
         canvasZoom = 1.0f;
         canvasPan = Vector2.Zero;
         context.Notices.Say(context.Strings.Said("designer_canvas.zoomed_to_fit"));
@@ -126,7 +242,7 @@ internal sealed partial class HexDesigner
     internal void ZoomToActualSize()
     {
         // A unit of the layout a unit of the editor, which is a pixel at the editor's own scale of 1
-        float fit = CanvasFit(canvas.Bounds, PreviewScreen());
+        float fit = CanvasFit(canvas.Bounds, fitTarget ?? PreviewScreen());
         canvasZoom = fit > 0.0f ? 1.0f / fit : 1.0f;
         canvasPan = Vector2.Zero;
         context.Notices.Say(context.Strings.Said("designer_canvas.actual_size"));
@@ -179,6 +295,9 @@ internal sealed partial class HexDesigner
     private void SetDesign(Vector2? size, UIFit fit)
     {
         document.SetDesign(size, fit);
+        fitTarget = null;
+        fitDocument = null;
+        previousCanvasFit = 0.0f;
         codeDirty = inspectorDirty = true;
 
         context.Notices.Say(size is { } made

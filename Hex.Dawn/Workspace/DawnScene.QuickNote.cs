@@ -231,6 +231,7 @@ internal sealed partial class DawnScene
 
         quickNoteOpen = false;
         quickNoteCornerDwell = 0.0f;
+        quickNoteEditor?.CloseCompletion();
 
         UIComponent? restoreFocus = quickNoteFocusBefore;
         quickNoteFocusBefore = null;
@@ -333,7 +334,10 @@ internal sealed partial class DawnScene
         {
             if (Engine.Input?.Keyboard is { } keyboard && keyboard.WasPressed(Key.Escape))
             {
-                CloseQuickNote();
+                if (quickNoteEditor is { CompletionOpen: true })
+                    quickNoteEditor.CloseCompletion();
+                else
+                    CloseQuickNote();
                 return;
             }
 
@@ -515,7 +519,7 @@ internal sealed partial class DawnScene
             Size = new Vector2(QUICK_NOTE_CARD_WIDTH, QUICK_NOTE_CARD_HEIGHT),
             Padding = new UIEdges(12.0f, 10.0f, 12.0f, 10.0f),
             Lift = 22.0f,
-            Clip = true
+            Clip = false
         };
 
         var stack = quickNoteCard.Add(new StackPanel
@@ -589,7 +593,9 @@ internal sealed partial class DawnScene
             CheckSyntax = false,
             TextScale = 0.13f,
             Font = codeEditing.codeFont,
-            Highlighter = CodeLanguages.ForFile("quick_note.md")
+            Highlighter = CodeLanguages.ForFile("quick_note.md"),
+            CompletionSource = QuickNoteCompletions,
+            CompletionTrigger = static ch => ch == '['
         });
 
         quickNoteChipScroll = stack.Add(new ScrollPanel
@@ -861,8 +867,55 @@ internal sealed partial class DawnScene
         { }
     }
 
+    /// <summary>
+    /// Offers concise <c>[FileName:Line]</c> completions only when typing inside an open bracket link token,
+    /// suppressing generic HIDL keyword popups during regular Markdown note-taking.
+    /// </summary>
+    private UICompletionRequest? QuickNoteCompletions(CodeEditor editor)
+    {
+        UITextDocument doc = editor.Document;
+        UITextPosition caret = doc.Caret;
+        string line = doc.LineAt(caret.Line);
+        int col = Math.Clamp(caret.Column, 0, line.Length);
+        if (col <= 0 || line.Length == 0)
+            return null;
+
+        int openBracket = line.LastIndexOf('[', col - 1);
+        if (openBracket < 0)
+            return null;
+
+        ReadOnlySpan<char> inside = line.AsSpan(openBracket + 1, col - openBracket - 1);
+        if (inside.IndexOfAny("]\r\n".AsSpan()) >= 0)
+            return null;
+
+        var items = new List<UICompletion>();
+        var seen = new HashSet<string>(PlatformPaths.Comparer);
+
+        // Offer active document first with its live caret line, then other open documents
+        if (document is not null)
+        {
+            string activeName = document.Path is { Length: > 0 } p ? Path.GetFileName(p) : document.Name;
+            int activeLine = document.IsText ? document.Editor.Document.Caret.Line + 1 : 1;
+            if (activeName.Length > 0 && seen.Add(activeName))
+                items.Add(new UICompletion($"{activeName}:{activeLine}]", "active", Kind: "file"));
+        }
+
+        for (int i = 0; i < documents.Count && items.Count < 32; i++)
+        {
+            HexDocument open = documents[i];
+            string name = open.Path is { Length: > 0 } p ? Path.GetFileName(p) : open.Name;
+            if (name.Length == 0 || !seen.Add(name))
+                continue;
+            int lineNum = open.IsText ? open.Editor.Document.Caret.Line + 1 : 1;
+            items.Add(new UICompletion($"{name}:{lineNum}]", string.Empty, Kind: "file"));
+        }
+
+        return items.Count > 0 ? new UICompletionRequest(openBracket + 1, items) : null;
+    }
+
     private void DetachQuickNoteCard()
     {
+        quickNoteEditor?.CloseCompletion();
         if (quickNoteCard is not null)
         {
             quickNoteCard.Closing = false;

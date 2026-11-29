@@ -21,7 +21,7 @@ internal sealed partial class DawnScene
     /// Helper method to draw the editor itself in any skin there is, in one of its themes (null for its usual), however
     /// obnoxious. A skin that isn't there any more is the flat one.
     /// </summary>
-    private void UseEditorSkin(string name, string? theme, bool save)
+    private void UseEditorSkin(string name, string? theme, bool save, bool followSystem = true)
     {
         UISkinChoice? skin = UISkins.Find(name);
         if (skin is null)
@@ -36,8 +36,16 @@ internal sealed partial class DawnScene
         settings.EditorSkin = skin?.Name ?? TOOL_SKIN_NAME;
         settings.EditorTheme = theme ?? skin?.UsualTheme ?? string.Empty;
 
+        // An explicit saved theme pick stops following the system appearance so the chosen light/dark theme actually takes effect
+        bool followChanged = false;
+        if (save && settings.ThemeFollowSystem)
+        {
+            settings.ThemeFollowSystem = false;
+            followChanged = true;
+        }
+
         // Following the system, the theme shown is the system's mode of the one picked, the settings keeping the pick
-        string? drawn = ThemeShown(skin?.Name ?? TOOL_SKIN_NAME, settings.EditorTheme) is { Length: > 0 } followed && followed != settings.EditorTheme && skin?.Has(followed) == true ? followed : theme;
+        string? drawn = followSystem && ThemeShown(skin?.Name ?? TOOL_SKIN_NAME, settings.EditorTheme) is { Length: > 0 } followed && followed != settings.EditorTheme && skin?.Has(followed) == true ? followed : theme;
 
         // Noon on screen wears the theme's Noon accent where the skin has one, the settings keeping Dawn's
         string? shown = Face == Hex.Shell.HexFace.Noon && drawn is not null && NoonThemeOf(skin, drawn) is { } noon ? noon : drawn;
@@ -45,6 +53,9 @@ internal sealed partial class DawnScene
             compositor.SetSkin(TOOL_SKIN_DIRECTORY, TOOL_SKIN, shown);
         else
             compositor.SetSkin(skin.Directory, skin.File, shown);
+
+        if (followChanged)
+            SettingsPage?.Refresh("theme_follow_system");
 
         if (save)
         {

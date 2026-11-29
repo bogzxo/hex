@@ -218,13 +218,19 @@ internal static class HexModeSwitch
                 float radius = square ? 0.0f : MathF.Min(pill.Height * 0.5f, MathF.Max(skin.CornerRadius, 6.0f));
                 if (useAccentPill && useGlassPill)
                 {
-                    list.RoundRect(pill, radius, skin.AccentColor with { W = 0.36f });
-                    Vector4 edge = skin.Palette.IsDark ? skin.AccentColor with { W = 0.62f } : skin.AccentColor with { W = 0.55f };
-                    list.RoundOutline(pill, radius, 1.0f, edge);
+                    // High-opacity accent glass pill with crisp specular rim so active mode labels stay >= 4.5:1 across Fluid & Frosted Glass.
+                    list.RoundRect(pill, radius, skin.AccentColor with { W = GLASS_ACCENT_ALPHA });
+                    Vector4 outerRim = skin.Palette.IsDark ? new Vector4(1.0f, 1.0f, 1.0f, 0.34f) : new Vector4(1.0f, 1.0f, 1.0f, 0.62f);
+                    list.RoundOutline(pill, radius, 1.0f, outerRim);
+                    if (!square && pill.Width > 6.0f && pill.Height > 4.0f)
+                    {
+                        UIRect inner = pill.Shrink(new UIEdges(1.0f));
+                        list.RoundOutline(inner, MathF.Max(0.0f, radius - 1.0f), 1.0f, new Vector4(1.0f, 1.0f, 1.0f, skin.Palette.IsDark ? 0.16f : 0.28f));
+                    }
                 }
                 else if (useAccentPill)
                 {
-                    list.RoundRect(pill, radius, skin.AccentColor with { W = 0.92f });
+                    list.RoundRect(pill, radius, skin.AccentColor with { W = SOLID_ACCENT_ALPHA });
                 }
                 else if (useGlassPill)
                 {
@@ -242,9 +248,39 @@ internal static class HexModeSwitch
         }
     }
 
+    private const float GLASS_ACCENT_ALPHA = 0.88f;
+    private const float SOLID_ACCENT_ALPHA = 0.92f;
+
+    /// <summary>Picks the highest-contrast foreground ink for text and icons sitting on the active mode accent pill.</summary>
+    private static Vector4 ActivePillInk(UISkin skin, bool glassy)
+    {
+        Vector4 ground = Vector4.Lerp(new Vector4(0.0f, 0.0f, 0.0f, 1.0f), skin.Palette.Panel with { W = 1.0f }, skin.Palette.Panel.W);
+        float alpha = glassy ? GLASS_ACCENT_ALPHA : SOLID_ACCENT_ALPHA;
+        Vector4 pillSurface = Vector4.Lerp(ground, skin.AccentColor with { W = 1.0f }, alpha) with { W = 1.0f };
+
+        Vector4 darkField = skin.Palette.LightField ? new Vector4(0.06f, 0.07f, 0.09f, 1.0f) : skin.Palette.Field with { W = 1.0f };
+        Vector4 lightText = skin.Palette.IsDark ? skin.Palette.Text with { W = 1.0f } : Vector4.One;
+        Vector4 onAccent = skin.Palette.OnAccent with { W = 1.0f };
+
+        Vector4 best = onAccent;
+        float bestContrast = UIPalette.Contrast(onAccent, pillSurface);
+
+        foreach (Vector4 candidate in (ReadOnlySpan<Vector4>)[darkField, lightText, Vector4.One, new Vector4(0.06f, 0.07f, 0.09f, 1.0f)])
+        {
+            float contrast = UIPalette.Contrast(candidate, pillSurface);
+            if (contrast > bestContrast)
+            {
+                best = candidate;
+                bestContrast = contrast;
+            }
+        }
+
+        return best;
+    }
+
     /// <summary>
     /// The selector dressed for a skin. Every rounded skin highlights the active mode with the mode's accent pill
-    /// (solid on flat/flush looks, accent-tinted translucent glass on glass looks); square skins keep the quiet pill.
+    /// (solid on flat/flush looks, high-opacity luminous accent glass on glass looks); square skins keep the quiet pill.
     /// </summary>
     public static void Dress(Button? destination, UISkin skin, bool glassy = false)
     {
@@ -258,6 +294,7 @@ internal static class HexModeSwitch
         state.UseAccentPill = accent;
         state.UseGlassPill = glassy && skin.CornerRadius > 0.0f;
 
+        Vector4 activeInk = ActivePillInk(skin, glassy);
         Button? handoff = state.HandoffButton;
         IReadOnlyList<UIComponent> children = row.Children;
         for (int i = 0; i < children.Count; i++)
@@ -266,9 +303,8 @@ internal static class HexModeSwitch
                 continue;
 
             button.Primary = solidAccent && button.Selected;
-            // On a dark look the words on a solid accent pill are the ground's colour, white on Solstice's orange was 3.6:1 and
-            // the dark ground on it 4.9:1. Light looks and translucent glass pills keep legible default ink.
-            Vector4? ink = button.Primary && !skin.Palette.LightField ? skin.Palette.Field with { W = 1.0f } : null;
+            // Pick ink by WCAG contrast against the rendered active pill (both flat and glass looks).
+            Vector4? ink = accent && button.Selected ? activeInk : null;
             button.LabelColor = ink;
             button.IconColor = ink;
         }

@@ -18,6 +18,8 @@ internal sealed partial class HexDesigner
 
         var components = document.Walk().ToList();
         componentCount = components.Count;
+        countedDocument = document;
+        countSynced = true;
         var items = layout.Populate(tree, components.Count);
 
         for (int i = 0; i < items.Count; i++)

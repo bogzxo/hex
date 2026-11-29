@@ -115,7 +115,7 @@ internal sealed partial class DawnScene
                 row.Add(new Button { Label = allow, Icon = "check", Primary = true, Size = new Vector2(132, 22), LabelScale = 0.115f, Animated = false, OnPressed = () => chat.Decide(request, true) });
                 row.Add(new Button { Label = deny, Icon = "close", Size = new Vector2(132, 22), LabelScale = 0.115f, Animated = false, OnPressed = () => chat.Decide(request, false) });
             }
-            ContextLink("inbox", $"{Said("noon.stage_inbox")} ({STAGE_KEYS[(int)NoonStage.Inbox]})", () => ShowStage(NoonStage.Inbox));
+            ContextLink("inbox", $"{Said("noon.stage_inbox")} ({UIShortcutText.Shown(STAGE_KEYS[(int)NoonStage.Inbox])})", () => ShowStage(NoonStage.Inbox));
         }
 
         // The agent

@@ -15,12 +15,17 @@ internal static class HexNotes
     /// <summary>The usual icon of a note, the round i.</summary>
     internal const string ICON = "info";
 
-    /// <summary>A note saying something, with an icon, in the dim colour the skin has.</summary>
+    /// <summary>
+    /// A passive informational note saying something, with an icon, in the dim colour the skin has.
+    /// Leaves <see cref="UITreeItem.Tag"/> null and sets <see cref="UITreeItem.Wraps"/> so <see cref="TreeView"/>
+    /// renders it as compact non-interactive wrapped prose rather than tall clickable tree rows.
+    /// </summary>
     internal static UITreeItem Note(string text, Vector4 dim, string icon = ICON) => new(text, icon)
     {
         Color = dim,
         IconColor = dim,
-        Wraps = true
+        Wraps = true,
+        Tag = null
     };
 
     /// <summary>
@@ -31,6 +36,7 @@ internal static class HexNotes
     {
         Color = accent,
         IconColor = accent,
+        Wraps = false,
         Tag = new SideTag(Pressed: pressed)
     };
 }

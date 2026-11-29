@@ -102,6 +102,21 @@ internal sealed partial class DawnScene
         DisplayColorInfo display = WindowManager.DisplayColor;
         UpdateHdrHeadroom(dt, display.IsHdrActive, display.EffectiveHeadroom, display.SdrWhiteNits);
         SyncHdrPipelinePreferences();
+        SyncHdrSplitOverlayHost();
+    }
+
+    private void SyncHdrSplitOverlayHost()
+    {
+        if (!hdrSplitPreviewOpen || hdrSplitOverlay is null)
+            return;
+
+        UIComponent? host = imageView is not null ? imageView : center;
+        if (host is not null && hdrSplitOverlay.Parent != host)
+            host.Add(hdrSplitOverlay);
+
+        bool shouldShow = imageView is null || imageView.Visible;
+        if (hdrSplitOverlay.Visible != shouldShow)
+            hdrSplitOverlay.Visible = shouldShow;
     }
 
     /// <summary>
@@ -211,9 +226,12 @@ internal sealed partial class DawnScene
         if (open)
         {
             hdrSplitOverlay ??= new HdrSplitOverlayComponent(this);
-            if (hdrSplitOverlay.Parent != chrome.Root)
-                chrome.Root.Add(hdrSplitOverlay);
-            hdrSplitOverlay.Visible = true;
+            UIComponent host = imageView is not null ? imageView : center;
+            if (hdrSplitOverlay.Parent != host)
+                host.Add(hdrSplitOverlay);
+            else if (host.Children.Count > 0 && host.Children[^1] != hdrSplitOverlay)
+                host.MoveChild(hdrSplitOverlay, host.Children.Count - 1);
+            hdrSplitOverlay.Visible = imageView is null || imageView.Visible;
         }
         else if (hdrSplitOverlay is not null)
         {
@@ -271,71 +289,124 @@ internal sealed partial class DawnScene
     }
 
     /// <summary>
+    /// Resolves the active picture viewport and rendered image rectangle for the SDR vs. HDR split overlay
+    /// so the hairline, drag handle, and telemetry badges stay strictly inside the displayed image area.
+    /// </summary>
+    private (UIRect Viewport, UIRect Image) ResolveHdrSplitRects(UIRect fallback)
+    {
+        if (imageView is null || !imageView.Visible || imagePicture is null || imagePicture.Bounds.IsEmpty)
+            return (fallback, fallback);
+
+        UIRect viewport = imagePicture.Bounds.Intersect(imageView.Bounds);
+        if (viewport.IsEmpty)
+            return (fallback, fallback);
+
+        int width = 0, height = 0;
+        if (imagePicture.Inspector.Source is { Width: > 0, Height: > 0 } src)
+        {
+            width = src.Width;
+            height = src.Height;
+        }
+        else if (imagePicture.Picture is { IsValid: true, Width: > 0, Height: > 0 } tex)
+        {
+            width = (int)tex.Width;
+            height = (int)tex.Height;
+        }
+
+        float shown = imagePicture.Shown;
+        if (width <= 0 || height <= 0 || shown <= 0.0f || !float.IsFinite(shown))
+            return (viewport, viewport);
+
+        UIRect rendered = UIRect.FromCenter(viewport.Center, new Vector2(width * shown, height * shown));
+        UIRect clipped = rendered.Intersect(viewport);
+        return (viewport, clipped.IsEmpty ? viewport : clipped);
+    }
+
+    /// <summary>
     /// Paints the vertical SDR 1.0x vs. HDR/EDR split-comparison hairline, center frosted drag handle,
     /// and top glass telemetry badges when <see cref="HdrSplitPreviewOpen"/> is active.
     /// </summary>
-    internal void PaintHdrSplitOverlay(UIDrawList list, UIRect bounds)
+    internal void PaintHdrSplitOverlay(UIDrawList list, UIRect bounds) =>
+        PaintHdrSplitOverlay(list, bounds, bounds);
+
+    private void PaintHdrSplitOverlay(UIDrawList list, UIRect viewport, UIRect imageRect)
     {
-        if (!hdrSplitPreviewOpen || bounds.IsEmpty)
+        if (!hdrSplitPreviewOpen || viewport.IsEmpty || imageRect.IsEmpty)
             return;
 
-        float splitX = bounds.Min.X + bounds.Width * hdrSplitPreviewRatio;
+        UIRect clippedImage = imageRect.Intersect(viewport);
+        if (clippedImage.IsEmpty)
+            return;
 
-        // Vertical hairline divider with subtle dark contrast halo
-        list.Rect(new UIRect(new Vector2(splitX - 2.0f, bounds.Min.Y), new Vector2(splitX + 2.0f, bounds.Max.Y)), new Vector4(0.0f, 0.0f, 0.0f, 0.32f));
-        list.Rect(new UIRect(new Vector2(splitX - 0.75f, bounds.Min.Y), new Vector2(splitX + 0.75f, bounds.Max.Y)), new Vector4(1.0f, 1.0f, 1.0f, 0.88f));
+        list.PushClip(viewport);
 
-        // Center frosted drag handle pill
-        var handle = UIRect.FromCenter(new Vector2(splitX, bounds.Center.Y), new Vector2(20.0f, 40.0f));
+        float splitX = clippedImage.Min.X + clippedImage.Width * hdrSplitPreviewRatio;
+
+        // Vertical hairline divider with subtle dark contrast halo scoped strictly to the image height
+        list.Rect(new UIRect(new Vector2(splitX - 2.0f, clippedImage.Min.Y), new Vector2(splitX + 2.0f, clippedImage.Max.Y)), new Vector4(0.0f, 0.0f, 0.0f, 0.32f));
+        list.Rect(new UIRect(new Vector2(splitX - 0.75f, clippedImage.Min.Y), new Vector2(splitX + 0.75f, clippedImage.Max.Y)), new Vector4(1.0f, 1.0f, 1.0f, 0.88f));
+
+        // Center frosted drag handle pill sized gently when the displayed image is compact
+        float handleHeight = Math.Clamp(clippedImage.Height * 0.45f, 22.0f, 40.0f);
+        var handle = UIRect.FromCenter(new Vector2(splitX, clippedImage.Center.Y), new Vector2(20.0f, handleHeight));
         float handleRadius = handle.Width * 0.5f;
         list.Glass(handle, handleRadius, blur: 16.0f, bend: 5.0f);
         list.RoundRect(handle, handleRadius, new Vector4(0.10f, 0.11f, 0.15f, 0.74f));
         list.RoundOutline(handle, handleRadius, 1.0f, new Vector4(1.0f, 1.0f, 1.0f, 0.42f));
-        list.Rect(new UIRect(new Vector2(splitX - 2.5f, handle.Center.Y - 7.0f), new Vector2(splitX - 1.0f, handle.Center.Y + 7.0f)), new Vector4(1.0f, 1.0f, 1.0f, 0.80f));
-        list.Rect(new UIRect(new Vector2(splitX + 1.0f, handle.Center.Y - 7.0f), new Vector2(splitX + 2.5f, handle.Center.Y + 7.0f)), new Vector4(1.0f, 1.0f, 1.0f, 0.80f));
+        float gripHalf = MathF.Min(7.0f, handleHeight * 0.25f);
+        list.Rect(new UIRect(new Vector2(splitX - 2.5f, handle.Center.Y - gripHalf), new Vector2(splitX - 1.0f, handle.Center.Y + gripHalf)), new Vector4(1.0f, 1.0f, 1.0f, 0.80f));
+        list.Rect(new UIRect(new Vector2(splitX + 1.0f, handle.Center.Y - gripHalf), new Vector2(splitX + 2.5f, handle.Center.Y + gripHalf)), new Vector4(1.0f, 1.0f, 1.0f, 0.80f));
 
-        // Top glass labels: "SDR 1.0×" on left, "EDR" + telemetry on right
+        // Top glass labels: "SDR 1.0×" on left, "EDR" + telemetry on right, kept inside the picture viewport
+        // and clear of the HDR inspector toolbar pills along the top edge.
         UISkin skin = list.Skin;
         const float textScale = 0.125f;
         const float pillHeight = 24.0f;
-        const float topInset = 12.0f;
+        const float topInset = 10.0f;
+        const float toolbarClearance = 46.0f;
         const float dividerGap = 10.0f;
-        float top = bounds.Max.Y - topInset;
-        float bottom = top - pillHeight;
-        if (bottom <= bounds.Min.Y + 24.0f)
-            return;
 
-        const string leftLabel = "SDR 1.0×";
-        string telemetry = FormatHdrTelemetry();
-        string rightLabel = telemetry.StartsWith("EDR", StringComparison.Ordinal) ? telemetry : $"EDR · {telemetry}";
-
-        Vector2 leftMeasure = skin.Font.Measure(leftLabel, textScale, markup: false);
-        Vector2 rightMeasure = skin.Font.Measure(rightLabel, textScale, markup: false);
-        float leftWidth = leftMeasure.X + 18.0f;
-        float rightWidth = rightMeasure.X + 18.0f;
-
-        Vector4 pillFill = skin.Palette.Raised with { W = 0.78f };
-        Vector4 pillOutline = new Vector4(1.0f, 1.0f, 1.0f, skin.Palette.IsDark ? 0.24f : 0.55f);
-
-        if (splitX - dividerGap - leftWidth >= bounds.Min.X + 8.0f)
+        float maxPillTop = viewport.Max.Y - toolbarClearance;
+        float preferredTop = clippedImage.Height >= pillHeight + handleHeight + 28.0f
+            ? MathF.Min(clippedImage.Max.Y - topInset, maxPillTop)
+            : MathF.Min(clippedImage.Max.Y + topInset + pillHeight, maxPillTop);
+        float bottom = preferredTop - pillHeight;
+        if (bottom > viewport.Min.Y + 8.0f && preferredTop <= viewport.Max.Y - 8.0f)
         {
-            var leftRect = new UIRect(new Vector2(splitX - dividerGap - leftWidth, bottom), new Vector2(splitX - dividerGap, top));
-            float radius = pillHeight * 0.5f;
-            list.Glass(leftRect, radius, blur: 14.0f, bend: 4.0f);
-            list.RoundRect(leftRect, radius, pillFill);
-            list.RoundOutline(leftRect, radius, 1.0f, pillOutline);
-            list.Text(leftLabel, new Vector2(leftRect.Center.X - leftMeasure.X * 0.5f, leftRect.Center.Y + leftMeasure.Y * 0.5f), textScale, skin.TextColor, markup: false);
+            const string leftLabel = "SDR 1.0×";
+            string telemetry = FormatHdrTelemetry();
+            string rightLabel = telemetry.StartsWith("EDR", StringComparison.Ordinal) ? telemetry : $"EDR · {telemetry}";
+
+            Vector2 leftMeasure = skin.Font.Measure(leftLabel, textScale, markup: false);
+            Vector2 rightMeasure = skin.Font.Measure(rightLabel, textScale, markup: false);
+            float leftWidth = leftMeasure.X + 18.0f;
+            float rightWidth = rightMeasure.X + 18.0f;
+
+            Vector4 pillFill = skin.Palette.Raised with { W = 0.82f };
+            Vector4 pillOutline = new Vector4(1.0f, 1.0f, 1.0f, skin.Palette.IsDark ? 0.24f : 0.55f);
+
+            if (splitX - dividerGap - leftWidth >= viewport.Min.X + 8.0f)
+            {
+                var leftRect = new UIRect(new Vector2(splitX - dividerGap - leftWidth, bottom), new Vector2(splitX - dividerGap, preferredTop));
+                float radius = pillHeight * 0.5f;
+                list.Glass(leftRect, radius, blur: 14.0f, bend: 4.0f);
+                list.RoundRect(leftRect, radius, pillFill);
+                list.RoundOutline(leftRect, radius, 1.0f, pillOutline);
+                list.Text(leftLabel, new Vector2(leftRect.Center.X - leftMeasure.X * 0.5f, leftRect.Center.Y + leftMeasure.Y * 0.5f), textScale, skin.TextColor, markup: false);
+            }
+
+            if (splitX + dividerGap + rightWidth <= viewport.Max.X - 8.0f)
+            {
+                var rightRect = new UIRect(new Vector2(splitX + dividerGap, bottom), new Vector2(splitX + dividerGap + rightWidth, preferredTop));
+                float radius = pillHeight * 0.5f;
+                list.Glass(rightRect, radius, blur: 14.0f, bend: 4.0f);
+                list.RoundRect(rightRect, radius, pillFill);
+                list.RoundOutline(rightRect, radius, 1.0f, pillOutline);
+                list.Text(rightLabel, new Vector2(rightRect.Center.X - rightMeasure.X * 0.5f, rightRect.Center.Y + rightMeasure.Y * 0.5f), textScale, skin.TextColor, markup: false);
+            }
         }
 
-        if (splitX + dividerGap + rightWidth <= bounds.Max.X - 8.0f)
-        {
-            var rightRect = new UIRect(new Vector2(splitX + dividerGap, bottom), new Vector2(splitX + dividerGap + rightWidth, top));
-            float radius = pillHeight * 0.5f;
-            list.Glass(rightRect, radius, blur: 14.0f, bend: 4.0f);
-            list.RoundRect(rightRect, radius, pillFill);
-            list.RoundOutline(rightRect, radius, 1.0f, pillOutline);
-            list.Text(rightLabel, new Vector2(rightRect.Center.X - rightMeasure.X * 0.5f, rightRect.Center.Y + rightMeasure.Y * 0.5f), textScale, skin.TextColor, markup: false);
-        }
+        list.PopClip();
     }
 
     private sealed class HdrSplitOverlayComponent : UIComponent
@@ -346,7 +417,7 @@ internal sealed partial class DawnScene
         {
             this.owner = owner;
             Fill = UIFill.Both;
-            ZOffset = 44;
+            ZOffset = 0;
             Visible = false;
         }
 
@@ -354,6 +425,10 @@ internal sealed partial class DawnScene
 
         protected override Vector2 Measure(UISkin skin) => Vector2.Zero;
 
-        protected override void Paint(UIDrawList list) => owner.PaintHdrSplitOverlay(list, Bounds);
+        protected override void Paint(UIDrawList list)
+        {
+            var (viewport, imageRect) = owner.ResolveHdrSplitRects(Bounds);
+            owner.PaintHdrSplitOverlay(list, viewport, imageRect);
+        }
     }
 }

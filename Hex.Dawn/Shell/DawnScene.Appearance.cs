@@ -45,7 +45,7 @@ internal sealed partial class DawnScene
             ? Vector4.Lerp(outline, textColor, 0.35f) with { W = MathF.Max(outline.W, 0.72f) }
             : outline;
 
-    /// <summary>The theme the editor is drawn in for the one picked: the same, or its other half in the system's mode while following it.</summary>
+    /// <summary>The theme the editor is drawn in for the one picked: the same, or its other half in the system's mode while following it (explicit look or theme picks turn following off).</summary>
     private string ThemeShown(string skin, string theme) =>
         systemAppearance is { } system ? Hex.Shell.HexAppearance.ThemeFor(settings.ThemeFollowSystem, system.IsDark, skin, theme) : theme;
 

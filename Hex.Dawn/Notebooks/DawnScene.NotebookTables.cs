@@ -242,6 +242,16 @@ internal sealed partial class DawnScene
         rows.AddRange(table.MarkdownRows!);
         grid.Weights = Enumerable.Range(0, table.Header.Count).Select(column =>
             Math.Clamp(MathF.Sqrt(rows.Max(row => row[column].Length) + 1), 1.5f, 14)).ToArray();
+        grid.NaturalWidths = Enumerable.Range(0, table.Header.Count).Select(column =>
+        {
+            int maxChars = table.Header[column].Length;
+            for (int r = 0; r < table.Rows.Count; r++)
+            {
+                if (column < table.Rows[r].Count)
+                    maxChars = Math.Max(maxChars, table.Rows[r][column].Length);
+            }
+            return Math.Clamp(maxChars * 9.5f + 28.0f, 80.0f, 360.0f);
+        }).ToArray();
         for (int r = 0; r < rows.Count; r++)
         {
             var row = grid.Add(new StackPanel { Direction = UIDirection.Horizontal, Stretch = true, Spacing = 1, Anchor = Origin.TopLeft, Pivot = Origin.TopLeft });

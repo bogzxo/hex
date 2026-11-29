@@ -256,22 +256,30 @@ public sealed class AppleIsmsTests
     [Fact]
     public void ActivityPillExpandsWidthBy44WhenHoveredAndActiveClampedTo320()
     {
-        // Base width for short label clamps to 190px; hovered active adds +44px -> 234px.
+        // Base width for short active label clamps to 190px; hovered active adds +44px -> 234px.
         float shortBase = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 40.0f, isActive: true, isHovered: false);
         float shortHover = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 40.0f, isActive: true, isHovered: true);
         Assert.Equal(190.0f, shortBase, 3);
         Assert.Equal(234.0f, shortHover, 3);
 
-        // Inactive pill never expands on hover.
-        Assert.Equal(shortBase, HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 40.0f, isActive: false, isHovered: true), 3);
+        // Idle pill stays compact (84px minimum, or content-sized above 84px) and never expands on hover.
+        float idleShort = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 40.0f, isActive: false, isHovered: false);
+        float idleShortHover = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 40.0f, isActive: false, isHovered: true);
+        Assert.Equal(84.0f, idleShort, 3);
+        Assert.Equal(idleShort, idleShortHover, 3);
 
-        // Mid-sized label adds +44px cleanly below the 320px ceiling.
+        float idleContent = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 100.0f, isActive: false, isHovered: false);
+        float idleContentHover = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 100.0f, isActive: false, isHovered: true);
+        Assert.Equal(140.0f, idleContent, 3);
+        Assert.Equal(idleContent, idleContentHover, 3);
+
+        // Mid-sized active label (26 + 200 + 14 = 240px) adds +44px cleanly below the 320px ceiling.
         float midBase = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 200.0f, isActive: true, isHovered: false);
         float midHover = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 200.0f, isActive: true, isHovered: true);
-        Assert.Equal(238.0f, midBase, 3);
-        Assert.Equal(282.0f, midHover, 3);
+        Assert.Equal(240.0f, midBase, 3);
+        Assert.Equal(284.0f, midHover, 3);
 
-        // Wide label clamps base to 280px and hover expansion clamps to 320px.
+        // Wide active label clamps base to 280px and hover expansion clamps to 320px.
         float wideBase = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 400.0f, isActive: true, isHovered: false);
         float wideHover = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 400.0f, isActive: true, isHovered: true);
         Assert.Equal(280.0f, wideBase, 3);
