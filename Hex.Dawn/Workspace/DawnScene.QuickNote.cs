@@ -27,10 +27,10 @@ internal sealed partial class DawnScene
     private const float QUICK_NOTE_CORNER_SIZE = 14.0f;
     private const float QUICK_NOTE_DWELL_SECONDS = 0.16f;
     private const float QUICK_NOTE_CARD_WIDTH = 368.0f;
-    private const float QUICK_NOTE_CARD_HEIGHT = 286.0f;
+    private const float QUICK_NOTE_CARD_HEIGHT = 262.0f;
     private const float QUICK_NOTE_PEEK_WIDTH = 124.0f;
     private const float QUICK_NOTE_PEEK_HEIGHT = 30.0f;
-    private const float QUICK_NOTE_RIGHT_MARGIN = 14.0f;
+    private const float QUICK_NOTE_RIGHT_MARGIN = UIScrollBar.WIDTH + 14.0f;
     private const float QUICK_NOTE_SAVE_DEBOUNCE = 0.45f;
 
     private string? quickNotePath;
@@ -523,13 +523,13 @@ internal sealed partial class DawnScene
             Direction = UIDirection.Vertical,
             Fill = UIFill.Both,
             Stretch = true,
-            Spacing = 8.0f
+            Spacing = 6.0f
         });
 
         quickNoteHeader = stack.Add(new Panel
         {
             Fill = UIFill.Horizontal,
-            Size = new Vector2(0.0f, 30.0f),
+            Size = new Vector2(0.0f, 28.0f),
             Color = Vector4.Zero
         });
 
@@ -573,7 +573,7 @@ internal sealed partial class DawnScene
         quickNoteBody = stack.Add(new Panel
         {
             Fill = UIFill.Horizontal,
-            Size = new Vector2(0.0f, 186.0f),
+            Size = new Vector2(0.0f, 178.0f),
             Padding = new UIEdges(8.0f, 6.0f, 8.0f, 6.0f),
             Clip = true
         });
@@ -595,7 +595,7 @@ internal sealed partial class DawnScene
         quickNoteChipScroll = stack.Add(new ScrollPanel
         {
             Fill = UIFill.Horizontal,
-            Size = new Vector2(0.0f, 30.0f),
+            Size = new Vector2(0.0f, 24.0f),
             Color = Vector4.Zero,
             Clip = true
         });
@@ -604,7 +604,7 @@ internal sealed partial class DawnScene
         {
             Direction = UIDirection.Horizontal,
             Spacing = 6.0f,
-            Padding = new UIEdges(0.0f, 2.0f)
+            Padding = new UIEdges(0.0f, 0.0f)
         });
     }
 
@@ -619,12 +619,13 @@ internal sealed partial class DawnScene
             ? (skin.Palette.IsDark ? new Vector4(1.0f, 1.0f, 1.0f, 0.24f) : new Vector4(1.0f, 1.0f, 1.0f, 0.72f))
             : border;
         Vector4 panelBg = skin?.PanelColor ?? new Vector4(0.11f, 0.12f, 0.16f, 0.96f);
+        Vector4 raisedBg = skin?.Palette.Raised ?? panelBg;
         Vector4 fieldBg = skin?.FieldColor ?? new Vector4(0.08f, 0.09f, 0.12f, 0.90f);
 
         if (quickNoteCard is not null)
         {
             quickNoteCard.Glass = glassy ? PopupGlass : null;
-            quickNoteCard.Color = panelBg with { W = glassy ? 0.86f : 0.96f };
+            quickNoteCard.Color = glassy ? panelBg with { W = 0.86f } : raisedBg with { W = 1.0f };
             quickNoteCard.Radius = radius;
             quickNoteCard.Outline = crystalEdge;
             quickNoteCard.Lift = 22.0f;
@@ -632,7 +633,7 @@ internal sealed partial class DawnScene
 
         if (quickNoteBody is not null)
         {
-            quickNoteBody.Color = fieldBg with { W = glassy ? 0.34f : 0.84f };
+            quickNoteBody.Color = glassy ? fieldBg with { W = 0.34f } : fieldBg with { W = 1.0f };
             quickNoteBody.Radius = square ? 0.0f : UICorners.Concentric(radius, 8.0f);
             quickNoteBody.Outline = border with { W = border.W * 0.6f };
         }
@@ -640,7 +641,7 @@ internal sealed partial class DawnScene
         if (quickNotePeekChip is not null)
         {
             quickNotePeekChip.Glass = glassy ? PopupGlass : null;
-            quickNotePeekChip.Color = panelBg with { W = glassy ? 0.88f : 0.96f };
+            quickNotePeekChip.Color = glassy ? panelBg with { W = 0.88f } : raisedBg with { W = 1.0f };
             quickNotePeekChip.Radius = square ? 0.0f : 12.0f;
             quickNotePeekChip.Outline = crystalEdge;
             quickNotePeekChip.Lift = 14.0f;
@@ -712,6 +713,7 @@ internal sealed partial class DawnScene
             {
                 Dim = true,
                 TextScale = 0.115f,
+                Size = new Vector2(0.0f, 24.0f),
                 Anchor = Origin.Left,
                 Pivot = Origin.Left,
                 Align = Origin.Left

@@ -35,6 +35,8 @@ internal sealed partial class DawnScene
             return;
         markdownPreviewBuilt = true;
 
+        EnsureNotebookPicturesHook();
+
         markdownScroll = markdownPreview.Add(new NotebookScrollPanel
         {
             Anchor = Origin.TopLeft, Pivot = Origin.TopLeft,

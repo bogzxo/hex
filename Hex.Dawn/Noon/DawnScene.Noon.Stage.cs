@@ -98,8 +98,8 @@ internal sealed partial class DawnScene
     // What the stage on screen was drawn from, and what the tabs say
     private long noonStageDrawn = NOT_DRAWN;
 
-    // Which chat and tab the stage was last drawn for and when, and how often at the most it's drawn again for the same
-    private int noonStageShown = -1;
+    // Which chat, tab and skin palette the stage was last drawn for and when, and how often at the most it's drawn again for the same
+    private int noonStageShown = -1, noonStageSkin;
     private long noonStageAt;
     private const long STAGE_REDRAW_MS = 400;
     private (int Inbox, int Changes, int Done, int All) noonTabsSaid = (-1, -1, -1, -1);
@@ -197,7 +197,7 @@ internal sealed partial class DawnScene
     // A stage's scroll and the rows in it, over the middle in the chat's place
     private (ScrollPanel, StackPanel) StagePanel()
     {
-        var scroll = noonCenter.Add(new ScrollPanel { Fill = UIFill.Horizontal, Visible = false, Padding = new UIEdges(2, 4, 6, 8) });
+        var scroll = noonCenter.Add(new ScrollPanel { Fill = UIFill.Horizontal, Visible = false, Padding = new UIEdges(0, 4, 6, 8) });
         var rows = scroll.Add(new StackPanel { Fill = UIFill.Horizontal, Spacing = 8 });
         return (scroll, rows);
     }
@@ -244,18 +244,20 @@ internal sealed partial class DawnScene
     {
         // What the person changed of a working agent's plan, told it once they've stopped for a moment
         TellPlansQuietly();
-        // The middle's width in it too, a stage's titles are fitted to it
-        long key = ((hub.Version * 31 + (agentChat?.Id ?? -1)) * 31 + (int)noonStage) * 31 + (int)(noonCenter.Bounds.Width / 24);
+        // The middle's width and skin palette in it too, a stage's titles are fitted to width and cards carry theme colours
+        int skinHash = SkinColourKey(Skin);
+        long key = (((hub.Version * 31 + (agentChat?.Id ?? -1)) * 31 + (int)noonStage) * 31 + (int)(noonCenter.Bounds.Width / 24)) * 31 + skinHash;
         if (key == noonStageDrawn)
             return;
-        // Another chat or tab is drawn at once. The agents only having gone on (one streaming moves it every word) waits a
+        // Another chat, tab or theme is drawn at once. The agents only having gone on (one streaming moves it every word) waits a
         // little, and for a held button to be let go, an Allow made again under the press was lost
         long now = System.Environment.TickCount64;
         int shown = (agentChat?.Id ?? -1) * 8 + (int)noonStage;
-        if (shown == noonStageShown && noonStageDrawn != NOT_DRAWN && (now - noonStageAt < STAGE_REDRAW_MS || Engine.Input.Mouse.IsDown(Horizon.Input.MouseButton.Left)))
+        if (shown == noonStageShown && skinHash == noonStageSkin && noonStageDrawn != NOT_DRAWN && (now - noonStageAt < STAGE_REDRAW_MS || Engine.Input.Mouse.IsDown(Horizon.Input.MouseButton.Left)))
             return;
         noonStageDrawn = key;
         noonStageShown = shown;
+        noonStageSkin = skinHash;
         noonStageAt = now;
 
         // Counted again only as the agents move, going through every turn's tool calls each tick allocated while nothing did

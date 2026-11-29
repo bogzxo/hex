@@ -25,6 +25,19 @@ internal sealed partial class DawnScene
     // The height of a system's head, and how far its lines are put in, under its name past the chevron and the badge
     private const float SYSTEM_HEAD = 24.0f, SYSTEM_INDENT = 46.0f;
 
+    /// <summary>Hash of the current skin theme and palette colours baked into rich-text markup, so theme switches recolour existing rows immediately.</summary>
+    private static int SkinColourKey(UISkin? skin) => skin is null
+        ? 0
+        : HashCode.Combine(
+            skin.Theme,
+            skin.Palette.LightField,
+            skin.TextColor,
+            skin.Palette.DimText,
+            skin.Palette.Accent,
+            skin.Palette.Error,
+            skin.Palette.Warning,
+            skin.Palette.Track);
+
     /// <summary>The panel on screen, what puts its words right at a width, and what it was made for.</summary>
     private sealed class SystemsPanel(StackPanel root, Panel holder)
     {
@@ -216,7 +229,7 @@ internal sealed partial class DawnScene
             Anchor = Origin.Left, Pivot = Origin.Left, Position = new Vector2(4, 0), Align = Origin.Left
         });
         var summary = head.Add(new Label { Anchor = Origin.Right, Pivot = Origin.Right, Position = new Vector2(-6, 0), TextScale = 0.125f, Dim = true, Align = Origin.Right });
-        int summaryWorking = -1;
+        (int Working, int Near, int SkinHash) summaryShown = (-1, -1, 0);
         panel.Refresh.Add(_ =>
         {
             // Counted by places, the chats' Count with a lambda over the systems made garbage every few ticks
@@ -243,15 +256,17 @@ internal sealed partial class DawnScene
                     nearest = limit;
             }
             int near = nearest is null ? -1 : (int)Math.Round(Math.Max(0, nearest.Used) * 100);
-            if (working * 1000 + near == summaryWorking)
+            UISkin? currentSkin = Skin;
+            var summaryNow = (working, near, SkinColourKey(currentSkin));
+            if (summaryNow == summaryShown)
                 return;
-            summaryWorking = working * 1000 + near;
+            summaryShown = summaryNow;
             string said = working > 0
                 ? Said("noon.systems_summary_working", ("count", systems.Length.ToString(CultureInfo.InvariantCulture)), ("working", working.ToString(CultureInfo.InvariantCulture)))
                 : systems.Length.ToString(CultureInfo.InvariantCulture);
             if (nearest is not null)
             {
-                Vector4 warn = nearest.State == HexAgentLimitState.Hit ? Skin?.Palette.Error ?? new Vector4(1.0f, 0.42f, 0.38f, 1.0f) : Skin?.Palette.Warning ?? new Vector4(1.0f, 0.78f, 0.3f, 1.0f);
+                Vector4 warn = nearest.State == HexAgentLimitState.Hit ? currentSkin?.Palette.Error ?? new Vector4(1.0f, 0.42f, 0.38f, 1.0f) : currentSkin?.Palette.Warning ?? new Vector4(1.0f, 0.78f, 0.3f, 1.0f);
                 said = $"[color:{HexColour(warn)}]$(warning) {UIRichText.Literal(HexAgentLimits.KindName(nearest.Kind))} {near}%[/color] · {said}";
             }
             if (summary.Text != said)
@@ -282,9 +297,8 @@ internal sealed partial class DawnScene
     private Action<float> SystemBlock(SystemsPanel panel, HexAgentProfile system)
     {
         StackPanel into = panel.Root;
-        UISkin? skin = Skin;
-        Vector4 tint = AgentTint(system.Id, skin);
-        Vector4 dim = skin?.Palette.DimText ?? new Vector4(0.6f, 0.6f, 0.6f, 1.0f), error = skin?.Palette.Error ?? new Vector4(1.0f, 0.42f, 0.38f, 1.0f);
+        UISkin? initialSkin = Skin;
+        Vector4 initialTint = AgentTint(system.Id, initialSkin);
         bool missing = StateOf(system) == AgentStates.Missing, open = panel.Open && !panel.Folded.Contains(system.Id);
         string program = extensions.AgentRuns.TryGetValue(system.Id, out var run) ? HexExtensions.Text(run.Run, "program") ?? string.Empty : string.Empty;
         AskVersion(program, missing);
@@ -312,8 +326,8 @@ internal sealed partial class DawnScene
             }
         });
         head.Add(new Label { Text = $"$({(open ? "chevron-down" : "chevron-right")})", TextScale = 0.1f, Dim = true, Anchor = Origin.Left, Pivot = Origin.Left, Position = new Vector2(4, 0) });
-        var badge = head.Add(new Panel { Anchor = Origin.Left, Pivot = Origin.Left, Position = new Vector2(18, 0), Size = new Vector2(22, 14), Radius = 3, Color = tint with { W = 0.22f } });
-        badge.Add(new Label { Text = $"[color:{HexColour(tint)}]{Initials(system.Name)}[/color]", TextScale = 0.1f, Bold = true, Anchor = Origin.Center, Pivot = Origin.Center });
+        var badge = head.Add(new Panel { Anchor = Origin.Left, Pivot = Origin.Left, Position = new Vector2(18, 0), Size = new Vector2(22, 14), Radius = 3, Color = initialTint with { W = 0.22f } });
+        var badgeLabel = badge.Add(new Label { Text = $"[color:{HexColour(initialTint)}]{Initials(system.Name)}[/color]", TextScale = 0.1f, Bold = true, Anchor = Origin.Center, Pivot = Origin.Center });
         var name = head.Add(new Label { Anchor = Origin.Left, Pivot = Origin.Left, Position = new Vector2(SYSTEM_INDENT, 0), TextScale = 0.13f, Bold = true, Align = Origin.Left });
         var state = head.Add(new Label { Anchor = Origin.Right, Pivot = Origin.Right, Position = new Vector2(-6, 0), TextScale = 0.125f, Align = Origin.Right });
 
@@ -324,23 +338,23 @@ internal sealed partial class DawnScene
             .Add(new Label { TextScale = 0.125f, Dim = true, Align = Origin.Left, Anchor = Origin.Left, Pivot = Origin.Left });
         Label? install = open && missing ? Line() : null;
         Label? used = open ? Line() : null, models = open ? Line() : null, context = open ? Line() : null;
-        Panel? track = null, fill = null;
+        Panel? track = null, groove = null, fill = null;
         if (open)
         {
             track = into.Add(new Panel { Fill = UIFill.Horizontal, Size = new Vector2(0, 4), Padding = new UIEdges(SYSTEM_INDENT, 0, 6, 0), Color = Vector4.Zero, Visible = false });
-            var groove = track.Add(new Panel { Fill = UIFill.Horizontal, Size = new Vector2(0, 4), Radius = 2, Color = skin?.Palette.Track ?? new Vector4(0, 0, 0, 0.35f) });
+            groove = track.Add(new Panel { Fill = UIFill.Horizontal, Size = new Vector2(0, 4), Radius = 2, Color = initialSkin?.Palette.Track ?? new Vector4(0, 0, 0, 0.35f) });
             fill = groove.Add(new Panel { Anchor = Origin.Left, Pivot = Origin.Left, Size = new Vector2(3, 4), Radius = 2 });
         }
         Label? compacted = open ? Line() : null;
 
         // Its limits, a line and a bar for each kind it was told of (the session's, the week's), up to three
-        var limitSlots = new List<(Label Line, Panel Track, Panel Fill)>();
+        var limitSlots = new List<(Label Line, Panel Track, Panel Groove, Panel Fill)>();
         for (int i = 0; open && i < 3; i++)
         {
             Label line = Line();
             var limitTrack = into.Add(new Panel { Fill = UIFill.Horizontal, Size = new Vector2(0, 4), Padding = new UIEdges(SYSTEM_INDENT, 0, 6, 0), Color = Vector4.Zero, Visible = false });
-            var limitGroove = limitTrack.Add(new Panel { Fill = UIFill.Horizontal, Size = new Vector2(0, 4), Radius = 2, Color = skin?.Palette.Track ?? new Vector4(0, 0, 0, 0.35f) });
-            limitSlots.Add((line, limitTrack, limitGroove.Add(new Panel { Anchor = Origin.Left, Pivot = Origin.Left, Size = new Vector2(3, 4), Radius = 2 })));
+            var limitGroove = limitTrack.Add(new Panel { Fill = UIFill.Horizontal, Size = new Vector2(0, 4), Radius = 2, Color = initialSkin?.Palette.Track ?? new Vector4(0, 0, 0, 0.35f) });
+            limitSlots.Add((line, limitTrack, limitGroove, limitGroove.Add(new Panel { Anchor = Origin.Left, Pivot = Origin.Left, Size = new Vector2(3, 4), Radius = 2 })));
         }
         Label? harness = open ? Line() : null;
 
@@ -366,14 +380,16 @@ internal sealed partial class DawnScene
         // How many characters a line has room for after its indent and its icon
         static int Fits(float width) => Math.Max(8, (int)((width - SYSTEM_INDENT - 22) / 5.5f));
 
-        // What its words were last written from, its chats' versions and the width, so they're made again only when one
-        // of those moved. Every few ticks they were all made anew, LINQ and strings, for nothing having changed
+        // What its words were last written from, its chats' versions, skin palette and the width, so they're made again
+        // only when one of those moved. Every few ticks they were all made anew, LINQ and strings, for nothing having changed
         long drawn = long.MinValue;
 
         return width =>
         {
+            UISkin? skin = Skin;
+            int skinHash = SkinColourKey(skin);
             // The minute too, a limit's time to its reset and what the harness saved going on by the clock
-            long now = ((long)width * 31 + (systemVersions.GetValueOrDefault(program)?.Length ?? -1)) * 31 + System.Environment.TickCount64 / 60_000;
+            long now = (((long)width * 31 + (systemVersions.GetValueOrDefault(program)?.Length ?? -1)) * 31 + System.Environment.TickCount64 / 60_000) * 31 + skinHash;
             for (int i = 0; i < agentChats.Count; i++)
             {
                 if (agentChats[i].Agent == system.Id)
@@ -383,6 +399,17 @@ internal sealed partial class DawnScene
                 return;
             drawn = now;
 
+            Vector4 tint = AgentTint(system.Id, skin);
+            Vector4 dim = skin?.Palette.DimText ?? new Vector4(0.6f, 0.6f, 0.6f, 1.0f);
+            Vector4 error = skin?.Palette.Error ?? new Vector4(1.0f, 0.42f, 0.38f, 1.0f);
+            Vector4 trackColour = skin?.Palette.Track ?? new Vector4(0, 0, 0, 0.35f);
+            badge.Color = tint with { W = 0.22f };
+            string badgeText = $"[color:{HexColour(tint)}]{Initials(system.Name)}[/color]";
+            if (badgeLabel.Text != badgeText)
+                badgeLabel.Text = badgeText;
+            if (groove is not null)
+                groove.Color = trackColour;
+
             HexAgentChat[] chats = [.. agentChats.Where(chat => chat.Agent == system.Id)];
             int working = chats.Count(chat => chat.Running);
             string version = systemVersions.GetValueOrDefault(program) ?? string.Empty;
@@ -391,7 +418,7 @@ internal sealed partial class DawnScene
                 .OrderByDescending(each => each!.State).ThenByDescending(each => each!.Used).FirstOrDefault();
             string status = missing ? $"[color:{HexColour(error)}]$(error) {Said("noon.system_missing")}[/color]"
                 : nearest is { State: HexAgentLimitState.Hit } ? $"[color:{HexColour(error)}]$(warning) {UIRichText.Literal(HexAgentLimits.KindName(nearest.Kind))}[/color]"
-                : working > 0 ? $"[color:{HexColour(RUNNING_BLUE)}]$(loading~spin) {Said("noon.system_working", ("count", working.ToString(CultureInfo.InvariantCulture)))}[/color]"
+                : working > 0 ? $"[color:{HexColour(RunningBlue(skin))}]$(loading~spin) {Said("noon.system_working", ("count", working.ToString(CultureInfo.InvariantCulture)))}[/color]"
                 : $"[color:{HexColour(dim)}]$(pass) {Said("noon.system_ready")}[/color]";
             if (state.Text != status)
                 state.Text = status;
@@ -448,7 +475,8 @@ internal sealed partial class DawnScene
             HexAgentLimit[] limits = KnownLimits(system.Id, chats);
             for (int i = 0; i < limitSlots.Count; i++)
             {
-                var (line, limitTrack, limitFill) = limitSlots[i];
+                var (line, limitTrack, limitGroove, limitFill) = limitSlots[i];
+                limitGroove.Color = trackColour;
                 HexAgentLimit? each = i < limits.Length ? limits[i] : null;
                 Put(line, each is null ? null : LimitText(each, skin));
                 bool bar = each is { Used: >= 0 };

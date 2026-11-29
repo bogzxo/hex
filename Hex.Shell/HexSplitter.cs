@@ -20,14 +20,16 @@ namespace Hex.Shell;
 /// </summary>
 internal sealed class HexSplitter : Panel
 {
-    // How wide the line is that lights on the boundary
-    private const float LINE = 2.0f;
+    // How wide the line is that lights on the boundary, and the 1pt hairline shown at rest in flush looks
+    private const float LINE = 2.0f, REST_LINE = 1.0f;
 
     private readonly Panel line;
     private UIComponent? target, held;
     private UIResize edge;
     private bool customActive, customDragging;
     private bool lit;
+    private Vector4? restColour;
+    private float placedHold, placedHeight;
 
     // When it was last pressed, a second press soon after is a double click
     private long pressed;
@@ -82,7 +84,8 @@ internal sealed class HexSplitter : Panel
     /// </summary>
     /// <param name="boundary">Where the line is, right from the window's left edge, and its top down from the window's top.</param>
     /// <param name="hold">How wide the strip is that takes the press, half of it to each side of the line.</param>
-    public void Place(UIComponent? panel, UIResize which, Vector2 boundary, float hold, float height, Vector4 accent)
+    /// <param name="rest">Optional 1pt hairline colour painted along the seam at rest (used by flush looks instead of four-sided pane outlines).</param>
+    public void Place(UIComponent? panel, UIResize which, Vector2 boundary, float hold, float height, Vector4 accent, Vector4? rest = null)
     {
         // What's held is held until it's let go of, whatever the layout does under it
         if (held is null && !customDragging)
@@ -92,13 +95,13 @@ internal sealed class HexSplitter : Panel
             customActive = false;
         }
 
-        PlaceGeometry(target is not null && hold > 0.0f && height > 0.0f, boundary, hold, height, accent);
+        PlaceGeometry(target is not null && hold > 0.0f && height > 0.0f, boundary, hold, height, accent, rest);
     }
 
     /// <summary>
     /// Laid over a custom boundary driven by <see cref="OnDrag"/>, or put away when <paramref name="active"/> is false.
     /// </summary>
-    public void Place(bool active, Vector2 boundary, float hold, float height, Vector4 accent)
+    public void Place(bool active, Vector2 boundary, float hold, float height, Vector4 accent, Vector4? rest = null)
     {
         if (held is null && !customDragging)
         {
@@ -106,16 +109,18 @@ internal sealed class HexSplitter : Panel
             customActive = active;
         }
 
-        PlaceGeometry(customActive && hold > 0.0f && height > 0.0f, boundary, hold, height, accent);
+        PlaceGeometry(customActive && hold > 0.0f && height > 0.0f, boundary, hold, height, accent, rest);
     }
 
-    private void PlaceGeometry(bool wanted, Vector2 boundary, float hold, float height, Vector4 accent)
+    private void PlaceGeometry(bool wanted, Vector2 boundary, float hold, float height, Vector4 accent, Vector4? rest)
     {
         if (Visible != wanted)
             Visible = wanted;
         if (!wanted)
         {
             lit = false;
+            restColour = null;
+            line.Visible = false;
             return;
         }
 
@@ -123,19 +128,38 @@ internal sealed class HexSplitter : Panel
         var size = new Vector2(hold, height);
         if (Position != position)
             Position = position;
-        if (Size != size)
+        bool resized = Size != size;
+        if (resized)
         {
             Size = size;
-            line.Size = new Vector2(LINE, height);
-            line.Position = new Vector2((hold - LINE) * 0.5f, 0.0f);
+            placedHold = hold;
+            placedHeight = height;
         }
 
         bool light = IsHovered || Dragging;
-        if (light != lit)
+        Vector4? wantedRest = rest is { W: > 0.0f } ? rest : null;
+        if (light != lit || wantedRest != restColour || resized)
         {
             lit = light;
-            line.Visible = light;
-            line.Color = accent with { W = 0.85f };
+            restColour = wantedRest;
+            if (light)
+            {
+                line.Visible = true;
+                line.Size = new Vector2(LINE, placedHeight);
+                line.Position = new Vector2((placedHold - LINE) * 0.5f, 0.0f);
+                line.Color = accent with { W = 0.85f };
+            }
+            else if (wantedRest is { } seam)
+            {
+                line.Visible = true;
+                line.Size = new Vector2(REST_LINE, placedHeight);
+                line.Position = new Vector2(MathF.Floor((placedHold - REST_LINE) * 0.5f), 0.0f);
+                line.Color = seam;
+            }
+            else
+            {
+                line.Visible = false;
+            }
         }
     }
 

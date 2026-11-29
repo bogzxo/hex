@@ -608,6 +608,7 @@ internal sealed partial class DawnScene
             ? (skin.Palette.IsDark ? new Vector4(1.0f, 1.0f, 1.0f, 0.22f) : new Vector4(1.0f, 1.0f, 1.0f, 0.68f))
             : border;
         Vector4 panelBg = skin?.PanelColor ?? new Vector4(0.11f, 0.12f, 0.16f, 0.96f);
+        Vector4 raisedBg = skin?.Palette.Raised ?? panelBg;
         Vector4 fieldBg = skin?.FieldColor ?? new Vector4(0.08f, 0.09f, 0.12f, 0.92f);
 
         timeMachineOverlay.Color = UIScrim.Shade;
@@ -616,26 +617,26 @@ internal sealed partial class DawnScene
         foreach (Panel backCard in timeMachineBackCards)
         {
             backCard.Glass = glassy ? PopupGlass : null;
-            backCard.Color = panelBg with { W = glassy ? 0.72f : 0.90f };
+            backCard.Color = glassy ? panelBg with { W = 0.72f } : raisedBg with { W = 1.0f };
             backCard.Outline = cardOutline;
             backCard.Radius = outerRadius;
         }
 
         timeMachineFrontCard.Glass = glassy ? PopupGlass : null;
-        timeMachineFrontCard.Color = panelBg with { W = glassy ? 0.90f : 0.97f };
+        timeMachineFrontCard.Color = glassy ? panelBg with { W = 0.90f } : raisedBg with { W = 1.0f };
         timeMachineFrontCard.Outline = cardOutline;
         timeMachineFrontCard.Radius = outerRadius;
 
-        timeMachineFrontHeader.Color = fieldBg with { W = glassy ? 0.28f : 0.55f };
+        timeMachineFrontHeader.Color = glassy ? fieldBg with { W = 0.28f } : fieldBg with { W = 1.0f };
         timeMachineFrontHeader.Outline = border with { W = border.W * 0.7f };
         timeMachineFrontHeader.Radius = innerRadius;
 
-        timeMachineFrontBody.Color = fieldBg with { W = glassy ? 0.34f : 0.82f };
+        timeMachineFrontBody.Color = glassy ? fieldBg with { W = 0.34f } : fieldBg with { W = 1.0f };
         timeMachineFrontBody.Outline = border with { W = border.W * 0.7f };
         timeMachineFrontBody.Radius = innerRadius;
 
         timeMachineCode.Font = codeEditing.codeFont;
-        timeMachineCode.Color = glassy ? Vector4.Zero : fieldBg with { W = 0.90f };
+        timeMachineCode.Color = glassy ? Vector4.Zero : fieldBg with { W = 1.0f };
     }
 
     private void RefreshTimeMachineFrontCard()
@@ -940,6 +941,11 @@ internal sealed partial class DawnScene
         private const float BASE_TICK_WIDTH = 14.0f;
         private const float BASE_TICK_HEIGHT = 2.5f;
 
+        // Explicit high-contrast light ink painted over the dark cosmic starfield so ticks and labels stay legible in light looks.
+        private static readonly Vector4 CosmicPrimaryInk = new(0.93f, 0.95f, 0.99f, 1.0f);
+        private static readonly Vector4 CosmicSecondaryInk = new(0.86f, 0.90f, 0.97f, 0.72f);
+        private static readonly Vector4 CosmicSpineInk = new(0.86f, 0.90f, 0.97f, 0.26f);
+
         private readonly List<(string Stamp, string Title)> entries = [];
         private bool dragging;
 
@@ -1016,8 +1022,7 @@ internal sealed partial class DawnScene
 
             // Subtle vertical spine behind the ticks.
             float spineX = Bounds.Max.X - RIGHT_INSET;
-            list.Rect(new UIRect(new Vector2(spineX - 1.0f, bottom), new Vector2(spineX, top)),
-                skin.BorderColor with { W = skin.BorderColor.W * 0.7f });
+            list.Rect(new UIRect(new Vector2(spineX - 1.0f, bottom), new Vector2(spineX, top)), CosmicSpineInk);
 
             int count = entries.Count;
             int labelStride = Math.Max(1, count / 10);
@@ -1042,8 +1047,8 @@ internal sealed partial class DawnScene
                 Vector4 tickColor = selected
                     ? skin.AccentColor
                     : scale > 1.25f
-                        ? skin.TextColor with { W = 0.85f }
-                        : skin.DimTextColor with { W = 0.6f };
+                        ? CosmicPrimaryInk with { W = 0.88f }
+                        : CosmicSecondaryInk;
                 list.RoundRect(tickRect, tickHeight * 0.5f, tickColor);
 
                 bool showLabel = selected || (pointerActive && scale > 1.18f) || i == 0 || i == count - 1 || i % labelStride == 0;
@@ -1057,10 +1062,10 @@ internal sealed partial class DawnScene
                 float labelY = y + textSize.Y * 0.5f;
 
                 Vector4 labelColor = selected
-                    ? skin.TextColor
+                    ? CosmicPrimaryInk
                     : pointerActive && scale > 1.25f
-                        ? skin.TextColor with { W = 0.9f }
-                        : skin.DimTextColor with { W = 0.7f };
+                        ? CosmicPrimaryInk with { W = 0.92f }
+                        : CosmicSecondaryInk;
                 list.Text(text, new Vector2(MathF.Max(Bounds.Min.X + 4.0f, labelX), labelY), textScale, labelColor, markup: false);
             }
         }

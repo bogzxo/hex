@@ -35,7 +35,7 @@ internal sealed partial class DawnScene
     {
         float leftAmount = left.SlideAmount, rightAmount = right.SlideAmount;
         float visible = leftAmount + rightAmount;
-        float available = MathF.Max(0, width - root.Padding.Total.X - activity.Bounds.Width - center.Padding.Total.X
+        float available = MathF.Max(0, width - root.Padding.Total.X - body.Padding.Total.X - activity.Bounds.Width - center.Padding.Total.X
             - left.Padding.Total.X * leftAmount - right.Padding.Total.X * rightAmount);
 
         // One open side leaves more room for the document. Opening the other shares that room as it slides in.
@@ -116,8 +116,14 @@ internal sealed partial class DawnScene
     // How wide the strip is that the pointer takes hold of an edge in, half of it to each side of the line
     private const float GRIP_HOLD = 10.0f;
 
-    // The handles of the two sides, each the only one on its line (HexSplitter)
+    // The handles of the two sides, each the only one on its line (HexSplitter), and the 1pt seam beside the activity bar in flush looks
     private Hex.Shell.HexSplitter? leftSplitter, rightSplitter;
+    private FlushSeam? activityDivider;
+
+    private sealed class FlushSeam : Panel
+    {
+        protected override bool HitTestVisible => false;
+    }
 
     /// <summary>The handles of the sides for the tests, the left's and the right's.</summary>
     internal (Hex.Shell.HexSplitter? Left, Hex.Shell.HexSplitter? Right) Splitters => (leftSplitter, rightSplitter);
@@ -132,19 +138,38 @@ internal sealed partial class DawnScene
         // A double click on the line puts the side back to the width the layout has for it
         leftSplitter ??= chrome.Root.Add(new Hex.Shell.HexSplitter { OnReset = () => ResetSide(left: true) });
         rightSplitter ??= chrome.Root.Add(new Hex.Shell.HexSplitter { OnReset = () => ResetSide(left: false) });
+        activityDivider ??= chrome.Root.Add(new FlushSeam { Anchor = Origin.TopLeft, Pivot = Origin.TopLeft, Visible = false });
 
         UIRect window = chrome.Root.Bounds;
-        Vector4 accent = compositor.Skin?.AccentColor ?? Vector4.One;
+        UISkin? skin = compositor.Skin;
+        Vector4 accent = skin?.AccentColor ?? Vector4.One;
+        bool flush = skin is not null && Hex.Shell.HexLooks.Flush(skin, Glassy);
+        Vector4? restSeam = flush ? ApplyContrastOutline(skin!.BorderColor, skin.TextColor, OsIncreaseContrast) : null;
         // Nothing to hold while Agentic is over the body, the sides' lines aren't there, and a handle laid on where they had
         // been showed as a line down the middle of Agentic
-        bool ready = compositor.Skin is not null && !window.IsEmpty && body.Visible;
+        bool ready = skin is not null && !window.IsEmpty && body.Visible;
+
+        bool showActivitySeam = ready && restSeam is not null && activity.Visible && !activity.Bounds.IsEmpty;
+        if (activityDivider.Visible != showActivitySeam)
+            activityDivider.Visible = showActivitySeam;
+        if (showActivitySeam)
+        {
+            var pos = new Vector2(activity.Bounds.Max.X - window.Min.X, -(window.Max.Y - activity.Bounds.Max.Y));
+            var size = new Vector2(1.0f, activity.Bounds.Height);
+            if (activityDivider.Position != pos)
+                activityDivider.Position = pos;
+            if (activityDivider.Size != size)
+                activityDivider.Size = size;
+            if (activityDivider.Color != restSeam)
+                activityDivider.Color = restSeam;
+        }
 
         leftSplitter.Place(ready && left.Shown ? ShownGrip(leftGrips) : null, UIResize.Right,
-            new Vector2(left.Bounds.Max.X - window.Min.X, window.Max.Y - left.Bounds.Max.Y), GRIP_HOLD, left.Bounds.Height, accent);
+            new Vector2(left.Bounds.Max.X - window.Min.X, window.Max.Y - left.Bounds.Max.Y), GRIP_HOLD, left.Bounds.Height, accent, restSeam);
         rightSplitter.Place(ready && right.Shown ? ShownGrip(rightGrips) : null, UIResize.Left,
-            new Vector2(right.Bounds.Min.X - window.Min.X, window.Max.Y - right.Bounds.Max.Y), GRIP_HOLD, right.Bounds.Height, accent);
+            new Vector2(right.Bounds.Min.X - window.Min.X, window.Max.Y - right.Bounds.Max.Y), GRIP_HOLD, right.Bounds.Height, accent, restSeam);
         // And Agentic's, over its columns while it's up
-        PlaceNoonGrips(window, accent, compositor.Skin is not null);
+        PlaceNoonGrips(window, accent, skin is not null, restSeam);
     }
 
     /// <summary>A side back at the width the layout has for it, a double click on its line.</summary>

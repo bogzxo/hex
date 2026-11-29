@@ -216,7 +216,13 @@ internal static class HexModeSwitch
                     new Vector2(row.Bounds.Min.X + pillX.Value + pillWidth.Value, maxY));
 
                 float radius = square ? 0.0f : MathF.Min(pill.Height * 0.5f, MathF.Max(skin.CornerRadius, 6.0f));
-                if (useAccentPill)
+                if (useAccentPill && useGlassPill)
+                {
+                    list.RoundRect(pill, radius, skin.AccentColor with { W = 0.36f });
+                    Vector4 edge = skin.Palette.IsDark ? skin.AccentColor with { W = 0.62f } : skin.AccentColor with { W = 0.55f };
+                    list.RoundOutline(pill, radius, 1.0f, edge);
+                }
+                else if (useAccentPill)
                 {
                     list.RoundRect(pill, radius, skin.AccentColor with { W = 0.92f });
                 }
@@ -237,15 +243,16 @@ internal static class HexModeSwitch
     }
 
     /// <summary>
-    /// The selector dressed for a skin. In a flush look (Solstice) the mode that's on is filled with the accent, which is
-    /// the mode's own colour there, orange in Dawn and violet in Dusk. Every other look keeps the quiet pill.
+    /// The selector dressed for a skin. Every rounded skin highlights the active mode with the mode's accent pill
+    /// (solid on flat/flush looks, accent-tinted translucent glass on glass looks); square skins keep the quiet pill.
     /// </summary>
     public static void Dress(Button? destination, UISkin skin, bool glassy = false)
     {
         if (destination?.Parent is not StackPanel row)
             return;
 
-        bool accent = skin.CornerRadius > 0.0f && HexLooks.Flush(skin, glassy);
+        bool accent = skin.CornerRadius > 0.0f;
+        bool solidAccent = accent && !glassy;
         ModeSwitchPill state = StateFor(row);
         state.EnsureAttached();
         state.UseAccentPill = accent;
@@ -258,9 +265,9 @@ internal static class HexModeSwitch
             if (children[i] is not Button button || ReferenceEquals(button, handoff))
                 continue;
 
-            button.Primary = accent && button.Selected;
-            // On a dark look the words on the accent are the ground's colour, white on Solstice's orange was 3.6:1 and
-            // the dark ground on it 4.9:1. A light look's white on its deeper accent reads already
+            button.Primary = solidAccent && button.Selected;
+            // On a dark look the words on a solid accent pill are the ground's colour, white on Solstice's orange was 3.6:1 and
+            // the dark ground on it 4.9:1. Light looks and translucent glass pills keep legible default ink.
             Vector4? ink = button.Primary && !skin.Palette.LightField ? skin.Palette.Field with { W = 1.0f } : null;
             button.LabelColor = ink;
             button.IconColor = ink;

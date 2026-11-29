@@ -26,9 +26,9 @@ internal readonly record struct LookUpColorMatch(string RawHex, Vector4 Color, i
 internal sealed partial class DawnScene
 {
     private const int LOOK_UP_Z = 49;
-    private const float LOOK_UP_WIDTH = 392.0f;
+    private const float LOOK_UP_WIDTH = 420.0f;
     private const float LOOK_UP_COLOR_HEIGHT = 198.0f;
-    private const float LOOK_UP_SYMBOL_HEIGHT = 186.0f;
+    private const float LOOK_UP_SYMBOL_HEIGHT = 192.0f;
     private const int LOOK_UP_BUFFER_SCAN_LIMIT = 4000;
 
     private bool lookUpOpen;
@@ -38,6 +38,9 @@ internal sealed partial class DawnScene
     private HexDocument? lookUpDoc;
     private int lookUpDocVersion;
     private UITextPosition lookUpCaret;
+    private Vector2 lookUpLastCaretPoint;
+    private float lookUpLastScrollY;
+    private UIRect lookUpLastEditorBounds;
     private string lookUpCopyText = string.Empty;
     private float lookUpCardHeight = LOOK_UP_SYMBOL_HEIGHT;
 
@@ -50,6 +53,7 @@ internal sealed partial class DawnScene
     private Panel? lookUpBadgePanel;
     private Label? lookUpBadgeLabel;
     private Panel? lookUpBodyPanel;
+    private LookUpSignatureView? lookUpSignatureView;
     private Button? lookUpDefButton;
     private Button? lookUpRefsButton;
     private Button? lookUpCopyButton;
@@ -174,6 +178,9 @@ internal sealed partial class DawnScene
 
         DressLookUp();
         PositionLookUpCard(editor);
+        lookUpLastCaretPoint = editor.CaretPoint;
+        lookUpLastScrollY = editor.ScrollPixels;
+        lookUpLastEditorBounds = editor.Bounds;
 
         if (lookUpCard is not null)
         {
@@ -285,6 +292,18 @@ internal sealed partial class DawnScene
                 }
             }
             lookUpWasPointerDown = pointerDown;
+
+            // Re-anchor smoothly after layout or while the editor's reveal scroll / caret glide settles.
+            CodeEditor activeEditor = document.Editor;
+            if (activeEditor.CaretPoint != lookUpLastCaretPoint
+                || MathF.Abs(activeEditor.ScrollPixels - lookUpLastScrollY) > 0.25f
+                || activeEditor.Bounds != lookUpLastEditorBounds)
+            {
+                PositionLookUpCard(activeEditor);
+                lookUpLastCaretPoint = activeEditor.CaretPoint;
+                lookUpLastScrollY = activeEditor.ScrollPixels;
+                lookUpLastEditorBounds = activeEditor.Bounds;
+            }
         }
 
         if (lookUpCard is null)
@@ -412,11 +431,11 @@ internal sealed partial class DawnScene
             Spacing = 6.0f
         });
 
-        lookUpDefButton = footer.Add(new Button("Go to Definition")
+        // Three uniform Palette.Control buttons (128 * 3 + 6 * 2 = 396pt) filling the 420pt card cleanly.
+        lookUpDefButton = footer.Add(new Button(LookUpText("look_up.go_to_definition", "code.go_to_definition", "Go to Definition"))
         {
-            Style = "button_flat",
             LabelScale = 0.12f,
-            Size = new Vector2(124.0f, 26.0f),
+            Size = new Vector2(128.0f, 26.0f),
             Animated = false,
             OnPressed = () =>
             {
@@ -425,11 +444,10 @@ internal sealed partial class DawnScene
             }
         });
 
-        lookUpRefsButton = footer.Add(new Button("Find References")
+        lookUpRefsButton = footer.Add(new Button(LookUpText("look_up.find_references", string.Empty, "Find References"))
         {
-            Style = "button_flat",
             LabelScale = 0.12f,
-            Size = new Vector2(124.0f, 26.0f),
+            Size = new Vector2(128.0f, 26.0f),
             Animated = false,
             OnPressed = () =>
             {
@@ -438,11 +456,10 @@ internal sealed partial class DawnScene
             }
         });
 
-        lookUpCopyButton = footer.Add(new Button("Copy")
+        lookUpCopyButton = footer.Add(new Button(LookUpText("look_up.copy", "code_hints.copy", "Copy"))
         {
-            Style = "button_flat",
             LabelScale = 0.12f,
-            Size = new Vector2(76.0f, 26.0f),
+            Size = new Vector2(128.0f, 26.0f),
             Animated = false,
             OnPressed = () =>
             {
@@ -501,7 +518,7 @@ internal sealed partial class DawnScene
 
         if (lookUpDefButton is not null) lookUpDefButton.Enabled = false;
         if (lookUpRefsButton is not null) lookUpRefsButton.Enabled = false;
-        if (lookUpCopyButton is not null) lookUpCopyButton.Label = "Copy";
+        if (lookUpCopyButton is not null) lookUpCopyButton.Label = LookUpText("look_up.copy", "code_hints.copy", "Copy");
 
         ClearLookUpBody();
 
@@ -540,11 +557,12 @@ internal sealed partial class DawnScene
 
         lookUpCardHeight = LOOK_UP_SYMBOL_HEIGHT;
         lookUpCard.Size = new Vector2(LOOK_UP_WIDTH, lookUpCardHeight);
-        lookUpBodyPanel.Size = new Vector2(0.0f, 98.0f);
+        lookUpBodyPanel.Size = new Vector2(0.0f, 104.0f);
 
         // Ask cached hover once per Look Up invocation (HexLanguages.RequestHover deduplicates by doc/version/caret).
         string? hover = codeEditing.HoverHint(editor, caret);
         string kind = "Symbol";
+        string headerText = string.Empty;
         string bodyText;
 
         if (!string.IsNullOrWhiteSpace(hover))
@@ -555,11 +573,13 @@ internal sealed partial class DawnScene
         else if (FindBufferDeclaration(textDoc, word) is { } decl)
         {
             kind = "Declared";
-            bodyText = $"Line {decl.Line + 1}\n{decl.Signature}";
+            headerText = $"Line {decl.Line + 1}";
+            bodyText = decl.Signature;
         }
         else
         {
-            bodyText = $"Symbol \"{word}\" in {document.Name} (line {caret.Line + 1})";
+            headerText = $"{document.Name} · Line {caret.Line + 1}";
+            bodyText = word;
         }
 
         lookUpTitleLabel.Text = UIRichText.Literal(word);
@@ -568,16 +588,17 @@ internal sealed partial class DawnScene
 
         if (lookUpDefButton is not null) lookUpDefButton.Enabled = true;
         if (lookUpRefsButton is not null) lookUpRefsButton.Enabled = true;
-        if (lookUpCopyButton is not null) lookUpCopyButton.Label = "Copy";
+        if (lookUpCopyButton is not null) lookUpCopyButton.Label = LookUpText("look_up.copy", "code_hints.copy", "Copy");
 
         ClearLookUpBody();
 
-        lookUpBodyPanel.Add(new Label(UIRichText.Literal(bodyText))
+        lookUpSignatureView = lookUpBodyPanel.Add(new LookUpSignatureView
         {
             Fill = UIFill.Both,
-            Wrap = true,
-            TextScale = 0.125f,
-            Align = Origin.TopLeft
+            CodeFont = codeEditing.codeFont,
+            Header = headerText,
+            Text = bodyText,
+            TextScale = 0.13f
         });
     }
 
@@ -588,6 +609,8 @@ internal sealed partial class DawnScene
 
         for (int i = lookUpBodyPanel.Children.Count - 1; i >= 0; i--)
             lookUpBodyPanel.Remove(lookUpBodyPanel.Children[i]);
+
+        lookUpSignatureView = null;
     }
 
     private void PositionLookUpCard(CodeEditor editor)
@@ -607,8 +630,23 @@ internal sealed partial class DawnScene
             anchorPoint = frame.Center;
 
         float x = anchorPoint.X - LOOK_UP_WIDTH * 0.25f;
-        float minX = frame.Min.X + 12.0f;
-        float maxX = MathF.Max(minX, frame.Max.X - LOOK_UP_WIDTH - 12.0f);
+        float frameMinX = frame.Min.X + 12.0f;
+        float frameMaxX = MathF.Max(frameMinX, frame.Max.X - LOOK_UP_WIDTH - 12.0f);
+        float minX = frameMinX;
+        float maxX = frameMaxX;
+
+        if (editor.Module is { } editorModule && !editor.Bounds.IsEmpty)
+        {
+            Vector2 edMin = chrome.ToLocal(editorModule.ToWorld(editor.Bounds.Min));
+            Vector2 edMax = chrome.ToLocal(editorModule.ToWorld(editor.Bounds.Max));
+            float editorLeft = MathF.Min(edMin.X, edMax.X);
+            float editorRight = MathF.Max(edMin.X, edMax.X);
+            minX = Math.Clamp(editorLeft + 8.0f, frameMinX, frameMaxX);
+            float editorMaxX = editorRight - LOOK_UP_WIDTH - 8.0f;
+            if (editorMaxX >= minX)
+                maxX = MathF.Min(frameMaxX, editorMaxX);
+        }
+
         x = Math.Clamp(x, minX, maxX);
 
         float aboveY = anchorPoint.Y + lineHeight * 0.5f + 10.0f;
@@ -637,27 +675,45 @@ internal sealed partial class DawnScene
             ? (skin.Palette.IsDark ? new Vector4(1.0f, 1.0f, 1.0f, 0.26f) : new Vector4(1.0f, 1.0f, 1.0f, 0.74f))
             : border;
         Vector4 panelBg = skin?.PanelColor ?? new Vector4(0.11f, 0.12f, 0.16f, 0.96f);
+        Vector4 raisedBg = skin?.Palette.Raised ?? panelBg;
         Vector4 fieldBg = skin?.FieldColor ?? new Vector4(0.08f, 0.09f, 0.12f, 0.90f);
 
         lookUpCard.Glass = glassy ? PopupGlass : null;
-        lookUpCard.Color = panelBg with { W = glassy ? 0.88f : 0.97f };
+        lookUpCard.Color = glassy ? panelBg with { W = 0.88f } : raisedBg with { W = 1.0f };
         lookUpCard.Radius = radius;
         lookUpCard.Outline = crystalEdge;
         lookUpCard.Lift = 22.0f;
 
         if (lookUpBadgePanel is not null)
         {
-            lookUpBadgePanel.Color = fieldBg with { W = glassy ? 0.45f : 0.78f };
+            lookUpBadgePanel.Color = glassy ? fieldBg with { W = 0.45f } : fieldBg with { W = 1.0f };
             lookUpBadgePanel.Radius = square ? 0.0f : 10.0f;
             lookUpBadgePanel.Outline = border with { W = border.W * 0.7f };
         }
 
         if (lookUpBodyPanel is not null)
         {
-            lookUpBodyPanel.Color = fieldBg with { W = glassy ? 0.34f : 0.82f };
+            lookUpBodyPanel.Color = glassy ? fieldBg with { W = 0.34f } : fieldBg with { W = 1.0f };
             lookUpBodyPanel.Radius = square ? 0.0f : UICorners.Concentric(radius, 8.0f);
             lookUpBodyPanel.Outline = border with { W = border.W * 0.55f };
         }
+
+        if (lookUpSignatureView is not null)
+            lookUpSignatureView.CodeFont = codeEditing.codeFont;
+    }
+
+    private static string LookUpText(string key, string fallbackKey, string fallback)
+    {
+        string resolved = HexText.Get(key);
+        if (resolved.Length > 0 && resolved[0] != '@')
+            return resolved;
+        if (fallbackKey.Length > 0)
+        {
+            string shared = HexText.Get(fallbackKey);
+            if (shared.Length > 0 && shared[0] != '@')
+                return shared;
+        }
+        return fallback;
     }
 
     private void ApplyLookUpMotion()
@@ -850,6 +906,136 @@ internal sealed partial class DawnScene
                 ? new Vector4(1.0f, 1.0f, 1.0f, 0.30f)
                 : new Vector4(0.0f, 0.0f, 0.0f, 0.22f);
             list.RoundOutline(Bounds, radius, 1.5f, edge);
+        }
+    }
+
+    /// <summary>Monospace symbol signature view rendered in the editor's code font with punctuation-aware line wrapping.</summary>
+    private sealed class LookUpSignatureView : UIComponent
+    {
+        public UIFont? CodeFont { get; set; }
+        public string Header { get; set; } = string.Empty;
+        public string Text { get; set; } = string.Empty;
+        public float TextScale { get; set; } = 0.13f;
+
+        private readonly List<string> wrappedLines = [];
+        private string? wrappedForText;
+        private UIFont? wrappedForFont;
+        private float wrappedForScale;
+        private float wrappedForWidth = -1.0f;
+
+        protected override Vector2 Measure(UISkin skin) => new(340.0f, 80.0f);
+
+        protected override void Paint(UIDrawList list)
+        {
+            if (Bounds.IsEmpty)
+                return;
+
+            UISkin skin = list.Skin;
+            UIFont font = CodeFont is { IsLoaded: true } cf ? cf : skin.Font;
+            float width = MathF.Max(40.0f, Bounds.Width);
+
+            list.PushClip(Bounds);
+            float y = Bounds.Max.Y;
+
+            if (Header.Length > 0)
+            {
+                float headerScale = 0.118f;
+                list.Text(Header, new Vector2(Bounds.Min.X, y), headerScale, skin.DimTextColor, markup: false);
+                y -= skin.Font.LineHeight * headerScale + 5.0f;
+            }
+
+            if (Text.Length > 0)
+            {
+                if (!ReferenceEquals(wrappedForText, Text)
+                    || !ReferenceEquals(wrappedForFont, font)
+                    || MathF.Abs(wrappedForScale - TextScale) > 0.0001f
+                    || MathF.Abs(wrappedForWidth - width) > 0.5f)
+                {
+                    WrapMonospaceText(Text, font, TextScale, width, wrappedLines);
+                    wrappedForText = Text;
+                    wrappedForFont = font;
+                    wrappedForScale = TextScale;
+                    wrappedForWidth = width;
+                }
+
+                float lineHeight = font.LineHeight * TextScale * 1.18f;
+                list.PushFont(font);
+                for (int i = 0; i < wrappedLines.Count; i++)
+                {
+                    if (y - lineHeight < Bounds.Min.Y - 2.0f)
+                        break;
+                    list.Text(wrappedLines[i], new Vector2(Bounds.Min.X, y), TextScale, skin.TextColor, markup: false);
+                    y -= lineHeight;
+                }
+                list.PopFont();
+            }
+
+            list.PopClip();
+        }
+
+        private static void WrapMonospaceText(string text, UIFont font, float scale, float maxWidth, List<string> output)
+        {
+            output.Clear();
+            ReadOnlySpan<char> all = text.AsSpan();
+            int lineStart = 0;
+            while (lineStart <= all.Length)
+            {
+                int nl = all[lineStart..].IndexOf('\n');
+                ReadOnlySpan<char> paragraph = nl < 0 ? all[lineStart..] : all.Slice(lineStart, nl);
+                if (paragraph.EndsWith('\r'))
+                    paragraph = paragraph[..^1];
+
+                WrapParagraph(paragraph, font, scale, maxWidth, output);
+
+                if (nl < 0)
+                    break;
+                lineStart += nl + 1;
+            }
+        }
+
+        private static void WrapParagraph(ReadOnlySpan<char> paragraph, UIFont font, float scale, float maxWidth, List<string> output)
+        {
+            if (paragraph.IsEmpty)
+            {
+                output.Add(string.Empty);
+                return;
+            }
+
+            ReadOnlySpan<char> remaining = paragraph;
+            while (!remaining.IsEmpty)
+            {
+                if (font.Measure(remaining, scale, markup: false).X <= maxWidth)
+                {
+                    output.Add(remaining.ToString());
+                    return;
+                }
+
+                int low = 1, high = remaining.Length;
+                while (low < high)
+                {
+                    int mid = (low + high + 1) / 2;
+                    if (font.Measure(remaining[..mid], scale, markup: false).X <= maxWidth)
+                        low = mid;
+                    else
+                        high = mid - 1;
+                }
+
+                int fit = low;
+                int breakAt = -1;
+                for (int i = fit; i >= 1; i--)
+                {
+                    char prev = remaining[i - 1];
+                    if (prev is ' ' or '\t' or ',' or ';' or ':' or '(' or '<' or '>' or '.' or '[' or ')' or ']' or '/' or '|')
+                    {
+                        breakAt = i;
+                        break;
+                    }
+                }
+
+                int take = breakAt > 0 && breakAt >= fit * 35 / 100 ? breakAt : fit;
+                output.Add(remaining[..take].TrimEnd().ToString());
+                remaining = remaining[take..].TrimStart();
+            }
         }
     }
 }

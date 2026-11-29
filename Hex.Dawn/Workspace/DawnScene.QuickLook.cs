@@ -4,6 +4,8 @@ using System.Numerics;
 using System.Text;
 using System.Text.RegularExpressions;
 
+using Hex.Shell;
+
 using Horizon.Audio;
 using Horizon.Graphics;
 using Horizon.Platform;
@@ -96,7 +98,11 @@ internal sealed partial class DawnScene
 
     private QuickLookCardPanel? quickLookCard;
     private StackPanel? quickLookStack;
-    private Panel? quickLookHeader;
+    private StackPanel? quickLookHeader;
+    private Panel? quickLookHeaderTop;
+    private StackPanel? quickLookTitleColumn;
+    private StackPanel? quickLookMetaRow;
+    private StackPanel? quickLookActionsRow;
     private Panel? quickLookBody;
     private Label? quickLookTitle;
     private Label? quickLookSubtitle;
@@ -108,10 +114,17 @@ internal sealed partial class DawnScene
     private Button? quickLookOpenButton;
     private Button? quickLookCloseButton;
     private UIComponent? quickLookFocusBefore;
+    private string quickLookIconRaw = string.Empty;
+    private string quickLookFileNameRaw = string.Empty;
+    private string quickLookSubtitleRaw = string.Empty;
+    private string quickLookBadgeRaw = string.Empty;
+    private float quickLookHeaderHeight = QUICK_LOOK_HEADER_HEIGHT;
+    private float quickLookHeaderFittedWidth = -1.0f;
 
     private CodeEditor? quickLookCode;
     private ScrollPanel? quickLookMarkdownScroll;
-    private Label? quickLookMarkdownLabel;
+    private StackPanel? quickLookMarkdownContent;
+    private float quickLookMarkdownFittedWidth = -1.0f;
     private string quickLookMarkdownText = string.Empty;
     private bool quickLookMarkdownSource;
     private HexPictureView? quickLookPictureView;
@@ -546,21 +559,32 @@ internal sealed partial class DawnScene
             Spacing = 10.0f
         });
 
-        quickLookHeader = quickLookStack.Add(new Panel
+        quickLookHeader = quickLookStack.Add(new StackPanel
         {
+            Direction = UIDirection.Vertical,
             Fill = UIFill.Horizontal,
+            Stretch = true,
             Size = new Vector2(0.0f, QUICK_LOOK_HEADER_HEIGHT),
-            Padding = new UIEdges(12.0f, 6.0f)
+            Padding = new UIEdges(12.0f, 5.0f),
+            Spacing = 4.0f
         });
 
-        var titleColumn = quickLookHeader.Add(new StackPanel
+        quickLookHeaderTop = quickLookHeader.Add(new Panel
+        {
+            Fill = UIFill.Horizontal,
+            Size = new Vector2(0.0f, 34.0f),
+            Color = Vector4.Zero
+        });
+
+        quickLookTitleColumn = quickLookHeaderTop.Add(new StackPanel
         {
             Direction = UIDirection.Vertical,
             Anchor = Origin.Left,
-            Spacing = 2.0f
+            Spacing = 2.0f,
+            Clip = true
         });
 
-        var titleRow = titleColumn.Add(new StackPanel
+        var titleRow = quickLookTitleColumn.Add(new StackPanel
         {
             Direction = UIDirection.Horizontal,
             Anchor = Origin.Left,
@@ -582,14 +606,14 @@ internal sealed partial class DawnScene
             Visible = false
         });
 
-        var metaRow = titleColumn.Add(new StackPanel
+        quickLookMetaRow = quickLookTitleColumn.Add(new StackPanel
         {
             Direction = UIDirection.Horizontal,
             Anchor = Origin.Left,
             Spacing = 8.0f
         });
 
-        quickLookSubtitle = metaRow.Add(new Label
+        quickLookSubtitle = quickLookMetaRow.Add(new Label
         {
             Dim = true,
             Anchor = Origin.Left,
@@ -597,7 +621,7 @@ internal sealed partial class DawnScene
             TextScale = 0.135f
         });
 
-        quickLookBadge = metaRow.Add(new Label
+        quickLookBadge = quickLookMetaRow.Add(new Label
         {
             Anchor = Origin.Left,
             Align = Origin.Left,
@@ -605,14 +629,14 @@ internal sealed partial class DawnScene
             Visible = false
         });
 
-        var actionsRow = quickLookHeader.Add(new StackPanel
+        quickLookActionsRow = quickLookHeaderTop.Add(new StackPanel
         {
             Direction = UIDirection.Horizontal,
             Anchor = Origin.Right,
             Spacing = 6.0f
         });
 
-        quickLookMarkdownToggle = actionsRow.Add(new Button("Source")
+        quickLookMarkdownToggle = quickLookActionsRow.Add(new Button(QuickLookText("quick_look.source", "keys_table.source", "Source"))
         {
             Icon = "code",
             LabelScale = 0.135f,
@@ -622,7 +646,7 @@ internal sealed partial class DawnScene
             OnPressed = ToggleQuickLookMarkdownMode
         });
 
-        quickLookShareButton = actionsRow.Add(new Button("Share")
+        quickLookShareButton = quickLookActionsRow.Add(new Button(QuickLookText("quick_look.share", "link.talk.share_button", "Share"))
         {
             Icon = "export",
             Style = "button_flat",
@@ -632,7 +656,7 @@ internal sealed partial class DawnScene
             OnPressed = ShareQuickLookTarget
         });
 
-        quickLookSplitButton = actionsRow.Add(new Button("Open in Split")
+        quickLookSplitButton = quickLookActionsRow.Add(new Button(QuickLookText("quick_look.open_in_split", string.Empty, "Open in Split"))
         {
             Icon = "split-horizontal",
             LabelScale = 0.135f,
@@ -642,7 +666,7 @@ internal sealed partial class DawnScene
             OnPressed = OpenQuickLookInSplit
         });
 
-        quickLookOpenButton = actionsRow.Add(new Button("Open")
+        quickLookOpenButton = quickLookActionsRow.Add(new Button(QuickLookText("quick_look.open", "explorer_files.open", "Open"))
         {
             Primary = true,
             LabelScale = 0.14f,
@@ -650,10 +674,13 @@ internal sealed partial class DawnScene
             OnPressed = OpenQuickLookTarget
         });
 
-        quickLookCloseButton = actionsRow.Add(new Button("×")
+        quickLookCloseButton = quickLookActionsRow.Add(new Button
         {
-            LabelScale = 0.16f,
-            Padding = new UIEdges(8.0f, 4.0f),
+            Icon = "close",
+            Style = "button_flat",
+            Size = new Vector2(24.0f, 24.0f),
+            Animated = false,
+            Tooltip = QuickLookText("quick_look.close", "tabs.close", "Close"),
             OnPressed = CloseQuickLook
         });
 
@@ -679,29 +706,32 @@ internal sealed partial class DawnScene
             ? (skin.Palette.IsDark ? new Vector4(1.0f, 1.0f, 1.0f, 0.22f) : new Vector4(1.0f, 1.0f, 1.0f, 0.68f))
             : border;
         Vector4 panelBg = skin?.PanelColor ?? new Vector4(0.11f, 0.12f, 0.16f, 0.96f);
+        Vector4 raisedBg = skin?.Palette.Raised ?? panelBg;
         Vector4 fieldBg = skin?.FieldColor ?? new Vector4(0.08f, 0.09f, 0.12f, 0.92f);
 
         bool glassy = Glassy;
         quickLookCard.Glass = glassy ? PopupGlass : null;
-        quickLookCard.Color = panelBg with { W = glassy ? 0.88f : 0.96f };
+        quickLookCard.Color = glassy ? panelBg with { W = 0.88f } : raisedBg with { W = 1.0f };
         quickLookCard.Outline = cardOutline;
         quickLookCard.Radius = outerRadius;
         quickLookCard.Lift = 32.0f;
         quickLookCard.ZOffset = 50;
 
-        quickLookHeader.Color = fieldBg with { W = glassy ? 0.26f : 0.55f };
+        quickLookHeader.Color = glassy ? fieldBg with { W = 0.26f } : fieldBg with { W = 1.0f };
         quickLookHeader.Outline = border with { W = border.W * 0.7f };
         quickLookHeader.Radius = innerRadius;
 
-        quickLookBody.Color = fieldBg with { W = glassy ? 0.32f : 0.72f };
+        quickLookBody.Color = glassy ? fieldBg with { W = 0.32f } : fieldBg with { W = 1.0f };
         quickLookBody.Outline = border with { W = border.W * 0.7f };
         quickLookBody.Radius = innerRadius;
 
         if (quickLookCode is not null)
-            quickLookCode.Color = glassy ? Vector4.Zero : fieldBg with { W = 0.86f };
+            quickLookCode.Color = glassy ? Vector4.Zero : fieldBg with { W = 1.0f };
 
         if (quickLookBadge is not null)
             quickLookBadge.Color = skin?.AccentColor ?? new Vector4(0.38f, 0.62f, 1.0f, 1.0f);
+
+        quickLookHeaderFittedWidth = -1.0f;
     }
 
     private Vector2 PopulateQuickLookInspector(string path, QuickLookKind kind)
@@ -716,12 +746,18 @@ internal sealed partial class DawnScene
         if (fileName.Length == 0)
             fileName = path;
         string icon = kind == QuickLookKind.Folder ? "folder" : HexExplorer.FileIcon(path);
-        quickLookTitle.Text = $"$({icon}) {fileName}";
+        quickLookIconRaw = icon;
+        quickLookFileNameRaw = fileName;
+        quickLookSubtitleRaw = string.Empty;
+        quickLookBadgeRaw = string.Empty;
+        quickLookTitle.Text = $"$({icon}) {UIRichText.Literal(fileName)}";
         quickLookBadge.Visible = false;
         quickLookBadge.Text = string.Empty;
 
         quickLookOpenButton.Visible = kind != QuickLookKind.Folder;
-        quickLookOpenButton.Label = kind == QuickLookKind.Layout ? "Open in Designer" : "Open";
+        quickLookOpenButton.Label = kind == QuickLookKind.Layout
+            ? QuickLookText("quick_look.open_in_designer", string.Empty, "Open in Designer")
+            : QuickLookText("quick_look.open", "explorer_files.open", "Open");
 
         if (quickLookMarkdownToggle is not null)
             quickLookMarkdownToggle.Visible = kind == QuickLookKind.Markdown;
@@ -737,7 +773,7 @@ internal sealed partial class DawnScene
             quickLookTagDots.Visible = tags != HexFinderTag.None;
         }
 
-        return kind switch
+        Vector2 desiredSize = kind switch
         {
             QuickLookKind.Text => PopulateTextQuickLook(path),
             QuickLookKind.Markdown => PopulateMarkdownQuickLook(path),
@@ -748,13 +784,17 @@ internal sealed partial class DawnScene
             QuickLookKind.Folder => PopulateFolderQuickLook(path),
             _ => PopulateBinaryQuickLook(path)
         };
+
+        quickLookHeaderFittedWidth = -1.0f;
+        FitQuickLookHeader(desiredSize.X);
+        return desiredSize;
     }
 
     private Vector2 PopulateTextQuickLook(string path)
     {
         var (text, lines, fileBytes, truncated) = ReadBoundedText(path, QUICK_LOOK_MAX_BYTES, QUICK_LOOK_MAX_LINES);
         string lineNote = truncated ? $"{lines}+ lines (truncated)" : $"{lines} {(lines == 1 ? "line" : "lines")}";
-        quickLookSubtitle!.Text = $"Text · {FormatByteSize(fileBytes)} · {lineNote}";
+        quickLookSubtitleRaw = $"Text · {FormatByteSize(fileBytes)} · {lineNote}";
 
         quickLookCode = quickLookBody!.Add(MakeQuickLookCodeEditor(path, text));
         return ClampQuickLookSize(new Vector2(680.0f, 460.0f));
@@ -764,7 +804,7 @@ internal sealed partial class DawnScene
     {
         var (text, lines, fileBytes, truncated) = ReadBoundedText(path, QUICK_LOOK_MAX_BYTES, QUICK_LOOK_MAX_LINES);
         string lineNote = truncated ? $"{lines}+ lines (truncated)" : $"{lines} {(lines == 1 ? "line" : "lines")}";
-        quickLookSubtitle!.Text = $"Markdown · {FormatByteSize(fileBytes)} · {lineNote}";
+        quickLookSubtitleRaw = $"Markdown · {FormatByteSize(fileBytes)} · {lineNote}";
 
         quickLookMarkdownText = text;
         quickLookMarkdownSource = false;
@@ -779,10 +819,13 @@ internal sealed partial class DawnScene
             return;
 
         ClearQuickLookBody();
+        quickLookHeaderFittedWidth = -1.0f;
 
         if (quickLookMarkdownToggle is not null)
         {
-            quickLookMarkdownToggle.Label = quickLookMarkdownSource ? "Rendered" : "Source";
+            quickLookMarkdownToggle.Label = quickLookMarkdownSource
+                ? QuickLookText("quick_look.rendered", string.Empty, "Rendered")
+                : QuickLookText("quick_look.source", "keys_table.source", "Source");
             quickLookMarkdownToggle.Icon = quickLookMarkdownSource ? "open-preview" : "code";
         }
 
@@ -799,15 +842,17 @@ internal sealed partial class DawnScene
             Padding = new UIEdges(16.0f, 12.0f)
         });
 
-        quickLookMarkdownLabel = quickLookMarkdownScroll.Add(new Label
+        quickLookMarkdownContent = quickLookMarkdownScroll.Add(new StackPanel
         {
-            Text = quickLookMarkdownText,
-            Markdown = true,
-            Wrap = true,
-            Align = Origin.TopLeft,
-            TextScale = 0.145f,
-            Size = new Vector2(600.0f, 0.0f)
+            Direction = UIDirection.Vertical,
+            Anchor = Origin.TopLeft,
+            Pivot = Origin.TopLeft,
+            Spacing = 6.0f
         });
+
+        EnsureNotebookPicturesHook();
+        WriteMarkdown(quickLookMarkdownContent, quickLookMarkdownText, "markdown", pictures: null, tools: false);
+        quickLookMarkdownFittedWidth = -1.0f;
     }
 
     private Vector2 PopulateLayoutQuickLook(string path)
@@ -815,13 +860,10 @@ internal sealed partial class DawnScene
         var (text, lines, fileBytes, truncated) = ReadBoundedText(path, QUICK_LOOK_MAX_BYTES, QUICK_LOOK_MAX_LINES);
         string summary = SummarizeLayoutSource(text);
         string lineNote = truncated ? $"{lines}+ lines" : $"{lines} {(lines == 1 ? "line" : "lines")}";
-        quickLookSubtitle!.Text = $"HIDL Layout · {FormatByteSize(fileBytes)} · {lineNote}";
+        quickLookSubtitleRaw = $"HIDL Layout · {FormatByteSize(fileBytes)} · {lineNote}";
 
         if (summary.Length > 0)
-        {
-            quickLookBadge!.Text = summary;
-            quickLookBadge.Visible = true;
-        }
+            quickLookBadgeRaw = summary;
 
         quickLookCode = quickLookBody!.Add(MakeQuickLookCodeEditor(path, text));
         return ClampQuickLookSize(new Vector2(700.0f, 480.0f));
@@ -835,12 +877,8 @@ internal sealed partial class DawnScene
         {
             if (HexHdrInspector.TryLoadFile(path, out HdrImageBuffer hdr, out string? error))
             {
-                quickLookSubtitle!.Text = $"{hdr.FormatLabel} · {hdr.Width} × {hdr.Height} px · {FormatByteSize(bytes)}";
-                if (quickLookBadge is not null)
-                {
-                    quickLookBadge.Text = $"HDR · Peak {hdr.PeakFactor:0.0}× · {HexHdrInspector.GamutLabel(hdr.Gamut)}";
-                    quickLookBadge.Visible = true;
-                }
+                quickLookSubtitleRaw = $"{hdr.FormatLabel} · {hdr.Width} × {hdr.Height} px · {FormatByteSize(bytes)}";
+                quickLookBadgeRaw = $"HDR · Peak {hdr.PeakFactor:0.0}× · {HexHdrInspector.GamutLabel(hdr.Gamut)}";
 
                 quickLookPictureView = quickLookBody!.Add(new HexPictureView
                 {
@@ -860,7 +898,7 @@ internal sealed partial class DawnScene
                     bodyHeight + QUICK_LOOK_HEADER_HEIGHT + QUICK_LOOK_CARD_PADDING * 2.0f + 26.0f));
             }
 
-            quickLookSubtitle!.Text = $"HDR Image · {FormatByteSize(bytes)}";
+            quickLookSubtitleRaw = $"HDR Image · {FormatByteSize(bytes)}";
             quickLookFallbackLabel = quickLookBody!.Add(new Label
             {
                 Text = $"HDR preview unavailable ({error ?? "decode error"}).",
@@ -888,7 +926,7 @@ internal sealed partial class DawnScene
                 }
 
                 quickLookTexture = loaded;
-                quickLookSubtitle!.Text = $"Image · {loaded.Width} × {loaded.Height} px · {FormatByteSize(bytes)}";
+                quickLookSubtitleRaw = $"Image · {loaded.Width} × {loaded.Height} px · {FormatByteSize(bytes)}";
 
                 quickLookPictureView = quickLookBody!.Add(new HexPictureView
                 {
@@ -907,7 +945,7 @@ internal sealed partial class DawnScene
             }
         }
 
-        quickLookSubtitle!.Text = $"Image · {FormatByteSize(bytes)}";
+        quickLookSubtitleRaw = $"Image · {FormatByteSize(bytes)}";
         quickLookFallbackLabel = quickLookBody!.Add(new Label
         {
             Text = $"Preview unavailable for {Path.GetExtension(path).ToUpperInvariant()} ({FormatByteSize(bytes)}).",
@@ -929,7 +967,7 @@ internal sealed partial class DawnScene
 
         string durationText = duration > 0.0f ? $"{duration:0.00}s" : "unknown length";
         string formatInfo = sampleRate > 0 ? $"{sampleRate} Hz · {(channels == 1 ? "Mono" : $"{channels} ch")}" : Path.GetExtension(path).ToUpperInvariant();
-        quickLookSubtitle!.Text = $"Audio · {formatInfo} · {durationText} · {FormatByteSize(bytes)}";
+        quickLookSubtitleRaw = $"Audio · {formatInfo} · {durationText} · {FormatByteSize(bytes)}";
 
         var stack = quickLookBody!.Add(new StackPanel
         {
@@ -984,7 +1022,7 @@ internal sealed partial class DawnScene
     private Vector2 PopulateFontQuickLook(string path)
     {
         long bytes = SafeFileLength(path);
-        quickLookSubtitle!.Text = $"Font · {Path.GetExtension(path).TrimStart('.').ToUpperInvariant()} · {FormatByteSize(bytes)}";
+        quickLookSubtitleRaw = $"Font · {Path.GetExtension(path).TrimStart('.').ToUpperInvariant()} · {FormatByteSize(bytes)}";
 
         UIFont? loaded = null;
         if (Engine.WindowManager?.Graphics is not null)
@@ -1067,7 +1105,7 @@ internal sealed partial class DawnScene
 
         int total = folders + files;
         string countText = capped ? "1000+ items" : $"{total} {(total == 1 ? "item" : "items")}";
-        quickLookSubtitle!.Text = $"Folder · {countText} ({folders} folders, {files} files)";
+        quickLookSubtitleRaw = $"Folder · {countText} ({folders} folders, {files} files)";
 
         if (total == 0 && sb.Length == 0)
             sb.Append("(empty folder)");
@@ -1082,7 +1120,7 @@ internal sealed partial class DawnScene
     {
         long bytes = SafeFileLength(path);
         string dump = ReadHexDump(path, QUICK_LOOK_HEX_ROWS);
-        quickLookSubtitle!.Text = $"Binary · {FormatByteSize(bytes)} · First {Math.Min(bytes, QUICK_LOOK_HEX_ROWS * 16)} bytes";
+        quickLookSubtitleRaw = $"Binary · {FormatByteSize(bytes)} · First {Math.Min(bytes, QUICK_LOOK_HEX_ROWS * 16)} bytes";
 
         quickLookCode = quickLookBody!.Add(MakeQuickLookCodeEditor(path, dump, lineNumbers: false, highlight: false));
         return ClampQuickLookSize(new Vector2(640.0f, 290.0f));
@@ -1104,7 +1142,7 @@ internal sealed partial class DawnScene
             TextScale = CODE_TEXT,
             Font = codeEditing.codeFont,
             Highlighter = highlight ? CodeLanguages.ForFile(path) : null,
-            Color = Glassy ? Vector4.Zero : (skin?.FieldColor ?? new Vector4(0.08f, 0.09f, 0.12f, 1.0f)) with { W = 0.86f }
+            Color = Glassy ? Vector4.Zero : (skin?.FieldColor ?? new Vector4(0.08f, 0.09f, 0.12f, 1.0f)) with { W = 1.0f }
         };
         editor.Text = text;
         return editor;
@@ -1120,7 +1158,8 @@ internal sealed partial class DawnScene
 
         quickLookCode = null;
         quickLookMarkdownScroll = null;
-        quickLookMarkdownLabel = null;
+        quickLookMarkdownContent = null;
+        quickLookMarkdownFittedWidth = -1.0f;
         quickLookPictureView = null;
         quickLookWaveform = null;
         quickLookPlayButton = null;
@@ -1354,7 +1393,7 @@ internal sealed partial class DawnScene
 
     private void ApplyQuickLookMotion()
     {
-        if (quickLookCard is null || quickLookBody is null)
+        if (quickLookCard is null || quickLookHeader is null || quickLookBody is null)
             return;
 
         Vector2 size = quickLookSizeSpring.Value;
@@ -1364,14 +1403,165 @@ internal sealed partial class DawnScene
         float scale = Math.Clamp(quickLookScaleSpring.Value, 0.85f, 1.08f);
         quickLookCard.VisualScale = new Vector2(scale, scale);
 
-        float bodyHeight = MathF.Max(100.0f, size.Y - QUICK_LOOK_HEADER_HEIGHT - QUICK_LOOK_CARD_PADDING * 2.0f - 10.0f);
+        if (MathF.Abs(size.X - quickLookHeaderFittedWidth) > 0.5f)
+            FitQuickLookHeader(size.X);
+
+        quickLookHeader.Size = new Vector2(0.0f, quickLookHeaderHeight);
+        float bodyHeight = MathF.Max(100.0f, size.Y - quickLookHeaderHeight - QUICK_LOOK_CARD_PADDING * 2.0f - 10.0f);
         quickLookBody.Size = new Vector2(0.0f, bodyHeight);
 
-        if (quickLookMarkdownLabel is not null)
+        if (quickLookMarkdownContent is not null)
         {
-            float mdWidth = MathF.Max(200.0f, size.X - QUICK_LOOK_CARD_PADDING * 2.0f - 48.0f);
-            quickLookMarkdownLabel.Size = new Vector2(mdWidth, 0.0f);
+            float barReserve = quickLookMarkdownScroll is not null
+                ? quickLookMarkdownScroll.BarWidth + quickLookMarkdownScroll.BarGap
+                : 12.0f;
+            float mdWidth = MathF.Max(200.0f, size.X - QUICK_LOOK_CARD_PADDING * 2.0f - 32.0f - barReserve);
+            if (MathF.Abs(mdWidth - quickLookMarkdownFittedWidth) > 0.5f)
+            {
+                quickLookMarkdownFittedWidth = mdWidth;
+                FitWritten(quickLookMarkdownContent, mdWidth, zoom: 0.90f);
+            }
         }
+    }
+
+    private void FitQuickLookHeader(float cardWidth)
+    {
+        if (quickLookHeader is null || quickLookTitleColumn is null || quickLookMetaRow is null
+            || quickLookTitle is null || quickLookSubtitle is null || quickLookBadge is null)
+            return;
+
+        quickLookHeaderFittedWidth = cardWidth;
+
+        UISkin? skin = compositor.Skin;
+        UIFont? font = skin?.Font;
+        float headerInnerW = MathF.Max(120.0f, cardWidth - QUICK_LOOK_CARD_PADDING * 2.0f - quickLookHeader.Padding.Total.X);
+        float actionsWidth = MeasureQuickLookActionsWidth(skin);
+        float maxLeftWidth = MathF.Max(80.0f, headerInnerW - actionsWidth - 16.0f);
+        quickLookTitleColumn.Size = new Vector2(maxLeftWidth, 0.0f);
+
+        // Fit title cleanly inside the left column, reserving space for icon prefix and optional Finder tag dots.
+        float tagDotsW = quickLookTagDots is { Visible: true }
+            ? MathF.Max(quickLookTagDots.DesiredSize.X, 18.0f) + 8.0f
+            : 0.0f;
+        float iconW = font is not null && quickLookIconRaw.Length > 0
+            ? font.Measure($"$({quickLookIconRaw}) ", 0.165f, markup: true).X
+            : 20.0f;
+        float maxTitleNameW = MathF.Max(32.0f, maxLeftWidth - tagDotsW - iconW);
+        string fittedName = FitText(quickLookFileNameRaw, 0.165f, maxTitleNameW, bold: true);
+        quickLookTitle.Text = quickLookIconRaw.Length > 0
+            ? $"$({quickLookIconRaw}) {UIRichText.Literal(fittedName)}"
+            : UIRichText.Literal(fittedName);
+        quickLookTitle.Tooltip = fittedName != quickLookFileNameRaw ? quickLookFileNameRaw : string.Empty;
+
+        // Place metadata badge inline when it fits cleanly beside the subtitle, or on a full-width third row when it would collide with action buttons.
+        if (quickLookBadgeRaw.Length == 0)
+        {
+            if (quickLookBadge.Parent != quickLookMetaRow)
+            {
+                quickLookBadge.Parent?.Remove(quickLookBadge);
+                quickLookMetaRow.Add(quickLookBadge);
+            }
+            quickLookBadge.Visible = false;
+            quickLookBadge.Text = string.Empty;
+            quickLookBadge.Tooltip = string.Empty;
+
+            string fittedSub = FitText(quickLookSubtitleRaw, 0.135f, maxLeftWidth);
+            quickLookSubtitle.Text = UIRichText.Literal(fittedSub);
+            quickLookSubtitle.Tooltip = fittedSub != quickLookSubtitleRaw ? quickLookSubtitleRaw : string.Empty;
+            quickLookHeaderHeight = QUICK_LOOK_HEADER_HEIGHT;
+            return;
+        }
+
+        float subtitleW = font?.MeasureLine(quickLookSubtitleRaw, 0.135f, UITextStyle.None, default, markup: false)
+            ?? quickLookSubtitleRaw.Length * 7.0f;
+        float badgeW = font?.MeasureLine(quickLookBadgeRaw, 0.13f, UITextStyle.None, default, markup: false)
+            ?? quickLookBadgeRaw.Length * 6.8f;
+
+        if (subtitleW + 8.0f + badgeW <= maxLeftWidth)
+        {
+            if (quickLookBadge.Parent != quickLookMetaRow)
+            {
+                quickLookBadge.Parent?.Remove(quickLookBadge);
+                quickLookMetaRow.Add(quickLookBadge);
+            }
+            quickLookSubtitle.Text = UIRichText.Literal(quickLookSubtitleRaw);
+            quickLookSubtitle.Tooltip = string.Empty;
+            quickLookBadge.Text = UIRichText.Literal(quickLookBadgeRaw);
+            quickLookBadge.Tooltip = string.Empty;
+            quickLookBadge.Visible = true;
+            quickLookHeaderHeight = QUICK_LOOK_HEADER_HEIGHT;
+        }
+        else
+        {
+            if (quickLookBadge.Parent != quickLookHeader)
+            {
+                quickLookBadge.Parent?.Remove(quickLookBadge);
+                quickLookHeader.Add(quickLookBadge);
+            }
+            string fittedSub = FitText(quickLookSubtitleRaw, 0.135f, maxLeftWidth);
+            quickLookSubtitle.Text = UIRichText.Literal(fittedSub);
+            quickLookSubtitle.Tooltip = fittedSub != quickLookSubtitleRaw ? quickLookSubtitleRaw : string.Empty;
+
+            string fittedBadge = FitText(quickLookBadgeRaw, 0.13f, headerInnerW);
+            quickLookBadge.Text = UIRichText.Literal(fittedBadge);
+            quickLookBadge.Tooltip = fittedBadge != quickLookBadgeRaw ? quickLookBadgeRaw : string.Empty;
+            quickLookBadge.Visible = true;
+            quickLookHeaderHeight = QUICK_LOOK_HEADER_HEIGHT + 18.0f;
+        }
+    }
+
+    private float MeasureQuickLookActionsWidth(UISkin? skin)
+    {
+        if (quickLookActionsRow is null)
+            return 0.0f;
+
+        float width = 0.0f;
+        int visibleCount = 0;
+        foreach (UIComponent child in quickLookActionsRow.Children)
+        {
+            if (!child.Visible)
+                continue;
+
+            float childW;
+            if (child.Size.X > 0.0f)
+            {
+                childW = child.Size.X;
+            }
+            else if (child is Button btn && skin?.Font is { } font)
+            {
+                string text = btn.Icon.Length > 0
+                    ? (btn.Label.Length > 0 ? $"$({btn.Icon}) {btn.Label}" : $"$({btn.Icon})")
+                    : btn.Label;
+                float scale = btn.LabelScale > 0.0f ? btn.LabelScale : skin.TextScale;
+                float padX = MathF.Max(skin.ButtonPadding.Total.X, btn.Padding.Total.X);
+                childW = MathF.Max(24.0f, font.Measure(text, scale).X + padX);
+            }
+            else
+            {
+                childW = MathF.Max(24.0f, child.DesiredSize.X);
+            }
+
+            width += childW;
+            visibleCount++;
+        }
+
+        if (visibleCount > 1)
+            width += quickLookActionsRow.Spacing * (visibleCount - 1);
+        return width;
+    }
+
+    private static string QuickLookText(string key, string fallbackKey, string fallback)
+    {
+        string resolved = HexText.Get(key);
+        if (resolved.Length > 0 && resolved[0] != '@')
+            return resolved;
+        if (fallbackKey.Length > 0)
+        {
+            string shared = HexText.Get(fallbackKey);
+            if (shared.Length > 0 && shared[0] != '@')
+                return shared;
+        }
+        return fallback;
     }
 
     private static bool SniffLooksBinary(string path)

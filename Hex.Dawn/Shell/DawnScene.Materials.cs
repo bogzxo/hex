@@ -70,12 +70,16 @@ internal sealed partial class DawnScene
         Vector4 card = shape.Card;
         bool square = shape.Square;
 
-        // A flush look (Solstice) has the cards against each other like a square one, on the window's own darker tone
+        // A flush look (Solstice) has the cards against each other like a square one, on the window's own darker tone;
+        // what floats (Find bar, Debug bar) still keeps concentric rounded corners whenever the skin is rounded
         bool flush = shape.Flush;
         float inset = flush ? 0.0f : CARD_INSET, radius = flush ? 0.0f : CARD_RADIUS;
         float innerRadius = flush || square ? 0.0f : UICorners.Concentric(radius, CARD_INSET);
-        float floatingRadius = flush || square ? 0.0f : UICorners.Concentric(skin.PopupRadius, 2.0f);
+        float floatingRadius = square ? 0.0f : UICorners.Concentric(skin.PopupRadius, 2.0f);
         Vector4 none = card with { W = 0.0f };
+
+        // Outer body padding adds one CARD_INSET around carded layouts so outer window-to-card gutters (10pt) match inner card-to-card gutters (10pt)
+        body.Padding = flush ? default : new UIEdges(CARD_INSET);
 
         if (docTabs is not null)
             docTabs.Glassy = glassy && !square;
@@ -112,7 +116,8 @@ internal sealed partial class DawnScene
 
         if (glassy && !flush)
         {
-            activity.Inset = 3.0f;
+            activity.Inset = CARD_INSET;
+            activity.Padding = new UIEdges(4.0f + CARD_INSET);
             activity.Radius = 11.0f;
             activity.Color = card with { W = 0.82f };
             activity.Glass = SideGlass;
@@ -122,28 +127,35 @@ internal sealed partial class DawnScene
         else
         {
             activity.Inset = 0.0f;
+            activity.Padding = new UIEdges(4.0f);
             activity.Radius = 0.0f;
             activity.Color = none;
             activity.Glass = null;
-            activity.Outline = highContrast ? borderEdge : null;
+            activity.Outline = !flush && highContrast ? borderEdge : null;
             activity.Lift = 0.0f;
         }
 
+        // Flush looks separate adjacent panes with single 1pt inter-pane dividers (see CentreGrips) instead of four-sided
+        // card outlines, preventing doubled seams, stacked title-bar hairlines, and stray outer window-edge strokes.
+        // Non-flush cards add CARD_INSET to column padding so content keeps a full 10pt optical inset inside 14pt corners.
+        UIEdges sidePadding = new(10.0f + inset);
         foreach (Panel side in (ReadOnlySpan<Panel>)[left, right])
         {
             side.Inset = inset;
+            side.Padding = sidePadding;
             side.Radius = radius;
             side.Color = card;
             side.Glass = glassy ? SideGlass : null;
-            side.Outline = glassy && !square ? glassEdge : borderEdge;
+            side.Outline = flush ? null : (glassy && !square ? glassEdge : borderEdge);
             side.Lift = glassy && !flush ? 10.0f : 0.0f;
         }
 
         center.Inset = inset;
+        center.Padding = new UIEdges(10.0f + inset, 10.0f + inset, 10.0f + inset, 8.0f + inset);
         center.Radius = radius;
         center.Color = card;
         center.Hole = () => CanvasHole(chrome);
-        center.Outline = glassy && !square ? ApplyContrastOutline(glassEdge with { W = glassEdge.W * 0.8f }, skin.TextColor, highContrast) : borderEdge;
+        center.Outline = flush ? null : (glassy && !square ? ApplyContrastOutline(glassEdge with { W = glassEdge.W * 0.8f }, skin.TextColor, highContrast) : borderEdge);
         center.Lift = glassy && !flush ? 10.0f : 0.0f;
         center.Glass = glassy && !flush && !canvas.Visible
             ? HexGlass.Island(settings.GlassBlur, settings.GlassClarity, settings.GlassBend)

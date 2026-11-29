@@ -393,7 +393,7 @@ internal sealed partial class DawnScene
     {
         agentsList.Position = new Vector2(0, -(agentsHeadHeight - 2.0f));
         // The card sits on the bottom, the harness's line that was under it being in the head now
-        agentsBody.Padding = new UIEdges(4, agentsHeadHeight + agentsListHeight, 4, agentsComposeTall + 12.0f + AgentsWaitStripTall + LinkBannerTall);
+        agentsBody.Padding = new UIEdges(0, agentsHeadHeight + agentsListHeight, 4, agentsComposeTall + 12.0f + AgentsWaitStripTall + LinkBannerTall);
         if (agentsWaitStrip is not null)
             agentsWaitStrip.Position = new Vector2(0, agentsComposeTall + 6.0f + LinkBannerTall);
         if (linkBanner is not null)

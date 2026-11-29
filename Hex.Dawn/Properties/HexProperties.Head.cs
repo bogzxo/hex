@@ -29,6 +29,7 @@ internal sealed partial class HexProperties
     // The name and the place as they were worked out, cut to the room the head has when it's laid out
     private string headNameWhole = string.Empty, headWhereWhole = string.Empty;
     private float headFittedFor = -1.0f;
+    private UISkin? headSkin;
 
     // How tall the head is, its icon and two lines, then its buttons
     private const float HEAD_HEIGHT = 74.0f, HEAD_ICON = 30.0f, HEAD_GAP = 10.0f, ACTION_SIZE = 28.0f;
@@ -153,11 +154,12 @@ internal sealed partial class HexProperties
         string first = shown.Count > 0 ? shown[0] : document.Path ?? document.Name;
         bool folder = shown.Count == 1 && folders == 1;
 
-        (string icon, Vector4? color) = shown.Count > 1 ? ("files", null)
+        (string icon, _) = shown.Count > 1 ? ("files", null)
             : folder ? ("folder-opened", null)
             : IconOf?.Invoke(first) ?? ("file", null);
         headIcon.Icon = icon;
-        headIcon.Color = color;
+        // Tint with the theme's DimText so the large inspector glyph stays legible on light themes like Solstice Day
+        headIcon.Color = page.Module?.Compositor.Skin?.Palette.DimText;
 
         if (shown.Count > 1)
         {
@@ -232,7 +234,15 @@ internal sealed partial class HexProperties
     // The name and the place cut to the room the head has, once a width
     private void FitHead(float width)
     {
-        if (!head.Visible || page.Module?.Compositor.Skin is not { } skin || width == headFittedFor)
+        if (!head.Visible || page.Module?.Compositor.Skin is not { } skin)
+            return;
+
+        if (!ReferenceEquals(skin, headSkin))
+        {
+            headSkin = skin;
+            headIcon.Color = skin.Palette.DimText;
+        }
+        if (width == headFittedFor)
             return;
 
         headFittedFor = width;

@@ -89,6 +89,7 @@ internal sealed partial class DawnScene
 
     private void QueueNotebookRender(JsonNode data, Func<NotebookPixels> render, NotebookPicture picture, float density)
     {
+        EnsureNotebookPicturesHook();
         lock (notebookRenders)
         {
             // One on its way at another density is let go of, the worker drops what it finishes for a job that's gone

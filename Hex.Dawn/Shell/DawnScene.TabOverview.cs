@@ -345,6 +345,8 @@ internal sealed partial class DawnScene
             Engine.WindowManager?.RequestSmooth();
     }
 
+    private static Vector4 TabOverviewScrim => UIScrim.Shade with { W = MathF.Max(UIScrim.Shade.W, 0.48f) };
+
     private void EnsureTabOverviewOverlay()
     {
         if (tabOverviewOverlay is not null)
@@ -354,7 +356,7 @@ internal sealed partial class DawnScene
         {
             Fill = UIFill.Both,
             ZOffset = TAB_OVERVIEW_Z,
-            Color = UIScrim.Shade,
+            Color = TabOverviewScrim,
             OnClose = CloseTabOverview,
             OnMove = MoveTabOverviewSelection,
             OnActivateTab = ActivateTabOverviewSelected,
@@ -453,7 +455,7 @@ internal sealed partial class DawnScene
         Vector4 fieldBg = skin?.FieldColor ?? new Vector4(0.08f, 0.09f, 0.12f, 0.90f);
         Vector4 accent = skin?.AccentColor ?? new Vector4(0.38f, 0.62f, 1.0f, 1.0f);
 
-        tabOverviewOverlay.Color = UIScrim.Shade;
+        tabOverviewOverlay.Color = TabOverviewScrim;
 
         tabOverviewTopBar.Glass = glassy ? PopupGlass : null;
         tabOverviewTopBar.Color = panelBg with { W = glassy ? 0.86f : 0.96f };
@@ -569,11 +571,15 @@ internal sealed partial class DawnScene
             return;
         }
 
-        float usableWidth = MathF.Max(360.0f, scrollWidth - TAB_OVERVIEW_GRID_MARGIN * 2.0f - 16.0f);
+        float barReserve = tabOverviewScroll.BarWidth + tabOverviewScroll.BarGap;
+        float usableWidth = MathF.Max(360.0f, scrollWidth - TAB_OVERVIEW_GRID_MARGIN * 2.0f);
         tabOverviewColumns = ComputeTabOverviewColumns(usableWidth, tabOverviewFiltered.Count);
         float cardWidth = MathF.Floor((usableWidth - TAB_OVERVIEW_CARD_GAP * (tabOverviewColumns - 1)) / tabOverviewColumns);
         cardWidth = Math.Clamp(cardWidth, 240.0f, 480.0f);
         float cardHeight = Math.Clamp(MathF.Floor(cardWidth * 0.64f), 210.0f, 300.0f);
+        float gridWidth = tabOverviewColumns * cardWidth + (tabOverviewColumns - 1) * TAB_OVERVIEW_CARD_GAP;
+        float sideMargin = MathF.Max(TAB_OVERVIEW_GRID_MARGIN, MathF.Floor((scrollWidth - gridWidth) * 0.5f));
+        tabOverviewRows.Padding = new UIEdges(sideMargin, 12.0f, MathF.Max(0.0f, sideMargin - barReserve), 28.0f);
 
         UISkin? skin = compositor.Skin;
         bool square = skin is not null && Square(skin);
@@ -853,7 +859,7 @@ internal sealed partial class DawnScene
     }
 
     private static string TabOverviewTitleOf(HexDocument doc) =>
-        doc.IsText && doc.Path is { Length: > 0 } path ? Path.GetFileName(path) : doc.Name;
+        doc.Path is { Length: > 0 } path ? Path.GetFileName(path) : doc.Name;
 
     private static string ExtractDocumentSnippet(HexDocument doc, int maxLines)
     {

@@ -2119,9 +2119,9 @@ let strings = {
         never_saved: "{name} (not yet saved)",
         title: "{name}",
         title_changed: "{name} *",
-        caption: "·  Hex3 {codename}{build}",
-        caption_note: "·  Hex3 {codename}{build}  ·  {note}",
-        build: "  build {number}",
+        caption: "· Hex3 {codename}{build}",
+        caption_note: "· Hex3 {codename}{build} · {note}",
+        build: " build {number}",
         window_title: "{name} - Hex3",
         welcome: "Welcome",
         welcome_of: "Welcome  -  {workspace}",
@@ -2452,7 +2452,7 @@ let strings = {
         name: "Dusk",
         title_tab: "{title}",
         title: "Dusk",
-        caption: "·  Dusk",
+        caption: "· Dusk",
         window_title_tab: "{title} - Dusk",
         move_left: "Move left",
         move_right: "Move right",
@@ -4881,11 +4881,28 @@ local_ai_picker: {
         delete_yes: "Delete",
         custom: "Custom",
         custom_about: "not saved as a profile yet",
+        solstice_about: "plum slate, flush, mode accents",
+        solstice_day_about: "light paper, flush, mode accents",
+        graphite_about: "neutral dark, calm motion",
         fluid_about: "clear glass, light at the rim",
         frosted_about: "soft glass, quieter",
         flat_about: "solid panels, no glass",
         visual_studio_about: "its dark theme, square",
         yours: "your own"
+    },
+
+    quick_look: {
+        share: "Share",
+        open_in_split: "Open in Split",
+        open: "Open",
+        source: "Source",
+        rendered: "Rendered"
+    },
+
+    look_up: {
+        go_to_definition: "Go to Definition",
+        find_references: "Find References",
+        copy: "Copy"
     },
 
     glass_preview: {
@@ -5481,6 +5498,7 @@ local_ai_picker: {
         harness_title: "Harness token savings since the count began",
         model_default: "Default model",
         model_tip: "The model {model}, for this agent system's next turn in every chat, not this chat alone",
+        model_tip_default: "For this agent system's next turn in every chat, not this chat alone",
         mention_head: "Files and declarations to point the agent at · Tab takes the first",
         harness_about: "Tokens returned by each harness tool since the count began, kept across restarts, against the baseline, the tokens an equivalent grep or full-file read would have returned. Estimated at 4 characters per token. Cache hits were served from the result cache without querying the index again.",
         harness_saved: "Harness saved ~{tokens} tokens ({share}%) · {calls} calls",

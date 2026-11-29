@@ -112,7 +112,7 @@ internal sealed partial class DawnScene
     /// Every tick, the handles of Agentic's columns laid on the lines between them and the chat, while Agentic is up and
     /// the column is beside the chat. None for the fleet opened over a narrow window in the chat's place.
     /// </summary>
-    private void PlaceNoonGrips(UIRect window, Vector4 accent, bool skinned)
+    private void PlaceNoonGrips(UIRect window, Vector4 accent, bool skinned, Vector4? restSeam = null)
     {
         if (noonView is null)
             return;
@@ -127,8 +127,8 @@ internal sealed partial class DawnScene
         bool fleet = ready && noonFleet.Visible && noonCenter.Visible && !noonFleet.Bounds.IsEmpty;
         bool context = ready && noonContext.Visible && !noonContext.Bounds.IsEmpty;
         noonFleetSplitter.Place(fleet ? noonFleet : null, UIResize.Right,
-            new Vector2(noonFleet.Bounds.Max.X - window.Min.X, window.Max.Y - noonFleet.Bounds.Max.Y), GRIP_HOLD, noonFleet.Bounds.Height, accent);
+            new Vector2(noonFleet.Bounds.Max.X - window.Min.X, window.Max.Y - noonFleet.Bounds.Max.Y), GRIP_HOLD, noonFleet.Bounds.Height, accent, restSeam);
         noonContextSplitter!.Place(context ? noonContext : null, UIResize.Left,
-            new Vector2(noonContext.Bounds.Min.X - window.Min.X, window.Max.Y - noonContext.Bounds.Max.Y), GRIP_HOLD, noonContext.Bounds.Height, accent);
+            new Vector2(noonContext.Bounds.Min.X - window.Min.X, window.Max.Y - noonContext.Bounds.Max.Y), GRIP_HOLD, noonContext.Bounds.Height, accent, restSeam);
     }
 }

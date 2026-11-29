@@ -307,14 +307,17 @@ internal sealed partial class DawnScene
         bool square = Square(skin);
         bool flush = HexLooks.Flush(skin, glassy);
         Vector4 glassEdge = skin.Palette.IsDark ? new Vector4(1.0f, 1.0f, 1.0f, 0.16f) : new Vector4(1.0f, 1.0f, 1.0f, 0.55f);
+        UIEdges sidePadding = new(10.0f + inset);
 
+        noonView.Padding = flush ? default : new UIEdges(CARD_INSET);
         foreach (StackPanel side in (ReadOnlySpan<StackPanel>)[noonFleet, noonContext])
         {
             side.Inset = inset;
+            side.Padding = sidePadding;
             side.Radius = radius;
             side.Color = card;
             side.Glass = glassy ? SideGlass : null;
-            side.Outline = glassy && !square ? glassEdge : skin.BorderColor;
+            side.Outline = flush ? null : (glassy && !square ? glassEdge : skin.BorderColor);
             side.Lift = glassy && !flush ? 10.0f : 0.0f;
         }
 
@@ -322,7 +325,7 @@ internal sealed partial class DawnScene
         noonCenter.Radius = radius;
         noonCenter.Color = card;
         noonCenter.Glass = null;
-        noonCenter.Outline = glassy && !square ? glassEdge with { W = glassEdge.W * 0.8f } : skin.BorderColor;
+        noonCenter.Outline = flush ? null : (glassy && !square ? glassEdge with { W = glassEdge.W * 0.8f } : skin.BorderColor);
         noonCenter.Lift = glassy && !flush ? 10.0f : 0.0f;
         noonView.Color = card with { W = 0.0f };
         noonFleetScroll.Color = noonContextScroll.Color = card with { W = 0.0f };
@@ -356,8 +359,11 @@ internal sealed partial class DawnScene
         if (screen.IsEmpty || top.Bounds.IsEmpty)
             return;
 
-        float width = screen.Width - root.Padding.Total.X;
-        float height = screen.Height - root.Padding.Total.Y - top.Bounds.Height - statusBar.Bounds.Height;
+        float viewWidth = screen.Width - root.Padding.Total.X;
+        float viewHeight = screen.Height - root.Padding.Total.Y - top.Bounds.Height - statusBar.Bounds.Height;
+        noonView.Size = new Vector2(viewWidth, viewHeight);
+        float width = viewWidth - noonView.Padding.Total.X;
+        float height = viewHeight - noonView.Padding.Total.Y;
         // With no chats Details has nothing to say, and the welcome in the middle takes its room
         bool context = width >= NOON_CONTEXT_FROM && agentChats.Count > 0;
         noonContext.Visible = context;
@@ -379,19 +385,22 @@ internal sealed partial class DawnScene
         var (sideFleet, sideContext) = NoonWidths(width, fleet && !over, context);
         float fleetWidth = over ? width : sideFleet;
         noonContextWide = sideContext > 0.0f ? sideContext : noonContextWide;
-        noonView.Size = new Vector2(width, height);
 
         noonFleet.Size = new Vector2(fleetWidth, height);
         float systems = noonSystems is not null && SystemsTall(noonSystems) is > 0 and var tall ? tall + noonFleet.Spacing : 0.0f;
         noonFleetScroll.Size = new Vector2(fleetWidth - noonFleet.Padding.Total.X, MathF.Max(40, height - noonFleet.Padding.Total.Y - 52 - NOON_FILTER - noonFleet.Spacing - systems - 2 * (NOON_HARNESS + noonFleet.Spacing)));
+        // Drop the scrollbar reserve when the list fits so empty-state buttons and short fleets centre symmetrically under the filter box
+        noonFleetScroll.BarGap = noonFleetScroll.MaxOffset > 0.0f ? 6.0f : -noonFleetScroll.BarWidth;
         if (over)
             return;
         // The chat a column of a reading width down the middle of its card, the way a long line is hard to follow
         float middle = width - (fleet ? fleetWidth : 0.0f) - (context ? noonContextWide : 0.0f);
-        float column = MathF.Min(middle - 20.0f, NOON_COLUMN);
+        float cardInset = noonCenter.Inset;
+        float column = MathF.Min(middle - (20.0f + cardInset * 2.0f), NOON_COLUMN);
         float side = MathF.Floor((middle - column) * 0.5f);
-        if (MathF.Abs(noonCenter.Padding.Left - side) > 0.5f)
-            noonCenter.Padding = new UIEdges(side, 10, side, 8);
+        var centerPad = new UIEdges(side, 10.0f + cardInset, side, 8.0f + cardInset);
+        if (MathF.Abs(noonCenter.Padding.Left - centerPad.Left) > 0.5f || noonCenter.Padding.Top != centerPad.Top)
+            noonCenter.Padding = centerPad;
         noonCenter.Size = new Vector2(middle, height);
         // The stage under its tabs, the chat and the others the same room
         var stage = new Vector2(middle - noonCenter.Padding.Total.X, height - noonCenter.Padding.Total.Y - NOON_TABS);
@@ -419,7 +428,8 @@ internal sealed partial class DawnScene
 
         // The cards made again only when the agents or how they're doing changed, their words put right in place otherwise
         // Narrowed by the filter, a new list only while something's typed in it
-        float width = noonFleet.Size.X - noonFleet.Padding.Total.X - 6;
+        float fullWidth = noonFleet.Size.X - noonFleet.Padding.Total.X;
+        float width = fullWidth - (noonFleetScroll.MaxOffset > 0.0f ? 6.0f : 0.0f);
         // What the cards are made from, cheaply: the chats' versions, which one is open and what's typed in the filter. The
         // lists of the fleet's order and groups were made four times a second to find nothing had changed, most of what an
         // idle Agentic allocated
@@ -530,7 +540,7 @@ internal sealed partial class DawnScene
         for (int i = 0; i < noonCards.Count; i++)
             noonCards[i](width);
         if (noonSystems is not null)
-            DrawSystems(noonSystems, width);
+            DrawSystems(noonSystems, fullWidth);
 
         // The totals written again only when one of them moved, to the cent
         var totals = (agentChats.Count, running, (long)Math.Round(cost * 100), mail);

@@ -711,21 +711,25 @@ internal sealed partial class DawnScene
     private Func<Vector2> Option(string editor, int row) => () => chrome.ToWorld(((Dropdown)designer.editors[editor]).RowBounds(row).Center);
     private Func<Vector2> In(Func<UIRect> area, float x, float y) => () => chrome.ToWorld(area().Min + area().Size * new Vector2(x, y));
 
-    // Whether the columns of the editor are as tall as each other and reach the edges of the window, the activity
-    // bar on the left edge, the properties on the right, all of it standing on the status bar
+    // Whether the columns of the editor are as tall as each other and reach the edges of the body inside its
+    // padding, the activity bar on the left edge, the properties on the right, all of it standing on the status bar
     private bool Fits()
     {
         UIRect screen = chrome.Root.Bounds;
         float floor = screen.Min.Y + statusBar.Bounds.Height;
+        UIEdges padding = body is not null ? body.Padding : default;
+        float leftEdge = screen.Min.X + padding.Left;
+        float rightEdge = screen.Max.X - padding.Right;
 
-        bool fits = Near(left.Bounds.Height, center.Bounds.Height, 2) && Near(center.Bounds.Height, right.Bounds.Height, 2)
+        bool fits = body is not null
+            && Near(left.Bounds.Height, center.Bounds.Height, 2) && Near(center.Bounds.Height, right.Bounds.Height, 2)
             && Near(body.Bounds.Min.Y, floor, 3) && Near(statusBar.Bounds.Min.Y, screen.Min.Y, 2)
-            && Near(activity.Bounds.Min.X, screen.Min.X, 3)
-            && (Near(right.Bounds.Max.X, screen.Max.X, 3) || Near(canvas.Bounds.Width, MIN_CENTER, 1));
+            && Near(activity.Bounds.Min.X, leftEdge, 3)
+            && (Near(right.Bounds.Max.X, rightEdge, 3) || Near(canvas.Bounds.Width, MIN_CENTER, 1));
 
         // What doesn't fit, for whoever reads why the check failed
         if (!fits)
-            Console.WriteLine($"[Hex self-test]   heights {left.Bounds.Height:0} {center.Bounds.Height:0} {right.Bounds.Height:0} {activity.Bounds.Height:0}, body from {body.Bounds.Min.Y:0} (floor {floor:0}), status {statusBar.Bounds.Min.Y:0} of {screen.Min.Y:0}, right {right.Bounds.Max.X:0} of {screen.Max.X:0}, canvas {canvas.Bounds.Width:0}");
+            Console.WriteLine($"[Hex self-test]   heights {left.Bounds.Height:0} {center.Bounds.Height:0} {right.Bounds.Height:0} {activity.Bounds.Height:0}, body from {body?.Bounds.Min.Y ?? 0:0} (floor {floor:0}), status {statusBar.Bounds.Min.Y:0} of {screen.Min.Y:0}, left {activity.Bounds.Min.X:0} of {leftEdge:0}, right {right.Bounds.Max.X:0} of {rightEdge:0}, canvas {canvas.Bounds.Width:0}");
 
         return fits;
     }

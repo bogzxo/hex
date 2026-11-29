@@ -91,6 +91,13 @@ internal sealed partial class DawnScene
         treeTitleRoom = room;
         float scale = treeTitle.TextScale > 0.0f ? treeTitle.TextScale : skin.TextScale;
         string whole = treeTitleWhole, shown = HexFit.Cut(skin, whole, scale, treeTitle.Bold, room);
+        if (!ReferenceEquals(shown, whole) && Side == HexSide.Explorer)
+        {
+            // Drop the redundant "Explorer · " prefix when sidebar header space beside the 5 action buttons is tight
+            string prefix = $"{Said("side.explorer")} · ";
+            if (whole.StartsWith(prefix, StringComparison.Ordinal) && whole.Length > prefix.Length)
+                shown = HexFit.Cut(skin, whole[prefix.Length..], scale, treeTitle.Bold, room);
+        }
         treeTitle.Text = treeTitleShown = shown;
         treeTitle.Tooltip = ReferenceEquals(shown, whole) ? string.Empty : whole;
     }

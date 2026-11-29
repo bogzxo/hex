@@ -168,7 +168,7 @@ internal sealed class HexFrame
 
         statusBar.Color = none;
         statusBar.Glass = null;
-        statusBar.Hairline = false;
+        statusBar.Hairline = flush;
 
         HexModeSwitch.Dress(modeToggle, skin, glassy);
         return new HexFrameShape(square, flush, window, card);

@@ -2,6 +2,7 @@ using System.Numerics;
 
 using Hex.Core;
 
+using Horizon.HIDL.Runtime;
 using Horizon.Rendering;
 using Horizon.UI;
 using Horizon.UI.Components;
@@ -245,62 +246,90 @@ internal sealed class HexLookPicker : StackPanel
             list.EndParts();
         }
 
+        private static readonly Dictionary<(string Skin, string Theme), UIPalette> previewPalettes = [];
+
+        private static UIPalette PreviewPalette(HexLook? look, UISkin skin)
+        {
+            if (look is null || !look.Values.TryGetValue(HexLooks.EDITOR_THEME, out IRuntimeValue? themeVal) || themeVal is not StringValue { Value.Length: > 0 } themeName)
+                return skin.Palette;
+
+            string skinName = look.Values.TryGetValue(HexLooks.EDITOR_SKIN, out IRuntimeValue? skinVal) && skinVal is StringValue { Value.Length: > 0 } named
+                ? named.Value
+                : "flat";
+            var key = (skinName, themeName.Value);
+            if (previewPalettes.TryGetValue(key, out UIPalette? cached))
+                return cached;
+
+            try
+            {
+                UIPalette loaded = UISkin.PaletteOf($"{UISkins.ROOT}{skinName}/", UISkins.FILE, themeName.Value);
+                previewPalettes[key] = loaded;
+                return loaded;
+            }
+            catch (Exception)
+            {
+                return skin.Palette;
+            }
+        }
+
         private static void PaintCard(UIDrawList list, UISkin skin, UIRect card, HexLook? look, UIGlass? glass, bool picked, bool over)
         {
             UIPalette palette = skin.Palette;
+            UIPalette preview = PreviewPalette(look, skin);
             var picture = new UIRect(new Vector2(card.Min.X, card.Max.Y - PICTURE), card.Max);
 
-            // The field of light, a few blooms of the theme's colours over its field, the way GlowField has the editor's
+            // The field of light, a few blooms of the look's own theme colours over its field, the way GlowField has the editor's
             list.PushClip(picture);
-            list.RoundRect(picture, ROUND, Vector4.Lerp(palette.Field, palette.Panel, 0.35f) with { W = 1.0f });
-            Bloom(list, picture, new Vector2(0.12f, 0.15f), 0.55f, palette.Accent with { W = 0.75f });
-            Bloom(list, picture, new Vector2(0.9f, 0.9f), 0.6f, palette.Syntax.Type with { W = 0.6f });
-            Bloom(list, picture, new Vector2(0.55f, 0.05f), 0.45f, palette.Syntax.Directive with { W = 0.5f });
-            Bloom(list, picture, new Vector2(0.15f, 0.95f), 0.4f, palette.Syntax.Keyword with { W = 0.5f });
+            list.RoundRect(picture, ROUND, Vector4.Lerp(preview.Field, preview.Panel, 0.35f) with { W = 1.0f });
+            Bloom(list, picture, new Vector2(0.12f, 0.15f), 0.55f, preview.Accent with { W = 0.75f });
+            Bloom(list, picture, new Vector2(0.9f, 0.9f), 0.6f, preview.Syntax.Type with { W = 0.6f });
+            Bloom(list, picture, new Vector2(0.55f, 0.05f), 0.45f, preview.Syntax.Directive with { W = 0.5f });
+            Bloom(list, picture, new Vector2(0.15f, 0.95f), 0.4f, preview.Syntax.Keyword with { W = 0.5f });
 
             // What's behind the pane, a few lines of text and a disc of the accent, so how much of it shows through says what
             // the glass is. The three cards were the same dark pane on the same light, and nobody could tell them apart
-            Vector4 ink = palette.Text;
+            Vector4 previewInk = preview.Text;
             for (int line = 0; line < 3; line++)
             {
                 float y = picture.Max.Y - 20.0f - line * 14.0f;
-                list.RoundRect(new UIRect(new Vector2(picture.Min.X + 10.0f, y - 4.0f), new Vector2(picture.Max.X - 10.0f - line * 22.0f, y)), 2.0f, ink with { W = 0.5f });
+                list.RoundRect(new UIRect(new Vector2(picture.Min.X + 10.0f, y - 4.0f), new Vector2(picture.Max.X - 10.0f - line * 22.0f, y)), 2.0f, previewInk with { W = 0.5f });
             }
-            list.RoundRect(UIRect.FromCenter(new Vector2(picture.Min.X + picture.Width * 0.66f, picture.Min.Y + 32.0f), new Vector2(26.0f)), 13.0f, palette.Accent with { W = 1.0f });
+            list.RoundRect(UIRect.FromCenter(new Vector2(picture.Min.X + picture.Width * 0.66f, picture.Min.Y + 32.0f), new Vector2(26.0f)), 13.0f, preview.Accent with { W = 1.0f });
 
             // A pane over it, liquid glass clear with what's behind sharp through it and a bright rim and a light along its
             // top, frosted milky with what's behind a smudge of colour, flat a solid panel that hides it
             var pane = new UIRect(new Vector2(picture.Min.X + picture.Width * 0.3f, picture.Min.Y + 12.0f), new Vector2(picture.Max.X - 12.0f, picture.Max.Y - 12.0f));
-            Vector4 panel = palette.Panel with { W = 1.0f };
+            Vector4 panel = preview.Panel with { W = 1.0f };
             if (glass is { Bend: > 0.0f } liquid)
             {
                 list.Glass(pane, 8.0f, liquid.Blur * 0.25f, liquid.Bend * 0.5f);
                 list.RoundRect(pane, 8.0f, panel with { W = 0.3f });
-                list.RoundOutline(pane, 8.0f, 1.0f, palette.Border);
+                list.RoundOutline(pane, 8.0f, 1.0f, preview.Border);
             }
             else if (glass is { } frosted)
             {
                 list.Glass(pane, 8.0f, frosted.Blur * 0.6f, 0.0f);
                 list.RoundRect(pane, 8.0f, Vector4.Lerp(panel, Vector4.One, 0.14f) with { W = 0.72f });
-                list.RoundOutline(pane, 8.0f, 1.0f, palette.Border);
+                list.RoundOutline(pane, 8.0f, 1.0f, preview.Border);
             }
-            else if (look?.Name == HexLooks.VISUAL_STUDIO)
+            else if (look?.Name == HexLooks.VISUAL_STUDIO || look?.Name == HexLooks.Solstice.Name || look?.Name == HexLooks.SolsticeDay.Name)
             {
-                // Visual Studio's square and solid, its hairline round it
+                // Flush looks draw square solid panes with crisp hairlines
                 list.Rect(pane, panel);
-                list.Outline(pane, 1.0f, palette.Border);
+                list.Outline(pane, 1.0f, preview.Border);
             }
             else
             {
                 list.RoundRect(pane, 8.0f, panel);
-                list.RoundOutline(pane, 8.0f, 1.0f, palette.Border);
+                list.RoundOutline(pane, 8.0f, 1.0f, preview.Border);
             }
 
-            list.RoundRect(new UIRect(new Vector2(pane.Min.X + 10.0f, pane.Max.Y - 16.0f), new Vector2(pane.Max.X - 24.0f, pane.Max.Y - 12.0f)), 2.0f, ink with { W = 0.6f });
-            list.RoundRect(new UIRect(new Vector2(pane.Min.X + 10.0f, pane.Max.Y - 26.0f), new Vector2(pane.Center.X + 8.0f, pane.Max.Y - 22.0f)), 2.0f, ink with { W = 0.32f });
+            list.RoundRect(new UIRect(new Vector2(pane.Min.X + 10.0f, pane.Max.Y - 16.0f), new Vector2(pane.Max.X - 24.0f, pane.Max.Y - 12.0f)), 2.0f, previewInk with { W = 0.6f });
+            list.RoundRect(new UIRect(new Vector2(pane.Min.X + 10.0f, pane.Max.Y - 26.0f), new Vector2(pane.Center.X + 8.0f, pane.Max.Y - 22.0f)), 2.0f, previewInk with { W = 0.32f });
             list.PopClip();
 
             // The one Hex is in ringed in the accent a little outside the picture, the one under the pointer lit
+            Vector4 ink = palette.Text;
             list.RoundOutline(picture.Shrink(new UIEdges(-3.0f)), ROUND + 3.0f, 2.0f, palette.Accent with { W = picked ? 1.0f : 0.0f });
             list.RoundOutline(picture, ROUND, 1.0f, picked ? palette.Border with { W = 0.0f } : over ? ink with { W = 0.35f } : palette.Border);
 
@@ -319,6 +348,9 @@ internal sealed class HexLookPicker : StackPanel
         private static string About(HexLook? look) => look switch
         {
             null => HexText.Get("looks.custom_about"),
+            var each when each.Name == HexLooks.Solstice.Name => HexText.Get("looks.solstice_about"),
+            var each when each.Name == HexLooks.SolsticeDay.Name => HexText.Get("looks.solstice_day_about"),
+            var each when each.Name == HexLooks.Graphite.Name => HexText.Get("looks.graphite_about"),
             { Name: HexLooks.FLUID } => HexText.Get("looks.fluid_about"),
             { Name: HexLooks.FROSTED } => HexText.Get("looks.frosted_about"),
             { Name: HexLooks.FLAT } => HexText.Get("looks.flat_about"),

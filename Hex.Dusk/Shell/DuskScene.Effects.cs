@@ -101,6 +101,7 @@ internal sealed partial class DuskScene
         // The bars on glass over the field of light, or solid, see DuskScene.Materials
         DressChrome();
         HexMotion.Apply(panel, host.Settings, uiAnimation);
+        menu.Visible = HexMacMenu.ShowInWindowMenu(OperatingSystem.IsMacOS(), shared.MacNativeMenu, options.SelfTest);
     }
 
     /// <summary>Every tick, sparks off the cursor as it moves along a prompt, and a burst for a long command that went well.</summary>

@@ -304,6 +304,7 @@ internal sealed partial class DawnScene
     private readonly record struct ChromeFitKey(
         Vector2 ScreenSize,
         Vector2 RootPadding,
+        Vector2 BodyPadding,
         float TopHeight,
         float StatusHeight,
         float ActivityWidth,
@@ -381,6 +382,7 @@ internal sealed partial class DawnScene
         var fitKey = new ChromeFitKey(
             screen.Size,
             root.Padding.Total,
+            body.Padding.Total,
             top.Bounds.Height,
             statusBar.Bounds.Height,
             activity.Bounds.Width,
@@ -452,7 +454,7 @@ internal sealed partial class DawnScene
         lastChromeFit = fitKey;
 
         // Between the title bar with the menus on top and the status bar at the bottom
-        float height = screen.Height - root.Padding.Total.Y - top.Bounds.Height - statusBar.Bounds.Height;
+        float height = screen.Height - root.Padding.Total.Y - body.Padding.Total.Y - top.Bounds.Height - statusBar.Bounds.Height;
         var (leftWidth, centerWidth, rightWidth) = ColumnWidths(screen.Width);
         centerWidth -= FitLinkTalk(centerWidth, height);
 

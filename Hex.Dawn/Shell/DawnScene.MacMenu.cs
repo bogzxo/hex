@@ -62,7 +62,7 @@ internal sealed partial class DawnScene
 
         // Off, the bar is only the application's menu and the Window menu, the window has its own menus
         bool native = settings.MacNativeMenu;
-        menu.Visible = !native;
+        menu.Visible = Hex.Shell.HexMacMenu.ShowInWindowMenu(OperatingSystem.IsMacOS(), native, options.SelfTest);
 
         nativeMenus = MacMenus(native);
         nativeMenusShown = ~0ul;
@@ -109,7 +109,7 @@ internal sealed partial class DawnScene
     /// Whether File, Exit is in the menus. A Mac with its menus in the system's bar has Hex, Quit Hex (Cmd+Q) for that and no
     /// Alt+F4, anywhere else Exit is File's last item.
     /// </summary>
-    internal static bool ExitShown(bool mac, bool nativeMenu) => !(mac && nativeMenu);
+    internal static bool ExitShown(bool mac, bool nativeMenu) => Hex.Shell.HexMacMenu.ShowExitItem(mac, nativeMenu);
 
     /// <summary>The key the menu says Redo has: Shift+Cmd+Z on a Mac, where Cmd+Y goes on working without being said, Ctrl+Y elsewhere.</summary>
     internal static string RedoShortcut(bool mac) => mac ? "Ctrl+Shift+Z" : "Ctrl+Y";

@@ -361,8 +361,8 @@ internal sealed partial class DawnScene
             StripTab tab = docTabs.Tabs[i];
             string icon = IconOfDocument(shown);
 
-            // Another machine's file says whose it is (DawnScene.LinkFiles)
-            tab.Title = shown.IsText && shown.Path is { } path ? Path.GetFileName(path) : shown.Name;
+            // Another machine's file says whose it is (DawnScene.LinkFiles); saved layouts keep their full filename (.hor) to match Explorer and Properties
+            tab.Title = shown.Path is { Length: > 0 } path ? Path.GetFileName(path) : shown.Name;
             tab.Icon = icon;
             tab.IconColor = shown.IsText ? null : FolderColor;
             tab.Tooltip = shown.Path ?? Said("tabs.never_saved", ("name", shown.Name));
@@ -396,7 +396,7 @@ internal sealed partial class DawnScene
         // The window says what is open, with a dot while it has changes, VS Code's way. The plain welcome is over the empty
         // layout nobody opened, so it's the welcome of the workspace there and not "layout"
         string name = plainShown ? WelcomeTitle()
-            : document.IsText && document.Path is { } file ? Path.GetFileName(file) : document.Name;
+            : document.Path is { Length: > 0 } file ? Path.GetFileName(file) : document.Name;
         bool changed = !plainShown && (document.Modified || document.CodeEdited);
         string version = HexAbout.Label;
         // What's open, and after it, smaller and quieter, whose window it is. Hex3, what the release is called, which
@@ -407,9 +407,12 @@ internal sealed partial class DawnScene
         bar.ProxyPath = plainShown ? null : document.Path;
         bar.DocumentModified = changed;
         string build = Hex.Shell.HexVersion.Build is { Length: > 0 } number ? Said("tabs.build", ("number", number)) : string.Empty;
-        bar.Caption = titleNote.Length > 0
+        string rawCaption = titleNote.Length > 0
             ? Said("tabs.caption_note", ("codename", Hex.Shell.HexVersion.Name), ("build", build), ("note", titleNote)).Trim()
             : Said("tabs.caption", ("codename", Hex.Shell.HexVersion.Name), ("build", build)).Trim();
+        while (rawCaption.Contains("  ", StringComparison.Ordinal))
+            rawCaption = rawCaption.Replace("  ", " ", StringComparison.Ordinal);
+        bar.Caption = rawCaption;
         Engine.WindowManager.Title = Said("tabs.window_title", ("name", name), ("version", version));
         Engine.WindowManager.SetRepresentedFile(bar.ProxyPath);
         Engine.WindowManager.SetDocumentEdited(changed);
@@ -566,7 +569,7 @@ internal sealed partial class DawnScene
         }
 
         string icon = IconOfDocument(document);
-        crumbParts.Add($"$({icon}) {(document.IsText && document.Path is { } file ? Path.GetFileName(file) : document.Name)}");
+        crumbParts.Add($"$({icon}) {(document.Path is { Length: > 0 } file ? Path.GetFileName(file) : document.Name)}");
         crumbActions.Add(NoopCrumb);
 
         if (LayoutTools)

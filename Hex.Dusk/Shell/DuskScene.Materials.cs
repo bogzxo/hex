@@ -51,9 +51,15 @@ internal sealed partial class DuskScene
         panel.StripColor = null;
 
         // The panes float as cards on the aurora veil, or sit flush in Solstice/square looks.
+        // Align the tab strip horizontally with the terminal pane (PaneRoom.Left in carded looks, 10pt in flush looks to match Dawn).
         // Keep terminal panes subtly translucent in glass mode while preserving crisp text contrast.
         panel.PaneRadius = shape.Flush ? 0.0f : PANE_RADIUS;
-        panel.RoomPadding = shape.Flush ? default : PaneRoom;
+        panel.Padding = shape.Flush
+            ? new UIEdges(10.0f, 0.0f, 10.0f, 0.0f)
+            : new UIEdges(PaneRoom.Left, 0.0f, PaneRoom.Right, 0.0f);
+        panel.RoomPadding = shape.Flush
+            ? default
+            : new UIEdges(0.0f, 0.0f, 0.0f, PaneRoom.Bottom);
 
         float paneAlpha = glassy && !shape.Flush ? 0.88f : 1.0f;
         Vector4 targetBg = TerminalPalette.FromPalette(skin.Palette).Background with { W = paneAlpha };
