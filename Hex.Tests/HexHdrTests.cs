@@ -272,6 +272,55 @@ public class HexHdrTests
         Assert.Equal("SDR 1.0× (Battery)", DawnScene.FormatHdrTelemetry(1.0f, 200.0f, displayIsHdr: true, batteryLimited: true));
     }
 
+    [Fact]
+    public void Hdr_split_badges_clamp_inside_clipped_image_and_drop_telemetry_suffix_when_compact()
+    {
+        // Compact 128x80 picture centered inside a much larger viewport: half-width is 64 pt.
+        var compactImage = new Horizon.UI.UIRect(new Vector2(200.0f, 120.0f), new Vector2(328.0f, 200.0f));
+        float splitX = compactImage.Center.X; // 264.0
+
+        // Full EDR telemetry pill (170 pt) exceeds compact right half (64 - 10 - 6 = 48 pt); falls back to "EDR" (38 pt).
+        Assert.True(DawnScene.TryFitHdrSplitBadge(
+            compactImage, splitX, rightSide: true, dividerGap: 10.0f, edgeInset: 6.0f,
+            fullLabel: "EDR 2.5× · 203 nits · P3", fullWidth: 170.0f,
+            compactLabel: "EDR", compactWidth: 38.0f,
+            bottom: 166.0f, top: 190.0f,
+            out string rightCompactLabel, out Horizon.UI.UIRect rightCompactRect));
+        Assert.Equal("EDR", rightCompactLabel);
+        Assert.True(rightCompactRect.Min.X >= splitX + 10.0f - 0.01f);
+        Assert.True(rightCompactRect.Max.X <= compactImage.Max.X - 6.0f + 0.01f);
+
+        // Full SDR pill (72 pt) also falls back to "SDR" (38 pt) and stays inside clippedImage.Min.X.
+        Assert.True(DawnScene.TryFitHdrSplitBadge(
+            compactImage, splitX, rightSide: false, dividerGap: 10.0f, edgeInset: 6.0f,
+            fullLabel: "SDR 1.0×", fullWidth: 72.0f,
+            compactLabel: "SDR", compactWidth: 38.0f,
+            bottom: 166.0f, top: 190.0f,
+            out string leftCompactLabel, out Horizon.UI.UIRect leftCompactRect));
+        Assert.Equal("SDR", leftCompactLabel);
+        Assert.True(leftCompactRect.Min.X >= compactImage.Min.X + 6.0f - 0.01f);
+        Assert.True(leftCompactRect.Max.X <= splitX - 10.0f + 0.01f);
+
+        // Wide picture keeps full telemetry labels.
+        var wideImage = new Horizon.UI.UIRect(new Vector2(40.0f, 40.0f), new Vector2(840.0f, 540.0f));
+        Assert.True(DawnScene.TryFitHdrSplitBadge(
+            wideImage, wideImage.Center.X, rightSide: true, dividerGap: 10.0f, edgeInset: 6.0f,
+            fullLabel: "EDR 2.5× · 203 nits · P3", fullWidth: 170.0f,
+            compactLabel: "EDR", compactWidth: 38.0f,
+            bottom: 506.0f, top: 530.0f,
+            out string wideLabel, out Horizon.UI.UIRect wideRect));
+        Assert.Equal("EDR 2.5× · 203 nits · P3", wideLabel);
+        Assert.True(wideRect.Max.X <= wideImage.Max.X - 6.0f + 0.01f);
+
+        // Tiny slice where even the compact label wouldn't fit omits the badge instead of overflowing.
+        Assert.False(DawnScene.TryFitHdrSplitBadge(
+            compactImage, compactImage.Max.X - 12.0f, rightSide: true, dividerGap: 10.0f, edgeInset: 6.0f,
+            fullLabel: "EDR 2.5×", fullWidth: 80.0f,
+            compactLabel: "EDR", compactWidth: 38.0f,
+            bottom: 166.0f, top: 190.0f,
+            out _, out _));
+    }
+
     private static byte[] BuildMinimalUncompressedExr(int width, int height, float[] r, float[] g, float[] b, bool halfFloat)
     {
         using var ms = new MemoryStream();

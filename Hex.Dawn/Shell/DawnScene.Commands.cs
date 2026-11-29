@@ -60,7 +60,7 @@ internal sealed partial class DawnScene
 
     private void ToggleProperties()
     {
-        right.ToggleShown();
+        ShowRightPanel(!right.Shown);
         settings.PropertiesHidden = !right.Shown;
         if (!right.Shown && properties is not null)
             properties.Pinned = false;

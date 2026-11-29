@@ -327,7 +327,7 @@ internal sealed partial class DawnScene
         menu.Add(Said("noon.file_open"), () => { ShowFace(HexFace.Dawn); Open(path); }, icon: "go-to-file");
         menu.AddSeparator();
         menu.Add(Said("noon.file_reveal"), () => { ShowFace(HexFace.Dawn); RevealInExplorer(path); }, icon: "files");
-        menu.Add(Said("noon.file_reveal_system"), () => explorer.RevealInExplorer(path), icon: "link-external");
+        menu.Add(Said(OperatingSystem.IsMacOS() ? "noon.file_reveal_system_mac" : "noon.file_reveal_system"), () => explorer.RevealInExplorer(path), icon: "link-external");
         ContextMenu.Show(chrome, at, menu);
     }
 

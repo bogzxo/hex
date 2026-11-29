@@ -685,4 +685,76 @@ public sealed class AppleIsmsTests
         Assert.True(boosted.W >= 0.72f);
         Assert.Equal(subtle, DawnScene.ApplyContrastOutline(subtle, Vector4.One, increaseContrast: false));
     }
+
+    [Fact]
+    public void PanelDropStateAnimatesHapticDropAndSnapsCleanlyWhenDisabledOrClosed()
+    {
+        var panel = new Panel();
+        PanelDropState drop = default;
+        Assert.True(drop.IsSettled);
+        Assert.False(drop.Active);
+
+        // Opening with motion enabled initializes the visual haptic-drop pose without altering layout bounds.
+        drop.BeginOpen(allowMotion: true);
+        drop.ApplyTo(panel);
+        Assert.True(drop.Active);
+        Assert.False(drop.IsSettled);
+        Assert.Equal(PanelDropState.DROP_OFFSET_Y, drop.OffsetY.Value, 3);
+        Assert.Equal(PanelDropState.START_SCALE, drop.Scale.Value, 3);
+        Assert.Equal(0.0f, drop.Opacity, 3);
+        Assert.Equal(new Vector2(0.0f, PanelDropState.DROP_OFFSET_Y), panel.VisualOffset);
+        Assert.Equal(new Vector2(PanelDropState.START_SCALE), panel.VisualScale);
+        Assert.Equal(0.0f, panel.Opacity, 3);
+
+        // First frame moves cleanly toward rest with rapid opacity rise and tight detent spring.
+        bool moving = drop.Step(1.0f / 60.0f, speedScale: 1.0f, motionEnabled: true);
+        drop.ApplyTo(panel);
+        Assert.True(moving);
+        Assert.True(drop.Active);
+        Assert.InRange(drop.OffsetY.Value, 0.01f, PanelDropState.DROP_OFFSET_Y - 0.01f);
+        Assert.InRange(drop.Scale.Value, PanelDropState.START_SCALE + 0.0005f, 1.03f);
+        Assert.InRange(drop.Opacity, 0.05f, 0.99f);
+        Assert.Equal(new Vector2(0.0f, drop.OffsetY.Value), panel.VisualOffset);
+
+        // Settles cleanly within a crisp haptic-drop window.
+        int steps = 1;
+        while (moving && steps < 120)
+        {
+            moving = drop.Step(1.0f / 60.0f, speedScale: 1.0f, motionEnabled: true);
+            steps++;
+        }
+        drop.ApplyTo(panel);
+        Assert.False(moving);
+        Assert.InRange(steps, 4, 90);
+        Assert.True(drop.IsSettled);
+        Assert.Equal(Vector2.Zero, panel.VisualOffset);
+        Assert.Equal(Vector2.One, panel.VisualScale);
+        Assert.Equal(1.0f, panel.Opacity, 4);
+
+        // Closing mid-flight snaps cleanly to neutral transforms.
+        drop.BeginOpen(allowMotion: true);
+        drop.Step(1.0f / 60.0f, speedScale: 1.0f, motionEnabled: true);
+        drop.SnapNeutral();
+        drop.ApplyTo(panel);
+        Assert.True(drop.IsSettled);
+        Assert.Equal(Vector2.Zero, panel.VisualOffset);
+        Assert.Equal(Vector2.One, panel.VisualScale);
+        Assert.Equal(1.0f, panel.Opacity, 4);
+
+        // Opening with motion/SlideTime disabled snaps immediately to neutral.
+        drop.BeginOpen(allowMotion: false);
+        drop.ApplyTo(panel);
+        Assert.True(drop.IsSettled);
+        Assert.Equal(Vector2.Zero, panel.VisualOffset);
+        Assert.Equal(Vector2.One, panel.VisualScale);
+        Assert.Equal(1.0f, panel.Opacity, 4);
+
+        // Disabling motion mid-flight (speedScale == 0 or motionEnabled == false) snaps immediately in one step.
+        drop.BeginOpen(allowMotion: true);
+        Assert.False(drop.Step(1.0f / 60.0f, speedScale: 0.0f, motionEnabled: true));
+        Assert.True(drop.IsSettled);
+        drop.BeginOpen(allowMotion: true);
+        Assert.False(drop.Step(1.0f / 60.0f, speedScale: 1.0f, motionEnabled: false));
+        Assert.True(drop.IsSettled);
+    }
 }

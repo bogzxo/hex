@@ -107,19 +107,29 @@ internal sealed partial class DawnScene
 
     private void WireActivityBar()
     {
-        layout.Get<Button>("act_explorer").OnPressed = () => ShowSide(HexSide.Explorer);
-        layout.Get<Button>("act_search").OnPressed = () => ShowSide(HexSide.Search);
-        layout.Get<Button>("act_outline").OnPressed = () => ShowSide(HexSide.Outline);
-        layout.Get<Button>("act_design").OnPressed = () => ShowSide(HexSide.Design);
-        layout.Get<Button>("act_debug").OnPressed = () => ShowSide(HexSide.Debug);
-        layout.Get<Button>("act_tests").OnPressed = ToggleTestExplorer;
-        layout.Get<Button>("act_git").OnPressed = () => ShowSide(HexSide.SourceControl);
-        layout.Get<Button>("act_agents").OnPressed = () => ShowSide(HexSide.Agents);
+        void BindActivity(string name, Action action)
+        {
+            Button button = layout.Get<Button>(name);
+            button.OnPressed = () =>
+            {
+                PulseDockButton(button);
+                action();
+            };
+        }
+
+        BindActivity("act_explorer", () => ShowSide(HexSide.Explorer));
+        BindActivity("act_search", () => ShowSide(HexSide.Search));
+        BindActivity("act_outline", () => ShowSide(HexSide.Outline));
+        BindActivity("act_design", () => ShowSide(HexSide.Design));
+        BindActivity("act_debug", () => ShowSide(HexSide.Debug));
+        BindActivity("act_tests", ToggleTestExplorer);
+        BindActivity("act_git", () => ShowSide(HexSide.SourceControl));
+        BindActivity("act_agents", () => ShowSide(HexSide.Agents));
 
         // No robot on the activity bar with Agentic or No AI off, there's no Agents view for it to bring up
         layout.Get<Button>("act_agents").Visible = HexModules.IsEnabled(HexModuleId.Agentic);
-        layout.Get<Button>("act_settings").OnPressed = OpenSettings;
-        layout.Get<Button>("act_extensions").OnPressed = ShowExtensions;
+        BindActivity("act_settings", OpenSettings);
+        BindActivity("act_extensions", ShowExtensions);
 
         // VS Code's keys for its Extensions view, which is the settings' Extensions here
         commands.Add("View/sides", Said("activity.extensions_command"), ShowExtensions, "Ctrl+Shift+X", "extensions", UIKeyUse.BoundWhileTyping);
@@ -202,7 +212,7 @@ internal sealed partial class DawnScene
             return;
         }
 
-        left.Show(true);
+        ShowLeftPanel(true);
         Side = side;
         FocusSideList();
     }
@@ -264,7 +274,7 @@ internal sealed partial class DawnScene
 
     private void ToggleSideBar()
     {
-        left.ToggleShown();
+        ShowLeftPanel(!left.Shown);
         settings.SideBarHidden = !left.Shown;
         settings.Save();
     }
@@ -305,7 +315,11 @@ internal sealed partial class DawnScene
             refreshButton.Visible = side == HexSide.Explorer;
         treeScroll.Offset = 0;
         if (switched)
+        {
             ArriveSide();
+            if (left.Shown && !leftDrop.Active)
+                PlayDetentHaptic();
+        }
     }
 }
 
@@ -313,16 +327,20 @@ internal sealed partial class DawnScene
 /// Zero-footprint matched-geometry active pill painter for the vertical Activity Dock (matching
 /// <c>HexModeSwitch.ModeSwitchPill</c>). Inserted safely beside <c>activity</c> in its zero-spacing parent so
 /// <c>activity.Children</c> and <c>FitActivityGap</c> stay untouched, snaps on initial layout so it never flies in
-/// from zero, tracks the active <c>act_*</c> button vertically via <see cref="UISpringPreset.Snappy"/>, and composes
-/// cleanly with <c>DawnScene.DockMagnify</c> visual offset and scale.
+/// from zero, drops into newly selected <c>act_*</c> tabs via a crisp short-approach haptic spring, paints a
+/// crystal-clear hollow rim without a milky veil over icon glyphs, and composes cleanly with press detent pulses.
 /// </summary>
 internal sealed class ActivityDockPill(StackPanel activity) : UIComponent
 {
     private const float INDICATOR_WIDTH = 3.0f;
+    private const float HAPTIC_DROP_APPROACH = 8.0f;
+    private const float PILL_SPRING_RESPONSE = 0.14f;
+    private const float PILL_SPRING_DAMPING = 0.84f;
 
     private readonly StackPanel activity = activity;
     private UISpring pillY;
     private UISpring pillHeight;
+    private Button? lastActiveButton;
     private bool pillInitialized;
     private bool useGlassPill;
 
@@ -405,15 +423,29 @@ internal sealed class ActivityDockPill(StackPanel activity) : UIComponent
         {
             pillY.Snap(targetY);
             pillHeight.Snap(targetHeight);
+            lastActiveButton = active;
             pillInitialized = true;
             return false;
+        }
+
+        if (!ReferenceEquals(active, lastActiveButton))
+        {
+            lastActiveButton = active;
+            float distance = MathF.Abs(targetY - pillY.Value);
+            float jumpThreshold = MathF.Max(1.0f, pillHeight.Value) * 1.25f;
+            if (distance > jumpThreshold)
+            {
+                float approachSign = MathF.Sign(pillY.Value - targetY);
+                pillY.Snap(targetY + approachSign * HAPTIC_DROP_APPROACH);
+            }
+            DawnScene.PlayDetentHaptic();
         }
 
         pillY.SetTarget(targetY);
         pillHeight.SetTarget(targetHeight);
 
-        bool movingY = pillY.Step(dt, UISpringPreset.Snappy, speedScale: speedScale, positionEpsilon: 0.1f);
-        bool movingH = pillHeight.Step(dt, UISpringPreset.Snappy, speedScale: speedScale, positionEpsilon: 0.1f);
+        bool movingY = pillY.Step(dt, response: PILL_SPRING_RESPONSE, dampingRatio: PILL_SPRING_DAMPING, speedScale: speedScale);
+        bool movingH = pillHeight.Step(dt, response: PILL_SPRING_RESPONSE, dampingRatio: PILL_SPRING_DAMPING, speedScale: speedScale);
         return movingY || movingH;
     }
 
@@ -442,8 +474,8 @@ internal sealed class ActivityDockPill(StackPanel activity) : UIComponent
         float baseMinY = activity.Bounds.Min.Y + pillY.Value;
         float baseMaxY = baseMinY + pillHeight.Value;
 
-        // Compose cleanly with DockMagnify's VisualOffset and VisualScale on the active button,
-        // weighted by arrival proximity so switching buttons glides smoothly into the magnified target.
+        // Compose cleanly with active button VisualOffset and VisualScale (e.g., press detent pulse),
+        // weighted by arrival proximity so switching buttons settles crisply into the active button.
         float distanceY = MathF.Abs(baseMinY - active.Bounds.Min.Y);
         float composeWeight = Math.Clamp(1.0f - distanceY / MathF.Max(1.0f, pillHeight.Value * 1.5f), 0.0f, 1.0f);
         Vector2 offset = active.VisualOffset * composeWeight;
@@ -453,21 +485,20 @@ internal sealed class ActivityDockPill(StackPanel activity) : UIComponent
         Vector2 scaledSize = baseRect.Size * scale;
         UIRect pill = UIRect.FromCenter(baseRect.Center + offset, scaledSize);
 
-        float radius = square ? 0.0f : MathF.Min(pill.Height * 0.5f, MathF.Max(skin.CornerRadius, 8.0f));
+        // Match the button's skin.CornerRadius and paint a crisp hollow rim without a milky veil over the icon glyph.
+        float radius = square ? 0.0f : MathF.Min(pill.Height * 0.5f, skin.CornerRadius);
         if (useGlassPill && !square)
         {
-            Vector4 fill = skin.Palette.IsDark ? new Vector4(1.0f, 1.0f, 1.0f, 0.11f) : new Vector4(1.0f, 1.0f, 1.0f, 0.42f);
-            Vector4 edge = skin.Palette.IsDark ? new Vector4(1.0f, 1.0f, 1.0f, 0.28f) : new Vector4(1.0f, 1.0f, 1.0f, 0.72f);
-            list.RoundRect(pill, radius, fill);
-            list.RoundOutline(pill, radius, 1.0f, edge);
+            Vector4 rim = Vector4.Lerp(skin.AccentColor, Vector4.One, skin.Palette.IsDark ? 0.35f : 0.15f)
+                with { W = skin.Palette.IsDark ? 0.58f : 0.68f };
+            list.RoundOutline(pill, radius, 1.5f, rim);
         }
         else
         {
-            list.RoundRect(pill, radius, skin.TextColor with { W = 0.08f });
-            list.RoundOutline(pill, radius, 1.0f, skin.BorderColor with { W = skin.BorderColor.W * 0.65f });
+            list.RoundOutline(pill, radius, 1.25f, skin.AccentColor with { W = 0.55f });
         }
 
-        // Crisp left vertical accent indicator gliding with the pill.
+        // Crisp left vertical accent indicator settling with the pill.
         float barHeight = MathF.Max(8.0f, pill.Height * 0.56f);
         float barX = pill.Min.X;
         var bar = new UIRect(

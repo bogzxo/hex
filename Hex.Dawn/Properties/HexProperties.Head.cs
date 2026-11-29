@@ -84,7 +84,7 @@ internal sealed partial class HexProperties
         openButton = Action("go-to-file", "open_tip", () => Each(path => context.Documents.Open(path), files: true));
         copyButton = Action("link", "copy_path_tip", () => Copy(relative: false));
         copyRelativeButton = Action("file-symlink-file", "copy_relative_tip", () => Copy(relative: true));
-        revealButton = Action("link-external", "reveal_tip", () => Each(path => Reveal?.Invoke(path), files: false));
+        revealButton = Action("link-external", OperatingSystem.IsMacOS() ? "reveal_tip_mac" : "reveal_tip", () => Each(path => Reveal?.Invoke(path), files: false));
         systemButton = Action("window", "open_with_tip", () => Each(path => OpenWithSystem?.Invoke(path), files: true));
         var actions = new StackPanel { Direction = UIDirection.Horizontal, Spacing = 2.0f, Anchor = Origin.Left, Pivot = Origin.Left };
         foreach (Button button in (Button[])[openButton, copyButton, copyRelativeButton, revealButton, systemButton])

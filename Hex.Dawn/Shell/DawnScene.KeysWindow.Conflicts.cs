@@ -151,8 +151,9 @@ internal sealed partial class DawnScene
     private List<MenuItem> ClashesWith(MenuItem item) =>
         UIKeys.Tidy(item.Shortcut) is { Length: > 0 } tidy ? OverlapsOn(tidy, LabelOf(item)).Where(other => KeysClash(item, other)).ToList() : [];
 
-    // The row the line under the list was written for last
+    // The row and skin the line under the list was written for last
     private UITreeItem? keysHintFor;
+    private Horizon.UI.Skinning.UISkin? keysHintSkin;
 
     /// <summary>
     /// The line under the list, what the keys do there, or with a row in conflict picked what it's in conflict with, in
@@ -160,10 +161,11 @@ internal sealed partial class DawnScene
     /// </summary>
     private void ShowKeysHint(UITreeItem? row)
     {
-        if (keysHint is not { } hint || ReferenceEquals(row, keysHintFor) && hint.Text.Length > 0)
+        if (keysHint is not { } hint || (ReferenceEquals(row, keysHintFor) && ReferenceEquals(compositor.Skin, keysHintSkin) && hint.Text.Length > 0))
             return;
 
         keysHintFor = row;
+        keysHintSkin = compositor.Skin;
         if (row?.Tag is MenuItem item && ClashesWith(item) is { Count: > 0 } others)
         {
             hint.Text = Said("keys_table.clash_line", ("key", UIShortcutText.Shown(item.Shortcut)), ("other", string.Join(", ", others.Select(LabelOf))));

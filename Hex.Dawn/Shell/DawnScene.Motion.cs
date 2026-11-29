@@ -1,5 +1,6 @@
 using System.Numerics;
 
+using Horizon.Platform;
 using Horizon.UI;
 using Horizon.UI.Components;
 using Horizon.UI.Drawing;
@@ -8,10 +9,109 @@ using Hex.Shell;
 
 namespace Hex.Dawn;
 
+/// <summary>
+/// Zero-allocation spring state for Apple-esque haptic drop arrival on <c>left</c>, <c>right</c>, and <c>bottom</c>
+/// panels. Layout commits immediately on the toggle tick so center editors and minimaps never reflow or drift, while
+/// the arriving panel drops visually into place with a tight detent spring and rapid opacity fade-in.
+/// </summary>
+internal struct PanelDropState
+{
+    public const float DROP_OFFSET_Y = 8.0f;
+    public const float START_SCALE = 0.98f;
+    public const float FADE_SECONDS = 0.065f;
+    public const float SPRING_RESPONSE = 0.135f;
+    public const float SPRING_DAMPING = 0.82f;
+
+    public bool Active;
+    public UISpring OffsetY;
+    public UISpring Scale;
+    public float Opacity;
+
+    /// <summary>Whether no visual haptic-drop animation is currently running.</summary>
+    public readonly bool IsSettled => !Active;
+
+    /// <summary>Begins a visual haptic-drop arrival or snaps cleanly to neutral when motion is disabled.</summary>
+    public void BeginOpen(bool allowMotion)
+    {
+        if (!allowMotion)
+        {
+            SnapNeutral();
+            return;
+        }
+
+        Active = true;
+        OffsetY.Snap(DROP_OFFSET_Y);
+        OffsetY.SetTarget(0.0f);
+        Scale.Snap(START_SCALE);
+        Scale.SetTarget(1.0f);
+        Opacity = 0.0f;
+    }
+
+    /// <summary>Immediately resets to neutral visual transform and full opacity.</summary>
+    public void SnapNeutral()
+    {
+        Active = false;
+        OffsetY.Snap(0.0f);
+        Scale.Snap(1.0f);
+        Opacity = 1.0f;
+    }
+
+    /// <summary>Advances the haptic-drop spring and opacity fade by <paramref name="dt"/> seconds. Returns true while active.</summary>
+    public bool Step(float dt, float speedScale, bool motionEnabled)
+    {
+        if (!Active)
+            return false;
+
+        if (!motionEnabled || speedScale <= 0.0f)
+        {
+            SnapNeutral();
+            return false;
+        }
+
+        float safeDt = MathF.Max(0.0f, dt);
+        float fadeDuration = HexMotion.Duration(FADE_SECONDS, speedScale);
+        Opacity = fadeDuration <= 0.0f
+            ? 1.0f
+            : Math.Clamp(Opacity + safeDt / fadeDuration, 0.0f, 1.0f);
+
+        OffsetY.SetTarget(0.0f);
+        Scale.SetTarget(1.0f);
+
+        bool movingOffset = OffsetY.Step(safeDt, response: SPRING_RESPONSE, dampingRatio: SPRING_DAMPING, speedScale: speedScale);
+        bool movingScale = Scale.Step(safeDt, response: SPRING_RESPONSE, dampingRatio: SPRING_DAMPING, speedScale: speedScale);
+        bool fading = Opacity < 1.0f - 0.001f;
+
+        if (!movingOffset && !movingScale && !fading)
+        {
+            SnapNeutral();
+            return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>Applies the current visual drop pose to <paramref name="panel"/> without affecting layout bounds.</summary>
+    public readonly void ApplyTo(UIComponent panel)
+    {
+        if (!Active)
+        {
+            if (panel.VisualOffset != Vector2.Zero) panel.VisualOffset = Vector2.Zero;
+            if (panel.VisualScale != Vector2.One) panel.VisualScale = Vector2.One;
+            if (panel.Opacity != 1.0f) panel.Opacity = 1.0f;
+            return;
+        }
+
+        panel.VisualOffset = new Vector2(0.0f, OffsetY.Value);
+        float scale = Math.Clamp(Scale.Value, 0.90f, 1.03f);
+        panel.VisualScale = new Vector2(scale, scale);
+        panel.Opacity = Math.Clamp(Opacity, 0.0f, 1.0f);
+    }
+}
+
 // The little bits of motion Dawn adds over what the engine does by itself (windows popping in, dialogs, drawers, pages
-// of tabs). A view of the side bar picked settles in from just above via velocity-preserving springs, and a file
-// switched to fades its code up smoothly rather than slamming it in. All of it scales with AnimationSpeed and snaps
-// immediately when AnimationSpeed <= 0 or UIDrawList.Motion is false.
+// of tabs). A view of the side bar picked settles in from just above via velocity-preserving springs, panels arrive via
+// zero-reflow Apple haptic drops, and a file switched to fades its code up smoothly rather than slamming it in. All of
+// it scales with AnimationSpeed and snaps immediately when AnimationSpeed <= 0 or UIDrawList.Motion is false.
 internal sealed partial class DawnScene
 {
     // Stagger beat between side bar rows and how far they drop from
@@ -24,11 +124,20 @@ internal sealed partial class DawnScene
     // as it closes (TerminalPanel) the other way round: unfolding from the middle as it fades up, out of a cubic
     private const float OPEN_TIME = 0.16f, OPEN_FROM = 0.92f;
 
+    // Coalesce simultaneous detent triggers within a single frame so one click plays one crisp detent.
+    private const long DETENT_DEBOUNCE_MS = 25;
+    private static long lastDetentTick;
+
     // Whether this editor has opened out (once, as it first came on screen, a start or a wake, not back from Dusk), how
     // long it takes, 0 for not opening, and when it started, 0 until its first tick on screen
     private bool openedOut;
     private float openTime;
     private long openStarted;
+
+    // Zero-allocation haptic-drop state for left, right, and bottom chrome panels
+    private PanelDropState leftDrop, rightDrop, bottomDrop;
+    private bool leftWasShown, rightWasShown, bottomWasShown;
+    private bool panelDropsInitialized;
 
     // Velocity-preserving spring state for side-bar view switches and code file switches (zero alloc when idle)
     private struct SideArriveEntry
@@ -189,9 +298,150 @@ internal sealed partial class DawnScene
         Engine.WindowManager?.RequestSmooth();
     }
 
-    /// <summary>Every tick: advances side-bar and code-switch springs with zero allocations when settled.</summary>
+    /// <summary>Fires a single crisp Apple alignment haptic + subtle detent acoustic cue (coalesced within a frame).</summary>
+    internal static void PlayDetentHaptic()
+    {
+        long now = System.Environment.TickCount64;
+        if (now - lastDetentTick < DETENT_DEBOUNCE_MS)
+            return;
+
+        lastDetentTick = now;
+        PlatformHaptics.Perform(HapticPattern.Alignment);
+        HexAcoustics.Play(HexAcousticKind.Detent);
+    }
+
+    private bool PanelDropMotionAllowed(UIComponent panel) =>
+        settings.UiAnimation > 0.0f && compositor.AnimationSpeed > 0.0f && UIDrawList.Motion && panel.SlideTime > 0.0f;
+
+    /// <summary>Shows or hides the left sidebar with immediate layout commit and Apple haptic-drop visual arrival.</summary>
+    internal void ShowLeftPanel(bool show, bool instantly = false)
+    {
+        bool before = left.Shown;
+        left.Show(show, instantly: true);
+        if (!panelDropsInitialized)
+        {
+            leftWasShown = left.Shown;
+            leftDrop.SnapNeutral();
+            leftDrop.ApplyTo(left);
+            return;
+        }
+
+        OnPanelShownChanged(left, ref leftDrop, ref leftWasShown, before, instantly, isLeft: true);
+    }
+
+    /// <summary>Shows or hides the right inspector panel with immediate layout commit and Apple haptic-drop visual arrival.</summary>
+    internal void ShowRightPanel(bool show, bool instantly = false)
+    {
+        bool before = right.Shown;
+        right.Show(show, instantly: true);
+        if (!panelDropsInitialized)
+        {
+            rightWasShown = right.Shown;
+            rightDrop.SnapNeutral();
+            rightDrop.ApplyTo(right);
+            return;
+        }
+
+        OnPanelShownChanged(right, ref rightDrop, ref rightWasShown, before, instantly, isLeft: false);
+    }
+
+    /// <summary>Shows or hides the bottom panel with immediate layout commit and Apple haptic-drop visual arrival.</summary>
+    internal void ShowBottomPanel(bool show, bool instantly = false)
+    {
+        bool before = bottom.Shown;
+        bottom.Show(show, instantly: true);
+        if (!panelDropsInitialized)
+        {
+            bottomWasShown = bottom.Shown;
+            bottomDrop.SnapNeutral();
+            bottomDrop.ApplyTo(bottom);
+            return;
+        }
+
+        OnPanelShownChanged(bottom, ref bottomDrop, ref bottomWasShown, before, instantly, isLeft: false);
+    }
+
+    private void OnPanelShownChanged(UIComponent panel, ref PanelDropState drop, ref bool wasShown, bool before, bool instantly, bool isLeft)
+    {
+        bool now = panel.Shown;
+        wasShown = now;
+        if (now == before)
+            return;
+
+        if (now)
+        {
+            bool animate = !instantly && PanelDropMotionAllowed(panel);
+            drop.BeginOpen(animate);
+            drop.ApplyTo(panel);
+            if (isLeft)
+                ArriveSide();
+            if (!instantly)
+                PlayDetentHaptic();
+            if (drop.Active)
+                Engine.WindowManager?.RequestSmooth();
+        }
+        else
+        {
+            drop.SnapNeutral();
+            drop.ApplyTo(panel);
+            if (isLeft)
+                SnapSideArrive();
+            if (!instantly)
+                PlayDetentHaptic();
+        }
+    }
+
+    private void UpdatePanelDrops(float dt)
+    {
+        if (!panelDropsInitialized)
+        {
+            if (left is not null) { leftWasShown = left.Shown; leftDrop.SnapNeutral(); leftDrop.ApplyTo(left); }
+            if (right is not null) { rightWasShown = right.Shown; rightDrop.SnapNeutral(); rightDrop.ApplyTo(right); }
+            if (bottom is not null) { bottomWasShown = bottom.Shown; bottomDrop.SnapNeutral(); bottomDrop.ApplyTo(bottom); }
+            panelDropsInitialized = true;
+            return;
+        }
+
+        // Catch any direct Show(...) calls on left/right/bottom that bypassed ShowLeftPanel/ShowRightPanel/ShowBottomPanel.
+        if (left.Shown != leftWasShown)
+            OnPanelShownChanged(left, ref leftDrop, ref leftWasShown, leftWasShown, instantly: false, isLeft: true);
+        if (right.Shown != rightWasShown)
+            OnPanelShownChanged(right, ref rightDrop, ref rightWasShown, rightWasShown, instantly: false, isLeft: false);
+        if (bottom.Shown != bottomWasShown)
+            OnPanelShownChanged(bottom, ref bottomDrop, ref bottomWasShown, bottomWasShown, instantly: false, isLeft: false);
+
+        if (!leftDrop.Active && !rightDrop.Active && !bottomDrop.Active)
+            return;
+
+        float speed = compositor.AnimationSpeed;
+        bool motion = settings.UiAnimation > 0.0f && speed > 0.0f && UIDrawList.Motion;
+        bool moving = false;
+
+        if (leftDrop.Active)
+        {
+            moving |= leftDrop.Step(dt, speed, motion && left.SlideTime > 0.0f);
+            leftDrop.ApplyTo(left);
+        }
+        if (rightDrop.Active)
+        {
+            moving |= rightDrop.Step(dt, speed, motion && right.SlideTime > 0.0f);
+            rightDrop.ApplyTo(right);
+        }
+        if (bottomDrop.Active)
+        {
+            moving |= bottomDrop.Step(dt, speed, motion && bottom.SlideTime > 0.0f);
+            bottomDrop.ApplyTo(bottom);
+        }
+
+        if (moving)
+            Engine.WindowManager?.RequestSmooth();
+    }
+
+    /// <summary>Every tick: advances panel haptic drops, side-bar, and code-switch springs with zero allocations when settled.</summary>
     private void UpdateMotion(float dt)
     {
+        UpdatePanelDrops(dt);
+
         if (sideArriveEntries.Count == 0 && codeArriveEditor is null)
             return;
 

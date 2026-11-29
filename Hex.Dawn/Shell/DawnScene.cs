@@ -181,6 +181,8 @@ internal sealed partial class DawnScene : Scene
         left = layout.Get<StackPanel>("left");
         center = layout.Get<StackPanel>("center");
         right = layout.Get<StackPanel>("right");
+        left.Slide = UISlide.None;
+        right.Slide = UISlide.None;
         codeScroll = layout.Get<Panel>("code_scroll");
         menu = layout.Get<MenuBar>("menu");
         layers = layout.Get<StackPanel>("layers");

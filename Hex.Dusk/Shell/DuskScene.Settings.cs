@@ -56,8 +56,9 @@ internal sealed partial class DuskScene
         if (!HexAi.Off)
             ollamaModels = new();
         settingsView = new SettingsWindow(
-            [new TerminalSettingsSource(host, EditorSettingsCatalog.THEME), new EditorSettingsSource(editor), text,
-                new WindowsSource(), new DefaultTerminalSource(said => Notify(said, error: true))],
+            SettingsPageTexts.FormatShortcuts(
+                [new TerminalSettingsSource(host, EditorSettingsCatalog.THEME), new EditorSettingsSource(editor), text,
+                    new WindowsSource(), new DefaultTerminalSource(said => Notify(said, error: true))]),
             CloseSettings, EditorSettingsCatalog.Parts, sections: EditorSettingsCatalog.Sections, texts: SettingsPageTexts.Make());
 
         // Dusk's window is the terminal's, the other parts fold away the first time it opens and a search puts the

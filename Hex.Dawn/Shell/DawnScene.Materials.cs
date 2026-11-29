@@ -114,13 +114,18 @@ internal sealed partial class DawnScene
         if (activityDockPill is not null)
             activityDockPill.UseGlassPill = glassy && !square;
 
+        // Keep side cards' meniscus gentle so left's refraction never reaches across the 10pt gutter
+        // to warp or disperse the activity rail icons in Fluid Glass.
+        UIGlass sideGlass = SideGlass with { Bend = MathF.Min(SideGlass.Bend * 0.4f, 4.0f) };
+        UIGlass dockGlass = SideGlass with { Bend = MathF.Min(SideGlass.Bend * 0.25f, 2.5f) };
+
         if (glassy && !flush)
         {
             activity.Inset = CARD_INSET;
             activity.Padding = new UIEdges(4.0f + CARD_INSET);
             activity.Radius = 11.0f;
             activity.Color = card with { W = 0.82f };
-            activity.Glass = SideGlass;
+            activity.Glass = dockGlass;
             activity.Outline = glassEdge;
             activity.Lift = 8.0f;
         }
@@ -145,7 +150,7 @@ internal sealed partial class DawnScene
             side.Padding = sidePadding;
             side.Radius = radius;
             side.Color = card;
-            side.Glass = glassy ? SideGlass : null;
+            side.Glass = glassy ? sideGlass : null;
             side.Outline = flush ? null : (glassy && !square ? glassEdge : borderEdge);
             side.Lift = glassy && !flush ? 10.0f : 0.0f;
         }
@@ -221,6 +226,8 @@ internal sealed partial class DawnScene
         DressTabOverview();
         DressQuickNote();
         DressLookUp();
+        FitCommitBox();
+        RefreshAskLinesStyle();
         ApplyFocusModeChrome();
         if (!glassy || flush)
             ResetDockMagnify();
@@ -238,6 +245,8 @@ internal sealed partial class DawnScene
             dressedTreeTheme = skin.Theme;
             dressedTreePalette = palette;
             treeDirty = inspectorDirty = true;
+            if (keysWindow is { Visible: true })
+                FillKeysTree();
         }
     }
 

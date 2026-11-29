@@ -483,31 +483,44 @@ internal sealed partial class DawnScene
         test.Wait();
     }
 
-    // The side bar slides away and back, the middle widening and narrowing with it, rather than popping
+    // The side bar commits layout immediately on toggle (zero center/minimap width scrub) and arrives via an Apple haptic drop
     private void TestSlidingSides(HexPointerScript test)
     {
-        float wide = 0.0f, during = 0.0f, after = 0.0f, time = left.SlideTime, animation = settings.UiAnimation;
+        float wide = 0.0f, closedWidth = 0.0f, openWidthImmediate = 0.0f, time = left.SlideTime, animation = settings.UiAnimation;
+        bool dropMidFlight = false;
         test.Run(() =>
         {
-            // The self test starts with the UI holding still, which has nothing slide at all
+            // The self test starts with the UI holding still, which snaps panel drops immediately
             settings.UiAnimation = 1.0f;
             ApplyEffects();
             left.SlideTime = UIComponent.DEFAULT_SLIDE_TIME;
             wide = center.Bounds.Width;
             ToggleSideBar();
         });
-        test.Settle(UIComponent.DEFAULT_SLIDE_TIME * 0.4f);
-        test.Run(() => during = center.Bounds.Width);
-        test.Check("slide: the side bar goes out sliding, there on screen still and the middle on its way wider", () =>
-            !left.Shown && left.Visible && left.Sliding && during > wide);
+        test.Wait();
+        test.Run(() => closedWidth = center.Bounds.Width);
+        test.Check("slide: closing the side bar hides it immediately and widens the middle in one step", () =>
+            !left.Shown && !left.Visible && !left.Sliding && closedWidth > wide
+            && left.VisualOffset == Vector2.Zero && left.VisualScale == Vector2.One && left.Opacity == 1.0f);
 
-        test.Settle(UIComponent.DEFAULT_SLIDE_TIME * 1.5f);
-        test.Run(() => after = center.Bounds.Width);
-        test.Check("slide: and is gone once it's out, the middle all the wider", () => !left.Visible && !left.Sliding && after > during);
+        test.Run(() =>
+        {
+            ToggleSideBar();
+            dropMidFlight = left.VisualOffset.Y > 0.0f || left.VisualScale.X < 1.0f || left.Opacity < 1.0f;
+        });
+        test.Wait();
+        test.Run(() =>
+        {
+            openWidthImmediate = center.Bounds.Width;
+            dropMidFlight |= left.VisualOffset.Y > 0.0f || left.VisualScale.X < 1.0f || left.Opacity < 1.0f;
+        });
+        test.Check("slide: opening the side bar snaps center width immediately while playing the visual haptic drop", () =>
+            left.Shown && left.Visible && !left.Sliding && Near(openWidthImmediate, wide, 2) && dropMidFlight);
 
-        test.Run(ToggleSideBar);
-        test.Settle(UIComponent.DEFAULT_SLIDE_TIME * 1.5f);
-        test.Check("slide: and comes back the way it went", () => left.Visible && left.Shown && !left.Sliding && Near(center.Bounds.Width, wide, 2));
+        test.Settle(0.55f);
+        test.Check("slide: and settles cleanly to neutral visual transform and full opacity", () =>
+            left.Shown && left.Visible && !left.Sliding && Near(center.Bounds.Width, wide, 2)
+            && left.VisualOffset == Vector2.Zero && left.VisualScale == Vector2.One && left.Opacity == 1.0f && leftDrop.IsSettled);
         test.Run(() =>
         {
             left.SlideTime = time;

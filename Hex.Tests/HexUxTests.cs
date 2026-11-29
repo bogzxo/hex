@@ -1,9 +1,11 @@
+using System.Numerics;
 using Hex.Core;
 using Hex.Shell;
 using Horizon.Engine;
 using Horizon.HIDL.Runtime;
 using Horizon.UI;
 using Horizon.UI.Components;
+using Horizon.UI.Skinning;
 
 namespace Hex.Tests;
 
@@ -124,5 +126,42 @@ public class HexUxTests
         Assert.Same(first, compositor.Focus);
 
         compositor.RemoveModule(module);
+    }
+
+    [Fact]
+    public void Active_mode_pill_ink_achieves_wcag_aa_contrast_across_solstice_and_glass_looks()
+    {
+        var solsticeField = new Vector4(0.094f, 0.090f, 0.122f, 1.0f);
+        var solsticePanel = new Vector4(0.125f, 0.122f, 0.165f, 1.0f);
+        var solsticeText = new Vector4(0.925f, 0.914f, 0.949f, 1.0f);
+        var dayField = Vector4.One;
+        var dayPanel = new Vector4(0.957f, 0.949f, 0.969f, 1.0f);
+        var dayText = new Vector4(0.118f, 0.106f, 0.161f, 1.0f);
+        var graphiteField = new Vector4(0.085f, 0.090f, 0.100f, 1.0f);
+        var graphitePanel = new Vector4(0.115f, 0.120f, 0.132f, 1.0f);
+        var graphiteText = new Vector4(0.910f, 0.920f, 0.940f, 1.0f);
+
+        (string Name, Vector4 Field, Vector4 Panel, Vector4 Accent, Vector4 Text, bool Dark, bool LightField, bool Glassy)[] cases =
+        [
+            ("Solstice Dawn", solsticeField, solsticePanel, new(0.784f, 0.439f, 0.227f, 1.0f), solsticeText, true, false, false),
+            ("Solstice Agentic", solsticeField, solsticePanel, new(0.263f, 0.485f, 0.505f, 1.0f), solsticeText, true, false, false),
+            ("Solstice Dusk", solsticeField, solsticePanel, new(0.663f, 0.608f, 1.000f, 1.0f), solsticeText, true, false, false),
+            ("Solstice Day Dawn", dayField, dayPanel, new(0.659f, 0.290f, 0.000f, 1.0f), dayText, false, true, false),
+            ("Solstice Day Agentic", dayField, dayPanel, new(0.110f, 0.490f, 0.510f, 1.0f), dayText, false, true, false),
+            ("Solstice Day Dusk", dayField, dayPanel, new(0.353f, 0.271f, 0.820f, 1.0f), dayText, false, true, false),
+            ("Graphite Flat", graphiteField, graphitePanel, new(0.320f, 0.630f, 1.000f, 1.0f), graphiteText, true, false, false),
+            ("Fluid/Frosted Glass (Solstice Dawn)", solsticeField, solsticePanel, new(0.784f, 0.439f, 0.227f, 1.0f), solsticeText, true, false, true),
+            ("Fluid/Frosted Glass (Solstice Agentic)", solsticeField, solsticePanel, new(0.263f, 0.485f, 0.505f, 1.0f), solsticeText, true, false, true),
+            ("Fluid/Frosted Glass (Solstice Day Dawn)", dayField, dayPanel, new(0.659f, 0.290f, 0.000f, 1.0f), dayText, false, true, true),
+            ("Fluid/Frosted Glass (Solstice Day Agentic)", dayField, dayPanel, new(0.110f, 0.490f, 0.510f, 1.0f), dayText, false, true, true),
+        ];
+
+        foreach (var entry in cases)
+        {
+            Vector4 surface = HexModeSwitch.ActivePillSurface(entry.Field, entry.Panel, entry.Accent, cornerRadius: 6.0f, glassy: entry.Glassy);
+            Vector4 ink = HexModeSwitch.ActivePillInk(entry.Field, entry.Panel, entry.Accent, Vector4.One, entry.Text, entry.Dark, entry.LightField, cornerRadius: 6.0f, glassy: entry.Glassy);
+            float contrast = UIPalette.Contrast(ink, surface);
+            Assert.True(contrast >= 4.5f, $"{entry.Name} expected >= 4.5:1 contrast, got {contrast:0.00}:1");
+        }
     }
 }

@@ -338,19 +338,42 @@ internal sealed partial class DawnScene
             StageEmpty(noonInboxRows, "inbox", Said("noon.inbox_empty"));
     }
 
+    /// <summary>Measures a stage button's width using the active skin's font and button padding instead of character-count estimates.</summary>
+    private float MeasureStageButtonWidth(string icon, string label, float labelScale, float minWidth = 76.0f)
+    {
+        if (Skin is not { } skin)
+            return MathF.Max(minWidth, MathF.Ceiling(label.Length * 7.0f) + 40.0f);
+
+        string text = icon.Length > 0 ? $"$({icon}) {UIRichText.Literal(label)}" : UIRichText.Literal(label);
+        float measured = skin.Font.Measure(text, labelScale).X;
+        float padding = skin.ButtonPadding.Total.X;
+        return MathF.Max(minWidth, MathF.Ceiling(measured + padding + 8.0f));
+    }
+
     /// <summary>
     /// A tab with nothing in it, what comes there and what can be done next. A dim line alone left the person wondering
     /// what to do, so the chat is always a key away and Plan can ask the agent for one.
     /// </summary>
     private void StageEmpty(StackPanel rows, string icon, string text, (string Label, string Icon, Action Then)? also = null)
     {
-        rows.Add(new Label { Text = $"$({icon})", TextScale = 0.3f, Dim = true, Align = Origin.Left, Size = new Vector2(0, 34) });
+        const float buttonScale = 0.125f;
+        rows.Add(new Label
+        {
+            Text = $"$({icon})", TextScale = 0.3f, Dim = true,
+            Align = Origin.Left, Anchor = Origin.Left, Pivot = Origin.Left, Fill = UIFill.Horizontal,
+            Size = new Vector2(0, 34)
+        });
         rows.Add(ContextText(text, dim: true));
-        var buttons = rows.Add(new StackPanel { Direction = UIDirection.Horizontal, Spacing = 6, Size = new Vector2(0, 28) });
+        var buttons = rows.Add(new StackPanel
+        {
+            Direction = UIDirection.Horizontal, Spacing = 6,
+            Anchor = Origin.Left, Pivot = Origin.Left,
+            Size = new Vector2(0, 28)
+        });
         if (also is var (label, mark, then))
-            buttons.Add(new Button { Label = label, Icon = mark, Primary = true, Size = new Vector2(MathF.Ceiling(label.Length * 6.6f) + 40, 26), LabelScale = 0.125f, Animated = false, OnPressed = then });
+            buttons.Add(new Button { Label = label, Icon = mark, Primary = true, Size = new Vector2(MeasureStageButtonWidth(mark, label, buttonScale), 26), LabelScale = buttonScale, Animated = false, OnPressed = then });
         string back = $"{Said("noon.stage_back")} ({UIShortcutText.Shown(STAGE_KEYS[(int)NoonStage.Chat])})";
-        buttons.Add(new Button { Label = back, Icon = "comment-discussion", Size = new Vector2(MathF.Ceiling(back.Length * 6.6f) + 40, 26), LabelScale = 0.125f, Animated = false, OnPressed = () => ShowStage(NoonStage.Chat) });
+        buttons.Add(new Button { Label = back, Icon = "comment-discussion", Size = new Vector2(MeasureStageButtonWidth("comment-discussion", back, buttonScale), 26), LabelScale = buttonScale, Animated = false, OnPressed = () => ShowStage(NoonStage.Chat) });
     }
 
     // What asking an agent for a plan puts in its box, left there to be changed before it's sent

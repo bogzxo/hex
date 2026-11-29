@@ -622,29 +622,37 @@ internal sealed class HexPictureView : UIComponent
         list.Rect(new UIRect(new Vector2(splitX - 2.5f, handle.Center.Y - 6.0f), new Vector2(splitX - 1.0f, handle.Center.Y + 6.0f)), new Vector4(1.0f, 1.0f, 1.0f, 0.75f));
         list.Rect(new UIRect(new Vector2(splitX + 1.0f, handle.Center.Y - 6.0f), new Vector2(splitX + 2.5f, handle.Center.Y + 6.0f)), new Vector4(1.0f, 1.0f, 1.0f, 0.75f));
 
-        // Left "SDR 1.0×" and right "EDR {headroom:0.0}×" floating labels
+        // Left "SDR 1.0×" and right "EDR {headroom:0.0}×" floating labels, falling back to concise "SDR"/"EDR"
+        // when a compact image doesn't leave room for the headroom suffix inside the clipped image bounds.
         float labelTop = MathF.Min(clamped.Max.Y - 10.0f, Bounds.Max.Y - PILL_MARGIN - PILL_HEIGHT - 10.0f);
         float labelBottom = labelTop - 22.0f;
         if (labelBottom <= clamped.Min.Y + 24.0f)
             return;
 
-        const string leftText = "SDR 1.0×";
-        string rightText = string.Create(CultureInfo.InvariantCulture, $"EDR {Inspector.DisplayHeadroom:0.0}×");
-        float leftW = list.Skin.Font.Measure(leftText, PILL_TEXT_SCALE, markup: false).X + 14.0f;
-        float rightW = list.Skin.Font.Measure(rightText, PILL_TEXT_SCALE, markup: false).X + 14.0f;
+        const string leftFull = "SDR 1.0×";
+        const string leftCompact = "SDR";
+        string rightFull = string.Create(CultureInfo.InvariantCulture, $"EDR {Inspector.DisplayHeadroom:0.0}×");
+        const string rightCompact = "EDR";
 
-        if (splitX - leftW - 8.0f >= clamped.Min.X)
+        float leftFullW = list.Skin.Font.Measure(leftFull, PILL_TEXT_SCALE, markup: false).X + 14.0f;
+        float leftCompactW = list.Skin.Font.Measure(leftCompact, PILL_TEXT_SCALE, markup: false).X + 12.0f;
+        float rightFullW = list.Skin.Font.Measure(rightFull, PILL_TEXT_SCALE, markup: false).X + 14.0f;
+        float rightCompactW = list.Skin.Font.Measure(rightCompact, PILL_TEXT_SCALE, markup: false).X + 12.0f;
+
+        if (DawnScene.TryFitHdrSplitBadge(clamped, splitX, rightSide: false, dividerGap: 8.0f, edgeInset: 4.0f,
+                leftFull, leftFullW, leftCompact, leftCompactW, labelBottom, labelTop,
+                out string leftLabel, out UIRect leftRect))
         {
-            var leftRect = new UIRect(new Vector2(splitX - leftW - 8.0f, labelBottom), new Vector2(splitX - 8.0f, labelTop));
             PaintGlassPill(list, leftRect, new Vector4(0.08f, 0.09f, 0.12f, 0.72f), new Vector4(1.0f, 1.0f, 1.0f, 0.24f));
-            DrawCenteredText(list, leftRect, leftText, PILL_TEXT_SCALE, Vector4.One);
+            DrawCenteredText(list, leftRect, leftLabel, PILL_TEXT_SCALE, Vector4.One);
         }
 
-        if (splitX + 8.0f + rightW <= clamped.Max.X)
+        if (DawnScene.TryFitHdrSplitBadge(clamped, splitX, rightSide: true, dividerGap: 8.0f, edgeInset: 4.0f,
+                rightFull, rightFullW, rightCompact, rightCompactW, labelBottom, labelTop,
+                out string rightLabel, out UIRect rightRect))
         {
-            var rightRect = new UIRect(new Vector2(splitX + 8.0f, labelBottom), new Vector2(splitX + 8.0f + rightW, labelTop));
             PaintGlassPill(list, rightRect, new Vector4(0.08f, 0.09f, 0.12f, 0.72f), new Vector4(1.0f, 1.0f, 1.0f, 0.24f));
-            DrawCenteredText(list, rightRect, rightText, PILL_TEXT_SCALE, Vector4.One);
+            DrawCenteredText(list, rightRect, rightLabel, PILL_TEXT_SCALE, Vector4.One);
         }
     }
 

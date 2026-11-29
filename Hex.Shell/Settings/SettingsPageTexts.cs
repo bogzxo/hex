@@ -1,3 +1,5 @@
+using Horizon.HIDL.Runtime;
+using Horizon.Input;
 using Horizon.UI.Components;
 
 namespace Hex.Shell;
@@ -8,6 +10,82 @@ namespace Hex.Shell;
 /// </summary>
 public static class SettingsPageTexts
 {
+    /// <summary>
+    /// Wraps a settings source so inline shortcut tokens in setting descriptions, choice help, and placeholders
+    /// render with macOS modifier glyphs when <see cref="Keyboard.PrimaryIsCommand"/> is true.
+    /// </summary>
+    public static ISettingsSource FormatShortcuts(ISettingsSource source, bool? mac = null) =>
+        (mac ?? Keyboard.PrimaryIsCommand) ? new ShortcutFormattedSettingsSource(source, true) : source;
+
+    /// <summary>Formats shortcut tokens across every settings source passed into a settings window.</summary>
+    public static IReadOnlyList<ISettingsSource> FormatShortcuts(IReadOnlyList<ISettingsSource> sources, bool? mac = null)
+    {
+        bool useMac = mac ?? Keyboard.PrimaryIsCommand;
+        if (!useMac)
+            return sources;
+
+        var wrapped = new ISettingsSource[sources.Count];
+        for (int i = 0; i < sources.Count; i++)
+            wrapped[i] = new ShortcutFormattedSettingsSource(sources[i], true);
+        return wrapped;
+    }
+
+    private sealed class ShortcutFormattedSettingsSource : ISettingsSource
+    {
+        private readonly ISettingsSource inner;
+
+        public ShortcutFormattedSettingsSource(ISettingsSource inner, bool mac)
+        {
+            this.inner = inner;
+            IReadOnlyList<UISetting> raw = inner.Settings;
+            var formatted = new UISetting[raw.Count];
+            for (int i = 0; i < raw.Count; i++)
+                formatted[i] = FormatSetting(raw[i], mac);
+            Settings = formatted;
+        }
+
+        public string Section => inner.Section;
+        public IReadOnlyList<UISetting> Settings { get; }
+        public IRuntimeValue? Get(string key) => inner.Get(key);
+        public void Set(string key, IRuntimeValue value) => inner.Set(key, value);
+        public void Reset(string key) => inner.Reset(key);
+        public bool IsModified(string key) => inner.IsModified(key);
+        public IRuntimeValue? Default(string key) => inner.Default(key);
+        public void Press(string key, int which) => inner.Press(key, which);
+
+        private static UISetting FormatSetting(UISetting setting, bool mac)
+        {
+            string help = HexText.FormatShortcuts(setting.Help, mac);
+            string placeholder = HexText.FormatShortcuts(setting.Placeholder, mac);
+            string[]? choiceHelp = FormatArray(setting.ChoiceHelp, mac, out bool choiceChanged);
+            if (!choiceChanged && ReferenceEquals(help, setting.Help) && ReferenceEquals(placeholder, setting.Placeholder))
+                return setting;
+
+            return setting with { Help = help, Placeholder = placeholder, ChoiceHelp = choiceHelp };
+        }
+
+        private static string[]? FormatArray(string[]? items, bool mac, out bool changed)
+        {
+            changed = false;
+            if (items is null || items.Length == 0)
+                return items;
+
+            string[]? copy = null;
+            for (int i = 0; i < items.Length; i++)
+            {
+                string next = HexText.FormatShortcuts(items[i], mac);
+                if (!ReferenceEquals(next, items[i]))
+                {
+                    copy ??= [.. items];
+                    copy[i] = next;
+                    changed = true;
+                }
+            }
+
+            return copy ?? items;
+        }
+    }
+
     public static SettingsTexts Make() => new()
     {
         Title = Said("title"),

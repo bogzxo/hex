@@ -104,6 +104,7 @@ internal sealed partial class DawnScene
             keysSettings = null;
             keysNothingRow = null;
             keysHintFor = null;
+            keysHintSkin = null;
             keysRecording = false;
             recordedFirst = null;
             (keysSortColumn, keysSortDown) = (0, false);

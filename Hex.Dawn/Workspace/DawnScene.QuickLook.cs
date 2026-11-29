@@ -1412,10 +1412,7 @@ internal sealed partial class DawnScene
 
         if (quickLookMarkdownContent is not null)
         {
-            float barReserve = quickLookMarkdownScroll is not null
-                ? quickLookMarkdownScroll.BarWidth + quickLookMarkdownScroll.BarGap
-                : 12.0f;
-            float mdWidth = MathF.Max(200.0f, size.X - QUICK_LOOK_CARD_PADDING * 2.0f - 32.0f - barReserve);
+            float mdWidth = MathF.Max(200.0f, size.X - QUICK_LOOK_CARD_PADDING * 2.0f - 32.0f);
             if (MathF.Abs(mdWidth - quickLookMarkdownFittedWidth) > 0.5f)
             {
                 quickLookMarkdownFittedWidth = mdWidth;

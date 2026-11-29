@@ -389,8 +389,6 @@ internal sealed partial class DawnScene
         noonFleet.Size = new Vector2(fleetWidth, height);
         float systems = noonSystems is not null && SystemsTall(noonSystems) is > 0 and var tall ? tall + noonFleet.Spacing : 0.0f;
         noonFleetScroll.Size = new Vector2(fleetWidth - noonFleet.Padding.Total.X, MathF.Max(40, height - noonFleet.Padding.Total.Y - 52 - NOON_FILTER - noonFleet.Spacing - systems - 2 * (NOON_HARNESS + noonFleet.Spacing)));
-        // Drop the scrollbar reserve when the list fits so empty-state buttons and short fleets centre symmetrically under the filter box
-        noonFleetScroll.BarGap = noonFleetScroll.MaxOffset > 0.0f ? 6.0f : -noonFleetScroll.BarWidth;
         if (over)
             return;
         // The chat a column of a reading width down the middle of its card, the way a long line is hard to follow
@@ -428,8 +426,7 @@ internal sealed partial class DawnScene
 
         // The cards made again only when the agents or how they're doing changed, their words put right in place otherwise
         // Narrowed by the filter, a new list only while something's typed in it
-        float fullWidth = noonFleet.Size.X - noonFleet.Padding.Total.X;
-        float width = fullWidth - (noonFleetScroll.MaxOffset > 0.0f ? 6.0f : 0.0f);
+        float width = noonFleet.Size.X - noonFleet.Padding.Total.X;
         // What the cards are made from, cheaply: the chats' versions, which one is open and what's typed in the filter. The
         // lists of the fleet's order and groups were made four times a second to find nothing had changed, most of what an
         // idle Agentic allocated
@@ -540,7 +537,7 @@ internal sealed partial class DawnScene
         for (int i = 0; i < noonCards.Count; i++)
             noonCards[i](width);
         if (noonSystems is not null)
-            DrawSystems(noonSystems, fullWidth);
+            DrawSystems(noonSystems, width);
 
         // The totals written again only when one of them moved, to the cent
         var totals = (agentChats.Count, running, (long)Math.Round(cost * 100), mail);

@@ -637,7 +637,16 @@ internal sealed partial class DawnScene
 
         timeMachineCode.Font = codeEditing.codeFont;
         timeMachineCode.Color = glassy ? Vector4.Zero : fieldBg with { W = 1.0f };
+        if (timeMachineFrontDelta is not null)
+        {
+            timeMachineFrontDelta.Color = timeMachineDeltaIsAccent
+                ? skin?.AccentColor ?? new Vector4(0.38f, 0.62f, 1.0f, 1.0f)
+                : DimColor;
+        }
     }
+
+    // Whether the front card's delta badge uses the accent colour (non-zero diff) or dim text colour
+    private bool timeMachineDeltaIsAccent;
 
     private void RefreshTimeMachineFrontCard()
     {
@@ -659,6 +668,7 @@ internal sealed partial class DawnScene
         if (selected.IsCurrent)
         {
             timeMachineFrontDelta.Text = "Current version";
+            timeMachineDeltaIsAccent = false;
             timeMachineFrontDelta.Color = DimColor;
             timeMachineCode.DiffLineNumbers = null;
             timeMachineCode.LineHighlights = [];
@@ -676,10 +686,12 @@ internal sealed partial class DawnScene
                 else removed += run.Count;
             }
 
-            timeMachineFrontDelta.Text = added == 0 && removed == 0
+            bool identical = added == 0 && removed == 0;
+            timeMachineFrontDelta.Text = identical
                 ? "Identical to Now"
                 : $"+{added} / -{removed} lines";
-            timeMachineFrontDelta.Color = added == 0 && removed == 0
+            timeMachineDeltaIsAccent = !identical;
+            timeMachineFrontDelta.Color = identical
                 ? DimColor
                 : compositor.Skin?.AccentColor ?? new Vector4(0.38f, 0.62f, 1.0f, 1.0f);
 

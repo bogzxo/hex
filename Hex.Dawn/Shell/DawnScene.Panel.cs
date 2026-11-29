@@ -103,6 +103,7 @@ internal sealed partial class DawnScene
     private void BuildPanel()
     {
         bottom = layout.Get<TabPanel>("bottom");
+        bottom.Slide = UISlide.None;
         problems = layout.Get<StackPanel>("problems");
         output = layout.Get<StackPanel>("output");
         problemsScroll = layout.Get<ScrollPanel>("problems_scroll");
@@ -131,7 +132,7 @@ internal sealed partial class DawnScene
             settings.PanelCollapsed = true;
         }
 
-        bottom.Show(true, instantly: true);
+        ShowBottomPanel(true, instantly: true);
         bottom.FoldOnSelectedTab = true;
         if (settings.PanelHeight >= MIN_KEPT_PANEL)
             bottom.Size = bottom.Size with { Y = Math.Clamp(settings.PanelHeight, MIN_PANEL, MAX_PANEL) };
@@ -201,7 +202,7 @@ internal sealed partial class DawnScene
         // Out of Zen Mode's way first, and open: somebody asking for the panel wants to see it
         if (!bottom.Shown)
         {
-            bottom.Show(true);
+            ShowBottomPanel(true);
             CollapsePanel(false);
             return;
         }
@@ -213,7 +214,7 @@ internal sealed partial class DawnScene
     private void ShowPanel(int page)
     {
         if (!bottom.Shown)
-            bottom.Show(true);
+            ShowBottomPanel(true);
 
         // Asked for by name (a task's output, the problems, the terminal), it's opened as well as turned to the page
         CollapsePanel(false);

@@ -231,8 +231,8 @@ internal sealed partial class DawnScene
         inspectorScroll.Size = inspectorScroll.Size with { X = PreferredSide(settings.RightWidth, usualRight) };
         layersScroll.Size = layersScroll.Size with { Y = settings.LayersHeight > 0.0f ? Math.Clamp(settings.LayersHeight, MIN_LAYERS, MAX_LAYERS) : usualLayers };
 
-        left.Show(!settings.SideBarHidden, instantly);
-        right.Show(!settings.PropertiesHidden, instantly);
+        ShowLeftPanel(!settings.SideBarHidden, instantly);
+        ShowRightPanel(!settings.PropertiesHidden, instantly);
     }
 
     private void ResetPanels()

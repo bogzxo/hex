@@ -72,7 +72,7 @@ internal sealed partial class DawnScene
         sources.Add(new ExtensionSettingsSource(this));
         if (!HexAi.Off)
             ollamaModels = new();
-        settingsView = new SettingsWindow(sources, CloseSettings, EditorSettingsCatalog.Parts, sections: EditorSettingsCatalog.Sections, texts: SettingsPageTexts.Make());
+        settingsView = new SettingsWindow(SettingsPageTexts.FormatShortcuts(sources), CloseSettings, EditorSettingsCatalog.Parts, sections: EditorSettingsCatalog.Sections, texts: SettingsPageTexts.Make());
 
         // Dawn's window is the editor's, the other parts fold away the first time it opens and a search puts the
         // editor's rows a little over the rest. Reset all settings asks first
@@ -391,6 +391,9 @@ internal sealed partial class DawnScene
             "text_smoothing" => new StringValue(hex.settings.TextSmoothing),
             "render_composition" => new StringValue(hex.settings.RenderComposition),
             "render_scale_now" => new StringValue(hex.DescribeRenderScale()),
+            "hdr_mode" => new StringValue(hex.settings.HdrMode),
+            "hdr_headroom_cap" => new NumberValue(hex.settings.HdrHeadroomCap),
+            "hdr_battery_sdr" => Values.Bool(hex.settings.HdrBatterySdr),
             "glass_clarity" => new NumberValue(hex.settings.GlassClarity),
             "glass_bend" => new NumberValue(hex.settings.GlassBend),
             "ui_animation" => new NumberValue(hex.settings.UiAnimation),
@@ -747,6 +750,21 @@ internal sealed partial class DawnScene
                 case ("render_composition", StringValue { Value: "native_ui" or "whole_frame" } composition):
                     settings.RenderComposition = composition.Value;
                     hex.ApplyRenderScale();
+                    break;
+                case ("hdr_mode", StringValue { Value: "auto" or "on" or "off" } hdrMode):
+                    settings.HdrMode = hdrMode.Value;
+                    hex.hdrHeadroomSettled = false;
+                    Engine.WindowManager?.RequestSmooth();
+                    break;
+                case ("hdr_headroom_cap", NumberValue hdrCap):
+                    settings.HdrHeadroomCap = Math.Clamp(hdrCap.Value, HexSettings.LEAST_HDR_HEADROOM_CAP, HexSettings.MOST_HDR_HEADROOM_CAP);
+                    hex.hdrHeadroomSettled = false;
+                    Engine.WindowManager?.RequestSmooth();
+                    break;
+                case ("hdr_battery_sdr", BooleanValue hdrBatterySdr):
+                    settings.HdrBatterySdr = hdrBatterySdr.Value;
+                    hex.hdrHeadroomSettled = false;
+                    Engine.WindowManager?.RequestSmooth();
                     break;
                 case ("glass_blur", NumberValue blur):
                     settings.GlassBlur = Math.Clamp(blur.Value, 0.0f, 64.0f);

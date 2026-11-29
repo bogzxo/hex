@@ -57,7 +57,7 @@ internal sealed partial class HexExplorer
         shown.Add(context.Strings.Said("explorer_files.duplicate"), () => Duplicate(entry.Path), icon: "clone").IsEnabled = () => !entry.IsRoot;
         shown.AddSeparator();
         shown.Add(context.Strings.Said("explorer_files.rename_menu"), () => RenamePath(entry.Path), "F2", "edit").IsEnabled = () => !entry.IsRoot;
-        shown.Add(context.Strings.Said("explorer_files.reveal"), () => RevealInExplorer(entry.Path), icon: "link-external");
+        shown.Add(context.Strings.Said(OperatingSystem.IsMacOS() ? "explorer_files.reveal_mac" : "explorer_files.reveal"), () => RevealInExplorer(entry.Path), icon: "link-external");
         shown.Add(context.Strings.Said("explorer_files.delete_menu"), () => DeletePath(entry.Path), "Del", "trash").IsEnabled = () => !entry.IsRoot;
         shown.AddSeparator();
         shown.Add(context.Strings.Said("explorer_files.copy_path"), () =>

@@ -329,6 +329,72 @@ internal sealed partial class DawnScene
     internal void PaintHdrSplitOverlay(UIDrawList list, UIRect bounds) =>
         PaintHdrSplitOverlay(list, bounds, bounds);
 
+    /// <summary>
+    /// Resolves the concise or full label and clamped rectangle for one side of the SDR/EDR split overlay
+    /// so telemetry pills never hang past the clipped picture bounds.
+    /// </summary>
+    internal static bool TryFitHdrSplitBadge(
+        UIRect clippedImage,
+        float splitX,
+        bool rightSide,
+        float dividerGap,
+        float edgeInset,
+        string fullLabel,
+        float fullWidth,
+        string compactLabel,
+        float compactWidth,
+        float bottom,
+        float top,
+        out string label,
+        out UIRect rect)
+    {
+        float minX = clippedImage.Min.X + edgeInset;
+        float maxX = clippedImage.Max.X - edgeInset;
+        float available = rightSide
+            ? maxX - (splitX + dividerGap)
+            : (splitX - dividerGap) - minX;
+
+        if (available <= 0.0f)
+        {
+            label = string.Empty;
+            rect = default;
+            return false;
+        }
+
+        float width;
+        if (fullWidth <= available)
+        {
+            label = fullLabel;
+            width = fullWidth;
+        }
+        else if (compactWidth <= available)
+        {
+            label = compactLabel;
+            width = compactWidth;
+        }
+        else
+        {
+            label = string.Empty;
+            rect = default;
+            return false;
+        }
+
+        if (rightSide)
+        {
+            float x0 = splitX + dividerGap;
+            float x1 = MathF.Min(x0 + width, maxX);
+            rect = new UIRect(new Vector2(x0, bottom), new Vector2(x1, top));
+        }
+        else
+        {
+            float x1 = splitX - dividerGap;
+            float x0 = MathF.Max(x1 - width, minX);
+            rect = new UIRect(new Vector2(x0, bottom), new Vector2(x1, top));
+        }
+
+        return rect.Width > 0.0f;
+    }
+
     private void PaintHdrSplitOverlay(UIDrawList list, UIRect viewport, UIRect imageRect)
     {
         if (!hdrSplitPreviewOpen || viewport.IsEmpty || imageRect.IsEmpty)
@@ -357,14 +423,15 @@ internal sealed partial class DawnScene
         list.Rect(new UIRect(new Vector2(splitX - 2.5f, handle.Center.Y - gripHalf), new Vector2(splitX - 1.0f, handle.Center.Y + gripHalf)), new Vector4(1.0f, 1.0f, 1.0f, 0.80f));
         list.Rect(new UIRect(new Vector2(splitX + 1.0f, handle.Center.Y - gripHalf), new Vector2(splitX + 2.5f, handle.Center.Y + gripHalf)), new Vector4(1.0f, 1.0f, 1.0f, 0.80f));
 
-        // Top glass labels: "SDR 1.0×" on left, "EDR" + telemetry on right, kept inside the picture viewport
-        // and clear of the HDR inspector toolbar pills along the top edge.
+        // Top glass labels: "SDR 1.0×" on left, "EDR" + telemetry on right, kept strictly inside the clipped picture
+        // bounds (dropping the telemetry suffix to "SDR"/"EDR" on compact images) and clear of the HDR toolbar.
         UISkin skin = list.Skin;
         const float textScale = 0.125f;
         const float pillHeight = 24.0f;
         const float topInset = 10.0f;
         const float toolbarClearance = 46.0f;
         const float dividerGap = 10.0f;
+        const float edgeInset = 6.0f;
 
         float maxPillTop = viewport.Max.Y - toolbarClearance;
         float preferredTop = clippedImage.Height >= pillHeight + handleHeight + 28.0f
@@ -373,36 +440,42 @@ internal sealed partial class DawnScene
         float bottom = preferredTop - pillHeight;
         if (bottom > viewport.Min.Y + 8.0f && preferredTop <= viewport.Max.Y - 8.0f)
         {
-            const string leftLabel = "SDR 1.0×";
+            const string leftFull = "SDR 1.0×";
+            const string leftCompact = "SDR";
             string telemetry = FormatHdrTelemetry();
-            string rightLabel = telemetry.StartsWith("EDR", StringComparison.Ordinal) ? telemetry : $"EDR · {telemetry}";
+            string rightFull = telemetry.StartsWith("EDR", StringComparison.Ordinal) ? telemetry : $"EDR · {telemetry}";
+            string rightCompact = telemetry.StartsWith("EDR", StringComparison.Ordinal) ? "EDR" : "SDR";
 
-            Vector2 leftMeasure = skin.Font.Measure(leftLabel, textScale, markup: false);
-            Vector2 rightMeasure = skin.Font.Measure(rightLabel, textScale, markup: false);
-            float leftWidth = leftMeasure.X + 18.0f;
-            float rightWidth = rightMeasure.X + 18.0f;
+            Vector2 leftFullMeasure = skin.Font.Measure(leftFull, textScale, markup: false);
+            Vector2 leftCompactMeasure = skin.Font.Measure(leftCompact, textScale, markup: false);
+            Vector2 rightFullMeasure = skin.Font.Measure(rightFull, textScale, markup: false);
+            Vector2 rightCompactMeasure = skin.Font.Measure(rightCompact, textScale, markup: false);
 
             Vector4 pillFill = skin.Palette.Raised with { W = 0.82f };
             Vector4 pillOutline = new Vector4(1.0f, 1.0f, 1.0f, skin.Palette.IsDark ? 0.24f : 0.55f);
 
-            if (splitX - dividerGap - leftWidth >= viewport.Min.X + 8.0f)
+            if (TryFitHdrSplitBadge(clippedImage, splitX, rightSide: false, dividerGap, edgeInset,
+                    leftFull, leftFullMeasure.X + 18.0f, leftCompact, leftCompactMeasure.X + 14.0f, bottom, preferredTop,
+                    out string leftLabel, out UIRect leftRect))
             {
-                var leftRect = new UIRect(new Vector2(splitX - dividerGap - leftWidth, bottom), new Vector2(splitX - dividerGap, preferredTop));
+                Vector2 measure = ReferenceEquals(leftLabel, leftFull) ? leftFullMeasure : leftCompactMeasure;
                 float radius = pillHeight * 0.5f;
                 list.Glass(leftRect, radius, blur: 14.0f, bend: 4.0f);
                 list.RoundRect(leftRect, radius, pillFill);
                 list.RoundOutline(leftRect, radius, 1.0f, pillOutline);
-                list.Text(leftLabel, new Vector2(leftRect.Center.X - leftMeasure.X * 0.5f, leftRect.Center.Y + leftMeasure.Y * 0.5f), textScale, skin.TextColor, markup: false);
+                list.Text(leftLabel, new Vector2(leftRect.Center.X - measure.X * 0.5f, leftRect.Center.Y + measure.Y * 0.5f), textScale, skin.TextColor, markup: false);
             }
 
-            if (splitX + dividerGap + rightWidth <= viewport.Max.X - 8.0f)
+            if (TryFitHdrSplitBadge(clippedImage, splitX, rightSide: true, dividerGap, edgeInset,
+                    rightFull, rightFullMeasure.X + 18.0f, rightCompact, rightCompactMeasure.X + 14.0f, bottom, preferredTop,
+                    out string rightLabel, out UIRect rightRect))
             {
-                var rightRect = new UIRect(new Vector2(splitX + dividerGap, bottom), new Vector2(splitX + dividerGap + rightWidth, preferredTop));
+                Vector2 measure = ReferenceEquals(rightLabel, rightFull) ? rightFullMeasure : rightCompactMeasure;
                 float radius = pillHeight * 0.5f;
                 list.Glass(rightRect, radius, blur: 14.0f, bend: 4.0f);
                 list.RoundRect(rightRect, radius, pillFill);
                 list.RoundOutline(rightRect, radius, 1.0f, pillOutline);
-                list.Text(rightLabel, new Vector2(rightRect.Center.X - rightMeasure.X * 0.5f, rightRect.Center.Y + rightMeasure.Y * 0.5f), textScale, skin.TextColor, markup: false);
+                list.Text(rightLabel, new Vector2(rightRect.Center.X - measure.X * 0.5f, rightRect.Center.Y + measure.Y * 0.5f), textScale, skin.TextColor, markup: false);
             }
         }
 

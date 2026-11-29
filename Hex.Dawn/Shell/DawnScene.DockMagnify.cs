@@ -8,23 +8,21 @@ using Horizon.UI.Drawing;
 
 namespace Hex.Dawn;
 
-// macOS Dock-style cosine-bell wave magnification along the vertical Glass Activity Bar.
-// Uses pre-allocated UISpring slots and exits immediately with zero allocations when the glass dock
-// is inactive or settled at rest.
+// Activity rail tactile detent feedback and macOS Dock wave-magnification helpers.
+// Rail buttons remain rock-steady at 1.0x / zero offset on hover so hitboxes never shift and adjacent
+// Fluid Glass never refracts moving shapes; pressing or activating a rail button plays a crisp
+// Apple-esque haptic detent pulse (0.92x -> 1.0x) with zero allocations when idle.
 internal sealed partial class DawnScene
 {
     private const float DOCK_MAGNIFY_RADIUS = 72.0f;
     private const float DOCK_MAGNIFY_MAX_BOOST = 0.24f;
-    private const float DOCK_MAGNIFY_SHIFT_X = 9.0f;
     private const float DOCK_MAGNIFY_MAX_SPREAD_Y = 5.5f;
-    private const float DOCK_PRESS_SCALE = 0.96f;
+    private const float DOCK_PRESS_SCALE = 0.92f;
 
-    private UISpring[]? dockScaleSprings;
     private UISpring[]? dockPressSprings;
-    private bool dockMagnifySettled = true;
+    private bool[]? dockWasPressed;
+    private bool[]? dockHapticFired;
     private bool dockPressSettled = true;
-    private float dockLastPointerY;
-    private bool dockHasLastPointerY;
 
     /// <summary>
     /// Computes a gentle vertical spread offset pushing neighboring dock buttons slightly away from the hovered icon
@@ -92,17 +90,17 @@ internal sealed partial class DawnScene
     /// <summary>Immediately snaps all activity dock buttons back to their neutral scale and offset.</summary>
     internal void ResetDockMagnify()
     {
-        if (dockScaleSprings is not null)
-        {
-            for (int i = 0; i < dockScaleSprings.Length; i++)
-                dockScaleSprings[i].Snap(1.0f);
-        }
-
         if (dockPressSprings is not null)
         {
             for (int i = 0; i < dockPressSprings.Length; i++)
                 dockPressSprings[i].Snap(1.0f);
         }
+
+        if (dockWasPressed is not null)
+            Array.Clear(dockWasPressed);
+
+        if (dockHapticFired is not null)
+            Array.Clear(dockHapticFired);
 
         IReadOnlyList<UIComponent> children = activity.Children;
         for (int i = 0; i < children.Count; i++)
@@ -114,66 +112,11 @@ internal sealed partial class DawnScene
             }
         }
 
-        dockMagnifySettled = true;
         dockPressSettled = true;
-        dockHasLastPointerY = false;
     }
 
-    /// <summary>Every tick: drives vertical Glass Dock cosine-bell magnification and tactile press squish with a zero-allocation idle fast path.</summary>
-    private void UpdateDockMagnify(float dt)
+    private void EnsureDockPressSlots(int childCount)
     {
-        if (!activity.Visible)
-        {
-            if (!dockMagnifySettled || !dockPressSettled)
-                ResetDockMagnify();
-            return;
-        }
-
-        bool dockEnabled = compositor.Skin is { } skin && Glassy && !HexLooks.Flush(skin, true);
-        float speed = compositor.AnimationSpeed;
-        bool animate = speed > 0.0f && UIDrawList.Motion;
-        bool hovered = dockEnabled && animate && activity.IsHovered && activity.Module is not null;
-
-        IReadOnlyList<UIComponent> children = activity.Children;
-        int childCount = children.Count;
-        if (childCount == 0)
-        {
-            dockMagnifySettled = true;
-            dockPressSettled = true;
-            return;
-        }
-
-        bool anyPressed = false;
-        if (animate && activity.IsHovered)
-        {
-            for (int i = 0; i < childCount; i++)
-            {
-                if (children[i] is Button { Visible: true, IsPressed: true, IsHovered: true, EnabledInHierarchy: true })
-                {
-                    anyPressed = true;
-                    break;
-                }
-            }
-        }
-
-        if (!hovered && dockMagnifySettled && !anyPressed && dockPressSettled)
-            return;
-
-        if (!animate)
-        {
-            ResetDockMagnify();
-            return;
-        }
-
-        if (dockScaleSprings is null || dockScaleSprings.Length < childCount)
-        {
-            var allocated = new UISpring[childCount];
-            int prevLen = dockScaleSprings?.Length ?? 0;
-            for (int i = 0; i < childCount; i++)
-                allocated[i] = i < prevLen ? dockScaleSprings![i] : new UISpring(1.0f);
-            dockScaleSprings = allocated;
-        }
-
         if (dockPressSprings is null || dockPressSprings.Length < childCount)
         {
             var allocated = new UISpring[childCount];
@@ -183,14 +126,114 @@ internal sealed partial class DawnScene
             dockPressSprings = allocated;
         }
 
-        if (hovered)
+        if (dockWasPressed is null || dockWasPressed.Length < childCount)
         {
-            dockLastPointerY = activity.Module!.ToLocal(compositor.Pointer.Position).Y;
-            dockHasLastPointerY = true;
+            var allocated = new bool[childCount];
+            if (dockWasPressed is not null)
+                Array.Copy(dockWasPressed, allocated, dockWasPressed.Length);
+            dockWasPressed = allocated;
         }
 
-        bool anyMagnifyMoving = false;
-        bool anyElevated = false;
+        if (dockHapticFired is null || dockHapticFired.Length < childCount)
+        {
+            var allocated = new bool[childCount];
+            if (dockHapticFired is not null)
+                Array.Copy(dockHapticFired, allocated, dockHapticFired.Length);
+            dockHapticFired = allocated;
+        }
+    }
+
+    /// <summary>Triggers a crisp Apple haptic detent click pulse (0.92x -> 1.0x) on an activated activity rail button.</summary>
+    internal void PulseDockButton(Button? target)
+    {
+        if (target is null || !activity.Visible)
+            return;
+
+        IReadOnlyList<UIComponent> children = activity.Children;
+        int childCount = children.Count;
+        int index = -1;
+        for (int i = 0; i < childCount; i++)
+        {
+            if (ReferenceEquals(children[i], target))
+            {
+                index = i;
+                break;
+            }
+        }
+
+        if (index < 0)
+            return;
+
+        EnsureDockPressSlots(childCount);
+        if (!dockHapticFired![index])
+            PlayDetentHaptic();
+        dockHapticFired[index] = false;
+
+        float speed = compositor.AnimationSpeed;
+        if (speed <= 0.0f || !UIDrawList.Motion)
+        {
+            dockPressSprings![index].Snap(1.0f);
+            target.VisualScale = Vector2.One;
+            target.VisualOffset = Vector2.Zero;
+            return;
+        }
+
+        if (dockPressSprings![index].Value > DOCK_PRESS_SCALE + 0.01f)
+            dockPressSprings[index].Snap(DOCK_PRESS_SCALE);
+        dockPressSprings[index].SetTarget(1.0f);
+
+        float scale = Math.Clamp(dockPressSprings[index].Value, 0.90f, 1.02f);
+        target.VisualScale = new Vector2(scale);
+        target.VisualOffset = Vector2.Zero;
+        dockPressSettled = false;
+        Engine.WindowManager?.RequestSmooth();
+    }
+
+    /// <summary>
+    /// Every tick: drives tactile press/activation detent pulses on activity rail buttons while keeping
+    /// hovered buttons rock-steady at 1.0x scale and zero offset (zero-allocation idle fast path).
+    /// </summary>
+    private void UpdateDockMagnify(float dt)
+    {
+        if (!activity.Visible)
+        {
+            if (!dockPressSettled)
+                ResetDockMagnify();
+            return;
+        }
+
+        float speed = compositor.AnimationSpeed;
+        bool animate = speed > 0.0f && UIDrawList.Motion;
+
+        IReadOnlyList<UIComponent> children = activity.Children;
+        int childCount = children.Count;
+        if (childCount == 0)
+        {
+            dockPressSettled = true;
+            return;
+        }
+
+        bool anyPressed = false;
+        for (int i = 0; i < childCount; i++)
+        {
+            if (children[i] is Button { Visible: true, IsPressed: true, IsHovered: true, EnabledInHierarchy: true })
+            {
+                anyPressed = true;
+                break;
+            }
+        }
+
+        if (!anyPressed && dockPressSettled)
+            return;
+
+        if (!animate)
+        {
+            ResetDockMagnify();
+            return;
+        }
+
+        EnsureDockPressSlots(childCount);
+
         bool anyPressMoving = false;
         bool anySquished = false;
 
@@ -201,66 +244,49 @@ internal sealed partial class DawnScene
 
             if (!btn.Visible || btn.Bounds.IsEmpty)
             {
-                dockScaleSprings[i].Snap(1.0f);
-                dockPressSprings[i].Snap(1.0f);
+                dockPressSprings![i].Snap(1.0f);
+                dockWasPressed![i] = false;
+                dockHapticFired![i] = false;
                 btn.VisualScale = Vector2.One;
                 btn.VisualOffset = Vector2.Zero;
                 continue;
-            }
-
-            float magnifyTarget = hovered
-                ? UIDockMagnifier.ScaleForDistance(MathF.Abs(dockLastPointerY - btn.Bounds.Center.Y), DOCK_MAGNIFY_RADIUS, DOCK_MAGNIFY_MAX_BOOST)
-                : 1.0f;
-
-            bool magnifyMoving = false;
-            if (dockEnabled || !dockMagnifySettled)
-            {
-                dockScaleSprings[i].SetTarget(magnifyTarget);
-                magnifyMoving = dockScaleSprings[i].Step(dt, UISpringPreset.Interactive, speedScale: speed);
-                anyMagnifyMoving |= magnifyMoving;
-            }
-            else
-            {
-                dockScaleSprings[i].Snap(1.0f);
             }
 
             bool pressed = btn.IsPressed && btn.IsHovered && btn.EnabledInHierarchy;
+            if (pressed && !dockWasPressed![i])
+            {
+                PlayDetentHaptic();
+                dockHapticFired![i] = true;
+            }
+            else if (!btn.IsPressed)
+            {
+                dockHapticFired![i] = false;
+            }
+            dockWasPressed![i] = pressed;
+
             float pressTarget = pressed ? DOCK_PRESS_SCALE : 1.0f;
-            dockPressSprings[i].SetTarget(pressTarget);
+            dockPressSprings![i].SetTarget(pressTarget);
             bool pressMoving = dockPressSprings[i].Step(dt, UISpringPreset.Interactive, speedScale: speed, positionEpsilon: 0.001f);
             anyPressMoving |= pressMoving;
 
-            float magnifyScale = Math.Clamp(dockScaleSprings[i].Value, 1.0f, 1.0f + DOCK_MAGNIFY_MAX_BOOST + 0.04f);
-            float pressScale = Math.Clamp(dockPressSprings[i].Value, 0.92f, 1.02f);
-
-            bool neutralMagnify = !hovered && !magnifyMoving && MathF.Abs(magnifyScale - 1.0f) <= 0.001f;
+            float pressScale = Math.Clamp(dockPressSprings[i].Value, 0.90f, 1.02f);
             bool neutralPress = !pressed && !pressMoving && MathF.Abs(pressScale - 1.0f) <= 0.001f;
 
-            if (neutralMagnify && neutralPress)
+            if (neutralPress)
             {
-                btn.VisualScale = Vector2.One;
-                btn.VisualOffset = Vector2.Zero;
+                if (btn.VisualScale != Vector2.One) btn.VisualScale = Vector2.One;
+                if (btn.VisualOffset != Vector2.Zero) btn.VisualOffset = Vector2.Zero;
                 continue;
             }
 
-            if (!neutralMagnify)
-                anyElevated = true;
-            if (!neutralPress)
-                anySquished = true;
-
-            float finalScale = magnifyScale * pressScale;
-            float shiftX = (magnifyScale - 1.0f) * DOCK_MAGNIFY_SHIFT_X;
-            float spreadY = dockHasLastPointerY && !neutralMagnify ? ComputeDockSpreadY(btn.Bounds.Center.Y, dockLastPointerY, magnifyScale) : 0.0f;
-            btn.VisualScale = new Vector2(finalScale);
-            btn.VisualOffset = new Vector2(shiftX, spreadY);
+            anySquished = true;
+            btn.VisualScale = new Vector2(pressScale);
+            btn.VisualOffset = Vector2.Zero;
         }
 
-        dockMagnifySettled = !hovered && !anyMagnifyMoving && !anyElevated;
         dockPressSettled = !anyPressed && !anyPressMoving && !anySquished;
-        if (dockMagnifySettled)
-            dockHasLastPointerY = false;
 
-        if (anyMagnifyMoving || anyPressMoving)
+        if (anyPressMoving)
             Engine.WindowManager?.RequestSmooth();
     }
 }

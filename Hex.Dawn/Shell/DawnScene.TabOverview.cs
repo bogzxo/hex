@@ -1,8 +1,11 @@
+using System.Globalization;
 using System.Numerics;
 using System.Text;
 
 using Hex.Shell;
 
+using Horizon.Engine;
+using Horizon.Graphics;
 using Horizon.Platform;
 using Horizon.Rendering;
 using Horizon.UI;
@@ -41,6 +44,7 @@ internal sealed partial class DawnScene
     private readonly List<HexDocument> tabOverviewUnique = [];
     private readonly List<HexDocument> tabOverviewFiltered = [];
     private readonly List<TabOverviewCardPanel> tabOverviewCards = [];
+    private readonly List<TabOverviewImagePreview> tabOverviewPreviews = [];
 
     private UISpring tabOverviewScaleSpring = new(0.93f);
     private UISpring tabOverviewOpacitySpring = new(0.0f);
@@ -536,7 +540,8 @@ internal sealed partial class DawnScene
             ? $"{shown} / {total}"
             : total == 1 ? "1 tab" : $"{total} tabs";
 
-        // Detach previous rows and cards.
+        // Detach previous rows, cards, and HDR preview textures cleanly.
+        ReleaseTabOverviewPreviews();
         for (int i = tabOverviewRows.Children.Count - 1; i >= 0; i--)
             tabOverviewRows.Remove(tabOverviewRows.Children[i]);
         tabOverviewCards.Clear();
@@ -571,7 +576,6 @@ internal sealed partial class DawnScene
             return;
         }
 
-        float barReserve = tabOverviewScroll.BarWidth + tabOverviewScroll.BarGap;
         float usableWidth = MathF.Max(360.0f, scrollWidth - TAB_OVERVIEW_GRID_MARGIN * 2.0f);
         tabOverviewColumns = ComputeTabOverviewColumns(usableWidth, tabOverviewFiltered.Count);
         float cardWidth = MathF.Floor((usableWidth - TAB_OVERVIEW_CARD_GAP * (tabOverviewColumns - 1)) / tabOverviewColumns);
@@ -579,7 +583,7 @@ internal sealed partial class DawnScene
         float cardHeight = Math.Clamp(MathF.Floor(cardWidth * 0.64f), 210.0f, 300.0f);
         float gridWidth = tabOverviewColumns * cardWidth + (tabOverviewColumns - 1) * TAB_OVERVIEW_CARD_GAP;
         float sideMargin = MathF.Max(TAB_OVERVIEW_GRID_MARGIN, MathF.Floor((scrollWidth - gridWidth) * 0.5f));
-        tabOverviewRows.Padding = new UIEdges(sideMargin, 12.0f, MathF.Max(0.0f, sideMargin - barReserve), 28.0f);
+        tabOverviewRows.Padding = new UIEdges(sideMargin, 12.0f, sideMargin, 28.0f);
 
         UISkin? skin = compositor.Skin;
         bool square = skin is not null && Square(skin);
@@ -711,24 +715,43 @@ internal sealed partial class DawnScene
                 Clip = true
             });
 
-            string snippetText = ExtractDocumentSnippet(doc, TAB_OVERVIEW_SNIPPET_LINES);
-            var snippet = new TabSnippetCodeEditor
+            if (doc.HdrImage is { } hdrImage)
             {
-                Fill = UIFill.Both,
-                ReadOnly = true,
-                CheckSyntax = false,
-                LineNumbers = false,
-                Minimap = false,
-                StickyScroll = false,
-                WordWrap = true,
-                TabMovesFocus = true,
-                TextScale = 0.115f,
-                Font = codeEditing.codeFont,
-                Highlighter = doc.Path is { Length: > 0 } hp ? CodeLanguages.ForFile(hp) : doc.Editor.Highlighter,
-                Color = Vector4.Zero
-            };
-            snippet.Text = snippetText;
-            bodyPanel.Add(snippet);
+                var preview = bodyPanel.Add(new TabOverviewImagePreview(hdrImage, MathF.Max(1.0f, EffectiveHdrHeadroom), hdrSdrWhiteNits)
+                {
+                    Fill = UIFill.Both
+                });
+                tabOverviewPreviews.Add(preview);
+            }
+            else if (doc.Picture is { IsValid: true } picture)
+            {
+                var preview = bodyPanel.Add(new TabOverviewImagePreview(picture)
+                {
+                    Fill = UIFill.Both
+                });
+                tabOverviewPreviews.Add(preview);
+            }
+            else
+            {
+                string snippetText = ExtractDocumentSnippet(doc, TAB_OVERVIEW_SNIPPET_LINES);
+                var snippet = new TabSnippetCodeEditor
+                {
+                    Fill = UIFill.Both,
+                    ReadOnly = true,
+                    CheckSyntax = false,
+                    LineNumbers = false,
+                    Minimap = false,
+                    StickyScroll = false,
+                    WordWrap = true,
+                    TabMovesFocus = true,
+                    TextScale = 0.115f,
+                    Font = codeEditing.codeFont,
+                    Highlighter = doc.Path is { Length: > 0 } hp ? CodeLanguages.ForFile(hp) : doc.Editor.Highlighter,
+                    Color = Vector4.Zero
+                };
+                snippet.Text = snippetText;
+                bodyPanel.Add(snippet);
+            }
 
             tabOverviewCards.Add(card);
         }
@@ -839,8 +862,16 @@ internal sealed partial class DawnScene
             tabOverviewScroll.VisualScale = new Vector2(scale, scale);
     }
 
+    private void ReleaseTabOverviewPreviews()
+    {
+        for (int i = 0; i < tabOverviewPreviews.Count; i++)
+            tabOverviewPreviews[i].Release();
+        tabOverviewPreviews.Clear();
+    }
+
     private void DetachTabOverviewOverlay()
     {
+        ReleaseTabOverviewPreviews();
         if (tabOverviewRows is not null)
         {
             for (int i = tabOverviewRows.Children.Count - 1; i >= 0; i--)
@@ -863,9 +894,11 @@ internal sealed partial class DawnScene
 
     private static string ExtractDocumentSnippet(HexDocument doc, int maxLines)
     {
-        string source = doc.Picture is not null
-            ? $"Image preview ({doc.Name})"
-            : doc.IsText ? doc.Editor.Text : doc.GenerateCode();
+        string source = doc.HdrImage is { } hdr
+            ? string.Create(CultureInfo.InvariantCulture, $"{hdr.FormatLabel} · {hdr.Width} × {hdr.Height} px · Peak {hdr.PeakFactor:0.0}× · {HexHdrInspector.GamutLabel(hdr.Gamut)}")
+            : doc.Picture is not null
+                ? $"Image preview ({doc.Name})"
+                : doc.IsText ? doc.Editor.Text : doc.GenerateCode();
         if (string.IsNullOrEmpty(source))
             return string.Empty;
 
@@ -980,6 +1013,181 @@ internal sealed partial class DawnScene
     private sealed class TabSnippetCodeEditor : CodeEditor
     {
         protected override bool HitTestVisible => false;
+    }
+
+    /// <summary>
+    /// Non-interactive thumbnail preview for standard picture and HDR/EXR tabs inside Tab Overview cards.
+    /// Uploads HDR preview textures strictly on the render thread and retires them safely on detach.
+    /// </summary>
+    private sealed class TabOverviewImagePreview : UIComponent
+    {
+        private readonly Texture? staticPicture;
+        private readonly HdrImageBuffer? hdrBuffer;
+        private readonly string badgeText;
+        private readonly string fallbackDetail;
+
+        private byte[]? previewPixels;
+        private Texture? previewTexture;
+        private readonly List<(Texture Texture, int Frames)> retiredTextures = [];
+        private Action<float>? gpuHook;
+        private bool uploadPending;
+        private bool detached;
+
+        public TabOverviewImagePreview(Texture picture)
+        {
+            staticPicture = picture;
+            badgeText = string.Create(CultureInfo.InvariantCulture, $"{picture.Width} × {picture.Height}");
+            fallbackDetail = badgeText;
+        }
+
+        public TabOverviewImagePreview(in HdrImageBuffer hdr, float displayHeadroom, float sdrWhiteNits)
+        {
+            hdrBuffer = hdr;
+            badgeText = string.Create(CultureInfo.InvariantCulture, $"HDR · {hdr.Width}×{hdr.Height} · {hdr.PeakFactor:0.0}×");
+            fallbackDetail = string.Create(CultureInfo.InvariantCulture, $"{hdr.FormatLabel} · {HexHdrInspector.GamutLabel(hdr.Gamut)}");
+
+            var inspector = new HexHdrInspector
+            {
+                DisplayHeadroom = MathF.Max(1.0f, displayHeadroom),
+                SdrWhiteNits = sdrWhiteNits > 0.0f ? sdrWhiteNits : HexHdrInspector.DEFAULT_SDR_WHITE_NITS
+            };
+            previewPixels = inspector.RenderPreviewRgba8(hdr);
+        }
+
+        protected override bool HitTestVisible => false;
+
+        protected override Vector2 Measure(UISkin skin) => Vector2.Zero;
+
+        protected override void OnParentChanged()
+        {
+            if (Parent is null)
+            {
+                Release();
+                return;
+            }
+
+            detached = false;
+            var window = GameEngine.Instance?.WindowManager;
+            if (hdrBuffer is { Width: > 0, Height: > 0 } && previewTexture is null && previewPixels is { Length: > 0 } && window?.Graphics is not null)
+            {
+                if (gpuHook is null)
+                {
+                    gpuHook = _ => ProcessGpuQueue();
+                    window.Exclusive += gpuHook;
+                }
+                uploadPending = true;
+                window.RequestExclusive();
+            }
+        }
+
+        /// <summary>Retires any uploaded HDR thumbnail texture on the render thread and unsubscribes its GPU hook.</summary>
+        public void Release()
+        {
+            detached = true;
+            uploadPending = false;
+            var window = GameEngine.Instance?.WindowManager;
+            if (previewTexture is { IsValid: true } current)
+            {
+                retiredTextures.Add((current, 4));
+                previewTexture = null;
+                window?.RequestExclusive();
+            }
+            else if (retiredTextures.Count == 0 && gpuHook is not null && window is not null)
+            {
+                window.Exclusive -= gpuHook;
+                gpuHook = null;
+            }
+        }
+
+        // Runs on the render thread so GPU texture creation and retirement follow Horizon threading invariants.
+        private void ProcessGpuQueue()
+        {
+            if (uploadPending && !detached && hdrBuffer is { Width: > 0, Height: > 0 } hdr && previewPixels is { Length: > 0 } pixels)
+            {
+                uploadPending = false;
+                bool smooth = hdr.Width > 512 || hdr.Height > 512;
+                TextureDefinition def = smooth ? TextureDefinition.RgbaUnsignedByte : TextureDefinition.RgbaUnsignedByteNearest;
+                Texture next = Texture.FromPixels((uint)hdr.Width, (uint)hdr.Height, pixels, def);
+                if (next.IsValid)
+                {
+                    if (previewTexture is { IsValid: true } old)
+                        retiredTextures.Add((old, 4));
+                    previewTexture = next;
+                }
+            }
+
+            for (int i = retiredTextures.Count - 1; i >= 0; i--)
+            {
+                var (tex, frames) = retiredTextures[i];
+                if (frames > 0)
+                {
+                    retiredTextures[i] = (tex, frames - 1);
+                    continue;
+                }
+
+                tex.Dispose();
+                retiredTextures.RemoveAt(i);
+            }
+
+            var window = GameEngine.Instance?.WindowManager;
+            if (retiredTextures.Count > 0)
+            {
+                window?.RequestExclusive();
+            }
+            else if (detached && gpuHook is not null && window is not null)
+            {
+                window.Exclusive -= gpuHook;
+                gpuHook = null;
+            }
+        }
+
+        protected override void Paint(UIDrawList list)
+        {
+            if (Bounds.IsEmpty)
+                return;
+
+            UISkin skin = list.Skin;
+            Texture? texture = previewTexture is { IsValid: true } hdrTex ? hdrTex : staticPicture;
+            list.PushClip(Bounds);
+
+            if (texture is { IsValid: true, Width: > 0, Height: > 0 })
+            {
+                float scale = MathF.Min(Bounds.Width / texture.Width, Bounds.Height / texture.Height);
+                var drawSize = new Vector2(texture.Width * scale, texture.Height * scale);
+                UIRect imageRect = UIRect.FromCenter(Bounds.Center, drawSize);
+                list.Image(texture, imageRect, Vector4.One);
+            }
+            else
+            {
+                // Immediate styled HDR/image badge card before the first GPU frame or in headless tests.
+                Vector2 titleSize = skin.Font.Measure(badgeText, 0.135f, markup: false);
+                Vector2 subSize = skin.Font.Measure(fallbackDetail, 0.115f, markup: false);
+                float cy = Bounds.Center.Y;
+                list.Text(badgeText, new Vector2(Bounds.Center.X - titleSize.X * 0.5f, cy + titleSize.Y + 2.0f), 0.135f, skin.TextColor, markup: false);
+                list.Text(fallbackDetail, new Vector2(Bounds.Center.X - subSize.X * 0.5f, cy - 4.0f), 0.115f, skin.DimTextColor, markup: false);
+                list.PopClip();
+                return;
+            }
+
+            // Compact corner badge showing format/dimensions/HDR peak over the thumbnail.
+            const float pillScale = 0.105f;
+            const float pillHeight = 19.0f;
+            const float inset = 6.0f;
+            Vector2 labelSize = skin.Font.Measure(badgeText, pillScale, markup: false);
+            float pillW = labelSize.X + 12.0f;
+            if (pillW + inset * 2.0f <= Bounds.Width && pillHeight + inset * 2.0f <= Bounds.Height)
+            {
+                var pill = new UIRect(
+                    new Vector2(Bounds.Max.X - inset - pillW, Bounds.Min.Y + inset),
+                    new Vector2(Bounds.Max.X - inset, Bounds.Min.Y + inset + pillHeight));
+                float radius = skin.CornerRadius <= 0.0f ? 0.0f : pillHeight * 0.5f;
+                list.RoundRect(pill, radius, new Vector4(0.06f, 0.07f, 0.10f, 0.78f));
+                list.RoundOutline(pill, radius, 1.0f, new Vector4(1.0f, 1.0f, 1.0f, 0.24f));
+                list.Text(badgeText, new Vector2(pill.Center.X - labelSize.X * 0.5f, pill.Center.Y + labelSize.Y * 0.5f), pillScale, Vector4.One, markup: false);
+            }
+
+            list.PopClip();
+        }
     }
 
     /// <summary>Zero-allocation Finder Color Tag & modified indicator dots rendered inside Tab Overview and Quick Look headers.</summary>

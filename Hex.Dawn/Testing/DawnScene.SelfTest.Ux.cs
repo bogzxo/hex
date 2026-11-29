@@ -11,7 +11,8 @@ internal sealed partial class DawnScene
     /// <summary>
     /// A big screen at 200% still leaves the editor wider than the widths its layout changes at (the tabs stacking, the find
     /// bar going compact), so a test that is about those drags the sides out to where the middle is narrow, as a small
-    /// window's would be, and puts them back after (on false). A room under 1000 units is narrow already.
+    /// window's would be, and puts them back after (on false). A layout whose center is already below <see cref="TAB_STACK_WIDTH"/>
+    /// is narrow already.
     /// </summary>
     /// <param name="room">The window's width in the units it is laid out in at the interface size the test is at.</param>
     private void NarrowEditor(bool on, float room)
@@ -22,17 +23,17 @@ internal sealed partial class DawnScene
                 return;
 
             sidesBeforeNarrowing = null;
-            right.Show(before.RightShown, instantly: true);
+            ShowRightPanel(before.RightShown, instantly: true);
             settings.LeftWidth = before.Left;
             settings.RightWidth = before.Right;
             return;
         }
 
-        if (room < 1000.0f || sidesBeforeNarrowing is not null)
+        if (ColumnWidths(room).Center < TAB_STACK_WIDTH || sidesBeforeNarrowing is not null)
             return;
 
         sidesBeforeNarrowing = (settings.LeftWidth, settings.RightWidth, right.Shown);
-        right.Show(true, instantly: true);
+        ShowRightPanel(true, instantly: true);
         settings.LeftWidth = MathF.Floor(room * 0.36f);
         settings.RightWidth = MAX_SIDE;
     }

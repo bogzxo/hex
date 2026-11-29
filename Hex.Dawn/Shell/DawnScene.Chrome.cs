@@ -301,6 +301,9 @@ internal sealed partial class DawnScene
     // How much of the toolbox's width is left for its scroll bar
     private const float PALETTE_BAR = 10.0f;
 
+    // Below this center width, contextual toolbar controls wrap onto a second row beneath the file tabs
+    private const float TAB_STACK_WIDTH = 560.0f;
+
     private readonly record struct ChromeFitKey(
         Vector2 ScreenSize,
         Vector2 RootPadding,
@@ -631,7 +634,7 @@ internal sealed partial class DawnScene
         // The tabs, the breadcrumbs and the panel are the width of the middle, the panel as tall as it was dragged
         // Keep file navigation visible even when view and run controls fill the row.
         // Narrow windows put those contextual controls on a second row instead of squeezing tabs away.
-        bool stacked = centerWidth < 560.0f;
+        bool stacked = centerWidth < TAB_STACK_WIDTH;
         tabRow.Direction = stacked ? UIDirection.Vertical : UIDirection.Horizontal;
         if (nameBox.Visible)
         {

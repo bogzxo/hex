@@ -30,7 +30,7 @@ internal sealed partial class DawnScene
                 string name = Path.GetFileName(file);
                 menu.Add(Said("agents_panel.file_open", ("name", name)), () => { ShowFace(Hex.Shell.HexFace.Dawn); OpenAt(file, 0, 0); }, icon: "go-to-file");
                 menu.Add(Said("agents_panel.file_reveal", ("name", name)), () => { ShowFace(Hex.Shell.HexFace.Dawn); RevealInExplorer(file); }, icon: "files");
-                menu.Add(Said("agents_panel.file_reveal_system", ("name", name)), () => explorer.RevealInSystem(file), icon: "link-external");
+                menu.Add(Said(OperatingSystem.IsMacOS() ? "agents_panel.file_reveal_system_mac" : "agents_panel.file_reveal_system", ("name", name)), () => explorer.RevealInSystem(file), icon: "link-external");
             }
             menu.AddSeparator();
         }
