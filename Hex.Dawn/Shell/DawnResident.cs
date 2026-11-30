@@ -6,6 +6,7 @@ using System.Runtime.Versioning;
 using Hex.Core;
 using Hex.Shell;
 using Horizon.Engine;
+using Horizon.Logging;
 using Horizon.Platform;
 
 namespace Hex.Dawn;
@@ -24,8 +25,7 @@ internal static unsafe partial class DawnResident
     private const string ObjC = "/usr/lib/libobjc.A.dylib";
     private const string AppKit = "/System/Library/Frameworks/AppKit.framework/AppKit";
     private static TaskCompletionSource<string?>? loginCompletion;
-    private static nint priorReopen;
-    private static bool reopenInstalled;
+    private static Dictionary<nint, nint>? priorReopenByClass;
     private static volatile bool asleep;
 
     // How the program makes the editor and hosts it with Dusk, and what the editor of a new start is made with
@@ -229,8 +229,6 @@ internal static unsafe partial class DawnResident
     [SupportedOSPlatform("macos")]
     private static void InstallMacReopen()
     {
-        if (reopenInstalled)
-            return;
         nint application = Send(objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
         nint target = Send(application, sel_registerName("delegate"));
         if (target == 0)
@@ -239,9 +237,29 @@ internal static unsafe partial class DawnResident
         nint type = object_getClass(target);
         nint selector = sel_registerName("applicationShouldHandleReopen:hasVisibleWindows:");
         nint method = class_getInstanceMethod(type, selector);
-        priorReopen = method == 0 ? 0 : method_getImplementation(method);
-        class_replaceMethod(type, selector, (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, byte, byte>)&MacReopen, "c@:@c");
-        reopenInstalled = true;
+        nint prior = method == 0 ? 0 : method_getImplementation(method);
+        nint handler = (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, byte, byte>)&MacReopen;
+        if (prior == handler)
+            return;
+
+        (priorReopenByClass ??= [])[type] = prior;
+        string encoding = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "B@:@B" : "c@:@c";
+        class_replaceMethod(type, selector, handler, encoding);
+
+        // AppKit caches optional delegate selectors when the delegate is assigned. Refresh the cache while preserving
+        // the same object and its SDL and Dock menu callbacks.
+        nint setDelegate = sel_registerName("setDelegate:");
+        Send(target, sel_registerName("retain"));
+        try
+        {
+            SendVoid(application, setDelegate, 0);
+            SendVoid(application, setDelegate, target);
+        }
+        finally
+        {
+            SendVoidNoArgs(target, sel_registerName("release"));
+        }
+        Log.Info("[Hex] Installed the macOS resident reopen handler on the app delegate.");
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
@@ -252,11 +270,15 @@ internal static unsafe partial class DawnResident
             if (Asleep)
             {
                 Heard("show");
+                Log.Info("[Hex] macOS reopen requested a window for resident Hex.");
                 return 0;
             }
 
-            return priorReopen == 0 ? (byte)1
-                : ((delegate* unmanaged[Cdecl]<nint, nint, nint, byte, byte>)priorReopen)(target, selector, application, visible);
+            for (nint type = object_getClass(target); type != 0; type = class_getSuperclass(type))
+                if (priorReopenByClass?.TryGetValue(type, out nint prior) == true)
+                    return prior == 0 ? (byte)1
+                        : ((delegate* unmanaged[Cdecl]<nint, nint, nint, byte, byte>)prior)(target, selector, application, visible);
+            return 1;
         }
         catch (Exception)
         {
@@ -275,6 +297,7 @@ internal static unsafe partial class DawnResident
     [DllImport(ObjC)] private static extern nint objc_autoreleasePoolPush();
     [DllImport(ObjC)] private static extern void objc_autoreleasePoolPop(nint pool);
     [DllImport(ObjC)] private static extern nint object_getClass(nint instance);
+    [DllImport(ObjC)] private static extern nint class_getSuperclass(nint type);
     [DllImport(ObjC)] private static extern nint class_getInstanceMethod(nint type, nint selector);
     [DllImport(ObjC)] private static extern nint method_getImplementation(nint method);
     [LibraryImport(ObjC, StringMarshalling = StringMarshalling.Utf8)]
@@ -282,6 +305,7 @@ internal static unsafe partial class DawnResident
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern nint Send(nint receiver, nint selector);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern nint Send(nint receiver, nint selector, nint argument);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendVoid(nint receiver, nint selector, nint argument);
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendVoidNoArgs(nint receiver, nint selector);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendBool(nint receiver, nint selector, byte value);
     [LibraryImport(ObjC, EntryPoint = "objc_msgSend", StringMarshalling = StringMarshalling.Utf8)]
     private static partial nint StringWithUtf8(nint receiver, nint selector, string text);
