@@ -268,7 +268,8 @@ public sealed class AppleIsmsTests
 
         foreach (string label in new[] { "Agent working", new string('A', 150) })
         {
-            pill.SetState(true, false, false, 0.5f, label, string.Empty, Vector4.One, false, null);
+            pill.SetState(active: true, succeeded: false, failed: false, attention: false, progress: 0.5f,
+                label, detail: string.Empty, accent: Vector4.One, hasGlass: false, glass: null);
             title.ArrangeTree(bar);
             Assert.Equal(idle, pill.Bounds);
         }
