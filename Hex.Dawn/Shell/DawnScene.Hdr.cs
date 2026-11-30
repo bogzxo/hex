@@ -31,6 +31,8 @@ internal sealed partial class DawnScene
     private bool? hdrLastPreferred;
     private (float Potential, float Current, float Used, bool Enabled, bool BatteryLimited)? macEdrReport;
     private HdrSplitOverlayComponent? hdrSplitOverlay;
+    private string? macHdrStatusText;
+    private string? macHdrStatusTelemetry;
 
     // Cached telemetry string so repeated Paint/status queries allocate zero strings while values stay steady.
     private string? cachedHdrTelemetry;
@@ -104,7 +106,10 @@ internal sealed partial class DawnScene
         UpdateHdrHeadroom(dt, display.IsHdrActive, display.EffectiveHeadroom, display.SdrWhiteNits);
         SyncHdrPipelinePreferences();
         if (OperatingSystem.IsMacOS())
+        {
             ReportMacEdr(display);
+            RefreshMacHdrStatus();
+        }
         SyncHdrSplitOverlayHost();
     }
 
@@ -225,8 +230,35 @@ internal sealed partial class DawnScene
 
         hdrHeadroomSettled = false;
         SaveSettings();
-        Say($"HDR / EDR mode: {settings.HdrMode} ({FormatHdrTelemetry()}).");
+        string telemetry = FormatHdrTelemetry();
+        Say(HdrStatusMessage(telemetry));
+        if (OperatingSystem.IsMacOS())
+        {
+            macHdrStatusText = messageItem.Text;
+            macHdrStatusTelemetry = telemetry;
+        }
         Engine.WindowManager?.RequestSmooth();
+    }
+
+    private string HdrStatusMessage(string telemetry) => $"HDR / EDR mode: {settings.HdrMode} ({telemetry}).";
+
+    private void RefreshMacHdrStatus()
+    {
+        if (macHdrStatusText is null)
+            return;
+        if (messageItem.Text != macHdrStatusText)
+        {
+            macHdrStatusText = null;
+            macHdrStatusTelemetry = null;
+            return;
+        }
+
+        string telemetry = FormatHdrTelemetry();
+        if (telemetry == macHdrStatusTelemetry)
+            return;
+        macHdrStatusTelemetry = telemetry;
+        macHdrStatusText = UIRichText.Plain(HdrStatusMessage(telemetry));
+        messageItem.Text = macHdrStatusText;
     }
 
     /// <summary>Toggles the live SDR 1.0x vs. HDR/EDR vertical split-wipe comparison overlay.</summary>
