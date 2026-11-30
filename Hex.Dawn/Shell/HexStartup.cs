@@ -19,8 +19,8 @@ internal enum MacLoginItemStatus
 
 /// <summary>
 /// Hex started asleep as the person signs in (the persistent_at_login setting), the persistent process ready before the
-/// first start: Hex.exe --background on Windows (user Run registry key), or <c>SMAppService.mainAppService</c> on macOS 13+
-/// when running inside a signed <c>.app</c> bundle.
+/// first start: Hex.exe --background on Windows (user Run registry key), or a bundled <c>SMAppService</c> LaunchAgent
+/// on macOS 13+.
 /// </summary>
 internal static unsafe class HexStartup
 {
@@ -32,6 +32,7 @@ internal static unsafe class HexStartup
 
     private const string OBJC = "/usr/lib/libobjc.A.dylib";
     private const string SERVICE_MANAGEMENT = "/System/Library/Frameworks/ServiceManagement.framework/ServiceManagement";
+    private static readonly Lazy<bool> ServiceManagementAvailable = new(() => NativeLibrary.TryLoad(SERVICE_MANAGEMENT, out _));
 
     /// <summary>Has Hex start with the system or not, this executable/bundle the one that does.</summary>
     public static void Apply(bool on)
@@ -46,7 +47,7 @@ internal static unsafe class HexStartup
             ApplyMac(on);
     }
 
-    /// <summary>Queries the macOS 13+ <c>SMAppService.mainAppService</c> login item status. Returns <see cref="MacLoginItemStatus.NotSupported"/> off macOS or when unbundled.</summary>
+    /// <summary>Queries the bundled resident LaunchAgent's registration status on macOS 13+.</summary>
     public static MacLoginItemStatus QueryMacStatus()
     {
         if (!OperatingSystem.IsMacOS() || !OperatingSystem.IsMacOSVersionAtLeast(13) || !HexBundle.Inside)
@@ -89,29 +90,25 @@ internal static unsafe class HexStartup
             nint pool = objc_autoreleasePoolPush();
             try
             {
-                nint service = GetMainAppService();
+                nint service = GetResidentService(out nint serviceClass);
                 if (service == 0)
                     return;
 
-                nint status = SendInt(service, sel_registerName("status"));
-                nint error = 0;
+                // Remove the previous main-app registration before registering the agent so login cannot launch twice.
+                nint legacy = Send(serviceClass, sel_registerName("mainAppService"));
+                bool removedLegacy = UnregisterMac(legacy);
 
                 if (on)
                 {
-                    if (status == (nint)MacLoginItemStatus.Enabled)
+                    if (!removedLegacy || IsMacRegistered(service))
                         return;
 
+                    nint error = 0;
                     if (SendBoolErr(service, sel_registerName("registerAndReturnError:"), (nint)(&error)) == 0)
                         LogMacError("set", error);
                 }
                 else
-                {
-                    if (status is not ((nint)MacLoginItemStatus.Enabled or (nint)MacLoginItemStatus.RequiresApproval))
-                        return;
-
-                    if (SendBoolErr(service, sel_registerName("unregisterAndReturnError:"), (nint)(&error)) == 0)
-                        LogMacError("taken off", error);
-                }
+                    UnregisterMac(service);
             }
             finally
             {
@@ -132,7 +129,7 @@ internal static unsafe class HexStartup
             nint pool = objc_autoreleasePoolPush();
             try
             {
-                nint service = GetMainAppService();
+                nint service = GetResidentService(out _);
                 if (service == 0)
                     return MacLoginItemStatus.NotSupported;
 
@@ -158,16 +155,26 @@ internal static unsafe class HexStartup
     }
 
     [SupportedOSPlatform("macos")]
-    private static nint GetMainAppService()
+    private static nint GetResidentService(out nint serviceClass)
     {
-        if (!NativeLibrary.TryLoad(SERVICE_MANAGEMENT, out _))
-            return 0;
+        serviceClass = ServiceManagementAvailable.Value ? objc_getClass("SMAppService") : 0;
+        return serviceClass == 0 ? 0 : SendString(serviceClass, sel_registerName("agentServiceWithPlistName:"),
+            SendUtf8(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), DawnResident.LoginAgentPlist));
+    }
 
-        nint cls = objc_getClass("SMAppService");
-        if (cls == 0)
-            return 0;
+    private static bool IsMacRegistered(nint service) => service != 0 &&
+        SendInt(service, sel_registerName("status")) is (nint)MacLoginItemStatus.Enabled or (nint)MacLoginItemStatus.RequiresApproval;
 
-        return Send(cls, sel_registerName("mainAppService"));
+    [SupportedOSPlatform("macos")]
+    private static bool UnregisterMac(nint service)
+    {
+        if (!IsMacRegistered(service))
+            return true;
+        nint error = 0;
+        if (SendBoolErr(service, sel_registerName("unregisterAndReturnError:"), (nint)(&error)) != 0)
+            return true;
+        LogMacError("taken off", error);
+        return false;
     }
 
     [SupportedOSPlatform("macos")]
@@ -199,6 +206,12 @@ internal static unsafe class HexStartup
 
     [DllImport(OBJC, EntryPoint = "objc_msgSend")]
     private static extern nint Send(nint receiver, nint selector);
+
+    [DllImport(OBJC, EntryPoint = "objc_msgSend")]
+    private static extern nint SendString(nint receiver, nint selector, nint argument);
+
+    [DllImport(OBJC, EntryPoint = "objc_msgSend")]
+    private static extern nint SendUtf8(nint receiver, nint selector, [MarshalAs(UnmanagedType.LPUTF8Str)] string argument);
 
     [DllImport(OBJC, EntryPoint = "objc_msgSend")]
     private static extern nint SendInt(nint receiver, nint selector);

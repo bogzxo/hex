@@ -20,6 +20,9 @@ internal static partial class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        if (OperatingSystem.IsMacOS() && args.Contains(DawnResident.LoginAgentArgument))
+            return DawnResident.ForwardMacLogin();
+
         // The roles with no window (HexRoles) touch no AppKit and no SDL video on the way, which is what keeps them off a Mac's
         // Dock: a bare executable that registers with the window server is an app with an icon that comes up and goes again.
         // Not even [NSApp setActivationPolicy:] is called for them, [NSApplication sharedApplication] registers the process itself

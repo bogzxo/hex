@@ -1,6 +1,12 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 
+using Hex.Core;
+using Hex.Shell;
 using Horizon.Engine;
+using Horizon.Platform;
 
 namespace Hex.Dawn;
 
@@ -11,8 +17,17 @@ namespace Hex.Dawn;
 /// folder sent to it) makes a new editor in the same process, the device and the window already there and every bit of
 /// code already loaded, and shows the window again. The pipe other starts talk down is the process's, see DawnScene.Remote.
 /// </summary>
-internal static class DawnResident
+internal static unsafe class DawnResident
 {
+    internal const string LoginAgentArgument = "--login-agent";
+    internal const string LoginAgentPlist = "com.bogzxo.hex.resident.plist";
+    private const string ObjC = "/usr/lib/libobjc.A.dylib";
+    private const string AppKit = "/System/Library/Frameworks/AppKit.framework/AppKit";
+    private static TaskCompletionSource<string?>? loginCompletion;
+    private static nint priorReopen;
+    private static bool reopenInstalled;
+    private static volatile bool asleep;
+
     // How the program makes the editor and hosts it with Dusk, and what the editor of a new start is made with
     private static Func<HexOptions, DawnScene>? make;
     private static HexOptions? options;
@@ -24,7 +39,92 @@ internal static class DawnResident
     public const string PING = "ping";
 
     /// <summary>Whether Hex is asleep, its window hidden and no editor in it.</summary>
-    public static bool Asleep { get; private set; }
+    public static bool Asleep { get => asleep; private set => asleep = value; }
+
+    [SupportedOSPlatform("macos")]
+    internal static int ForwardMacLogin()
+    {
+        int exitCode = 0;
+        string result;
+        try
+        {
+            if (HexInstance.Tell(DawnScene.RemotePipe, PING))
+                result = "Hex is already running.";
+            else if (HexBundle.Root is { } bundle && NativeLibrary.TryLoad(AppKit, out _))
+            {
+                string? error = ForwardLaunch(bundle);
+                exitCode = error is null ? 0 : 1;
+                result = error ?? "Resident launch requested.";
+            }
+            else
+            {
+                exitCode = 1;
+                result = "A Hex app bundle and AppKit are required.";
+            }
+        }
+        catch (Exception error)
+        {
+            exitCode = 1;
+            result = error.Message;
+        }
+
+        string line = $"{DateTimeOffset.Now:O} Hex login agent: {result}";
+        try
+        {
+            Directory.CreateDirectory(HexBundle.LogFolder);
+            File.AppendAllText(Path.Combine(HexBundle.LogFolder, "login-agent.log"), line + Environment.NewLine);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine(line);
+        }
+        return exitCode;
+    }
+
+    [SupportedOSPlatform("macos")]
+    private static string? ForwardLaunch(string bundle)
+    {
+        nint pool = objc_autoreleasePoolPush();
+        try
+        {
+            nint workspace = Send(objc_getClass("NSWorkspace"), sel_registerName("sharedWorkspace"));
+            nint configuration = Send(objc_getClass("NSWorkspaceOpenConfiguration"), sel_registerName("configuration"));
+            nint url = Send(objc_getClass("NSURL"), sel_registerName("fileURLWithPath:"), NativeString(bundle));
+            nint completion = MacCompletionBlock.Create((nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, void>)&LaunchCompleted);
+            if (workspace == 0 || configuration == 0 || url == 0 || completion == 0)
+                return "Launch Services is unavailable.";
+
+            SendBool(configuration, sel_registerName("setActivates:"), 0);
+            SendBool(configuration, sel_registerName("setHides:"), 1);
+            SendBool(configuration, sel_registerName("setCreatesNewApplicationInstance:"), 0);
+            nint arguments = Send(objc_getClass("NSArray"), sel_registerName("arrayWithObject:"), NativeString(HexStartup.ARGUMENT));
+            SendVoid(configuration, sel_registerName("setArguments:"), arguments);
+
+            var pending = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Volatile.Write(ref loginCompletion, pending);
+            OpenApplication(workspace, sel_registerName("openApplicationAtURL:configuration:completionHandler:"), url, configuration, completion);
+            return pending.Task.Wait(TimeSpan.FromSeconds(5)) ? pending.Task.Result : "Launch Services timed out.";
+        }
+        finally
+        {
+            Volatile.Write(ref loginCompletion, null);
+            objc_autoreleasePoolPop(pool);
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void LaunchCompleted(nint block, nint application, nint error)
+    {
+        try
+        {
+            string? message = error == 0 ? null : ReadString(Send(error, sel_registerName("localizedDescription")));
+            Volatile.Read(ref loginCompletion)?.TrySetResult(message ?? (application == 0 ? "Launch Services did not open Hex." : null));
+        }
+        catch (Exception)
+        {
+            Volatile.Read(ref loginCompletion)?.TrySetResult("Launch Services returned an unreadable result.");
+        }
+    }
 
     /// <summary>The scene of a start with the system, asleep from the first, the pipe heard by it.</summary>
     public static Scene StartAsleep()
@@ -108,7 +208,76 @@ internal static class DawnResident
     /// ticking or drawing, the surface let go of and what memory can be given back. It hides the window again, which a
     /// start with the system never showed at all.
     /// </summary>
-    internal static void Settled(GameEngine engine) => engine.WindowManager.Sleep();
+    internal static void Settled(GameEngine engine)
+    {
+        PlatformMacServices.InvokeOnMain(() =>
+        {
+            if (OperatingSystem.IsMacOS())
+            {
+                MacOpenDocuments.Install(Heard);
+                MacOpenDocuments.SetTargetWakeup(() => Heard("show"));
+                InstallMacReopen();
+            }
+            return true;
+        });
+        engine.WindowManager.Sleep();
+    }
+
+    [SupportedOSPlatform("macos")]
+    private static void InstallMacReopen()
+    {
+        if (reopenInstalled)
+            return;
+        nint application = Send(objc_getClass("NSApplication"), sel_registerName("sharedApplication"));
+        nint target = Send(application, sel_registerName("delegate"));
+        if (target == 0)
+            return;
+
+        nint type = object_getClass(target);
+        nint selector = sel_registerName("applicationShouldHandleReopen:hasVisibleWindows:");
+        nint method = class_getInstanceMethod(type, selector);
+        priorReopen = method == 0 ? 0 : method_getImplementation(method);
+        class_replaceMethod(type, selector, (nint)(delegate* unmanaged[Cdecl]<nint, nint, nint, byte, byte>)&MacReopen, "c@:@c");
+        reopenInstalled = true;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static byte MacReopen(nint target, nint selector, nint application, byte visible)
+    {
+        try
+        {
+            if (Asleep)
+            {
+                Heard("show");
+                return 0;
+            }
+
+            return priorReopen == 0 ? (byte)1
+                : ((delegate* unmanaged[Cdecl]<nint, nint, nint, byte, byte>)priorReopen)(target, selector, application, visible);
+        }
+        catch (Exception)
+        {
+            return 1;
+        }
+    }
+
+    private static nint NativeString(string text) => StringWithUtf8(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), text);
+    private static string? ReadString(nint text) => Marshal.PtrToStringUTF8(Send(text, sel_registerName("UTF8String")));
+
+    [DllImport(ObjC)] private static extern nint objc_getClass([MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+    [DllImport(ObjC)] private static extern nint sel_registerName([MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+    [DllImport(ObjC)] private static extern nint objc_autoreleasePoolPush();
+    [DllImport(ObjC)] private static extern void objc_autoreleasePoolPop(nint pool);
+    [DllImport(ObjC)] private static extern nint object_getClass(nint instance);
+    [DllImport(ObjC)] private static extern nint class_getInstanceMethod(nint type, nint selector);
+    [DllImport(ObjC)] private static extern nint method_getImplementation(nint method);
+    [DllImport(ObjC)] private static extern nint class_replaceMethod(nint type, nint selector, nint implementation, [MarshalAs(UnmanagedType.LPUTF8Str)] string encoding);
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern nint Send(nint receiver, nint selector);
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern nint Send(nint receiver, nint selector, nint argument);
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendVoid(nint receiver, nint selector, nint argument);
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendBool(nint receiver, nint selector, byte value);
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern nint StringWithUtf8(nint receiver, nint selector, [MarshalAs(UnmanagedType.LPUTF8Str)] string text);
+    [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void OpenApplication(nint receiver, nint selector, nint url, nint configuration, nint completion);
 }
 
 /// <summary>What's on screen while Hex sleeps, nothing, see DawnResident.</summary>
