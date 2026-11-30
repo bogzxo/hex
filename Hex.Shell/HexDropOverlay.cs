@@ -51,6 +51,7 @@ public sealed class HexDropOverlay : UIComponent
             return;
 
         Visible = false;
+        target = null;
         Text = string.Empty;
         Place = null;
     }
@@ -80,6 +81,7 @@ public sealed class HexDropOverlay : UIComponent
     {
         internalActive = false;
         Visible = false;
+        target = null;
         Text = string.Empty;
         Place = null;
     }

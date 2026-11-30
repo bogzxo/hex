@@ -709,13 +709,13 @@ internal sealed partial class HexSettings
         {
             // The editor's section of Hex's settings file, the extensions' beside it, or the old file of its own
             Dictionary<string, IRuntimeValue>? all, values;
-            if (startupRead is { } prepared && prepared.Path == path && prepared.Old == old &&
+            if (startupRead is { } prepared && prepared.Path == path && (old is null || prepared.Old == old) &&
                 ReferenceEquals(Interlocked.CompareExchange(ref startupRead, null, prepared), prepared) &&
                 File.GetLastWriteTimeUtc(path) == prepared.Written &&
                 (old is null || File.GetLastWriteTimeUtc(old) == prepared.OldWritten))
             {
                 all = prepared.Sections;
-                values = prepared.Values;
+                values = old is null && prepared.Old is not null ? ReadEditorSection(all, null) : prepared.Values;
             }
             else
             {

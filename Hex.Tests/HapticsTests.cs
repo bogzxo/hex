@@ -14,7 +14,7 @@ public sealed class HapticFeedbackCollection;
 public sealed class HapticsTests
 {
     [Fact]
-    public async Task Drop_targets_and_slider_detents_pulse_only_on_entry_to_a_new_target_or_value()
+    public async Task Feedback_pulses_on_entry_to_a_drop_target_slider_detent_or_grip_limit()
     {
         var provider = new RecordingHaptics();
         var previousProvider = PlatformHaptics.Current;
