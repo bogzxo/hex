@@ -79,7 +79,7 @@ internal sealed partial class DawnScene
         // From the code too, Ctrl+, types nothing, and with the editor having the keyboard it did nothing at all
         commands.Add("File/workspace/prefs:main", Said("settings_window.open"), OpenSettings, "Ctrl+,", "settings-gear", UIKeyUse.BoundWhileTyping);
         commands.Add("File/workspace/prefs:main", Said("settings_looks.color_theme"), ChooseColorTheme, icon: "symbol-color");
-        AddLooks(commands.AddMenu("File/workspace/prefs:main", Said("looks.menu"), "color-mode"));
+        AddAppearanceCommands();
         commands.Add("File/workspace/prefs:files", Said("settings_looks.open_file"), OpenSettingsFile, icon: "file-code");
         commands.Add("File/workspace/prefs:files", Said("settings_scope.open_workspace_file"), OpenWorkspaceSettingsFile, icon: "root-folder");
     }

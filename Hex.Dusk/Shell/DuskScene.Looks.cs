@@ -1,40 +1,113 @@
 using Hex.Core;
 using Hex.Shell;
 
+using Horizon.HIDL.Runtime;
 using Horizon.UI.Components;
 
 namespace Hex.Dusk;
 
-// The profiles of how Hex looks in Dusk's settings, Hex.Shell's picker of them over the editor's section of the file,
-// which is both modes'. A look picked is written there, its theme for Dusk put on, and its glass and effects read back
-// in, Dawn takes in the rest when it sees the file change.
 internal sealed partial class DuskScene : IHexLookOwner
 {
-    // The picker while the settings are up
     private HexLookPicker? lookPicker;
+    private Action? refreshDuskAppearance;
 
     HexSettings IHexLookOwner.ReadSettings() => new(host.Settings.Path);
+    string IHexLookOwner.TerminalTheme => settings.ThemeChoice;
+    HexAppearanceEnvironment IHexLookOwner.AppearanceEnvironment => ReadDuskAppearanceEnvironment();
 
-    string IHexLookOwner.TerminalTheme => settings.Theme;
+    private HexAppearanceEnvironment ReadDuskAppearanceEnvironment() =>
+        SettingsPageTexts.AppearanceEnvironment(settings.ThemeChoice, Engine.WindowManager.IsFocused);
 
-    void IHexLookOwner.Keep(HexSettings kept, HexLook? picked)
+    void IHexLookOwner.Keep(HexSettings kept, string? terminalTheme, bool apply)
     {
         kept.Save();
-        if (picked is not null && HexLooks.TerminalTheme(picked) is { } theme && theme != settings.Theme)
-            UseTheme(theme);
+        if (apply)
+        {
+            if (terminalTheme is not null && terminalTheme != settings.ThemeChoice)
+                new TerminalSettingsSource(host).Set("theme", new StringValue(terminalTheme));
+            ReadEffects();
+            ReadBackdrop();
+        }
 
-        ReadEffects();
-        ReadBackdrop();
-        settingsView?.Refresh();
+        refreshDuskAppearance?.Invoke();
     }
 
-    /// <summary>A look put on from the palette, the same as a click on its card in the settings.</summary>
+    void IHexLookOwner.PresetApplied(string name, Action undo) =>
+        toasts.Show(SettingsPageTexts.Appearance("preset_applied", ("name", name)), actions: (SettingsPageTexts.Appearance("undo"), undo));
+
+    private void RefreshDuskAppearance(HexSettings saved)
+    {
+        if (settingsView is not { } view)
+            return;
+
+        SettingsPage page = view.Page;
+        if (page.Settings.FirstOrDefault(row => row.Key == "theme") is { } theme &&
+            theme.Choices?.Contains(saved.Theme) != true)
+        {
+            page.Settings = [.. page.Settings.Select(row => row.Key == "theme" ? ThemeCards.Row(saved.Theme) : row)];
+        }
+        page.Refresh();
+    }
+
+    private void SetDuskAppearance(string key, string choice)
+    {
+        HexSettings saved = new(host.Settings.Path);
+        if (saved.TryApply(key, new StringValue(choice)))
+            ((IHexLookOwner)this).Keep(saved, null, apply: true);
+        lookPicker?.Refresh();
+    }
+
+    private void ChooseDuskTheme()
+    {
+        var choices = ThemeCards.MoreThemes().Select(theme => UIChoice.Of(theme.Title, () => SetDuskAppearance("theme", theme.Key))).ToList();
+        ChooseFrom(SettingsPageTexts.Appearance("theme_more"), SettingsPageTexts.Appearance("theme_more_hint"), choices);
+    }
+
+    private IEnumerable<UIChoice> AppearancePaletteChoices()
+    {
+        yield return UIChoice.Of(SettingsPageTexts.Appearance("command_preset"), ChooseDuskPreset) with { Icon = "color-mode" };
+        yield return UIChoice.Of(SettingsPageTexts.Appearance("command_mode"), ToggleDuskMode) with { Icon = "color-mode" };
+        yield return UIChoice.Of(SettingsPageTexts.Appearance("command_material"), ChooseDuskMaterial) with { Icon = "color-mode" };
+        yield return UIChoice.Of(SettingsPageTexts.Appearance("command_hdr"), ToggleDuskHdr);
+        yield return UIChoice.Of(SettingsPageTexts.Appearance("open"), () =>
+        {
+            ShowSettings();
+            SettingsPage?.GoTo(EditorSettingsCatalog.LOOKS);
+        }) with { Icon = "settings-gear" };
+    }
+
+    private void ChooseDuskPreset()
+    {
+        var choices = HexLookPicker.Available(this).Where(preset => !HexLookPicker.IsUnavailable(preset, this))
+            .Select(preset => UIChoice.Of(preset.Name, () => PickLook(preset))).ToList();
+        ChooseFrom(SettingsPageTexts.Appearance("command_preset"), SettingsPageTexts.Appearance("preset_hint"), choices);
+    }
+
+    private void ToggleDuskMode()
+    {
+        HexSettings saved = new(host.Settings.Path);
+        SetDuskAppearance("theme_mode", SettingsPageTexts.WantsLight(saved, ReadDuskAppearanceEnvironment()) ? "dark" : "light");
+    }
+
+    private void ChooseDuskMaterial()
+    {
+        var choices = MaterialCards.Choices(OperatingSystem.IsWindows())
+            .Where(material => material != "acrylic" || SettingsPageTexts.CanUseAcrylic(ReadDuskAppearanceEnvironment()))
+            .Select(material => UIChoice.Of(SettingsPageTexts.Appearance("material_" + material), () => SetDuskAppearance("material", material))).ToList();
+        ChooseFrom(SettingsPageTexts.Appearance("command_material"), SettingsPageTexts.Appearance("material_help"), choices);
+    }
+
+    private void ToggleDuskHdr()
+    {
+        HexSettings saved = new(host.Settings.Path);
+        SetDuskAppearance("hdr", saved.Hdr == "auto" ? "off" : "auto");
+    }
+
     private void PickLook(HexLook look)
     {
-        HexLookPicker.Pick(this, look, lookPicker);
-        Say(HexText.Get("looks.picked", ("name", look.Name)));
+        HexLook preset = HexLookPicker.Available(this).FirstOrDefault(item => item.Name == look.Name) ?? HexLookPicker.FromLegacy(look);
+        HexLookPicker.Pick(this, preset, lookPicker);
     }
 
-    /// <summary>The picker put in the settings' window, told when a row of it changes the settings under it.</summary>
     private void AddLookPicker(SettingsWindow view) => lookPicker = HexLookPicker.AddTo(view, this);
 }

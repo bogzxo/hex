@@ -40,19 +40,21 @@ internal sealed partial class DawnScene
         test.Check("settings keys: Up from the first row goes back to the search", () => page.Search.IsFocused && page.FocusedKey is null);
 
         // A dropdown that's shut lets Up and Down go row to row and keeps its value, a slider moves with Left and Right
-        IRuntimeValue? effects = null;
+        IRuntimeValue? mode = null;
         test.Run(() =>
         {
-            page.Reveal("effects");
-            effects = page.ValueOf!("effects");
+            page.Reveal("theme_mode");
+            mode = page.ValueOf!("theme_mode");
         });
         test.Settle(0.2f);
         test.Run(() => page.Press(UIKeyboard.DOWN));
         test.Check("settings keys: Down on a shut dropdown goes to the next row and leaves its value be", () =>
-            page.FocusedKey is { } key && key != "effects" && Equals(page.ValueOf!("effects"), effects));
+            page.FocusedKey is { } key && key != "theme_mode" && Equals(page.ValueOf!("theme_mode"), mode));
         float blur = 0.0f;
+        string material = settings.Material;
         test.Run(() =>
         {
+            page.Enter("material", new StringValue("glass"));
             page.Reveal("glass_blur");
             blur = settings.GlassBlur;
         });
@@ -66,6 +68,7 @@ internal sealed partial class DawnScene
             page.Reset("glass_blur");
         });
         test.Check("settings keys: and Down still goes on to the next row", () => page.FocusedKey is { } key && key != "glass_blur");
+        test.Run(() => page.Enter("material", new StringValue(material)));
 
         // A section at a time, Alt+Down and MoveSection, with and without a search
         string? from = null;

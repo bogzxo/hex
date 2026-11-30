@@ -1,3 +1,5 @@
+using System.Globalization;
+
 using Hex.Core;
 using Hex.Core.Modules;
 using Hex.Shell;
@@ -40,12 +42,31 @@ internal sealed partial class DuskScene
 
         // The editor section, written for Dawn, its effects and picture applied here as they change. Local AI's rows are
         // the Local AI window's, which is Dawn's, so neither they nor the row that opens it are here
-        var editor = new FileSectionSource(host.Settings.Path, SettingsSections.EDITOR, DuskEditorRows, EditorSettingsCatalog.Usual);
-        editor.Pressed = (key, which) => SettingPressed(editor, key, which);
+        HexSettings appearance = new(host.Settings.Path);
+        var editor = new FileSectionSource(host.Settings.Path, SettingsSections.EDITOR,
+            [.. DuskEditorRows.Select(row => row.Key == "theme" ? ThemeCards.Row(appearance.Theme) : row)],
+            EditorSettingsCatalog.Usual);
+        editor.Pressed = (key, which) =>
+        {
+            if (key == "appearance_code_text")
+                settingsView?.Reveal(which == 0 ? "code_font" : "code_zoom");
+            else if (key == "panels")
+                FitChrome();
+            else
+                SettingPressed(editor, key, which);
+        };
         editor.Changed = () =>
         {
+            float previousSize = appearance.InterfaceSize;
+            appearance = new(host.Settings.Path);
+            if (appearance.InterfaceSize != previousSize)
+            {
+                SetInterfaceSize(appearance.InterfaceSize);
+                host.SaveSettings();
+            }
             ReadEffects();
             ReadBackdrop();
+            RefreshDuskAppearance(appearance);
             RefreshModuleRestartUi(editor);
         };
 
@@ -57,13 +78,19 @@ internal sealed partial class DuskScene
             ollamaModels = new();
         settingsView = new SettingsWindow(
             SettingsPageTexts.FormatShortcuts(
-                [new TerminalSettingsSource(host, EditorSettingsCatalog.THEME), new EditorSettingsSource(editor), text,
+                [new SettingsPageTexts.AppearanceTerminalSource(host), new EditorSettingsSource(this, editor, () => appearance), text,
                     new WindowsSource(), new DefaultTerminalSource(said => Notify(said, error: true))]),
             CloseSettings, EditorSettingsCatalog.Parts, sections: EditorSettingsCatalog.Sections, texts: SettingsPageTexts.Make());
 
         // Dusk's window is the terminal's, the other parts fold away the first time it opens and a search puts the
         // terminal's rows a little over the rest
         settingsView.Page.HomePart = TERMINAL_PART;
+        SettingsPageTexts.ConfigureAppearance(settingsView.Page, () => appearance, ReadDuskAppearanceEnvironment);
+        refreshDuskAppearance = () =>
+        {
+            appearance = new(host.Settings.Path);
+            RefreshDuskAppearance(appearance);
+        };
         settingsView.Page.NoteOf = key => HexModules.ModuleKeyNeedsRestart(key, ConfiguredModuleValue(editor, key))
             ? HexText.Get("settings_page.restart_required")
             : null;
@@ -74,9 +101,6 @@ internal sealed partial class DuskScene
         settingsView.Window.Glass = effectGlass ? HexGlass.Window(popupGlass) : null;
 
         chrome.Root.Add(settingsView.Window);
-
-        // The glass under its sliders, as they make it while they're dragged
-        settingsView.SetPanel(EditorSettingsCatalog.GLASS, new GlassPreview(640.0f) { Look = () => (popupGlass, sideGlass, effectGlass) });
 
         // Optional modules are restart-only; show a themed restart banner when changes are pending
         modulesRestartPanel = new ModulesRestartPanel(640.0f, RestartHexForModules);
@@ -90,21 +114,48 @@ internal sealed partial class DuskScene
     }
 
     // Dusk writes Dawn's section directly, so it must translate the key at the file boundary itself.
-    private sealed class EditorSettingsSource(FileSectionSource file) : ISettingsSource
+    private sealed class EditorSettingsSource(DuskScene dusk, FileSectionSource file, Func<HexSettings> settings) : ISettingsSource
     {
         public string Section => file.Section;
         public IReadOnlyList<UISetting> Settings => file.Settings;
-        public bool IsModified(string key) => file.IsModified(key);
-        public IRuntimeValue? Default(string key) => file.Default(key);
+        public bool IsModified(string key) => key switch
+        {
+            "glass_style" => false,
+            "interface_size" => settings().InterfaceSize != 1,
+            _ => file.IsModified(key)
+        };
+        public IRuntimeValue? Default(string key) => key == "interface_size" ? new StringValue("100%") : file.Default(key);
         public void Reset(string key) => file.Reset(key);
         public void Press(string key, int which) => file.Press(key, which);
 
-        public IRuntimeValue? Get(string key) => key == EditorSettingsCatalog.PREDICTION_KEY
-            ? new StringValue(ReadPredictionKey(file.Get(key)) ?? string.Empty)
-            : file.Get(key);
+        public IRuntimeValue? Get(string key) => key switch
+        {
+            "glass_style" => new StringValue(MaterialCards.GlassStyle(settings())),
+            "interface_size" => new StringValue($"{settings().InterfaceSize * 100:0}%"),
+            EditorSettingsCatalog.PREDICTION_KEY => new StringValue(ReadPredictionKey(file.Get(key)) ?? string.Empty),
+            _ => file.Get(key)
+        };
 
         public void Set(string key, IRuntimeValue value)
         {
+            switch (key, value)
+            {
+                case ("theme", StringValue { Value: ThemeCards.More }):
+                    dusk.ChooseDuskTheme();
+                    return;
+                case ("glass_style", StringValue style):
+                    if (style.Value is "fluid" or "frosted")
+                    {
+                        HexSettings kept = new(dusk.host.Settings.Path);
+                        MaterialCards.SetGlassStyle(kept, style.Value);
+                        ((IHexLookOwner)dusk).Keep(kept, null, apply: true);
+                    }
+                    return;
+                case ("interface_size", StringValue size) when float.TryParse(size.Value.TrimEnd('%'),
+                    NumberStyles.Float, CultureInfo.CurrentCulture, out float percent):
+                    file.Set(key, new NumberValue(HexFrame.NearestScale(percent / 100)));
+                    return;
+            }
             if (key != EditorSettingsCatalog.PREDICTION_KEY)
             {
                 file.Set(key, value);
@@ -147,6 +198,7 @@ internal sealed partial class DuskScene
         ollamaModels = null;
         settingsView = null;
         lookPicker = null;
+        refreshDuskAppearance = null;
         modulesRestartPanel = null;
         panel.FocusedView?.Focus();
 

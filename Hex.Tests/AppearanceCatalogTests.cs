@@ -1,0 +1,142 @@
+using Hex.Core;
+using Hex.Shell;
+
+using Horizon.HIDL.Runtime;
+using Horizon.Platform;
+using Horizon.UI.Components;
+
+namespace Hex.Tests;
+
+public class AppearanceCatalogTests
+{
+    private static readonly HexAppearanceEnvironment Windows = new(
+        SystemDark: true, Windows: true, WindowsBuild: 22621, HdrDisplay: true, DisplayHz: 165);
+
+    [Fact]
+    public void Appearance_sections_follow_the_design_and_have_localised_rows()
+    {
+        string[] expected = ["Presets", "Theme", "Material", "Motion and effects", "Display", "Text and size",
+            "Scrolling and haptics", "Window", "Background picture"];
+        Assert.Equal(expected, EditorSettingsCatalog.Sections.Where(section => section.StartsWith("Appearance · ", StringComparison.Ordinal))
+            .Select(section => section["Appearance · ".Length..]));
+
+        foreach (UISetting row in EditorSettingsCatalog.Shown.Where(row => row.Group.StartsWith("Appearance · ", StringComparison.Ordinal)))
+        {
+            Assert.False(row.Title.StartsWith('@'));
+            Assert.False(row.Help.StartsWith('@'));
+            Assert.False(string.IsNullOrWhiteSpace(row.Help));
+            foreach (string label in row.ChoiceLabels ?? [])
+                Assert.False(label.StartsWith('@'));
+        }
+
+        Assert.Equal(EditorSettingsCatalog.DISPLAY, Row("frame_rate").Group);
+        Assert.Equal(EditorSettingsCatalog.DISPLAY, Row("hdr").Group);
+        Assert.Equal(EditorSettingsCatalog.DISPLAY, Row("hdr_headroom_cap").Group);
+        Assert.DoesNotContain(EditorSettingsCatalog.Settings, row => row.Key is "hdr_mode" or "hdr_battery_sdr");
+        Assert.Equal(EditorSettingsCatalog.RUN, Row("taskbar_progress").Group);
+        Assert.Equal(EditorSettingsCatalog.RENDERING, Row("render_scale").Group);
+        Assert.Equal(EditorSettingsCatalog.POWER, Row("reduce_on_battery").Group);
+        Assert.All(new[] { "glass_style", "glass_blur", "ui_animation", "hdr_headroom_cap", "macos_system_momentum", "backdrop_scale" },
+            key => Assert.True(Row(key).Advanced));
+        Assert.Equal(6, EditorSettingsCatalog.Shown.Count(row => row.DependsOn == "decorative_effects"));
+    }
+
+    [Theory]
+    [InlineData("acrylic", "material")]
+    [InlineData("glass", "material")]
+    [InlineData("dark mode", "theme_mode")]
+    [InlineData("hdr", "hdr")]
+    [InlineData("blur", "material")]
+    [InlineData("look", "appearance_presets")]
+    [InlineData("fps", "frame_rate")]
+    [InlineData("haptic", "haptics")]
+    public void Search_finds_the_primary_control_with_advanced_glass_rows_hidden(string query, string key)
+    {
+        string[] words = query.Split(' ');
+        UISetting row = Row(key);
+        Assert.True(words.All(word => SettingsPage.Score(row, word) > 0));
+        int primary = SettingsPage.Score(row, words);
+        Assert.All(EditorSettingsCatalog.Shown.Where(other => !other.Advanced && other.Group != row.Group &&
+            words.All(word => SettingsPage.Score(other, word) > 0)),
+            other => Assert.True(SettingsPage.Score(other, words) <= primary, other.Key));
+    }
+
+    [Fact]
+    public void Material_cards_hide_acrylic_off_windows_and_disable_it_on_old_windows()
+    {
+        Assert.Equal(["solid", "glass"], MaterialCards.Row(windows: false).Choices ?? []);
+        UISetting windows = MaterialCards.Row(windows: true);
+        Assert.Equal(["solid", "glass", "acrylic"], windows.Choices ?? []);
+        Assert.Equal(UIFormKind.Cards, windows.Kind);
+        Assert.Equal("Opaque panels. Fastest, and the easiest to read.", windows.HelpOf("solid"));
+        Assert.True(SettingsPageTexts.CanUseAcrylic(Windows));
+        Assert.False(SettingsPageTexts.CanUseAcrylic(Windows with { WindowsBuild = 22000 }));
+    }
+
+    [Fact]
+    public void Override_lines_follow_the_resolver_and_keep_the_chosen_value()
+    {
+        var settings = new HexSettings(null) { Theme = "graphite", ThemeMode = "light", Material = "acrylic" };
+        Assert.Equal("Graphite has no light variant.", Status("theme_mode", settings, Windows));
+        Assert.Equal("Acrylic paused: Energy Saver is on. Hex is drawn solid until it is off.",
+            Status("material", settings, Windows with { EnergySaver = true }));
+        Assert.Equal("Acrylic needs Windows 11 22H2 or later.", Status("material", settings, Windows with { WindowsBuild = 19045 }));
+        Assert.Equal("HDR paused: Acrylic needs a standard-range surface.", Status("hdr", settings, Windows));
+        Assert.Equal("HDR paused on battery. Change this in Performance, Power.",
+            Status("hdr", settings, Windows with { OnBattery = true, Focused = true, WindowsBuild = 19045 }));
+        Assert.Equal("Limited to 60 while Low Power Mode is on.", Status("frame_rate", settings, new(DisplayHz: 165, LowPower: true)));
+        Assert.Equal("Limited to 30 while this device is running hot.", Status("frame_rate", settings, Windows with { Thermal = ThermalLevel.Critical }));
+        Assert.Equal("acrylic", settings.Material);
+
+        settings.Material = "glass";
+        var mac = new HexAppearanceEnvironment(SystemDark: false, ReduceMotion: true, ReduceTransparency: true);
+        Assert.Equal("Drawn solid: Reduce Transparency is on in System Settings, Accessibility, Display.", Status("material", settings, mac));
+        Assert.Equal("Reduced: Reduce Motion is on in System Settings.", Status("motion", settings, mac));
+        Assert.Equal("Glass paused: this Mac is running hot.", Status("material", settings, mac with { ReduceTransparency = false, Thermal = ThermalLevel.Serious }));
+        Assert.Equal("Glass paused: Low Power Mode is on.", Status("material", settings, mac with { ReduceTransparency = false, LowPower = true }));
+        Assert.Equal("glass", settings.Material);
+    }
+
+    [Fact]
+    public void Preset_undo_restores_appearance_and_the_visual_studio_changes()
+    {
+        var owner = new Owner();
+        HexLook fluid = HexPresets.All(owner.Saved, windows: true).Single(preset => preset.Name == HexLooks.FLUID);
+        string before = HexAppearanceState.Resolve(owner.Saved, Windows).Describe();
+        HexLookPicker.Pick(owner, fluid, null);
+        Assert.Equal("glass", owner.Saved.Material);
+        owner.Undo!();
+        Assert.Equal(before, HexAppearanceState.Resolve(owner.Saved, Windows).Describe());
+
+        HexLook visualStudio = HexPresets.All(owner.Saved, windows: true).Single(preset => preset.Name == HexLooks.VISUAL_STUDIO);
+        string font = owner.Saved.CodeFont, colours = owner.Saved.CSharpColors, terminal = owner.TerminalTheme;
+        HexLookPicker.Pick(owner, visualStudio, null);
+        Assert.True(owner.Saved.VisualStudioKeys);
+        Assert.Equal("cascadia_mono", owner.Saved.CodeFont);
+        Assert.Equal("skin", owner.Saved.CSharpColors);
+        owner.Undo!();
+        Assert.False(owner.Saved.VisualStudioKeys);
+        Assert.Equal((font, colours, terminal), (owner.Saved.CodeFont, owner.Saved.CSharpColors, owner.TerminalTheme));
+        Assert.Equal(before, HexAppearanceState.Resolve(owner.Saved, Windows).Describe());
+    }
+
+    private static UISetting Row(string key) => EditorSettingsCatalog.Shown.Single(row => row.Key == key);
+
+    private static string? Status(string key, HexSettings settings, HexAppearanceEnvironment environment) =>
+        SettingsPageTexts.AppearanceStatus(key, HexAppearanceState.Resolve(settings, environment), environment);
+
+    private sealed class Owner : IHexLookOwner
+    {
+        public HexSettings Saved { get; } = new(null);
+        public string TerminalTheme { get; private set; } = "match";
+        public HexAppearanceEnvironment AppearanceEnvironment => Windows;
+        public Action? Undo { get; private set; }
+        public HexSettings ReadSettings() => Saved;
+        public void Keep(HexSettings settings, string? terminalTheme, bool apply)
+        {
+            if (terminalTheme is not null)
+                TerminalTheme = terminalTheme;
+        }
+        public void PresetApplied(string name, Action undo) => Undo = undo;
+    }
+}

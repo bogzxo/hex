@@ -56,12 +56,12 @@ internal sealed partial class DawnScene
             && extensions.Min.Y >= view.Min.Y - 1.0f && extensions.Max.Y <= view.Max.Y + 1.0f);
         test.Check("settings: the file menu opens the one window of them, how Hex looks, the editor's, the terminal's and the extensions'", () =>
             SettingsWindow is { Visible: true } window && window.Parent == chrome.Root && SettingsPage is { } page
-            && page.Settings.Any(setting => setting.Key == "editor_skin") && page.Settings.Any(setting => setting.Key == "scrollback")
+            && page.Settings.Any(setting => setting.Key == "theme") && page.Settings.Any(setting => setting.Key == "scrollback")
             && page.Settings.Any(setting => setting.Key == "backdrop_image") && page.Settings.Any(setting => setting.Key == "layout_skin")
-            && Value("editor_skin") is StringValue { Value: "Solstice" });
+            && Value("theme") is StringValue { Value: "solstice" });
         test.Check("settings: in order, how Hex looks first with both modes' themes in it, then the editor, the terminal and the extensions", () =>
             SettingsPage!.Settings.Select(setting => setting.Group.Split(" · ")[0]).Distinct().SequenceEqual(Hex.Shell.EditorSettingsCatalog.Parts)
-            && SettingsPage.Settings.Where(setting => setting.Group == Hex.Shell.EditorSettingsCatalog.THEME).Select(setting => setting.Key).SequenceEqual(["editor_skin", "theme"]));
+            && SettingsPage.Settings.Where(setting => setting.Group == Hex.Shell.EditorSettingsCatalog.THEME).Select(setting => setting.Key).SequenceEqual(["theme", "theme_mode", "terminal_theme"]));
         // The pointer down the sections a few pixels at a time, a picture at each, for whoever's looking at how they light
         Label[] links = [];
         test.Run(() => links = [.. Descendants(SettingsWindow!).OfType<Label>().Where(label => label.GetType().Name == "SectionLink").Take(6)]);
@@ -72,16 +72,16 @@ internal sealed partial class DawnScene
             test.Run(() => Shot($"nav-hover-{at:00}"));
         }
 
-        // A look saved in the settings is in View, Look beside Hex's, and gone from it once it's deleted
-        test.Check("settings: a look saved is in View, Look as well, and deleted it's gone", () =>
+        // A saved preset appears in View, Appearance, Presets until deleted
+        test.Check("settings: a saved preset appears in View, Appearance, Presets until deleted", () =>
         {
-            const string NAME = "Selftest look";
+            const string NAME = "Self-test preset";
             bool Listed() => lookMenu?.Everything().Any(pair => pair.Item.Label == NAME) == true;
-            HexLooks.Save(settings, NAME, terminals.Settings.Theme);
-            ((IHexLookOwner)this).Keep(settings, null);
+            HexPresets.Save(settings, NAME, terminals.Settings.ThemeChoice);
+            ((IHexLookOwner)this).Keep(settings, null, apply: false);
             bool saved = Listed();
             HexLooks.Delete(settings, NAME);
-            ((IHexLookOwner)this).Keep(settings, null);
+            ((IHexLookOwner)this).Keep(settings, null, apply: false);
             return saved && !Listed() && lookMenu!.Everything().Any(pair => pair.Item.Label == HexLooks.Fluid.Name);
         });
 
@@ -120,7 +120,7 @@ internal sealed partial class DawnScene
         test.Check("search: and the light goes once the search is emptied", () =>
             SettingsPage!.TitleShown("wrap_code") is { } plain && !plain.Contains("[color:accent]", StringComparison.Ordinal));
         test.Run(() => SettingsPage!.Find("subtle"));
-        test.Check("search: a choice's value finds its row, subtle the effects", () => SettingsPage!.IsRowShown("effects"));
+        test.Check("search: a legacy keyword finds decorative effects", () => SettingsPage!.IsRowShown("decorative_effects"));
         test.Run(() => SettingsPage!.Find("fast-forward"));
         test.Check("search: a choice's label finds its row, fast-forward how to pull", () => SettingsPage!.IsRowShown("git_pull_mode"));
 
@@ -131,7 +131,7 @@ internal sealed partial class DawnScene
         string? ffHelp = null;
         test.Check("choices: a choice says its value in words, Fast-forward only and not Ff only, with a line of what it does under it", () =>
             SettingsPage!.ChoiceShown("git_pull_mode") is ("Fast-forward only", { Length: > 0 } help) && (ffHelp = help) is not null
-            && SettingsPage.ChoiceShown("git_smart_commit").Label == "Ask each time" && SettingsPage.ChoiceShown("effects").Label == "None");
+            && SettingsPage.ChoiceShown("git_smart_commit").Label == "Ask each time" && SettingsPage.ChoiceShown("material").Label == "Solid");
         test.Run(() => SettingsPage!.Reveal("git_pull_mode"));
         test.Settle(1.0f);
         test.Run(() => Shot("settings-choice-help"));
@@ -293,18 +293,19 @@ internal sealed partial class DawnScene
         test.Check("settings: a click on a label of it over the canvas is its own, the layout under it keeps its selection", () =>
             overCanvas is not null && keptSelected is not null && document.Selected == keptSelected && SettingsWindow is { Visible: true });
 
-        // The editor's theme, any theme of any skin there is
-        string? next = null;
+        // Theme cards choose a family without changing the selected mode.
+        string? modeBefore = null;
         test.Run(() =>
         {
-            next = EditorSkins().First(choice => choice.Skin.Name == TOOL_SKIN_NAME && choice.Theme is not null and not "horizon").Text;
-            SettingsPage!.Enter("editor_skin", new StringValue(next));
+            modeBefore = settings.ThemeMode;
+            SettingsPage!.Enter("theme", new StringValue("graphite"));
         });
         test.Settle(0.3f);
-        test.Check("settings: the editor goes into another theme of its skin there and then", () =>
-            settings.EditorTheme != "horizon" && settings.EditorSkin == "flat" && compositor.Skin?.Theme == settings.EditorTheme && next!.Replace(' ', '_').EndsWith(settings.EditorTheme, StringComparison.OrdinalIgnoreCase));
-        test.Check("settings: the editor can wear any skin there is, the row has every one of them", () =>
-            SettingsPage!.Settings.First(setting => setting.Key == "editor_skin").Choices is { } listed && listed.Length > UISkins.Available.Count && listed.Any(text => text.Contains("Dead Revolver")));
+        test.Check("settings: the editor takes the selected theme family and keeps its mode", () =>
+            settings.Theme == "graphite" && settings.ThemeMode == modeBefore && compositor.Skin?.Theme == "graphite");
+        test.Check("settings: the theme row offers the other families and skins through More", () =>
+            SettingsPage!.Settings.First(setting => setting.Key == "theme").Choices?.Contains(ThemeCards.More) == true
+            && ThemeCards.MoreThemes().Any(choice => choice.Key.Contains(':')));
         // Lists sit on the panel, and the document has the quieter field tone. Square skins stay flush.
         test.Check("settings: boxes, background and all", () =>
             compositor.Skin is { } worn && treeScroll.Color is { } box && box with { W = 1.0f } == worn.PanelColor with { W = 1.0f }
@@ -320,7 +321,11 @@ internal sealed partial class DawnScene
         // The picture behind the code, off as it comes (it took from the contrast of the code) and switched on here. The
         // girl unless told otherwise, moved, sized and made fainter by its sliders
         test.Check("settings: the picture behind the code is off as it comes", () => !settings.BackdropOn && code.Backdrop is null);
-        test.Run(() => SettingsPage!.GoTo(Hex.Shell.EditorSettingsCatalog.BACKDROP));
+        test.Run(() =>
+        {
+            SettingsPage!.GoTo(Hex.Shell.EditorSettingsCatalog.BACKDROP);
+            SettingsPage.ToggleAdvanced(Hex.Shell.EditorSettingsCatalog.BACKDROP);
+        });
         Enter("backdrop", Values.Bool(true));
         test.Wait();
         test.Check("settings: a section for the picture behind the code, the one Hex comes with in every editor, set with sliders", () =>

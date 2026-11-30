@@ -1,3 +1,10 @@
+using System.Globalization;
+using System.Runtime.InteropServices;
+
+using Hex.Core;
+
+using Horizon.Core;
+using Horizon.Platform;
 using Horizon.HIDL.Runtime;
 using Horizon.Input;
 using Horizon.UI.Components;
@@ -10,6 +17,190 @@ namespace Hex.Shell;
 /// </summary>
 public static class SettingsPageTexts
 {
+    internal static string Appearance(string key, params (string Name, string Value)[] replacements) =>
+        HexText.Get("settings_appearance." + key, replacements);
+
+    internal static HexAppearanceEnvironment AppearanceEnvironment(string terminalTheme, bool focused) =>
+        HexAppearanceEnvironment.Current(PlatformAppearance.IsSupported ? PlatformAppearance.IsDark : null,
+            PlatformAppearance.ReduceTransparency, PlatformAppearance.IncreaseContrast, PlatformAppearance.ReduceMotion,
+            WindowManager.DisplayColor, focused, WindowManager.DisplayTiming.RefreshHz, terminalTheme);
+
+    internal static void ConfigureAppearance(SettingsPage page, Func<HexSettings> settings, Func<HexAppearanceEnvironment> environment)
+    {
+        page.HiddenOf = key => HiddenAppearanceRow(key, settings, environment);
+        page.StatusOf = key =>
+        {
+            if (!IsAppearanceStatus(key))
+                return null;
+
+            HexAppearanceEnvironment facts = environment();
+            return AppearanceStatus(key, HexAppearanceState.Resolve(settings(), facts), facts);
+        };
+        page.DisabledReasonOf = key => key switch
+        {
+            "ui_animation" when HexAppearanceState.Resolve(settings(), environment()).ReducedMotion => Appearance("animation_disabled"),
+            "hdr_headroom_cap" when !HexAppearanceState.Resolve(settings(), environment()).Hdr => Appearance("hdr_highlights_disabled"),
+            _ => null
+        };
+        page.ChoiceDisabledReasonOf = (_, choice) => choice == "acrylic" && !CanUseAcrylic(environment())
+            ? Appearance("acrylic_unsupported") : null;
+        page.CardPreviewOf = (key, choice, list, bounds) =>
+        {
+            HexSettings saved = settings();
+            HexAppearanceEnvironment facts = environment();
+            if (key == "theme")
+                ThemeCards.Paint(choice, WantsLight(saved, facts), list, bounds);
+            if (key == "material")
+                MaterialCards.Paint(choice, saved, choice == "acrylic" && !CanUseAcrylic(facts), list, bounds);
+        };
+    }
+
+    internal static bool WantsLight(HexSettings settings, HexAppearanceEnvironment environment) =>
+        settings.ThemeMode == "light" || settings.ThemeMode == "system" && environment.SystemDark == false;
+
+    internal static bool CanUseAcrylic(HexAppearanceEnvironment environment) => environment.Windows && environment.WindowsBuild >= 22621;
+
+    private static bool HiddenAppearanceRow(string key, Func<HexSettings> settings, Func<HexAppearanceEnvironment> environment) => key switch
+    {
+        "macos_native_menu" or "macos_system_momentum" or "haptics" => !OperatingSystem.IsMacOS(),
+        "taskbar_progress" => !OperatingSystem.IsWindows(),
+        "reduce_on_battery" => !DeviceHasBattery.Value && !environment().OnBattery,
+        "glass_style" or "glass_blur" or "glass_clarity" or "glass_bend" => settings().Material != "glass",
+        _ => false
+    };
+
+    private static bool IsAppearanceStatus(string key) =>
+        key is "theme" or "theme_mode" or "material" or "motion" or "decorative_effects" or "hdr" or "frame_rate" or "text_smoothing";
+
+    internal static string? AppearanceStatus(string key, HexAppearanceState state, HexAppearanceEnvironment environment)
+    {
+        string material = Appearance("material_" + state.ChosenMaterial);
+        return key switch
+        {
+            "theme" when state.SystemColors => Appearance("contrast"),
+            "theme_mode" when state.ThemeReason == AppearanceReason.SingleMode =>
+                Appearance("single_mode", ("theme", ThemeCards.Title(HexSettings.FamilyOf(state.Skin, state.Family)))),
+            "theme_mode" when state.FollowsSystem => Appearance(environment.Windows ? "mode_windows" : "mode_mac",
+                ("mode", Appearance("theme_mode_" + state.Mode).ToLowerInvariant())),
+            "material" when state.SystemColors => Appearance("contrast"),
+            "material" => state.MaterialReason switch
+            {
+                AppearanceReason.Unsupported when state.ChosenMaterial == "acrylic" && !CanUseAcrylic(environment) => Appearance("acrylic_unsupported"),
+                AppearanceReason.Unsupported => Appearance("material_unsupported"),
+                AppearanceReason.ReduceTransparency => Appearance(environment.Windows ? "transparency_windows" : "transparency_mac"),
+                AppearanceReason.EnergySaver => Appearance("material_energy_saver", ("material", material)),
+                AppearanceReason.LowPower => Appearance(environment.Windows ? "material_energy_saver" : "material_low_power", ("material", material)),
+                AppearanceReason.ThermalCritical or AppearanceReason.ThermalSerious =>
+                    Appearance(environment.Windows ? "material_hot_windows" : "material_hot_mac", ("material", material)),
+                AppearanceReason.Inactive => Appearance("material_inactive"),
+                AppearanceReason.EnvironmentOverride => Appearance("material_override"),
+                _ when environment.Windows && !CanUseAcrylic(environment) => Appearance("acrylic_unsupported"),
+                _ => null
+            },
+            "motion" when state.MotionReason == AppearanceReason.ReduceMotion =>
+                Appearance(environment.Windows ? "motion_windows" : "motion_mac"),
+            "decorative_effects" when state.EffectsReason == AppearanceReason.Contrast => Appearance("contrast"),
+            "decorative_effects" when state.EffectsReason != AppearanceReason.None => Appearance("effects_paused"),
+            "hdr" => state.HdrReason switch
+            {
+                AppearanceReason.SdrDisplay => Appearance("hdr_sdr"),
+                AppearanceReason.Material => Appearance("hdr_material", ("material", Appearance(state.Material == "mica" ? "material_mica" : "material_acrylic"))),
+                AppearanceReason.Battery => Appearance("hdr_battery"),
+                AppearanceReason.EnergySaver => Appearance("hdr_energy_saver"),
+                AppearanceReason.LowPower => Appearance(environment.Windows ? "hdr_energy_saver" : "hdr_low_power"),
+                AppearanceReason.ThermalCritical or AppearanceReason.ThermalSerious => Appearance("hdr_hot"),
+                _ => null
+            },
+            "frame_rate" => Appearance(state.FrameReason switch
+            {
+                AppearanceReason.LowPower => environment.Windows ? "frames_energy_saver" : "frames_low_power",
+                AppearanceReason.EnergySaver => "frames_energy_saver",
+                AppearanceReason.ThermalCritical or AppearanceReason.ThermalSerious => "frames_hot",
+                _ => "frames_now"
+            }, ("rate", state.FrameCeiling.ToString("0.##", CultureInfo.CurrentCulture))),
+            "text_smoothing" when state.TextSmoothingReason == AppearanceReason.Material => Appearance("text_backdrop"),
+            _ => null
+        };
+    }
+
+    private static readonly Lazy<bool> DeviceHasBattery = new(() =>
+    {
+        if (OperatingSystem.IsWindows())
+            return GetSystemPowerStatus(out PowerStatus status) != 0 && (status.Battery & 128) == 0 && status.Battery != 255;
+        if (OperatingSystem.IsMacOS())
+        {
+            nint sources = IOPSCopyPowerSourcesInfo();
+            if (sources == 0)
+                return false;
+            try
+            {
+                nint list = IOPSCopyPowerSourcesList(sources);
+                if (list == 0)
+                    return false;
+                try { return CFArrayGetCount(list) > 0; }
+                finally { CFRelease(list); }
+            }
+            finally { CFRelease(sources); }
+        }
+
+        return OperatingSystem.IsLinux() && Directory.Exists("/sys/class/power_supply") &&
+            Directory.EnumerateDirectories("/sys/class/power_supply", "BAT*").Any();
+    });
+
+    [StructLayout(LayoutKind.Sequential)]
+    private readonly record struct PowerStatus(byte AC, byte Battery, byte Percent, byte Saver, int Life, int FullLife);
+
+    [DllImport("kernel32.dll")]
+    private static extern int GetSystemPowerStatus(out PowerStatus status);
+
+    [DllImport("/System/Library/Frameworks/IOKit.framework/IOKit")]
+    private static extern nint IOPSCopyPowerSourcesInfo();
+
+    [DllImport("/System/Library/Frameworks/IOKit.framework/IOKit")]
+    private static extern nint IOPSCopyPowerSourcesList(nint info);
+
+    [DllImport("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")]
+    private static extern nint CFArrayGetCount(nint array);
+
+    [DllImport("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")]
+    private static extern void CFRelease(nint value);
+
+    /// <summary>Uses a distinct page key for the terminal theme while retaining its file key.</summary>
+    internal sealed class AppearanceTerminalSource(TerminalHost host) : ISettingsSource
+    {
+        private const string ThemeKey = "terminal_theme";
+        private readonly ISettingsSource inner = new TerminalSettingsSource(host, EditorSettingsCatalog.THEME);
+
+        public string Section => inner.Section;
+        public IReadOnlyList<UISetting> Settings => [.. inner.Settings.Select(row => row.Key == "theme" ? ThemeRow(row) : row)];
+        public IRuntimeValue? Get(string key) => inner.Get(Key(key));
+        public IRuntimeValue? Default(string key) => key == ThemeKey ? new StringValue(AppearanceMigration.Match) : inner.Default(key);
+        public bool IsModified(string key) => key == ThemeKey ? host.Settings.ThemeChoice != AppearanceMigration.Match : inner.IsModified(key);
+        public void Set(string key, IRuntimeValue value) => inner.Set(Key(key), value);
+        public void Reset(string key)
+        {
+            if (key == ThemeKey)
+                Set(key, new StringValue(AppearanceMigration.Match));
+            else
+                inner.Reset(key);
+        }
+        public void Press(string key, int which) => inner.Press(Key(key), which);
+
+        private static string Key(string key) => key == ThemeKey ? "theme" : key;
+
+        private static UISetting ThemeRow(UISetting row) => row with
+        {
+            Key = ThemeKey,
+            Title = Appearance("terminal_theme_title"),
+            Help = Appearance("terminal_theme_help"),
+            Keywords = "terminal dusk theme",
+            Advanced = true,
+            Choices = [AppearanceMigration.Match, .. (row.Choices ?? []).Where(choice => choice != AppearanceMigration.Match)],
+            ChoiceLabels = [Appearance("terminal_theme_match"), .. (row.Choices ?? [])
+                .Where(choice => choice != AppearanceMigration.Match).Select(row.LabelOf)]
+        };
+    }
+
     /// <summary>
     /// Wraps a settings source so inline shortcut tokens in setting descriptions, choice help, and placeholders
     /// render with macOS modifier glyphs when <see cref="Keyboard.PrimaryIsCommand"/> is true.

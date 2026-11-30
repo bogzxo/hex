@@ -93,7 +93,7 @@ internal sealed partial class DawnScene
         test.Check("settings scope: the window has a User | Workspace switch, on User, Workspace named after the folder", () =>
             SettingsPage is { } page && userScopeTab is { Selected: true } && workspaceScopeTab is { Selected: false, Enabled: true } tab
             && tab.Label.Contains(Path.GetFileName(folder), StringComparison.Ordinal) && !InWorkspaceScope
-            && page.Settings.Any(setting => setting.Key == "editor_skin"));
+            && page.Settings.Any(setting => setting.Key == "theme"));
         test.Run(() =>
         {
             every = SettingsPage!.Settings.Count;
@@ -106,7 +106,7 @@ internal sealed partial class DawnScene
         test.Wait();
         test.Check("settings scope: clicking Workspace shows only the rows a folder can have", () =>
             InWorkspaceScope && workspaceScopeTab is { Selected: true } && SettingsPage is { } page && page.Settings.Count < every
-            && page.Settings.All(setting => HexSettings.IsWorkspaceKey(setting.Key)) && page.IsRowShown("tab_size") && !page.IsRowShown("editor_skin"));
+            && page.Settings.All(setting => HexSettings.IsWorkspaceKey(setting.Key)) && page.IsRowShown("tab_size") && page.IsRowShown("theme") && !page.IsRowShown("terminal_theme"));
         test.Check("scope: the folder's tab says only what a folder can have is shown", () =>
             ScopeLineShown is { } line && line.Contains(Said("settings_page.workspace_only"), StringComparison.Ordinal));
         test.Run(() =>
@@ -133,7 +133,7 @@ internal sealed partial class DawnScene
         test.Click(() => userScopeTab is { } tab ? chrome.ToWorld(tab.Bounds.Center) : test.Pointer.Position);
         test.Wait();
         test.Check("settings scope: back on User every row is there again", () =>
-            !InWorkspaceScope && userScopeTab is { Selected: true } && SettingsPage is { } page && page.Settings.Count == every && page.IsRowShown("editor_skin"));
+            !InWorkspaceScope && userScopeTab is { Selected: true } && SettingsPage is { } page && page.Settings.Count == every && page.IsRowShown("theme"));
 
         // On User a setting the folder covers is the user's for other folders, the folder's stays in force
         test.Run(() => SettingsPage!.Enter("tab_size", new NumberValue(8.0f)));

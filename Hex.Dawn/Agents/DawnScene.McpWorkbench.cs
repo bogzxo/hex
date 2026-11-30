@@ -282,9 +282,7 @@ internal sealed partial class DawnScene
         "theme" or "theme_mode" or "material" or "motion" or "decorative_effects" or "effect_typing_sparks"
         or "hdr" or "hdr_simulate" or "reduce_on_battery" or "preset" or "presets" or "ui_animation";
 
-    private HexAppearanceState ResolveMcpAppearance() => HexAppearanceState.Resolve(settings, HexAppearanceEnvironment.Current(
-        ThemeAppearance?.IsDark, OsReduceTransparency, OsIncreaseContrast, OsReduceMotion, WindowManager.DisplayColor,
-        Engine.WindowManager.IsFocused, WindowManager.DisplayTiming.RefreshHz, terminals.Settings.ThemeChoice));
+    private HexAppearanceState ResolveMcpAppearance() => HexAppearanceState.Resolve(settings, ReadAppearanceEnvironment());
 
     private static string? AppearanceRenameNote(string key) => AppearanceMigration.RenamedTo(key) is { } to
         ? $"The setting '{key}' was renamed. Use {to}."
@@ -308,10 +306,10 @@ internal sealed partial class DawnScene
                 return true;
             case ("editor_skin", StringValue named):
                 // The old MCP row also took the title of a skin and theme from its choices.
-                var editor = new EditorSource(this, all: true);
-                if (editor.Settings.First(row => row.Key == key).Choices?.Contains(named.Value) != true)
+                var selectedSkin = EditorSkins().Find(choice => choice.Text == named.Value);
+                if (selectedSkin.Skin is null)
                     return false;
-                editor.Set(key, value);
+                UseEditorSkin(selectedSkin.Skin.Name, selectedSkin.Theme, save: true);
                 return true;
             case ("editor_theme", StringValue named):
                 if (Horizon.UI.Skinning.UISkins.Find(settings.EditorSkin)?.Has(named.Value) != true)
@@ -326,22 +324,56 @@ internal sealed partial class DawnScene
                 AppearanceMigration.MapWorkspace(converted, settings);
                 settings.TryApply("presets", converted["presets"]);
                 break;
+            case ("effect_glass", BooleanValue glass):
+                return SetMcpAppearance("material", new StringValue(glass.Value ? "glass" : "solid"));
+            case ("theme_follow_system", BooleanValue follow):
+                return SetMcpAppearance("theme_mode", new StringValue(follow.Value ? "system" : HexSettings.ModeOf(settings.EditorSkin, settings.EditorTheme)));
+            case ("hdr_battery_sdr", BooleanValue battery):
+                return SetMcpAppearance("reduce_on_battery", battery);
+            case ("hdr_mode", StringValue { Value: "auto" or "on" or "off" } hdr):
+                settings.HdrSimulate = hdr.Value == "on";
+                return SetMcpAppearance("hdr", new StringValue(hdr.Value == "off" ? "off" : "auto"));
+            case ("effect_motion", BooleanValue motion):
+                settings.EffectMotion = motion.Value;
+                ApplyEffects();
+                break;
+            case ("effects", StringValue { Value: "none" or "subtle" or "all" } effects):
+                settings.Effects = effects.Value;
+                ApplyEffects();
+                break;
             default:
                 IRuntimeValue? current = settings.ValueOf(key);
-                if (current is null || current.GetType() != value.GetType() ||
-                    AppearanceChoices(key) is { } choices && value is StringValue selected && !choices.Contains(selected.Value))
+                if (!HexSettings.IsKnown(key) || AppearanceRenameNote(key) is not null ||
+                    current is null || current.GetType() != value.GetType() ||
+                    AppearanceChoices(key) is { } choices && value is StringValue selected && !choices.Contains(selected.Value) ||
+                    key == "theme" && value is StringValue namedTheme && !IsAppearanceTheme(namedTheme.Value))
                     return false;
 
                 if (settings.IsOverridden(key))
                     settings.SetUser(key, value);
                 else
                     settings.TryApply(key, value);
+
+                if (key is "theme" or "theme_mode")
+                    ApplyAppearance();
+                else
+                    ApplyEffects();
+                if (key is "hdr" or "hdr_simulate" or "reduce_on_battery")
+                {
+                    hdrHeadroomSettled = false;
+                    Engine.WindowManager?.RequestSmooth();
+                }
                 break;
         }
 
         SaveSettings();
+        RefreshAppearanceSettings();
+        lookPicker?.Refresh();
         return true;
     }
+
+    private static bool IsAppearanceTheme(string theme) =>
+        HexAppearance.Families.Any(family => family.Key == theme) || ThemeCards.MoreThemes().Any(choice => choice.Key == theme);
 
     private IEnumerable<McpToolResult?> SettingsGet(JsonObject arguments)
     {
@@ -417,7 +449,7 @@ internal sealed partial class DawnScene
                 yield break;
             }
 
-            if (McpAppearanceKey(key) || key is "editor_skin" or "editor_theme" or "look" or "looks")
+            if (McpAppearanceKey(key) || rename is not null)
             {
                 IRuntimeValue value = HexJson.ToHidl(arguments["value"]);
                 if (!SetMcpAppearance(key, value))
@@ -477,17 +509,17 @@ internal sealed partial class DawnScene
             {
                 (UIFormKind.Flag, JsonValueKind.True or JsonValueKind.False) => Values.Bool(given!.GetValue<bool>()),
                 (UIFormKind.Number or UIFormKind.Whole, JsonValueKind.Number) => new NumberValue((float)given!.GetValue<double>()),
-                (UIFormKind.Text or UIFormKind.Choice, JsonValueKind.String) => new StringValue(given!.GetValue<string>()),
+                (UIFormKind.Text or UIFormKind.Choice or UIFormKind.Cards, JsonValueKind.String) => new StringValue(given!.GetValue<string>()),
                 _ => null
             };
 
             if (value is null)
             {
-                yield return McpToolResult.Error($"{key} is a {setting.Kind} setting, give it {(setting.Kind switch { UIFormKind.Flag => "true or false", UIFormKind.Number or UIFormKind.Whole => "a number", UIFormKind.Text or UIFormKind.Choice => "a string", _ => "a value hex_settings_set can't make, change it in the settings window" })}.");
+                yield return McpToolResult.Error($"{key} is a {setting.Kind} setting, give it {(setting.Kind switch { UIFormKind.Flag => "true or false", UIFormKind.Number or UIFormKind.Whole => "a number", UIFormKind.Text or UIFormKind.Choice or UIFormKind.Cards => "a string", _ => "a value hex_settings_set can't make, change it in the settings window" })}.");
                 yield break;
             }
 
-            if (setting.Kind == UIFormKind.Choice && setting.Choices is { Length: > 0 } choices && !choices.Contains(((StringValue)value).Value))
+            if (setting.Kind is UIFormKind.Choice or UIFormKind.Cards && setting.Choices is { Length: > 0 } choices && !choices.Contains(((StringValue)value).Value))
             {
                 yield return McpToolResult.Error($"{key} is one of {string.Join(", ", choices)}.");
                 yield break;
