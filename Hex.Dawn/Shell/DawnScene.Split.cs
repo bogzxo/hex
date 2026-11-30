@@ -212,9 +212,10 @@ internal sealed partial class DawnScene
         {
             OnReset = () =>
             {
+                if (!splitSnappedCenter)
+                    PlatformHaptics.Perform(HapticPattern.Alignment);
                 splitShare = 0.5f;
                 splitSnappedCenter = true;
-                PlatformHaptics.Perform(HapticPattern.Alignment);
                 FitSplit();
                 Engine.WindowManager.NoteChange();
             },

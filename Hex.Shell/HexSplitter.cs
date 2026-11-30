@@ -1,5 +1,6 @@
 using System.Numerics;
 
+using Horizon.Platform;
 using Horizon.Rendering;
 using Horizon.UI;
 using Horizon.UI.Components;
@@ -27,6 +28,8 @@ internal sealed class HexSplitter : Panel
     private UIComponent? target, held;
     private UIResize edge;
     private bool customActive, customDragging;
+    private ResizeDetent resizeDetent;
+    private enum ResizeDetent { None, Minimum, Maximum }
     private bool lit;
     private Vector4? restColour;
     private float placedHold, placedHeight;
@@ -183,6 +186,7 @@ internal sealed class HexSplitter : Panel
         {
             held = panel;
             panel.BeginResize(edge, point);
+            resizeDetent = DetentAt(panel);
         }
         else if (customActive)
         {
@@ -194,16 +198,32 @@ internal sealed class HexSplitter : Panel
     // A press that moved the edge was a drag, the next press is a press of its own and not the second of a double click
     protected override void OnPointerDrag(Vector2 point)
     {
-        if (held is not null)
+        if (held is { } panel)
         {
-            if (held.DragResize(point))
+            if (panel.DragResize(point))
                 pressed = 0;
+
+            ResizeDetent detent = DetentAt(panel);
+            if (detent != ResizeDetent.None && detent != resizeDetent)
+                PlatformHaptics.Perform(HapticPattern.Alignment);
+            resizeDetent = detent;
         }
         else if (customDragging)
         {
             pressed = 0;
             OnDrag?.Invoke(point);
         }
+    }
+
+    private ResizeDetent DetentAt(UIComponent panel)
+    {
+        bool horizontal = (edge & UIResize.Horizontal) != 0;
+        float size = horizontal ? panel.Size.X : panel.Size.Y;
+        float min = horizontal ? panel.MinSize.X : panel.MinSize.Y;
+        float max = horizontal ? panel.MaxSize.X : panel.MaxSize.Y;
+        if (size <= MathF.Max(8.0f, min))
+            return ResizeDetent.Minimum;
+        return max > 0.0f && size >= max ? ResizeDetent.Maximum : ResizeDetent.None;
     }
 
     protected override void OnPointerUp(Vector2 point)

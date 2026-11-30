@@ -1,5 +1,6 @@
 using System.Numerics;
 
+using Horizon.Platform;
 using Horizon.Rendering;
 using Horizon.UI;
 using Horizon.UI.Components;
@@ -22,6 +23,7 @@ public sealed class HexDropOverlay : UIComponent
     // Distinguishes internal drags (document proxy icon, tab tear-off) from OS file drags so idle external polling
     // does not clear an active internal drop preview.
     private bool internalActive;
+    private string? target;
 
     /// <summary>What letting go would do, in a few words.</summary>
     public string Text { get; private set; } = string.Empty;
@@ -39,14 +41,8 @@ public sealed class HexDropOverlay : UIComponent
     }
 
     /// <summary>Says what letting go would do and where, shown from now on (for external OS file drags).</summary>
-    public void Show(string text, string icon, UIRect? place)
-    {
-        internalActive = false;
-        Text = text;
-        Icon = icon;
-        Place = place;
-        Visible = text.Length > 0;
-    }
+    public void Show(string text, string icon, UIRect? place, string? targetId = null) =>
+        Preview(text, icon, place, targetId, internalDrag: false);
 
     /// <summary>Nothing held any more (external OS file drag ended; leaves active internal drag previews alone).</summary>
     public void Hide()
@@ -60,13 +56,23 @@ public sealed class HexDropOverlay : UIComponent
     }
 
     /// <summary>Shows a drop preview for an internal drag (document proxy icon or torn-off tab).</summary>
-    public void ShowInternal(string text, string icon, UIRect? place)
+    public void ShowInternal(string text, string icon, UIRect? place) =>
+        Preview(text, icon, place, null, internalDrag: true);
+
+    private void Preview(string text, string icon, UIRect? place, string? targetId, bool internalDrag)
     {
-        internalActive = text.Length > 0;
+        bool visible = text.Length > 0;
+        bool entered = visible && (!Visible || internalActive != internalDrag ||
+            (targetId is not null ? target != targetId : target is not null || Text != text || Icon != icon || Place != place));
+
+        internalActive = visible && internalDrag;
+        target = targetId;
         Text = text;
         Icon = icon;
         Place = place;
-        Visible = internalActive;
+        Visible = visible;
+        if (entered)
+            PlatformHaptics.Perform(HapticPattern.Generic);
     }
 
     /// <summary>Hides an active internal drag preview.</summary>

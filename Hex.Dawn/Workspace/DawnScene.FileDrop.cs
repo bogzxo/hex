@@ -38,7 +38,7 @@ internal sealed partial class DawnScene
         {
             DropPlan plan = PlanFileDrop(held.Paths, held.HasPosition ? held.Position : null);
             dropOverlay ??= chrome.AddComponent(new HexDropOverlay());
-            dropOverlay.Show(plan.Text, plan.Icon, plan.Place);
+            dropOverlay.Show(plan.Text, plan.Icon, plan.Place, plan.Into ?? plan.Icon);
         }
         else if (dropOverlay is { Visible: true })
         {

@@ -1,5 +1,6 @@
 using System.Numerics;
 
+using Horizon.Platform;
 using Horizon.Rendering;
 using Horizon.UI;
 using Horizon.UI.Components;
@@ -15,6 +16,7 @@ internal sealed partial class HexDesigner
 
     // What is being dragged bigger in the canvas, null for nothing
     private UIComponent? resizing;
+    private bool resizeGuideX, resizeGuideY;
 
     /// <summary>
     /// Helper method to let the one thing that is selected be dragged bigger by its edges, the tabs on them are the
@@ -26,13 +28,22 @@ internal sealed partial class HexDesigner
         {
             if (pointer.Down)
             {
-                if (held.DragResize(inLayout, settings.Snap))
+                bool resized = held.DragResize(inLayout, settings.Snap);
+                if (resized)
                 {
                     // The pointer is wherever the zoom put it, the code shouldn't read 318.39996 for it
                     held.Position = Tenths(held.Position);
                     held.Size = Tenths(held.Size);
                     codeDirty = true;
                 }
+
+                // Bounds follow the layout pass, so check the guide even when the pointer has stopped moving.
+                bool snappedX = IsAlignedToGuide(held, horizontal: true, held.ActiveGrip);
+                bool snappedY = IsAlignedToGuide(held, horizontal: false, held.ActiveGrip);
+                if (snappedX && !resizeGuideX || snappedY && !resizeGuideY || resized && settings.Snap > 0.0f)
+                    PlatformHaptics.Perform(HapticPattern.Alignment);
+                resizeGuideX = snappedX;
+                resizeGuideY = snappedY;
             }
             else
             {
@@ -59,6 +70,8 @@ internal sealed partial class HexDesigner
         only!.BeginResize(on, inLayout);
         stage.HighlightLitGrips = on;
         resizing = only;
+        resizeGuideX = IsAlignedToGuide(only, horizontal: true, on);
+        resizeGuideY = IsAlignedToGuide(only, horizontal: false, on);
         return true;
     }
 
