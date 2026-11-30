@@ -13,7 +13,7 @@ internal sealed partial class DawnScene
     {
         var provider = new GestureTestHaptics();
         IPlatformHaptics? previousProvider = null;
-        HapticPolicy previousPolicy = default;
+        string previousPolicy = "snaps";
         long baseline = 0;
         long genericBefore = 0;
 
@@ -27,9 +27,10 @@ internal sealed partial class DawnScene
         {
             CloseSettings();
             previousProvider = PlatformHaptics.Current;
-            previousPolicy = PlatformHaptics.Policy;
+            previousPolicy = settings.Haptics;
             PlatformHaptics.Current = provider;
-            PlatformHaptics.Policy = HapticPolicy.Snaps;
+            settings.Haptics = "snaps";
+            FollowHapticsSetting();
             baseline = PlatformHaptics.PerformedTotal;
         });
         test.Click(SettingsGear);
@@ -40,7 +41,8 @@ internal sealed partial class DawnScene
 
         test.Run(() =>
         {
-            PlatformHaptics.Policy = HapticPolicy.All;
+            settings.Haptics = "all";
+            FollowHapticsSetting();
             genericBefore = PlatformHaptics.PerformedCount(HapticPattern.Generic);
             baseline = PlatformHaptics.PerformedTotal;
         });
@@ -51,7 +53,8 @@ internal sealed partial class DawnScene
         test.Run(() =>
         {
             PlatformHaptics.Current = previousProvider;
-            PlatformHaptics.Policy = previousPolicy;
+            settings.Haptics = previousPolicy;
+            FollowHapticsSetting();
             CloseSettings();
         });
         test.Wait();
