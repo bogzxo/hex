@@ -256,12 +256,8 @@ internal sealed partial class DawnScene
     /// <summary>Every tick: handles Force Click trigger over the active CodeEditor, dismissal, and UISpring motion; zero work when closed.</summary>
     private void UpdateLookUp(float dt)
     {
-        if (Engine.Input.Mouse.ForceClicked && CodeSurfaceInteractive() && code.Module is { } module)
-        {
-            Vector2 point = module.ToLocal(compositor.Pointer.Position);
-            if (code.CodeBounds.Contains(point) && ShowLookUpAt(code.PositionAt(point)))
-                return;
-        }
+        if (Engine.Input?.Mouse.ForceClicked == true && LookUpUnderPointer())
+            return;
 
         if (!lookUpOpen && !lookUpClosing)
             return;
