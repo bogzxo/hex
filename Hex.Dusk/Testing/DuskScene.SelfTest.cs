@@ -342,10 +342,10 @@ internal sealed partial class DuskScene
         test.Wait();
         test.Run(() => Shot("palette"));
         // A title once, Close pane is on two keys and the palette lists it the one time. Not Tab 1 to Tab 9, their keys are enough.
-        // Every look, and laying the backdrop out by hand
-        test.Check("the command palette comes up with every command, and every look", () => chrome.Dialog is { IsOpen: true }
+        // The appearance commands and the backdrop arranger share the same palette.
+        test.Check("the command palette comes up with the terminal and appearance commands", () => chrome.Dialog is { IsOpen: true }
             && Descendants(chrome.Dialog).OfType<ListBox>().First().Items.Length == host.Commands.All.Where(command => !IsTabNumber(command.Name)).Select(command => command.Title).Distinct(StringComparer.OrdinalIgnoreCase).Count()
-                + Hex.Shell.HexLooks.All(new Hex.Core.HexSettings(host.Settings.Path)).Count + 1);
+                + AppearancePaletteChoices().Count() + 1);
         test.Check("menu commands share their semantic icons and keep their shortcuts", () =>
         {
             var list = Descendants(chrome.Dialog!).OfType<ListBox>().First();

@@ -35,12 +35,7 @@ internal sealed partial class DuskScene
             choices.Add(new UIChoice(command.Title, () => Run(name)) { Keys = command.Key, Icon = CommandIcon(command.Name) });
         }
 
-        // Every look there is, Hex's and the user's, a few letters away like everything else (see DuskScene.Looks)
-        foreach (Hex.Shell.HexLook look in Hex.Shell.HexLooks.All(new Hex.Core.HexSettings(host.Settings.Path)))
-        {
-            Hex.Shell.HexLook picked = look;
-            choices.Add(UIChoice.Of(HexText.Get("looks.command", ("name", look.Name)), () => PickLook(picked)) with { Icon = "color-mode" });
-        }
+        choices.AddRange(AppearancePaletteChoices());
 
         // The picture behind the terminals laid out with the mouse, see DuskScene.BackdropArrange
         choices.Add(UIChoice.Of(HexText.Get("settings_palette.arrange_backdrop"), ArrangeBackdrop) with { Icon = "layout" });
