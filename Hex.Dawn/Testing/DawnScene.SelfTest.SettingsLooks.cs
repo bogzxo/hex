@@ -1,3 +1,4 @@
+using Horizon.Core.Platform;
 using Horizon.UI.Components;
 
 using Hex.Shell;
@@ -121,6 +122,7 @@ internal sealed partial class DawnScene
 
         string file = string.Empty;
         HexDocument? before = null;
+        bool OnSettingsFile() => document.Path is { } path && PlatformPaths.Same(path, file);
         test.Run(() =>
         {
             before = document;
@@ -129,12 +131,12 @@ internal sealed partial class DawnScene
             settingsFile = file;
         });
         Pick("File", () => Said("settings_looks.open_file"));
-        test.Wait();
+        test.WaitFor(OnSettingsFile, 3.0f);
         test.Check("settings looks: Open Settings File opens the file in a tab", () =>
-            document.Path is { } path && Path.GetFullPath(path) == Path.GetFullPath(file) && documents.Contains(document) && document.Editor.Text.Contains("code_zoom"));
+            OnSettingsFile() && documents.Contains(document) && document.Editor.Text.Contains("code_zoom"));
         test.Run(() =>
         {
-            if (document.Path is { } path && Path.GetFullPath(path) == Path.GetFullPath(file))
+            if (OnSettingsFile())
                 Close();
             settingsFile = null;
             if (before is not null && documents.Contains(before))

@@ -67,7 +67,7 @@ internal sealed record HexAppearanceEnvironment(
             Windows: windows,
             WindowsBuild: windows ? Environment.OSVersion.Version.Build : 0,
             ReduceTransparency: reduceTransparency || (windows && Environment.GetEnvironmentVariable("HORIZON_WIN_BACKDROP_TRANSPARENCY") == "off"),
-            Contrast: windows && contrast,
+            Contrast: contrast,
             ReduceMotion: reduceMotion,
             OnBattery: PlatformPower.IsOnBattery,
             LowPower: lowPower && !windows,
@@ -163,7 +163,7 @@ internal sealed record HexAppearanceState(
         AppearanceReason frameReason = conserving && frame > powerCeiling ? power : AppearanceReason.None;
 
         return new(family, skin, editor, terminal, light && variant is not null ? "light" : "dark", follows,
-            themeReason, environment.Contrast, settings.Material, material, materialReason, tint, reduced, motionReason,
+            themeReason, environment.Windows && environment.Contrast, settings.Material, material, materialReason, tint, reduced, motionReason,
             reduced ? 0 : settings.AnimationSpeed, reduced ? 0 : settings.CaretGlide, effects, effectsReason,
             effects && settings.EffectCaretGlow, effects && settings.EffectSpotlight, effects && settings.EffectRipples,
             effects && settings.EffectTrail, effects && settings.EffectSparks, effects && settings.EffectTypingSparks,
@@ -189,36 +189,6 @@ internal sealed record HexAppearanceState(
         return $"theme={theme} mode={mode} material={material} motion={motion} effects={(DecorativeEffects ? "on" : "off")}{Status(EffectsReason)} " +
             $"hdr={hdr}{Status(HdrReason)} frame_ceiling={FrameCeiling.ToString("0.##", CultureInfo.InvariantCulture)}{Status(FrameReason)}";
     }
-
-    public string? MaterialStatus(bool windows)
-    {
-        string name = CultureInfo.InvariantCulture.TextInfo.ToTitleCase(ChosenMaterial);
-        return MaterialReason switch
-        {
-            AppearanceReason.Unsupported when ChosenMaterial == "acrylic" => "Acrylic needs Windows 11 22H2 or later.",
-            AppearanceReason.Unsupported => "Drawn solid: this skin does not support translucent surfaces.",
-            AppearanceReason.Contrast => "A Windows contrast theme is on. Hex uses its colours and solid surfaces. Your theme is kept for when it is off.",
-            AppearanceReason.ReduceTransparency when windows => "Drawn solid: Transparency effects are off in Windows Settings, Personalisation, Colours.",
-            AppearanceReason.ReduceTransparency => "Drawn solid: Reduce Transparency is on in System Settings, Accessibility, Display.",
-            AppearanceReason.EnergySaver => $"{name} paused: Energy Saver is on. Hex is drawn solid until it is off.",
-            AppearanceReason.LowPower => $"{name} paused: Low Power Mode is on.",
-            AppearanceReason.ThermalCritical or AppearanceReason.ThermalSerious => $"{name} paused: this Mac is running hot.",
-            AppearanceReason.Inactive => "Acrylic uses a solid tint while the window is inactive.",
-            AppearanceReason.EnvironmentOverride => "The window material is set by HORIZON_WIN_BACKDROP.",
-            _ => null
-        };
-    }
-
-    public string? HdrStatus => HdrReason switch
-    {
-        AppearanceReason.SdrDisplay => "This display is standard range, so HDR is off.",
-        AppearanceReason.Material => Material == "mica" ? "HDR paused: Mica needs a standard-range surface." : "HDR paused: Acrylic needs a standard-range surface.",
-        AppearanceReason.Battery => "HDR paused on battery. Change this in Performance, Power.",
-        AppearanceReason.EnergySaver => "HDR paused: Energy Saver is on.",
-        AppearanceReason.LowPower => "HDR paused: Low Power Mode is on.",
-        AppearanceReason.ThermalCritical or AppearanceReason.ThermalSerious => "HDR paused: this Mac is running hot.",
-        _ => null
-    };
 
     private static string KeyOf(AppearanceReason reason) => reason switch
     {

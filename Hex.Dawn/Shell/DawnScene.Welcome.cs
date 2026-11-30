@@ -32,7 +32,7 @@ internal sealed partial class DawnScene
         private readonly UIComponent icon = made.Get<UIComponent>("icon");
         private readonly Label title = made.Get<Label>("title");
         public readonly StackPanel List = made.Get<StackPanel>("recent");
-        private readonly StackPanel news = made.Get<StackPanel>("news");
+        public readonly StackPanel News = made.Get<StackPanel>("news");
         public readonly Button CommandsButton = made.Get<Button>("commands");
         public readonly Button OpenFolder = made.Get<Button>("open_folder");
         public readonly StackPanel RecentColumn = made.Get<StackPanel>("recent_column");
@@ -142,7 +142,7 @@ internal sealed partial class DawnScene
             }
 
             // What's new, each line wrapped to its column with its button under it
-            foreach (StackPanel line in news.Children.OfType<StackPanel>())
+            foreach (StackPanel line in News.Children.OfType<StackPanel>())
             {
                 foreach (UIComponent part in line.Children)
                 {

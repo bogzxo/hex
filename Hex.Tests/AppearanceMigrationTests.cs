@@ -10,7 +10,8 @@ namespace Hex.Tests;
 
 public class AppearanceMigrationTests
 {
-    private static readonly HexAppearanceEnvironment Windows = new(SystemDark: true, Windows: true, WindowsBuild: 22621);
+    private static readonly HexAppearanceEnvironment Windows = new(SystemDark: true, Windows: true, WindowsBuild: 22621,
+        HdrDisplay: false, DisplayHz: 60);
     private static string Fixtures([CallerFilePath] string source = "") => Path.Combine(Path.GetDirectoryName(source)!, "Goldens");
 
     [Theory]
@@ -50,6 +51,32 @@ public class AppearanceMigrationTests
             _ = new HexSettings(path);
             Assert.Equal(migrated, File.ReadAllBytes(path));
             Assert.Equal(original, File.ReadAllBytes(backup));
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false, 60, ".expected")]
+    [InlineData(false, false, 60, ".expected")]
+    [InlineData(true, true, 120, ".hdr-120.expected")]
+    [InlineData(false, true, 120, ".hdr-120.expected")]
+    public void Legacy_hdr_uses_the_display_capabilities_on_either_platform(bool windows, bool hdr, double refreshHz, string expectation)
+    {
+        string fixture = Path.Combine(Fixtures(), "appearance_v1_hdr");
+        string temp = Directory.CreateTempSubdirectory("hex-appearance-hdr-").FullName;
+        try
+        {
+            string path = Path.Combine(temp, "settings.hor");
+            File.Copy(fixture + ".hor", path);
+            var settings = new HexSettings(path);
+            var facts = new HexAppearanceEnvironment(SystemDark: true, Windows: windows, WindowsBuild: 22621,
+                HdrDisplay: hdr, DisplayHz: refreshHz);
+
+            Assert.True(settings.HdrSimulate);
+            Assert.Equal(File.ReadAllText(fixture + expectation).TrimEnd(), HexAppearanceState.Resolve(settings, facts).Describe());
         }
         finally
         {

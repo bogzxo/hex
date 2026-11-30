@@ -125,9 +125,9 @@ public class AppearanceCatalogTests
 
     [Theory]
     [InlineData(true, "material", "transparency", "ms-settings:colors")]
-    [InlineData(false, "material", "transparency", "x-apple.systempreferences:com.apple.preference.universalaccess?Seeing_Display")]
+    [InlineData(false, "material", "transparency", "x-apple.systempreferences:com.apple.Accessibility-Settings.extension?Seeing_Display")]
     [InlineData(true, "motion", "motion", "ms-settings:easeofaccess-visualeffects")]
-    [InlineData(false, "motion", "motion", "x-apple.systempreferences:com.apple.preference.universalaccess?Seeing_Display")]
+    [InlineData(false, "motion", "motion", "x-apple.systempreferences:com.apple.Accessibility-Settings.extension?Seeing_Display")]
     [InlineData(true, "theme", "contrast", "ms-settings:easeofaccess-highcontrast")]
     [InlineData(true, "frame_rate", "power", "ms-settings:powersleep")]
     [InlineData(false, "hdr", "power", "x-apple.systempreferences:com.apple.Battery-Settings.extension")]
@@ -141,10 +141,47 @@ public class AppearanceCatalogTests
             Contrast: condition == "contrast", LowPower: condition == "power", OnBattery: condition == "battery");
         var settings = new HexSettings(null) { Material = "glass" };
         HexAppearanceState state = HexAppearanceState.Resolve(settings, environment);
-        var target = SettingsPageTexts.SystemSettingsLink(setting, state, windows, mac: !windows);
+        var target = SettingsPageTexts.SystemSettingsLink(setting, state, environment, mac: !windows);
         Assert.Equal(expected, target?.Uri);
         if (target is { } link)
             Assert.False(SettingsPageTexts.Appearance(link.Label).StartsWith('@'));
+    }
+
+    [Theory]
+    [InlineData(true, "A Windows contrast theme is on.", "open_contrast_windows", "ms-settings:easeofaccess-highcontrast")]
+    [InlineData(false, "Increase contrast is on", "open_accessibility_mac", "x-apple.systempreferences:com.apple.Accessibility-Settings.extension?Seeing_Display")]
+    public void Contrast_status_and_presets_offer_the_platform_settings(bool windows, string text, string label, string uri)
+    {
+        var facts = new HexAppearanceEnvironment(Windows: windows, WindowsBuild: 22621, Contrast: true);
+        var settings = new HexSettings(null) { Material = "glass", DecorativeEffects = true };
+        var state = HexAppearanceState.Resolve(settings, facts);
+
+        Assert.Equal(windows, state.SystemColors);
+        Assert.Equal("solid", state.Material);
+        Assert.False(state.DecorativeEffects);
+        Assert.StartsWith(text, SettingsPageTexts.ContrastText(windows, banner: true));
+        Assert.Equal((label, uri), SettingsPageTexts.ContrastLink(windows, mac: !windows));
+        foreach (string key in new[] { "theme", "material", "decorative_effects" })
+        {
+            Assert.StartsWith(text, SettingsPageTexts.AppearanceStatus(key, state, facts));
+            Assert.Equal((label, uri), SettingsPageTexts.SystemSettingsLink(key, state, facts, mac: !windows));
+        }
+    }
+
+    [Fact]
+    public void Mac_motion_uses_its_own_accessibility_pane_when_available()
+    {
+        var facts = new HexAppearanceEnvironment(ReduceMotion: true);
+        var state = HexAppearanceState.Resolve(new HexSettings(null), facts);
+        Assert.Equal(("open_motion_mac", "x-apple.systempreferences:com.apple.Accessibility-Settings.extension?Motion"),
+            SettingsPageTexts.SystemSettingsLink("motion", state, facts, mac: true, separateMacMotionPane: true));
+    }
+
+    [Fact]
+    public void A_saved_windows_material_on_mac_explains_the_platform_limit()
+    {
+        Assert.Equal("Drawn solid: Acrylic is unavailable on this platform.",
+            Status("material", new HexSettings(null) { Material = "acrylic" }, new HexAppearanceEnvironment()));
     }
 
     [Fact]

@@ -19,6 +19,9 @@ namespace Hex.Shell;
 /// </summary>
 public static class SettingsPageTexts
 {
+    private const string MAC_ACCESSIBILITY = "x-apple.systempreferences:com.apple.Accessibility-Settings.extension";
+    private const string MAC_DISPLAY = MAC_ACCESSIBILITY + "?Seeing_Display";
+
     internal static string Appearance(string key, params (string Name, string Value)[] replacements) =>
         HexText.Get("settings_appearance." + key, replacements);
 
@@ -46,7 +49,7 @@ public static class SettingsPageTexts
             if (key == "hdr" && state.HdrReason == AppearanceReason.Battery)
                 return (Appearance("open_hex_power"), () => page.Reveal("reduce_on_battery"));
 
-            return SystemSettingsLink(key, state, facts.Windows, OperatingSystem.IsMacOS()) is { } link
+            return SystemSettingsLink(key, state, facts, OperatingSystem.IsMacOS(), OperatingSystem.IsMacOSVersionAtLeast(26)) is { } link
                 ? (Appearance(link.Label), () => OpenSystemSettings(link.Uri)) : null;
         };
         page.DisabledReasonOf = key => key switch
@@ -124,19 +127,21 @@ public static class SettingsPageTexts
         string material = Appearance("material_" + state.ChosenMaterial);
         return key switch
         {
-            "theme" when state.SystemColors => Appearance("contrast"),
+            "theme" when environment.Contrast => ContrastText(environment.Windows),
             "theme_mode" when state.ThemeReason == AppearanceReason.SingleMode =>
                 Appearance("single_mode", ("theme", ThemeCards.Title(HexSettings.FamilyOf(state.Skin, state.Family)))),
             "theme_mode" when state.FollowsSystem => Appearance(environment.Windows ? "mode_windows" : "mode_mac",
                 ("mode", Appearance("theme_mode_" + state.Mode).ToLowerInvariant())),
-            "material" when state.SystemColors => Appearance("contrast"),
+            "material" when state.SystemColors => ContrastText(environment.Windows),
             "material" => state.MaterialReason switch
             {
+                AppearanceReason.Unsupported when state.ChosenMaterial == "acrylic" && !environment.Windows => Appearance("acrylic_unavailable"),
                 AppearanceReason.Unsupported when state.ChosenMaterial == "acrylic" && !CanUseAcrylic(environment) => Appearance("acrylic_unsupported"),
                 AppearanceReason.Unsupported => Appearance("material_unsupported"),
+                AppearanceReason.Contrast => ContrastText(environment.Windows),
                 AppearanceReason.ReduceTransparency => Appearance(environment.Windows ? "transparency_windows" : "transparency_mac"),
-                AppearanceReason.EnergySaver => Appearance("material_energy_saver", ("material", material)),
-                AppearanceReason.LowPower => Appearance(environment.Windows ? "material_energy_saver" : "material_low_power", ("material", material)),
+                AppearanceReason.EnergySaver or AppearanceReason.LowPower =>
+                    Appearance(environment.Windows ? "material_energy_saver" : "material_low_power", ("material", material)),
                 AppearanceReason.ThermalCritical or AppearanceReason.ThermalSerious =>
                     Appearance(environment.Windows ? "material_hot_windows" : "material_hot_mac", ("material", material)),
                 AppearanceReason.Inactive => Appearance("material_inactive"),
@@ -146,22 +151,22 @@ public static class SettingsPageTexts
             },
             "motion" when state.MotionReason == AppearanceReason.ReduceMotion =>
                 Appearance(environment.Windows ? "motion_windows" : "motion_mac"),
-            "decorative_effects" when state.EffectsReason == AppearanceReason.Contrast => Appearance("contrast"),
+            "decorative_effects" when state.EffectsReason == AppearanceReason.Contrast => ContrastText(environment.Windows),
             "decorative_effects" when state.EffectsReason != AppearanceReason.None => Appearance("effects_paused"),
             "hdr" => state.HdrReason switch
             {
                 AppearanceReason.SdrDisplay => Appearance("hdr_sdr"),
                 AppearanceReason.Material => Appearance("hdr_material", ("material", Appearance(state.Material == "mica" ? "material_mica" : "material_acrylic"))),
                 AppearanceReason.Battery => Appearance("hdr_battery"),
-                AppearanceReason.EnergySaver => Appearance("hdr_energy_saver"),
-                AppearanceReason.LowPower => Appearance(environment.Windows ? "hdr_energy_saver" : "hdr_low_power"),
+                AppearanceReason.EnergySaver or AppearanceReason.LowPower =>
+                    Appearance(environment.Windows ? "hdr_energy_saver" : "hdr_low_power"),
                 AppearanceReason.ThermalCritical or AppearanceReason.ThermalSerious => Appearance("hdr_hot"),
                 _ => null
             },
             "frame_rate" => Appearance(state.FrameReason switch
             {
-                AppearanceReason.LowPower => environment.Windows ? "frames_energy_saver" : "frames_low_power",
-                AppearanceReason.EnergySaver => "frames_energy_saver",
+                AppearanceReason.EnergySaver or AppearanceReason.LowPower =>
+                    environment.Windows ? "frames_energy_saver" : "frames_low_power",
                 AppearanceReason.ThermalCritical or AppearanceReason.ThermalSerious => "frames_hot",
                 _ => "frames_now"
             }, ("rate", state.FrameCeiling.ToString("0.##", CultureInfo.CurrentCulture))),
@@ -170,8 +175,26 @@ public static class SettingsPageTexts
         };
     }
 
-    internal static (string Label, string Uri)? SystemSettingsLink(string key, HexAppearanceState state, bool windows, bool mac)
+    internal static string ContrastText(bool windows, bool banner = false)
     {
+        if (!windows)
+            return Appearance("contrast_mac");
+        return Appearance(banner ? "contrast_banner" : "contrast");
+    }
+
+    internal static (string Label, string Uri)? ContrastLink(bool windows, bool mac)
+    {
+        if (windows)
+            return ("open_contrast_windows", "ms-settings:easeofaccess-highcontrast");
+        if (mac)
+            return ("open_accessibility_mac", MAC_DISPLAY);
+        return null;
+    }
+
+    internal static (string Label, string Uri)? SystemSettingsLink(string key, HexAppearanceState state,
+        HexAppearanceEnvironment environment, bool mac, bool separateMacMotionPane = false)
+    {
+        bool windows = environment.Windows;
         if (key == "theme_mode" && state.FollowsSystem && state.ThemeReason != AppearanceReason.SingleMode)
         {
             if (windows)
@@ -180,16 +203,17 @@ public static class SettingsPageTexts
                 return ("open_appearance_mac", "x-apple.systempreferences:com.apple.Appearance-Settings.extension");
         }
 
-        if (windows && (key is "theme" or "material" && state.SystemColors ||
-            key == "decorative_effects" && state.EffectsReason == AppearanceReason.Contrast))
-            return ("open_contrast_windows", "ms-settings:easeofaccess-highcontrast");
+        if (key == "theme" && environment.Contrast ||
+            key == "material" && (state.SystemColors || state.MaterialReason == AppearanceReason.Contrast) ||
+            key == "decorative_effects" && state.EffectsReason == AppearanceReason.Contrast)
+            return ContrastLink(windows, mac);
 
         if (key == "material" && state.MaterialReason == AppearanceReason.ReduceTransparency)
         {
             if (windows)
                 return ("open_colours_windows", "ms-settings:colors");
             if (mac)
-                return ("open_accessibility_mac", "x-apple.systempreferences:com.apple.preference.universalaccess?Seeing_Display");
+                return ("open_accessibility_mac", MAC_DISPLAY);
         }
 
         if (key == "motion" && state.MotionReason == AppearanceReason.ReduceMotion)
@@ -197,7 +221,7 @@ public static class SettingsPageTexts
             if (windows)
                 return ("open_accessibility_windows", "ms-settings:easeofaccess-visualeffects");
             if (mac)
-                return ("open_accessibility_mac", "x-apple.systempreferences:com.apple.preference.universalaccess?Seeing_Display");
+                return separateMacMotionPane ? ("open_motion_mac", MAC_ACCESSIBILITY + "?Motion") : ("open_accessibility_mac", MAC_DISPLAY);
         }
 
         AppearanceReason reason = key switch
@@ -218,7 +242,7 @@ public static class SettingsPageTexts
         return null;
     }
 
-    private static void OpenSystemSettings(string uri)
+    internal static void OpenSystemSettings(string uri)
     {
         try
         {

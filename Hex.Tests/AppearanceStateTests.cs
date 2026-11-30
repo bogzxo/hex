@@ -50,10 +50,12 @@ public class AppearanceStateTests
     public void Material_wins_on_hdr_and_inactive_acrylic_keeps_its_sdr_surface()
     {
         var settings = new HexSettings(null) { Material = "acrylic", TextSmoothing = "subpixel" };
-        var active = HexAppearanceState.Resolve(settings, Windows with { HdrDisplay = true });
+        var facts = Windows with { HdrDisplay = true };
+        var active = HexAppearanceState.Resolve(settings, facts);
         Assert.Equal("acrylic", active.Material);
         Assert.Equal(AppearanceReason.Material, active.HdrReason);
-        Assert.Equal("HDR paused: Acrylic needs a standard-range surface.", active.HdrStatus);
+        Assert.Equal("HDR paused: Acrylic needs a standard-range surface.",
+            SettingsPageTexts.AppearanceStatus("hdr", active, facts));
         Assert.Equal("grayscale", active.TextSmoothing);
         Assert.Equal(AppearanceReason.Material, active.TextSmoothingReason);
 
@@ -125,11 +127,13 @@ public class AppearanceStateTests
     public void Reduced_transparency_pauses_glass_on_both_desktop_platforms(bool windows)
     {
         var settings = new HexSettings(null) { Material = "glass" };
-        var state = HexAppearanceState.Resolve(settings, new HexAppearanceEnvironment(Windows: windows, ReduceTransparency: true));
+        var facts = new HexAppearanceEnvironment(Windows: windows, ReduceTransparency: true);
+        var state = HexAppearanceState.Resolve(settings, facts);
         Assert.Equal("solid", state.Material);
         Assert.Equal(AppearanceReason.ReduceTransparency, state.MaterialReason);
         Assert.Contains("chosen glass; reduce_transparency", state.Describe());
-        Assert.Contains(windows ? "Transparency effects are off" : "Reduce Transparency is on", state.MaterialStatus(windows));
+        Assert.Contains(windows ? "Transparency effects are off" : "Reduce Transparency is on",
+            SettingsPageTexts.AppearanceStatus("material", state, facts));
         Assert.Equal("glass", settings.Material);
     }
 
@@ -142,9 +146,10 @@ public class AppearanceStateTests
         Assert.Equal(AppearanceReason.None, serious.FrameReason);
         Assert.Equal(30, serious.FrameCeiling);
 
-        var saver = HexAppearanceState.Resolve(settings, Windows with { EnergySaver = true });
+        var saverFacts = Windows with { EnergySaver = true };
+        var saver = HexAppearanceState.Resolve(settings, saverFacts);
         Assert.Equal(AppearanceReason.EnergySaver, saver.MaterialReason);
-        Assert.Contains("Energy Saver is on", saver.MaterialStatus(windows: true));
+        Assert.Contains("Energy Saver is on", SettingsPageTexts.AppearanceStatus("material", saver, saverFacts));
 
         var glass = HexAppearanceState.Resolve(settings, Windows with { LowPower = true, PauseGlassInLowPower = false });
         Assert.Equal("glass", glass.Material);

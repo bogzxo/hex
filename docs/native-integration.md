@@ -234,3 +234,13 @@ The Windows Debug build, managed `osx-arm64` cross-build and Release NativeAOT `
 | Windows `appearance-stress` | 800 | 0 | 0 |
 
 The Hex skips were the Pyright integration and the Git directory-alias test. Every Hex build and unit-test command set `HorizonRoot` to the scratch engine checkout. The old engine was checked out at that same path for the old NativeAOT build.
+
+## macOS appearance follow-up
+
+Increase Contrast now reaches the shared appearance resolver on macOS. Hex keeps the selected palette, draws Solid and pauses decorative effects. Appearance rows and Presets offer the appropriate accessibility link for each platform. On macOS the contrast and Reduce Transparency links open Accessibility Display. Reduce Motion opens its own pane on macOS 26 and later. [Apple Accessibility Display guide](https://support.apple.com/en-euro/guide/mac-help/unac089/27/mac/27) · [Apple Accessibility Motion guide](https://support.apple.com/en-au/guide/mac-help/mchla3c4f1da/27/mac/27)
+
+The original migration goldens use a synthetic Windows SDR display at 60 Hz. The HDR fixture requests real HDR when the display supports it and simulated HDR on SDR. The new 120 Hz HDR golden covers the observed Mac result, and the same fixture tests both display profiles on both platforms.
+
+The two failing Mac assertion names remain unconfirmed. The source review identified a fixed delay before checking the applied Graphite skin, an exact path-string comparison after opening the settings file, and a What's New assertion that assumed the current release always had entries and matched buttons across the whole welcome page. The updated checks wait for the selected skin and document, compare paths using the platform comparer, and inspect the actual release's news column. The report's locked-screen pacing, screenshots, text-input and gesture results need an unlocked Mac run.
+
+The Windows Debug and managed `osx-arm64` builds passed. Horizon.Tests passed 3,098 checks. Hex.Tests passed 3,704 with two skips, including 114 passing appearance tests in the focused run. The Windows settings, UX and layout selftests passed 561 checks. A scratch Windows instance showed the contrast text and action in Presets, Theme and Material.

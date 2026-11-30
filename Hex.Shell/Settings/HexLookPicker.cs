@@ -28,7 +28,7 @@ internal sealed class HexLookPicker : StackPanel
     private readonly IHexLookOwner owner;
     private readonly PresetGrid chips;
     private readonly Label contrast;
-    private readonly Button update, delete;
+    private readonly Button contrastAction, update, delete;
     private List<HexLook> presets = [];
     private string? current;
     private string? last;
@@ -117,6 +117,14 @@ internal sealed class HexLookPicker : StackPanel
             Pivot = Origin.Left,
             Wrap = true
         });
+        contrastAction = Add(new Button
+        {
+            Style = "button_flat",
+            Align = Origin.Left,
+            Anchor = Origin.Left,
+            Pivot = Origin.Left,
+            Animated = false
+        });
         chips = Add(new PresetGrid(page) { Anchor = Origin.Left, Pivot = Origin.Left, Spacing = 6 });
         var actions = Add(new PresetGrid(page) { Anchor = Origin.Left, Pivot = Origin.Left, Spacing = 6 });
         actions.Add(new Button { Label = SettingsPageTexts.Appearance("preset_save"), Animated = false, OnPressed = AskName });
@@ -154,8 +162,16 @@ internal sealed class HexLookPicker : StackPanel
         last = presets.Find(preset => !preset.BuiltIn && preset.Name == settings.Preset)?.Name;
         update.Visible = last is not null && current != last;
         delete.Visible = last is not null;
-        contrast.Text = SettingsPageTexts.Appearance("contrast_banner");
-        contrast.Visible = owner.AppearanceEnvironment.Contrast;
+        HexAppearanceEnvironment environment = owner.AppearanceEnvironment;
+        contrast.Text = SettingsPageTexts.ContrastText(environment.Windows, banner: true);
+        contrast.Visible = environment.Contrast;
+        var target = environment.Contrast ? SettingsPageTexts.ContrastLink(environment.Windows, OperatingSystem.IsMacOS()) : null;
+        contrastAction.Visible = target.HasValue;
+        if (target is { } link)
+        {
+            contrastAction.Label = SettingsPageTexts.Appearance(link.Label);
+            contrastAction.OnPressed = () => SettingsPageTexts.OpenSystemSettings(link.Uri);
+        }
         foreach (PresetChip chip in chips.Children.OfType<PresetChip>())
         {
             HexLook preset = presets.First(item => item.Name == chip.Name);

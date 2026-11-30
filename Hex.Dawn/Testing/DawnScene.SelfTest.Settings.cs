@@ -300,7 +300,8 @@ internal sealed partial class DawnScene
             modeBefore = settings.ThemeMode;
             SettingsPage!.Enter("theme", new StringValue("graphite"));
         });
-        test.Settle(0.3f);
+        test.WaitFor(() => compositor.Skin?.Theme == "graphite", 3.0f);
+        test.Wait();
         test.Check("settings: the editor takes the selected theme family and keeps its mode", () =>
             settings.Theme == "graphite" && settings.ThemeMode == modeBefore && compositor.Skin?.Theme == "graphite");
         test.Check("settings: the theme row offers the other families and skins through More", () =>
