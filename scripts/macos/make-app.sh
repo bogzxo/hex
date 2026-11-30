@@ -192,6 +192,13 @@ cp -R "$stage/code/." "$app/Contents/MacOS/"
 cp -R "$stage/resources/." "$app/Contents/Resources/"
 chmod +x "$app/Contents/MacOS/Hex"
 
+# Bundled launch agents are resources covered by the app's signature.
+for plist in "$here"/bundle/LaunchAgents/*.plist; do
+    [ -f "$plist" ] || continue
+    mkdir -p "$app/Contents/Library/LaunchAgents"
+    cp "$plist" "$app/Contents/Library/LaunchAgents/"
+done
+
 # The icon: the PNG Hex has, as the sizes an .icns holds
 png="$app/Contents/Resources/Assets/hex_icon.png"
 [ "$channel" = "dev" ] && png="$app/Contents/Resources/Assets/hex_icon_dev.png"
