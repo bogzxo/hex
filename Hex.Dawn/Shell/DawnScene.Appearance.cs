@@ -12,12 +12,18 @@ namespace Hex.Dawn;
 // on the next tick. Self-tests stay deterministic by ignoring ambient OS accessibility overrides.
 internal sealed partial class DawnScene
 {
-    // The system's, null on everything but a Mac and while the editor is under test
+    // The host's appearance where available. Windows registers a provider through PlatformAppearance.
     private IPlatformAppearance? systemAppearance;
 
     // Set by the platform's thread when the system changed, taken by the editor's
-    private volatile bool appearanceChanged;
+    private int appearanceChanged;
     private bool platformAppearanceHooked;
+    private Hex.Shell.HexAppearance.ContrastColors? windowsContrast;
+
+    private IPlatformAppearance? ThemeAppearance => options.SelfTest ? null : systemAppearance ??
+        (OperatingSystem.IsWindows() && PlatformAppearance.IsSupported ? PlatformAppearance.Current : null);
+
+    private bool WindowsHighContrast => OperatingSystem.IsWindows() && OsIncreaseContrast;
 
     /// <summary>Whether OS accessibility requests reduced motion (disabled during self-tests for determinism).</summary>
     private bool OsReduceMotion => !options.SelfTest && (systemAppearance?.ReduceMotion == true || PlatformAppearance.ReduceMotion);
@@ -47,7 +53,7 @@ internal sealed partial class DawnScene
 
     /// <summary>The theme the editor is drawn in for the one picked: the same, or its other half in the system's mode while following it (explicit look or theme picks turn following off).</summary>
     private string ThemeShown(string skin, string theme) =>
-        systemAppearance is { } system ? Hex.Shell.HexAppearance.ThemeFor(settings.ThemeFollowSystem, system.IsDark, skin, theme) : theme;
+        Hex.Shell.HexAppearance.ThemeFor(settings.ThemeFollowSystem, ThemeAppearance?.IsDark, skin, theme);
 
     /// <summary>Every tick, OS appearance and accessibility traits are taken once available and applied on change.</summary>
     private void UpdateAppearance()
@@ -56,26 +62,26 @@ internal sealed partial class DawnScene
         {
             platformAppearanceHooked = true;
             PlatformAppearance.Changed += OnPlatformAppearanceChanged;
-            appearanceChanged = true;
+            Interlocked.Exchange(ref appearanceChanged, 1);
         }
 
-        if (systemAppearance is null && OperatingSystem.IsMacOS() && !options.SelfTest && Engine.WindowManager.Host.Appearance is { } found)
+        if (systemAppearance is null && (OperatingSystem.IsMacOS() || OperatingSystem.IsWindows()) &&
+            !options.SelfTest && Engine.WindowManager.Host.Appearance is { } found)
         {
             systemAppearance = found;
             found.Changed += OnPlatformAppearanceChanged;
-            appearanceChanged = true;
+            Interlocked.Exchange(ref appearanceChanged, 1);
         }
 
-        if (!appearanceChanged)
+        if (Interlocked.Exchange(ref appearanceChanged, 0) == 0)
             return;
 
-        appearanceChanged = false;
         ApplyAppearance();
     }
 
     private void OnPlatformAppearanceChanged()
     {
-        appearanceChanged = true;
+        Interlocked.Exchange(ref appearanceChanged, 1);
         Engine.WindowManager?.Wake();
     }
 
@@ -86,11 +92,25 @@ internal sealed partial class DawnScene
             UIDrawList.Motion = !OsReduceMotion;
 
         if (systemAppearance?.Accent is { } accent)
-            UIPalette.SystemAccent = new Vector4(accent.R, accent.G, accent.B, 1.0f);
+            UISkin.SetSystemAccent(new Vector4(accent.R, accent.G, accent.B, 1.0f));
         else if (!options.SelfTest && PlatformAppearance.Accent is { } platformAccent)
-            UIPalette.SystemAccent = new Vector4(platformAccent.R, platformAccent.G, platformAccent.B, 1.0f);
+            UISkin.SetSystemAccent(new Vector4(platformAccent.R, platformAccent.G, platformAccent.B, 1.0f));
 
-        UseEditorSkin(settings.EditorSkin, settings.EditorTheme, save: false);
+        if (OperatingSystem.IsWindows())
+        {
+            var contrast = WindowsHighContrast ? Hex.Shell.HexAppearance.ReadContrastColors() : (Hex.Shell.HexAppearance.ContrastColors?)null;
+            if (windowsContrast != contrast)
+            {
+                windowsContrast = contrast;
+                if (contrast is { } colors)
+                    compositor.SetPaletteSkin(TOOL_SKIN_DIRECTORY, TOOL_SKIN, colors.Apply);
+                else
+                    compositor.SetPaletteSkin(TOOL_SKIN_DIRECTORY, TOOL_SKIN, null);
+            }
+        }
+
+        if (!WindowsHighContrast)
+            UseEditorSkin(settings.EditorSkin, settings.EditorTheme, save: false);
         ApplyEffects();
     }
 
@@ -104,6 +124,7 @@ internal sealed partial class DawnScene
     /// <summary>Unsubscribes platform appearance listeners when the scene is disposed.</summary>
     private void DisposeAppearance()
     {
+        compositor.DisposePaletteSkins();
         if (platformAppearanceHooked)
         {
             platformAppearanceHooked = false;
