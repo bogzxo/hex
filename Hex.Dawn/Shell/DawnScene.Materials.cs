@@ -85,7 +85,8 @@ internal sealed partial class DawnScene
             docTabs.Glassy = glassy && !square;
 
         // Respect OS Low Power Mode and battery saver by pausing or softening ambient glow bloom layers
-        if (Horizon.Platform.PlatformPower.IsLowPowerMode)
+        if (Horizon.Platform.PlatformPower.IsLowPowerMode
+            || Horizon.Platform.PlatformPower.Thermal >= Horizon.Platform.ThermalLevel.Serious)
         {
             glow.Veil = shape.Window;
         }

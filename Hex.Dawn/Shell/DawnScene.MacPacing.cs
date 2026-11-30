@@ -6,8 +6,16 @@ namespace Hex.Dawn;
 
 internal sealed partial class DawnScene
 {
-    private void AddFramePacingCommand() =>
+    private void AddFramePacingCommand()
+    {
+        Engine.WindowManager.ApplicationFrameRateLimit = () => Volatile.Read(ref settings).FrameRate switch
+        {
+            "60" => 60.0,
+            "30" => 30.0,
+            _ => 0.0
+        };
         commands.Add("Help/developer/developer", "Record Frame Pacing (10 s)", RecordFramePacing);
+    }
 
     private void RecordFramePacing()
     {

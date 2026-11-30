@@ -29,7 +29,7 @@ public static partial class DawnProgram
             Mode = RunMode.Application,
             Behaviour = ApplicationBehaviour.All,
             VSync = true,
-            FramesPerSecond = 120.0,
+            FramesPerSecond = WindowManager.LegacyFramePacing ? 120.0 : 0.0,
             UpdatesPerSecond = 120.0
         }
     };

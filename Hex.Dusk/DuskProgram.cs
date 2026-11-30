@@ -128,7 +128,7 @@ public static class DuskProgram
                 WindowSize = size ?? WindowManagerConfiguration.Default1600x900.WindowSize,
                 Maximized = size is null,
                 VSync = true,
-                FramesPerSecond = selfTest && !options.Watch ? 240.0 : 120.0,
+                FramesPerSecond = selfTest && !options.Watch ? 240.0 : WindowManager.LegacyFramePacing ? 120.0 : 0.0,
                 UpdatesPerSecond = selfTest && !options.Watch ? 240.0 : 120.0
             }
         });

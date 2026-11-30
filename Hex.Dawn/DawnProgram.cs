@@ -221,7 +221,7 @@ public static partial class DawnProgram
                 Maximized = size is null,
                 StartHidden = background,
                 VSync = true,
-                FramesPerSecond = selfTest && !options.Watch ? 240.0 : 120.0,
+                FramesPerSecond = selfTest && !options.Watch ? 240.0 : WindowManager.LegacyFramePacing ? 120.0 : 0.0,
                 UpdatesPerSecond = selfTest && !options.Watch && !nativeShortcuts ? 240.0 : 120.0
             }
         });
