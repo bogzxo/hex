@@ -92,38 +92,43 @@ internal sealed partial class HexSettings
     public bool MacNativeMenu = true;
 
     /// <summary>
-    /// Whether the editor follows the system's light or dark appearance (a Mac's) and its accent colour, see
-    /// HexAppearance. On by default on a Mac and off elsewhere (<see cref="ThemeFollowSystemDefault"/>), and a settings file
-    /// that was there before the key existed has it written as off once (<see cref="PinFollowSystem"/>), so what a person already
-    /// has is never changed under them. An explicit look or theme pick turns this off so the chosen theme takes effect.
+    /// Whether the editor follows the system's light or dark appearance (a Mac's, Windows 11's) and its accent colour, see
+    /// HexAppearance. On by default where <see cref="FollowsSystemByDefault"/> and off elsewhere, and a settings file that
+    /// was there before the key existed has it written as off once (<see cref="PinFollowSystem"/>), so what a person
+    /// already has is never changed under them. An explicit look or theme pick turns this off so the chosen theme takes effect.
     /// </summary>
-    public bool ThemeFollowSystem = ThemeFollowSystemDefault(OperatingSystem.IsMacOS());
+    public bool ThemeFollowSystem = ThemeFollowSystemDefault(FollowsSystemByDefault);
 
-    /// <summary>The default of following the system: on for a Mac, off anywhere else.</summary>
-    public static bool ThemeFollowSystemDefault(bool mac) => mac;
+    /// <summary>Whether this system follows its own appearance unless told otherwise: a Mac, and Windows 11 (build 22000 on).</summary>
+    public static bool FollowsSystemByDefault => OperatingSystem.IsMacOS() || OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
+
+    /// <summary>The default of following the system: on for a system that follows by default (<see cref="FollowsSystemByDefault"/>), off anywhere else.</summary>
+    public static bool ThemeFollowSystemDefault(bool follows) => follows;
 
     /// <summary>
-    /// Whether following the system has to be written as off into a settings file: on a Mac, for a file that is there, when
-    /// it was not decided before (<paramref name="decided"/>, a marker kept beside the file). A file that is not there is a new
-    /// install and keeps the default, and nothing anywhere else has a default to keep off.
+    /// Whether following the system has to be written as off into a settings file: on a system that follows by default,
+    /// for a file that is there, when it was not decided before (<paramref name="decided"/>, a marker kept beside the
+    /// file). A file that is not there is a new install and keeps the default, and nothing anywhere else has a default to
+    /// keep off.
     /// </summary>
-    public static bool ThemeFollowNeedsPin(bool mac, bool fileExists, bool decided) => mac && fileExists && !decided;
+    public static bool ThemeFollowNeedsPin(bool follows, bool fileExists, bool decided) => follows && fileExists && !decided;
 
     /// <summary>
-    /// Once, before the settings are read: a Mac's settings file that existed before the key did gets it written as off, so
-    /// an install that was there stays as it was. Either way it is decided then, and a marker beside the file says so, since a
-    /// file that keeps only what differs from the defaults can't (a fresh install's has no key either).
+    /// Once, before the settings are read: a settings file of a system that follows by default that existed before the
+    /// key did gets it written as off, so an install that was there stays as it was. Either way it is decided then, and a
+    /// marker beside the file says so, since a file that keeps only what differs from the defaults can't (a fresh
+    /// install's has no key either).
     /// </summary>
     public static void PinFollowSystem(string path, string? old = null)
     {
         string marker = path + ".appearance";
         try
         {
-            bool mac = OperatingSystem.IsMacOS();
-            if (!mac || File.Exists(marker))
+            bool follows = FollowsSystemByDefault;
+            if (!follows || File.Exists(marker))
                 return;
 
-            if (ThemeFollowNeedsPin(mac, File.Exists(path) || old is not null && File.Exists(old), File.Exists(marker)))
+            if (ThemeFollowNeedsPin(follows, File.Exists(path) || old is not null && File.Exists(old), File.Exists(marker)))
             {
                 var pinned = new HexSettings(path, old) { ThemeFollowSystem = false };
                 if (pinned.Save() is not null)
@@ -211,6 +216,69 @@ internal sealed partial class HexSettings
         Choice("hdr_mode", settings => settings.HdrMode, (settings, value) => settings.HdrMode = value, HdrModes),
         Number("hdr_headroom_cap", settings => settings.HdrHeadroomCap, (settings, value) => settings.HdrHeadroomCap = value, LEAST_HDR_HEADROOM_CAP, MOST_HDR_HEADROOM_CAP),
         Flag("hdr_battery_sdr", settings => settings.HdrBatterySdr, (settings, value) => settings.HdrBatterySdr = value)
+    ];
+
+    /// <summary>
+    /// Which haptic pulses a trackpad gives: none, the snaps and detents (a split grip reaching its centre, a guide lining up),
+    /// or every one. The engine's PlatformHaptics.Policy follows it.
+    /// </summary>
+    public string Haptics = "snaps";
+
+    /// <summary>Allowed values for <see cref="Haptics"/>.</summary>
+    public static readonly string[] HapticsChoices = ["off", "snaps", "all"];
+
+    /// <summary>The engine's haptic policy for a <see cref="Haptics"/> value, the snaps for anything it doesn't know.</summary>
+    public static Horizon.Platform.HapticPolicy HapticPolicyOf(string value) => value switch
+    {
+        "off" => Horizon.Platform.HapticPolicy.Off,
+        "all" => Horizon.Platform.HapticPolicy.All,
+        _ => Horizon.Platform.HapticPolicy.Snaps
+    };
+
+    /// <summary>The most frames a second Hex draws: as many as the display shows, or held to 60 or 30.</summary>
+    public string FrameRate = "display";
+
+    /// <summary>Allowed values for <see cref="FrameRate"/>.</summary>
+    public static readonly string[] FrameRates = ["display", "60", "30"];
+
+    /// <summary>Whether a task or build finishing while Hex isn't the app in front posts a system notification.</summary>
+    public bool NotifyTaskFinished = true;
+
+    /// <summary>Whether an agent finishing or failing while Hex isn't the app in front posts a system notification.</summary>
+    public bool NotifyAgentFinished = true;
+
+    /// <summary>Whether approving a Link pairing that grants more than viewing asks for Touch ID or Windows Hello first, where there is one.</summary>
+    public bool LinkPairBiometrics = true;
+
+    /// <summary>On a Mac, whether a trackpad's flick keeps scrolling by the system's own momentum rather than Hex's glide.</summary>
+    public bool MacSystemMomentum = true;
+
+    /// <summary>Whether spelling is checked by the system's own spell checker where there is one, rather than Hex's word list.</summary>
+    public bool SpellingSystem = true;
+
+    /// <summary>On Windows, whether the taskbar button shows the progress of a running task or build.</summary>
+    public bool TaskbarProgress = true;
+
+    /// <summary>
+    /// Whether a key is one of the native work's settings above, which the settings window and MCP read and set through
+    /// their rows (<see cref="ValueOf"/>, <see cref="TryApply"/>) rather than a case of their own each.
+    /// </summary>
+    public static bool IsNativeKey(string key) => Array.IndexOf(NativeKeys, key) >= 0;
+
+    private static readonly string[] NativeKeys = [.. NativeRows.Select(row => row.Key)];
+
+    // The settings of the native work on a Mac and on Windows, declared here up front so the packages that read them
+    // share one file of settings (docs/macos-native-plan-2.md, docs/windows-native-plan.md)
+    private static HexSettingRow[] NativeRows =>
+    [
+        Choice("haptics", settings => settings.Haptics, (settings, value) => settings.Haptics = value, HapticsChoices),
+        Choice("frame_rate", settings => settings.FrameRate, (settings, value) => settings.FrameRate = value, FrameRates),
+        Flag("notify_task_finished", settings => settings.NotifyTaskFinished, (settings, value) => settings.NotifyTaskFinished = value),
+        Flag("notify_agent_finished", settings => settings.NotifyAgentFinished, (settings, value) => settings.NotifyAgentFinished = value),
+        Flag("link_pair_biometrics", settings => settings.LinkPairBiometrics, (settings, value) => settings.LinkPairBiometrics = value),
+        Flag("macos_system_momentum", settings => settings.MacSystemMomentum, (settings, value) => settings.MacSystemMomentum = value),
+        Flag("spelling_system", settings => settings.SpellingSystem, (settings, value) => settings.SpellingSystem = value),
+        Flag("taskbar_progress", settings => settings.TaskbarProgress, (settings, value) => settings.TaskbarProgress = value)
     ];
 
     /// <summary>
