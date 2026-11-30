@@ -6,11 +6,16 @@ namespace Hex.Tests;
 public sealed class HexAgentTests
 {
     [Theory]
+    // Explicit attach runs a client. --mcp alone may start a window. Server launches stay in the application.
     [InlineData("--mcp", true)]
     [InlineData("--mcp-connect", true)]
     [InlineData("--mcp-connect --window", true)]
+    [InlineData("--mcp-connect --background --mcp", true)]
     [InlineData("--mcp --window", false)]
     [InlineData("--mcp --selftest", false)]
+    [InlineData("--background", false)]
+    [InlineData("--background --mcp", false)]
+    [InlineData("--mcp --background", false)]
     public void Bridge_mode_is_explicit_and_does_not_depend_on_stdin(string command, bool expected) =>
         Assert.Equal(expected, McpBridge.IsBridgeMode(command.Split(' ')));
 

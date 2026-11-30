@@ -20,7 +20,7 @@ internal static partial class McpBridge
     private const int CONNECT_MS = 5_000;
 
     internal static bool IsBridgeMode(string[] args) => args.Contains("--mcp-connect")
-        || (args.Contains("--mcp") && !args.Contains("--window") && !args.Contains("--selftest"));
+        || (args.Contains("--mcp") && !args.Contains("--window") && !args.Contains("--selftest") && !args.Contains("--background"));
 
     /// <summary>The bridge, until the client or Hex goes. 0 when it went cleanly, 1 when it never got to Hex.</summary>
     public static int Run(string[] args, string program)
