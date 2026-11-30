@@ -48,6 +48,7 @@ internal sealed partial class DawnScene
     /// <summary>Initializes macOS native ecosystem integrations (URL router, status item, notifications, Services, Continuity Camera, Finder tags, Handoff, CoreSpotlight).</summary>
     internal void InitMacNative()
     {
+        InitWorkActivity();
         if (macNativeInitialized)
             return;
 
@@ -99,6 +100,7 @@ internal sealed partial class DawnScene
     /// </summary>
     internal void UpdateMacNative(float dt)
     {
+        UpdateWorkActivity();
         FollowHapticsSetting();
         UpdateMacNotify(dt);
         if (OperatingSystem.IsMacOS())
@@ -137,6 +139,7 @@ internal sealed partial class DawnScene
     /// <summary>Tears down macOS native ecosystem integrations cleanly on scene disposal.</summary>
     internal void DisposeMacNative()
     {
+        DisposeWorkActivity();
         if (!macNativeInitialized)
             return;
 

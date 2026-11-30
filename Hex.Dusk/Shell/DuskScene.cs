@@ -274,6 +274,7 @@ internal sealed partial class DuskScene : Scene
         if (!Engine.WindowManager.IsMinimized && compositor.Skin is { } worn && !top.Bounds.IsEmpty)
             frame.UpdateHorizon(chrome.Root, worn, top.Bounds.Height, chrome.Root.Bounds.Width, Hex.Shell.HexHorizonState.Idle, null, effectGlass);
         host.Update(dt);
+        UpdateWorkActivity();
         UpdateSession(dt);
 
         base.UpdateState(dt);
@@ -293,6 +294,7 @@ internal sealed partial class DuskScene : Scene
 
     protected override void DisposeOther()
     {
+        DisposeWorkActivity();
         instance?.Dispose();
         host.Dispose();
         panel.Dispose();

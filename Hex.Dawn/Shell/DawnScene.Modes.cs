@@ -68,6 +68,7 @@ internal sealed partial class DawnScene
             PublishAgentStatuses();
         }
         RunMcpCalls(behind: true);
+        SampleWorkActivity(offscreen: true);
 
         // A self test that went over to Dusk goes on there, to see what goes on behind it and to come back. Only with Dusk
         // really on screen, a step of the test taking this step by hand would have run itself again inside itself
