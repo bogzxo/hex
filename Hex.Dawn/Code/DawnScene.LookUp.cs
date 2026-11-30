@@ -134,16 +134,18 @@ internal sealed partial class DawnScene
     }
 
     /// <summary>Opens the macOS Look Up popover anchored near the active editor caret.</summary>
-    internal void ShowLookUp()
+    internal void ShowLookUp() => ShowLookUpAt(null);
+
+    private bool ShowLookUpAt(UITextPosition? pointerAt)
     {
         if (LayoutTools || !document.IsText)
-            return;
+            return false;
 
         CodeEditor editor = document.Editor;
         UITextDocument textDoc = editor.Document;
-        UITextPosition caret = textDoc.Caret;
+        UITextPosition caret = pointerAt ?? textDoc.Caret;
         if (caret.Line < 0 || caret.Line >= textDoc.LineCount)
-            return;
+            return false;
 
         string line = textDoc.LineAt(caret.Line);
         bool foundColor = TryExtractHexColorAtColumn(line, caret.Column, out LookUpColorMatch colorMatch);
@@ -157,9 +159,13 @@ internal sealed partial class DawnScene
 
         if (!foundColor && string.IsNullOrWhiteSpace(word))
         {
-            Say("Nothing to look up at caret.");
-            return;
+            if (pointerAt is null)
+                Say("Nothing to look up at caret.");
+            return false;
         }
+
+        if (pointerAt is not null && caret != textDoc.Caret)
+            textDoc.Select(caret, caret);
 
         EnsureLookUpCard();
         lookUpFocusBefore = compositor.Focus;
@@ -208,6 +214,7 @@ internal sealed partial class DawnScene
         ApplyLookUpMotion();
         PlatformHaptics.Perform(HapticPattern.Generic);
         Engine.WindowManager?.RequestSmooth();
+        return true;
     }
 
     /// <summary>Closes the Look Up popover synchronously and plays a crisp spring exit when motion is enabled.</summary>
@@ -242,12 +249,11 @@ internal sealed partial class DawnScene
     /// <summary>Every tick: handles Force Click trigger over the active CodeEditor, dismissal, and UISpring motion; zero work when closed.</summary>
     private void UpdateLookUp(float dt)
     {
-        if (!options.SelfTest
-            && Engine.Input?.Mouse.ForceClicked == true
-            && CodeSurfaceInteractive())
+        if (Engine.Input.Mouse.ForceClicked && CodeSurfaceInteractive() && code.Module is { } module)
         {
-            ShowLookUp();
-            return;
+            Vector2 point = module.ToLocal(compositor.Pointer.Position);
+            if (code.CodeBounds.Contains(point) && ShowLookUpAt(code.PositionAt(point)))
+                return;
         }
 
         if (!lookUpOpen && !lookUpClosing)
