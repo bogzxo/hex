@@ -1,4 +1,7 @@
+#nullable enable
+
 using System.Numerics;
+using System.Text.Json.Nodes;
 
 using Horizon.Input;
 using Horizon.Platform;
@@ -72,8 +75,36 @@ internal sealed partial class DawnScene
         test.Settle(0.15f);
         test.Release(() => aligned);
         test.Check("gestures: re-entering the designer guide taps once", () => taps.Alignment == 2);
+
+        Task<McpToolResult>? drag = null;
+        Task<McpToolResult>? counts = null;
+        long expectedAlignment = 0;
+        test.Settle(0.10f);
         test.Run(() =>
         {
+            JsonObject WindowPoint(Vector2 point)
+            {
+                Vector2 window = camera.WorldToScreen(point);
+                return new JsonObject { ["x"] = (double)window.X, ["y"] = (double)window.Y };
+            }
+
+            expectedAlignment = PlatformHaptics.PerformedCount(HapticPattern.Alignment) + 1;
+            drag = McpTools.Call("hex_drag",
+                new JsonObject { ["points"] = new JsonArray(WindowPoint(aligned), WindowPoint(away), WindowPoint(aligned)) },
+                CancellationToken.None);
+        });
+        test.WaitFor(() => drag?.IsCompleted == true, 5.0f);
+        test.Run(() => counts = McpTools.Call("hex_haptics", [], CancellationToken.None));
+        test.WaitFor(() => counts?.IsCompleted == true, 5.0f);
+        test.Check("gestures: an MCP designer drag registers one alignment pulse", () =>
+            drag is { IsCompletedSuccessfully: true, Result.IsError: false } &&
+            counts is { IsCompletedSuccessfully: true, Result.IsError: false } &&
+            counts.Result.Content[0]?["text"]?.GetValue<string>().Split('\n').Contains($"Alignment {expectedAlignment}") == true &&
+            taps.Alignment == 3);
+
+        test.Run(() =>
+        {
+            agentPointerMade?.Release();
             PlatformHaptics.Current = before;
             settings.Snap = originalSnap;
             if (document.Path == path)

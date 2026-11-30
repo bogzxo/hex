@@ -419,4 +419,4 @@ Function bodies use `Natives.Action/Function` over `args.Text/Number/Bool/Object
 
 ### Trackpad diagnostics
 
-`hex_haptics {}` reads the per-process Generic, Alignment and LevelChange counts. `hex_drag` takes `points`, an array of window-pixel `{x, y}` pairs, and holds the synthetic left button through that path. Snap feedback is the default. Use `hex_settings_set` with the `haptics` key to switch policies during a session. The `macos_system_momentum` setting is read when the process starts.
+`hex_haptics {}` reads the per-process Generic, Alignment and LevelChange counts. `hex_drag` takes `points`, an array of window-pixel `{x, y}` pairs, and holds the synthetic left button through that path. Snap feedback is the default. Use `hex_settings_set` with the `haptics` key to switch policies during a session. The `macos_system_momentum` setting is read when the process starts. Precise two-finger scrolling pans the Design canvas. Authored controls in Design view are selectable layout objects. Test slider detents in a running layout or in Settings.
