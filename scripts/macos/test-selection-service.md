@@ -6,7 +6,7 @@ Build `Hex.app` from the two `native/p6-system` worktrees. Run from the Hex work
 
 ```bash
 export MSBUILDDISABLENODEREUSE=1
-test_root="$(mktemp -d /tmp/hex-p6-selection.XXXXXX)"
+test_root="$(mktemp -d /private/tmp/hex-p6-selection.XXXXXX)"
 HORIZON_ROOT="$engine" scripts/macos/make-app.sh --arch arm64 --out "$test_root/out" -- -nr:false
 app="$test_root/out/Hex.app"
 work="$test_root/work"
