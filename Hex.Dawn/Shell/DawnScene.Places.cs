@@ -377,7 +377,8 @@ internal sealed partial class DawnScene
 
     private void UpdateSwipeOverlayVisual(bool back, float bandedPull, bool armed)
     {
-        if (bandedPull <= 0.25f || !codeScroll.VisibleInHierarchy || codeScroll.Bounds.IsEmpty)
+        UIComponent surface = imageView.VisibleInHierarchy ? imageView : codeScroll;
+        if (bandedPull <= 0.25f || !surface.VisibleInHierarchy || surface.Bounds.IsEmpty)
         {
             swipePeekOverlay?.Hide();
             return;
@@ -389,7 +390,7 @@ internal sealed partial class DawnScene
 
         swipePeekOverlay ??= chrome.AddComponent(new SwipePeekOverlay());
         swipePeekOverlay.Glass = compositor.PopupGlass;
-        swipePeekOverlay.Configure(chrome.Root.Bounds, codeScroll.Bounds, back, progress, armed, label);
+        swipePeekOverlay.Configure(chrome.Root.Bounds, surface.Bounds, back, progress, armed, label);
     }
 
     private string ResolveSwipeTargetLabel(bool back)
