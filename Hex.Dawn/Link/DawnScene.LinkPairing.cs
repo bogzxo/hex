@@ -17,6 +17,7 @@ internal sealed partial class DawnScene
     // The switches of the dialog up, the line that says why it ended and when it closes by itself after that
     private ToggleButton? linkPairView, linkPairSteer, linkPairEdit, linkPairPredict, linkPairPorts, linkPairAi;
     private Label? linkPairEnded;
+    private LinkPairingAsk? linkPairAwaitingPeer;
     private long linkPairCloseAt;
 
     /// <summary>The code as it's read out, three digits, a gap, three digits.</summary>
@@ -94,11 +95,13 @@ internal sealed partial class DawnScene
         linkPairAi = toggles[5];
         linkPairEnded = body.Add(new Label { Text = string.Empty, Wrap = true, Size = new Vector2(wide, 0), Align = Origin.TopLeft, Anchor = Origin.Left, Visible = false });
         dialog.Buttons[0].Enabled = ask.CanApprove(ask.InitialRights);
-        WireLinkPairingApproval(dialog, ask, () => LinkPairTicked, () => settings.LinkPairBiometrics,
-            PlatformBiometrics.Current, PostLink, granted =>
+        WireLinkPairingApproval(dialog, linkPairEnded, ask, () => LinkPairTicked, () => settings.LinkPairBiometrics,
+            PlatformBiometrics.Current, PostLink, (granted, authenticated) =>
             {
                 if (ask.ShareOnJoin && (granted & HexLinkRights.View) != 0)
                     linkShareAfterPairing = ask.Other.Id;
+                if (authenticated)
+                    linkPairAwaitingPeer = ask;
                 linkDirty = true;
             });
         dialog.Closed += () =>
@@ -106,14 +109,16 @@ internal sealed partial class DawnScene
             linkDirty = true;
             if (linkPairingDialog == dialog)
                 linkPairingDialog = null;
+            if (linkPairAwaitingPeer == ask)
+                linkPairAwaitingPeer = null;
         };
 
         // The pairing ending without this side's answer said in the dialog, then it closes
         ask.Ended.Register(() => PostLink(() => LinkPairingEndedThere(dialog)));
     }
 
-    internal static void WireLinkPairingApproval(UIDialog dialog, LinkPairingAsk ask, Func<HexLinkRights> rights,
-        Func<bool> biometricsEnabled, IPlatformBiometrics biometrics, Action<Action> post, Action<HexLinkRights> paired)
+    internal static void WireLinkPairingApproval(UIDialog dialog, Label waitingStatus, LinkPairingAsk ask, Func<HexLinkRights> rights,
+        Func<bool> biometricsEnabled, IPlatformBiometrics biometrics, Action<Action> post, Action<HexLinkRights, bool> paired)
     {
         CancellationTokenSource? pending = null;
         dialog.Closed += () =>
@@ -138,7 +143,7 @@ internal sealed partial class DawnScene
 
             if ((granted & ~HexLinkRights.View) == 0 || !biometricsEnabled() || !biometrics.IsAvailable)
             {
-                Approve(granted);
+                Approve(granted, authenticated: false);
                 return;
             }
 
@@ -149,25 +154,36 @@ internal sealed partial class DawnScene
             _ = Authenticate(granted, pending);
         };
 
-        void Approve(HexLinkRights granted)
+        void Approve(HexLinkRights granted, bool authenticated)
         {
-            paired(granted);
+            if (authenticated)
+            {
+                waitingStatus.Text = UIRichText.Literal(Said("link.pair_auth_waiting"));
+                waitingStatus.Visible = true;
+            }
+
+            paired(granted, authenticated);
             ask.Decide(granted);
-            dialog.Close();
+            if (!authenticated)
+                dialog.Close();
         }
 
         async Task Authenticate(HexLinkRights granted, CancellationTokenSource attempt)
         {
             CancellationToken cancellation = attempt.Token;
-            bool verified;
+            BiometricAuthenticationResult result;
             try
             {
-                verified = await biometrics.AuthenticateAsync("Approve expanded access for this Hex Link pairing", cancellation)
+                result = await biometrics.AuthenticateWithResultAsync("Approve expanded access for this Hex Link pairing", cancellation)
                     .WaitAsync(cancellation).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                result = BiometricAuthenticationResult.Cancelled;
             }
             catch (Exception)
             {
-                verified = false;
+                result = BiometricAuthenticationResult.Failed;
             }
 
             if (cancellation.IsCancellationRequested)
@@ -182,9 +198,9 @@ internal sealed partial class DawnScene
                 if (!dialog.IsOpen || ask.IsDecided || ask.Ended.IsCancellationRequested)
                     return;
 
-                if (verified)
+                if (result == BiometricAuthenticationResult.Succeeded)
                 {
-                    Approve(granted);
+                    Approve(granted, authenticated: true);
                     return;
                 }
 
@@ -194,6 +210,20 @@ internal sealed partial class DawnScene
             });
         }
     }
+
+    internal static bool CloseLinkPairingAfterPeerDecision(UIDialog? dialog, LinkPairingAsk waiting, HexLinkPairResult result)
+    {
+        if (dialog is not { IsOpen: true } || !result.DecisionToken.CanBeCanceled || result.DecisionToken != waiting.Ended)
+            return false;
+
+        dialog.Close();
+        return true;
+    }
+
+    internal static string LinkPairResultNotice(HexLinkPairResult result, string device) =>
+        result.Paired
+            ? Said("link.paired", ("device", device), ("granted", LinkRightsSaid(result.Granted)))
+            : Said("link.pair_failed", ("device", device), ("why", LinkPairReasonSaid(result.Reason)));
 
     // A pairing that ended while its dialog was up: why, in the dialog, its buttons let go of, closed a moment later
     private void LinkPairingEndedThere(UIDialog dialog)
@@ -225,6 +255,7 @@ internal sealed partial class DawnScene
         if (linkPairingDialog is { IsOpen: true } open)
             open.Close();
         linkPairingDialog = null;
+        linkPairAwaitingPeer = null;
         linkPairView = linkPairSteer = linkPairEdit = linkPairPredict = linkPairPorts = linkPairAi = null;
         linkPairEnded = null;
         linkPairCloseAt = 0;
