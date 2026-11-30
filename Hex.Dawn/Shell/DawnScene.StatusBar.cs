@@ -211,7 +211,7 @@ internal sealed partial class DawnScene
             if (caretShown != (caret.Line, caret.Column, selected, code.Document.Version))
             {
                 caretShown = (caret.Line, caret.Column, selected, code.Document.Version);
-                caretItem.Text = Said("status_bar.caret", ("line", (caret.Line + 1).ToString()), ("column", (caret.Column + 1).ToString()));
+                caretItem.Text = Said("status_bar.caret", ("line", (caret.Line + 1).ToString()), ("column", (code.Document.GraphemeColumn(caret) + 1).ToString()));
                 selectionItem.Text = selected > 0 ? Said("status_bar.selection", ("count", selected.ToString())) : string.Empty;
             }
 
