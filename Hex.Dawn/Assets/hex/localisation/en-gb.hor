@@ -2654,7 +2654,7 @@ let strings = {
         performance_battery_note_title: "Battery use",
         performance_battery_note_help: "The features on this page make the GPU and the processor do more work. On a laptop, tablet or other portable device running on its battery, they drain it faster.",
         caret_glide_title: "Caret glide time",
-        caret_glide_help: "How long the caret glides, in seconds; 0 makes it immediate. Smooth caret and interface animations must be on. Dusk's cursor has its own duration in Terminal settings.",
+        caret_glide_help: "How long the caret glides, in seconds. A duration of 0 or reduced motion makes the caret move immediately. Dusk's cursor has its own duration in Terminal settings.",
         backdrop_title: "Background picture",
         backdrop_help: "Whether a picture is drawn behind the code, in the bottom right corner of the editor.",
         backdrop_terminal_title: "Behind the terminals",

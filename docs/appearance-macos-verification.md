@@ -20,7 +20,7 @@ dotnet test "$HEX_ROOT/Hex.Tests/Hex.Tests.csproj" "-p:HorizonRoot=$HORIZON_ROOT
 
 hex="$HEX_ROOT/Hex/bin/Debug/net11.0/osx-arm64/Hex"
 "$hex" --window --size 1600x900 --selftest settings ux layout menus gestures --exit
-"$hex" --dusk --window --size 1600x900 --selftest settings looks effects --exit
+"$hex" --dusk --window --size 1600x900 --selftest looks effects palette --exit
 ```
 
 Use a fresh profile for each self-test. Record passed, failed and skipped counts. Keep the failing check names. Finish with `dotnet build-server shutdown` and close the scratch processes.
@@ -34,7 +34,7 @@ Use a fresh profile for each self-test. Record passed, failed and skipped counts
 
 ## Automated runtime and settings checks
 
-Drive a scratch instance through MCP. Use `hex_settings_get appearance_now`, `hex_run_command`, `hex_ui_tree` and `hex_screenshot`. Start a fresh process for every injected environment state. Capture Dawn, switch to Dusk and capture Dusk. Keep the platform report and logs with the captures.
+Drive a scratch instance through MCP. Use `hex_settings_get appearance_now`, `hex_run_command`, `hex_ui_tree` and `hex_screenshot`. Start a fresh process for every injected environment state. Capture Dawn, then switch to Dusk from the face selector. Capture Dusk and save its platform report before the next Dawn MCP call switches back to Dawn. For the Dusk settings capture, set `DUSK_SELFTEST_SHOTS` to a scratch folder and run the Dusk `looks` self-test.
 
 | State | Expected result |
 | --- | --- |
@@ -49,6 +49,8 @@ Drive a scratch instance through MCP. Use `hex_settings_get appearance_now`, `he
 
 Open Appearance in each face. Check section order from Presets through Background picture. Confirm the Mac-only haptics, system momentum and menu rows. Confirm there are no Acrylic, Mica or taskbar-progress choices. Check the first matching row for `acrylic`, `glass`, `dark mode`, `hdr`, `blur`, `look`, `fps` and `haptic`. Acrylic must remain unavailable on Mac, even when its search keyword finds Material. Check that visible titles and help are localised.
 
+Use the Material Advanced disclosure to switch between Fluid, Frosted and Custom. Adjust each slider and check its preview and the matching style. With the terminal theme set explicitly, change the editor theme and verify the terminal keeps its own palette.
+
 Apply Fluid Glass, click Undo and compare `appearance_now` with the initial value. Save a custom preset, restart, apply it and compare again. Apply Visual Studio and check its font, C# colours and keys, then Undo. Reset the Appearance part and compare to a fresh profile. At 100%, 150% and 200% interface size, and at 900 × 600, capture the page and verify the controls and labels fit.
 
 For pacing, use the same 25,000-line text file, 1280 × 800 window, same refresh rate and same power state for the baseline and candidate. With Solid and the caret focused, let MCP and startup work settle before triggering **Record Frame Pacing (10 s)**. Keep the trace from `~/Library/Logs/Hex/frame-pacing.txt`. Compare the per-second motion holders and idle frames. Repeat with the same scroll workload for Solid, Fluid and Frosted. Record p95, misses and the display rate. With `HORIZON_LOG_LOOPS=0.5`, compare GPU time on samples that repainted the UI. Copy the trace after each run.
@@ -57,6 +59,5 @@ For pacing, use the same 25,000-line text file, 1280 × 800 window, same refresh
 
 - On a real XDR display and on SDR, check that the HDR status bar chip, `appearance_now` and the `[EDR]` log agree. Compare the plugged-in and battery states and record the available refresh rates.
 - Activate the fake-state status links to verify System Settings opens Appearance, Accessibility → Display and Battery. Close System Settings after checking the destination.
-- On a Force Touch trackpad, set haptics to Off, drag a split grip and confirm the haptic counter stays at zero. Use the Snaps setting as a positive control.
+- On a Force Touch trackpad, set haptics to Off and read `hex_haptics` before and after dragging a split grip through a snap point. Generic, Alignment and LevelChange must stay at zero. Use the Snaps setting as a positive control.
 - Read the before and after migration screenshots at full size. Check Fluid and Frosted blur against readable text, and review the 200% and 900 × 600 captures for clipping.
-
