@@ -1,8 +1,14 @@
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
+using Hex.Core;
+
+using Horizon.Core.Platform;
+using Horizon.Core.Threading;
 using Horizon.Platform;
+using Horizon.UI.Components;
 using Horizon.UI.Skinning;
 
 namespace Hex.Shell;
@@ -40,6 +46,81 @@ internal static partial class HexAppearance
             return userTheme == "solstice_day" ? "solstice" : "dark";
 
         return userTheme is "solstice" or "graphite" ? "solstice_day" : "light";
+    }
+
+    internal readonly record struct ThemeFamily(string Key, string Title);
+
+    public static IReadOnlyList<ThemeFamily> Families { get; } =
+    [
+        new("solstice", "Solstice"),
+        new("graphite", "Graphite"),
+        new("fluent", "Fluent"),
+        new("classic", "Classic"),
+        new("horizon", "Horizon"),
+        new("midnight", "Midnight"),
+        new("slate", "Slate"),
+        new("sunset", "Sunset"),
+        new("visual_studio", "Visual Studio")
+    ];
+
+    private static HexSettings? activeSettings;
+    private static SimulationContext? terminalContext;
+    private static string? appliedTerminalPalette;
+    private static int terminalUpdatePending;
+
+    // Hex.Settings is also used for offline tests and previews. Bind only the running application's settings.
+#pragma warning disable CA2255
+    [ModuleInitializer]
+    internal static void ObserveTerminalAppearance()
+    {
+        HexSettings.AppearanceLoaded += TrackSettings;
+        HexSettings.ThemeChanged += settings =>
+        {
+            if (ReferenceEquals(settings, Volatile.Read(ref activeSettings)))
+                QueueTerminalPalette();
+        };
+        PlatformAppearance.Changed += QueueTerminalPalette;
+    }
+#pragma warning restore CA2255
+
+    private static void TrackSettings(HexSettings settings, bool primary)
+    {
+        if (!primary && !(Volatile.Read(ref activeSettings)?.FilePath is { } path &&
+            settings.FilePath is { } other && PlatformPaths.Same(path, other)))
+            return;
+
+        Volatile.Write(ref activeSettings, settings);
+        if (SynchronizationContext.Current is SimulationContext context)
+            Volatile.Write(ref terminalContext, context);
+
+        TerminalSettings.MatchTheme ??= MatchedTerminalPalette;
+        QueueTerminalPalette();
+    }
+
+    private static string? MatchedTerminalPalette()
+    {
+        if (Volatile.Read(ref activeSettings) is not { } settings)
+            return null;
+
+        bool? dark = PlatformAppearance.IsSupported ? PlatformAppearance.IsDark : null;
+        return HexAppearanceState.Resolve(settings, new HexAppearanceEnvironment(SystemDark: dark)).TerminalTheme;
+    }
+
+    private static void QueueTerminalPalette()
+    {
+        if (Volatile.Read(ref terminalContext) is not { } context || Interlocked.Exchange(ref terminalUpdatePending, 1) != 0)
+            return;
+
+        context.Post(static _ =>
+        {
+            Volatile.Write(ref terminalUpdatePending, 0);
+            string? palette = MatchedTerminalPalette();
+            if (palette == appliedTerminalPalette)
+                return;
+
+            appliedTerminalPalette = palette;
+            TerminalSettings.MatchThemeChanged();
+        }, null);
     }
 
     internal static PlatformFrameAppearance FrameFor(bool dark, Vector4 surface, Vector4 border, bool highContrast)

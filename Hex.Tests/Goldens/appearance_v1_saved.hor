@@ -1,0 +1,10 @@
+let settings = {
+  editor: {
+    look: "Quiet",
+    looks: {
+      "Quiet": { effect_glass: false, effects: "none", mystery_option: "keep" },
+      "Lift": { editor_skin: "flat", editor_theme: "solstice_day", terminal_theme: "solstice_day_dusk", effect_glass: true, glass_blur: 12 },
+    },
+    future_setting: 27,
+  },
+};

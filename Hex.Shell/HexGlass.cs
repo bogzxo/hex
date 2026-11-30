@@ -14,6 +14,16 @@ public static class HexGlass
     /// <summary>What the sliders come as, clear liquid glass with a strong meniscus lens.</summary>
     public static readonly float BLUR = UIGlass.Clear.Blur, CLARITY = UIGlass.Clear.Clarity, BEND = UIGlass.Clear.Bend;
 
+    public const float FROSTED_BLUR = 40.0f, FROSTED_CLARITY = 0.38f, FROSTED_BEND = 0.0f;
+
+    public static string Style(float blur, float clarity, float bend) =>
+        Is(blur, clarity, bend, BLUR, CLARITY, BEND) ? "fluid" :
+        Is(blur, clarity, bend, FROSTED_BLUR, FROSTED_CLARITY, FROSTED_BEND) ? "frosted" : "custom";
+
+    private static bool Is(float blur, float clarity, float bend, float styleBlur, float styleClarity, float styleBend) =>
+        MathF.Abs(blur - styleBlur) <= 0.002f && MathF.Abs(clarity - styleClarity) <= 0.002f &&
+        MathF.Abs(bend - styleBend) <= 0.002f;
+
     /// <summary>The glass of the dialogs, menus, dropdowns, tooltips and the palette, the sliders as they are.</summary>
     public static UIGlass Popup(float blur, float clarity, float bend) => UIGlass.Lens(blur, clarity, bend);
 
