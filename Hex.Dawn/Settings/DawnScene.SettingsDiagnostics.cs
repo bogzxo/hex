@@ -117,7 +117,7 @@ internal sealed partial class DawnScene
 
     private static HashSet<string> EditorKeys => editorKeys ??= new HashSet<string>(
         HexSettings.Usual.Keys.Concat(EditorSettingsCatalog.Settings.Select(row => row.Key)).Concat(EditorSettingsCatalog.Text.Select(row => row.Key))
-            .Append("extension_settings"), StringComparer.Ordinal);
+            .Append("extension_settings").Append(AppearanceMigration.VersionKey), StringComparer.Ordinal);
 
     // The editor's settings that are an object of texts by text, a row of pairs
     private static readonly HashSet<string> PairsKeys = [.. EditorSettingsCatalog.Settings.Concat(EditorSettingsCatalog.Text).Where(row => row.Kind == UIFormKind.Pairs).Select(row => row.Key)];

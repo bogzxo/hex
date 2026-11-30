@@ -58,6 +58,23 @@ public class AppearanceMigrationTests
     }
 
     [Fact]
+    public void Opening_migrated_settings_does_not_report_the_version_as_an_unknown_key()
+    {
+        string temp = Directory.CreateTempSubdirectory("hex-appearance-diagnostics-").FullName;
+        try
+        {
+            string path = Path.Combine(temp, "settings.hor");
+            File.Copy(Path.Combine(Fixtures(), "appearance_v1_default.hor"), path);
+            _ = new HexSettings(path);
+            Assert.Empty(Hex.Dawn.DawnScene.SettingsProblemsIn(path, File.ReadAllText(path), folder: false));
+        }
+        finally
+        {
+            Directory.Delete(temp, recursive: true);
+        }
+    }
+
+    [Fact]
     public void Pinning_keeps_the_existing_palette_without_overwriting_an_explicit_follow_choice()
     {
         var editor = new Dictionary<string, IRuntimeValue> { ["editor_theme"] = new StringValue("solstice_day") };
