@@ -30,17 +30,10 @@ internal sealed partial class DawnScene
         for (int i = 0; i < sessions.Count; i++)
         {
             HexAgentChat chat = sessions[i].Chat;
-            long ended = chat.Ended;
-            if (chat.Running || ended < startedFinishedNotifications || notifiedAgentTurns.GetValueOrDefault(chat.Id) == ended)
-                continue;
-
-            notifiedAgentTurns[chat.Id] = ended;
-            if (post && !chat.Stopped)
+            if (FinishedNotifications.RecordAgentEnd(chat, startedFinishedNotifications, notifiedAgentTurns)
+                && post && !chat.Stopped)
             {
-                string id = FormattableString.Invariant($"hex-agent-finished-{Environment.ProcessId}-{chat.Id}-{ended}");
-                PlatformNotifications.Post(new PlatformNotificationRequest(id,
-                    chat.Failed ? "Hex Agent Failed" : "Hex Agent Finished", chat.Shown,
-                    Group: FinishedNotifications.Group(CurrentNativeWorkspace), Body: string.Empty));
+                FinishedNotifications.PostAgent(PlatformNotifications.Current, chat, CurrentNativeWorkspace);
             }
         }
     }
@@ -58,11 +51,8 @@ internal sealed partial class DawnScene
 
         string? workspace = CurrentNativeWorkspace;
         string message = code == 0 ? string.Empty : Said("terminal_page.task_ended", ("code", code.ToString(CultureInfo.InvariantCulture)));
-        PlatformNotifications.Post(new PlatformNotificationRequest(
-            "hex-task-finished-" + Guid.NewGuid().ToString("N"),
-            code == 0 ? "Hex Task Finished" : "Hex Task Failed",
-            workspace is null ? string.Empty : explorer.workspace.Name,
-            message, Group: FinishedNotifications.Group(workspace)));
+        FinishedNotifications.PostTask(PlatformNotifications.Current, code, workspace,
+            workspace is null ? string.Empty : explorer.workspace.Name, message);
     }
 }
 
@@ -71,4 +61,28 @@ internal static class FinishedNotifications
     internal static bool ShouldPost(bool supported, bool focused, bool enabled) => supported && !focused && enabled;
 
     internal static string Group(string? workspace) => workspace is null ? "hex" : "workspace:" + workspace;
+
+    internal static bool RecordAgentEnd(HexAgentChat chat, long started, Dictionary<int, long> observed)
+    {
+        long ended = chat.Ended;
+        if (chat.Running || ended < started || observed.GetValueOrDefault(chat.Id) == ended)
+            return false;
+        observed[chat.Id] = ended;
+        return true;
+    }
+
+    internal static void PostAgent(IPlatformNotifications transport, HexAgentChat chat, string? workspace)
+    {
+        string id = FormattableString.Invariant($"hex-agent-finished-{Environment.ProcessId}-{chat.Id}-{chat.Ended}");
+        transport.Post(new PlatformNotificationRequest(id,
+            chat.Failed ? "Hex Agent Failed" : "Hex Agent Finished", chat.Shown,
+            Group: Group(workspace), Body: string.Empty));
+    }
+
+    internal static void PostTask(IPlatformNotifications transport, int code, string? workspace, string workspaceName, string message) =>
+        transport.Post(new PlatformNotificationRequest(
+            "hex-task-finished-" + Guid.NewGuid().ToString("N"),
+            code == 0 ? "Hex Task Finished" : "Hex Task Failed",
+            workspaceName,
+            message, Group: Group(workspace)));
 }
