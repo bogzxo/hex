@@ -1,3 +1,4 @@
+using Hex.Shell;
 using Horizon.Platform;
 using Horizon.UI.Components;
 
@@ -9,6 +10,18 @@ namespace Hex.Tests;
 /// </summary>
 public sealed class MacMenuTests
 {
+    [Theory]
+    [InlineData(true, true, false, false, false)]
+    [InlineData(true, true, true, false, true)]
+    [InlineData(true, false, false, false, true)]
+    [InlineData(true, false, true, false, true)]
+    [InlineData(false, true, false, false, true)]
+    [InlineData(false, true, true, false, true)]
+    [InlineData(true, true, false, true, true)]
+    public void TheInWindowMenuFollowsFullscreenAndTheNativeMenuSetting(
+        bool isMac, bool nativeMenu, bool fullScreen, bool selfTest, bool visible) =>
+        Assert.Equal(visible, HexMacMenu.ShowInWindowMenu(isMac, nativeMenu, fullScreen, selfTest));
+
     private const ulong Shift = MacKeyEquivalents.Shift, Control = MacKeyEquivalents.Control, Option = MacKeyEquivalents.Option, Command = MacKeyEquivalents.Command;
 
     public static TheoryData<string, string, ulong> Keys => new()

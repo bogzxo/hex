@@ -5,8 +5,8 @@ using Horizon.UI.Components;
 
 namespace Hex.Dawn;
 
-// On a Mac the menus are in the menu bar along the top of the screen, as in every Mac program, and not in the window's title
-// bar. The bar is the system's (the engine's IPlatformMenuBar, which only a Mac's desktop host has) and a mirror of the
+// On a Mac the menus can be in the menu bar along the top of the screen. In fullscreen the window's menu strip is shown too.
+// The bar is the system's (the engine's IPlatformMenuBar, which only a Mac's desktop host has) and a mirror of the
 // menus the commands put together: it shows their items, their keys and their state as a menu opens, and a click with the
 // mouse is queued here to be done on the editor's own thread. The keys stay Hex's own (UICommands.Keys), the menu only
 // shows them and never answers one, so chords, the user's own keys and keys that mean something else while typing go on
@@ -25,7 +25,7 @@ internal sealed partial class DawnScene
     // Which of the menus were on the bar as it was last told, a bit for each
     private ulong nativeMenusShown;
 
-    /// <summary>Whether the menus are in the system's menu bar, and so left out of the window.</summary>
+    /// <summary>Whether the system's menu bar includes the editor's menus.</summary>
     private bool MacMenuIsNative => nativeMenuBar is not null && settings.MacNativeMenu;
 
     /// <summary>Puts the menus in the system's menu bar. Once the editor's menus are made.</summary>
@@ -60,10 +60,8 @@ internal sealed partial class DawnScene
         if (nativeMenuBar is not { } bar)
             return;
 
-        // Off, the bar is only the application's menu and the Window menu, the window has its own menus
+        // With native menus off, the system bar only has the application's own menu and the Window menu.
         bool native = settings.MacNativeMenu;
-        menu.Visible = Hex.Shell.HexMacMenu.ShowInWindowMenu(OperatingSystem.IsMacOS(), native, options.SelfTest);
-
         nativeMenus = MacMenus(native);
         nativeMenusShown = ~0ul;
         bar.SetMenus(nativeMenus);
@@ -174,6 +172,13 @@ internal sealed partial class DawnScene
         // first tick that has it (a property read a tick until then, nothing after)
         if (nativeMenuBar is null && OperatingSystem.IsMacOS() && !options.SelfTest && Engine.WindowManager.Host.MenuBar is not null)
             BuildMacMenu();
+
+        if (nativeMenuBar is not null || testNativeMenuVisibility)
+        {
+            bool fullScreen = Engine.WindowManager.Host.Window?.IsFullscreen == true;
+            menu.Visible = Hex.Shell.HexMacMenu.ShowInWindowMenu(
+                isMac: true, settings.MacNativeMenu, fullScreen, selfTest: options.SelfTest && !testNativeMenuVisibility);
+        }
 
         if (nativeMenuBar is not { } bar)
             return;
