@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.InteropServices;
 
@@ -7,6 +8,7 @@ using Horizon.Core;
 using Horizon.Platform;
 using Horizon.HIDL.Runtime;
 using Horizon.Input;
+using Horizon.Logging;
 using Horizon.UI.Components;
 
 namespace Hex.Shell;
@@ -36,6 +38,16 @@ public static class SettingsPageTexts
 
             HexAppearanceEnvironment facts = environment();
             return AppearanceStatus(key, HexAppearanceState.Resolve(settings(), facts), facts);
+        };
+        page.StatusActionOf = key =>
+        {
+            HexAppearanceEnvironment facts = environment();
+            HexAppearanceState state = HexAppearanceState.Resolve(settings(), facts);
+            if (key == "hdr" && state.HdrReason == AppearanceReason.Battery)
+                return (Appearance("open_hex_power"), () => page.Reveal("reduce_on_battery"));
+
+            return SystemSettingsLink(key, state, facts.Windows, OperatingSystem.IsMacOS()) is { } link
+                ? (Appearance(link.Label), () => OpenSystemSettings(link.Uri)) : null;
         };
         page.DisabledReasonOf = key => key switch
         {
@@ -156,6 +168,66 @@ public static class SettingsPageTexts
             "text_smoothing" when state.TextSmoothingReason == AppearanceReason.Material => Appearance("text_backdrop"),
             _ => null
         };
+    }
+
+    internal static (string Label, string Uri)? SystemSettingsLink(string key, HexAppearanceState state, bool windows, bool mac)
+    {
+        if (key == "theme_mode" && state.FollowsSystem && state.ThemeReason != AppearanceReason.SingleMode)
+        {
+            if (windows)
+                return ("open_colours_windows", "ms-settings:colors");
+            if (mac)
+                return ("open_appearance_mac", "x-apple.systempreferences:com.apple.Appearance-Settings.extension");
+        }
+
+        if (windows && (key is "theme" or "material" && state.SystemColors ||
+            key == "decorative_effects" && state.EffectsReason == AppearanceReason.Contrast))
+            return ("open_contrast_windows", "ms-settings:easeofaccess-highcontrast");
+
+        if (key == "material" && state.MaterialReason == AppearanceReason.ReduceTransparency)
+        {
+            if (windows)
+                return ("open_colours_windows", "ms-settings:colors");
+            if (mac)
+                return ("open_accessibility_mac", "x-apple.systempreferences:com.apple.preference.universalaccess?Seeing_Display");
+        }
+
+        if (key == "motion" && state.MotionReason == AppearanceReason.ReduceMotion)
+        {
+            if (windows)
+                return ("open_accessibility_windows", "ms-settings:easeofaccess-visualeffects");
+            if (mac)
+                return ("open_accessibility_mac", "x-apple.systempreferences:com.apple.preference.universalaccess?Seeing_Display");
+        }
+
+        AppearanceReason reason = key switch
+        {
+            "material" => state.MaterialReason,
+            "hdr" => state.HdrReason,
+            "frame_rate" => state.FrameReason,
+            _ => AppearanceReason.None
+        };
+        if (reason is AppearanceReason.LowPower or AppearanceReason.EnergySaver)
+        {
+            if (windows)
+                return ("open_power_windows", "ms-settings:powersleep");
+            if (mac)
+                return ("open_battery_mac", "x-apple.systempreferences:com.apple.Battery-Settings.extension");
+        }
+
+        return null;
+    }
+
+    private static void OpenSystemSettings(string uri)
+    {
+        try
+        {
+            using Process? opened = Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true });
+        }
+        catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            Log.Warning($"[Hex] couldn't open System Settings: {error.Message}");
+        }
     }
 
     private static readonly Lazy<bool> DeviceHasBattery = new(() =>

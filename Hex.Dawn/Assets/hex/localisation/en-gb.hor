@@ -3129,6 +3129,14 @@ let strings = {
     },
 
     settings_appearance: {
+        open_colours_windows: "Open Windows Colours settings",
+        open_appearance_mac: "Open macOS Appearance settings",
+        open_contrast_windows: "Open Windows Contrast themes",
+        open_accessibility_windows: "Open Windows Visual effects",
+        open_accessibility_mac: "Open macOS Accessibility Display",
+        open_power_windows: "Open Windows Power and battery",
+        open_battery_mac: "Open macOS Battery settings",
+        open_hex_power: "Open Hex Power settings",
         appearance_presets_title: "Presets",
         appearance_presets_help: "A preset sets theme, material, motion and effects in one go.",
         theme_title: "Theme",

@@ -110,6 +110,30 @@ public class AppearanceCatalogTests
         Assert.Equal("glass", settings.Material);
     }
 
+    [Theory]
+    [InlineData(true, "material", "transparency", "ms-settings:colors")]
+    [InlineData(false, "material", "transparency", "x-apple.systempreferences:com.apple.preference.universalaccess?Seeing_Display")]
+    [InlineData(true, "motion", "motion", "ms-settings:easeofaccess-visualeffects")]
+    [InlineData(false, "motion", "motion", "x-apple.systempreferences:com.apple.preference.universalaccess?Seeing_Display")]
+    [InlineData(true, "theme", "contrast", "ms-settings:easeofaccess-highcontrast")]
+    [InlineData(true, "frame_rate", "power", "ms-settings:powersleep")]
+    [InlineData(false, "hdr", "power", "x-apple.systempreferences:com.apple.Battery-Settings.extension")]
+    [InlineData(false, "material", "", null)]
+    [InlineData(true, "hdr", "battery", null)]
+    public void Appearance_status_actions_target_the_setting_that_controls_the_override(
+        bool windows, string setting, string condition, string? expected)
+    {
+        var environment = new HexAppearanceEnvironment(Windows: windows, WindowsBuild: 22621, HdrDisplay: true,
+            ReduceTransparency: condition == "transparency", ReduceMotion: condition == "motion",
+            Contrast: condition == "contrast", LowPower: condition == "power", OnBattery: condition == "battery");
+        var settings = new HexSettings(null) { Material = "glass" };
+        HexAppearanceState state = HexAppearanceState.Resolve(settings, environment);
+        var target = SettingsPageTexts.SystemSettingsLink(setting, state, windows, mac: !windows);
+        Assert.Equal(expected, target?.Uri);
+        if (target is { } link)
+            Assert.False(SettingsPageTexts.Appearance(link.Label).StartsWith('@'));
+    }
+
     [Fact]
     public void Preset_undo_restores_appearance_and_the_visual_studio_changes()
     {
