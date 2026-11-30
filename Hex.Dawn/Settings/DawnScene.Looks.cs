@@ -33,7 +33,7 @@ internal sealed partial class DawnScene : IHexLookOwner
             compositor.ScrollSpeed = settings.ScrollSpeed;
             compositor.MiddleScrollSpeed = settings.MiddleScrollSpeed;
             hdrHeadroomSettled = false;
-            ApplyAppearance();
+            AppearanceSettingChanged();
             Engine.WindowManager?.RequestSmooth();
         }
 
@@ -47,16 +47,16 @@ internal sealed partial class DawnScene : IHexLookOwner
 
     private void AddAppearanceCommands()
     {
-        Menu appearance = commands.AddMenu("View/appearance", Said("settings_appearance.menu"), "color-mode");
-        lookMenu = appearance.AddMenu(Said("settings_appearance.appearance_presets_title"));
+        const string appearance = "View/appearance/look:screen";
+        lookMenu = commands.AddMenu(appearance, Said("settings_appearance.appearance_presets_title"), "color-mode");
         FillPresets();
 
-        Menu modes = appearance.AddMenu(Said("settings_appearance.theme_mode_title"));
+        Menu modes = commands.AddMenu(appearance, Said("settings_appearance.theme_mode_title"));
         foreach (string mode in EditorSettingsCatalog.ThemeModes)
             modes.Add(Said("settings_appearance.theme_mode_" + mode), () => SetAppearanceChoice("theme_mode", mode))
                 .IsChecked = () => settings.ThemeMode == mode;
 
-        Menu materials = appearance.AddMenu(Said("settings_appearance.material_title"));
+        Menu materials = commands.AddMenu(appearance, Said("settings_appearance.material_title"));
         foreach (string material in MaterialCards.Choices(OperatingSystem.IsWindows()))
         {
             MenuItem item = materials.Add(Said("settings_appearance.material_" + material), () => SetAppearanceChoice("material", material));

@@ -28,6 +28,7 @@ public static class SettingsPageTexts
     internal static void ConfigureAppearance(SettingsPage page, Func<HexSettings> settings, Func<HexAppearanceEnvironment> environment)
     {
         page.HiddenOf = key => HiddenAppearanceRow(key, settings, environment);
+        page.SearchHomePartOf = AppearanceSearchPart;
         page.StatusOf = key =>
         {
             if (!IsAppearanceStatus(key))
@@ -52,6 +53,40 @@ public static class SettingsPageTexts
                 ThemeCards.Paint(choice, WantsLight(saved, facts), list, bounds);
             if (key == "material")
                 MaterialCards.Paint(choice, saved, choice == "acrylic" && !CanUseAcrylic(facts), list, bounds);
+        };
+    }
+
+    internal static string? AppearanceSearchPart(IReadOnlyList<string> words) =>
+        string.Join(' ', words).ToLowerInvariant() is "acrylic" or "glass" or "dark mode" or "hdr" or "blur" or "look" or "fps" or "haptic"
+            ? "Appearance" : null;
+
+    internal static Action? WatchAppearance(Action refresh)
+    {
+        if (SynchronizationContext.Current is not { } context)
+            return null;
+
+        bool watching = true;
+        void Changed() => context.Post(_ =>
+        {
+            if (watching)
+                refresh();
+        }, null);
+        void ColorChanged(DisplayColorInfo _) => Changed();
+        void TimingChanged(DisplayTimingInfo _) => Changed();
+
+        PlatformAppearance.Changed += Changed;
+        PlatformPower.Changed += Changed;
+        WindowsBackdrop.Changed += Changed;
+        WindowManager.DisplayColorChanged += ColorChanged;
+        WindowManager.DisplayTimingChanged += TimingChanged;
+        return () =>
+        {
+            watching = false;
+            PlatformAppearance.Changed -= Changed;
+            PlatformPower.Changed -= Changed;
+            WindowsBackdrop.Changed -= Changed;
+            WindowManager.DisplayColorChanged -= ColorChanged;
+            WindowManager.DisplayTimingChanged -= TimingChanged;
         };
     }
 

@@ -52,13 +52,26 @@ public class AppearanceCatalogTests
     [InlineData("haptic", "haptics")]
     public void Search_finds_the_primary_control_with_advanced_glass_rows_hidden(string query, string key)
     {
-        string[] words = query.Split(' ');
-        UISetting row = Row(key);
-        Assert.True(words.All(word => SettingsPage.Score(row, word) > 0));
-        int primary = SettingsPage.Score(row, words);
-        Assert.All(EditorSettingsCatalog.Shown.Where(other => !other.Advanced && other.Group != row.Group &&
-            words.All(word => SettingsPage.Score(other, word) > 0)),
-            other => Assert.True(SettingsPage.Score(other, words) <= primary, other.Key));
+        foreach (string home in new[] { "Editor", "Terminal" })
+        {
+            var page = new SettingsPage
+            {
+                Settings =
+                [
+                    .. EditorSettingsCatalog.Shown,
+                    new("terminal_theme", "Terminal theme", UIFormKind.Choice, "Terminal palette",
+                        EditorSettingsCatalog.THEME, Choices: ["acrylic"], Advanced: true),
+                    new("layout_skin", "Layouts are shown in", UIFormKind.Choice, "Design surface palette",
+                        EditorSettingsCatalog.DESIGNER, Choices: ["acrylic", "dark"])
+                ],
+                HomePart = home,
+                SearchHomePartOf = SettingsPageTexts.AppearanceSearchPart,
+                HiddenOf = row => row.StartsWith("glass_", StringComparison.Ordinal)
+            };
+            page.UpdateTree(1 / 60f);
+            page.Find(query);
+            Assert.Equal(key, page.KeysShown.FirstOrDefault());
+        }
     }
 
     [Fact]

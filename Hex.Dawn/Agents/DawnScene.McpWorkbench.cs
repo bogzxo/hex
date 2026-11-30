@@ -355,7 +355,7 @@ internal sealed partial class DawnScene
                     settings.TryApply(key, value);
 
                 if (key is "theme" or "theme_mode")
-                    ApplyAppearance();
+                    AppearanceSettingChanged();
                 else
                     ApplyEffects();
                 if (key is "hdr" or "hdr_simulate" or "reduce_on_battery")

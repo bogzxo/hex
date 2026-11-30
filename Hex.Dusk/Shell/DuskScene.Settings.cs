@@ -16,6 +16,7 @@ namespace Hex.Dusk;
 internal sealed partial class DuskScene
 {
     private SettingsWindow? settingsView;
+    private Action? stopWatchingSettingsAppearance;
     private OllamaModelPicker? ollamaModels;
     private ModulesRestartPanel? modulesRestartPanel;
 
@@ -51,7 +52,7 @@ internal sealed partial class DuskScene
             if (key == "appearance_code_text")
                 settingsView?.Reveal(which == 0 ? "code_font" : "code_zoom");
             else if (key == "panels")
-                FitChrome();
+                PutEditorPanelsBack();
             else
                 SettingPressed(editor, key, which);
         };
@@ -109,8 +110,22 @@ internal sealed partial class DuskScene
 
         // The profiles of how Hex looks over all of it, see DuskScene.Looks
         AddLookPicker(settingsView);
+        stopWatchingSettingsAppearance = SettingsPageTexts.WatchAppearance(() =>
+        {
+            settingsView?.Refresh();
+            lookPicker?.Refresh();
+        });
         settingsView.Page.GoToPart(TERMINAL_PART);
         settingsView.Page.Search.Focus();
+    }
+
+    private void PutEditorPanelsBack()
+    {
+        HexSettings editor = new(host.Settings.Path);
+        editor.LeftWidth = editor.RightWidth = editor.LayersHeight = editor.PanelHeight = 0;
+        editor.NoonFleetWidth = editor.NoonContextWidth = 0;
+        editor.Save();
+        Say(HexText.Get("sides.panels_reset"));
     }
 
     // Dusk writes Dawn's section directly, so it must translate the key at the file boundary itself.
@@ -196,6 +211,8 @@ internal sealed partial class DuskScene
             parent.Remove(window);
         ollamaModels?.Update(null);
         ollamaModels = null;
+        stopWatchingSettingsAppearance?.Invoke();
+        stopWatchingSettingsAppearance = null;
         settingsView = null;
         lookPicker = null;
         refreshDuskAppearance = null;

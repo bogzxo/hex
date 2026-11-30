@@ -29,6 +29,7 @@ internal sealed partial class DawnScene
     private const string INTERFACE_SIZE = "interface_size";
 
     private SettingsWindow? settingsView;
+    private Action? stopWatchingSettingsAppearance;
     private OllamaModelPicker? ollamaModels;
     private ModulesRestartPanel? modulesRestartPanel;
 
@@ -118,6 +119,11 @@ internal sealed partial class DawnScene
         AddLookPicker(settingsView);
         if (lookPicker is not null)
             settingsPanels[EditorSettingsCatalog.LOOKS] = lookPicker;
+        stopWatchingSettingsAppearance = SettingsPageTexts.WatchAppearance(() =>
+        {
+            RefreshAppearanceSettings();
+            lookPicker?.Refresh();
+        });
         foreach (var added in settingSources)
             added.Opened?.Invoke();
 
@@ -179,6 +185,8 @@ internal sealed partial class DawnScene
         }
         ollamaModels?.Update(null);
         ollamaModels = null;
+        stopWatchingSettingsAppearance?.Invoke();
+        stopWatchingSettingsAppearance = null;
         settingsView = null;
         lookPicker = null;
         modulesRestartPanel = null;
@@ -398,7 +406,7 @@ internal sealed partial class DawnScene
             "hdr_battery_sdr" => Values.Bool(hex.settings.HdrBatterySdr),
             "glass_clarity" => new NumberValue(hex.settings.GlassClarity),
             "glass_bend" => new NumberValue(hex.settings.GlassBend),
-            "ui_animation" => new NumberValue(hex.settings.UiAnimation),
+            "ui_animation" => new NumberValue(hex.settings.AnimationSpeed),
             "scroll_speed" => new NumberValue(hex.settings.ScrollSpeed),
             "middle_scroll_speed" => new NumberValue(hex.settings.MiddleScrollSpeed),
             "caret_glide" => new NumberValue(hex.settings.CaretGlide),
@@ -515,7 +523,7 @@ internal sealed partial class DawnScene
                 case ("theme" or "theme_mode", StringValue):
                     if (!settings.TryApply(key, value))
                         return;
-                    hex.ApplyAppearance();
+                    hex.AppearanceSettingChanged();
                     hex.RefreshAppearanceSettings();
                     break;
                 case ("material" or "motion" or "decorative_effects" or "effect_typing_sparks" or "ui_animation" or "frame_rate", _):
