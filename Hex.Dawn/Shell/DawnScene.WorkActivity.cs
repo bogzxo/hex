@@ -17,6 +17,7 @@ internal sealed partial class DawnScene
 
     partial void DisposeWorkActivity()
     {
+        Engine.WindowManager.SetStreamingFrames(false);
         workActivity?.Dispose();
         workActivity = null;
     }
@@ -25,12 +26,16 @@ internal sealed partial class DawnScene
     {
         bool supported = PlatformActivity.IsSupported;
         bool due = workActivity?.SamplingDue() == true;
+        bool agentRunning = (!offscreen || supported && due) && HasWorkingAgent();
+        if (!offscreen)
+            Engine.WindowManager.SetStreamingFrames(agentRunning);
+
         bool terminalRunning = due && (supported || offscreen && pendingTerminalTasks.Count > 0) &&
             terminals.Panel.SampleForegroundJobs(offscreen);
         if (!offscreen || due)
             UpdatePendingTerminalTasks();
         if (supported && due)
-            workActivity!.Update(HasWorkingAgent(), HasRunningTask(), terminalRunning);
+            workActivity!.Update(agentRunning, HasRunningTask(), terminalRunning);
     }
 
     private bool HasWorkingAgent()

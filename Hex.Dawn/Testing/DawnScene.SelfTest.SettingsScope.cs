@@ -18,6 +18,8 @@ internal sealed partial class DawnScene
         HexSettings? was = null;
         HexWorkspace? workspaceWas = null;
         HexDocument? before = null;
+        string repositorySettingsFolder = string.Empty;
+        bool repositoryHadSettingsFolder = false;
         int every = 0;
 
         HexDocument? Opened(string file) => documents.FirstOrDefault(open => open.Path is { } path && PlatformPaths.Same(path, file));
@@ -32,10 +34,11 @@ internal sealed partial class DawnScene
             before = document;
             was = settings;
             workspaceWas = explorer.workspace;
+            repositorySettingsFolder = Path.Combine(RepositoryRoot(), HexSettings.WORKSPACE_FOLDER);
+            repositoryHadSettingsFolder = Directory.Exists(repositorySettingsFolder);
 
-            folder = Path.Combine(Path.GetTempPath(), $"hex_selftest_scope_{System.Environment.ProcessId}");
-            if (Directory.Exists(folder))
-                Directory.Delete(folder, recursive: true);
+            // DawnProgram clears this workspace after the editor and its watchers have stopped.
+            folder = Path.Combine(testFolder, "settings-scope");
             Directory.CreateDirectory(Path.Combine(folder, HexSettings.WORKSPACE_FOLDER));
             folderFile = HexSettings.WorkspacePathOf(folder);
             File.WriteAllText(folderFile, Editor("        tab_size: 2,\n"));
@@ -187,7 +190,7 @@ internal sealed partial class DawnScene
             File.Exists(folderFile) && document.Path is { } path && PlatformPaths.Same(path, folderFile)
             && SettingsSections.Read(folderFile) is { } all && all.ContainsKey(SettingsSections.EDITOR) && Section(folderFile).Count == 0);
 
-        // Everything as it was, the folder gone with its .hex
+        // Restore the editor, and leave removal of the temporary folder to the self test teardown.
         test.Run(() =>
         {
             foreach (string file in new[] { folderFile, plain, later })
@@ -201,7 +204,9 @@ internal sealed partial class DawnScene
 
             foreach (UINotification card in toasts.Cards)
                 card.Close();
+            explorer.RemoveFolder(folder);
             explorer.workspace = workspaceWas ?? new HexWorkspace();
+            WatchFolders();
             treeDirty = true;
             settingsFile = null;
             HexSettings used = settings;
@@ -210,13 +215,14 @@ internal sealed partial class DawnScene
             ApplyReadSettings(used);
             if (File.Exists(userFile))
                 File.Delete(userFile);
-            Directory.Delete(folder, recursive: true);
             if (before is not null && documents.Contains(before))
                 Show(before);
         });
         test.Wait();
-        test.Check("settings scope: the test's folder is gone and no .hex was made in the repository", () =>
-            !Directory.Exists(folder) && !Directory.Exists(Path.Combine(RepositoryRoot(), HexSettings.WORKSPACE_FOLDER))
+        test.Check("settings scope: the fixture was left and no .hex was made outside it", () =>
+            !explorer.workspace.Folders.Contains(folder, PlatformPaths.Comparer)
+            && (settings.WorkspacePath is not { } at || !PlatformPaths.Same(at, folderFile))
+            && Directory.Exists(repositorySettingsFolder) == repositoryHadSettingsFolder
             && !Directory.Exists(Path.Combine(testFolder, HexSettings.WORKSPACE_FOLDER)));
     }
 

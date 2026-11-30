@@ -120,3 +120,50 @@ These items come from the macOS and Windows native plan results and their manual
 - Windows W2 and W3. Inspect Snap Layouts, pinned taskbar grouping, Acrylic focus transitions, recent jump-list items, and toast approval and Do Not Disturb behavior.
 - Windows W4 and W5. Use real CJK IMEs, inspect the candidate window, try the system emoji, dictation and clipboard-history shortcuts, and test a precision touchpad, touchscreen, pen and haptic hardware.
 - Windows W6. Check the `.json` Open with picker, Windows Hello consent, Dev Drive and ARM64 on matching hardware. The first-level Explorer menu requires a signed sparse package.
+
+## Power, resident launch, settings, and streaming follow-up
+
+- SDL now receives `SDL_VIDEO_ALLOW_SCREENSAVER=1` before video initialization on every SDL platform. If video is already initialized, Horizon re-enables the screensaver directly. The Windows editor's windowed GLFW path does not acquire a monitor. The macOS and Windows `PlatformActivity` implementations request system idle sleep prevention while work is active and allow display sleep.
+- A hidden macOS launch creates a hidden Cocoa window and sets `SDL_MAC_BACKGROUND_APP` to suppress SDL's startup activation. Bundled builds can keep Regular activation policy. A bare executable with Prohibited policy starts as Accessory and switches to Regular when its window is shown, so it can have a Dock icon and menu bar.
+- The settings selftest uses its temporary home by default, honors an explicit test home, and writes its toggle timings there. The file-association check looks for the shortcut as rendered on the current platform. The scope fixture stays in the temporary workspace so teardown can remove it after the editor releases its file handles.
+- The resident service name is `<bundle-id>.resident`. The packaging default is `com.bogzxo.hex` for stable and `com.bogzxo.hex.dev` for dev. A custom bundle carries the legacy plist so it can unregister its old service before registering the derived service. Stable keeps the same service name.
+- Agent work now keeps streaming demand active across gaps in output. When work ends or Dawn leaves the screen, that demand expires after the pacer's 150 ms lowering delay. Hidden windows still park their rendering loop.
+
+### Windows streaming capture
+
+Two foreground 10-second captures used **Record Frame Pacing (10 s)** on the same 60 Hz monitor at a 30 Hz target. An isolated Dawn streamed a synthetic agent chat with three 50 ms gaps followed by a 300 ms gap. Only the sustained streaming request was toggled in the measurement build. The histogram uses consecutive render start times and a 2 ms band around the target period.
+
+| Interval | Before | After |
+| --- | ---: | ---: |
+| Below 31.33 ms | 16 | 1 |
+| 31.33 to below 35.33 ms | 292 | 296 |
+| 35.33 to below 50 ms | 1 | 0 |
+| 50 to below 66 ms | 0 | 1 |
+| 66 to below 100 ms | 0 | 0 |
+| 100 ms and above | 0 | 0 |
+
+The measured rates were 31.0 and 29.9 fps, with p95 intervals of 33.70 and 33.69 ms. Before the change, all recorded frames were labeled Streaming but the render loop woke from demand waits 41 times, and a demand wait reached 42.01 ms. The patched run had zero demand wakes and a maximum demand wait of 0.10 ms. Its one 54.55 ms interval coincided with a 53.84 ms clock wait. Neither Windows run reproduced the Mac's 66–100 ms intervals.
+
+The GLFW source audit found display sleep prevention in exclusive monitor acquisition only. Hex's Windows editor uses a windowed surface. The live `powercfg /requests` reading requires elevation on this machine.
+
+### Follow-up verification
+
+The Horizon Debug solution and Hex Windows Debug desktop builds passed. Hex also passed a managed Debug cross-build for `osx-arm64`. All Hex build and test commands used the isolated integration worktree as `HorizonRoot`.
+
+| Check | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| Horizon.Tests | 3,082 | 0 | 0 |
+| Hex.Tests | 3,617 | 0 | 2 |
+| Windows `settings` selftest | 348 | 0 | 0 |
+| Windows `ux` selftest | 29 | 0 | 0 |
+
+The SDL regression test initializes the dummy video driver and checks both the startup hint and restoration after video is already initialized. The Windows settings run passed the toggle timing, file-association pairs, and workspace-scope checks. Teardown removed the test workspace. The packaging checks validated the generated plist names, labels, and launch arguments for stable, dev, and a custom bundle ID.
+
+### Mac tester steps
+
+Use a test bundle on a macOS 13 or later test account.
+
+1. Launch the bundle, leave it idle, then hide it or close its window with the persistent process enabled. Run `pmset -g assertions` in both states. Neither state should list a Hex `PreventUserIdleDisplaySleep` or `SDL_DisableScreenSaver` assertion. During a long task or agent turn, Hex may hold a system idle sleep assertion. Check that it clears after work finishes.
+2. With the test bundle stopped and Terminal frontmost, save the output of `lsappinfo front`. Run `open -g -j -a /path/to/Hex.app --args --background`. Wait for the resident process, then run `lsappinfo front` again in the same Terminal command or script. The frontmost app should stay the same and no Hex window should appear. Click the test bundle's Dock icon and check that its window opens, its Dock icon remains available, and the Hex menu bar responds. Repeat with resident launch at login.
+3. Run `/path/to/Hex.app/Contents/MacOS/Hex --selftest settings ux --exit`. Check that the settings toggle timing and the Files associations pairs checks pass. The help on that row should show the Command shortcut.
+4. Build the stable bundle and a dev bundle with distinct identifiers. Give each app its own `HEX_HOME` and `HEX_REMOTE_PIPE` when opening both windows for registration. Check `CFBundleIdentifier` in each `Contents/Info.plist` and inspect `Contents/Library/LaunchAgents/<bundle-id>.resident.plist` with `plutil -p`. The filename and `Label` should match the derived name. For migration, register the legacy service using an older dev bundle built with the same dev identifier, replace that bundle in place, and launch it. Check the new service with `launchctl print gui/$(id -u)/com.bogzxo.hex.dev.resident`. The former label should no longer be owned by the dev bundle. Enable the stable login item and check that both derived services can be registered, then turn each off in turn and confirm that the other stays registered. A previous nightly that used the stable bundle identifier shares its registration. Disable that nightly's login item in the previous build before changing its bundle identifier.

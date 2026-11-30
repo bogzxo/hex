@@ -29,6 +29,7 @@ internal static unsafe partial class HexStartup
 
     private const string RUN_KEY = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string NAME = "Hex";
+    private const string LEGACY_MAC_AGENT = "com.bogzxo.hex.resident.plist";
 
     private const string OBJC = "/usr/lib/libobjc.A.dylib";
     private const string SERVICE_MANAGEMENT = "/System/Library/Frameworks/ServiceManagement.framework/ServiceManagement";
@@ -56,6 +57,12 @@ internal static unsafe partial class HexStartup
         return QueryMacStatusNative();
     }
 
+    /// <summary>Moves an existing registration to this bundle's resident agent.</summary>
+    [SupportedOSPlatform("macos")]
+    internal static void MigrateMacResident() => ApplyMac(on: true, migrateOnly: true);
+
+    internal static string MacResidentPlist(string bundleIdentifier) => bundleIdentifier + ".resident.plist";
+
     [SupportedOSPlatform("windows")]
     private static void ApplyWindows(bool on)
     {
@@ -79,7 +86,7 @@ internal static unsafe partial class HexStartup
     }
 
     [SupportedOSPlatform("macos")]
-    private static void ApplyMac(bool on)
+    private static void ApplyMac(bool on, bool migrateOnly = false)
     {
         // SMAppService requires macOS 13+ and a proper .app bundle.
         if (!OperatingSystem.IsMacOSVersionAtLeast(13) || !HexBundle.Inside)
@@ -90,17 +97,22 @@ internal static unsafe partial class HexStartup
             nint pool = objc_autoreleasePoolPush();
             try
             {
-                nint service = GetResidentService(out nint serviceClass);
+                nint service = GetResidentService(out nint serviceClass, out string? plist);
                 if (service == 0)
                     return;
 
-                // Remove the previous main-app registration before registering the agent so login cannot launch twice.
-                nint legacy = Send(serviceClass, sel_registerName("mainAppService"));
-                bool removedLegacy = UnregisterMac(legacy);
+                // The stable bundle already uses its derived label. Other bundles carry the old plist so
+                // Service Management can unregister that bundle's previous agent by name.
+                nint legacyAgent = plist == LEGACY_MAC_AGENT ? 0 : GetMacAgentService(serviceClass, LEGACY_MAC_AGENT);
+                if (migrateOnly && !IsMacRegistered(legacyAgent))
+                    return;
+
+                bool removedAgent = UnregisterMac(legacyAgent);
+                bool removedMainApp = UnregisterMac(Send(serviceClass, sel_registerName("mainAppService")));
 
                 if (on)
                 {
-                    if (!removedLegacy || IsMacRegistered(service))
+                    if (!removedAgent || !removedMainApp || IsMacRegistered(service))
                         return;
 
                     nint error = 0;
@@ -129,7 +141,7 @@ internal static unsafe partial class HexStartup
             nint pool = objc_autoreleasePoolPush();
             try
             {
-                nint service = GetResidentService(out _);
+                nint service = GetResidentService(out _, out _);
                 if (service == 0)
                     return MacLoginItemStatus.NotSupported;
 
@@ -155,12 +167,26 @@ internal static unsafe partial class HexStartup
     }
 
     [SupportedOSPlatform("macos")]
-    private static nint GetResidentService(out nint serviceClass)
+    private static nint GetResidentService(out nint serviceClass, out string? plist)
     {
         serviceClass = ServiceManagementAvailable.Value ? objc_getClass("SMAppService") : 0;
-        return serviceClass == 0 ? 0 : SendString(serviceClass, sel_registerName("agentServiceWithPlistName:"),
-            SendUtf8(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), DawnResident.LoginAgentPlist));
+        plist = null;
+        if (serviceClass == 0)
+            return 0;
+
+        nint bundle = Send(objc_getClass("NSBundle"), sel_registerName("mainBundle"));
+        nint identifier = Send(bundle, sel_registerName("bundleIdentifier"));
+        nint utf8 = Send(identifier, sel_registerName("UTF8String"));
+        if (utf8 == 0 || Marshal.PtrToStringUTF8(utf8) is not { Length: > 0 } bundleId)
+            return 0;
+
+        plist = MacResidentPlist(bundleId);
+        return GetMacAgentService(serviceClass, plist);
     }
+
+    private static nint GetMacAgentService(nint serviceClass, string plist) =>
+        SendString(serviceClass, sel_registerName("agentServiceWithPlistName:"),
+            SendUtf8(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), plist));
 
     private static bool IsMacRegistered(nint service) => service != 0 &&
         SendInt(service, sel_registerName("status")) is (nint)MacLoginItemStatus.Enabled or (nint)MacLoginItemStatus.RequiresApproval;

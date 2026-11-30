@@ -21,7 +21,7 @@
 #                                what a build on a machine nobody logs into uses. The app is notarized and stapled
 #                                before the zip and the dmg are made from it, the dmg is notarized and stapled too.
 #   --skip-publish               use the publish output of an earlier run in the out folder.
-#   --bundle-id ID               the CFBundleIdentifier, com.bogzxo.hex by default.
+#   --bundle-id ID               the CFBundleIdentifier. Defaults to com.bogzxo.hex or com.bogzxo.hex.dev by channel.
 #   --channel dev                the nightly's channel (dotnet publish -p:HexChannel=dev, with its own icon).
 #   -- ARGS                      the rest goes to dotnet publish.
 #
@@ -45,7 +45,7 @@ local_identity=""
 identity_specified=0
 zip=0; dmg=0; skip=0
 notary=""; notary_key=""; notary_key_id=""; notary_issuer=""
-bundle_id="com.bogzxo.hex"
+bundle_id=""
 channel=""
 extra=()
 
@@ -62,7 +62,7 @@ while [ $# -gt 0 ]; do
         --notary-key-id) notary_key_id="$2"; shift 2 ;;
         --notary-issuer) notary_issuer="$2"; shift 2 ;;
         --skip-publish) skip=1; shift ;;
-        --bundle-id) bundle_id="$2"; shift 2 ;;
+        --bundle-id) bundle_id="${2:?--bundle-id needs an identifier}"; shift 2 ;;
         --channel) channel="$2"; shift 2 ;;
         --) shift; extra=("$@"); break ;;
         -h|--help) sed -n '2,34p' "$0"; exit 0 ;;
@@ -81,6 +81,12 @@ fi
 if { [ -n "$notary" ] || [ -n "$notary_key" ]; } && [ "$identity" = "-" ]; then
     echo "make-app.sh: notarizing needs a Developer ID --identity" >&2
     exit 2
+fi
+if [ -z "$bundle_id" ]; then
+    bundle_id="com.bogzxo.hex"
+    if [ "$channel" = "dev" ]; then
+        bundle_id="$bundle_id.dev"
+    fi
 fi
 case "$bundle_id" in
     ''|*[!a-zA-Z0-9.-]*) echo "make-app.sh: invalid bundle identifier" >&2; exit 2 ;;
@@ -223,12 +229,18 @@ cp -R "$stage/code/." "$app/Contents/MacOS/"
 cp -R "$stage/resources/." "$app/Contents/Resources/"
 chmod +x "$app/Contents/MacOS/Hex"
 
-# Bundled launch agents are resources covered by the app's signature.
-for plist in "$here"/bundle/LaunchAgents/*.plist; do
-    [ -f "$plist" ] || continue
-    mkdir -p "$app/Contents/Library/LaunchAgents"
-    cp "$plist" "$app/Contents/Library/LaunchAgents/"
-done
+# Service Management finds the agent by filename. Keep the old plist in custom bundles for unregistration.
+launch_agents="$app/Contents/Library/LaunchAgents"
+resident_label="$bundle_id.resident"
+legacy_label="com.bogzxo.hex.resident"
+mkdir -p "$launch_agents"
+write_resident_plist() {
+    sed -e "s|@LABEL@|$1|" "$here/bundle/LaunchAgents/resident.plist.in" > "$launch_agents/$1.plist"
+}
+write_resident_plist "$resident_label"
+if [ "$resident_label" != "$legacy_label" ]; then
+    write_resident_plist "$legacy_label"
+fi
 
 # The icon: the PNG Hex has, as the sizes an .icns holds
 png="$app/Contents/Resources/Assets/hex_icon.png"

@@ -207,16 +207,19 @@ public sealed class MacKeysTests
         var raw = new DummySettingsSource(
         [
             new UISetting("text_scale", "Text size", UIFormKind.Number, "Ctrl+Shift+= and - zoom, Ctrl+Shift+0 resets.", "Terminal · Text",
-                ChoiceHelp: ["Press Ctrl+Shift+C to copy."])
+                ChoiceHelp: ["Press Ctrl+Shift+C to copy."]),
+            new UISetting("files_associations", "File associations", UIFormKind.Pairs, "Change Language Mode (Ctrl+K M) lists the IDs.", "Editor · Files")
         ]);
 
         ISettingsSource nonMac = SettingsPageTexts.FormatShortcuts(raw, mac: false);
         Assert.Same(raw, nonMac);
         Assert.Equal("Ctrl+Shift+= and - zoom, Ctrl+Shift+0 resets.", nonMac.Settings[0].Help);
+        Assert.Contains("Ctrl+K M", nonMac.Settings[1].Help, StringComparison.Ordinal);
 
         ISettingsSource mac = SettingsPageTexts.FormatShortcuts(raw, mac: true);
         Assert.Equal("⇧⌘= and - zoom, ⇧⌘0 resets.", mac.Settings[0].Help);
         Assert.Equal("Press ⇧⌘C to copy.", mac.Settings[0].ChoiceHelp![0]);
+        Assert.Contains("⌘K M", mac.Settings[1].Help, StringComparison.Ordinal);
     }
 
     [Fact]

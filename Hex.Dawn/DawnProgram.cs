@@ -122,6 +122,8 @@ public static partial class DawnProgram
             string home = Path.Combine(Path.GetTempPath(), SELF_TEST_HOME + System.Environment.ProcessId);
             TryClear(home);
             Directory.CreateDirectory(home);
+            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("HEX_HOME")))
+                Environment.SetEnvironmentVariable("HEX_HOME", home);
             Environment.SetEnvironmentVariable("DUSK_HOME", home);
             selfTestFolders = [workspace, home];
         }
@@ -141,6 +143,9 @@ public static partial class DawnProgram
         bool background = !selfTest && args.Contains(HexStartup.ARGUMENT);
         if (background && Hex.Shell.HexInstance.Tell(DawnScene.RemotePipe, DawnResident.PING))
             return;
+
+        if (!selfTest && OperatingSystem.IsMacOS())
+            HexStartup.MigrateMacResident();
 
         Directory.CreateDirectory(workspace);
 

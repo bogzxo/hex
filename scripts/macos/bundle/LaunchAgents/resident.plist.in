@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.bogzxo.hex.resident</string>
+    <string>@LABEL@</string>
     <key>BundleProgram</key>
     <string>Contents/MacOS/Hex</string>
     <key>ProgramArguments</key>

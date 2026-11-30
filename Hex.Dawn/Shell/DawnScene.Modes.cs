@@ -39,6 +39,7 @@ internal sealed partial class DawnScene
         {
             if (mode == HexMode.Dawn)
             {
+                Engine.WindowManager.SetStreamingFrames(false);
                 FlushZoomSettings();
                 LetGo();
 
