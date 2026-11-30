@@ -87,6 +87,27 @@ The isolated Debug editor used **Record Frame Pacing (10 s)** with a fresh profi
 
 Idle samples were 2.90, 3.10 and 3.10 fps at 60 Hz, and 2.70, 2.80 and 2.70 fps at 165 Hz. The traces reported zero missed interactive intervals of 590 at 60 Hz and 14 of 1,614 at 165 Hz.
 
+## Combining marks and idle pacing follow-up
+
+Merged `native/fix-menus-emoji` at Horizon `4dbceb2` and Hex `8376b793`. The tested integration source was Horizon `815ba45` and Hex `f2fd137b`. The editor caches a precomposed NFC glyph when available and otherwise draws the accents as zero-advance overlays. A cluster occupies one code cell and keeps its original document text and UTF-16 offsets.
+
+The Windows Debug build passed. The focused Horizon text, grapheme, emoji and native text-input tests passed 166 of 166. The focused Hex text and menu tests passed 98 of 98. The Windows selftest passed 167 of 167 across `menus` (122), `ux` (29) and `win-text` (16).
+
+### Focused caret measurements
+
+Both Debug builds opened the same plain-text fixture with keyboard focus on the code editor and the window in the foreground. The fixture used the default look, with Windows shell registration and Link disabled for isolation. Each accepted 10-second capture used **Record Frame Pacing (10 s)** and contained no Interactive frames. Attempts interrupted by input or loss of foreground focus were discarded. The settled rate uses seconds 2 through 10.
+
+| Build | Display | Accepted traces | Full capture fps | Settled fps |
+| --- | --- | ---: | ---: | ---: |
+| P2 `1ea5f00` / `ab38e0e7` | 60 Hz | 3 | 3.17 | 2.56 |
+| P2 `1ea5f00` / `ab38e0e7` | 165 Hz | 3 | 3.17 | 2.52 |
+| Integration `815ba45` / `f2fd137b` | 60 Hz | 1 | 2.50 | 1.89 |
+| Integration `815ba45` / `f2fd137b` | 165 Hz | 1 | 2.50 | 1.89 |
+
+All one-second buckets in the accepted focused traces had zero Animating frames and zero recorded motion lease renewals or smooth requests. At 60 Hz, P2 recorded 24 Streaming and 71 Idle frames across three traces. At 165 Hz it recorded 38 Streaming and 57 Idle frames. Integration recorded 7 Streaming and 18 Idle frames at 60 Hz, and 6 Streaming and 19 Idle frames at 165 Hz. Its Streaming frames were all in the first second. Both settled integration traces had 17 Idle frames with regular intervals near the editor's 530 ms caret-blink timer. A foreground Explorer-focus control at 60 Hz shifted the cadence toward the one-second heartbeat, with nine heartbeat frames and seven additional isolated Idle frames after the first second.
+
+The historical 2.50 fps P2 reference averaged three 60 Hz traces with unfocused frames. One of those traces also had a focused Streaming burst. The earlier integration captures of 3.03 and 2.73 fps settle to 2.11 and 2.22 fps using the same nine-second calculation. Starting the recorder through MCP queues a scene wake, updates the activity indicator and advances the command through four settling ticks. That creates a short Streaming burst on both versions. The matched data showed no sustained increase attributable to a merged package in this idle configuration. For a full ten-second steady-state metric, delay arming the recorder until the command and its indicator have settled.
+
 ## Checks needing a person or hardware
 
 These items come from the macOS and Windows native plan results and their manual check lists.
