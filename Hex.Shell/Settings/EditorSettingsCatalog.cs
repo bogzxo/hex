@@ -614,7 +614,7 @@ public static class EditorSettingsCatalog
         ["link_invite_rights"] = new StringValue("work_together"),
         ["reopen_last"] = Values.Bool(false),
         ["macos_native_menu"] = Values.Bool(true),
-        ["theme_follow_system"] = Values.Bool(Hex.Core.HexSettings.ThemeFollowSystemDefault(OperatingSystem.IsMacOS())),
+        ["theme_follow_system"] = Values.Bool(Hex.Core.HexSettings.ThemeFollowSystemDefault(Hex.Core.HexSettings.FollowsSystemByDefault)),
         ["taskbar_progress"] = Values.Bool(true),
         ["persistent_process"] = Values.Bool(false),
         ["persistent_at_login"] = Values.Bool(false),

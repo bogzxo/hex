@@ -2771,7 +2771,7 @@ let strings = {
         macos_native_menu_title: "macOS menu bar",
         macos_native_menu_help: "On a Mac, whether Hex's menus are in the menu bar along the top of the screen, as in other Mac apps, rather than in the window's title bar. Hex's own keys still answer the keys the menus show. Nothing changes on other systems.",
         theme_follow_system_title: "Follow the system appearance",
-        theme_follow_system_help: "On a Mac, whether the editor is dark or light as the system is (System Settings, Appearance), and takes the system's accent colour where a theme asks for it. Your own theme is kept: switch this off and it comes back. Solstice and Graphite change to Solstice Day by day, other dark themes to Light.",
+        theme_follow_system_help: "On a Mac and on Windows 11, whether the editor is dark or light as the system is (System Settings, Appearance on a Mac, Settings, Personalisation, Colours on Windows), and takes the system's accent colour where a theme asks for it. Your own theme is kept: switch this off and it comes back. Solstice and Graphite change to Solstice Day by day, other dark themes to Light.",
         haptics_title: "Trackpad haptics",
         frame_rate_title: "Frame rate",
         macos_system_momentum_title: "System scrolling momentum",

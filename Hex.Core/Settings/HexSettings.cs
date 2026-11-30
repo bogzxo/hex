@@ -92,38 +92,43 @@ internal sealed partial class HexSettings
     public bool MacNativeMenu = true;
 
     /// <summary>
-    /// Whether the editor follows the system's light or dark appearance (a Mac's) and its accent colour, see
-    /// HexAppearance. On by default on a Mac and off elsewhere (<see cref="ThemeFollowSystemDefault"/>), and a settings file
-    /// that was there before the key existed has it written as off once (<see cref="PinFollowSystem"/>), so what a person already
-    /// has is never changed under them. An explicit look or theme pick turns this off so the chosen theme takes effect.
+    /// Whether the editor follows the system's light or dark appearance (a Mac's, Windows 11's) and its accent colour, see
+    /// HexAppearance. On by default where <see cref="FollowsSystemByDefault"/> and off elsewhere, and a settings file that
+    /// was there before the key existed has it written as off once (<see cref="PinFollowSystem"/>), so what a person
+    /// already has is never changed under them. An explicit look or theme pick turns this off so the chosen theme takes effect.
     /// </summary>
-    public bool ThemeFollowSystem = ThemeFollowSystemDefault(OperatingSystem.IsMacOS());
+    public bool ThemeFollowSystem = ThemeFollowSystemDefault(FollowsSystemByDefault);
 
-    /// <summary>The default of following the system: on for a Mac, off anywhere else.</summary>
-    public static bool ThemeFollowSystemDefault(bool mac) => mac;
+    /// <summary>Whether this system follows its own appearance unless told otherwise: a Mac, and Windows 11 (build 22000 on).</summary>
+    public static bool FollowsSystemByDefault => OperatingSystem.IsMacOS() || OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
+
+    /// <summary>The default of following the system: on for a system that follows by default (<see cref="FollowsSystemByDefault"/>), off anywhere else.</summary>
+    public static bool ThemeFollowSystemDefault(bool follows) => follows;
 
     /// <summary>
-    /// Whether following the system has to be written as off into a settings file: on a Mac, for a file that is there, when
-    /// it was not decided before (<paramref name="decided"/>, a marker kept beside the file). A file that is not there is a new
-    /// install and keeps the default, and nothing anywhere else has a default to keep off.
+    /// Whether following the system has to be written as off into a settings file: on a system that follows by default,
+    /// for a file that is there, when it was not decided before (<paramref name="decided"/>, a marker kept beside the
+    /// file). A file that is not there is a new install and keeps the default, and nothing anywhere else has a default to
+    /// keep off.
     /// </summary>
-    public static bool ThemeFollowNeedsPin(bool mac, bool fileExists, bool decided) => mac && fileExists && !decided;
+    public static bool ThemeFollowNeedsPin(bool follows, bool fileExists, bool decided) => follows && fileExists && !decided;
 
     /// <summary>
-    /// Once, before the settings are read: a Mac's settings file that existed before the key did gets it written as off, so
-    /// an install that was there stays as it was. Either way it is decided then, and a marker beside the file says so, since a
-    /// file that keeps only what differs from the defaults can't (a fresh install's has no key either).
+    /// Once, before the settings are read: a settings file of a system that follows by default that existed before the
+    /// key did gets it written as off, so an install that was there stays as it was. Either way it is decided then, and a
+    /// marker beside the file says so, since a file that keeps only what differs from the defaults can't (a fresh
+    /// install's has no key either).
     /// </summary>
     public static void PinFollowSystem(string path, string? old = null)
     {
         string marker = path + ".appearance";
         try
         {
-            bool mac = OperatingSystem.IsMacOS();
-            if (!mac || File.Exists(marker))
+            bool follows = FollowsSystemByDefault;
+            if (!follows || File.Exists(marker))
                 return;
 
-            if (ThemeFollowNeedsPin(mac, File.Exists(path) || old is not null && File.Exists(old), File.Exists(marker)))
+            if (ThemeFollowNeedsPin(follows, File.Exists(path) || old is not null && File.Exists(old), File.Exists(marker)))
             {
                 var pinned = new HexSettings(path, old) { ThemeFollowSystem = false };
                 if (pinned.Save() is not null)
