@@ -55,6 +55,14 @@ internal sealed partial class DawnScene
             keptLeft = settings.LeftWidth;
             keptRight = settings.RightWidth;
         }
+        test.Check("ux: native text inspection is palette-only in the Developer submenu and enabled on macOS", () =>
+        {
+            var help = menu.Menus.Single(bar => bar.Title == "Help");
+            var developer = help.Items.Single(item => item.Label == Said("menus.developer")).Submenu!;
+            var inspect = developer.Items.SingleOrDefault(item => item.Label == "Inspect Native Text Input");
+            return inspect is { PaletteOnly: true, Listed: false }
+                && commands.CanPick(inspect) == OperatingSystem.IsMacOS();
+        });
         test.Check("ux: panel navigation is aligned left", () => bottom.HeaderAlign == Origin.Left);
         test.Check("ux: mode switch sits immediately beside the window controls", () =>
             modeToggle.Parent is { Bounds.IsEmpty: false } modes && MathF.Abs(modes.Bounds.Max.X - ((TitleBar)top).ContentRight) < 1);
