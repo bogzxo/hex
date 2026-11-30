@@ -23,7 +23,8 @@ public sealed class HexDropOverlay : UIComponent
     // Distinguishes internal drags (document proxy icon, tab tear-off) from OS file drags so idle external polling
     // does not clear an active internal drop preview.
     private bool internalActive;
-    private string? target;
+    private readonly HashSet<string> visitedFolders = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private long? externalSession;
 
     /// <summary>What letting go would do, in a few words.</summary>
     public string Text { get; private set; } = string.Empty;
@@ -41,39 +42,52 @@ public sealed class HexDropOverlay : UIComponent
     }
 
     /// <summary>Says what letting go would do and where, shown from now on (for external OS file drags).</summary>
-    public void Show(string text, string icon, UIRect? place, string? targetId = null) =>
-        Preview(text, icon, place, targetId, internalDrag: false);
+    public void Show(string text, string icon, UIRect? place, string? targetId = null, long? sessionId = null)
+    {
+        if (externalSession != sessionId)
+        {
+            visitedFolders.Clear();
+            externalSession = sessionId;
+        }
+
+        SetPreview(text, icon, place, internalDrag: false);
+        if (Visible && targetId is not null && visitedFolders.Add(targetId))
+            PlatformHaptics.Perform(HapticPattern.Generic);
+    }
 
     /// <summary>Nothing held any more (external OS file drag ended; leaves active internal drag previews alone).</summary>
-    public void Hide()
+    public void Hide(bool dropped = false)
     {
+        if (dropped || externalSession is null)
+        {
+            visitedFolders.Clear();
+            externalSession = null;
+        }
+
         if (internalActive)
             return;
 
         Visible = false;
-        target = null;
         Text = string.Empty;
         Place = null;
     }
 
     /// <summary>Shows a drop preview for an internal drag (document proxy icon or torn-off tab).</summary>
-    public void ShowInternal(string text, string icon, UIRect? place) =>
-        Preview(text, icon, place, null, internalDrag: true);
-
-    private void Preview(string text, string icon, UIRect? place, string? targetId, bool internalDrag)
+    public void ShowInternal(string text, string icon, UIRect? place)
     {
-        bool visible = text.Length > 0;
-        bool entered = visible && (!Visible || internalActive != internalDrag ||
-            (targetId is not null ? target != targetId : target is not null || Text != text || Icon != icon || Place != place));
+        bool entered = text.Length > 0 && (!Visible || !internalActive || Text != text || Icon != icon || Place != place);
+        SetPreview(text, icon, place, internalDrag: true);
+        if (entered)
+            PlatformHaptics.Perform(HapticPattern.Generic);
+    }
 
-        internalActive = visible && internalDrag;
-        target = targetId;
+    private void SetPreview(string text, string icon, UIRect? place, bool internalDrag)
+    {
+        internalActive = text.Length > 0 && internalDrag;
         Text = text;
         Icon = icon;
         Place = place;
-        Visible = visible;
-        if (entered)
-            PlatformHaptics.Perform(HapticPattern.Generic);
+        Visible = text.Length > 0;
     }
 
     /// <summary>Hides an active internal drag preview.</summary>
@@ -81,7 +95,6 @@ public sealed class HexDropOverlay : UIComponent
     {
         internalActive = false;
         Visible = false;
-        target = null;
         Text = string.Empty;
         Place = null;
     }

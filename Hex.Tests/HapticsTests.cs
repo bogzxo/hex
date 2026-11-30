@@ -29,15 +29,22 @@ public sealed class HapticsTests
 
             var overlay = new HexDropOverlay();
             var row = new UIRect(Vector2.Zero, new Vector2(100, 20));
-            overlay.Show("Copy into src", "copy", row, "src");
+            overlay.Show("Open files", "files", null, sessionId: 1);
+            Assert.Empty(provider.Patterns);
+            overlay.Show("Copy into src", "copy", row, "src", sessionId: 1);
             long generic = PlatformHaptics.PerformedCount(HapticPattern.Generic);
             await Task.Delay(60);
-            overlay.Show("Copy into src", "copy", new UIRect(new Vector2(0, 20), new Vector2(100, 40)), "src");
+            overlay.Show("Copy into src", "copy", new UIRect(new Vector2(0, 20), new Vector2(100, 40)), "src", sessionId: 1);
             Assert.Equal(generic, PlatformHaptics.PerformedCount(HapticPattern.Generic));
-            overlay.Show("Copy into src", "copy", row, "lib/src");
+            overlay.Show("Copy into src", "copy", row, "lib/src", sessionId: 1);
             await Task.Delay(60);
+            overlay.Show("Open files", "files", null, sessionId: 1);
             overlay.Hide();
-            overlay.Show("Copy into src", "copy", row, "src");
+            overlay.Show("Copy into src", "copy", row, "src", sessionId: 1);
+            Assert.Equal(2, provider.Patterns.Count);
+            overlay.Hide(dropped: true);
+            Assert.Equal(2, provider.Patterns.Count);
+            overlay.Show("Copy into src", "copy", row, "src", sessionId: 2);
             Assert.Equal(3, provider.Patterns.Count);
             Assert.Equal(generic + 2, PlatformHaptics.PerformedCount(HapticPattern.Generic));
 
