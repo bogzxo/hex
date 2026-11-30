@@ -54,6 +54,17 @@ internal sealed partial class DawnScene
                 ("double", McpSchema.Flag("A double click."))])),
             Click),
 
+        new(new McpTool("hex_drag", "Drag the pointer",
+            "Hold the left button from the first point through the remaining points, then release it. Coordinates are window pixels.",
+            McpSchema.Object([("points", new JsonObject
+            {
+                ["type"] = "array",
+                ["items"] = McpSchema.Object([("x", McpSchema.Number("Pixels from the left.")),
+                    ("y", McpSchema.Number("Pixels from the top."))], "x", "y"),
+                ["minItems"] = 2,
+                ["maxItems"] = 32
+            })], "points")), Drag),
+
         new(new McpTool("hex_type", "Type",
             "Type text into whatever has the keyboard (click a box or the code first), as if typed. A new line is Enter.",
             McpSchema.Object([("text", McpSchema.String("What to type."))], "text")),
@@ -174,6 +185,49 @@ internal sealed partial class DawnScene
         if (!optional)
             error = "Say what to point at, an id, some text, or x and y.";
         return null;
+    }
+
+    private IEnumerable<McpToolResult?> Drag(JsonObject arguments)
+    {
+        if (arguments["points"] is not JsonArray { Count: >= 2 and <= 32 } points)
+        {
+            yield return McpToolResult.Error("Give between 2 and 32 drag points.");
+            yield break;
+        }
+
+        var path = new Vector2[points.Count];
+        for (int index = 0; index < path.Length; index++)
+        {
+            if (points[index] is not JsonObject point || point.Number("x") is not { } x ||
+                point.Number("y") is not { } y || !float.IsFinite((float)x) || !float.IsFinite((float)y))
+            {
+                yield return McpToolResult.Error($"Drag point {index + 1} needs finite x and y coordinates.");
+                yield break;
+            }
+
+            path[index] = McpWorld(new Vector2((float)x, (float)y));
+        }
+
+        agentPointer.Take(Engine.Input.Mouse.Position);
+        agentPointer.Set(path[0]);
+        yield return null;
+
+        try
+        {
+            foreach (Vector2 point in path)
+            {
+                agentPointer.Set(point, down: true);
+                long until = Environment.TickCount64 + 80;
+                do { yield return null; } while (Environment.TickCount64 < until);
+            }
+        }
+        finally
+        {
+            agentPointer.Set(agentPointer.Position);
+        }
+
+        yield return null;
+        yield return McpToolResult.Text($"Dragged through {path.Length} points.");
     }
 
     private IEnumerable<McpToolResult?> Click(JsonObject arguments)

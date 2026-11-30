@@ -276,7 +276,7 @@ internal sealed partial class HexSettings
         Flag("notify_task_finished", settings => settings.NotifyTaskFinished, (settings, value) => settings.NotifyTaskFinished = value),
         Flag("notify_agent_finished", settings => settings.NotifyAgentFinished, (settings, value) => settings.NotifyAgentFinished = value),
         Flag("link_pair_biometrics", settings => settings.LinkPairBiometrics, (settings, value) => settings.LinkPairBiometrics = value),
-        Flag("macos_system_momentum", settings => settings.MacSystemMomentum, (settings, value) => settings.MacSystemMomentum = value),
+        Flag(MAC_SYSTEM_MOMENTUM, settings => settings.MacSystemMomentum, (settings, value) => settings.MacSystemMomentum = value),
         Flag("spelling_system", settings => settings.SpellingSystem, (settings, value) => settings.SpellingSystem = value),
         Flag("taskbar_progress", settings => settings.TaskbarProgress, (settings, value) => settings.TaskbarProgress = value)
     ];
@@ -662,6 +662,41 @@ internal sealed partial class HexSettings
 
     private readonly string? path;
 
+    private const string MAC_SYSTEM_MOMENTUM = "macos_system_momentum";
+    private sealed record StartupRead(string Path, string? Old, DateTime Written, DateTime OldWritten,
+        Dictionary<string, IRuntimeValue>? Sections, Dictionary<string, IRuntimeValue>? Values);
+    private static StartupRead? startupRead;
+
+    /// <summary>Reads the user setting before SDL starts and passes the parsed settings to the first settings load.</summary>
+    public static bool PrepareMacSystemMomentum()
+    {
+        string path = Horizon.UI.Components.TerminalFiles.Settings();
+        string old = Path.Combine(HexHost.ProgramFolder, FILE);
+        try
+        {
+            DateTime written = File.GetLastWriteTimeUtc(path);
+            DateTime oldWritten = File.GetLastWriteTimeUtc(old);
+            var sections = Horizon.UI.Components.SettingsSections.Read(path);
+            var values = ReadEditorSection(sections, old);
+            startupRead = new StartupRead(path, old, written, oldWritten, sections, values);
+            return values is null || Flag(values, MAC_SYSTEM_MOMENTUM, true);
+        }
+        catch (Exception e)
+        {
+            Log.Warning($"[Hex] Could not read the macOS momentum setting: {e.Message}");
+            return true;
+        }
+    }
+
+    private static Dictionary<string, IRuntimeValue>? ReadEditorSection(Dictionary<string, IRuntimeValue>? all, string? old)
+    {
+        if (all is not null && all.ContainsKey(Horizon.UI.Components.SettingsSections.EDITOR))
+            return Horizon.UI.Components.SettingsSections.Section(all, Horizon.UI.Components.SettingsSections.EDITOR);
+        return old is not null && File.Exists(old)
+            ? Horizon.UI.Components.SettingsSections.ReadText(File.ReadAllText(old))
+            : null;
+    }
+
     /// <param name="path">Where it is kept, null for settings that are never read or written (the editor testing itself).</param>
     /// <param name="old">The file the editor's settings were in before they were a section of Hex's one, read when the section isn't there yet.</param>
     public HexSettings(string? path, string? old = null)
@@ -673,22 +708,26 @@ internal sealed partial class HexSettings
         try
         {
             // The editor's section of Hex's settings file, the extensions' beside it, or the old file of its own
-            Dictionary<string, IRuntimeValue> values;
-            Dictionary<string, IRuntimeValue>? byExtension = null;
-            var all = Horizon.UI.Components.SettingsSections.Read(path);
-            if (all is not null && all.ContainsKey(Horizon.UI.Components.SettingsSections.EDITOR))
+            Dictionary<string, IRuntimeValue>? all, values;
+            if (startupRead is { } prepared && prepared.Path == path && (old is null || prepared.Old == old) &&
+                ReferenceEquals(Interlocked.CompareExchange(ref startupRead, null, prepared), prepared) &&
+                File.GetLastWriteTimeUtc(path) == prepared.Written &&
+                (old is null || File.GetLastWriteTimeUtc(old) == prepared.OldWritten))
             {
-                values = Horizon.UI.Components.SettingsSections.Section(all, Horizon.UI.Components.SettingsSections.EDITOR);
-                byExtension = Horizon.UI.Components.SettingsSections.Section(all, Horizon.UI.Components.SettingsSections.EXTENSIONS);
-            }
-            else if (old is not null && File.Exists(old))
-            {
-                values = Horizon.UI.Components.SettingsSections.ReadText(File.ReadAllText(old));
+                all = prepared.Sections;
+                values = old is null && prepared.Old is not null ? ReadEditorSection(all, null) : prepared.Values;
             }
             else
             {
-                return;
+                all = Horizon.UI.Components.SettingsSections.Read(path);
+                values = ReadEditorSection(all, old);
             }
+            if (values is null)
+                return;
+
+            var byExtension = all is not null && all.ContainsKey(Horizon.UI.Components.SettingsSections.EDITOR)
+                ? Horizon.UI.Components.SettingsSections.Section(all, Horizon.UI.Components.SettingsSections.EXTENSIONS)
+                : null;
 
             userValues = new Dictionary<string, IRuntimeValue>(values, StringComparer.Ordinal);
             Apply(values);

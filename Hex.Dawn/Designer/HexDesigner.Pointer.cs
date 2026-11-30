@@ -144,7 +144,7 @@ internal sealed partial class HexDesigner
         }
     }
 
-    private static bool IsAlignedToGuide(UIComponent? component, bool horizontal)
+    private static bool IsAlignedToGuide(UIComponent? component, bool horizontal, UIResize edge = UIResize.None)
     {
         if (component is null)
             return false;
@@ -153,8 +153,10 @@ internal sealed partial class HexDesigner
         float min = horizontal ? bounds.Min.X : bounds.Min.Y;
         float center = horizontal ? bounds.Center.X : bounds.Center.Y;
         float max = horizontal ? bounds.Max.X : bounds.Max.Y;
+        bool checkMin = edge == UIResize.None || (edge & (horizontal ? UIResize.Left : UIResize.Bottom)) != 0;
+        bool checkMax = edge == UIResize.None || (edge & (horizontal ? UIResize.Right : UIResize.Top)) != 0;
 
-        if (MathF.Abs(center) <= ALIGN_HAPTIC_TOLERANCE)
+        if (edge == UIResize.None && MathF.Abs(center) <= ALIGN_HAPTIC_TOLERANCE)
             return true;
 
         if (component.Parent is not { } parent)
@@ -162,7 +164,7 @@ internal sealed partial class HexDesigner
 
         UIRect parentBounds = parent.Bounds;
         float parentCenter = horizontal ? parentBounds.Center.X : parentBounds.Center.Y;
-        if (MathF.Abs(center - parentCenter) <= ALIGN_HAPTIC_TOLERANCE)
+        if (edge == UIResize.None && MathF.Abs(center - parentCenter) <= ALIGN_HAPTIC_TOLERANCE)
             return true;
 
         var siblings = parent.Children;
@@ -177,11 +179,9 @@ internal sealed partial class HexDesigner
             float otherCenter = horizontal ? other.Center.X : other.Center.Y;
             float otherMax = horizontal ? other.Max.X : other.Max.Y;
 
-            if (MathF.Abs(min - otherMin) <= ALIGN_HAPTIC_TOLERANCE
-                || MathF.Abs(center - otherCenter) <= ALIGN_HAPTIC_TOLERANCE
-                || MathF.Abs(max - otherMax) <= ALIGN_HAPTIC_TOLERANCE
-                || MathF.Abs(min - otherMax) <= ALIGN_HAPTIC_TOLERANCE
-                || MathF.Abs(max - otherMin) <= ALIGN_HAPTIC_TOLERANCE)
+            if (checkMin && (MathF.Abs(min - otherMin) <= ALIGN_HAPTIC_TOLERANCE || MathF.Abs(min - otherMax) <= ALIGN_HAPTIC_TOLERANCE)
+                || checkMax && (MathF.Abs(max - otherMax) <= ALIGN_HAPTIC_TOLERANCE || MathF.Abs(max - otherMin) <= ALIGN_HAPTIC_TOLERANCE)
+                || edge == UIResize.None && MathF.Abs(center - otherCenter) <= ALIGN_HAPTIC_TOLERANCE)
             {
                 return true;
             }

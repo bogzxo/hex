@@ -416,3 +416,7 @@ Function bodies use `Natives.Action/Function` over `args.Text/Number/Bool/Object
 - **Chat**: one conversation of the Agents panel (`HexAgentChat`); its numeric id is the tag a per-chat bridge presents at the pipe door.
 - **Settings folder / UserFolder**: `TerminalFiles.UserFolder`, next to the exe for Hex; holds settings, keys, `mcp/`, `harness/`, plugins, sessions.
 - **Self build**: building Hex over the exe that is running; locked files are renamed `*.old` and cleaned next start.
+
+### Trackpad diagnostics
+
+`hex_haptics {}` reads the per-process Generic, Alignment and LevelChange counts. `hex_drag` takes `points`, an array of window-pixel `{x, y}` pairs, and holds the synthetic left button through that path. Snap feedback is the default. Use `hex_settings_set` with the `haptics` key to switch policies during a session. The `macos_system_momentum` setting is read when the process starts.

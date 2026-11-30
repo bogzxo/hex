@@ -67,6 +67,10 @@ internal sealed partial class DawnScene
                 ("value", McpSchema.Any("The value, a boolean, number or string as the setting is."))], "key", "value")),
             SettingsSet),
 
+        new(new McpTool("hex_haptics", "Read haptic feedback counters",
+            "Read the process-wide count of Generic, Alignment and LevelChange pulses sent to the platform provider.",
+            McpSchema.Object([]), ReadOnly: true), HapticCounts),
+
         new(new McpTool("hex_wait_for", "Wait for",
             "Wait until something is true, Hex idle, a file open, a dialogue up or gone, some text on screen or gone, a status bar message, problems listed (for a file), a task finished, with a timeout.",
             McpSchema.Object([
@@ -112,6 +116,14 @@ internal sealed partial class DawnScene
     private static IEnumerable<HexMcpTool> Alongside(IEnumerable<HexMcpTool> tools) => tools.Select(tool => tool with { Alongside = true });
 
     /// <summary>A command as a line, its menu, its name and its keys.</summary>
+    private static IEnumerable<McpToolResult?> HapticCounts(JsonObject arguments)
+    {
+        yield return McpToolResult.Text(
+            $"Generic {Horizon.Platform.PlatformHaptics.PerformedCount(Horizon.Platform.HapticPattern.Generic)}\n" +
+            $"Alignment {Horizon.Platform.PlatformHaptics.PerformedCount(Horizon.Platform.HapticPattern.Alignment)}\n" +
+            $"LevelChange {Horizon.Platform.PlatformHaptics.PerformedCount(Horizon.Platform.HapticPattern.LevelChange)}");
+    }
+
     private static string McpCommandLine(UIChoice choice) =>
         (choice.Quiet.Length > 0 ? $"{choice.Quiet}: " : string.Empty) + Plain(choice.Text) + (choice.Keys.Length > 0 ? $"  ({choice.Keys})" : string.Empty);
 

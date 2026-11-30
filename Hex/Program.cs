@@ -103,6 +103,7 @@ internal static partial class Program
 
         // The terminal's components known to layouts before the first module is made, both modes have them
         Horizon.UI.Components.TerminalKinds.Register();
+        if (OperatingSystem.IsMacOS()) Horizon.Platform.Desktop.DesktopWindow.MacSystemMomentum = Hex.Core.HexSettings.PrepareMacSystemMomentum();
 
         // No AI for this run, said before either mode is made so Dusk's selector has no Agentic on it either
         if (args.Contains(Hex.Core.HexAi.ARGUMENT, StringComparer.OrdinalIgnoreCase))
