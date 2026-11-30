@@ -1,5 +1,6 @@
 using System.Numerics;
 
+using Horizon.Core;
 using Horizon.Engine;
 using Horizon.Platform;
 using Horizon.Rendering;
@@ -316,7 +317,8 @@ public sealed class HexActivityPill : UIComponent
             }
             else
             {
-                holdRemaining = MathF.Max(0.0f, holdRemaining - Math.Clamp(dt, 0.0f, 0.05f));
+                float elapsed = WindowManager.LegacyFramePacing ? Math.Clamp(dt, 0.0f, 0.05f) : MathF.Max(dt, 0.0f);
+                holdRemaining = MathF.Max(0.0f, holdRemaining - elapsed);
                 if (holdRemaining <= 0.0f)
                 {
                     holdSucceeded = false;
@@ -386,16 +388,20 @@ public sealed class HexActivityPill : UIComponent
             }
         }
 
-        bool spinning = active && animate;
+        WindowManager? window = GameEngine.Instance?.WindowManager;
+        bool spinning = active && animate && (WindowManager.LegacyFramePacing || window is not { IsFocused: false });
         if (spinning)
         {
             float pace = PlatformPower.SavesEnergy ? 1.8f : 3.6f;
             phase = (phase + Math.Clamp(dt, 0.0f, 0.05f) * pace * speed) % MathF.Tau;
         }
 
-        // Request smooth frames only while motion, active progress, or the brief completion hold is running.
-        if (moving || spinning || holdRemaining > 0.0f)
-            GameEngine.Instance?.WindowManager?.RequestSmooth();
+        if (moving || WindowManager.LegacyFramePacing && (spinning || holdRemaining > 0.0f))
+            window?.RequestSmooth();
+        else if (spinning)
+            window?.RequestFrames(0.1);
+        else if (holdRemaining > 0.0f)
+            window?.RequestTickIn(holdRemaining);
     }
 
     protected override Vector2 Measure(UISkin skin)
