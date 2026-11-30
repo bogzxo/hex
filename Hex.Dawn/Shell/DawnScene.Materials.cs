@@ -67,6 +67,13 @@ internal sealed partial class DawnScene
         // glass, the title bar, the activity bar and the status bar the one surface. And what shape the skin makes it
         bool glassy = Glassy;
         HexFrameShape shape = frame.Dress(skin, glassy, settings.GlassClarity, statusBar, modeToggle, top, activity);
+        bool nativeBackdrop = HasWindowsBackdrop;
+        if (nativeBackdrop)
+        {
+            // One translucent tint across the command surfaces. The native compositor supplies the material behind it.
+            glow.Visible = false;
+            top.Color = activity.Color = statusBar.Color = BackdropTint(shape.Window, skin.Palette.IsDark, sidebar: false);
+        }
         Vector4 card = shape.Card;
         bool square = shape.Square;
 
@@ -134,7 +141,8 @@ internal sealed partial class DawnScene
             activity.Inset = 0.0f;
             activity.Padding = new UIEdges(4.0f);
             activity.Radius = 0.0f;
-            activity.Color = none;
+            if (!nativeBackdrop)
+                activity.Color = none;
             activity.Glass = null;
             activity.Outline = !flush && highContrast ? borderEdge : null;
             activity.Lift = 0.0f;
@@ -149,7 +157,7 @@ internal sealed partial class DawnScene
             side.Inset = inset;
             side.Padding = sidePadding;
             side.Radius = radius;
-            side.Color = card;
+            side.Color = nativeBackdrop ? BackdropTint(card, skin.Palette.IsDark, sidebar: true) : card;
             side.Glass = glassy ? sideGlass : null;
             side.Outline = flush ? null : (glassy && !square ? glassEdge : borderEdge);
             side.Lift = glassy && !flush ? 10.0f : 0.0f;
@@ -201,7 +209,7 @@ internal sealed partial class DawnScene
 
         // What shows round the canvas's well where its corners are round is the card, and the well is the skin's field, the
         // same hue a shade under it
-        Engine.Graphics.ClearColor = card;
+        Engine.Graphics.ClearColor = nativeBackdrop ? Vector4.Zero : card;
         if (backdrop.Root.Children.FirstOrDefault() is Panel well)
         {
             well.Color = skin.FieldColor with { W = 1.0f };

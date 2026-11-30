@@ -42,7 +42,7 @@ internal sealed partial class DawnScene
     private bool SaveSparks => EffectsOn && settings.EffectSparks;
 
     /// <summary>Whether the dialogs, menus, palette and sides are on glass.</summary>
-    private bool Glassy => settings.EffectGlass && !OsReduceTransparency && !WindowsHighContrast;
+    private bool Glassy => settings.EffectGlass && !OsReduceTransparency && !WindowsHighContrast && !HasWindowsBackdrop;
 
     /// <summary>Whether typing throws sparks off the caret.</summary>
     private bool TypingSparks => settings.Effects == "all" && settings.EffectSparks;

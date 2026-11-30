@@ -58,6 +58,7 @@ internal sealed partial class DawnScene
     /// <summary>Every tick, OS appearance and accessibility traits are taken once available and applied on change.</summary>
     private void UpdateAppearance()
     {
+        UpdateWindowsBackdropProbe();
         if (!options.SelfTest && !platformAppearanceHooked)
         {
             platformAppearanceHooked = true;
@@ -124,6 +125,7 @@ internal sealed partial class DawnScene
     /// <summary>Unsubscribes platform appearance listeners when the scene is disposed.</summary>
     private void DisposeAppearance()
     {
+        FinishWindowsBackdropProbe();
         compositor.DisposePaletteSkins();
         if (platformAppearanceHooked)
         {
