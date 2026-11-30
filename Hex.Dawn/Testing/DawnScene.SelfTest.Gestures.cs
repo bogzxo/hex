@@ -146,6 +146,19 @@ internal sealed partial class DawnScene
             document.Path == picture && MathF.Abs(imagePicture.RotationRadians - MathF.PI / 6) < 0.001f);
         test.Run(() =>
         {
+            Remember(placesBack, new HexPlace(file, 0, 0));
+            PostSwipe(ScrollPhase.Touching);
+        });
+        test.Wait();
+        test.Check("gestures: the places peek opens over a picture", () =>
+            document.Path == picture && swipePeekOverlay is { Visible: true } && swipeArmed);
+        test.Run(() => PostSwipe(ScrollPhase.Released));
+        test.Wait();
+        test.Check("gestures: swiping back from a picture returns to the file", () =>
+            document.Path == file && placesForward.Count > 0 && placesForward[^1] == new HexPlace(picture, -1, 0));
+        test.Run(() =>
+        {
+            Open(picture);
             if (document.Path == picture)
                 CloseNow();
             Open(file);

@@ -28,9 +28,18 @@ internal sealed partial class DawnScene
         if (!document.IsText || plainShown || !DocumentGestureSurfaceVisible(code))
             return false;
 
+        return GesturePointerOver(code);
+    }
+
+    private bool PictureSurfaceInteractive() =>
+        (document.Picture is not null || document.HdrImage is not null)
+        && DocumentGestureSurfaceVisible(imagePicture) && GesturePointerOver(imagePicture);
+
+    private bool GesturePointerOver(UIComponent surface)
+    {
         for (UIComponent? hit = compositor.HoveredComponent; hit is not null; hit = hit.Parent)
         {
-            if (hit == code)
+            if (hit == surface)
                 return true;
         }
         return false;
