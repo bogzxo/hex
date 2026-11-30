@@ -195,7 +195,7 @@ internal sealed partial class DawnScene
     /// </summary>
     private void UpdateDockMagnify(float dt)
     {
-        if (!activity.Visible)
+        if (!activity.VisibleInHierarchy)
         {
             if (!dockPressSettled)
                 ResetDockMagnify();

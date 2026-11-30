@@ -1,3 +1,5 @@
+using System.Numerics;
+
 using Hex.Core.Modules;
 
 using Horizon.UI;
@@ -13,6 +15,38 @@ internal sealed partial class DawnScene
 {
     /// <summary>Whether the tools of a layout are out, which is the designer of a layout.</summary>
     private bool LayoutTools => HexModules.IsEnabled(HexModuleId.Designer) && document.InDesigner;
+
+    // The compositor routes pinch and smart zoom to the control it hit. Polling consumers also need to check the hit.
+    private bool DocumentGestureSurfaceVisible(UIComponent surface) =>
+        !InAgentic() && body.VisualOffset == Vector2.Zero
+        && surface.VisibleInHierarchy && surface.EnabledInHierarchy && !surface.IsHiddenByLayer
+        && chrome.Popup is null && chrome.Dialog is null && !UIFileBrowser.AnyOpen
+        && !tabOverviewOpen && !tabOverviewClosing && !timeMachineOpen && !timeMachineClosing;
+
+    private bool CodeSurfaceInteractive()
+    {
+        if (!document.IsText || plainShown || !DocumentGestureSurfaceVisible(code))
+            return false;
+
+        for (UIComponent? hit = compositor.HoveredComponent; hit is not null; hit = hit.Parent)
+        {
+            if (hit == code)
+                return true;
+        }
+        return false;
+    }
+
+    private void PinchZoomOn(UIComponent surface, float factor)
+    {
+        if (DocumentGestureSurfaceVisible(surface))
+            ZoomCode(factor, smooth: true);
+    }
+
+    private void SmartZoomOn(UIComponent surface)
+    {
+        if (DocumentGestureSurfaceVisible(surface))
+            SmartZoomCode();
+    }
 
     // The window was asked to close with something unsaved, and the question is to be asked on the next tick
     private volatile bool closeAsked;

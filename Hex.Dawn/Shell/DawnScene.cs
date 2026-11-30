@@ -583,6 +583,14 @@ internal sealed partial class DawnScene : Scene
         Profile.Mark("components");
         Weigh(5);
 
+        // These polling gestures use the hit from the compositor's input pass above.
+        UpdatePlaces();
+        UpdateSwipePlaces(dt);
+        UpdateLookUp(dt);
+        if (LayoutTools && DocumentGestureSurfaceVisible(canvas))
+            designer.UpdateCanvasZoom();
+        Profile.Mark("pointer_gestures");
+
         // The editor fitted round the canvas last, after the components moved along, a side sliding in or out has taken
         // its step by now and the middle is sized to what it will be laid out as. Fitted first, it was a step behind and
         // the right side shook a few pixels to and fro for as long as the slide took
@@ -733,8 +741,6 @@ internal sealed partial class DawnScene : Scene
             .Add("settings_file", UpdateSettingsFile)
             .Add("backups", UpdateBackups)
             .Add("find_bar", codeEditing.UpdateFindBar)
-            .Add("places", UpdatePlaces)
-            .Add("swipe_places", UpdateSwipePlaces)
             .Add("backdrop", UpdateBackdrop)
             .Add("split", UpdateSplit)
             .Add("running_item", UpdateRunningItem)
@@ -758,7 +764,6 @@ internal sealed partial class DawnScene : Scene
             .Add("focus_mode", UpdateFocusMode)
             .Add("dock_magnify", UpdateDockMagnify)
             .Add("quick_note", UpdateQuickNote)
-            .Add("lookup", UpdateLookUp)
             .Add("handoff", UpdateHandoff)
             .Add("mac_native", UpdateMacNative)
             .Add("hdr", UpdateHdr)

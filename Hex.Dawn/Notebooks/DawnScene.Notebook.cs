@@ -127,8 +127,8 @@ internal sealed partial class DawnScene
         notebookScroll = notebookView.Add(new NotebookScrollPanel
         {
             Zoom = steps => ZoomCode(CodeZoomFactor(steps), smooth: MathF.Abs(steps) < 1.0f),
-            Pinch = factor => ZoomCode(factor, smooth: true),
-            SmartZoom = SmartZoomCode,
+            Pinch = factor => PinchZoomOn(notebookScroll, factor),
+            SmartZoom = () => SmartZoomOn(notebookScroll),
             Anchor = Origin.TopLeft,
             Pivot = Origin.TopLeft,
             Position = new Vector2(0.0f, -NOTEBOOK_BAR),
