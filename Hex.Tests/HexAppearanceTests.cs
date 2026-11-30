@@ -42,7 +42,8 @@ public class HexAppearanceTests
             string file = Path.Combine(folder, "settings.hor");
             var written = new HexSettings(file) { ThemeFollowSystem = true, EditorTheme = "graphite" };
             Assert.Null(written.Save());
-            Assert.Equal(!HexSettings.FollowsSystemByDefault, File.ReadAllText(file).Contains("theme_follow_system"));
+            Assert.DoesNotContain("theme_follow_system", File.ReadAllText(file));
+            Assert.Equal(!HexSettings.FollowsSystemByDefault, File.ReadAllText(file).Contains("theme_mode"));
 
             var read = new HexSettings(file);
             Assert.True(read.ThemeFollowSystem);
@@ -51,7 +52,8 @@ public class HexAppearanceTests
             // turned off it reads as off from a file that exists, and is written only where off is not the default (a Mac, Windows 11)
             read.ThemeFollowSystem = false;
             Assert.Null(read.Save());
-            Assert.Equal(HexSettings.FollowsSystemByDefault, File.ReadAllText(file).Contains("theme_follow_system"));
+            Assert.DoesNotContain("theme_follow_system", File.ReadAllText(file));
+            Assert.Contains("theme_mode: \"dark\"", File.ReadAllText(file));
             Assert.False(new HexSettings(file).ThemeFollowSystem);
         }
         finally
@@ -89,7 +91,8 @@ public class HexAppearanceTests
             File.WriteAllText(old, Horizon.UI.Components.SettingsSections.Write(old, (Horizon.UI.Components.SettingsSections.EDITOR, section)));
             HexSettings.PinFollowSystem(old);
             Assert.False(new HexSettings(old).ThemeFollowSystem);
-            Assert.Equal(HexSettings.FollowsSystemByDefault, File.ReadAllText(old).Contains("theme_follow_system"));
+            Assert.DoesNotContain("theme_follow_system", File.ReadAllText(old));
+            Assert.Equal(HexSettings.FollowsSystemByDefault, File.ReadAllText(old).Contains("theme_mode"));
 
             // decided once: following turned on later is kept and not pinned again
             var on = new HexSettings(old) { ThemeFollowSystem = true };

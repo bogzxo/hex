@@ -23,9 +23,6 @@ internal sealed partial class HexSettings
     /// <summary>The grids there are to snap to, 0 being none.</summary>
     public static readonly float[] Grids = [0.0f, 2.0f, 4.0f, 8.0f, 16.0f];
 
-    /// <summary>Which skin the editor itself is drawn in (the flat one unless somebody fancies otherwise) and in which of its themes.</summary>
-    public string EditorSkin = USUAL_SKIN, EditorTheme = USUAL_THEME;
-
     /// <summary>
     /// What Hex comes in: the flat skin in Solstice for the editor and Solstice's own theme of Dusk for the terminal,
     /// which is the Solstice look (HexLooks). The one place they're said, the settings window's reset and whether a row
@@ -91,14 +88,6 @@ internal sealed partial class HexSettings
     /// </summary>
     public bool MacNativeMenu = true;
 
-    /// <summary>
-    /// Whether the editor follows the system's light or dark appearance (a Mac's, Windows 11's) and its accent colour, see
-    /// HexAppearance. On by default where <see cref="FollowsSystemByDefault"/> and off elsewhere, and a settings file that
-    /// was there before the key existed has it written as off once (<see cref="PinFollowSystem"/>), so what a person
-    /// already has is never changed under them. An explicit look or theme pick turns this off so the chosen theme takes effect.
-    /// </summary>
-    public bool ThemeFollowSystem = ThemeFollowSystemDefault(FollowsSystemByDefault);
-
     /// <summary>Whether this system follows its own appearance unless told otherwise: a Mac, and Windows 11 (build 22000 on).</summary>
     public static bool FollowsSystemByDefault => OperatingSystem.IsMacOS() || OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
 
@@ -113,33 +102,26 @@ internal sealed partial class HexSettings
     /// </summary>
     public static bool ThemeFollowNeedsPin(bool follows, bool fileExists, bool decided) => follows && fileExists && !decided;
 
-    /// <summary>
-    /// Once, before the settings are read: a settings file of a system that follows by default that existed before the
-    /// key did gets it written as off, so an install that was there stays as it was. Either way it is decided then, and a
-    /// marker beside the file says so, since a file that keeps only what differs from the defaults can't (a fresh
-    /// install's has no key either).
-    /// </summary>
+    /// <summary>Records a fresh install before it first creates a settings file.</summary>
     public static void PinFollowSystem(string path, string? old = null)
+    {
+        if (!FollowsSystemByDefault || File.Exists(path) || old is not null && File.Exists(old))
+            return;
+
+        WriteAppearanceMarker(path);
+    }
+
+    private static void WriteAppearanceMarker(string path)
     {
         string marker = path + ".appearance";
         try
         {
-            bool follows = FollowsSystemByDefault;
-            if (!follows || File.Exists(marker))
-                return;
-
-            if (ThemeFollowNeedsPin(follows, File.Exists(path) || old is not null && File.Exists(old), File.Exists(marker)))
-            {
-                var pinned = new HexSettings(path, old) { ThemeFollowSystem = false };
-                if (pinned.Save() is not null)
-                    return;
-            }
-
-            File.WriteAllText(marker, "decided\n");
+            if (!File.Exists(marker))
+                File.WriteAllText(marker, "decided\n");
         }
         catch (Exception e)
         {
-            Log.Warning($"[Hex] couldn't keep the appearance as it was for {path}: {e.Message}");
+            Log.Warning($"[Hex] couldn't record the appearance for {path}: {e.Message}");
         }
     }
 
@@ -171,12 +153,6 @@ internal sealed partial class HexSettings
     public float WrapFlow = Horizon.UI.Components.CodeEditor.FLOW_RATE;
 
     /// <summary>
-    /// The effects, none, subtle (the lights, and a burst of sparks on a save when the sparks are on) or all (sparks as it
-    /// types too), see DawnScene.Effects. The glass and the caret's glide have switches of their own and don't wait on it.
-    /// </summary>
-    public string Effects = "none";
-
-    /// <summary>
     /// How many pixels Hex is drawn with, the engine's render scale (WindowManager.Scaling). auto lets the screen decide
     /// (a dense tablet draws fewer), native is a pixel for every pixel, manual is <see cref="RenderScalePercent"/> of
     /// them. The UI stays at the window's own pixels unless <see cref="RenderComposition"/> says whole_frame, and as Hex
@@ -193,12 +169,6 @@ internal sealed partial class HexSettings
     /// <summary>The share of each side drawn with a manual render scale, 25 to 100, and how hard CAS sharpens, 0 to 1.</summary>
     public float RenderScalePercent = 75.0f, RenderSharpness = 0.0f;
 
-    /// <summary>
-    /// High dynamic range / extended dynamic range output policy: auto uses EDR headroom when hardware supports it,
-    /// on enables simulated/inspected headroom tooling, and off forces strict 1.0x SDR.
-    /// </summary>
-    public string HdrMode = "auto";
-
     /// <summary>Allowed values for <see cref="HdrMode"/>.</summary>
     public static readonly string[] HdrModes = ["auto", "on", "off"];
 
@@ -207,16 +177,6 @@ internal sealed partial class HexSettings
 
     /// <summary>Maximum specular/accent luminance headroom multiplier above SDR white (1.0x to 4.0x).</summary>
     public float HdrHeadroomCap = 2.5f;
-
-    /// <summary>Whether EDR headroom automatically compresses back to 1.0x SDR on battery or Low Power Mode.</summary>
-    public bool HdrBatterySdr = true;
-
-    private static HexSettingRow[] HdrRows =>
-    [
-        Choice("hdr_mode", settings => settings.HdrMode, (settings, value) => settings.HdrMode = value, HdrModes),
-        Number("hdr_headroom_cap", settings => settings.HdrHeadroomCap, (settings, value) => settings.HdrHeadroomCap = value, LEAST_HDR_HEADROOM_CAP, MOST_HDR_HEADROOM_CAP),
-        Flag("hdr_battery_sdr", settings => settings.HdrBatterySdr, (settings, value) => settings.HdrBatterySdr = value)
-    ];
 
     /// <summary>
     /// Which haptic pulses a trackpad gives: none, the snaps and detents (a split grip reaching its centre, a guide lining up),
@@ -281,29 +241,17 @@ internal sealed partial class HexSettings
         Flag("taskbar_progress", settings => settings.TaskbarProgress, (settings, value) => settings.TaskbarProgress = value)
     ];
 
-    /// <summary>
-    /// Whether the effects that are on throw sparks, whether the caret glides, and whether the dialogs, menus, palette and
-    /// side panels sit over a blur of what is behind them. New settings start in the Flat look; saved choices are read below.
-    /// </summary>
-    public bool EffectSparks, EffectMotion, EffectGlass;
+    /// <summary>Whether saving throws a shower of sparks when decorative effects are on.</summary>
+    public bool EffectSparks;
 
     /// <summary>The effects of light, a glow under the caret, a spotlight under the pointer, rings off clicks, embers behind the pointer.</summary>
     public bool EffectCaretGlow, EffectSpotlight, EffectRipples, EffectTrail;
 
-    /// <summary>The look picked last in the settings by its name (one of Hex's three or one of the user's), empty for none.</summary>
-    public string Look = USUAL_LOOK;
-
-    /// <summary>
-    /// The looks the user saved, in the order they were made, each the visual settings it sets by their keys in this section
-    /// (and terminal_theme for Dusk's). Hex.Shell's HexLooks is what reads and applies them.
-    /// </summary>
-    public readonly List<(string Name, Dictionary<string, IRuntimeValue> Values)> Looks = [];
-
     /// <summary>How thick the glass is, the popups' as they are and the sides' worked out of them (the engine's UIGlass.Clear to begin with, Hex.Shell's HexGlass draws it).</summary>
     public float GlassBlur = UIGlass.Clear.Blur, GlassClarity = UIGlass.Clear.Clarity, GlassBend = UIGlass.Clear.Bend;
 
-    /// <summary>How quickly the UI moves (UICompositor.AnimationSpeed), 0 for no motion, and how long the caret glides for.</summary>
-    public float UiAnimation = 1.0f, CaretGlide;
+    /// <summary>How long the caret glides, in seconds. Zero makes it jump immediately.</summary>
+    public float CaretGlide;
 
     /// <summary>
     /// Whether what a hand does gets to the screen as soon as it can (the engine's WindowManager.LowLatency): the newest
@@ -722,8 +670,11 @@ internal sealed partial class HexSettings
                 all = Horizon.UI.Components.SettingsSections.Read(path);
                 values = ReadEditorSection(all, old);
             }
-            if (values is null)
+            if (values is null && all is null)
                 return;
+
+            values ??= new Dictionary<string, IRuntimeValue>(StringComparer.Ordinal);
+            UpgradeAppearance(path, old, all, values);
 
             var byExtension = all is not null && all.ContainsKey(Horizon.UI.Components.SettingsSections.EDITOR)
                 ? Horizon.UI.Components.SettingsSections.Section(all, Horizon.UI.Components.SettingsSections.EXTENSIONS)
@@ -747,6 +698,10 @@ internal sealed partial class HexSettings
         catch (Exception e)
         {
             Log.Warning($"[Hex] {path} makes no sense and is left alone, the editor comes up as it is made: {e.Message}");
+        }
+        finally
+        {
+            PublishAppearance(old);
         }
     }
 
@@ -881,7 +836,12 @@ internal sealed partial class HexSettings
         try
         {
             lock (WriteLock)
+            {
+                if (appearanceBackupSource is { } source)
+                    BackupAppearance(path, source);
                 DocumentFile.Write(path, text, new System.Text.UTF8Encoding(false));
+                appearanceBackupSource = null;
+            }
             return null;
         }
         catch (Exception e)
@@ -915,7 +875,10 @@ internal sealed partial class HexSettings
                 continue;
 
             IRuntimeValue? own = WorkspaceValues.ContainsKey(key) ? userValues.GetValueOrDefault(key) : value;
-            if (own is not null && !IsUsual(key, own))
+            if (key == AppearanceMigration.VersionKey)
+                own = new NumberValue(Math.Max(AppearanceVersion, AppearanceMigration.Version));
+
+            if (own is not null && (!IsUsual(key, own) || key == AppearanceMigration.VersionKey || (key == "theme_mode" && userValues.ContainsKey(key))))
                 settings.Add(key, own);
         }
 

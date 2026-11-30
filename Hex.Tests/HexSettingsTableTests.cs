@@ -30,11 +30,13 @@ public class HexSettingsTableTests
         // The two ranges aren't the same on purpose: a slider offers what is sensible and the file takes more, for
         // whoever writes it by hand. What must never be is a slider that goes somewhere the file is then cut back from
         string[] outside = [.. Rows
-            .Where(row => row.Most > row.Least && Hex.Dawn.DawnScene.ClampEnds.TryGetValue(row.Key, out var ends)
+            .Where(row => (row.Key != "ui_animation" || row.Least != 0) && row.Most > row.Least && Hex.Dawn.DawnScene.ClampEnds.TryGetValue(row.Key, out var ends)
                 && (row.Least < ends.Least || row.Most > ends.Most))
             .Select(row => $"{row.Key}: row {row.Least}..{row.Most}, taken {Hex.Dawn.DawnScene.ClampEnds[row.Key].Least}..{Hex.Dawn.DawnScene.ClampEnds[row.Key].Most}")
             .Order(StringComparer.Ordinal)];
         Assert.Empty(outside);
+        // The old slider still uses zero to switch motion off. The persisted speed has its own range.
+        Assert.Equal((0.25f, 3.0f), HexSettings.Ranges["ui_animation"]);
     }
 
     [Fact]

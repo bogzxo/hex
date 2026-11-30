@@ -124,7 +124,15 @@ internal sealed partial class HexSettings
     public IReadOnlyDictionary<string, IRuntimeValue> WorkspaceValues => workspaceValues;
 
     /// <summary>Whether a key has workspace scope.</summary>
-    public static bool IsWorkspaceKey(string key) => WorkspaceKeys.Contains(key);
+    public static bool IsWorkspaceKey(string key) => WorkspaceKeys.Contains(key) || AppearanceWorkspaceKeys.Contains(key);
+
+    private static readonly HashSet<string> AppearanceWorkspaceKeys = new(StringComparer.Ordinal)
+    {
+        "theme", "theme_mode", "material", "motion", "decorative_effects", "effect_typing_sparks",
+        "ui_animation", "caret_glide", "glass_blur", "glass_clarity", "glass_bend", "hdr", "hdr_simulate",
+        "hdr_headroom_cap", "frame_rate", "reduce_on_battery", "text_smoothing", "scroll_speed",
+        "middle_scroll_speed", "haptics", "macos_system_momentum", "interface_size"
+    };
 
     /// <summary>Where a folder keeps its workspace settings.</summary>
     public static string WorkspacePathOf(string folder) => Path.Combine(folder, WORKSPACE_FOLDER, WORKSPACE_FILE);
@@ -198,6 +206,7 @@ internal sealed partial class HexSettings
             return error;
 
         // What the user has for each of them kept before the folder's go over it
+        AppearanceMigration.MapWorkspace(read, this);
         Dictionary<string, IRuntimeValue> now = EditorValues();
         foreach (var (key, value) in read)
         {

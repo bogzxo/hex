@@ -32,21 +32,23 @@ public class HexSettingsGoldenTests
     // What isn't a flag or a number is changed to one of these, a choice to another it takes
     private static readonly Dictionary<string, IRuntimeValue> changed = new(StringComparer.Ordinal)
     {
-        ["theme_follow_system"] = Values.Bool(true), // its default is on for a Mac and off elsewhere, so it is not flipped
+        ["theme_mode"] = Text("light"),
+        ["material"] = Text("glass"),
+        ["hdr"] = Text("off"),
+        ["motion"] = Text("reduced"),
         ["csharp_colors"] = Text("visual_studio"),
         ["git_pull_mode"] = Text("rebase"),
         ["git_smart_commit"] = Text("always"),
         ["render_scale"] = Text("manual"),
         ["render_upscaler"] = Text("fsr1"),
         ["render_composition"] = Text("whole_frame"),
-        ["effects"] = Text("subtle"),
         ["haptics"] = Text("all"),
         ["frame_rate"] = Text("60"),
         ["render_whitespace"] = Text("all"),
         ["cursor_style"] = Text("block"),
         ["rulers"] = Text("80, 120, abc, 80"),
-        ["look"] = Text("Flat"),
-        ["looks"] = Object(("Mine", Object(("effect_glass", Values.Bool(true)), ("glass_blur", new NumberValue(12.0f))))),
+        ["preset"] = Text("Mine"),
+        ["presets"] = Object(("Mine", Object(("material", Text("glass")), ("glass_blur", new NumberValue(12.0f))))),
         ["exception_breakpoints"] = Object(("all", Values.Bool(true)), ("user", Values.Bool(false))),
         ["language_server_paths"] = Object(("csharp", Text(@"C:\tools\csharp-ls.exe"))),
         ["files_associations"] = Object(("*.foo", Text("csharp"))),
@@ -112,9 +114,11 @@ public class HexSettingsGoldenTests
                 _ => null
             };
 
-            // Its default is on for a Mac and off elsewhere, so the goldens say it as off here and not as the default
-            if (key == "theme_follow_system" && which != "changed")
-                value = Values.Bool(false);
+            // Keep the same fixture across platforms with different defaults.
+            if (key == "theme_mode" && which != "changed")
+                value = Text("dark");
+            if (key == AppearanceMigration.VersionKey)
+                value = new NumberValue(AppearanceMigration.Version);
 
             if (key == API_KEY && !OperatingSystem.IsWindows() && !HexLinkSecrets.FileOnlyByEnvironment)
                 value = null;
