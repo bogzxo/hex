@@ -1,0 +1,30 @@
+{
+  "fill": {
+    "solid": "extended-srgb:1.00000,0.56200,0.00000,1.00000"
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "image-name": "Sweep.svg",
+          "name": "Sweep",
+          "glass": false
+        }
+      ],
+      "specular": false
+    },
+    {
+      "layers": [
+        {
+          "image-name": "Monogram.svg",
+          "name": "Hex monogram",
+          "glass": false
+        }
+      ],
+      "specular": false
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}
