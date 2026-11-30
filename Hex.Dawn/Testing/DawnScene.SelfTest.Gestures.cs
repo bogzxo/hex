@@ -131,17 +131,19 @@ internal sealed partial class DawnScene
         test.Check("gestures: a horizontal swipe opens the places peek again after leaving Agentic", () =>
             Face == HexFace.Dawn && swipePeekOverlay is { Visible: true });
 
+        int lookupLine = -1;
         test.Run(CancelSwipePlace);
         test.Hover(() =>
         {
-            var target = new Horizon.UI.Components.UITextPosition(4, 2);
+            lookupLine = code.PositionAt(code.CodeBounds.Center).Line;
+            var target = new Horizon.UI.Components.UITextPosition(lookupLine, 2);
             Vector2 point = code.PlaceOf(target);
             return code.Module?.ToWorld(point) ?? Vector2.Zero;
         });
         test.Run(() => Engine.Input.Post(new InputEvent { Kind = InputEventKind.Pressure, PressureStage = 2, Pressure = 0.8f }));
         test.Wait();
         test.Check("gestures: crossing pressure stage two looks up the word under the pointer", () =>
-            IsLookUpOpen && code.Document.Caret.Line == 4);
+            IsLookUpOpen && lookupLine > 0 && code.Document.Caret.Line == lookupLine);
         test.Run(CloseLookUp);
         test.Run(() => Engine.Input.Post(new InputEvent { Kind = InputEventKind.Pressure, PressureStage = 2, Pressure = 0.9f }));
         test.Wait();
