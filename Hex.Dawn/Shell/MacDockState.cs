@@ -1,3 +1,5 @@
+using Horizon.Core.Platform;
+
 namespace Hex.Dawn;
 
 /// <summary>
@@ -8,7 +10,40 @@ namespace Hex.Dawn;
 /// </summary>
 internal sealed class MacDockState
 {
+    internal const int FolderLimit = 4;
+
     private static int taskEnded;
+    private readonly List<string> recentFolders = [];
+    private readonly List<string> previousFolders = [];
+
+    internal IReadOnlyList<string> RecentFolders => recentFolders;
+
+    internal void ReadFolders(IEnumerable<string> history)
+    {
+        recentFolders.AddRange(history
+            .Where(Path.IsPathFullyQualified)
+            .Distinct(PlatformPaths.Comparer)
+            .Take(FolderLimit));
+    }
+
+    internal bool RememberFolders(IReadOnlyList<string> folders)
+    {
+        if (previousFolders.SequenceEqual(folders, PlatformPaths.Comparer))
+            return false;
+
+        previousFolders.Clear();
+        previousFolders.AddRange(folders);
+        if (folders.Count == 0)
+            return false;
+
+        string[] updated = [.. folders.Concat(recentFolders).Distinct(PlatformPaths.Comparer).Take(FolderLimit)];
+        if (recentFolders.SequenceEqual(updated, PlatformPaths.Comparer))
+            return false;
+
+        recentFolders.Clear();
+        recentFolders.AddRange(updated);
+        return true;
+    }
 
     private int approvals, questions;
     private string? badge;

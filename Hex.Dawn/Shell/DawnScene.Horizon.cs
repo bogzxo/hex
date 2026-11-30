@@ -32,6 +32,7 @@ internal sealed partial class DawnScene
     /// <summary>A task ended, the line goes red for a moment when it ended badly.</summary>
     private void NoteTaskEnded(int code)
     {
+        NoteFinishedTask(code);
         if (code != 0)
             NoteWorkFailed();
     }

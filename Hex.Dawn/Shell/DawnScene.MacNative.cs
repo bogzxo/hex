@@ -32,8 +32,6 @@ internal sealed partial class DawnScene
     ];
 
     private readonly ConcurrentQueue<Action> macNativeQueue = new();
-    private readonly Dictionary<string, (HexAgentChat Chat, HexAgentEntry Entry)> macPendingNotifications = new(StringComparer.Ordinal);
-    private readonly List<string> macExpiredNotificationIds = [];
 
     private bool macNativeInitialized;
     private float macHandoffWait;
@@ -69,7 +67,6 @@ internal sealed partial class DawnScene
             PlatformMacServices.StatusItemAction += OnMacStatusItemAction;
             PlatformMacServices.ServiceInvoked += OnMacServiceInvoked;
             PlatformMacServices.ContinuityImageReceived += OnMacContinuityImageReceived;
-            PlatformNotifications.ActionInvoked += OnMacNotificationAction;
         }
 
         if (OperatingSystem.IsMacOS() && !options.SelfTest)
@@ -102,7 +99,6 @@ internal sealed partial class DawnScene
     {
         UpdateWorkActivity();
         FollowHapticsSetting();
-        UpdateMacNotify(dt);
         if (OperatingSystem.IsMacOS())
             UpdateMacSystem(dt);
 
@@ -113,14 +109,12 @@ internal sealed partial class DawnScene
             action();
 
         DrainFinderTagSync();
+        UpdateMacNotify(dt);
 
         if (!options.SelfTest)
         {
             if (PlatformMacServices.IsSupported)
                 UpdateMacStatusItem();
-
-            if (PlatformNotifications.IsSupported)
-                UpdateMacAgentNotifications();
         }
 
         if (!OperatingSystem.IsMacOS() || options.SelfTest)
@@ -148,13 +142,11 @@ internal sealed partial class DawnScene
         PlatformMacServices.StatusItemAction -= OnMacStatusItemAction;
         PlatformMacServices.ServiceInvoked -= OnMacServiceInvoked;
         PlatformMacServices.ContinuityImageReceived -= OnMacContinuityImageReceived;
-        PlatformNotifications.ActionInvoked -= OnMacNotificationAction;
         MacOpenDocuments.SetTargetWakeup(null);
         DisposeMacUserActivity();
         macSpotlight?.Dispose();
         macSpotlight = null;
-        macPendingNotifications.Clear();
-        macExpiredNotificationIds.Clear();
+        DisposeMacNotify();
     }
 
     // The hooks the native packages give bodies to, each in a file of its own. One with no body compiles to nothing.
@@ -163,6 +155,7 @@ internal sealed partial class DawnScene
     partial void InitMacPacing();
     partial void InitMacNotify();
     partial void UpdateMacNotify(float dt);
+    partial void DisposeMacNotify();
     partial void InitMacSystem();
     partial void UpdateMacSystem(float dt);
     partial void InitMacSpelling();
@@ -282,50 +275,6 @@ internal sealed partial class DawnScene
         Say($"Imported from Continuity Camera: {Path.GetFileName(path)}");
     }
 
-    private void OnMacNotificationAction(PlatformNotificationAction action) =>
-        EnqueueMacNativeWork(() => HandleMacNotificationAction(action));
-
-    internal void HandleMacNotificationAction(PlatformNotificationAction action)
-    {
-        if (action is null || string.IsNullOrEmpty(action.NotificationId))
-            return;
-
-        if (!macPendingNotifications.TryGetValue(action.NotificationId, out var target))
-        {
-            Engine.WindowManager?.BringToFront();
-            if (AgenticEnabled)
-                ShowAgentsPanel();
-            return;
-        }
-
-        macPendingNotifications.Remove(action.NotificationId);
-        PlatformNotifications.Clear(action.NotificationId);
-
-        if (HexAgentChat.IsPending(target.Entry))
-        {
-            if (string.Equals(action.ActionId, "primary", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(action.ActionId, "allow", StringComparison.OrdinalIgnoreCase))
-            {
-                target.Chat.Decide(target.Entry, true);
-                return;
-            }
-
-            if (string.Equals(action.ActionId, "secondary", StringComparison.OrdinalIgnoreCase)
-                || string.Equals(action.ActionId, "deny", StringComparison.OrdinalIgnoreCase))
-            {
-                target.Chat.Decide(target.Entry, false);
-                return;
-            }
-        }
-
-        Engine.WindowManager?.BringToFront();
-        if (AgenticEnabled)
-        {
-            ShowAgentsPanel();
-            OpenAgentChat(target.Chat);
-        }
-    }
-
     private void UpdateMacStatusItem()
     {
         int running = 0;
@@ -366,62 +315,6 @@ internal sealed partial class DawnScene
                 : "Hex idle";
 
         PlatformMacServices.UpdateStatusItem(badge, running > 0, statusLine, focus ? MacStatusActionsFocus : MacStatusActionsNormal);
-    }
-
-    private void UpdateMacAgentNotifications()
-    {
-        // Clear notifications whose approvals were already resolved in the editor.
-        if (macPendingNotifications.Count > 0)
-        {
-            macExpiredNotificationIds.Clear();
-            foreach (var pair in macPendingNotifications)
-            {
-                if (!HexAgentChat.IsPending(pair.Value.Entry))
-                    macExpiredNotificationIds.Add(pair.Key);
-            }
-
-            for (int i = 0; i < macExpiredNotificationIds.Count; i++)
-            {
-                string id = macExpiredNotificationIds[i];
-                macPendingNotifications.Remove(id);
-                PlatformNotifications.Clear(id);
-            }
-        }
-
-        // Only post OS notifications while Hex is unfocused so active sessions aren't spammed.
-        if (Engine.WindowManager is not { IsFocused: false })
-            return;
-
-        IReadOnlyList<HexAgentSession> sessions = hub.Sessions;
-        for (int i = 0; i < sessions.Count; i++)
-        {
-            HexAgentChat chat = sessions[i].Chat;
-            if (!chat.HasPending)
-                continue;
-
-            IReadOnlyList<HexAgentEntry> entries = chat.Entries;
-            for (int j = 0; j < entries.Count; j++)
-            {
-                HexAgentEntry entry = entries[j];
-                if (entry.Kind != HexAgentEntryKind.Approval || !HexAgentChat.IsPending(entry))
-                    continue;
-
-                string id = string.Create(CultureInfo.InvariantCulture, $"hex-approval-{chat.Id}-{j}");
-                if (macPendingNotifications.ContainsKey(id))
-                    continue;
-
-                macPendingNotifications[id] = (chat, entry);
-                PlatformNotifications.Post(new PlatformNotificationRequest(
-                    Id: id,
-                    Title: "Hex Agent Approval",
-                    Subtitle: chat.Shown,
-                    Body: OneLine(entry.Text, 160),
-                    Category: "hex.agent.approval",
-                    PrimaryActionTitle: "Allow",
-                    SecondaryActionTitle: "Deny",
-                    TimeSensitive: true));
-            }
-        }
     }
 
     /// <summary>Dispatches a parsed <c>hex://</c>, CoreSpotlight, or Handoff target on the simulation thread.</summary>

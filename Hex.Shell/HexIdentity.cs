@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
 
+using Horizon.Logging;
+
 namespace Hex.Shell;
 
 /// <summary>Which of Hex's two modes a process is, Dawn the editor or Dusk the terminal.</summary>
@@ -62,8 +64,48 @@ public static partial class HexIdentity
     public static void Claim(HexMode mode)
     {
         Mode = mode;
-        if (OperatingSystem.IsWindows())
-            SetCurrentProcessExplicitAppUserModelID(AppIdOf(mode));
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        string appId = AppIdOf(mode);
+        string caption = mode == HexMode.Dusk ? "Hex Dusk" : "Hex";
+        bool isolated = false;
+#if DEBUG
+        if (TryGetWindowsShellTestId(out string testId))
+        {
+            appId = testId;
+            caption = "Hex Windows Shell Test";
+            isolated = true;
+        }
+#endif
+        int hr = SetCurrentProcessExplicitAppUserModelID(appId);
+        if (hr < 0)
+        {
+            Log.Warning($"[Windows] Could not claim the Hex app identity (0x{hr:X8}).");
+            return;
+        }
+
+        bool selfTest = Environment.GetCommandLineArgs().Contains("--selftest", StringComparer.Ordinal);
+        if (Environment.GetEnvironmentVariable("HORIZON_WIN_SHELL") != "off" && (!selfTest || isolated))
+            HexAppRegistration.Register(appId, caption, Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ICON)));
+    }
+
+    internal static bool TryGetWindowsShellTestId(out string appId)
+    {
+        appId = string.Empty;
+#if DEBUG
+        const string prefix = "bogzxo.Hex.W3Test.";
+        string? requested = Environment.GetEnvironmentVariable("HEX_WIN_SHELL_TEST_ID");
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("HEX_HOME"))
+            && requested is { Length: <= 128 } && requested.Length > prefix.Length
+            && requested.StartsWith(prefix, StringComparison.Ordinal)
+            && requested.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '.'))
+        {
+            appId = requested;
+            return true;
+        }
+#endif
+        return false;
     }
 
     /// <summary>The mode the command line asks for, Dusk for --dusk or an exe called dusk, Dawn otherwise.</summary>

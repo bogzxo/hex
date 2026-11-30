@@ -52,6 +52,7 @@ internal sealed partial class DawnScene
 
         commands.AddRange(UIChooser.Rows([.. extensions.Commands()]).Select(choice => choice with { Icon = "extensions" }));
         commands.AddRange(tasks.AutomationChoices());
+        if (OperatingSystem.IsMacOS()) commands.Add(new UIChoice("List Delivered Notifications", ListMacNotifications) { Quiet = "Developer" });
         commands.AddRange(UIChooser.Rows(SettingsPaletteCommands()).Select(choice => choice with { Icon = "settings-gear" }));
         commands.AddRange(UIChooser.Rows(LinkPaletteCommands()).Select(choice => choice with { Icon = "link" }));
 
