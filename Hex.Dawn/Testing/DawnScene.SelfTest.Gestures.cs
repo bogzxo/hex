@@ -131,6 +131,27 @@ internal sealed partial class DawnScene
         test.Check("gestures: a horizontal swipe opens the places peek again after leaving Agentic", () =>
             Face == HexFace.Dawn && swipePeekOverlay is { Visible: true });
 
+        string picture = Path.Combine(testFolder, "gestures_picture.png");
+        test.Run(() =>
+        {
+            CancelSwipePlace();
+            File.WriteAllBytes(picture, Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="));
+            Open(picture);
+        });
+        test.Wait();
+        test.Hover(() => imagePicture.Module is { } module ? module.ToWorld(imagePicture.Bounds.Center) : Vector2.Zero);
+        test.Run(() => Engine.Input.Post(new InputEvent { Kind = InputEventKind.Rotate, RotationDelta = 30 }));
+        test.Wait();
+        test.Check("gestures: rotate reaches the open picture", () =>
+            document.Path == picture && MathF.Abs(imagePicture.RotationRadians - MathF.PI / 6) < 0.001f);
+        test.Run(() =>
+        {
+            if (document.Path == picture)
+                CloseNow();
+            Open(file);
+        });
+        test.Wait();
+
         test.Run(() =>
         {
             CancelSwipePlace();
