@@ -1,5 +1,6 @@
 using System.Numerics;
 
+using Horizon.Platform;
 using Horizon.Rendering;
 using Horizon.UI;
 using Horizon.UI.Components;
@@ -50,19 +51,8 @@ internal sealed partial class DawnScene
 
         string device = LinkDeviceLabel(ask.Other);
         UIDialog dialog = UIDialog.Show(chrome, Said("link.pair_dialog_title", ("device", device)), string.Empty,
-            new DialogChoice(Said("link.pair_go"), () =>
-            {
-                HexLinkRights granted = LinkPairTicked;
-                if (ask.ShareOnJoin && (granted & HexLinkRights.View) != 0)
-                    linkShareAfterPairing = ask.Other.Id;
-                ask.Decide(ask.CanApprove(granted) ? granted : null);
-                linkDirty = true;
-            }),
-            new DialogChoice(Said("link.pair_cancel"), () =>
-            {
-                ask.Decide(null);
-                linkDirty = true;
-            }));
+            new DialogChoice(Said("link.pair_go")),
+            new DialogChoice(Said("link.pair_cancel")));
         linkPairingDialog = dialog;
         foreach (Button button in dialog.Buttons)
         {
@@ -87,7 +77,8 @@ internal sealed partial class DawnScene
 
         // What it may do in one sentence, the choices behind Change; where it is and its id behind Details
         ToggleButton[] toggles = LinkGrantControls(body, ask.Preset ?? HexLinkPreset.Custom, ask.InitialRights,
-            (_, rights) => dialog.Buttons[0].Enabled = ask.CanApprove(rights) && !ask.IsDecided,
+            (_, rights) => dialog.Buttons[0].Enabled =
+                dialog.Body.Enabled && ask.CanApprove(rights) && !ask.IsDecided && !ask.Ended.IsCancellationRequested,
             showBoth: true, hostOffer: ask.Host ? null : ask.Terms?.HostGrants, allowNone: ask.CanApproveNone,
             partnerName: device, requested: ask.Host ? ask.Terms?.HostRequests : null, collapse: true);
         var details = body.Add(new StackPanel { Spacing = 2, Fill = UIFill.Horizontal, Visible = false });
@@ -103,17 +94,105 @@ internal sealed partial class DawnScene
         linkPairAi = toggles[5];
         linkPairEnded = body.Add(new Label { Text = string.Empty, Wrap = true, Size = new Vector2(wide, 0), Align = Origin.TopLeft, Anchor = Origin.Left, Visible = false });
         dialog.Buttons[0].Enabled = ask.CanApprove(ask.InitialRights);
-        dialog.Closed = () =>
+        WireLinkPairingApproval(dialog, ask, () => LinkPairTicked, () => settings.LinkPairBiometrics,
+            PlatformBiometrics.Current, PostLink, granted =>
+            {
+                if (ask.ShareOnJoin && (granted & HexLinkRights.View) != 0)
+                    linkShareAfterPairing = ask.Other.Id;
+                linkDirty = true;
+            });
+        dialog.Closed += () =>
         {
-            // Closed however it was (Escape is Cancel), never left waiting. On the next tick: a button's Picked runs after
-            // the dialog has closed, and Pair's answer is the one that counts
-            PostLink(() => ask.Decide(null));
+            linkDirty = true;
             if (linkPairingDialog == dialog)
                 linkPairingDialog = null;
         };
 
         // The pairing ending without this side's answer said in the dialog, then it closes
         ask.Ended.Register(() => PostLink(() => LinkPairingEndedThere(dialog)));
+    }
+
+    internal static void WireLinkPairingApproval(UIDialog dialog, LinkPairingAsk ask, Func<HexLinkRights> rights,
+        Func<bool> biometricsEnabled, IPlatformBiometrics biometrics, Action<Action> post, Action<HexLinkRights> paired)
+    {
+        CancellationTokenSource? pending = null;
+        dialog.Closed += () =>
+        {
+            if (pending is { } attempt)
+            {
+                pending = null;
+                attempt.Cancel();
+                attempt.Dispose();
+            }
+            ask.Decide(null);
+        };
+
+        dialog.Buttons[0].OnPressed = () =>
+        {
+            if (!dialog.IsOpen || pending is not null || ask.IsDecided || ask.Ended.IsCancellationRequested)
+                return;
+
+            HexLinkRights granted = rights();
+            if (!ask.CanApprove(granted))
+                return;
+
+            if ((granted & ~HexLinkRights.View) == 0 || !biometricsEnabled() || !biometrics.IsAvailable)
+            {
+                Approve(granted);
+                return;
+            }
+
+            dialog.Body.Enabled = false;
+            foreach (Button button in dialog.Buttons)
+                button.Enabled = false;
+            pending = CancellationTokenSource.CreateLinkedTokenSource(ask.Ended);
+            _ = Authenticate(granted, pending);
+        };
+
+        void Approve(HexLinkRights granted)
+        {
+            paired(granted);
+            ask.Decide(granted);
+            dialog.Close();
+        }
+
+        async Task Authenticate(HexLinkRights granted, CancellationTokenSource attempt)
+        {
+            CancellationToken cancellation = attempt.Token;
+            bool verified;
+            try
+            {
+                verified = await biometrics.AuthenticateAsync("Approve expanded access for this Hex Link pairing", cancellation)
+                    .WaitAsync(cancellation).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                verified = false;
+            }
+
+            if (cancellation.IsCancellationRequested)
+                return;
+
+            post(() =>
+            {
+                if (pending != attempt)
+                    return;
+                pending = null;
+                attempt.Dispose();
+                if (!dialog.IsOpen || ask.IsDecided || ask.Ended.IsCancellationRequested)
+                    return;
+
+                if (verified)
+                {
+                    Approve(granted);
+                    return;
+                }
+
+                dialog.Body.Enabled = true;
+                dialog.Buttons[0].Enabled = ask.CanApprove(rights());
+                dialog.Buttons[1].Enabled = true;
+            });
+        }
     }
 
     // A pairing that ended while its dialog was up: why, in the dialog, its buttons let go of, closed a moment later
@@ -146,7 +225,7 @@ internal sealed partial class DawnScene
         if (linkPairingDialog is { IsOpen: true } open)
             open.Close();
         linkPairingDialog = null;
-        linkPairView = linkPairSteer = linkPairEdit = linkPairPredict = null;
+        linkPairView = linkPairSteer = linkPairEdit = linkPairPredict = linkPairPorts = linkPairAi = null;
         linkPairEnded = null;
         linkPairCloseAt = 0;
     }
