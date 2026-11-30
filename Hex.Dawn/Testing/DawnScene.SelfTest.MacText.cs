@@ -22,7 +22,7 @@ internal sealed partial class DawnScene
             code.TextContext is { SelectedText: "old" } context && context.State.Selection.Start == 3);
 
         var host = Engine.WindowManager.Host;
-        void Exercise(string operation, string text, int start, int length)
+        void Exercise(string operation, string text, int start, int length, string? check = null)
         {
             int result = 0;
             test.Run(() => host.Post(() =>
@@ -32,14 +32,16 @@ internal sealed partial class DawnScene
                 Volatile.Write(ref result, passed ? 1 : -1);
             }));
             test.WaitFor(() => Volatile.Read(ref result) != 0, 2.0f);
-            test.Check($"mac-text: native Cocoa client {operation} ({text})", () => Volatile.Read(ref result) == 1);
+            test.Check($"mac-text: {check ?? $"native Cocoa client {operation} ({text})"}", () => Volatile.Read(ref result) == 1);
         }
 
+        Exercise("geometry", "", 0, 2, "firstRectForCharacterRange and characterIndexForPoint round-trip a committed emoji");
         Exercise("mark", "にほん", 1, 2);
         test.WaitFor(() => code.TextContext?.State.MarkedRange.Length == 3, 2.0f);
         test.Check("mac-text: converting underlines a preedit over the selection without editing the file", () =>
             code.CompositionText == "にほん" && code.CompositionCursor == 1 && code.Text == original);
-        Exercise("inspect", "ほん", 4, 2);
+        Exercise("substring", "ほん", 4, 2);
+        Exercise("geometry", "", 4, 1, "firstRectForCharacterRange and characterIndexForPoint round-trip a marked character");
         Exercise("insert", "日本", -1, 0);
         test.WaitFor(() => code.Text == "🙂 日本", 2.0f);
         test.Check("mac-text: conversion replaces the selection once", () =>

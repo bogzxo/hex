@@ -75,14 +75,10 @@ internal sealed partial class DawnScene
         lookUp.PaletteOnly = true;
         lookUp.IsEnabled = () => !LayoutTools && document.IsText;
 
-#if DEBUG
-        if (OperatingSystem.IsMacOS())
-        {
-            var diagnose = commands.Add("Developer", "Inspect Native Text Input",
-                () => Engine.WindowManager.Host.Input.DescribeTextInput(Console.WriteLine));
-            diagnose.PaletteOnly = true;
-        }
-#endif
+        var diagnose = commands.Add("Help/developer/developer", "Inspect Native Text Input",
+            () => Engine.WindowManager.Host.Input.DescribeTextInput(Console.WriteLine));
+        diagnose.PaletteOnly = true;
+        diagnose.IsEnabled = OperatingSystem.IsMacOS;
     }
 
     /// <summary>
