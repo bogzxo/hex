@@ -74,6 +74,24 @@ internal sealed partial class DawnScene
         Dismissed(() => SettingsWindow is null);
         test.Check("focus: and Escape shuts them from there, the code given the keyboard back", () => SettingsWindow is null && CodeHasKeys);
 
+        // Reproduce the Mac retest by pressing Escape while the settings search still has text.
+        Task<McpToolResult>? escape = null;
+        test.Run(() => OpenSettings(null));
+        test.Settle(0.3f);
+        test.Run(() =>
+        {
+            SettingsPage?.Find("size");
+            SettingsPage?.Search.Focus();
+        });
+        test.Check("focus: the settings search has text and the keyboard", () =>
+            SettingsPage is { } page && page.Search.Text == "size" && compositor.Focus == page.Search);
+        test.Run(() => escape = McpTools.Call("hex_key", new System.Text.Json.Nodes.JsonObject { ["keys"] = "Escape" }, CancellationToken.None));
+        test.WaitFor(() => escape?.IsCompleted == true, 5.0f);
+        Dismissed(() => SettingsWindow is null);
+        test.Check("focus: one MCP Escape closes settings with a search active", () =>
+            escape is { IsCompletedSuccessfully: true, Result.IsError: false } && SettingsWindow is null && CodeHasKeys);
+        test.Run(CloseSettings);
+
         // The keys window and Set Up F5
         test.Run(OpenKeysWindow);
         test.Settle(0.3f);

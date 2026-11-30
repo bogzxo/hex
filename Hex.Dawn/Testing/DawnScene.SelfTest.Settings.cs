@@ -104,8 +104,9 @@ internal sealed partial class DawnScene
         test.Check("settings: the sections down the left narrow to what the search left", () =>
             SettingsPage!.SectionsShown is { Count: > 0 } shown && shown.Contains(SettingsPage.Settings.First(setting => setting.Key == "snap").Group)
             && shown.Count < SettingsPage.Settings.Select(setting => setting.Group).Distinct().Count() / 2);
-        test.Check("settings: Escape with a search typed clears it and leaves the window up", () =>
-            SettingsPage!.Escape() && SettingsPage.Search.Text.Length == 0 && SettingsPage.RowsShown > 1 && SettingsPage.FoundText.Length == 0 && SettingsWindow is { Visible: true });
+        test.Run(() => SettingsPage!.Find(string.Empty));
+        test.Check("settings: clearing the search restores all rows and leaves the window up", () =>
+            SettingsPage!.Search.Text.Length == 0 && SettingsPage.RowsShown > 1 && SettingsPage.FoundText.Length == 0 && SettingsWindow is { Visible: true });
 
         // What a search found lit in the accent in a row's name the way VS Code does, and let go once it's emptied
         test.Run(() => SettingsPage!.Find("wrap"));
