@@ -7,7 +7,7 @@ namespace Hex.Dawn;
 
 // The self test of where the keyboard goes, every key pressed for real (the engine's keyboard and what it types, the way
 // hex_key presses them). A window shut with Escape gives the keyboard back to the code (the settings, the keys, Set Up
-// F5), a menu of the bar doesn't take it, the explorer goes along with the arrows and keeps it, Space shows a file and
+// F5), a menu of the bar doesn't take it, the explorer goes along with the arrows and keeps it, Space previews a file and
 // Enter goes to it, a right click on a row gives it the tree, the outline's icon gives it the outline, the rings show
 // only after a key, a key takes a tooltip down.
 internal sealed partial class DawnScene
@@ -168,10 +168,16 @@ internal sealed partial class DawnScene
             compositor.Focus == sideTree && sideTree.Selected is { } row && row != Row(folder) && document == before && Directory.Exists(Path.Combine(folder, "inner")));
         test.Run(() => sideTree.Selected = Row(a));
         PressKeys(test, "Space");
-        test.Check("focus: Space shows the file and the keyboard stays in the explorer", () =>
-            document.Path is { } shown && PlatformPaths.Same(shown, a) && compositor.Focus == sideTree);
+        test.Check("focus: Space opens Quick Look and leaves the document and keyboard focus alone", () =>
+            IsQuickLookOpen && quickLookPath is { } shown && PlatformPaths.Same(shown, a)
+            && document == before && compositor.Focus == sideTree);
         PressKeys(test, "Down");
-        test.Check("focus: and Down goes on to the next file", () => sideTree.Selected == Row(b) && compositor.Focus == sideTree);
+        test.Check("focus: Down selects and previews the next file", () =>
+            sideTree.Selected == Row(b) && IsQuickLookOpen && quickLookPath is { } next && PlatformPaths.Same(next, b)
+            && document == before && compositor.Focus == sideTree);
+        PressKeys(test, "Escape");
+        test.Check("focus: Escape closes Quick Look and keeps the keyboard in the explorer", () =>
+            !IsQuickLookOpen && document == before && compositor.Focus == sideTree);
         PressKeys(test, "Enter");
         test.Check("focus: Enter opens it and gives it the keyboard", () => document.Path is { } open && PlatformPaths.Same(open, b) && CodeHasKeys);
 
