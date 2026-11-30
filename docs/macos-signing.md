@@ -13,7 +13,7 @@ codesign -d -r- artifacts/macos/Hex.app
 
 The identity script creates a non-exportable private key entry in the login keychain and grants the certificate user trust for code signing. macOS may ask you to authorize that change. Enter any credential only in the system prompt. If a certificate with the same name is already present and the script cannot find a valid signing identity, check the certificate's expiration, code-signing trust and matching private key in Keychain Access. The script preserves existing certificates.
 
-Xcode 26 or newer builds the layered app icon into `Assets.car`. The bundle also keeps `Hex.icns` for older macOS versions. With older Xcode, the bundle uses `Hex.icns` alone.
+Xcode 26 or newer builds the layered app icon into `Assets.car`. The bundle also keeps `Hex.icns` for older macOS versions. With older Xcode, the bundle uses `Hex.icns` alone. If Xcode setup is incomplete, run `xcodebuild -runFirstLaunch` as the Mac login user and retry. The packaging script checks setup before publishing.
 
 ## MacBook Pro acceptance
 
@@ -42,6 +42,8 @@ if command -v shellcheck >/dev/null; then
 fi
 
 scripts/macos/make-signing-identity.sh "Hex Local"
+scripts/macos/make-signing-identity.sh --fingerprint "Hex Local"
+xcodebuild -checkFirstLaunchStatus || xcodebuild -runFirstLaunch
 export HORIZON_ROOT="$p4/horizon"
 out="$p4/package"
 bundle_id="com.bogzxo.hex.p4"
@@ -74,7 +76,8 @@ let tasks = {
     }
 }
 EOF
-HEX_HOME="$p4/home-a" "$code" --window --fresh --mcp --folder "$p4/work-a" > "$p4/hex-a.log" 2>&1 &
+open -n -W -a "$app" --env "HEX_HOME=$p4/home-a" --env "HEX_REMOTE_PIPE=$p4_pipe-a" \
+    --stdout "$p4/hex-a.log" --stderr "$p4/hex-a.err" --args --window --fresh --mcp --folder "$p4/work-a" &
 hex_a=$!
 ```
 
@@ -95,7 +98,8 @@ codesign --verify --deep --strict --verbose=2 "$app"
 codesign -d -r- "$app" 2>&1 | sed -n '/^designated => /p' > "$p4/requirement-2.txt"
 test -s "$p4/requirement-2.txt"
 diff -u "$p4/requirement-1.txt" "$p4/requirement-2.txt"
-HEX_HOME="$p4/home-a" "$code" --window --fresh --mcp --folder "$p4/work-a" > "$p4/hex-a-rebuilt.log" 2>&1 &
+open -n -W -a "$app" --env "HEX_HOME=$p4/home-a" --env "HEX_REMOTE_PIPE=$p4_pipe-a" \
+    --stdout "$p4/hex-a-rebuilt.log" --stderr "$p4/hex-a-rebuilt.err" --args --window --fresh --mcp --folder "$p4/work-a" &
 hex_a=$!
 ```
 
@@ -106,15 +110,17 @@ Reconnect MCP. Run the notification debug command. Verify **Granted** without a 
 1. Start another test window from the same signed build with a separate profile and folder.
 
 ```bash
-HEX_REMOTE_PIPE="$p4_pipe-b" HEX_HOME="$p4/home-b" "$code" --window --fresh --mcp --folder "$p4/work-b" > "$p4/hex-b.log" 2>&1 &
+open -n -W -a "$app" --env "HEX_HOME=$p4/home-b" --env "HEX_REMOTE_PIPE=$p4_pipe-b" \
+    --stdout "$p4/hex-b.log" --stderr "$p4/hex-b.err" --args --window --fresh --mcp --folder "$p4/work-b" &
 hex_b=$!
 ```
 
 2. Connect a second MCP client using `HEX_HOME="$p4/home-b" "$code" --mcp-connect "$p4/work-b"`. In each profile, set a different `link_name` and `link_port` with `hex_settings_set`, then set `link` and `link_pair_biometrics` to true. For example, use `P4 A` on port `47871` and `P4 B` on port `47872`.
 3. In B, run `hex_run_command` with `{"name":"Link: Devices"}`. Open **Join**, choose the address option, enter `127.0.0.1:47871` and continue. Check that both dialogs show the same comparison code.
-4. On A, open **Change** in the pairing dialog and select View plus Steer. Click **Pair**. Check that both Hex buttons are disabled while the system authentication sheet is up. A **person** clicks **Cancel** on the system sheet. A's Hex dialog stays open, its buttons become usable again and B is still waiting.
-5. Click **Pair** again. A **person** uses Touch ID. On B, grant View only and click **Pair**. Verify the devices pair and connect using `hex_link_devices`. While A and B are independently pairing, only a side that grants rights beyond View prompts for authentication.
-6. Remove the pairing on both test profiles and repeat with View only on both sides. The pairing should complete without an authentication sheet. If testing the system password fallback, repeat the expanded-rights case and have a **person** choose and complete the fallback in the system sheet.
+4. On A, open **Change** in the pairing dialog and select View plus Steer. Click **Pair**. Check that both Hex buttons are disabled while the system authentication sheet is up. A **person** clicks **Cancel** on the system sheet. A's Hex dialog stays open with the same comparison code, its buttons become usable again and B is still waiting. Check A's log for `[Biometrics] macOS authentication result: Cancelled.`.
+5. Click **Pair** again. A **person** uses Touch ID. Wait for `[Biometrics] macOS authentication result: Succeeded.` and the waiting message in A's Hex dialog. In B's existing dialog, grant View only and click **Pair**. Both dialogs close and the devices connect. Confirm with `hex_link_devices`. While A and B are independently pairing, only a side that grants rights beyond View prompts for authentication.
+6. Repeat the authenticated path with fresh pairings. After A shows that it is waiting, have B click **Cancel**, then in another attempt quit B's test instance with Cmd+Q, then in another leave B unanswered. A's waiting dialog closes and reports the peer decline, broken connection, or timeout respectively. The pairing attempt has an overall decision window of 120 seconds.
+7. Remove the pairing on both test profiles and repeat with View only on both sides. The pairing should complete without an authentication sheet. If testing the system password fallback, repeat the expanded-rights case and have a **person** choose and complete the fallback in the system sheet.
 
 ### Dock menu, icon and application callbacks
 
@@ -122,12 +128,14 @@ hex_b=$!
 2. In A, open `work-a/dock-a.txt` and then Open Folder for `work-b`. Open `work-b/dock-b.txt`. Reveal the Dock if it is set to hide. Secondary-click the running Hex icon. Check that both files and both folders appear. Select the older folder and file and check that Hex opens them.
 3. Run `screencapture -x "$p4/dock.png"` with the Dock visible. The layered Hex icon should fill its normal macOS icon silhouette with no grey tile. The tester can inspect the capture, or a **person** can inspect the Dock.
 4. Use Finder's **Open With**, then **Other** to open `work-a/finder-open.txt` with this test Hex. Verify one tab opens in the running test instance. Alternatively, send the same open-file event with `open -a "$app" "$p4/work-a/finder-open.txt"`.
-5. For the no-window reopen path, quit A, run `wait "$hex_a"`, then start the same bundle in background mode.
+5. For the no-window reopen path, quit A, run `wait "$hex_a"`, then launch the signed bundle with a window and persistent mode enabled.
 
 ```bash
-HEX_PERSISTENT=1 HEX_HOME="$p4/home-a" "$code" --background --mcp > "$p4/hex-resident.log" 2>&1 &
+open -n -W -a "$app" --env HEX_PERSISTENT=1 --env "HEX_HOME=$p4/home-a" \
+    --env "HEX_REMOTE_PIPE=$p4_pipe-a" --stdout "$p4/hex-resident.log" --stderr "$p4/hex-resident.err" \
+    --args --window --mcp --folder "$p4/work-a" &
 hex_resident=$!
 ```
 
-Click its Dock icon and verify one editor window opens. Close the last window and click the Dock icon again. Verify one window reopens. Send Cmd+Q and verify the process quits through the normal SDL quit path. If a dirty document prompts for confirmation, verify that one prompt appears per quit attempt.
+Close the last window with the red window button. Verify the process remains alive with no window, then click its Dock icon and check that one window reopens. With the test window frontmost, send Cmd+Q. Check for one Dock delegate registration and one window manager disposal in the log. If a dirty document prompts for confirmation, verify that one prompt appears per quit attempt.
 6. Quit any remaining test Hex instances, run `wait "$hex_resident"`, close the tester's MCP connections and run `dotnet build-server shutdown`. Retain the requirement files, logs and Dock screenshot with the acceptance results.
