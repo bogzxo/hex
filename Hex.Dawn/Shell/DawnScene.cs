@@ -308,7 +308,7 @@ internal sealed partial class DawnScene : Scene
         BuildConflicts();
         BuildMergeEditor();
         BuildPeek();
-        BuildActivityPill();
+        AddInterfaceSoundsCommand();
         BuildQuickLook();
         BuildTimeMachine();
         BuildFinderTags();
@@ -760,7 +760,6 @@ internal sealed partial class DawnScene : Scene
             .Add("visual_studio_offer", UpdateVisualStudioOffer);
 
         lateTicks = new HexTicks("late", Profile)
-            .Add("activity_pill", UpdateActivityPill)
             .Add("quick_look", UpdateQuickLook)
             .Add("time_machine", UpdateTimeMachine)
             .Add("tab_overview", UpdateTabOverview)

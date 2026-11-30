@@ -401,4 +401,15 @@ public class HexHdrTests
         bw.Write(payload.Length);
         bw.Write(payload);
     }
+    [Theory]
+    [InlineData("auto", 2.5f, "EDR 2.50×")]
+    [InlineData("on", 2.5f, "EDR 2.50×")]
+    [InlineData("off", 1.0f, "SDR 1.00×")]
+    public void Mac_edr_labels_report_the_policy_headroom_without_a_spring_sample(string mode, float used, string label)
+    {
+        var status = new DawnScene.MacEdrTelemetry(mode, 5.0f, 3.54f, used, mode != "off", false);
+        Assert.Equal(label, status.Headroom);
+        Assert.StartsWith(mode + ": potential=5.00x, current=3.54x", status.Details);
+        Assert.Contains(FormattableString.Invariant($"tone mapping={used:F2}x"), status.Details);
+    }
 }

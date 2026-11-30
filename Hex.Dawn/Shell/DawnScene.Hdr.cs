@@ -29,10 +29,12 @@ internal sealed partial class DawnScene
     private bool hdrBatteryLimited;
     private bool hdrHeadroomSettled = true;
     private bool? hdrLastPreferred;
-    private (float Potential, float Current, float Used, bool Enabled, bool BatteryLimited)? macEdrReport;
+    private MacEdrTelemetry? macEdrReport;
+    private StatusItem? macEdrItem;
+    private string? macEdrHeadroomLabel;
+    private string? macEdrDetails;
     private HdrSplitOverlayComponent? hdrSplitOverlay;
     private string? macHdrStatusText;
-    private string? macHdrStatusTelemetry;
 
     // Cached telemetry string so repeated Paint/status queries allocate zero strings while values stay steady.
     private string? cachedHdrTelemetry;
@@ -106,23 +108,36 @@ internal sealed partial class DawnScene
         UpdateHdrHeadroom(dt, display.IsHdrActive, display.EffectiveHeadroom, display.SdrWhiteNits);
         SyncHdrPipelinePreferences();
         if (OperatingSystem.IsMacOS())
-        {
             ReportMacEdr(display);
-            RefreshMacHdrStatus();
-        }
         SyncHdrSplitOverlayHost();
+    }
+
+    internal readonly record struct MacEdrTelemetry(
+        string Mode, float Potential, float Current, float Used, bool Enabled, bool BatteryLimited)
+    {
+        public string Headroom => FormattableString.Invariant($"{(Used > 1.02f ? "EDR" : "SDR")} {Used:F2}×");
+        public string Details => FormattableString.Invariant(
+            $"{Mode}: potential={Potential:F2}x, current={Current:F2}x, tone mapping={Used:F2}x, requested={Enabled}, battery limited={BatteryLimited}.");
     }
 
     private void ReportMacEdr(DisplayColorInfo display)
     {
-        var next = (Potential: display.MaxPotentialHeadroom, Current: display.CurrentHeadroom,
-            Used: effectiveHdrHeadroomSpring.Target, Enabled: hdrLastPreferred == true, BatteryLimited: hdrBatteryLimited);
+        var next = new MacEdrTelemetry(settings.HdrMode, display.MaxPotentialHeadroom, display.CurrentHeadroom,
+            effectiveHdrHeadroomSpring.Target, hdrLastPreferred == true, hdrBatteryLimited);
         if (macEdrReport == next)
             return;
 
         macEdrReport = next;
-        Horizon.Logging.Log.Info(FormattableString.Invariant(
-            $"[EDR] {settings.HdrMode}: potential={next.Potential:F2}x, current={next.Current:F2}x, tone mapping={next.Used:F2}x, requested={next.Enabled}, battery limited={next.BatteryLimited}."));
+        macEdrHeadroomLabel = next.Headroom;
+        macEdrDetails = next.Details;
+        if (macEdrItem is { } item)
+        {
+            item.Text = macEdrHeadroomLabel;
+            item.Tooltip = macEdrDetails;
+        }
+        imagePicture.DisplayHeadroomLabel = macEdrHeadroomLabel;
+        RefreshMacHdrStatus();
+        Horizon.Logging.Log.Info($"[EDR] {macEdrDetails}");
     }
 
     private void SyncHdrSplitOverlayHost()
@@ -230,12 +245,15 @@ internal sealed partial class DawnScene
 
         hdrHeadroomSettled = false;
         SaveSettings();
-        string telemetry = FormatHdrTelemetry();
-        Say(HdrStatusMessage(telemetry));
         if (OperatingSystem.IsMacOS())
         {
+            UpdateHdr(0.0f);
+            Say(HdrStatusMessage(macEdrHeadroomLabel!), details: macEdrDetails);
             macHdrStatusText = messageItem.Text;
-            macHdrStatusTelemetry = telemetry;
+        }
+        else
+        {
+            Say(HdrStatusMessage(FormatHdrTelemetry()));
         }
         Engine.WindowManager?.RequestSmooth();
     }
@@ -246,19 +264,16 @@ internal sealed partial class DawnScene
     {
         if (macHdrStatusText is null)
             return;
+
         if (messageItem.Text != macHdrStatusText)
         {
             macHdrStatusText = null;
-            macHdrStatusTelemetry = null;
             return;
         }
 
-        string telemetry = FormatHdrTelemetry();
-        if (telemetry == macHdrStatusTelemetry)
-            return;
-        macHdrStatusTelemetry = telemetry;
-        macHdrStatusText = UIRichText.Plain(HdrStatusMessage(telemetry));
+        macHdrStatusText = UIRichText.Plain(HdrStatusMessage(macEdrHeadroomLabel!));
         messageItem.Text = macHdrStatusText;
+        messageItem.Tooltip = macEdrDetails!;
     }
 
     /// <summary>Toggles the live SDR 1.0x vs. HDR/EDR vertical split-wipe comparison overlay.</summary>
@@ -308,6 +323,9 @@ internal sealed partial class DawnScene
     /// <summary>Formats concise HDR/EDR status telemetry for status bars and split-wipe badges.</summary>
     internal string FormatHdrTelemetry()
     {
+        if (macEdrHeadroomLabel is { } macLabel)
+            return macLabel;
+
         float headroom = EffectiveHdrHeadroom;
         if (cachedHdrTelemetry is not null
             && MathF.Abs(headroom - cachedTelemetryHeadroom) < 0.02f
@@ -495,8 +513,8 @@ internal sealed partial class DawnScene
             const string leftFull = "SDR 1.0×";
             const string leftCompact = "SDR";
             string telemetry = FormatHdrTelemetry();
-            string rightFull = telemetry.StartsWith("EDR", StringComparison.Ordinal) ? telemetry : $"EDR · {telemetry}";
-            string rightCompact = telemetry.StartsWith("EDR", StringComparison.Ordinal) ? "EDR" : "SDR";
+            string rightFull = macEdrHeadroomLabel ?? (telemetry.StartsWith("EDR", StringComparison.Ordinal) ? telemetry : $"EDR · {telemetry}");
+            string rightCompact = macEdrHeadroomLabel ?? (telemetry.StartsWith("EDR", StringComparison.Ordinal) ? "EDR" : "SDR");
 
             Vector2 leftFullMeasure = skin.Font.Measure(leftFull, textScale, markup: false);
             Vector2 leftCompactMeasure = skin.Font.Measure(leftCompact, textScale, markup: false);

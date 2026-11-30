@@ -238,7 +238,7 @@ internal sealed partial class DawnScene
             Vector2 pointerLocal = chrome.ToLocal(compositor.Pointer.Position);
             bool nearTop = !frame.IsEmpty && pointerLocal.Y >= frame.Max.Y - FOCUS_REVEAL_BAND;
             bool nearBottom = !frame.IsEmpty && pointerLocal.Y <= frame.Min.Y + FOCUS_REVEAL_BAND;
-            bool menuOpen = menu.OpenMenu is not null || IsActivityPopoverOpen;
+            bool menuOpen = menu.OpenMenu is not null;
 
             targetTop = nearTop || menuOpen ? 1.0f : FOCUS_REST_OPACITY;
             targetBottom = nearBottom ? 1.0f : FOCUS_REST_OPACITY;

@@ -221,7 +221,6 @@ internal sealed partial class DawnScene
             bar.Lift = POPUP_LIFT;
         }
 
-        DressActivityPopover();
         DressQuickLookCard();
         DressTimeMachineOverlay();
         DressTabOverview();
