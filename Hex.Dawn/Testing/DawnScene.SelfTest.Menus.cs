@@ -253,22 +253,30 @@ internal sealed partial class DawnScene
         test.Wait();
     }
 
+    // Self-tests use framebuffer pixels as UI units, so a maximized Retina window can fit more than 60 rows.
+    internal static int TallMenuRows(float frameHeight, float minimumRowHeight) =>
+        Math.Max(60, (int)MathF.Ceiling(frameHeight / MathF.Max(1.0f, minimumRowHeight)) + 2);
+
     // A menu much taller than the window, the way the skins were, scrolls rather than running off the bottom
     private void TestTallMenu(HexPointerScript test)
     {
-        const int ROWS = 60;
+        int rows = 0;
         int picked = -1;
-        var tall = new Menu("selftest tall");
-        for (int i = 0; i < ROWS; i++)
+        test.Run(() =>
         {
-            int row = i;
-            tall.Add($"Row {row + 1}", () => picked = row);
-            if (i % 10 == 9 && i < ROWS - 1)
-                tall.AddSeparator();
-        }
+            rows = TallMenuRows(chrome.Frame.Height, compositor.Skin!.RowHeight);
+            var tall = new Menu("selftest tall");
+            for (int i = 0; i < rows; i++)
+            {
+                int row = i;
+                tall.Add($"Row {row + 1}", () => picked = row);
+                if (i % 10 == 9 && i < rows - 1)
+                    tall.AddSeparator();
+            }
 
-        // Low down at the right, where it can't go down or right and has to go up and scroll
-        test.Run(() => contextMenu = ContextMenu.ShowAt(chrome, chrome.ToWorld(new Vector2(chrome.Frame.Max.X - 20.0f, chrome.Frame.Min.Y + 40.0f)), tall));
+            // Low down at the right, where it can't go down or right and has to go up and scroll.
+            contextMenu = ContextMenu.ShowAt(chrome, chrome.ToWorld(new Vector2(chrome.Frame.Max.X - 20.0f, chrome.Frame.Min.Y + 40.0f)), tall);
+        });
         test.Wait();
         test.Check("menus: a menu taller than the window scrolls and stays inside it", () =>
             contextMenu is { ListScrolls: true } shown && shown.OpenListBounds.All(list => Inside(list, chrome.Frame)));
@@ -282,9 +290,9 @@ internal sealed partial class DawnScene
         test.Check("menus: the wheel over it scrolls it", () => contextMenu!.ItemBounds(0).Max.Y > firstAt + 1.0f);
 
         // The last row found by what it says is scrolled into view and can be clicked
-        test.Click(() => chrome.ToWorld(contextMenu!.ItemBounds($"Row {ROWS}").Center));
+        test.Click(() => chrome.ToWorld(contextMenu!.ItemBounds($"Row {rows}").Center));
         test.Wait();
-        test.Check("menus: its last row is reachable, scrolled to and picked", () => picked == ROWS - 1 && contextMenu?.Showing is null);
+        test.Check("menus: its last row is reachable, scrolled to and picked", () => picked == rows - 1 && contextMenu?.Showing is null);
         MenuShot(test, "tall_after");
     }
 }
