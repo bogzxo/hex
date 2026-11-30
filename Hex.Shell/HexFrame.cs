@@ -2,6 +2,7 @@ using System.Numerics;
 
 using Hex.Core;
 using Horizon.Engine;
+using Horizon.Logging;
 using Horizon.Platform;
 
 using Horizon.UI;
@@ -45,6 +46,9 @@ internal sealed class HexFrame
     private readonly UICompositor compositor;
     private readonly HexLightEffects lightEffects = new();
     private HexHorizon? horizon;
+    private bool wantedBackdropAlpha;
+    private (bool Desired, bool Active, bool Popup) backdrop;
+    private static WindowsBackdrop.Status reportedBackdrop;
 
     /// <summary>The module under the scene's own that the field of light is in, and the field.</summary>
     public UIModule GlowModule { get; }
@@ -86,6 +90,58 @@ internal sealed class HexFrame
 
     /// <summary>The quieter glass of the sides out of the same sliders.</summary>
     public static UIGlass SideGlass(HexSettings settings) => HexGlass.Side(settings.GlassBlur, settings.GlassClarity, settings.GlassBend);
+
+    /// <summary>Applies shared backdrop policy and requests a swapchain refresh when alpha needs change.</summary>
+    public bool UpdateBackdrop(bool acrylicLook, bool selfTest)
+    {
+        if (selfTest)
+            return false;
+
+        WindowsBackdrop.SetAcrylicLook(acrylicLook, GameEngine.Instance?.WindowManager.IsFocused == true);
+        bool wantsAlpha = WindowsBackdrop.WantsAlpha;
+        if (wantsAlpha != wantedBackdropAlpha)
+        {
+            wantedBackdropAlpha = wantsAlpha;
+            GameEngine.Instance?.Graphics.RequestSwapchainRecreate();
+        }
+
+        WindowsBackdrop.Status state = WindowsBackdrop.State;
+        if (state != reportedBackdrop && state is not (WindowsBackdrop.Status.WaitingForSurface or WindowsBackdrop.Status.WaitingForFrame))
+        {
+            reportedBackdrop = state;
+            Log.Info($"[Hex] Windows backdrop: {state}.");
+        }
+
+        var next = (WindowsBackdrop.Desired, WindowsBackdrop.Active, AcrylicPopup(acrylicLook).HasValue);
+        if (next == backdrop)
+            return false;
+
+        backdrop = next;
+        return true;
+    }
+
+    /// <summary>In-app blur is available only while Acrylic is active and the power policy allows glass.</summary>
+    public static UIGlass? AcrylicPopup(bool acrylicLook) =>
+        acrylicLook && WindowsBackdrop.Active && !PlatformPower.IsLowPowerMode && PlatformPower.Thermal < ThermalLevel.Serious
+            ? UIGlass.Acrylic
+            : null;
+
+    /// <summary>A light premultiplied tint across the window, including the gaps between panels.</summary>
+    public static Vector4 BackdropClear(Vector4 window, bool acrylicLook)
+    {
+        const float opacity = 0.40f;
+        return acrylicLook ? (window * opacity) with { W = opacity } : Vector4.Zero;
+    }
+
+    /// <summary>The accent-neutral tint over the native material for a navigation or command surface.</summary>
+    public static Vector4 BackdropTint(Vector4 surface, bool dark, bool acrylicLook, bool sidebar = false)
+    {
+        // The navigation tint separates labels from windows moving underneath, even with a bright backdrop.
+        float opacity = acrylicLook
+            ? dark ? (sidebar ? 0.70f : 0.66f) : (sidebar ? 0.63f : 0.55f)
+            : WindowsBackdrop.Requested == WindowsBackdrop.Kind.Acrylic ? 0.90f : sidebar ? 0.82f : dark ? 0.72f : 0.76f;
+        return surface with { W = opacity };
+    }
 
     /// <summary>The lights and the sparks, in a module of their own made now, so over whatever the scene has made.</summary>
     public void BuildEffects()
@@ -158,12 +214,15 @@ internal sealed class HexFrame
         if (OperatingSystem.IsWindows() && GameEngine.Instance?.WindowManager.Host.Window is { } platformWindow)
             platformWindow.SetFrameAppearance(HexAppearance.FrameFor(skin.Palette.IsDark, window, skin.BorderColor, PlatformAppearance.IncreaseContrast));
 
-        Glow.Visible = true;
+        bool nativeBackdrop = WindowsBackdrop.Active;
+        Glow.Visible = !nativeBackdrop;
         Glow.UseSkin(skin);
         Glow.Veil = glassy ? window with { W = HexGlass.Veil(clarity) } : window;
 
         // The bars are the window and nothing of their own, and the status bar has no line between it and what's over it
-        Vector4 none = window with { W = 0.0f };
+        Vector4 none = nativeBackdrop
+            ? BackdropTint(window, skin.Palette.IsDark, HexAppearance.IsAcrylicTheme(skin.Theme))
+            : window with { W = 0.0f };
         foreach (StackPanel bar in bars)
         {
             bar.Color = none;

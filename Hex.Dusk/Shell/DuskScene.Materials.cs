@@ -19,6 +19,7 @@ internal sealed partial class DuskScene
     // How round a pane is, and the room round the panes inside the panel, under the tabs and along the window's edges
     private const float PANE_RADIUS = 14.0f;
     private static readonly UIEdges PaneRoom = new(6.0f, 0.0f, 6.0f, 6.0f);
+    private bool drewNativeBackdrop;
 
     /// <summary>The field of light, a module of the compositor under Dusk's own, behind everything.</summary>
     private void BuildGlow() => frame = new Hex.Shell.HexFrame(compositor);
@@ -31,8 +32,12 @@ internal sealed partial class DuskScene
 
         // The window and the bars along its edges, the same as Dawn's: its tone, the field of light under a veil of it on
         // glass, the title bar and the status bar the one surface. And what shape the skin makes it
-        bool glassy = effectGlass;
+        bool nativeBackdrop = HasWindowsBackdrop;
+        bool glassy = effectGlass && !AcrylicLook && !nativeBackdrop;
         Hex.Shell.HexFrameShape shape = frame.Dress(skin, glassy, shared.GlassClarity, statusBar, modeToggle, top);
+        if (nativeBackdrop || drewNativeBackdrop)
+            Engine.Graphics.ClearColor = nativeBackdrop ? Hex.Shell.HexFrame.BackdropClear(shape.Window, AcrylicLook) : shape.Card;
+        drewNativeBackdrop = nativeBackdrop;
 
         // Respect OS Low Power Mode and battery saver by pausing or softening ambient glow bloom layers
         if (Horizon.Platform.PlatformPower.IsLowPowerMode)
@@ -53,7 +58,7 @@ internal sealed partial class DuskScene
         // The panes float as cards on the aurora veil, or sit flush in Solstice/square looks.
         // Align the tab strip horizontally with the terminal pane (PaneRoom.Left in carded looks, 10pt in flush looks to match Dawn).
         // Keep terminal panes subtly translucent in glass mode while preserving crisp text contrast.
-        panel.PaneRadius = shape.Flush ? 0.0f : PANE_RADIUS;
+        panel.PaneRadius = shape.Flush ? 0.0f : AcrylicLook ? 8.0f : PANE_RADIUS;
         panel.Padding = shape.Flush
             ? new UIEdges(10.0f, 0.0f, 10.0f, 0.0f)
             : new UIEdges(PaneRoom.Left, 0.0f, PaneRoom.Right, 0.0f);
@@ -61,7 +66,7 @@ internal sealed partial class DuskScene
             ? default
             : new UIEdges(0.0f, 0.0f, 0.0f, PaneRoom.Bottom);
 
-        float paneAlpha = glassy && !shape.Flush ? 0.88f : 1.0f;
+        float paneAlpha = nativeBackdrop && AcrylicLook ? 0.95f : glassy && !shape.Flush ? 0.88f : 1.0f;
         Vector4 targetBg = TerminalPalette.FromPalette(skin.Palette).Background with { W = paneAlpha };
         if (panel.Palette.Background != targetBg)
         {
@@ -70,6 +75,6 @@ internal sealed partial class DuskScene
         }
 
         if (settingsView?.Window is { } settingsWindow)
-            settingsWindow.Glass = glassy ? Hex.Shell.HexGlass.Window(popupGlass) : null;
+            settingsWindow.Glass = glassy ? Hex.Shell.HexGlass.Window(popupGlass) : compositor.PopupGlass;
     }
 }

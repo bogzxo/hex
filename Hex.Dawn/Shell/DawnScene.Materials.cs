@@ -68,19 +68,13 @@ internal sealed partial class DawnScene
         bool glassy = Glassy;
         HexFrameShape shape = frame.Dress(skin, glassy, settings.GlassClarity, statusBar, modeToggle, top, activity);
         bool nativeBackdrop = HasWindowsBackdrop;
-        if (nativeBackdrop)
-        {
-            // One translucent tint across the command surfaces. The native compositor supplies the material behind it.
-            glow.Visible = false;
-            top.Color = activity.Color = statusBar.Color = BackdropTint(shape.Window, skin.Palette.IsDark, sidebar: false);
-        }
         Vector4 card = shape.Card;
         bool square = shape.Square;
 
         // A flush look (Solstice) has the cards against each other like a square one, on the window's own darker tone;
         // what floats (Find bar, Debug bar) still keeps concentric rounded corners whenever the skin is rounded
         bool flush = shape.Flush;
-        float inset = flush ? 0.0f : CARD_INSET, radius = flush ? 0.0f : CARD_RADIUS;
+        float inset = flush ? 0.0f : CARD_INSET, radius = flush ? 0.0f : AcrylicLook ? 8.0f : CARD_RADIUS;
         float innerRadius = flush || square ? 0.0f : UICorners.Concentric(radius, CARD_INSET);
         float floatingRadius = square ? 0.0f : UICorners.Concentric(skin.PopupRadius, 2.0f);
         Vector4 none = card with { W = 0.0f };
@@ -156,17 +150,18 @@ internal sealed partial class DawnScene
         {
             side.Inset = inset;
             side.Padding = sidePadding;
-            side.Radius = radius;
-            side.Color = nativeBackdrop ? BackdropTint(card, skin.Palette.IsDark, sidebar: true) : card;
+            side.Radius = AcrylicLook ? 6.0f : radius;
+            side.Color = nativeBackdrop ? HexFrame.BackdropTint(card, skin.Palette.IsDark, AcrylicLook, sidebar: true) : card;
             side.Glass = glassy ? sideGlass : null;
-            side.Outline = flush ? null : (glassy && !square ? glassEdge : borderEdge);
+            side.Outline = flush || AcrylicLook ? null : (glassy && !square ? glassEdge : borderEdge);
             side.Lift = glassy && !flush ? 10.0f : 0.0f;
         }
 
         center.Inset = inset;
         center.Padding = new UIEdges(10.0f + inset, 10.0f + inset, 10.0f + inset, 8.0f + inset);
         center.Radius = radius;
-        center.Color = card;
+        bool acrylic = nativeBackdrop && AcrylicLook;
+        center.Color = acrylic ? card with { W = 0.92f } : card;
         center.Hole = () => CanvasHole(chrome);
         center.Outline = flush ? null : (glassy && !square ? ApplyContrastOutline(glassEdge with { W = glassEdge.W * 0.8f }, skin.TextColor, highContrast) : borderEdge);
         center.Lift = glassy && !flush ? 10.0f : 0.0f;
@@ -175,17 +170,27 @@ internal sealed partial class DawnScene
             : null;
         bottom.Glass = null;
         DressNoon(skin, card, inset, radius, glassy);
+        if (AcrylicLook && noonView is not null && !OsIncreaseContrast)
+        {
+            Vector4 navigation = nativeBackdrop
+                ? HexFrame.BackdropTint(card, skin.Palette.IsDark, acrylicLook: true, sidebar: true)
+                : card;
+            noonFleet.Color = noonContext.Color = navigation;
+            noonFleet.Outline = noonContext.Outline = null;
+            if (acrylic)
+                noonCenter.Color = card with { W = 0.94f };
+        }
 
         // What's inside the cards is the card, the lists have no boxes of their own and the code sits over the glass island
         treeScroll.Color = layersScroll.Color = inspectorScroll.Color = none;
         running.ValuesTree.Color = sideTree.Color = none;
-        Vector4 codeBg = square ? card : (glassy && !flush ? skin.FieldColor with { W = 0.44f } : skin.FieldColor with { W = 1.0f });
+        Vector4 codeBg = square ? card : skin.FieldColor with { W = acrylic ? 0.70f : glassy && !flush ? 0.44f : 1.0f };
         codeScroll.Color = codeBg;
-        Vector4 editorColor = glassy && !flush ? Vector4.Zero : codeBg;
+        Vector4 editorColor = acrylic || (glassy && !flush) ? Vector4.Zero : codeBg;
         foreach (HexDocument open in documents)
             open.Editor.Color = editorColor;
         if (welcome is not null)
-            welcome.Color = card;
+            welcome.Color = acrylic ? Vector4.Zero : card;
 
         // A picture's view the code's ground, its size in the quiet text, and the bars floating over the code (find, the
         // debugger's) the look's raised panel with its edge. They were a fixed blue-grey, out of every look but the
@@ -205,11 +210,15 @@ internal sealed partial class DawnScene
 
         // The terminals of the panel under the editor use concentric corners inside the middle card
         if (terminalPanel is not null)
+        {
             terminalPanel.PaneRadius = flush || square ? 0.0f : MathF.Min(TERMINAL_RADIUS, innerRadius);
+            if (AcrylicLook || terminalPanel.Palette.Background.W == 0.95f)
+                DressTerminalBackdrop(terminalPanel, acrylic);
+        }
 
         // What shows round the canvas's well where its corners are round is the card, and the well is the skin's field, the
         // same hue a shade under it
-        Engine.Graphics.ClearColor = nativeBackdrop ? Vector4.Zero : card;
+        Engine.Graphics.ClearColor = nativeBackdrop ? HexFrame.BackdropClear(shape.Window, AcrylicLook) : card;
         if (backdrop.Root.Children.FirstOrDefault() is Panel well)
         {
             well.Color = skin.FieldColor with { W = 1.0f };
@@ -224,7 +233,7 @@ internal sealed partial class DawnScene
             bar.Color = skin.Palette.Raised;
             bar.Radius = floatingRadius;
             bar.Outline = glassy && !square ? popupEdge : skin.BorderColor;
-            bar.Glass = glassy ? PopupGlass : null;
+            bar.Glass = compositor.PopupGlass;
             bar.Lift = POPUP_LIFT;
         }
 
@@ -270,7 +279,17 @@ internal sealed partial class DawnScene
     internal void DressWindow(WindowPanel window)
     {
         window.Color = compositor.Skin?.Palette.Raised;
-        window.Glass = Glassy ? Hex.Shell.HexGlass.Window(PopupGlass) : null;
+        window.Glass = Glassy ? Hex.Shell.HexGlass.Window(PopupGlass) : compositor.PopupGlass;
+    }
+
+    private static void DressTerminalBackdrop(TerminalPanel panel, bool acrylic)
+    {
+        float alpha = acrylic ? 0.95f : 1.0f;
+        if (panel.Palette.Background.W == alpha)
+            return;
+
+        panel.Palette.Background = panel.Palette.Background with { W = alpha };
+        panel.ApplyPalette();
     }
 
     /// <summary>Keeps the editor island's glass in sync when switching between Design canvas and code/document views.</summary>

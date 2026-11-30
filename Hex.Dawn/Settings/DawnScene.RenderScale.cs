@@ -46,7 +46,7 @@ internal sealed partial class DawnScene
         // Keep an explicit subpixel selection available for comparison in the backdrop experiment.
         Horizon.Rendering.Text.GlyphSmoothing.Mode = settings.TextSmoothing switch
         {
-            "subpixel" => Horizon.Rendering.Text.TextSmoothing.Subpixel,
+            "subpixel" when !HasWindowsBackdrop || !AcrylicLook => Horizon.Rendering.Text.TextSmoothing.Subpixel,
             "grayscale" => Horizon.Rendering.Text.TextSmoothing.Grayscale,
             _ when HasWindowsBackdrop => Horizon.Rendering.Text.TextSmoothing.Grayscale,
             _ => Horizon.Rendering.Text.TextSmoothing.Auto

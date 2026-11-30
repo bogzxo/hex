@@ -1,25 +1,24 @@
-using System.Numerics;
-
 using Horizon.Core.Diagnostics;
 using Horizon.Logging;
 using Horizon.Platform;
+using Hex.Shell;
 
 namespace Hex.Dawn;
 
 internal sealed partial class DawnScene
 {
     private bool backdropProbeStarted;
-    private (bool Desired, bool Active) backdropState;
     private string? backdropTracePath;
 
     private bool HasWindowsBackdrop => !options.SelfTest && WindowsBackdrop.Active;
+    private bool AcrylicLook => settings.EditorSkin == "flat" && HexAppearance.IsAcrylicTheme(settings.EditorTheme);
 
     private void UpdateWindowsBackdropProbe()
     {
-        if (!WindowsBackdrop.ProbeEnabled || options.SelfTest)
+        if (options.SelfTest)
             return;
 
-        if (!backdropProbeStarted)
+        if (!backdropProbeStarted && WindowsBackdrop.ProbeEnabled)
         {
             backdropProbeStarted = true;
             backdropTracePath = Environment.GetEnvironmentVariable("HORIZON_WIN_BACKDROP_TRACE");
@@ -27,17 +26,12 @@ internal sealed partial class DawnScene
                 FrameTrace.On = true;
         }
 
-        var next = (WindowsBackdrop.Desired, WindowsBackdrop.Active);
-        if (next == backdropState)
+        if (!frame.UpdateBackdrop(AcrylicLook, options.SelfTest))
             return;
 
-        backdropState = next;
         ApplyTextSmoothing();
         ApplyEffects();
     }
-
-    private static Vector4 BackdropTint(Vector4 surface, bool dark, bool sidebar) =>
-        surface with { W = sidebar ? 0.82f : dark ? 0.72f : 0.76f };
 
     private void FinishWindowsBackdropProbe()
     {
