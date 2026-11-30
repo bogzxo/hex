@@ -437,6 +437,9 @@ internal sealed partial class DawnScene : Scene
         // Native macOS ecosystem services (hex:// deep links, status bar item, notifications, Services, Continuity Camera)
         InitMacNative();
 
+        // The Windows counterpart: the taskbar, toasts and the system (DawnScene.WindowsNative)
+        InitWindowsNative();
+
         if (options.SelfTest)
             StartSelfTest();
         else if (options.Check.Length == 0)
@@ -761,6 +764,7 @@ internal sealed partial class DawnScene : Scene
             .Add("lookup", UpdateLookUp)
             .Add("handoff", UpdateHandoff)
             .Add("mac_native", UpdateMacNative)
+            .Add("windows_native", UpdateWindowsNative)
             .Add("hdr", UpdateHdr)
             .Add("extension_ui", UpdateExtensionUI)
             .Add("effects", UpdateEffects)

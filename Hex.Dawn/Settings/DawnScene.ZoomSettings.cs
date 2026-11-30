@@ -120,6 +120,7 @@ internal sealed partial class DawnScene
         debugger?.DetachOnClose();
         extensions?.StopWatching();
         DisposeMacNative();
+        DisposeWindowsNative();
         DisposeAppearance();
         StopRemote();
         _ = linkPortMapping?.SetPort(0);
