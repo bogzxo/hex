@@ -1,0 +1,31 @@
+// The dark Acrylic palette. Cool slate anchors the canvas, with pale ink and the Windows accent on actions.
+let theme = {
+    title: "Acrylic Dark",
+    background: vec(0.106, 0.125, 0.165, 1),
+    surface: vec(0.141, 0.165, 0.208, 1),
+    text_color: vec(0.918, 0.941, 0.969, 1),
+    dim_text_color: vec(0.69, 0.744, 0.808, 1),
+    accent_color: "system",
+    control_color: vec(0.188, 0.224, 0.286, 1),
+    border_color: vec(0.75, 0.81, 0.90, 0.18),
+    highlight_color: vec(0.61, 0.80, 1, 1),
+    hover_color: vec(0.76, 0.85, 1, 0.12),
+    selection_color: vec(0.28, 0.56, 0.9, 0.27),
+    error_color: vec(1, 0.55, 0.58, 1),
+    warning_color: vec(1, 0.79, 0.45, 1),
+    success_color: vec(0.53, 0.87, 0.68, 1),
+    corner_radius: 6,
+    popup_radius: 9,
+    row_height: 29,
+    syntax: {
+        name: vec(0.918, 0.941, 0.969, 1),
+        keyword: vec(0.77, 0.70, 0.99, 1),
+        property: vec(0.58, 0.82, 1, 1),
+        call: vec(0.61, 0.83, 0.96, 1),
+        text: vec(0.67, 0.88, 0.72, 1),
+        number: vec(0.99, 0.76, 0.57, 1),
+        comment: vec(0.64, 0.71, 0.78, 1),
+        punctuation: vec(0.75, 0.80, 0.86, 1),
+        line_number: vec(0.63, 0.69, 0.76, 1)
+    }
+};
