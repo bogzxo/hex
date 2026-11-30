@@ -19,6 +19,7 @@ internal sealed partial class HexDesigner
     private bool pointerWasDown;
     internal bool dragging, dragMoved;
     private Vector2 dragLast;
+    private UIRect dragGuideBounds;
     private bool wasSnappedX, wasSnappedY;
 
     // Something that was selected already and pressed on, it's all that's selected if it isn't dragged
@@ -101,8 +102,8 @@ internal sealed partial class HexDesigner
             dragMoved = false;
             dragLast = inLayout;
             // Pressing an already-aligned element starts inside the guide.
-            wasSnappedX = IsAlignedToGuide(document.Selected, horizontal: true, AlignmentTolerance(false));
-            wasSnappedY = IsAlignedToGuide(document.Selected, horizontal: false, AlignmentTolerance(false));
+            if (document.Selected is { } selected)
+                SeedGuides(selected, out dragGuideBounds, out wasSnappedX, out wasSnappedY);
         }
         else if (dragging && pointer.Down)
         {
@@ -110,22 +111,16 @@ internal sealed partial class HexDesigner
             Vector2 moved = Snapped(inLayout - dragLast);
             if (moved != Vector2.Zero)
             {
-                foreach (var selected in document.TopSelection())
-                    selected.Position += moved;
+                foreach (var moving in document.TopSelection())
+                    moving.Position += moved;
 
                 dragLast += moved;
                 dragMoved = true;
                 codeDirty = true;
             }
 
-            bool snappedX = IsAlignedToGuide(document.Selected, horizontal: true, AlignmentTolerance(wasSnappedX));
-            bool snappedY = IsAlignedToGuide(document.Selected, horizontal: false, AlignmentTolerance(wasSnappedY));
-
-            if ((!wasSnappedX && snappedX) || (!wasSnappedY && snappedY))
-                PlatformHaptics.Perform(HapticPattern.Alignment);
-
-            wasSnappedX = snappedX;
-            wasSnappedY = snappedY;
+            if (document.Selected is { } selected)
+                TapOnGuideEntry(selected, ref dragGuideBounds, ref wasSnappedX, ref wasSnappedY);
         }
 
         if (released && dragging)
@@ -142,19 +137,53 @@ internal sealed partial class HexDesigner
         }
     }
 
-    private static bool IsAlignedToGuide(UIComponent? component, bool horizontal, float tolerance, UIResize edge = UIResize.None)
+    private void SeedGuides(UIComponent component, out UIRect bounds, out bool alignedX, out bool alignedY, UIResize edge = UIResize.None)
     {
-        if (component is null)
-            return false;
+        bounds = component.Bounds;
+        float tolerance = AlignmentTolerance(false);
+        alignedX = IsAlignedToGuide(component, bounds, true, tolerance, edge);
+        alignedY = IsAlignedToGuide(component, bounds, false, tolerance, edge);
+    }
 
+    private void TapOnGuideEntry(UIComponent component, ref UIRect previous, ref bool alignedX, ref bool alignedY, UIResize edge = UIResize.None)
+    {
+        bool enteredX = EnteredGuide(component, previous, true, ref alignedX, edge);
+        bool enteredY = EnteredGuide(component, previous, false, ref alignedY, edge);
+        if (enteredX || enteredY)
+            PlatformHaptics.Perform(HapticPattern.Alignment);
+
+        previous = component.Bounds;
+    }
+
+    private bool EnteredGuide(UIComponent component, UIRect previous, bool horizontal, ref bool aligned, UIResize edge)
+    {
+        UIRect current = component.Bounds;
+        bool wasAligned = aligned;
+        float tolerance = AlignmentTolerance(wasAligned);
+        aligned = IsAlignedToGuide(component, current, horizontal, tolerance, edge);
+
+        // A whole sample can skip across a guide. Sweep the painted bounds to catch it, and only keep
+        // the guide latched if the element actually ended the sample inside it.
+        return !wasAligned && (aligned || previous != current && IsAlignedToGuide(component, previous, horizontal, 0.0f, edge));
+    }
+
+    private bool IsAlignedToGuide(UIComponent component, UIRect previous, bool horizontal, float tolerance, UIResize edge)
+    {
         UIRect bounds = component.Bounds;
         float min = horizontal ? bounds.Min.X : bounds.Min.Y;
         float center = horizontal ? bounds.Center.X : bounds.Center.Y;
         float max = horizontal ? bounds.Max.X : bounds.Max.Y;
+        float previousMin = horizontal ? previous.Min.X : previous.Min.Y;
+        float previousCenter = horizontal ? previous.Center.X : previous.Center.Y;
+        float previousMax = horizontal ? previous.Max.X : previous.Max.Y;
+
+        bool Touches(float from, float to, float guide) =>
+            guide >= MathF.Min(from, to) - tolerance && guide <= MathF.Max(from, to) + tolerance;
+
         bool checkMin = edge == UIResize.None || (edge & (horizontal ? UIResize.Left : UIResize.Bottom)) != 0;
         bool checkMax = edge == UIResize.None || (edge & (horizontal ? UIResize.Right : UIResize.Top)) != 0;
 
-        if (edge == UIResize.None && MathF.Abs(center) <= tolerance)
+        if (edge == UIResize.None && Touches(previousCenter, center, 0.0f))
             return true;
 
         if (component.Parent is not { } parent)
@@ -162,14 +191,14 @@ internal sealed partial class HexDesigner
 
         UIRect parentBounds = parent.Bounds;
         float parentCenter = horizontal ? parentBounds.Center.X : parentBounds.Center.Y;
-        if (edge == UIResize.None && MathF.Abs(center - parentCenter) <= tolerance)
+        if (edge == UIResize.None && Touches(previousCenter, center, parentCenter))
             return true;
 
         var siblings = parent.Children;
         for (int i = 0; i < siblings.Count; i++)
         {
             UIComponent sibling = siblings[i];
-            if (ReferenceEquals(sibling, component) || !sibling.Visible)
+            if (ReferenceEquals(sibling, component) || !sibling.Visible || edge == UIResize.None && document.IsSelected(sibling))
                 continue;
 
             UIRect other = sibling.Bounds;
@@ -177,9 +206,9 @@ internal sealed partial class HexDesigner
             float otherCenter = horizontal ? other.Center.X : other.Center.Y;
             float otherMax = horizontal ? other.Max.X : other.Max.Y;
 
-            if (checkMin && (MathF.Abs(min - otherMin) <= tolerance || MathF.Abs(min - otherMax) <= tolerance)
-                || checkMax && (MathF.Abs(max - otherMax) <= tolerance || MathF.Abs(max - otherMin) <= tolerance)
-                || edge == UIResize.None && MathF.Abs(center - otherCenter) <= tolerance)
+            if (checkMin && (Touches(previousMin, min, otherMin) || Touches(previousMin, min, otherMax))
+                || checkMax && (Touches(previousMax, max, otherMax) || Touches(previousMax, max, otherMin))
+                || edge == UIResize.None && Touches(previousCenter, center, otherCenter))
             {
                 return true;
             }

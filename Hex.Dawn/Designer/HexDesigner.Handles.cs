@@ -1,6 +1,5 @@
 using System.Numerics;
 
-using Horizon.Platform;
 using Horizon.Rendering;
 using Horizon.UI;
 using Horizon.UI.Components;
@@ -16,6 +15,7 @@ internal sealed partial class HexDesigner
 
     // What is being dragged bigger in the canvas, null for nothing
     private UIComponent? resizing;
+    private UIRect resizeGuideBounds;
     private bool resizeGuideX, resizeGuideY;
 
     /// <summary>
@@ -38,12 +38,7 @@ internal sealed partial class HexDesigner
                 }
 
                 // Bounds follow the layout pass, so check the guide even when the pointer has stopped moving.
-                bool snappedX = IsAlignedToGuide(held, horizontal: true, AlignmentTolerance(resizeGuideX), held.ActiveGrip);
-                bool snappedY = IsAlignedToGuide(held, horizontal: false, AlignmentTolerance(resizeGuideY), held.ActiveGrip);
-                if (snappedX && !resizeGuideX || snappedY && !resizeGuideY)
-                    PlatformHaptics.Perform(HapticPattern.Alignment);
-                resizeGuideX = snappedX;
-                resizeGuideY = snappedY;
+                TapOnGuideEntry(held, ref resizeGuideBounds, ref resizeGuideX, ref resizeGuideY, held.ActiveGrip);
             }
             else
             {
@@ -70,8 +65,7 @@ internal sealed partial class HexDesigner
         only!.BeginResize(on, inLayout);
         stage.HighlightLitGrips = on;
         resizing = only;
-        resizeGuideX = IsAlignedToGuide(only, horizontal: true, AlignmentTolerance(false), on);
-        resizeGuideY = IsAlignedToGuide(only, horizontal: false, AlignmentTolerance(false), on);
+        SeedGuides(only, out resizeGuideBounds, out resizeGuideX, out resizeGuideY, on);
         return true;
     }
 

@@ -80,14 +80,14 @@ internal sealed partial class DawnScene
         Task<McpToolResult>? counts = null;
         long expectedAlignment = 0;
         test.Settle(0.10f);
+        JsonObject WindowPoint(Vector2 point)
+        {
+            Vector2 window = camera.WorldToScreen(point);
+            return new JsonObject { ["x"] = (double)window.X, ["y"] = (double)window.Y };
+        }
+
         test.Run(() =>
         {
-            JsonObject WindowPoint(Vector2 point)
-            {
-                Vector2 window = camera.WorldToScreen(point);
-                return new JsonObject { ["x"] = (double)window.X, ["y"] = (double)window.Y };
-            }
-
             expectedAlignment = PlatformHaptics.PerformedCount(HapticPattern.Alignment) + 1;
             drag = McpTools.Call("hex_drag",
                 new JsonObject { ["points"] = new JsonArray(WindowPoint(aligned), WindowPoint(away), WindowPoint(aligned)) },
@@ -101,6 +101,18 @@ internal sealed partial class DawnScene
             counts is { IsCompletedSuccessfully: true, Result.IsError: false } &&
             counts.Result.Content[0]?["text"]?.GetValue<string>().Split('\n').Contains($"Alignment {expectedAlignment}") == true &&
             taps.Alignment == 3);
+
+        test.Settle(0.10f);
+        test.Run(() =>
+        {
+            Vector2 across = aligned - (away - aligned);
+            drag = McpTools.Call("hex_drag",
+                new JsonObject { ["points"] = new JsonArray(WindowPoint(aligned), WindowPoint(across), WindowPoint(away)) },
+                CancellationToken.None);
+        });
+        test.WaitFor(() => drag?.IsCompleted == true, 5.0f);
+        test.Check("gestures: an MCP drag that jumps over an alignment guide taps once", () =>
+            drag is { IsCompletedSuccessfully: true, Result.IsError: false } && taps.Alignment == 4);
 
         test.Run(() =>
         {
