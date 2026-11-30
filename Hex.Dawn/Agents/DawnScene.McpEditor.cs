@@ -31,7 +31,8 @@ internal sealed partial class DawnScene
             McpSchema.Object([
                 ("start_line", McpSchema.Integer("First line to read, 1 is the first.")),
                 ("end_line", McpSchema.Integer("Last line to read, inclusive.")),
-                ("numbers", McpSchema.Flag("Put the line number in front of each line."))]), ReadOnly: true),
+                ("numbers", McpSchema.Flag("Put the line number in front of each line.")),
+                ("caret_geometry", McpSchema.Flag("Include the focused caret rectangle in top-left-origin window points."))]), ReadOnly: true),
             EditorText),
 
         new(new McpTool("hex_set_selection", "Move the caret",
@@ -174,6 +175,11 @@ internal sealed partial class DawnScene
 
         var said = new StringBuilder();
         said.Append($"{McpWhere(document)}{(document.Modified ? " (modified)" : string.Empty)}, {KindOf(document).Language}, {text.LineCount} lines, caret at {McpCaret()}.\n");
+        if (arguments.Flag("caret_geometry") && code.TextContext is { } context)
+        {
+            var rect = context.Caret;
+            said.Append(FormattableString.Invariant($"Caret window points (x,y,width,height) = ({rect.X:0.##},{rect.Y:0.##},{rect.Width:0.##},{rect.Height:0.##}).\n"));
+        }
         if (first != 1 || last != text.LineCount)
             said.Append($"Lines {first} to {last}.\n");
         said.Append("----\n");
