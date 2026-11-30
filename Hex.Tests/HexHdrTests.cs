@@ -10,17 +10,28 @@ namespace Hex.Tests;
 
 public class HexHdrTests
 {
+    [Theory]
+    [InlineData("acrylic", false, true, "Material", 1.0f)]
+    [InlineData("solid", true, true, "Battery", 1.0f)]
+    [InlineData("solid", true, false, "None", 2.5f)]
+    public void RuntimeHeadroomUsesResolvedPolicy(string material, bool battery, bool reduceOnBattery,
+        string reason, float expected)
+    {
+        var settings = new HexSettings(null) { Material = material, ReduceOnBattery = reduceOnBattery };
+        var environment = new HexAppearanceEnvironment(Windows: true, WindowsBuild: 22621, HdrDisplay: true, OnBattery: battery);
+        var state = HexAppearanceState.Resolve(settings, environment);
+
+        Assert.Equal(reason, state.HdrReason.ToString());
+        Assert.Equal(expected, DawnScene.TargetHdrHeadroom(state, 2.5f, 3.0f));
+    }
+
     [Fact]
     public void Hdr_settings_defaults_and_serialization_round_trip()
     {
         var defaults = new HexSettings(null);
-        Assert.Equal("auto", defaults.HdrMode);
+        Assert.Equal("auto", defaults.Hdr);
         Assert.Equal(2.5f, defaults.HdrHeadroomCap);
-        Assert.True(defaults.HdrBatterySdr);
-
-        Assert.Contains(EditorSettingsCatalog.Settings, row => row.Key == "hdr_mode");
-        Assert.Contains(EditorSettingsCatalog.Settings, row => row.Key == "hdr_headroom_cap");
-        Assert.Contains(EditorSettingsCatalog.Settings, row => row.Key == "hdr_battery_sdr");
+        Assert.True(defaults.ReduceOnBattery);
 
         string folder = Path.Combine(Path.GetTempPath(), "hex-hdr-settings-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
@@ -29,18 +40,21 @@ public class HexHdrTests
             string file = Path.Combine(folder, "settings.hor");
             var saved = new HexSettings(file)
             {
-                HdrMode = "on",
+                Hdr = "off",
+                HdrSimulate = true,
                 HdrHeadroomCap = 3.25f,
-                HdrBatterySdr = false
+                ReduceOnBattery = false
             };
             Assert.Null(saved.Save());
 
             var restored = new HexSettings(file);
-            Assert.Equal("on", restored.HdrMode);
+            Assert.Equal("off", restored.Hdr);
+            Assert.True(restored.HdrSimulate);
             Assert.Equal(3.25f, restored.HdrHeadroomCap, precision: 3);
-            Assert.False(restored.HdrBatterySdr);
+            Assert.False(restored.ReduceOnBattery);
 
             string text = File.ReadAllText(file);
+            Assert.Contains("hdr: \"off\"", text);
             Assert.Contains("hdr_simulate: true", text);
             Assert.Contains("hdr_headroom_cap", text);
             Assert.Contains("reduce_on_battery: false", text);

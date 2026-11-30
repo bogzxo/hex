@@ -6,18 +6,11 @@ using Horizon.UI.Drawing;
 
 namespace Hex.Dawn;
 
-// The effects (effects in the settings, none, subtle or all, and a switch each under it). Subtle is the lights, the
-// glow under the caret and whichever others are switched on, and a burst of sparks on a save when the sparks are, all is
-// sparks off the caret as it types as well, the power mode people install on purpose. The glass and the caret's glide
-// are what Hex is made of rather than effects, so they have their own switches and are on as it comes (the Fluid Glass
-// look). The glass is the dialogs, the menus, the palette and the side panels over a blur of whatever is behind them,
-// Apple's Liquid Glass more or less, the compositor drawing in goes to have it (UIGlass in the engine). The sparks are a
-// module of their own over everything that the pointer goes through, a pool of quads that makes no garbage, and with
-// nothing flying nothing is drawn, so an idle window stays as idle as it was.
+// Decorative effects are shared with Dusk. Material and motion have their own resolved choices.
 internal sealed partial class DawnScene
 {
     // How long the caret glides for, about two thirds of the way to where it went in this long, the motion's caret_glide
-    private float CaretGlide => Motion && settings.UiAnimation > 0.0f ? settings.CaretGlide : 0.0f;
+    private float CaretGlide => Appearance.CaretGlide;
 
     // How the glass looks, as thick as the four sliders of the effects say. The popups keep most of their colour so the
     // text on them reads, the sides a quieter glass out of the same (HexGlass), there's nothing on most of them but the tree
@@ -33,19 +26,10 @@ internal sealed partial class DawnScene
     private int sparkedVersion = -1;
     private CodeEditor? sparkedIn;
 
-    private bool EffectsOn => HexFrame.EffectsOn(settings);
-
-    /// <summary>Whether the caret glides, its own switch whatever the effects are.</summary>
-    private bool Motion => settings.EffectMotion;
-
-    /// <summary>Whether a save throws a burst.</summary>
-    private bool SaveSparks => EffectsOn && settings.EffectSparks;
-
-    /// <summary>Whether the dialogs, menus, palette and sides are on glass.</summary>
-    private bool Glassy => settings.EffectGlass && !OsReduceTransparency && !WindowsHighContrast && !HasWindowsBackdrop && !AcrylicLook;
-
-    /// <summary>Whether typing throws sparks off the caret.</summary>
-    private bool TypingSparks => settings.Effects == "all" && settings.EffectSparks;
+    private bool EffectsOn => Appearance.DecorativeEffects;
+    private bool SaveSparks => Appearance.SaveSparks;
+    private bool TypingSparks => Appearance.TypingSparks;
+    private bool Glassy => frame.Glassy;
 
     private void BuildEffects()
     {
@@ -58,18 +42,19 @@ internal sealed partial class DawnScene
     /// <summary>The effects as the settings have them now, on every editor that's open.</summary>
     private void ApplyEffects()
     {
+        RefreshAppearance();
         foreach (HexDocument open in documents)
         {
             open.Editor.CaretGlide = CaretGlide;
-            if (settings.UiAnimation == 0 && open.Editor.Opacity < 1)
+            if (Appearance.ReducedMotion && open.Editor.Opacity < 1)
                 open.Editor.TweenOpacity(1, 0).Complete();
         }
 
         // Everything else of Dawn's that moves, the hovers and the drawers, as quick as the motion says, the popups'
         // glass, which lights are on and nothing left flying that is switched off: what Dusk does the same way, the
         // frame's. Not the stage, a layout being designed moves the way the game it is for will have it
-        frame.ApplyEffects(settings, settings.UiAnimation);
-        compositor.PopupGlass = Glassy ? PopupGlass : HexFrame.AcrylicPopup(AcrylicLook);
+        frame.UpdateBackdrop(options.SelfTest);
+        frame.ApplyEffects(settings, Appearance.AnimationSpeed, options.SelfTest);
         ApplyTerminalMotion();
 
         // The frame on glass over its field of light, or solid, see DawnScene.Materials

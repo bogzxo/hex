@@ -68,7 +68,9 @@ internal sealed partial class DuskScene : Scene
 
         // The theme is wanted before there is a host to read it, so the file is read for it on its own first
         string beside = Hex.Core.HexHost.ProgramFolder;
-        var early = new TerminalSettings(TerminalFiles.Settings(options.SelfTest ? null : beside));
+        string settingsPath = TerminalFiles.Settings(options.SelfTest ? null : beside);
+        shared = new Hex.Core.HexSettings(settingsPath, Path.Combine(beside, Hex.Core.HexSettings.FILE));
+        var early = new TerminalSettings(settingsPath);
         compositor = AddComponent(new UICompositor(camera, SKIN_DIRECTORY, SKIN_FILE, ThemeOrUsual(early.Theme)));
 
         // The field of light the bars' glass sits over, under everything of Dusk's, see DuskScene.Materials
@@ -200,8 +202,6 @@ internal sealed partial class DuskScene : Scene
     {
         if (settings.Scale != compositor.Scale)
             SetInterfaceSize(settings.Scale);
-        if (ThemeOrUsual(settings.Theme) != compositor.Skin?.Theme)
-            compositor.SetSkin(SKIN_DIRECTORY, SKIN_FILE, ThemeOrUsual(settings.Theme));
         UpdateQuakeKey();
         ReadEffects();
         ReadBackdrop();
@@ -272,7 +272,7 @@ internal sealed partial class DuskScene : Scene
 
         // The horizon under the title bar in a flush look, Dawn's runs with its tasks and Dusk's is the line alone
         if (!Engine.WindowManager.IsMinimized && compositor.Skin is { } worn && !top.Bounds.IsEmpty)
-            frame.UpdateHorizon(chrome.Root, worn, top.Bounds.Height, chrome.Root.Bounds.Width, Hex.Shell.HexHorizonState.Idle, null, effectGlass);
+            frame.UpdateHorizon(chrome.Root, worn, top.Bounds.Height, chrome.Root.Bounds.Width, Hex.Shell.HexHorizonState.Idle, null, Glassy);
         host.Update(dt);
         UpdateWorkActivity();
         UpdateSession(dt);
@@ -295,6 +295,7 @@ internal sealed partial class DuskScene : Scene
     protected override void DisposeOther()
     {
         DisposeWorkActivity();
+        DisposeAppearance();
         instance?.Dispose();
         host.Dispose();
         panel.Dispose();

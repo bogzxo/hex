@@ -1,7 +1,6 @@
 using Horizon.Core.Diagnostics;
 using Horizon.Logging;
 using Horizon.Platform;
-using Hex.Shell;
 
 namespace Hex.Dawn;
 
@@ -10,13 +9,13 @@ internal sealed partial class DawnScene
     private bool backdropProbeStarted;
     private string? backdropTracePath;
 
-    private bool HasWindowsBackdrop => !options.SelfTest && WindowsBackdrop.Active;
-    private bool AcrylicLook => settings.EditorSkin == "flat" && HexAppearance.IsAcrylicTheme(settings.EditorTheme);
+    private bool HasWindowsBackdrop => frame.HasWindowsBackdrop;
+    private bool AcrylicLook => frame.AcrylicLook;
 
-    private void UpdateWindowsBackdropProbe()
+    private bool UpdateWindowsBackdropProbe()
     {
         if (options.SelfTest)
-            return;
+            return false;
 
         if (!backdropProbeStarted && WindowsBackdrop.ProbeEnabled)
         {
@@ -26,11 +25,7 @@ internal sealed partial class DawnScene
                 FrameTrace.On = true;
         }
 
-        if (!frame.UpdateBackdrop(AcrylicLook, options.SelfTest))
-            return;
-
-        ApplyTextSmoothing();
-        ApplyEffects();
+        return frame.UpdateBackdrop(options.SelfTest);
     }
 
     private void FinishWindowsBackdropProbe()

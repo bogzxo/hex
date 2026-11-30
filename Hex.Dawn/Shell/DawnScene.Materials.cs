@@ -85,21 +85,6 @@ internal sealed partial class DawnScene
         if (docTabs is not null)
             docTabs.Glassy = glassy && !square;
 
-        // Respect OS Low Power Mode and battery saver by pausing or softening ambient glow bloom layers
-        if (Horizon.Platform.PlatformPower.IsLowPowerMode
-            || Horizon.Platform.PlatformPower.Thermal >= Horizon.Platform.ThermalLevel.Serious)
-        {
-            glow.Veil = shape.Window;
-        }
-        else if (Horizon.Platform.PlatformPower.SavesEnergy && glassy)
-        {
-            for (int i = 0; i < glow.Blooms.Count; i++)
-            {
-                GlowBloom bloom = glow.Blooms[i];
-                glow.Blooms[i] = bloom with { Color = bloom.Color with { W = bloom.Color.W * 0.5f } };
-            }
-        }
-
         // The cards. The sides and activity dock on glass over the window, or solid, the middle as a translucent
         // liquid glass island when viewing code/documents (and unblurred over the designer canvas hole).
         bool highContrast = OsIncreaseContrast;
@@ -219,7 +204,8 @@ internal sealed partial class DawnScene
 
         // What shows round the canvas's well where its corners are round is the card, and the well is the skin's field, the
         // same hue a shade under it
-        Engine.Graphics.ClearColor = nativeBackdrop ? HexFrame.BackdropClear(shape.Window, AcrylicLook) : card;
+        Engine.Graphics.ClearColor = nativeBackdrop ? HexFrame.BackdropClear(shape.Window, AcrylicLook)
+            : Appearance.BackdropTint ? shape.Window : card;
         if (backdrop.Root.Children.FirstOrDefault() is Panel well)
         {
             well.Color = skin.FieldColor with { W = 1.0f };
