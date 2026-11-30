@@ -125,7 +125,8 @@ internal sealed partial class DawnScene
 
         // The settings kept in a file of their own for this, a self test keeps nothing otherwise and a save would cost nothing
         HexSettings? usual = null;
-        string folder = Path.Combine(Path.GetTempPath(), "hex-toggle-cost-" + Guid.NewGuid().ToString("N"));
+        string home = TerminalFiles.UserFolder;
+        string folder = Path.Combine(home, "toggle-settings-" + Guid.NewGuid().ToString("N"));
         test.Run(() =>
         {
             Directory.CreateDirectory(folder);
@@ -165,7 +166,7 @@ internal sealed partial class DawnScene
             FlushZoomSettings();
             settings = usual!;
             Directory.Delete(folder, recursive: true);
-            File.WriteAllLines("C:/Users/bogdan/source/repos/bogzxo/horizon/hex/Hex/bin/Debug/net11.0/data/agents/temp/scratch/toggle-cost.txt", spent);
+            File.WriteAllLines(Path.Combine(home, "toggle-cost.txt"), spent);
         });
         test.Check("settings toggle: under a frame", () => worst < 16.0);
     }

@@ -21,7 +21,6 @@ namespace Hex.Dawn;
 internal static unsafe partial class DawnResident
 {
     private const string LoginAgentArgument = "--login-agent";
-    internal const string LoginAgentPlist = "com.bogzxo.hex.resident.plist";
     private const string ObjC = "/usr/lib/libobjc.A.dylib";
     private const string AppKit = "/System/Library/Frameworks/AppKit.framework/AppKit";
     private static TaskCompletionSource<string?>? loginCompletion;
