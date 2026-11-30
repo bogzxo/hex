@@ -63,13 +63,10 @@ internal sealed partial class DuskScene
         panel.OnChanged += PanelChanged;
         panel.OnTabMenu = ShowTabMenu;
 
-        activityPill = top.Add(new HexActivityPill
-        {
-            Anchor = Horizon.Rendering.Origin.Center,
-            Pivot = Horizon.Rendering.Origin.Center,
-            Visible = false
-        });
-        top.CenterAccessory = activityPill;
+        activityPill = top.Add(new HexActivityPill());
+        top.LeadingAccessory = activityPill;
+        if (OperatingSystem.IsMacOS() && Engine.WindowManager.NativeChrome)
+            top.IconFile = string.Empty;
     }
 
     /// <summary>

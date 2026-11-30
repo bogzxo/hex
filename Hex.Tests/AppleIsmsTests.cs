@@ -251,39 +251,41 @@ public sealed class AppleIsmsTests
         Assert.Equal("42", explicitNum.CopyText);
     }
 
-    /* HexActivityPill hover width & zero-alloc percentage formatting */
+    /* HexActivityPill geometry, motion and zero-allocation percentage formatting */
 
     [Fact]
-    public void ActivityPillExpandsWidthBy44WhenHoveredAndActiveClampedTo320()
+    public void Activity_pill_keeps_the_idle_slot_for_short_long_and_hovered_labels()
     {
-        // Base width for short active label clamps to 190px; hovered active adds +44px -> 234px.
-        float shortBase = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 40.0f, isActive: true, isHovered: false);
-        float shortHover = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 40.0f, isActive: true, isHovered: true);
-        Assert.Equal(190.0f, shortBase, 3);
-        Assert.Equal(234.0f, shortHover, 3);
+        var title = new Horizon.UI.Components.TitleBar();
+        var pill = title.Add(new HexActivityPill());
+        title.LeadingAccessory = pill;
+        var bar = new Horizon.UI.UIRect(Vector2.Zero, new Vector2(760.0f, 40.0f));
 
-        // Idle pill stays compact (84px minimum, or content-sized above 84px) and never expands on hover.
-        float idleShort = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 40.0f, isActive: false, isHovered: false);
-        float idleShortHover = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 40.0f, isActive: false, isHovered: true);
-        Assert.Equal(84.0f, idleShort, 3);
-        Assert.Equal(idleShort, idleShortHover, 3);
+        title.ArrangeTree(bar);
+        var idle = pill.Bounds;
+        Assert.False(pill.Visible);
+        Assert.True(idle.Width > 0.0f);
 
-        float idleContent = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 100.0f, isActive: false, isHovered: false);
-        float idleContentHover = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 100.0f, isActive: false, isHovered: true);
-        Assert.Equal(140.0f, idleContent, 3);
-        Assert.Equal(idleContent, idleContentHover, 3);
+        foreach (string label in new[] { "Agent working", new string('A', 150) })
+        {
+            pill.SetState(true, false, false, 0.5f, label, string.Empty, Vector4.One, false, null);
+            title.ArrangeTree(bar);
+            Assert.Equal(idle, pill.Bounds);
+        }
 
-        // Mid-sized active label (26 + 200 + 14 = 240px) adds +44px cleanly below the 320px ceiling.
-        float midBase = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 200.0f, isActive: true, isHovered: false);
-        float midHover = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 200.0f, isActive: true, isHovered: true);
-        Assert.Equal(240.0f, midBase, 3);
-        Assert.Equal(284.0f, midHover, 3);
+        // Layout does not get a different desired size from a paint-only hover change.
+        typeof(Horizon.UI.Components.UIComponent).GetProperty(nameof(pill.IsHovered))!.SetValue(pill, true);
+        title.ArrangeTree(bar);
+        Assert.Equal(idle, pill.Bounds);
+    }
 
-        // Wide active label clamps base to 280px and hover expansion clamps to 320px.
-        float wideBase = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 400.0f, isActive: true, isHovered: false);
-        float wideHover = HexActivityPill.ComputeTargetWidth(measuredLabelWidth: 400.0f, isActive: true, isHovered: true);
-        Assert.Equal(280.0f, wideBase, 3);
-        Assert.Equal(320.0f, wideHover, 3);
+    [Fact]
+    public void Activity_spinner_phase_keeps_time_over_skipped_frames_and_wraps()
+    {
+        Assert.Equal(0.0f, HexActivityPill.SpinnerPhase(0.0));
+        Assert.Equal(3.6f, HexActivityPill.SpinnerPhase(1.0), 5);
+        Assert.Equal(0.12f, HexActivityPill.SpinnerPhase(1.0 + 1.0 / 30.0) - HexActivityPill.SpinnerPhase(1.0), 5);
+        Assert.Equal(3.6f, HexActivityPill.SpinnerPhase(1.0 + 100 * Math.Tau / 3.6), 5);
     }
 
     [Fact]

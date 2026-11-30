@@ -1,8 +1,9 @@
+using System.Diagnostics;
 using System.Numerics;
 
 using Horizon.Core;
 using Horizon.Engine;
-using Horizon.Platform;
+
 using Horizon.Rendering;
 using Horizon.UI;
 using Horizon.UI.Components;
@@ -13,17 +14,13 @@ namespace Hex.Shell;
 
 /// <summary>
 /// Compact title-bar capsule reporting background activity, language server startup, running tasks, and agent
-/// status. Hides completely when idle so <see cref="TitleBar"/> centers the window title normally, expands with
-/// spring-driven motion while active, and briefly holds completion feedback before closing.
+/// status. It fades into a fixed slot while active and briefly holds completion feedback before fading out.
 /// </summary>
 public sealed class HexActivityPill : UIComponent
 {
     private const float PILL_HEIGHT = 22.0f;
-    private const float IDLE_MIN_WIDTH = 84.0f;
-    private const float MIN_WIDTH = 190.0f;
-    private const float MAX_WIDTH = 280.0f;
-    private const float HOVER_EXPAND = 44.0f;
-    private const float MAX_HOVER_WIDTH = 320.0f;
+    private const float PILL_WIDTH = 196.0f;
+    private const double SPIN_RADIANS_PER_SECOND = 3.6;
     private const float PERCENT_RESERVE = 38.0f;
     private const float HOLD_SECONDS = 2.2f;
     private const float TEXT_SCALE_FACTOR = 0.88f;
@@ -62,20 +59,11 @@ public sealed class HexActivityPill : UIComponent
     private string shownLabel = string.Empty;
     private string shownDetail = string.Empty;
 
-    private const float PRESS_SCALE = 0.965f;
-
-    private UISpring widthSpring = new(0.0f);
     private UISpring opacitySpring = new(0.0f);
-    private UISpring pressScaleSpring = new(1.0f);
-    private float phase;
-    private float targetWidth = IDLE_MIN_WIDTH;
-    private bool wasHovered;
+    private long spinStarted;
+    private float phase, progressPhase;
 
-    // Cached text measurement and truncation so steady ticks allocate 0 bytes.
-    private string? measuredLabel;
-    private UIFont? measuredFont;
-    private float measuredScale;
-    private float measuredWidth;
+    // Cached label truncation so steady ticks allocate 0 bytes.
 
     private string? fittedLabel;
     private UIFont? fittedFont;
@@ -104,15 +92,8 @@ public sealed class HexActivityPill : UIComponent
     /// <summary>Current progress fraction in [0, 1], or negative when indeterminate.</summary>
     public float Progress => progress;
 
-    /// <summary>Computes the target pill width: compact content-sized when idle, expanding when active and +44px on active hover.</summary>
-    internal static float ComputeTargetWidth(float measuredLabelWidth, bool isActive, bool isHovered)
-    {
-        float minWidth = isActive ? MIN_WIDTH : IDLE_MIN_WIDTH;
-        float baseWidth = Math.Clamp(LEFT_RESERVE + measuredLabelWidth + RIGHT_RESERVE, minWidth, MAX_WIDTH);
-        return isActive && isHovered
-            ? MathF.Min(MAX_HOVER_WIDTH, baseWidth + HOVER_EXPAND)
-            : baseWidth;
-    }
+    internal static float SpinnerPhase(double elapsedSeconds) =>
+        (float)(elapsedSeconds * SPIN_RADIANS_PER_SECOND % Math.Tau);
 
     /// <summary>Formats a normalized progress fraction as a zero-allocation percentage string (e.g. "65%"), or empty if indeterminate.</summary>
     internal static string FormatPercent(float value)
@@ -126,8 +107,9 @@ public sealed class HexActivityPill : UIComponent
 
     public HexActivityPill()
     {
-        Anchor = Origin.Center;
-        Pivot = Origin.Center;
+        Anchor = Origin.Left;
+        Pivot = Origin.Left;
+        Size = new Vector2(PILL_WIDTH, PILL_HEIGHT);
         Visible = false;
     }
 
@@ -154,6 +136,8 @@ public sealed class HexActivityPill : UIComponent
 
         bool wasActive = this.active;
         bool transitioningToDone = wasActive && !active;
+        if (active && !wasActive)
+            spinStarted = Stopwatch.GetTimestamp();
 
         // Zero-allocation fast path when completely idle and staying idle.
         if (!wasActive && !active && !attention && !this.attention && holdRemaining <= 0.0f && !Expanded && !Visible)
@@ -232,71 +216,21 @@ public sealed class HexActivityPill : UIComponent
         shownLabel = nextLabel;
         shownDetail = nextDetail;
 
-        if (Module?.Compositor.Skin is { } skin)
+        bool animate = MotionSpeed > 0.0f && UIDrawList.Motion;
+        if (!animate)
         {
-            float scale = skin.TextScale * TEXT_SCALE_FACTOR;
-            if (!ReferenceEquals(measuredLabel, shownLabel) || !ReferenceEquals(measuredFont, skin.Font) || measuredScale != scale)
-            {
-                measuredLabel = shownLabel;
-                measuredFont = skin.Font;
-                measuredScale = scale;
-                measuredWidth = shownLabel.Length > 0 ? skin.Font.Measure(shownLabel, scale, markup: false).X : 0.0f;
-            }
-            targetWidth = ComputeTargetWidth(measuredWidth, active, IsHovered);
-        }
-        else if (!active)
-        {
-            targetWidth = ComputeTargetWidth(measuredWidth, isActive: false, isHovered: false);
-        }
-
-        float speed = MotionSpeed;
-        bool animate = speed > 0.0f && UIDrawList.Motion;
-
-        if (wantShown)
-        {
-            if (!Visible)
-            {
-                Visible = true;
-                if (!animate)
-                {
-                    widthSpring.Snap(targetWidth);
-                    opacitySpring.Snap(1.0f);
-                }
-                else
-                {
-                    widthSpring.Snap(targetWidth * 0.72f);
-                    opacitySpring.Snap(0.0f);
-                }
-            }
-
-            if (!animate)
-            {
-                widthSpring.Snap(targetWidth);
-                opacitySpring.Snap(1.0f);
-            }
-            else
-            {
-                widthSpring.SetTarget(targetWidth);
-                opacitySpring.SetTarget(1.0f);
-            }
-
-            if (stateChanged || textChanged)
-                Tooltip = shownDetail.Length > 0 ? shownDetail : shownLabel;
+            opacitySpring.Snap(wantShown ? 1.0f : 0.0f);
+            Visible = wantShown;
         }
         else
         {
-            if (!animate)
-            {
-                widthSpring.Snap(0.0f);
-                opacitySpring.Snap(0.0f);
-                Visible = false;
-            }
-            else if (Visible)
-            {
-                widthSpring.SetTarget(targetWidth * 0.72f);
-                opacitySpring.SetTarget(0.0f);
-            }
+            if (wantShown)
+                Visible = true;
+            opacitySpring.SetTarget(wantShown ? 1.0f : 0.0f);
         }
+
+        if (wantShown && (stateChanged || textChanged))
+            Tooltip = shownDetail.Length > 0 ? shownDetail : shownLabel;
     }
 
     protected override void Update(float dt)
@@ -306,125 +240,44 @@ public sealed class HexActivityPill : UIComponent
 
         float speed = MotionSpeed;
         bool animate = speed > 0.0f && UIDrawList.Motion;
-
         if (holdRemaining > 0.0f && !active)
         {
-            if (!animate)
+            holdRemaining = animate ? MathF.Max(0.0f, holdRemaining - MathF.Max(dt, 0.0f)) : 0.0f;
+            if (holdRemaining <= 0.0f)
             {
-                holdRemaining = 0.0f;
                 holdSucceeded = false;
                 holdFailed = false;
-            }
-            else
-            {
-                float elapsed = WindowManager.LegacyFramePacing ? Math.Clamp(dt, 0.0f, 0.05f) : MathF.Max(dt, 0.0f);
-                holdRemaining = MathF.Max(0.0f, holdRemaining - elapsed);
-                if (holdRemaining <= 0.0f)
-                {
-                    holdSucceeded = false;
-                    holdFailed = false;
-                }
             }
         }
 
         SyncPresentation(stateChanged: false);
-
         if (!Visible)
             return;
 
-        bool hoveredNow = IsHovered;
-        if (hoveredNow != wasHovered)
+        bool fading = animate && opacitySpring.Step(dt, UISpringPreset.Smooth, speedScale: speed);
+        if (!fading && opacitySpring.Value <= 0.0f)
         {
-            wasHovered = hoveredNow;
-            targetWidth = ComputeTargetWidth(measuredWidth, active, hoveredNow);
-            if (!animate)
-                widthSpring.Snap(targetWidth);
-            else
-                widthSpring.SetTarget(targetWidth);
-        }
-
-        bool moving = false;
-        if (!animate)
-        {
-            bool wantShown = active || attention || holdRemaining > 0.0f || Expanded;
-            if (!wantShown)
-            {
-                widthSpring.Snap(0.0f);
-                opacitySpring.Snap(0.0f);
-                pressScaleSpring.Snap(1.0f);
-                VisualScale = Vector2.One;
-                Visible = false;
-                return;
-            }
-
-            widthSpring.Snap(targetWidth);
-            opacitySpring.Snap(1.0f);
-            pressScaleSpring.Snap(1.0f);
-            VisualScale = Vector2.One;
-        }
-        else
-        {
-            bool movingW = widthSpring.Step(dt, UISpringPreset.Snappy, speedScale: speed, positionEpsilon: 0.1f);
-            bool movingO = opacitySpring.Step(dt, UISpringPreset.Smooth, speedScale: speed);
-            bool pressed = IsPressed && IsHovered && EnabledInHierarchy;
-            pressScaleSpring.SetTarget(pressed ? PRESS_SCALE : 1.0f);
-            bool movingP = pressScaleSpring.Step(dt, UISpringPreset.Interactive, speedScale: speed, positionEpsilon: 0.001f);
-            moving = movingW || movingO || movingP;
-
-            float pressScale = Math.Clamp(pressScaleSpring.Value, 0.92f, 1.02f);
-            VisualScale = (!pressScaleSpring.IsSettled || MathF.Abs(pressScale - 1.0f) > 0.0005f)
-                ? new Vector2(pressScale)
-                : Vector2.One;
-
-            bool wantShown = active || attention || holdRemaining > 0.0f || Expanded;
-            if (!wantShown && opacitySpring.Value <= 0.01f && opacitySpring.IsSettled)
-            {
-                widthSpring.Snap(0.0f);
-                opacitySpring.Snap(0.0f);
-                pressScaleSpring.Snap(1.0f);
-                VisualScale = Vector2.One;
-                Visible = false;
-                return;
-            }
+            Visible = false;
+            return;
         }
 
         WindowManager? window = GameEngine.Instance?.WindowManager;
-        bool spinning = active && animate && (WindowManager.LegacyFramePacing || window is not { IsFocused: false });
+        bool spinning = active && animate && !Bounds.IsEmpty
+            && (WindowManager.LegacyFramePacing || window is not { IsFocused: false });
         if (spinning)
         {
-            float pace = PlatformPower.SavesEnergy ? 1.8f : 3.6f;
-            phase = (phase + Math.Clamp(dt, 0.0f, 0.05f) * pace * speed) % MathF.Tau;
+            // Sample the same clock at every paint. Skipping frames won't slow the orbit or accumulate a backlog.
+            double elapsed = Stopwatch.GetElapsedTime(spinStarted).TotalSeconds * speed;
+            phase = SpinnerPhase(elapsed);
+            progressPhase = SpinnerPhase(elapsed * 1.35);
         }
 
-        if (moving || WindowManager.LegacyFramePacing && (spinning || holdRemaining > 0.0f))
+        if (fading || WindowManager.LegacyFramePacing && spinning)
             window?.RequestSmooth();
         else if (spinning)
             window?.RequestFrames(0.1);
         else if (holdRemaining > 0.0f)
             window?.RequestTickIn(holdRemaining);
-    }
-
-    protected override Vector2 Measure(UISkin skin)
-    {
-        if (!Visible)
-            return Vector2.Zero;
-
-        float scale = skin.TextScale * TEXT_SCALE_FACTOR;
-        if (!ReferenceEquals(measuredLabel, shownLabel) || !ReferenceEquals(measuredFont, skin.Font) || measuredScale != scale)
-        {
-            measuredLabel = shownLabel;
-            measuredFont = skin.Font;
-            measuredScale = scale;
-            measuredWidth = shownLabel.Length > 0 ? skin.Font.Measure(shownLabel, scale, markup: false).X : 0.0f;
-        }
-
-        targetWidth = ComputeTargetWidth(measuredWidth, active, IsHovered);
-        if ((active || attention || holdRemaining > 0.0f || Expanded) && MathF.Abs(widthSpring.Target - targetWidth) > 0.5f)
-            widthSpring.SetTarget(targetWidth);
-
-        float floorWidth = IDLE_MIN_WIDTH * 0.65f;
-        float width = widthSpring.Value > 1.0f ? Math.Clamp(widthSpring.Value, floorWidth, MAX_HOVER_WIDTH) : targetWidth;
-        return new Vector2(MathF.Round(width), PILL_HEIGHT);
     }
 
     protected override void Paint(UIDrawList list)
@@ -511,7 +364,7 @@ public sealed class HexActivityPill : UIComponent
         // Concise label clipped cleanly to the available width, with inline hover percentage at trailing end.
         string hoverPct = IsHovered && active ? FormatPercent(progress) : string.Empty;
         float textLeft = area.Min.X + LEFT_RESERVE;
-        float textRight = area.Max.X - RIGHT_RESERVE - (hoverPct.Length > 0 ? PERCENT_RESERVE : 0.0f);
+        float textRight = area.Max.X - RIGHT_RESERVE - (active && progress >= 0.0f ? PERCENT_RESERVE : 0.0f);
         float textRoom = MathF.Max(0.0f, textRight - textLeft);
         float scale = skin.TextScale * TEXT_SCALE_FACTOR;
         if (shownLabel.Length > 0 && textRoom > 8.0f)
@@ -556,7 +409,7 @@ public sealed class HexActivityPill : UIComponent
                 else
                 {
                     float segWidth = trackWidth * 0.30f;
-                    float slide = 0.5f - 0.5f * MathF.Cos(phase * 1.35f);
+                    float slide = 0.5f - 0.5f * MathF.Cos(progressPhase);
                     float segStart = track.Min.X + (trackWidth - segWidth) * slide;
                     var seg = new UIRect(new Vector2(segStart, barY), new Vector2(segStart + segWidth, barY + barHeight));
                     list.RoundRect(seg, barHeight * 0.5f, statusColor with { W = 0.85f * alpha });

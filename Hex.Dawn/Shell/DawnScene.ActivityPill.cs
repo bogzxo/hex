@@ -74,12 +74,11 @@ internal sealed partial class DawnScene
 
         activityPill = bar.Add(new HexActivityPill
         {
-            Anchor = Origin.Center,
-            Pivot = Origin.Center,
-            Visible = false,
             OnPressed = ToggleActivityPopover
         });
-        bar.CenterAccessory = activityPill;
+        bar.LeadingAccessory = activityPill;
+        if (OperatingSystem.IsMacOS() && Engine.WindowManager.NativeChrome)
+            bar.IconFile = string.Empty;
 
         work.Ended += OnActivityWorkEnded;
 
@@ -170,7 +169,7 @@ internal sealed partial class DawnScene
         activityPopoverClosing = false;
         activityPopover.Closing = false;
         activityPopover.Enabled = true;
-        activityPopover.Position = new Vector2(0.0f, -top.Bounds.Height - ACTIVITY_POPOVER_GAP);
+        activityPopover.Position = ActivityPopoverPosition();
         activityPopover.Visible = true;
         activityPill.Expanded = true;
         activityPopoverDirty = true;
@@ -263,6 +262,16 @@ internal sealed partial class DawnScene
         public bool Closing { get; set; }
 
         protected override bool HitTestVisible => !Closing && base.HitTestVisible;
+    }
+
+    private Vector2 ActivityPopoverPosition()
+    {
+        UIRect window = chrome.Root.Bounds;
+        float half = ACTIVITY_POPOVER_WIDTH * 0.5f;
+        float x = window.Width < ACTIVITY_POPOVER_WIDTH || activityPill is null
+            ? window.Center.X
+            : Math.Clamp(activityPill.Bounds.Center.X, window.Min.X + half, window.Max.X - half);
+        return new Vector2(x - window.Center.X, -top.Bounds.Height - ACTIVITY_POPOVER_GAP);
     }
 
     private void DressActivityPopover()
@@ -415,7 +424,7 @@ internal sealed partial class DawnScene
 
         if (activityPopoverOpen)
         {
-            Vector2 wantedPos = new(0.0f, -top.Bounds.Height - ACTIVITY_POPOVER_GAP);
+            Vector2 wantedPos = ActivityPopoverPosition();
             if (activityPopover.Position != wantedPos)
                 activityPopover.Position = wantedPos;
 
