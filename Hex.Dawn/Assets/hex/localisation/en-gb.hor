@@ -3124,7 +3124,7 @@ let strings = {
         haptics_off: "Off",
         haptics_off_help: "No taps.",
         haptics_snaps: "Snaps",
-        haptics_snaps_help: "A tap as something lines up or reaches a step: a split grip at its centre, a guide in the designer, a slider's stop.",
+        haptics_snaps_help: "A tap as something lines up or reaches a step: a split grip at its centre, an edge meeting a guide, a slider's stop.",
         haptics_all: "All",
         haptics_all_help: "The snaps, and a lighter tap as a tab moves past another or a drag goes over a place it can be dropped.",
         frame_rate_row: "The most frames a second Hex draws while something moves. Fewer is lighter on a battery and on the GPU.",
