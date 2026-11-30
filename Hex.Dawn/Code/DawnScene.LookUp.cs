@@ -38,6 +38,7 @@ internal sealed partial class DawnScene
     private HexDocument? lookUpDoc;
     private int lookUpDocVersion;
     private UITextPosition lookUpCaret;
+    private UITextPosition? lookUpAnchor;
     private Vector2 lookUpLastCaretPoint;
     private float lookUpLastScrollY;
     private UIRect lookUpLastEditorBounds;
@@ -73,6 +74,15 @@ internal sealed partial class DawnScene
         MenuItem lookUp = commands.Add("View/editor", "Look Up at Caret", ShowLookUp, "Ctrl+K D", "book", UIKeyUse.BoundWhileTyping);
         lookUp.PaletteOnly = true;
         lookUp.IsEnabled = () => !LayoutTools && document.IsText;
+
+#if DEBUG
+        if (OperatingSystem.IsMacOS())
+        {
+            var diagnose = commands.Add("Developer", "Inspect Native Text Input",
+                () => Engine.WindowManager.Host.Input.DescribeTextInput(Console.WriteLine));
+            diagnose.PaletteOnly = true;
+        }
+#endif
     }
 
     /// <summary>
@@ -134,14 +144,16 @@ internal sealed partial class DawnScene
     }
 
     /// <summary>Opens the macOS Look Up popover anchored near the active editor caret.</summary>
-    internal void ShowLookUp()
+    internal void ShowLookUp() => ShowLookUp(null);
+
+    private void ShowLookUp(UITextPosition? position)
     {
         if (LayoutTools || !document.IsText)
             return;
 
         CodeEditor editor = document.Editor;
         UITextDocument textDoc = editor.Document;
-        UITextPosition caret = textDoc.Caret;
+        UITextPosition caret = position ?? textDoc.Caret;
         if (caret.Line < 0 || caret.Line >= textDoc.LineCount)
             return;
 
@@ -168,7 +180,8 @@ internal sealed partial class DawnScene
         lookUpIsColor = foundColor;
         lookUpDoc = document;
         lookUpDocVersion = textDoc.Version;
-        lookUpCaret = caret;
+        lookUpCaret = textDoc.Caret;
+        lookUpAnchor = position;
         lookUpWasPointerDown = compositor.Pointer.Down;
 
         if (foundColor)
@@ -242,13 +255,8 @@ internal sealed partial class DawnScene
     /// <summary>Every tick: handles Force Click trigger over the active CodeEditor, dismissal, and UISpring motion; zero work when closed.</summary>
     private void UpdateLookUp(float dt)
     {
-        if (!options.SelfTest
-            && Engine.Input?.Mouse.ForceClicked == true
-            && CodeSurfaceInteractive())
-        {
-            ShowLookUp();
+        if (!options.SelfTest && Engine.Input?.Mouse.ForceClicked == true && LookUpUnderPointer())
             return;
-        }
 
         if (!lookUpOpen && !lookUpClosing)
             return;
@@ -330,6 +338,41 @@ internal sealed partial class DawnScene
 
         if (moving)
             Engine.WindowManager?.RequestSmooth();
+    }
+
+    private bool LookUpUnderPointer()
+    {
+        CodeEditor? editor = CodeSurfaceInteractive() ? code : null;
+        if (editor is null && commitMessage is { } commit && DocumentGestureSurfaceVisible(commit))
+        {
+            for (UIComponent? hit = compositor.HoveredComponent; hit is not null; hit = hit.Parent)
+            {
+                if (hit != commit)
+                    continue;
+                editor = commit;
+                break;
+            }
+        }
+
+        if (editor?.Module is not { } module)
+            return false;
+
+        Vector2 point = module.ToLocal(compositor.Pointer.Position);
+        UITextPosition at = editor.PositionAt(point);
+        var (start, end) = editor.Document.WordAt(at);
+        if (end > start && (editor == commitMessage || editor.IsProseAt(
+            new UITextPosition(at.Line, Math.Clamp(at.Column, start, end - 1)))))
+        {
+            string word = editor.Document.LineAt(at.Line)[start..end];
+            Vector2 anchor = editor.PlaceOf(new UITextPosition(at.Line, start));
+            if (Engine.WindowManager.Host.Input.ShowTextDefinition(word, editor.TextInputWindowPoint(anchor)))
+                return true;
+        }
+
+        if (editor != code)
+            return false;
+        ShowLookUp(at);
+        return true;
     }
 
     private void EnsureLookUpCard()
@@ -617,7 +660,7 @@ internal sealed partial class DawnScene
         Vector2 anchorPoint;
         float lineHeight = MathF.Max(16.0f, editor.CaretLineHeight);
         if (editor.Module is { } from && editor.CaretLineHeight > 0.0f)
-            anchorPoint = chrome.ToLocal(from.ToWorld(editor.CaretPoint));
+            anchorPoint = chrome.ToLocal(from.ToWorld(lookUpAnchor is { } at ? editor.PlaceOf(at) : editor.CaretPoint));
         else
             anchorPoint = frame.Center;
 

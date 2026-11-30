@@ -68,6 +68,11 @@ internal sealed partial class DawnScene
         Send(ImeStart);
         Preview("Japanese kana", "にほん", original, 3);
         Preview("Japanese conversion", "日本", original, 2, [1, 1], selection: 0);
+        CheckCaret("at the end");
+        test.Run(() => code.Document.MoveTo(new UITextPosition(0, 1)));
+        test.Wait();
+        CheckCaret("after moving");
+        test.Run(() => code.Document.MoveToEnd(false));
         Commit("Japanese", "日本", original + "日本");
 
         Send(ImeStart);
@@ -87,20 +92,35 @@ internal sealed partial class DawnScene
             () => code.CompositionText.Length == 0 && code.Text == beforeEmoji);
         Send(ImeEnd);
 
-        bool geometry = false;
+        void CheckCaret(string where)
+        {
+            bool positioned = false;
+            test.Run(() =>
+            {
+                if (code.TextContext is not { } published)
+                    return;
+                var ui = published.Caret;
+                var dpi = Engine.WindowManager.PixelScale;
+                host.Post(() =>
+                {
+                    if (hook is { } native)
+                        Volatile.Write(ref positioned, CheckImePosition(native.Window, ui, dpi));
+                });
+            });
+            test.WaitFor(() => Volatile.Read(ref positioned), 2.0f);
+            test.Check($"win-text: IMM32 follows the UI caret within 2 px {where}", () => Volatile.Read(ref positioned));
+        }
+
         bool keyboard = false;
         test.Run(() => host.Post(() =>
         {
             if (hook is not { } native)
                 return;
-            Volatile.Write(ref geometry, CheckImePosition(native.Window, native.SetCaret));
             bool shown = native.TryKeyboard?.Invoke(true) == true;
             bool hidden = native.TryKeyboard?.Invoke(false) == true;
             Volatile.Write(ref keyboard, shown && hidden);
         }));
-        test.WaitFor(() => Volatile.Read(ref geometry) && Volatile.Read(ref keyboard), 2.0f);
-        test.Check("win-text: the candidate rectangle follows a client pixel caret through IMR_QUERYCHARPOSITION",
-            () => Volatile.Read(ref geometry));
+        test.WaitFor(() => Volatile.Read(ref keyboard), 2.0f);
         test.Check("win-text: the touch keyboard is available and its show and hide calls succeed",
             () => Volatile.Read(ref keyboard));
 
@@ -168,7 +188,7 @@ internal sealed partial class DawnScene
                 () => Volatile.Read(ref copied) && ClipboardPicture.ReadFiles().SequenceEqual(expected));
         }
     }
-    private static unsafe bool CheckImePosition(nint window, Action<int, int, int, int> setCaret)
+    private static unsafe bool CheckImePosition(nint window, Horizon.Platform.TextInputRect ui, System.Numerics.Vector2 dpi)
     {
         const uint ImeRequest = 0x0288;
         const int QueryCharPosition = 6;
@@ -179,13 +199,31 @@ internal sealed partial class DawnScene
         if (!ClientToScreen(window, ref origin))
             return false;
 
-        // Drive the W4 callback directly so this also verifies the native path before WP3's UI forwarding lands.
-        setCaret(19, 23, 3, 15);
+        int x = (int)MathF.Round(ui.X * dpi.X), y = (int)MathF.Round(ui.Y * dpi.Y);
+        int width = Math.Max(1, (int)MathF.Round(ui.Width * dpi.X));
+        int height = Math.Max(1, (int)MathF.Round(ui.Height * dpi.Y));
         WinTextCharPosition position = new() { Size = (uint)sizeof(WinTextCharPosition) };
         bool answered = SendMessageW(window, ImeRequest, QueryCharPosition, (nint)(&position)) == 1;
-        return answered && position.Screen.X == origin.X + 19 && position.Screen.Y == origin.Y + 23 &&
-            position.LineHeight == 15 && position.Document.Right == client.Right + origin.X &&
+        bool query = answered && Near(position.Screen.X, origin.X + x) && Near(position.Screen.Y, origin.Y + y) &&
+            Near((int)position.LineHeight, height) && position.Document.Right == client.Right + origin.X &&
             position.Document.Bottom == client.Bottom + origin.Y;
+
+        nint context = ImmGetContext(window);
+        WinTextCandidateForm form = default;
+        bool read = false;
+        if (context != 0)
+        {
+            try { read = ImmGetCandidateWindow(context, 0, out form); }
+            finally { ImmReleaseContext(window, context); }
+        }
+
+        bool candidate = read && form.Style == 0x0080 && Near(form.Position.X, x) && Near(form.Position.Y, y + height) &&
+            Near(form.Exclude.Left, x) && Near(form.Exclude.Top, y) && Near(form.Exclude.Right, x + width) &&
+            Near(form.Exclude.Bottom, y + height);
+        Console.WriteLine($"[Hex self-test] IME caret=({x},{y},{width},{height}), native query=({position.Screen.X - origin.X},{position.Screen.Y - origin.Y},{position.LineHeight}), candidate read={read}, exclude=({form.Exclude.Left},{form.Exclude.Top},{form.Exclude.Right},{form.Exclude.Bottom}), anchor=({form.Position.X},{form.Position.Y})");
+        return query && candidate;
+
+        static bool Near(int value, int expected) => Math.Abs(value - expected) <= 2;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -205,6 +243,25 @@ internal sealed partial class DawnScene
 
     [DllImport("user32.dll", ExactSpelling = true)]
     private static extern nint SendMessageW(nint window, uint message, nint wParam, nint lParam);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WinTextCandidateForm
+    {
+        public uint Index, Style;
+        public WinTextPoint Position;
+        public WinTextRect Exclude;
+    }
+
+    [DllImport("imm32.dll", ExactSpelling = true)]
+    private static extern nint ImmGetContext(nint window);
+
+    [DllImport("imm32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ImmReleaseContext(nint window, nint context);
+
+    [DllImport("imm32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ImmGetCandidateWindow(nint context, uint index, out WinTextCandidateForm form);
 
     [DllImport("user32.dll", ExactSpelling = true)]
     [return: MarshalAs(UnmanagedType.Bool)]

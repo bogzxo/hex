@@ -470,6 +470,7 @@ internal sealed partial class DawnScene
         ("apple-isms", "Quick Look, Time Machine, sheets, proxy menu, swipe peek and Handoff", TestAppleIsms),
         ("win-shell", "the Windows taskbar button's progress, its badge, a toast with two actions and a jump list", TestWindowsShell),
         ("win-text", "IME compositions on Windows shown underlined in the editor and committed once", TestWindowsText),
+        ("mac-text", "Native Cocoa text client ranges, an inline composition and a correction", TestMacText),
         ("win-pointer", "wheel messages on Windows, whole and part notches both ways, and what the editor scrolled by", TestWindowsPointer),
         ("debug", "C# debugged, a breakpoint, F5 to it, the stack and the variables, a step and on to the end", TestDebug),
         ("breakpoint-history", "Breakpoint positions and settings follow paste, deletion, undo and redo", TestBreakpointHistory),
