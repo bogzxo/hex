@@ -4,6 +4,7 @@ using Hex.Shell;
 using Horizon.HIDL.Runtime;
 using Horizon.Platform;
 using Horizon.UI.Components;
+using Horizon.UI.Skinning;
 
 namespace Hex.Tests;
 
@@ -11,6 +12,18 @@ public class AppearanceCatalogTests
 {
     private static readonly HexAppearanceEnvironment Windows = new(
         SystemDark: true, Windows: true, WindowsBuild: 22621, HdrDisplay: true, DisplayHz: 165);
+
+    [Fact]
+    public void Theme_card_reads_preview_colours_without_loading_the_render_skin()
+    {
+        UISkinChoice source = Assert.IsType<UISkinChoice>(UISkins.Find(HexSettings.USUAL_SKIN));
+        var fallback = new UIPalette();
+        UIPalette preview = ThemeCards.Palette("solstice", light: true, fallback);
+
+        Assert.NotSame(fallback, preview);
+        Assert.Equal(UISkin.PaletteOf(source.Directory, source.File, "solstice_day").Panel, preview.Panel);
+        Assert.Null(UISkin.Known(source.Directory, source.File, "solstice_day"));
+    }
 
     [Fact]
     public void Appearance_sections_follow_the_design_and_have_localised_rows()

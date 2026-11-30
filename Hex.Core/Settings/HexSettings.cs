@@ -99,18 +99,6 @@ internal sealed partial class HexSettings
     /// </summary>
     public static bool ThemeFollowNeedsPin(bool follows, bool fileExists, bool decided) => follows && fileExists && !decided;
 
-    /// <summary>Keeps the existing mode on older installs or records that a new install can follow the system.</summary>
-    public static void PinFollowSystem(string path, string? old = null)
-    {
-        if (!FollowsSystemByDefault || File.Exists(path + ".appearance"))
-            return;
-
-        if (File.Exists(path) || old is not null && File.Exists(old))
-            _ = new HexSettings(path, old, pinAppearance: true);
-        else
-            WriteAppearanceMarker(path);
-    }
-
     private static void WriteAppearanceMarker(string path)
     {
         string marker = path + ".appearance";
@@ -644,7 +632,7 @@ internal sealed partial class HexSettings
 
     /// <param name="path">Where it is kept, null for settings that are never read or written (the editor testing itself).</param>
     /// <param name="old">The file the editor's settings were in before they were a section of Hex's one, read when the section isn't there yet.</param>
-    /// <param name="pinAppearance">Whether this is the first startup check of an existing install.</param>
+    /// <param name="pinAppearance">Whether to preserve the mode of an existing install or record a fresh install's default.</param>
     public HexSettings(string? path, string? old = null, bool pinAppearance = false)
     {
         this.path = path;
@@ -669,7 +657,11 @@ internal sealed partial class HexSettings
                 values = ReadEditorSection(all, old);
             }
             if (values is null && all is null)
+            {
+                if (pinAppearance && FollowsSystemByDefault && !File.Exists(path) && (old is null || !File.Exists(old)))
+                    WriteAppearanceMarker(path);
                 return;
+            }
 
             values ??= new Dictionary<string, IRuntimeValue>(StringComparer.Ordinal);
             UpgradeAppearance(path, old, all, values, pinAppearance);

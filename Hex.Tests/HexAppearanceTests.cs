@@ -83,22 +83,21 @@ public class HexAppearanceTests
             var section = new Horizon.HIDL.HIDLObject();
             section.Add("tab_size", 3.0f);
             File.WriteAllText(old, Horizon.UI.Components.SettingsSections.Write(old, (Horizon.UI.Components.SettingsSections.EDITOR, section)));
-            HexSettings.PinFollowSystem(old);
-            Assert.Equal("dark", new HexSettings(old).ThemeMode);
+            Assert.Equal("dark", new HexSettings(old, pinAppearance: true).ThemeMode);
             Assert.DoesNotContain("theme_follow_system", File.ReadAllText(old));
             Assert.Equal(HexSettings.FollowsSystemByDefault, File.ReadAllText(old).Contains("theme_mode"));
 
             // decided once: following turned on later is kept and not pinned again
             var on = new HexSettings(old) { ThemeMode = "system" };
             Assert.Null(on.Save());
-            HexSettings.PinFollowSystem(old);
-            Assert.Equal("system", new HexSettings(old).ThemeMode);
+            Assert.Equal("system", new HexSettings(old, pinAppearance: true).ThemeMode);
 
             // no file: a new install, decided with the file still not there, and following on a Mac or Windows 11
             string fresh = Path.Combine(folder, "fresh.hor");
-            HexSettings.PinFollowSystem(fresh);
+            var freshSettings = new HexSettings(fresh, pinAppearance: true);
             Assert.False(File.Exists(fresh));
-            Assert.Equal(HexSettings.FollowsSystemByDefault, new HexSettings(fresh).ThemeMode == "system");
+            Assert.Equal(HexSettings.FollowsSystemByDefault, File.Exists(fresh + ".appearance"));
+            Assert.Equal(HexSettings.FollowsSystemByDefault, freshSettings.ThemeMode == "system");
         }
         finally
         {

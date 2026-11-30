@@ -53,7 +53,7 @@ internal sealed partial class DawnScene
         // Everything else of Dawn's that moves, the hovers and the drawers, as quick as the motion says, the popups'
         // glass, which lights are on and nothing left flying that is switched off: what Dusk does the same way, the
         // frame's. Not the stage, a layout being designed moves the way the game it is for will have it
-        frame.UpdateBackdrop(options.SelfTest);
+        frame.UpdateBackdrop(!UseLiveAppearance);
         frame.ApplyEffects(settings, Appearance.AnimationSpeed, options.SelfTest);
         ApplyTerminalMotion();
 

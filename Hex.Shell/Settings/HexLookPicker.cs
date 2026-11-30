@@ -261,7 +261,7 @@ internal sealed class HexLookPicker : StackPanel
 
             string theme = preset.Values.GetValueOrDefault("theme") is StringValue choice ? choice.Value : picker.owner.ReadSettings().Theme;
             bool light = preset.Values.GetValueOrDefault("theme_mode") is StringValue { Value: "light" };
-            Vector4 accent = ThemeCards.Palette(theme, light, list.Skin).Accent;
+            Vector4 accent = ThemeCards.Palette(theme, light, list.Skin.Palette).Accent;
             float stripe = 3;
             list.BeginPart(3);
             list.Rect(new UIRect(Bounds.Min + new Vector2(0, 3), new Vector2(Bounds.Min.X + stripe, Bounds.Max.Y - 3)), accent);

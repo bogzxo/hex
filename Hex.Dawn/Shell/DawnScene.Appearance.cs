@@ -28,8 +28,9 @@ internal sealed partial class DawnScene
         (OperatingSystem.IsWindows() && PlatformAppearance.IsSupported ? PlatformAppearance.Current : null);
 
     private HexAppearanceState Appearance => frame.Appearance;
+    private bool UseLiveAppearance => !options.SelfTest || appearanceStressContrast.HasValue;
 
-    private bool RefreshAppearance() => frame.ResolveAppearance(settings, Engine.WindowManager, options.SelfTest,
+    private bool RefreshAppearance() => frame.ResolveAppearance(settings, Engine.WindowManager, !UseLiveAppearance,
         ThemeAppearance?.IsDark, OsReduceTransparency, OsIncreaseContrast, OsReduceMotion,
         terminals?.Settings.ThemeChoice ?? AppearanceMigration.Match);
 
@@ -40,7 +41,8 @@ internal sealed partial class DawnScene
     private bool OsReduceTransparency => !options.SelfTest && (systemAppearance?.ReduceTransparency == true || PlatformAppearance.ReduceTransparency);
 
     /// <summary>Whether OS accessibility requests increased contrast (disabled during self-tests for determinism).</summary>
-    private bool OsIncreaseContrast => !options.SelfTest && (systemAppearance?.IncreaseContrast == true || PlatformAppearance.IncreaseContrast);
+    private bool OsIncreaseContrast => appearanceStressContrast ??
+        (!options.SelfTest && (systemAppearance?.IncreaseContrast == true || PlatformAppearance.IncreaseContrast));
 
     /// <summary>Pure helper computing effective motion, glass, and contrast boost from OS accessibility traits.</summary>
     internal static (bool MotionEnabled, bool GlassEnabled, bool HighContrast) ResolveAccessibilityTraits(
@@ -129,7 +131,7 @@ internal sealed partial class DawnScene
     internal void AppearanceSettingChanged()
     {
         RefreshAppearance();
-        frame.UpdateBackdrop(options.SelfTest);
+        frame.UpdateBackdrop(!UseLiveAppearance);
         ApplyAppearance();
     }
 

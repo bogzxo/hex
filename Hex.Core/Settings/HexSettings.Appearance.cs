@@ -171,13 +171,20 @@ internal sealed partial class HexSettings
     private void UpgradeAppearance(string path, string? old, Dictionary<string, IRuntimeValue>? all,
         Dictionary<string, IRuntimeValue> editor, bool pinAppearance)
     {
+        if (editor.GetValueOrDefault(AppearanceMigration.VersionKey) is NumberValue { Value: >= AppearanceMigration.Version } current)
+        {
+            appearanceVersion = current;
+            return;
+        }
+
         Dictionary<string, IRuntimeValue> terminal = all is null ? [] : SettingsSections.Section(all, SettingsSections.TERMINAL);
         bool modernExists = File.Exists(path);
         string? original = modernExists ? path : old is not null && File.Exists(old) ? old : null;
+        bool follows = FollowsSystemByDefault;
         bool pin = (pinAppearance || old is not null || AppearanceMigration.HasLegacyValues(editor)) &&
-            ThemeFollowNeedsPin(FollowsSystemByDefault, original is not null, File.Exists(path + ".appearance"));
+            ThemeFollowNeedsPin(follows, original is not null, File.Exists(path + ".appearance"));
         var terminalBefore = terminal.GetValueOrDefault("theme");
-        bool migrated = AppearanceMigration.Migrate(editor, terminal, FollowsSystemByDefault, pin);
+        bool migrated = AppearanceMigration.Migrate(editor, terminal, follows, pin);
         if (editor.GetValueOrDefault(AppearanceMigration.VersionKey) is NumberValue { Value: >= AppearanceMigration.Version } version)
             appearanceVersion = version;
 

@@ -14,7 +14,7 @@ internal sealed partial class DawnScene
 
     private bool UpdateWindowsBackdropProbe()
     {
-        if (options.SelfTest)
+        if (!UseLiveAppearance)
             return false;
 
         if (!backdropProbeStarted && WindowsBackdrop.ProbeEnabled)
@@ -25,7 +25,7 @@ internal sealed partial class DawnScene
                 FrameTrace.On = true;
         }
 
-        return frame.UpdateBackdrop(options.SelfTest);
+        return frame.UpdateBackdrop(!UseLiveAppearance);
     }
 
     private void FinishWindowsBackdropProbe()

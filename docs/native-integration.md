@@ -167,3 +167,70 @@ Use a test bundle on a macOS 13 or later test account.
 2. With the test bundle stopped and Terminal frontmost, save the output of `lsappinfo front`. Run `open -g -j -a /path/to/Hex.app --args --background`. Wait for the resident process, then run `lsappinfo front` again in the same Terminal command or script. The frontmost app should stay the same and no Hex window should appear. Click the test bundle's Dock icon and check that its window opens, its Dock icon remains available, and the Hex menu bar responds. Repeat with resident launch at login.
 3. Run `/path/to/Hex.app/Contents/MacOS/Hex --selftest settings ux --exit`. Check that the settings toggle timing and the Files associations pairs checks pass. The help on that row should show the Command shortcut.
 4. Build the stable bundle and a dev bundle with distinct identifiers. Give each app its own `HEX_HOME` and `HEX_REMOTE_PIPE` when opening both windows for registration. Check `CFBundleIdentifier` in each `Contents/Info.plist` and inspect `Contents/Library/LaunchAgents/<bundle-id>.resident.plist` with `plutil -p`. The filename and `Label` should match the derived name. For migration, register the legacy service using an older dev bundle built with the same dev identifier, replace that bundle in place, and launch it. Check the new service with `launchctl print gui/$(id -u)/com.bogzxo.hex.dev.resident`. The former label should no longer be owned by the dev bundle. Enable the stable login item and check that both derived services can be registered, then turn each off in turn and confirm that the other stays registered. A previous nightly that used the stable bundle identifier shares its registration. Disable that nightly's login item in the previous build before changing its bundle identifier.
+
+## Startup and Vulkan follow-up
+
+The startup comparison used the pre-appearance Hex `c136cc1e` and Horizon `4ddfdc7` sources, the existing NativeAOT executable for the appearance merge at Hex `380407b4` and Horizon `784f766`, and a new NativeAOT publish of the fix. All three executables were Windows x64 PE images with no CLR header. Each launch used a new settings home, a private pipe, audio and Windows shell integration disabled, and a 1600 × 900 window. The warm series discarded the first launch for each executable and alternated launch order. Horizon's first-scene-present marker uses the process creation time as its origin. The launcher also timed from just before process creation to observing the marker on stdout.
+
+### Startup
+
+The first paired series measured the identical merged executable at 446.5 ms with light tracing, compared with 449.0 ms before appearance. Memory tracing gave 547.0 and 557.0 ms. Memory mode queries the process working set, private memory and managed heap at each startup mark. The historical merged trace spent a median of 350 ms from entry to construction of the editor, and 157 ms from adapter selection to Vulkan device creation. The matched repeat with the same executable and memory mode spent 213.0 and 139.5 ms in those spans. The machine-level source of the historical variation remains undetermined.
+
+Dawn now loads its appearance settings in one pass. Current `appearance_version` values return before migration opens the terminal section or checks for an appearance marker, source file or backup. Legacy installations still get their first-run mode decision and backup, and fresh installations still record the platform default.
+
+The final paired series used `HORIZON_LOG_STARTUP=1` and the `win-text` launch used by the historical check. Values are medians of 10 warm launches per executable. Vulkan setup overlaps editor construction, so the intervals are measured independently.
+
+| Startup interval | Before appearance (ms) | Appearance merge (ms) | Patched (ms) |
+| --- | ---: | ---: | ---: |
+| Process to Main | 17.0 | 19.0 | 18.0 |
+| Main to engine | 21.0 | 23.0 | 22.0 |
+| Engine to editor layout | 9.0 | 9.0 | 10.0 |
+| Editor settings | 7.0 | 7.0 | 8.0 |
+| Settings to registered views | 9.0 | 9.0 | 9.0 |
+| Extensions and first document | 64.5 | 58.5 | 59.5 |
+| Remaining editor construction | 25.0 | 23.0 | 26.5 |
+| Vulkan instance to card picked | 3.5 | 3.0 | 4.0 |
+| Vulkan device creation | 136.0 | 132.5 | 140.5 |
+| Window creation | 77.5 | 79.5 | 85.5 |
+| Window to bound device | 155.0 | 136.5 | 144.5 |
+| Device to loading screen | 31.5 | 31.5 | 30.5 |
+| Loading screen to scene ready | 51.0 | 50.5 | 50.5 |
+| Scene ready to present | 1.0 | 2.0 | 2.0 |
+| Main to first scene frame | 463.0 | 427.0 | 448.5 |
+| Window shown to first scene frame | 52.5 | 52.0 | 52.0 |
+| Process to first scene frame | 481.0 | 445.0 | 466.0 |
+| SceneManager total | 50.5 | 50.5 | 50.0 |
+| SceneManager setup | 27.0 | 25.5 | 26.5 |
+| SceneManager warm-up | 24.0 | 24.5 | 24.0 |
+| Launcher observes first frame | 489.5 | 452.05 | 472.6 |
+
+All three binaries took three scene warm-up turns. The patched process presented its first scene at 466.0 ms, below the 555.45 ms target ceiling.
+
+A separate paired series of 10 ordinary launches per build used a version-2 settings file without the legacy marker, audio and shell integration off, and Link disabled. The merged build presented at 371.5 ms and the patched build at 365.0 ms. The editor settings span was 9.0 and 8.5 ms respectively. In the ordinary launch, first scene warm-up took 50.5 and 49.5 ms.
+
+### Vulkan device loss
+
+Opening Appearance Settings reproduced a simulation-thread texture warning in 12 of 12 unpatched Debug runs. The Settings theme cards and preset swatches were calling `UISkin.Shared` from the UI paint path. A cache miss loaded the full skin and uploaded its atlas. That path calls `GraphicsDevice.UploadTexels`, which ends an active render pass, writes into the current frame's staging arena and records into its Vulkan command buffer. Calling it from simulation can race render-thread recording. The connection between this path and the original `VK_ERROR_DEVICE_LOST` remains unconfirmed.
+
+Both preview paths now use `UISkin.PaletteOf` through a lazy CPU palette cache. Skin-list reloads and system accent changes refresh preview colours. The editor itself still loads its selected skin on the render thread. Regression coverage checks that theme previews return the intended colours without creating a render skin.
+
+With Khronos validation and synchronization validation enabled, the Windows `appearance-stress` selftest completed 200 cycles and passed 800 checks. Each cycle changed the theme, entered and left contrast, drew glass, activated native Acrylic and returned to Solid. All 200 Acrylic activations selected a premultiplied swapchain. Twelve additional isolated Debug launches alternated `HEX_FAKE_ENVIRONMENT=contrast` on and off, opened Settings and switched themes and materials. All patched runs completed without a device loss, a validation error or a simulation-thread texture warning.
+
+### Windows pacing
+
+The 25,000-line fixture and display modes matched the previous measurements. The settled idle cadence was 530.67 ms between Idle frames, or 1.884 fps. Scroll p95 was 17.06, 17.05 and 17.04 ms across three 60 Hz runs, with a median of 17.05 ms. The 165 Hz run measured 6.51 ms. The previous settled idle and scroll measurements were 1.885 fps, 17.04 ms and 6.51 ms.
+
+### Verification
+
+The Windows Debug build, managed `osx-arm64` cross-build and Release NativeAOT `win-x64` publish passed. The NativeAOT publish emitted its existing trim and AOT warnings. The cross-build verifies compilation for macOS.
+
+| Check | Passed | Failed | Skipped |
+| --- | ---: | ---: | ---: |
+| Horizon.Tests | 3,098 | 0 | 0 |
+| Hex.Tests | 3,696 | 0 | 2 |
+| Windows `settings` | 348 | 0 | 0 |
+| Windows `ux` | 29 | 0 | 0 |
+| Windows `layout` | 184 | 0 | 0 |
+| Windows `appearance-stress` | 800 | 0 | 0 |
+
+The Hex skips were the Pyright integration and the Git directory-alias test. Every Hex build and unit-test command set `HorizonRoot` to the scratch engine checkout. The old engine was checked out at that same path for the old NativeAOT build.

@@ -54,13 +54,13 @@ internal static class ThemeCards
         return choices;
     }
 
-    internal static UIPalette Palette(string choice, bool light, UISkin fallback)
+    internal static UIPalette Palette(string choice, bool light, UIPalette fallback)
     {
         var (skin, family) = HexSettings.SkinAndFamily(choice);
         string? variant = skin == HexSettings.USUAL_SKIN ? HexSettings.VariantOf(family, light) ?? family : family;
         return UISkins.Find(skin) is { } source
-            ? UISkin.Shared(source.Directory, source.File, variant)?.Palette ?? fallback.Palette
-            : fallback.Palette;
+            ? UISkin.PreviewPalette(source, variant) ?? fallback
+            : fallback;
     }
 
     internal static void Paint(string choice, bool light, UIDrawList list, UIRect area)
@@ -68,7 +68,7 @@ internal static class ThemeCards
         if (choice == More)
             return;
 
-        UIPalette palette = Palette(choice, light, list.Skin);
+        UIPalette palette = Palette(choice, light, list.Skin.Palette);
         list.Rect(area, palette.Panel with { W = 1 });
         Fill(0, 0, 1, 0.18f, palette.Raised);
         Fill(0.08f, 0.06f, 0.29f, 0.06f, palette.Text);
