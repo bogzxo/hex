@@ -139,6 +139,18 @@ public static class DuskProgram
         // The frame or two before the terminal draws is Hex's dark ground, not the engine's night blue
         engine.LoadingScreen.Color = HexIdentity.LOADING_COLOR;
 
+        if (!selfTest && !WindowManager.LegacyFramePacing)
+        {
+            var editorSettings = new Hex.Core.HexSettings(
+                Horizon.UI.Components.TerminalFiles.Settings(), Path.Combine(Hex.Core.HexHost.ProgramFolder, Hex.Core.HexSettings.FILE));
+            engine.WindowManager.ApplicationFrameRateLimit = () => editorSettings.FrameRate switch
+            {
+                "60" => 60.0,
+                "30" => 30.0,
+                _ => 0.0
+            };
+        }
+
         var scene = new DuskScene(options);
 
         // The editor in the same window, Ctrl+Alt+Shift+D, when Hex.exe says how to make it, never in a self test

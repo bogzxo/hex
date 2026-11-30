@@ -8,11 +8,17 @@ internal sealed partial class DawnScene
 {
     private void AddFramePacingCommand()
     {
-        Engine.WindowManager.ApplicationFrameRateLimit = () => Volatile.Read(ref settings).FrameRate switch
+        var scene = new WeakReference<DawnScene>(this);
+        Engine.WindowManager.ApplicationFrameRateLimit = () =>
         {
-            "60" => 60.0,
-            "30" => 30.0,
-            _ => 0.0
+            if (!scene.TryGetTarget(out DawnScene? current))
+                return 0.0;
+            return Volatile.Read(ref Volatile.Read(ref current.settings).FrameRate) switch
+            {
+                "60" => 60.0,
+                "30" => 30.0,
+                _ => 0.0
+            };
         };
         commands.Add("Help/developer/developer", "Record Frame Pacing (10 s)", RecordFramePacing);
     }
@@ -29,8 +35,7 @@ internal sealed partial class DawnScene
                 : AppContext.BaseDirectory;
 
         string path = Path.Combine(directory, "frame-pacing.txt");
-        Say(window.RecordFramePacing(path, TimeSpan.FromSeconds(10))
-            ? $"Recording frame pacing for 10 s. Output: {path}"
-            : "A frame pacing recording is already running.");
+        if (window.RecordFramePacing(path, TimeSpan.FromSeconds(10)))
+            Log.Info($"[Hex] Recording frame pacing for 10 s. Output: {path}");
     }
 }
