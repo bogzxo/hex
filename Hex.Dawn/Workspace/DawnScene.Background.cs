@@ -24,11 +24,6 @@ internal sealed partial class DawnScene
     private int backgroundNumber;
     private const string QUIET_BACKGROUND = "background quiet ";
 
-    // Work items whose redundant progress toast card was suppressed because HexActivityPill tracks them in the title bar.
-    private readonly HashSet<WorkItem> pillTrackedWork = [];
-
-    private bool SuppressWorkToast => !options.SelfTest && activityPill is not null;
-
     /// <summary>
     /// Something done on the pool that nothing waits for, what went wrong in it said in the log rather than lost with
     /// the task nobody looked at.
@@ -82,40 +77,18 @@ internal sealed partial class DawnScene
 
     /// <summary>
     /// Starts a piece of work known by a key, or hands back the one of that key already going. <paramref name="seen"/>
-    /// puts a card up for it while it goes (unless suppressed by the visible title-bar activity pill). <paramref name="done"/>
+    /// puts a card up for it while it goes. <paramref name="done"/>
     /// on the editor's thread once it's over.
     /// </summary>
     private WorkItem StartWork(string key, string title, Func<WorkContext, Task> what, Action<WorkItem>? done = null, bool seen = true, bool cancellable = true)
-    {
-        bool showCard = seen && !SuppressWorkToast;
-        WorkItem item = workCards.Start(key, title, what, done, showCard, cancellable);
-        if (seen && !showCard)
-            pillTrackedWork.Add(item);
-        return item;
-    }
+        => workCards.Start(key, title, what, done, seen, cancellable);
 
     /// <summary>The work of a blocking call, on a thread of the pool from start to end.</summary>
     private WorkItem StartWork(string key, string title, Action<WorkContext> what, Action<WorkItem>? done = null, bool seen = true, bool cancellable = true)
-    {
-        bool showCard = seen && !SuppressWorkToast;
-        WorkItem item = workCards.Start(key, title, what, done, showCard, cancellable);
-        if (seen && !showCard)
-            pillTrackedWork.Add(item);
-        return item;
-    }
+        => workCards.Start(key, title, what, done, seen, cancellable);
 
     /// <summary>A piece of work that's going brought to notice again, its card back up (or put up, if it had none or was closed).</summary>
-    private void RenewWork(WorkItem item)
-    {
-        if (SuppressWorkToast && pillTrackedWork.Contains(item))
-        {
-            if (!IsActivityPopoverOpen)
-                ToggleActivityPopover();
-            return;
-        }
-
-        workCards.Renew(item);
-    }
+    private void RenewWork(WorkItem item) => workCards.Renew(item);
 
     /// <summary>The cards of the work and the status bar's count of it, built with the rest of the status bar.</summary>
     private void BuildWorkItem()
@@ -123,22 +96,11 @@ internal sealed partial class DawnScene
         work.Woken = Engine.WindowManager.Wake;
 
         // Work that went wrong turns the line under the title bar red, whether it had a card or not (a check for updates
-        // has none). Pill-tracked items that fail still surface a persistent error notification with their output.
+        // has none).
         work.Ended += item =>
         {
-            bool trackedByPill = pillTrackedWork.Remove(item);
             if (item.State == WorkState.Failed && seenWork(item))
-            {
                 NoteWorkFailed();
-                if (trackedByPill)
-                {
-                    string message = $"{item.Title} didn't work, {item.Error}";
-                    if (item.Output.Count > 0)
-                        Notify(message, error: true, ("Output", () => ShowWorkOutput(item)));
-                    else
-                        Notify(message, error: true);
-                }
-            }
         };
         workCards = new UIWorkCards(work, layout.Get<Notifications>("toasts"))
         {

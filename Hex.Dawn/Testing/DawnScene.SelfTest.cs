@@ -467,7 +467,7 @@ internal sealed partial class DawnScene
         ("properties", "the Properties panel, a file of a C# project given Copy if newer and a Build Action, several files, a folder, a picture, a component", TestProperties),
         ("menus", "every menu twenty rows at most and no two rules in a row, every list a menu opens inside the window, a menu taller than the window scrolling", TestMenus),
         ("effects", "the effects, the caret gliding, a burst on a save and sparks off the caret as it types", TestEffects),
-        ("apple-isms", "Dynamic activity pill, Quick Look, Time Machine, sheets, proxy menu, swipe peek and Handoff", TestAppleIsms),
+        ("apple-isms", "Quick Look, Time Machine, sheets, proxy menu, swipe peek and Handoff", TestAppleIsms),
         ("win-shell", "the Windows taskbar button's progress, its badge, a toast with two actions and a jump list", TestWindowsShell),
         ("win-text", "IME compositions on Windows shown underlined in the editor and committed once", TestWindowsText),
         ("win-pointer", "wheel messages on Windows, whole and part notches both ways, and what the editor scrolled by", TestWindowsPointer),

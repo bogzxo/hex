@@ -3,14 +3,13 @@ using System.Numerics;
 using Hex.Core;
 using Hex.Shell;
 
-using Horizon.Core.Threading;
 using Horizon.UI;
 using Horizon.UI.Components;
 
 namespace Hex.Dawn;
 
 // Live visual self-test and screenshot showcase for Apple-isms interactions in the Fluid Glass look:
-// 01_activity_pill_and_handoff, 02_quick_look_glass, 03_time_machine_scrubber, 04_macos_sheet,
+// 01_handoff, 02_quick_look_glass, 03_time_machine_scrubber, 04_macos_sheet,
 // 05_split_proxy_and_swipe_peek, 06_safari_tab_overview, 07_spotlight_inline_calc,
 // 08_quick_note_hot_corner, 09_lookup_popover, and 10_hdr_edr_inspector_and_split.
 // Leaves the editor cleanly restored to its starting look, workspace, tags, and open document
@@ -347,46 +346,11 @@ float4 SampleLiquidGlass(Texture2D backdrop, SamplerState linearClamp, float2 uv
         test.WaitFor(() => compositor.GlassDrawn.Panes > 0 && Near(center.Bounds.Height, left.Bounds.Height, 2.0f) && docTabs.Tabs.Any(t => t.Title.Contains("PlayerController", StringComparison.Ordinal)), 5.0f);
         test.Settle(0.35f);
 
-        // 1. Activity Pill Popover + Continuity Handoff Chip
-        var workStarted = new TaskCompletionSource();
-        var workRelease = new TaskCompletionSource();
-        WorkItem? activeWork = null;
-
-        test.Run(() =>
-        {
-            activeWork = StartWork("selftest:apple-isms", "Building Apple-isms...", async context =>
-            {
-                context.Report(0.65f, "Compiling Fluid Glass surfaces");
-                workStarted.TrySetResult();
-                await workRelease.Task;
-            });
-
-            OfferHandoff("MacBook Pro · hud.hor", "radio-tower", new Vector4(0.35f, 0.72f, 0.98f, 1.0f), () => { }, 30.0f);
-            if (!IsActivityPopoverOpen)
-                ToggleActivityPopover();
-        });
-        test.WaitFor(() => workStarted.Task.IsCompleted && activityPill is { Visible: true } && activityPill.Bounds.Width >= 180.0f, 4.0f);
-        test.Hover(() => chrome.ToWorld(new Vector2(top.Bounds.Center.X + 48.0f, top.Bounds.Min.Y - 42.0f)));
-        test.Settle(0.55f);
-        test.Check("apple-isms: activity pill popover opens over Fluid Glass with active work and handoff", () =>
-            IsActivityPopoverOpen && activeWork is { IsActive: true });
-        test.Run(() => Shot("01_activity_pill_and_handoff"));
+        // 1. Continuity Handoff chip
+        test.Run(() => OfferHandoff("MacBook Pro · hud.hor", "radio-tower", new Vector4(0.35f, 0.72f, 0.98f, 1.0f), () => { }, 30.0f));
         test.Settle(0.35f);
-
-        test.Run(() =>
-        {
-            if (IsActivityPopoverOpen)
-                ToggleActivityPopover();
-            workRelease.TrySetResult();
-        });
-        test.WaitFor(() => activeWork is null || !activeWork.IsActive, 4.0f);
-        test.Run(() =>
-        {
-            ClearHandoff();
-            foreach (UINotification card in toasts.Cards.ToList())
-                card.Close();
-        });
-        test.Settle(0.2f);
+        test.Run(() => Shot("01_handoff"));
+        test.Run(ClearHandoff);
 
         // 2. Quick Look Glass Preview (C# source + .hor layout summary)
         test.Run(() =>
@@ -740,8 +704,6 @@ float4 SampleLiquidGlass(Texture2D backdrop, SamplerState linearClamp, float2 uv
             statusBar.Opacity = 1.0f;
             UIChooser.OnInlineEvaluate = null;
             explorer.workspace.FileTags.Clear();
-            if (IsActivityPopoverOpen)
-                ToggleActivityPopover();
             ClearHandoff();
             HexModeSwitch.SetHandoff(modeToggle, null, null, null, null);
             Unsplit();
