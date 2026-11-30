@@ -77,6 +77,18 @@ internal sealed partial class DawnScene
             IndexCurrentWorkspaceSpotlight();
             ScheduleFinderTagSync();
         }
+
+        FollowHapticsSetting();
+
+        // The packages' own parts (docs/macos-native-plan-2.md, section 6.3). Notifications go through
+        // PlatformNotifications, which a Windows provider serves as well, so their hooks run everywhere
+        InitMacNotify();
+        if (OperatingSystem.IsMacOS())
+        {
+            InitMacPacing();
+            InitMacSystem();
+            InitMacSpelling();
+        }
     }
 
     /// <summary>
@@ -87,6 +99,11 @@ internal sealed partial class DawnScene
     /// </summary>
     internal void UpdateMacNative(float dt)
     {
+        FollowHapticsSetting();
+        UpdateMacNotify(dt);
+        if (OperatingSystem.IsMacOS())
+            UpdateMacSystem(dt);
+
         while (MacOpenDocuments.TryDequeueTarget(out HexUrlTarget target))
             HandleHexUrlTarget(target);
 
@@ -135,6 +152,47 @@ internal sealed partial class DawnScene
         macSpotlight = null;
         macPendingNotifications.Clear();
         macExpiredNotificationIds.Clear();
+    }
+
+    // The hooks the native packages give bodies to, each in a file of its own. One with no body compiles to nothing.
+    // DawnScene.MacPacing.cs (frame pacing), DawnScene.MacNotify.cs (notifications, on every system),
+    // DawnScene.MacSystem.cs (system services), DawnScene.MacSpelling.cs (the system's spell checker)
+    partial void InitMacPacing();
+    partial void InitMacNotify();
+    partial void UpdateMacNotify(float dt);
+    partial void InitMacSystem();
+    partial void UpdateMacSystem(float dt);
+    partial void InitMacSpelling();
+
+    // The haptics setting is the engine's policy for every pulse, whichever system gives them. A volatile write a tick
+    private void FollowHapticsSetting() => PlatformHaptics.Policy = HexSettings.HapticPolicyOf(settings.Haptics);
+
+    /// <summary>What the system says of Hex's notifications, for the settings window's row.</summary>
+    internal static string NotificationPermissionText() => PlatformNotifications.Permission switch
+    {
+        NotificationPermission.Granted => Said("settings_catalog.notify_permission_granted"),
+        NotificationPermission.Denied => Said("settings_catalog.notify_permission_denied"),
+        NotificationPermission.NotAsked => Said("settings_catalog.notify_permission_not_asked"),
+        _ => Said("settings_catalog.notify_permission_unavailable")
+    };
+
+    /// <summary>Opens the system's own settings for notifications, a Mac's or Windows'. Nothing anywhere else.</summary>
+    internal void OpenSystemNotificationSettings()
+    {
+        string? page = OperatingSystem.IsMacOS() ? "x-apple.systempreferences:com.apple.Notifications-Settings.extension"
+            : OperatingSystem.IsWindows() ? "ms-settings:notifications"
+            : null;
+        if (page is null)
+            return;
+
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(page) { UseShellExecute = true });
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            Horizon.Logging.Log.Warning($"[Hex] The system's notification settings didn't open: {e.Message}");
+        }
     }
 
     private void EnqueueMacNativeWork(Action action)

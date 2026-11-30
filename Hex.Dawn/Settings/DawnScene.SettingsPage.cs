@@ -464,6 +464,8 @@ internal sealed partial class DawnScene
             EditorSettingsCatalog.LINK_SYSTEM_FILE_FOLDERS => Natives.List(hex.settings.LinkSystemFileFolders),
             "files_associations" => UIFormPairs.Value(hex.settings.FileAssociations.Select(pair => (pair.Key, pair.Value))),
             "disabled_extensions" => Natives.List(hex.ExtensionNames().Where((_, at) => !hex.extensions.All[at].Enabled)),
+            EditorSettingsCatalog.NOTIFY_PERMISSION => new StringValue(NotificationPermissionText()),
+            _ when HexSettings.IsNativeKey(key) => hex.settings.ValueOf(key),
             _ => null
         };
 
@@ -471,7 +473,7 @@ internal sealed partial class DawnScene
         {
             "editor_skin" => hex.settings.EditorSkin != HexSettings.USUAL_SKIN || hex.settings.EditorTheme != HexSettings.USUAL_THEME,
             INTERFACE_SIZE => hex.compositor.Scale != 1.0f,
-            "panels" or "layout_skin" or EditorSettingsCatalog.ARRANGE_BACKDROP or EditorSettingsCatalog.LLAMACPP_SETUP or EditorSettingsCatalog.LOCAL_AI_WINDOW or EditorSettingsCatalog.PERFORMANCE_NOTE or "render_scale_now" => false,
+            "panels" or "layout_skin" or EditorSettingsCatalog.ARRANGE_BACKDROP or EditorSettingsCatalog.LLAMACPP_SETUP or EditorSettingsCatalog.LOCAL_AI_WINDOW or EditorSettingsCatalog.PERFORMANCE_NOTE or EditorSettingsCatalog.NOTIFY_PERMISSION or "render_scale_now" => false,
             "disabled_extensions" => hex.extensions.All.Any(extension => !extension.Enabled),
             _ => !SettingValues.Same(Get(key), EditorSettingsCatalog.Usual.GetValueOrDefault(key))
         };
@@ -1037,7 +1039,10 @@ internal sealed partial class DawnScene
                     hex.RebuildExtensionSections();
                     return;
                 default:
-                    return;
+                    // The native work's settings are read where they're used (DawnScene.MacNative), so their rows set them
+                    if (!HexSettings.IsNativeKey(key) || !settings.TryApply(key, value))
+                        return;
+                    break;
             }
 
             hex.SaveSettings();
@@ -1085,6 +1090,9 @@ internal sealed partial class DawnScene
                     break;
                 case (EditorSettingsCatalog.LOCAL_AI_WINDOW, _):
                     hex.OpenLocalAiWindow();
+                    break;
+                case (EditorSettingsCatalog.NOTIFY_PERMISSION, _):
+                    hex.OpenSystemNotificationSettings();
                     break;
                 case ("local_ai_predict_model", EditorSettingsCatalog.MODEL_CHANGE):
                     hex.PickModelFor(LocalAiRole.Predict);
