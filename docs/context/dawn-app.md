@@ -175,6 +175,17 @@ Native `.ipynb` UI. A notebook is a text document (JSON) plus view `HexView.Note
 ### Settings/ (14)
 `HexSettings` is in `hex/Hex.Core/Settings/` (`HexSettings.cs` fields, `.Table.cs` key table, `.Workspace.cs`, `HexAddedServer`, `VsCodeSettings`, `HexEditorConfig`); persisted as HIDL `settings.hor` in the settings folder, **shared with Dusk**; workspace overrides `<folder>/.hex/settings.hor` (keys listed in `HexSettings.Workspace.cs:~27`; `.hex` can never enable MCP). Dawn side: `Settings.cs` (`LoadSettings :21`, `SaveSettings :52`), `SettingsPage.cs` (738 lines; Ctrl+, window; `EditorSource :288` builds rows; sections `"Appearance · Interface"`, `"Extensions · Installed"`), `SettingsFile.cs` (settings.hor as a tab, reloaded 0.2 s after any write; invalid file keeps old values and reports the line), `SettingsScope.cs` (User|Workspace), `SettingsImport.cs` (VS Code import), `SettingsPalette.cs`, `SettingsDiagnostics.cs`, `EditorSkin.cs` (`ColourChrome :87`)/`ThemePick.cs`/`Looks.cs`, `RenderScale.cs`, `ZoomSettings.cs`, `ExtensionSettings.cs` + `ExtensionSettingsSource.cs`.
 
+
+### Appearance in Dawn and Dusk
+
+The editor's `theme` is a family, and `theme_mode` chooses System, Light or Dark. A single-variant family keeps its palette in every mode. The terminal's default theme is Match. `material` selects Solid, Glass or Windows Acrylic independently of the theme. Glass style is determined by its blur, clarity and bend settings. Mica is available through the Windows diagnostic override.
+
+`HexAppearanceState.Resolve` combines the saved choices with platform facts. Both faces apply its result through `HexFrame`. The resolver handles contrast, reduced transparency and motion, power, temperature and HDR. Glass pauses during Energy Saver, Low Power Mode and serious thermal conditions. The stored choice survives each override. `hex_settings_get appearance_now` describes the resolved state and its reasons.
+
+Dawn's `SettingsPage.cs` and Dusk's `DuskScene.Settings.cs` use the shared `EditorSettingsCatalog` and `SettingsPageTexts`. Status lines can open the relevant system pane or the Hex Power row. The Appearance part holds presets, theme, material, motion and effects, display, text and size, scrolling and haptics, window, and background picture settings. Rendering scale is in Performance.
+
+`HexPresets` and `HexLookPicker` share preset application, saving and Undo. `AppearanceMigration` converts old settings and saved looks to the versioned model, retaining a `.before-appearance-2` backup of the original user file. Workspace settings migrate in memory until the workspace file is next written. The old MCP names are accepted for the first release with version 2.
+
 ### Recipe: add a setting
 1. `hex/Hex.Core/Settings/HexSettings.cs`: add the field (`public bool Minimap = true; :184`).
 2. `HexSettings.Table.cs`: add a row to the table, e.g. `Flag("mcp_server", s => s.McpServer, (s, v) => s.McpServer = v)` (`:83`); also `Number(key, get, set, min, max)`, `Choice(key, get, set, "a", "b")`, `OnDisk`, `Special` for custom read/write. If it must be workspace-overridable, add the key to the list in `HexSettings.Workspace.cs`.

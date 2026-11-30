@@ -2,6 +2,13 @@
 
 Five more passes over Horizon and Hex. The numbers are measured against 3.6.0 on the same machine, see `docs/benchmarks.md`.
 
+## Appearance
+
+- Choose theme, mode and material independently in Settings. Solid is the default, with Fluid and Frosted Glass on all platforms and Acrylic on Windows 11 22H2 and later.
+- Dawn and Dusk follow the same appearance rules. Status lines explain accessibility, power and HDR overrides and link to settings where available.
+- Save your own appearance presets, or apply a built-in preset with Undo. Your earlier appearance settings and saved looks migrate automatically. Hex keeps a backup beside the settings file.
+- Glass pauses during Energy Saver, Low Power Mode and serious thermal conditions. Selecting Acrylic can pause automatic HDR until the material changes.
+
 ## macOS
 
 - Making a new file no longer crashes Hex on a Mac, with or without a folder open, and a code font that can't be loaded or an error from watching the disk no longer takes it down either.

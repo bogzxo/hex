@@ -265,6 +265,8 @@ let strings = {
 
     // What a release brought, a line each on the welcome page and what the button beside it says (HexWhatsNew)
     whats_new: {
+        appearance: "Choose theme, mode and material independently in Appearance. Save presets, undo a preset change, and see when system settings override a choice.",
+        go_appearance: "Open Appearance",
         agentic: "Agentic is a face of its own for agents: Claude Code, Codex and Antigravity side by side in one list, each chat with its Inbox, Changes and Plan, and a bar of how full its context is.",
         agentic_review: "Every agent's turn is checkpointed, so its changes can be reviewed hunk by hunk, kept or undone, and put back whole.",
         agentic_family: "Agents start and steer each other, and their messages to one another are a conversation you can read and filter.",
