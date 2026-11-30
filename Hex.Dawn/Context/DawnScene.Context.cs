@@ -321,6 +321,9 @@ internal sealed partial class DawnScene : IDocuments, IWorkspace, INotices, IWor
         string line = commandLine + "\r";
 
         TerminalTab? tab = terminalPanel.Tabs.FirstOrDefault(open => open.Tag is string was && was == key);
+        if (finished is not null && PrepareTerminalTask(tab, key, title, folder, commandLine, finished, shell))
+            return;
+
         if (tab?.Views.FirstOrDefault() is { IsRunning: true } view)
         {
             terminalPanel.Select(tab);

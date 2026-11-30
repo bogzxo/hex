@@ -23,11 +23,14 @@ internal sealed partial class DawnScene
 
     private void SampleWorkActivity(bool offscreen)
     {
-        if (!PlatformActivity.IsSupported || workActivity is not { } source || !source.SamplingDue())
-            return;
-
-        bool terminalRunning = terminals.Panel.SampleForegroundJobs(offscreen);
-        source.Update(HasWorkingAgent(), HasRunningTask(), terminalRunning);
+        bool supported = PlatformActivity.IsSupported;
+        bool due = workActivity?.SamplingDue() == true;
+        bool terminalRunning = due && (supported || offscreen && pendingTerminalTasks.Count > 0) &&
+            terminals.Panel.SampleForegroundJobs(offscreen);
+        if (!offscreen || due)
+            UpdatePendingTerminalTasks();
+        if (supported && due)
+            workActivity!.Update(HasWorkingAgent(), HasRunningTask(), terminalRunning);
     }
 
     private bool HasWorkingAgent()
@@ -42,7 +45,7 @@ internal sealed partial class DawnScene
     private bool HasRunningTask()
     {
         foreach (var (view, before, _) in taskWatches)
-            if (view.IsRunning && (view.Screen.Finished <= before || !view.Screen.AtPrompt))
+            if (TaskTerminalLaunch.IsRunning(view, before))
                 return true;
         return false;
     }

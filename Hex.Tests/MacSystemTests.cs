@@ -1,6 +1,8 @@
 using Hex.Core;
 using Hex.Dawn;
 
+using Horizon.UI.Components;
+
 namespace Hex.Tests;
 
 public sealed class MacSystemTests
@@ -94,6 +96,62 @@ public sealed class MacSystemTests
         clock.Advance(1000);
         dawn.Update();
         Assert.Equal(1, released);
+    }
+
+    [Fact]
+    public void A_shell_that_reports_integration_keeps_the_interactive_task_path()
+    {
+        var screen = new TerminalScreen(80, 24);
+        Assert.Equal(TaskTerminalLaunch.Route.Wait, TaskTerminalLaunch.Choose(screen, deadlineReached: false));
+        Assert.Equal(TaskTerminalLaunch.Route.Process, TaskTerminalLaunch.Choose(screen, deadlineReached: true));
+
+        screen.Feed("\u001b]133;A\u0007$ \u001b]133;B\u0007");
+        Assert.Equal(TaskTerminalLaunch.Route.Interactive, TaskTerminalLaunch.Choose(screen, deadlineReached: false));
+        Assert.Equal(TaskTerminalLaunch.Route.Interactive, TaskTerminalLaunch.Choose(screen, deadlineReached: true));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(7)]
+    public async Task A_one_shot_task_reports_its_exit_and_releases_the_hold_with_its_tab_open(int exitCode)
+    {
+        bool windows = OperatingSystem.IsWindows();
+        var profile = windows ? new TerminalProfile("cmd", "cmd.exe") : new TerminalProfile("sh", "/bin/sh");
+        string command = windows
+            ? $"echo %HEX_TASK_FIXTURE% & ping -n 2 127.0.0.1 > nul & exit /b {exitCode}"
+            : $"printf '%s\\n' \"$HEX_TASK_FIXTURE\"; sleep 1; exit {exitCode}";
+        var clock = new ManualClock();
+        int taken = 0, released = 0;
+        var activity = new WorkActivity(clock, _ =>
+        {
+            taken++;
+            return new Lease(() => released++);
+        });
+        using var source = activity.Track();
+        using var view = new TerminalView();
+        view.StartTaskProcess(TaskTerminalLaunch.Command(profile, command), Path.GetTempPath(),
+            new Dictionary<string, string> { ["HEX_TASK_FIXTURE"] = "p6-task-output" });
+        var process = view.Process!;
+        var ended = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        process.Exited += code => ended.TrySetResult(code);
+
+        Assert.True(source.SamplingDue());
+        source.Update(task: TaskTerminalLaunch.IsRunning(view, TaskTerminalLaunch.ProcessExit));
+        Assert.Equal(1, taken);
+        Assert.Equal(exitCode, await ended.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(exitCode, process.ExitCode);
+        Assert.False(TaskTerminalLaunch.IsRunning(view, TaskTerminalLaunch.ProcessExit));
+
+        // Exercise the same once-a-second sampler with the view still attached.
+        clock.Advance(1000);
+        Assert.True(source.SamplingDue());
+        source.Update(task: TaskTerminalLaunch.IsRunning(view, TaskTerminalLaunch.ProcessExit));
+        Assert.Equal(0, released);
+        clock.Advance(1000);
+        Assert.True(source.SamplingDue());
+        source.Update(task: TaskTerminalLaunch.IsRunning(view, TaskTerminalLaunch.ProcessExit));
+        Assert.Equal(1, released);
+        Assert.Same(process, view.Process);
     }
 
     [Theory]
