@@ -1,0 +1,54 @@
+<Project>
+  <UsingTask TaskName="WarnOnConflictingOutputContent"
+             TaskFactory="RoslynCodeTaskFactory"
+             AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Files ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Using Namespace="System.Security.Cryptography" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var pathComparer = Path.DirectorySeparatorChar == '\\' ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        using (SHA256 sha = SHA256.Create())
+        {
+            foreach (var destination in Files.GroupBy(file => file.GetMetadata("TargetPath").Replace('\\', '/'), pathComparer))
+            {
+                var sources = destination.Select(file => file.GetMetadata("FullPath"))
+                    .Distinct(pathComparer).Where(File.Exists).ToArray();
+                if (sources.Length < 2)
+                    continue;
+
+                var hashes = sources.Select(source =>
+                {
+                    using (var stream = File.OpenRead(source))
+                        return Convert.ToBase64String(sha.ComputeHash(stream));
+                });
+                if (hashes.Distinct(StringComparer.Ordinal).Skip(1).Any())
+                    Log.LogWarning("Different content files in the project graph target '{0}': {1}",
+                        destination.Key, string.Join(", ", sources));
+            }
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <!-- When Hex's palette is present, suppress the engine copy throughout the Hex project graph. -->
+  <Target Name="ResolveHexGraphiteOutput" AfterTargets="GetCopyToOutputDirectoryItems"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(HorizonRoot)' != ''">
+    <ItemGroup>
+      <_HexGraphite Include="$(MSBuildThisFileDirectory)Hex.Shell/Assets/uix/flat/themes/graphite.hor" />
+      <_EngineGraphiteOutput Include="$(HorizonRoot)Horizon/Assets/uix/flat/themes/graphite.hor" />
+      <_HexGraphiteOutput Include="@(AllItemsFullPathWithTargetPath)" />
+      <_HexGraphiteOutput Remove="@(_HexGraphite)" MatchOnMetadata="FullPath" MatchOnMetadataOptions="PathLike" />
+    </ItemGroup>
+    <ItemGroup Condition="'@(_HexGraphiteOutput->Count())' != '@(AllItemsFullPathWithTargetPath->Count())'">
+      <_SourceItemsToCopyToOutputDirectory Remove="@(_EngineGraphiteOutput)" MatchOnMetadata="FullPath" MatchOnMetadataOptions="PathLike" />
+      <AllItemsFullPathWithTargetPath Remove="@(_EngineGraphiteOutput)" MatchOnMetadata="FullPath" MatchOnMetadataOptions="PathLike" />
+    </ItemGroup>
+    <WarnOnConflictingOutputContent Files="@(AllItemsFullPathWithTargetPath)"
+                                    Condition="'$(MSBuildProjectName)' == 'Hex' and '@(AllItemsFullPathWithTargetPath)' != ''" />
+  </Target>
+</Project>
