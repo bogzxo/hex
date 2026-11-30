@@ -26,7 +26,7 @@ internal sealed class InstallerScene : Scene
     private readonly Button channelStable, channelDev;
     private InstallChannel channel;
     private readonly WindowPanel optionsWindow;
-    private readonly ToggleButton desktopHex, desktopDusk, applicationMenu, menuDusk, windowsAppPaths;
+    private readonly ToggleButton desktopHex, desktopDusk, applicationMenu, menuDusk, windowsAppPaths, windowsExplorerMenu, windowsFileTypes;
     private readonly ToggleButton moduleLink, moduleLocalAi, moduleAgentic, moduleNotebooks, moduleDesigner;
     private InstallChoices choices;
     private string installRoot;
@@ -59,6 +59,8 @@ internal sealed class InstallerScene : Scene
         applicationMenu = preferences.Get<ToggleButton>("application_menu");
         menuDusk = preferences.Get<ToggleButton>("menu_dusk");
         windowsAppPaths = preferences.Get<ToggleButton>("windows_app_paths");
+        windowsExplorerMenu = preferences.Get<ToggleButton>("windows_explorer_menu");
+        windowsFileTypes = preferences.Get<ToggleButton>("windows_file_types");
         moduleLink = preferences.Get<ToggleButton>("module_link");
         moduleLocalAi = preferences.Get<ToggleButton>("module_local_ai");
         moduleAgentic = preferences.Get<ToggleButton>("module_agentic");
@@ -67,7 +69,7 @@ internal sealed class InstallerScene : Scene
         applicationMenu.Label = InstallText.Get(OperatingSystem.IsWindows() ? "integration.menu_windows" : "integration.menu_linux");
         menuDusk.Label = InstallText.Get(OperatingSystem.IsWindows() ? "integration.menu_dusk_windows" : "integration.menu_dusk");
         desktopDusk.Visible = applicationMenu.Visible = menuDusk.Visible = !OperatingSystem.IsMacOS();
-        windowsAppPaths.Visible = OperatingSystem.IsWindows();
+        windowsAppPaths.Visible = windowsExplorerMenu.Visible = windowsFileTypes.Visible = OperatingSystem.IsWindows();
         preferences.Get<Button>("options_cancel").OnPressed = optionsWindow.Close;
         preferences.Get<Button>("options_apply").OnPressed = () =>
         {
@@ -79,7 +81,8 @@ internal sealed class InstallerScene : Scene
                 ["notebooks"] = moduleNotebooks.State,
                 ["designer"] = moduleDesigner.State
             };
-            choices = new(desktopHex.State, desktopDusk.State, applicationMenu.State, menuDusk.State, windowsAppPaths.State, modules);
+            choices = new(desktopHex.State, desktopDusk.State, applicationMenu.State, menuDusk.State, windowsAppPaths.State, modules,
+                windowsExplorerMenu.State, windowsFileTypes.State);
             optionsWindow.Close();
         };
         card = layout.Get<StackPanel>("card");
@@ -306,6 +309,8 @@ internal sealed class InstallerScene : Scene
         applicationMenu.State = choices.ApplicationMenu;
         menuDusk.State = choices.MenuDusk;
         windowsAppPaths.State = choices.WindowsAppPaths;
+        windowsExplorerMenu.State = choices.WindowsExplorerMenu;
+        windowsFileTypes.State = choices.WindowsFileTypes;
         moduleLink.State = choices.IsModuleEnabled("link");
         moduleLocalAi.State = choices.IsModuleEnabled("local_ai");
         moduleAgentic.State = choices.IsModuleEnabled("agentic");

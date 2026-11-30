@@ -1,4 +1,7 @@
+using System.Runtime.Versioning;
+using Microsoft.Win32;
 using Horizon.HIDL.Runtime;
+using Horizon.UI.Scripting;
 using Horizon.UI.Components;
 
 namespace Hex.Shell;
@@ -15,22 +18,35 @@ public sealed class WindowsSource : ISettingsSource
     /// <summary>The section the rows are in, the editor's part of the window.</summary>
     public const string GROUP = "Editor · Windows";
 
-    // A row by its key, whether Windows has it, how it's put in or taken out, and what it's called in the log
-    private static readonly (string Key, Func<bool> Installed, Func<bool, string?> Set, string What)[] Rows =
-    [
-        ("explorer_menu", () => HexExplorerMenu.Installed, HexExplorerMenu.Set, "The Explorer menu"),
-        ("user_path", () => HexUserPath.Installed, HexUserPath.Set, "The PATH")
-    ];
+    private readonly RegistryKey? registrationRoot;
+    private readonly string? executable;
+    private readonly (string Key, Func<bool> Installed, Func<bool, string?> Set, string What)[] rows;
+
+    public WindowsSource() : this(null, System.Environment.ProcessPath) { }
+
+    internal WindowsSource(RegistryKey? registrationRoot, string? executable)
+    {
+        this.registrationRoot = registrationRoot;
+        this.executable = executable;
+        if (!OperatingSystem.IsWindows() || executable is null)
+        {
+            rows = [];
+            Settings = [];
+            return;
+        }
+        rows =
+        [
+            ("explorer_menu", ExplorerMenuInstalled, SetExplorerMenu, "The Explorer menu"),
+            ("file_types", FileTypesInstalled, SetFileTypes, "Open with file types"),
+            ("user_path", () => HexUserPath.Installed, HexUserPath.Set, "The PATH")
+        ];
+        Settings = [.. rows.Select(row => new UISetting(row.Key, HexText.Get($"settings_catalog.{row.Key}_title"),
+            UIFormKind.Flag, HexText.Get($"settings_catalog.{row.Key}_help"), GROUP))];
+    }
 
     public string Section => SettingsSections.EDITOR;
 
-    public IReadOnlyList<UISetting> Settings { get; } = HexExplorerMenu.Possible && HexUserPath.Possible
-        ?
-        [
-            .. Rows.Select(row => new UISetting(row.Key, HexText.Get($"settings_catalog.{row.Key}_title"), UIFormKind.Flag,
-                HexText.Get($"settings_catalog.{row.Key}_help"), GROUP))
-        ]
-        : [];
+    public IReadOnlyList<UISetting> Settings { get; }
 
     public IRuntimeValue? Get(string key) => Find(key) is { } row ? Values.Bool(row.Installed()) : null;
 
@@ -45,6 +61,50 @@ public sealed class WindowsSource : ISettingsSource
 
     public void Reset(string key) => Set(key, Values.Bool(false));
 
-    private static (string Key, Func<bool> Installed, Func<bool, string?> Set, string What)? Find(string key) =>
-        Array.FindIndex(Rows, row => row.Key == key) is var at and >= 0 ? Rows[at] : null;
+    [SupportedOSPlatform("windows")]
+    private bool ExplorerMenuInstalled() =>
+        ReadIntegration((user, exe) => HexExplorerMenu.Installed(user, exe, HexExplorerMenu.Verb(HexVersion.Dev)));
+
+    [SupportedOSPlatform("windows")]
+    private bool FileTypesInstalled() =>
+        ReadIntegration((user, exe) => HexFileTypes.Installed(user, exe, HexFileTypes.ProgId(HexVersion.Dev), HexFileTypes.Name(HexVersion.Dev)));
+
+    [SupportedOSPlatform("windows")]
+    private string? SetExplorerMenu(bool enabled) =>
+        WriteIntegration((user, exe) => HexExplorerMenu.Set(user, exe, HexExplorerMenu.Verb(HexVersion.Dev),
+            HexText.Get("settings_catalog.explorer_menu_verb"), enabled));
+
+    [SupportedOSPlatform("windows")]
+    private string? SetFileTypes(bool enabled) =>
+        WriteIntegration((user, exe) => HexFileTypes.Set(user, exe, HexFileTypes.ProgId(HexVersion.Dev),
+            HexFileTypes.Name(HexVersion.Dev), !HexVersion.Dev, enabled, enabled ? CodeLanguages.KnownExtensions() : null));
+
+    [SupportedOSPlatform("windows")]
+    private bool ReadIntegration(Func<RegistryKey, string, bool> read)
+    {
+        try { return read(registrationRoot ?? Registry.CurrentUser, executable!); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private string? WriteIntegration(Action<RegistryKey, string> write)
+    {
+        try
+        {
+            write(registrationRoot ?? Registry.CurrentUser, executable!);
+            if (registrationRoot is null)
+                HexFileTypes.NotifyShell();
+            return null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return e.Message;
+        }
+    }
+
+    private (string Key, Func<bool> Installed, Func<bool, string?> Set, string What)? Find(string key) =>
+        Array.FindIndex(rows, row => row.Key == key) is var at and >= 0 ? rows[at] : null;
 }
