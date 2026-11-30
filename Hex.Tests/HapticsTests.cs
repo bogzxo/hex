@@ -43,7 +43,7 @@ public sealed class HapticsTests
 
             PlatformHaptics.Policy = HapticPolicy.Snaps;
             overlay.Show("Open files", "files", null, "files");
-            var slider = new Slider { Min = 0, Max = 2, Step = 1 };
+            var slider = new Slider { Min = 0, Max = 2, Step = 1, Value = 0 };
             slider.OnScroll(1);
             await Task.Delay(60);
             slider.OnScroll(1);
