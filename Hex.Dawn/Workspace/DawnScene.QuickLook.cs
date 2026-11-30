@@ -309,11 +309,14 @@ internal sealed partial class DawnScene
 
         if (quickLookOpen)
         {
+            // Let the Explorer consume Escape in its input pass so it keeps keyboard focus.
+            bool explorerHandlesEscape = Side == HexSide.Explorer && compositor.Focus == sideTree && sideTree.Selected is not null;
             if (quickLookFromPalette && textDialog is not { IsOpen: true })
             {
                 CloseQuickLook();
             }
-            else if (!quickLookFromPalette && Engine.Input?.Keyboard is { } keyboard && keyboard.WasPressed(Key.Escape))
+            else if (!quickLookFromPalette && !explorerHandlesEscape
+                && Engine.Input?.Keyboard is { } keyboard && keyboard.WasPressed(Key.Escape))
             {
                 CloseQuickLook();
             }
