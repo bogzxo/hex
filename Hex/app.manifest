@@ -12,9 +12,22 @@
       </requestedPrivileges>
     </security>
   </trustInfo>
+  <!-- Written for Windows 10 and 11, so Windows gives Hex its real version and its current behaviour rather than an
+       older one's -->
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}" />
+    </application>
+  </compatibility>
+  <!-- Per monitor DPI from the first instruction, not from when GLFW gets round to asking for it (its own call then
+       fails quietly, the awareness being set already), with the older per monitor setting where V2 is unknown. Paths
+       past MAX_PATH where the system allows them -->
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
       <consoleAllocationPolicy xmlns="http://schemas.microsoft.com/SMI/2024/WindowsSettings">detached</consoleAllocationPolicy>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2</dpiAwareness>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
     </windowsSettings>
   </application>
 </assembly>
