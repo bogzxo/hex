@@ -19,7 +19,7 @@ namespace Hex.Dawn;
 /// </summary>
 internal static unsafe partial class DawnResident
 {
-    internal const string LoginAgentArgument = "--login-agent";
+    private const string LoginAgentArgument = "--login-agent";
     internal const string LoginAgentPlist = "com.bogzxo.hex.resident.plist";
     private const string ObjC = "/usr/lib/libobjc.A.dylib";
     private const string AppKit = "/System/Library/Frameworks/AppKit.framework/AppKit";
@@ -42,9 +42,12 @@ internal static unsafe partial class DawnResident
     public static bool Asleep { get => asleep; private set => asleep = value; }
 
     [SupportedOSPlatform("macos")]
-    internal static int ForwardMacLogin()
+    internal static bool TryForwardMacLogin(string[] args, out int exitCode)
     {
-        int exitCode = 0;
+        exitCode = 0;
+        if (!args.Contains(LoginAgentArgument))
+            return false;
+
         string result;
         try
         {
@@ -78,7 +81,7 @@ internal static unsafe partial class DawnResident
         {
             Console.Error.WriteLine(line);
         }
-        return exitCode;
+        return true;
     }
 
     [SupportedOSPlatform("macos")]
