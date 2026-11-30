@@ -29,6 +29,7 @@ internal sealed partial class DawnScene
     private bool hdrBatteryLimited;
     private bool hdrHeadroomSettled = true;
     private bool? hdrLastPreferred;
+    private (float Potential, float Current, float Used, bool Enabled, bool BatteryLimited)? macEdrReport;
     private HdrSplitOverlayComponent? hdrSplitOverlay;
 
     // Cached telemetry string so repeated Paint/status queries allocate zero strings while values stay steady.
@@ -102,7 +103,21 @@ internal sealed partial class DawnScene
         DisplayColorInfo display = WindowManager.DisplayColor;
         UpdateHdrHeadroom(dt, display.IsHdrActive, display.EffectiveHeadroom, display.SdrWhiteNits);
         SyncHdrPipelinePreferences();
+        if (OperatingSystem.IsMacOS())
+            ReportMacEdr(display);
         SyncHdrSplitOverlayHost();
+    }
+
+    private void ReportMacEdr(DisplayColorInfo display)
+    {
+        var next = (Potential: display.MaxPotentialHeadroom, Current: display.CurrentHeadroom,
+            Used: effectiveHdrHeadroomSpring.Target, Enabled: hdrLastPreferred == true, BatteryLimited: hdrBatteryLimited);
+        if (macEdrReport == next)
+            return;
+
+        macEdrReport = next;
+        Horizon.Logging.Log.Info(FormattableString.Invariant(
+            $"[EDR] {settings.HdrMode}: potential={next.Potential:F2}x, current={next.Current:F2}x, tone mapping={next.Used:F2}x, requested={next.Enabled}, battery limited={next.BatteryLimited}."));
     }
 
     private void SyncHdrSplitOverlayHost()
