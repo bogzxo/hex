@@ -193,6 +193,7 @@ internal sealed partial class DawnScene
                 CloseNow();
         });
         test.Wait();
+        TestActivityHaptics(test);
         TestDesignerGestures(test);
     }
 }

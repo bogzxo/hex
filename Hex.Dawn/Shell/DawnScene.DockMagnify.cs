@@ -8,10 +8,9 @@ using Horizon.UI.Drawing;
 
 namespace Hex.Dawn;
 
-// Activity rail tactile detent feedback and macOS Dock wave-magnification helpers.
-// Rail buttons remain rock-steady at 1.0x / zero offset on hover so hitboxes never shift and adjacent
-// Fluid Glass never refracts moving shapes; pressing or activating a rail button plays a crisp
-// Apple-esque haptic detent pulse (0.92x -> 1.0x) with zero allocations when idle.
+// Activity rail press feedback and Dock magnification helpers.
+// Hover keeps rail buttons steady so hitboxes and nearby glass stay in place. A press shrinks the
+// button briefly before it returns to its normal scale.
 internal sealed partial class DawnScene
 {
     private const float DOCK_MAGNIFY_RADIUS = 72.0f;
@@ -143,7 +142,7 @@ internal sealed partial class DawnScene
         }
     }
 
-    /// <summary>Triggers a crisp Apple haptic detent click pulse (0.92x -> 1.0x) on an activated activity rail button.</summary>
+    /// <summary>Plays press feedback and bounces an activated activity button back to its normal scale.</summary>
     internal void PulseDockButton(Button? target)
     {
         if (target is null || !activity.Visible)
@@ -166,7 +165,7 @@ internal sealed partial class DawnScene
 
         EnsureDockPressSlots(childCount);
         if (!dockHapticFired![index])
-            PlayDetentHaptic();
+            PlayPanelFeedback();
         dockHapticFired[index] = false;
 
         float speed = compositor.AnimationSpeed;
@@ -190,7 +189,7 @@ internal sealed partial class DawnScene
     }
 
     /// <summary>
-    /// Every tick: drives tactile press/activation detent pulses on activity rail buttons while keeping
+    /// Every tick: animates presses on activity rail buttons while keeping
     /// hovered buttons rock-steady at 1.0x scale and zero offset (zero-allocation idle fast path).
     /// </summary>
     private void UpdateDockMagnify(float dt)
@@ -255,7 +254,7 @@ internal sealed partial class DawnScene
             bool pressed = btn.IsPressed && btn.IsHovered && btn.EnabledInHierarchy;
             if (pressed && !dockWasPressed![i])
             {
-                PlayDetentHaptic();
+                PlayPanelFeedback();
                 dockHapticFired![i] = true;
             }
             else if (!btn.IsPressed)
