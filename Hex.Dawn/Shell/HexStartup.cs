@@ -22,7 +22,7 @@ internal enum MacLoginItemStatus
 /// first start: Hex.exe --background on Windows (user Run registry key), or a bundled <c>SMAppService</c> LaunchAgent
 /// on macOS 13+.
 /// </summary>
-internal static unsafe class HexStartup
+internal static unsafe partial class HexStartup
 {
     /// <summary>The flag a start with the system has, see DawnProgram.</summary>
     public const string ARGUMENT = "--background";
@@ -210,8 +210,8 @@ internal static unsafe class HexStartup
     [DllImport(OBJC, EntryPoint = "objc_msgSend")]
     private static extern nint SendString(nint receiver, nint selector, nint argument);
 
-    [DllImport(OBJC, EntryPoint = "objc_msgSend")]
-    private static extern nint SendUtf8(nint receiver, nint selector, [MarshalAs(UnmanagedType.LPUTF8Str)] string argument);
+    [LibraryImport(OBJC, EntryPoint = "objc_msgSend", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint SendUtf8(nint receiver, nint selector, string argument);
 
     [DllImport(OBJC, EntryPoint = "objc_msgSend")]
     private static extern nint SendInt(nint receiver, nint selector);

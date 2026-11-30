@@ -6,7 +6,7 @@ using Horizon.Platform;
 namespace Hex.Core;
 
 /// <summary>Checks Hex's prose with the system spelling dictionaries, preserving UTF-16 editor offsets.</summary>
-internal sealed unsafe class MacSpelling : ISpellChecker
+internal sealed unsafe partial class MacSpelling : ISpellChecker
 {
     private const string ObjC = "/usr/lib/libobjc.A.dylib";
     private const int MaxSuggestions = 8;
@@ -134,8 +134,11 @@ internal sealed unsafe class MacSpelling : ISpellChecker
         public readonly nuint Location, Length;
     }
 
-    [DllImport(ObjC)] private static extern nint objc_getClass([MarshalAs(UnmanagedType.LPUTF8Str)] string name);
-    [DllImport(ObjC)] private static extern nint sel_registerName([MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+    [LibraryImport(ObjC, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint objc_getClass(string name);
+
+    [LibraryImport(ObjC, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint sel_registerName(string name);
     [DllImport(ObjC)] private static extern nint objc_autoreleasePoolPush();
     [DllImport(ObjC)] private static extern void objc_autoreleasePoolPop(nint pool);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern nint Send(nint receiver, nint selector);

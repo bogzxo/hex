@@ -17,7 +17,7 @@ namespace Hex.Dawn;
 /// folder sent to it) makes a new editor in the same process, the device and the window already there and every bit of
 /// code already loaded, and shows the window again. The pipe other starts talk down is the process's, see DawnScene.Remote.
 /// </summary>
-internal static unsafe class DawnResident
+internal static unsafe partial class DawnResident
 {
     internal const string LoginAgentArgument = "--login-agent";
     internal const string LoginAgentPlist = "com.bogzxo.hex.resident.plist";
@@ -264,19 +264,24 @@ internal static unsafe class DawnResident
     private static nint NativeString(string text) => StringWithUtf8(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"), text);
     private static string? ReadString(nint text) => Marshal.PtrToStringUTF8(Send(text, sel_registerName("UTF8String")));
 
-    [DllImport(ObjC)] private static extern nint objc_getClass([MarshalAs(UnmanagedType.LPUTF8Str)] string name);
-    [DllImport(ObjC)] private static extern nint sel_registerName([MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+    [LibraryImport(ObjC, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint objc_getClass(string name);
+
+    [LibraryImport(ObjC, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint sel_registerName(string name);
     [DllImport(ObjC)] private static extern nint objc_autoreleasePoolPush();
     [DllImport(ObjC)] private static extern void objc_autoreleasePoolPop(nint pool);
     [DllImport(ObjC)] private static extern nint object_getClass(nint instance);
     [DllImport(ObjC)] private static extern nint class_getInstanceMethod(nint type, nint selector);
     [DllImport(ObjC)] private static extern nint method_getImplementation(nint method);
-    [DllImport(ObjC)] private static extern nint class_replaceMethod(nint type, nint selector, nint implementation, [MarshalAs(UnmanagedType.LPUTF8Str)] string encoding);
+    [LibraryImport(ObjC, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint class_replaceMethod(nint type, nint selector, nint implementation, string encoding);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern nint Send(nint receiver, nint selector);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern nint Send(nint receiver, nint selector, nint argument);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendVoid(nint receiver, nint selector, nint argument);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void SendBool(nint receiver, nint selector, byte value);
-    [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern nint StringWithUtf8(nint receiver, nint selector, [MarshalAs(UnmanagedType.LPUTF8Str)] string text);
+    [LibraryImport(ObjC, EntryPoint = "objc_msgSend", StringMarshalling = StringMarshalling.Utf8)]
+    private static partial nint StringWithUtf8(nint receiver, nint selector, string text);
     [DllImport(ObjC, EntryPoint = "objc_msgSend")] private static extern void OpenApplication(nint receiver, nint selector, nint url, nint configuration, nint completion);
 }
 
