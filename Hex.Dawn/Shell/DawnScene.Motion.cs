@@ -217,7 +217,7 @@ internal sealed partial class DawnScene
     }
 
     /// <summary>How long a piece of Dawn's motion lasts, scaled by the interface animation setting, 0 when it's off.</summary>
-    private float MotionFor(float seconds) => !UIDrawList.Motion ? 0.0f : HexMotion.Duration(seconds, settings.UiAnimation);
+    private float MotionFor(float seconds) => HexMotion.Duration(seconds, Appearance.AnimationSpeed);
 
     /// <summary>The side bar's parts springing down into place one after the other, for a view just picked.</summary>
     private void ArriveSide()
@@ -311,7 +311,7 @@ internal sealed partial class DawnScene
     }
 
     private bool PanelDropMotionAllowed(UIComponent panel) =>
-        settings.UiAnimation > 0.0f && compositor.AnimationSpeed > 0.0f && UIDrawList.Motion && panel.SlideTime > 0.0f;
+        compositor.AnimationSpeed > 0.0f && UIDrawList.Motion && panel.SlideTime > 0.0f;
 
     /// <summary>Shows or hides the left sidebar with immediate layout commit and Apple haptic-drop visual arrival.</summary>
     internal void ShowLeftPanel(bool show, bool instantly = false)
@@ -414,7 +414,7 @@ internal sealed partial class DawnScene
             return;
 
         float speed = compositor.AnimationSpeed;
-        bool motion = settings.UiAnimation > 0.0f && speed > 0.0f && UIDrawList.Motion;
+        bool motion = speed > 0.0f && UIDrawList.Motion;
         bool moving = false;
 
         if (leftDrop.Active)

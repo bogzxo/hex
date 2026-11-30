@@ -340,7 +340,7 @@ internal sealed partial class DawnScene
         if (!swipeAnimating)
             return;
 
-        bool moving = swipeSpring.Step(dt, response: 0.24f, dampingRatio: 0.86f, speedScale: settings.UiAnimation);
+        bool moving = swipeSpring.Step(dt, response: 0.24f, dampingRatio: 0.86f, speedScale: Appearance.AnimationSpeed);
         if (!moving || swipeSpring.Value <= 0.25f)
         {
             swipeSpring.Snap(0.0f);

@@ -2,7 +2,6 @@ using System.Numerics;
 
 using Horizon.UI;
 using Horizon.UI.Components;
-using Horizon.UI.Drawing;
 
 namespace Hex.Dusk;
 
@@ -19,7 +18,6 @@ internal sealed partial class DuskScene
     // How round a pane is, and the room round the panes inside the panel, under the tabs and along the window's edges
     private const float PANE_RADIUS = 14.0f;
     private static readonly UIEdges PaneRoom = new(6.0f, 0.0f, 6.0f, 6.0f);
-    private bool drewNativeBackdrop;
 
     /// <summary>The field of light, a module of the compositor under Dusk's own, behind everything.</summary>
     private void BuildGlow() => frame = new Hex.Shell.HexFrame(compositor);
@@ -33,25 +31,10 @@ internal sealed partial class DuskScene
         // The window and the bars along its edges, the same as Dawn's: its tone, the field of light under a veil of it on
         // glass, the title bar and the status bar the one surface. And what shape the skin makes it
         bool nativeBackdrop = HasWindowsBackdrop;
-        bool glassy = effectGlass && !AcrylicLook && !nativeBackdrop;
+        bool glassy = Glassy;
         Hex.Shell.HexFrameShape shape = frame.Dress(skin, glassy, shared.GlassClarity, statusBar, modeToggle, top);
-        if (nativeBackdrop || drewNativeBackdrop)
-            Engine.Graphics.ClearColor = nativeBackdrop ? Hex.Shell.HexFrame.BackdropClear(shape.Window, AcrylicLook) : shape.Card;
-        drewNativeBackdrop = nativeBackdrop;
-
-        // Respect OS Low Power Mode and battery saver by pausing or softening ambient glow bloom layers
-        if (Horizon.Platform.PlatformPower.IsLowPowerMode)
-        {
-            frame.Glow.Veil = shape.Window;
-        }
-        else if (Horizon.Platform.PlatformPower.SavesEnergy && glassy)
-        {
-            for (int i = 0; i < frame.Glow.Blooms.Count; i++)
-            {
-                GlowBloom bloom = frame.Glow.Blooms[i];
-                frame.Glow.Blooms[i] = bloom with { Color = bloom.Color with { W = bloom.Color.W * 0.5f } };
-            }
-        }
+        Engine.Graphics.ClearColor = nativeBackdrop ? Hex.Shell.HexFrame.BackdropClear(shape.Window, AcrylicLook)
+            : Appearance.BackdropTint ? shape.Window : shape.Card;
 
         panel.StripColor = null;
 

@@ -8,18 +8,6 @@ internal sealed partial class DawnScene
 {
     private void AddFramePacingCommand()
     {
-        var scene = new WeakReference<DawnScene>(this);
-        Engine.WindowManager.ApplicationFrameRateLimit = () =>
-        {
-            if (!scene.TryGetTarget(out DawnScene? current))
-                return 0.0;
-            return Volatile.Read(ref Volatile.Read(ref current.settings).FrameRate) switch
-            {
-                "60" => 60.0,
-                "30" => 30.0,
-                _ => 0.0
-            };
-        };
         commands.Add("Help/developer/developer", "Record Frame Pacing (10 s)", RecordFramePacing);
     }
 

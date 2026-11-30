@@ -1,5 +1,7 @@
 using System.Numerics;
 
+using Hex.Core;
+
 using Horizon.Rendering;
 using Horizon.UI;
 using Horizon.UI.Components;
@@ -15,7 +17,12 @@ internal sealed partial class DawnScene
     private UISkin? colouredFor;
 
     /// <summary>Helper method to draw the editor itself in another theme of the flat skin.</summary>
-    private void UseEditorTheme(string theme, bool save) => UseEditorSkin(TOOL_SKIN_NAME, theme, save);
+    private void UseEditorTheme(string theme, bool save)
+    {
+        if (!save)
+            settings.ThemeMode = HexSettings.ModeOf(TOOL_SKIN_NAME, theme);
+        UseEditorSkin(TOOL_SKIN_NAME, theme, save);
+    }
 
     /// <summary>
     /// Helper method to draw the editor itself in any skin there is, in one of its themes (null for its usual), however
@@ -33,35 +40,41 @@ internal sealed partial class DawnScene
         if (theme is not null && skin is not null && !skin.Has(theme))
             theme = skin.UsualTheme;
 
-        settings.EditorSkin = skin?.Name ?? TOOL_SKIN_NAME;
-        settings.EditorTheme = theme ?? skin?.UsualTheme ?? string.Empty;
+        if (!options.SelfTest)
+            TerminalSettings.MatchThemeByDefault = true;
 
-        // An explicit saved theme pick stops following the system appearance so the chosen light/dark theme actually takes effect
-        bool followChanged = false;
-        if (save && settings.ThemeFollowSystem)
-        {
-            settings.ThemeFollowSystem = false;
-            followChanged = true;
-        }
-
-        // Following the system, the theme shown is the system's mode of the one picked, the settings keeping the pick
-        string? drawn = followSystem && ThemeShown(skin?.Name ?? TOOL_SKIN_NAME, settings.EditorTheme) is { Length: > 0 } followed && followed != settings.EditorTheme && skin?.Has(followed) == true ? followed : theme;
-
-        // Noon on screen wears the theme's Noon accent where the skin has one, the settings keeping Dawn's
-        string? shown = Face == Hex.Shell.HexFace.Noon && drawn is not null && NoonThemeOf(skin, drawn) is { } noon ? noon : drawn;
-        if (skin is null)
-            compositor.SetSkin(TOOL_SKIN_DIRECTORY, TOOL_SKIN, shown);
+        string skinName = skin?.Name ?? TOOL_SKIN_NAME;
+        settings.Theme = HexSettings.FamilyOf(skinName, theme ?? skin?.UsualTheme ?? string.Empty);
+        RefreshAppearance();
+        if (followSystem)
+            DrawEditorSkin();
         else
-            compositor.SetSkin(skin.Directory, skin.File, shown);
-
-        if (followChanged)
-            SettingsPage?.Refresh("theme_follow_system");
+            DrawEditorSkin(skin, theme);
 
         if (save)
         {
             SaveSettings();
             Say(theme is null ? $"the editor is in {skin?.Title}" : $"the editor is in {skin?.Title}, {theme}");
         }
+    }
+
+    private void DrawEditorSkin()
+    {
+        drawnAppearance = (Appearance.Skin, Appearance.EditorTheme);
+        UISkinChoice? skin = UISkins.Find(Appearance.Skin) ?? UISkins.Find(TOOL_SKIN_NAME);
+        string? theme = skin?.Has(Appearance.EditorTheme) == true ? Appearance.EditorTheme : skin?.UsualTheme;
+        DrawEditorSkin(skin, theme);
+    }
+
+    private void DrawEditorSkin(UISkinChoice? skin, string? theme)
+    {
+        // Noon wears its own accent where the selected palette has one.
+        string? shown = Face == Hex.Shell.HexFace.Noon && theme is not null
+            ? NoonThemeOf(skin, theme) ?? theme : theme;
+        if (skin is null)
+            compositor.SetSkin(TOOL_SKIN_DIRECTORY, TOOL_SKIN, shown);
+        else
+            compositor.SetSkin(skin.Directory, skin.File, shown);
     }
 
     /// <summary>
@@ -79,8 +92,8 @@ internal sealed partial class DawnScene
     /// </summary>
     private void UseFaceTheme()
     {
-        if (NoonThemeOf(UISkins.Find(settings.EditorSkin), ThemeShown(settings.EditorSkin, settings.EditorTheme)) is not null)
-            UseEditorSkin(settings.EditorSkin, settings.EditorTheme, save: false);
+        if (NoonThemeOf(UISkins.Find(Appearance.Skin), Appearance.EditorTheme) is not null)
+            DrawEditorSkin();
     }
 
     /// <summary>Every skin there is in every theme of it, the flat one first, as the dropdown of the editor's skin lists them.</summary>

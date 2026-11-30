@@ -1,7 +1,9 @@
 using System.Numerics;
 
+using Hex.Core;
+using Hex.Shell;
+
 using Horizon.Platform;
-using Horizon.UI.Drawing;
 using Horizon.UI.Skinning;
 
 namespace Hex.Dawn;
@@ -19,11 +21,17 @@ internal sealed partial class DawnScene
     private int appearanceChanged;
     private bool platformAppearanceHooked;
     private Hex.Shell.HexAppearance.ContrastColors? windowsContrast;
+    private (float R, float G, float B)? systemAccent;
+    private (string Skin, string Theme)? drawnAppearance;
 
     private IPlatformAppearance? ThemeAppearance => options.SelfTest ? null : systemAppearance ??
         (OperatingSystem.IsWindows() && PlatformAppearance.IsSupported ? PlatformAppearance.Current : null);
 
-    private bool WindowsHighContrast => OperatingSystem.IsWindows() && OsIncreaseContrast;
+    private HexAppearanceState Appearance => frame.Appearance;
+
+    private bool RefreshAppearance() => frame.ResolveAppearance(settings, Engine.WindowManager, options.SelfTest,
+        ThemeAppearance?.IsDark, OsReduceTransparency, OsIncreaseContrast, OsReduceMotion,
+        terminals?.Settings.ThemeChoice ?? AppearanceMigration.Match);
 
     /// <summary>Whether OS accessibility requests reduced motion (disabled during self-tests for determinism).</summary>
     private bool OsReduceMotion => !options.SelfTest && (systemAppearance?.ReduceMotion == true || PlatformAppearance.ReduceMotion);
@@ -51,18 +59,14 @@ internal sealed partial class DawnScene
             ? Vector4.Lerp(outline, textColor, 0.35f) with { W = MathF.Max(outline.W, 0.72f) }
             : outline;
 
-    /// <summary>The theme the editor is drawn in for the one picked: the same, or its other half in the system's mode while following it (explicit look or theme picks turn following off).</summary>
-    private string ThemeShown(string skin, string theme) =>
-        Hex.Shell.HexAppearance.ThemeFor(settings.ThemeFollowSystem, ThemeAppearance?.IsDark, skin, theme);
-
     /// <summary>Every tick, OS appearance and accessibility traits are taken once available and applied on change.</summary>
     private void UpdateAppearance()
     {
-        UpdateWindowsBackdropProbe();
         if (!options.SelfTest && !platformAppearanceHooked)
         {
             platformAppearanceHooked = true;
             PlatformAppearance.Changed += OnPlatformAppearanceChanged;
+            WindowsBackdrop.Changed += OnPlatformAppearanceChanged;
             Interlocked.Exchange(ref appearanceChanged, 1);
         }
 
@@ -74,10 +78,13 @@ internal sealed partial class DawnScene
             Interlocked.Exchange(ref appearanceChanged, 1);
         }
 
-        if (Interlocked.Exchange(ref appearanceChanged, 0) == 0)
-            return;
-
-        ApplyAppearance();
+        bool systemChanged = Interlocked.Exchange(ref appearanceChanged, 0) != 0;
+        bool changed = RefreshAppearance();
+        bool backdropChanged = UpdateWindowsBackdropProbe();
+        if (changed || systemChanged)
+            ApplyAppearance();
+        else if (backdropChanged || !frame.IsCurrent || frame.LowLatencyChanged(settings))
+            ApplyEffects();
     }
 
     private void OnPlatformAppearanceChanged()
@@ -89,20 +96,23 @@ internal sealed partial class DawnScene
     /// <summary>Applies system accent, light/dark mode, and OS accessibility traits (Reduce Motion, Reduce Transparency, Increase Contrast). Not saved.</summary>
     private void ApplyAppearance()
     {
-        if (!options.SelfTest)
-            UIDrawList.Motion = !OsReduceMotion;
-
-        if (systemAppearance?.Accent is { } accent)
-            UISkin.SetSystemAccent(new Vector4(accent.R, accent.G, accent.B, 1.0f));
-        else if (!options.SelfTest && PlatformAppearance.Accent is { } platformAccent)
-            UISkin.SetSystemAccent(new Vector4(platformAccent.R, platformAccent.G, platformAccent.B, 1.0f));
+        bool paletteChanged = false;
+        var accent = ThemeAppearance?.Accent;
+        if (systemAccent != accent)
+        {
+            systemAccent = accent;
+            if (accent is { } color)
+                UISkin.SetSystemAccent(new Vector4(color.R, color.G, color.B, 1.0f));
+            paletteChanged = true;
+        }
 
         if (OperatingSystem.IsWindows())
         {
-            var contrast = WindowsHighContrast ? Hex.Shell.HexAppearance.ReadContrastColors() : (Hex.Shell.HexAppearance.ContrastColors?)null;
+            var contrast = Appearance.SystemColors ? Hex.Shell.HexAppearance.ReadContrastColors() : (Hex.Shell.HexAppearance.ContrastColors?)null;
             if (windowsContrast != contrast)
             {
                 windowsContrast = contrast;
+                paletteChanged = true;
                 if (contrast is { } colors)
                     compositor.SetPaletteSkin(TOOL_SKIN_DIRECTORY, TOOL_SKIN, colors.Apply);
                 else
@@ -110,16 +120,17 @@ internal sealed partial class DawnScene
             }
         }
 
-        if (!WindowsHighContrast)
-            UseEditorSkin(settings.EditorSkin, settings.EditorTheme, save: false);
+        if (paletteChanged || drawnAppearance != (Appearance.Skin, Appearance.EditorTheme))
+            DrawEditorSkin();
         ApplyEffects();
     }
 
-    /// <summary>Following the system was turned on or off, the theme drawn changes at once.</summary>
+    /// <summary>Applies a changed appearance choice without rewriting it.</summary>
     internal void AppearanceSettingChanged()
     {
-        if (systemAppearance is not null || platformAppearanceHooked)
-            ApplyAppearance();
+        RefreshAppearance();
+        frame.UpdateBackdrop(options.SelfTest);
+        ApplyAppearance();
     }
 
     /// <summary>Unsubscribes platform appearance listeners when the scene is disposed.</summary>
@@ -131,6 +142,7 @@ internal sealed partial class DawnScene
         {
             platformAppearanceHooked = false;
             PlatformAppearance.Changed -= OnPlatformAppearanceChanged;
+            WindowsBackdrop.Changed -= OnPlatformAppearanceChanged;
         }
 
         if (systemAppearance is not null)

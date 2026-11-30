@@ -116,7 +116,7 @@ internal sealed partial class DawnScene : ITerminalHostUi
     private void ApplyTerminalMotion()
     {
         if (terminals is not null)
-            HexMotion.Apply(terminalPanel, terminals.Settings, settings.UiAnimation);
+            HexMotion.Apply(terminalPanel, terminals.Settings, Appearance.AnimationSpeed);
     }
 
     /// <summary>F6, the terminal page brought up with the keyboard in it, or the editor back when it is up.</summary>
@@ -180,6 +180,7 @@ internal sealed partial class DawnScene : ITerminalHostUi
     // Whether the font has been built, which wants a tick with the device up, and the skin the palette was taken from
     private bool terminalFontSet;
     private UISkin? terminalColouredFor;
+    private string? terminalPaletteTheme;
 
     /// <summary>Every tick. The host, the font once, the colours after a change of skin, the first tab when the page is looked at.</summary>
     private void UpdateTerminal(float dt)
@@ -198,11 +199,17 @@ internal sealed partial class DawnScene : ITerminalHostUi
             terminalPanel.Font = UIFont.Shared(Path.Combine(Hex.Core.HexHost.ProgramFolder, "Assets", "fonts", HexCodeEditing.HACK), HexCodeEditing.HACK + ".ttf", HexCodeEditing.CODE_FONT_EM, terminal: true);
         }
 
-        if (compositor.Skin is { } skin && !ReferenceEquals(skin, terminalColouredFor))
+        if (compositor.Skin is { } skin && (!ReferenceEquals(skin, terminalColouredFor) || terminalPaletteTheme != Appearance.TerminalTheme))
         {
             terminalColouredFor = skin;
-            terminalPanel.Palette = TerminalPalette.FromPalette(skin.Palette);
+            terminalPaletteTheme = Appearance.TerminalTheme;
+            UIPalette palette = Appearance.SystemColors
+                ? skin.Palette
+                : UISkin.PaletteOf(TOOL_SKIN_DIRECTORY, TOOL_SKIN, terminalPaletteTheme);
+            terminalPanel.Palette = TerminalPalette.FromPalette(palette);
             terminalPanel.ApplyPalette();
+            if (AcrylicLook)
+                DressTerminalBackdrop(terminalPanel, HasWindowsBackdrop);
         }
 
         // The page looked at with nothing in it opens the tabs the workspace kept, or a shell, nothing is started before

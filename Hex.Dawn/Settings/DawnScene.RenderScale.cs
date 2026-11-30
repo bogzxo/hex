@@ -43,14 +43,8 @@ internal sealed partial class DawnScene
 
     private void ApplyTextSmoothing()
     {
-        // Keep an explicit subpixel selection available for comparison in the backdrop experiment.
-        Horizon.Rendering.Text.GlyphSmoothing.Mode = settings.TextSmoothing switch
-        {
-            "subpixel" when !HasWindowsBackdrop || !AcrylicLook => Horizon.Rendering.Text.TextSmoothing.Subpixel,
-            "grayscale" => Horizon.Rendering.Text.TextSmoothing.Grayscale,
-            _ when HasWindowsBackdrop => Horizon.Rendering.Text.TextSmoothing.Grayscale,
-            _ => Horizon.Rendering.Text.TextSmoothing.Auto
-        };
+        RefreshAppearance();
+        Hex.Shell.HexFrame.ApplyTextSmoothing(Appearance.TextSmoothing);
     }
 
     /// <summary>What the settings' rows make of the engine's render scale on a platform.</summary>

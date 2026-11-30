@@ -2,10 +2,10 @@ using System.Globalization;
 using System.Numerics;
 
 using Hex.Core;
+using Hex.Shell;
 
 using Horizon.Core;
 using Horizon.Platform;
-using Horizon.Rendering.PostProcessing;
 using Horizon.UI;
 using Horizon.UI.Components;
 using Horizon.UI.Drawing;
@@ -18,8 +18,6 @@ namespace Hex.Dawn;
 // on battery/Low Power Mode or when disabled, and paints a crisp frosted split-comparison overlay on demand.
 internal sealed partial class DawnScene
 {
-    private static readonly string? EnvHorizonHdr = Environment.GetEnvironmentVariable("HORIZON_HDR");
-
     private UISpring effectiveHdrHeadroomSpring = new(1.0f);
     private float hdrSplitPreviewRatio = 0.5f;
     private bool hdrSplitPreviewOpen;
@@ -28,7 +26,6 @@ internal sealed partial class DawnScene
     private float hdrSdrWhiteNits = HexHdrInspector.DEFAULT_SDR_WHITE_NITS;
     private bool hdrBatteryLimited;
     private bool hdrHeadroomSettled = true;
-    private bool? hdrLastPreferred;
     private MacEdrTelemetry? macEdrReport;
     private StatusItem? macEdrItem;
     private string? macEdrHeadroomLabel;
@@ -55,11 +52,20 @@ internal sealed partial class DawnScene
     /// <summary>Registers HDR/EDR commands in the View > Appearance palette group.</summary>
     internal void BuildHdrCommands()
     {
-        commands.Add("View/appearance", "Toggle HDR / EDR Mode", ToggleHdrMode, icon: "sparkle")
-            .IsChecked = () => !string.Equals(settings.HdrMode, "off", StringComparison.OrdinalIgnoreCase);
+        commands.Add("View/appearance", Said("settings_appearance.command_hdr"), ToggleHdrMode, icon: "sparkle")
+            .IsChecked = () => settings.Hdr == "auto";
 
-        commands.Add("View/appearance", "Toggle SDR / HDR Split Preview", ToggleHdrSplitPreview, icon: "split-horizontal")
+        commands.Add("Help/developer/developer", Said("settings_appearance.command_hdr_split"), ToggleHdrSplitPreview, icon: "split-horizontal")
             .IsChecked = () => HdrSplitPreviewOpen;
+
+        commands.Add("Help/developer/developer", Said("settings_appearance.command_hdr_simulate"), () =>
+        {
+            settings.HdrSimulate = !settings.HdrSimulate;
+            if (settings.HdrSimulate)
+                settings.Hdr = "auto";
+            AppearanceSettingChanged();
+            SaveSettings();
+        }).IsChecked = () => settings.HdrSimulate;
     }
 
     /// <summary>
@@ -106,7 +112,6 @@ internal sealed partial class DawnScene
     {
         DisplayColorInfo display = WindowManager.DisplayColor;
         UpdateHdrHeadroom(dt, display.IsHdrActive, display.EffectiveHeadroom, display.SdrWhiteNits);
-        SyncHdrPipelinePreferences();
         if (OperatingSystem.IsMacOS())
             ReportMacEdr(display);
         SyncHdrSplitOverlayHost();
@@ -122,8 +127,8 @@ internal sealed partial class DawnScene
 
     private void ReportMacEdr(DisplayColorInfo display)
     {
-        var next = new MacEdrTelemetry(settings.HdrMode, display.MaxPotentialHeadroom, display.CurrentHeadroom,
-            effectiveHdrHeadroomSpring.Target, hdrLastPreferred == true, hdrBatteryLimited);
+        var next = new MacEdrTelemetry(settings.Hdr, display.MaxPotentialHeadroom, display.CurrentHeadroom,
+            effectiveHdrHeadroomSpring.Target, Appearance.Hdr && !options.SelfTest, hdrBatteryLimited);
         if (macEdrReport == next)
             return;
 
@@ -169,24 +174,9 @@ internal sealed partial class DawnScene
         return string.Equals(hdrMode, "on", StringComparison.OrdinalIgnoreCase) || effectiveHeadroom > 1.02f;
     }
 
-    private void SyncHdrPipelinePreferences()
-    {
-        if (options.SelfTest)
-            return;
-
-        // A Mac can report a current headroom of 1 until the app starts presenting EDR content.
-        // Use the screen's potential to opt in, and use its live headroom to tone map.
-        float pipelineHeadroom = OperatingSystem.IsMacOS() && string.Equals(settings.HdrMode, "auto", StringComparison.OrdinalIgnoreCase)
-            ? hdrBatteryLimited ? 1.0f : WindowManager.DisplayColor.MaxPotentialHeadroom
-            : EffectiveHdrHeadroom;
-        bool wantHdr = ResolvePreferHdrPipeline(settings.HdrMode, pipelineHeadroom, options.SelfTest, EnvHorizonHdr);
-        if (hdrLastPreferred == wantHdr)
-            return;
-
-        hdrLastPreferred = wantHdr;
-        PostTarget.PreferHdrTargets = wantHdr;
-        WindowManager.PreferHdr = wantHdr;
-    }
+    internal static float TargetHdrHeadroom(HexAppearanceState appearance, float cap, float displayHeadroom) =>
+        !appearance.Hdr ? 1.0f : ComputeTargetHdrHeadroom(appearance.SimulatedHdr ? "on" : "auto",
+            cap, hdrBatterySdr: false, displayIsHdr: !appearance.SimulatedHdr, displayHeadroom, savesEnergy: false);
 
     /// <summary>
     /// Advances the effective HDR headroom spring toward the hardware/policy target.
@@ -198,20 +188,8 @@ internal sealed partial class DawnScene
         hdrDisplayHeadroom = float.IsFinite(displayHeadroom) ? MathF.Max(1.0f, displayHeadroom) : 1.0f;
         hdrSdrWhiteNits = float.IsFinite(sdrWhiteNits) && sdrWhiteNits > 0.0f ? sdrWhiteNits : HexHdrInspector.DEFAULT_SDR_WHITE_NITS;
 
-        bool savesEnergy = PlatformPower.SavesEnergy;
-        bool batteryLimited = settings.HdrBatterySdr && savesEnergy
-            && !string.Equals(settings.HdrMode, "off", StringComparison.OrdinalIgnoreCase)
-            && !IsEnvHdrDisabled(EnvHorizonHdr);
-        hdrBatteryLimited = batteryLimited;
-
-        float target = ComputeTargetHdrHeadroom(
-            settings.HdrMode,
-            settings.HdrHeadroomCap,
-            settings.HdrBatterySdr,
-            hdrDisplayIsHdr,
-            hdrDisplayHeadroom,
-            savesEnergy,
-            EnvHorizonHdr);
+        hdrBatteryLimited = Appearance.HdrReason is AppearanceReason.Battery or AppearanceReason.LowPower or AppearanceReason.EnergySaver;
+        float target = TargetHdrHeadroom(Appearance, settings.HdrHeadroomCap, hdrDisplayHeadroom);
 
         if (hdrHeadroomSettled && MathF.Abs(effectiveHdrHeadroomSpring.Target - target) <= 1e-4f)
             return;
@@ -233,16 +211,11 @@ internal sealed partial class DawnScene
             Engine.WindowManager?.RequestSmooth();
     }
 
-    /// <summary>Cycles HDR/EDR mode between auto, on, and off and persists the setting.</summary>
+    /// <summary>Toggles automatic HDR / EDR and persists the setting.</summary>
     internal void ToggleHdrMode()
     {
-        settings.HdrMode = settings.HdrMode switch
-        {
-            "auto" => "on",
-            "on" => "off",
-            _ => "auto"
-        };
-
+        settings.Hdr = settings.Hdr == "auto" ? "off" : "auto";
+        AppearanceSettingChanged();
         hdrHeadroomSettled = false;
         SaveSettings();
         if (OperatingSystem.IsMacOS())
@@ -258,7 +231,7 @@ internal sealed partial class DawnScene
         Engine.WindowManager?.RequestSmooth();
     }
 
-    private string HdrStatusMessage(string telemetry) => $"HDR / EDR mode: {settings.HdrMode} ({telemetry}).";
+    private string HdrStatusMessage(string telemetry) => $"HDR / EDR mode: {settings.Hdr} ({telemetry}).";
 
     private void RefreshMacHdrStatus()
     {

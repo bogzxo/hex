@@ -61,7 +61,7 @@ internal sealed partial class DuskScene
         overlay.DoneButton.Label = HexText.Get("backdrop_arrange.done");
         overlay.ResetButton.Label = HexText.Get("backdrop_arrange.reset");
         overlay.CancelButton.Label = HexText.Get("backdrop_arrange.cancel");
-        overlay.Bar.Glass = effectGlass ? popupGlass : null;
+        overlay.Bar.Glass = compositor.PopupGlass;
         overlay.Bar.Color = compositor.Skin?.Palette.Raised;
         overlay.Bar.Lift = 18.0f;
 

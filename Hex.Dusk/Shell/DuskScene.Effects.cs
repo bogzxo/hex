@@ -5,26 +5,23 @@ using Hex.Shell;
 
 using Horizon.HIDL.Runtime;
 using Horizon.Platform;
-using Horizon.Rendering.Text;
 using Horizon.UI;
 using Horizon.UI.Components;
 using Horizon.UI.Drawing;
 
 namespace Hex.Dusk;
 
-// Dawn's effects in the terminal, the same switch as Dawn's (effects, effect_sparks and effect_glass in the editor's
-// section of the settings, one setting for both modes). Subtle is the lights and a burst of sparks when a command that
-// took a while went well and the sparks are on, all is sparks off the cursor as you type at a prompt as well. The glass,
-// the palette, the menus and the settings over a blur of the terminals behind them, is its own switch whatever the
-// effects are. None of it draws a thing while nothing flies and nothing pops up, and the glass keeps its blur for as
-// long as nothing under it changed, a laptop on its battery pays for neither.
+// Dusk uses the same resolved material, motion and decorative effects as Dawn.
 internal sealed partial class DuskScene
 {
-    private string? requestedAcrylicTheme;
-    private (float R, float G, float B)? acrylicAccent;
-    private TextSmoothing? smoothingBeforeBackdrop;
-    private bool AcrylicLook => HexAppearance.IsAcrylicTheme(settings.Theme);
-    private bool HasWindowsBackdrop => !options.SelfTest && WindowsBackdrop.Active;
+    private IPlatformAppearance? systemAppearance;
+    private HexAppearance.ContrastColors? windowsContrast;
+    private (float R, float G, float B)? systemAccent;
+    private string? drawnTheme;
+    private bool Glassy => frame.Glassy;
+    private bool AcrylicLook => frame.AcrylicLook;
+    private bool HasWindowsBackdrop => frame.HasWindowsBackdrop;
+    private HexAppearanceState Appearance => frame.Appearance;
 
     // The editor's section of the settings as it was last read, which is both modes': the effects, the glass and the
     // motion all come out of it, the way Dawn has them straight from its own. Seven copies of what's in it were kept
@@ -77,13 +74,18 @@ internal sealed partial class DuskScene
     private int finishedSeen;
     private bool effectsPaused;
 
-    private bool EffectsOn => HexFrame.EffectsOn(shared);
+    private bool EffectsOn => Appearance.DecorativeEffects;
 
     private void BuildEffects()
     {
         // Nothing behind Dusk's UI but the window, the terminals are the UI, so the picture under the glass is kept
         frame.BuildEffects();
         ReadEffects();
+        if (!options.SelfTest)
+        {
+            PlatformAppearance.Changed += WakeAppearance;
+            WindowsBackdrop.Changed += WakeAppearance;
+        }
     }
 
     /// <summary>The effects as the settings file has them now, put in force.</summary>
@@ -95,23 +97,19 @@ internal sealed partial class DuskScene
 
         // Read as Dawn reads them, the editor's section is both modes'
         shared = new HexSettings(host.Settings.Path);
-        requestedAcrylicTheme = null;
         ApplyEffects();
     }
 
     /// <summary>The effects as they are now, put in force.</summary>
     private void ApplyEffects()
     {
-        // The popups' glass, how quickly the UI moves and scrolls, which lights are on and nothing left flying that is
-        // switched off: what Dawn does the same way, the frame's. The terminal's animations off is nothing moving, the
-        // menus and the buttons as well as the splits and the cursor
-        frame.ApplyEffects(shared, host.Settings.Animations ? uiAnimation : 0.0f);
-        if (AcrylicLook || HasWindowsBackdrop)
-            compositor.PopupGlass = HexFrame.AcrylicPopup(AcrylicLook);
-
-        // The bars on glass over the field of light, or solid, see DuskScene.Materials
+        ResolveAppearance();
+        DrawAppearanceTheme();
+        frame.UpdateBackdrop(options.SelfTest);
+        float speed = settings.Animations ? Appearance.AnimationSpeed : 0.0f;
+        frame.ApplyEffects(shared, speed, options.SelfTest);
         DressChrome();
-        HexMotion.Apply(panel, host.Settings, uiAnimation);
+        HexMotion.Apply(panel, settings, speed);
         ApplyInWindowMenu();
     }
 
@@ -128,7 +126,10 @@ internal sealed partial class DuskScene
         if (OperatingSystem.IsMacOS() && !options.SelfTest)
             ApplyInWindowMenu();
 
-        UpdateAcrylic();
+        bool changed = ResolveAppearance();
+        bool backdropChanged = frame.UpdateBackdrop(options.SelfTest);
+        if (changed || backdropChanged || !frame.IsCurrent || frame.LowLatencyChanged(shared) || DrawAppearanceTheme())
+            ApplyEffects();
         // Pause ambient lights and sparks while the window is unfocused or minimized so the GPU stays asleep on battery.
         // Self-tests keep effects active even if another desktop window currently holds focus.
         bool windowActive = options.SelfTest || (Engine.WindowManager.IsFocused && !Engine.WindowManager.IsMinimized);
@@ -152,7 +153,7 @@ internal sealed partial class DuskScene
             frame.UpdateLights(cursor);
         }
 
-        if (!EffectsOn || !effectSparks || panel.FocusedView is not { } view)
+        if ((!Appearance.SaveSparks && !Appearance.TypingSparks) || panel.FocusedView is not { } view)
         {
             sparkedIn = finishedIn = null;
             return;
@@ -162,7 +163,7 @@ internal sealed partial class DuskScene
         Vector4 colour = compositor.Skin?.AccentColor ?? Vector4.One;
 
         // Typing moves the cursor along the line it's on, that's what is typed at a prompt and nothing else is
-        if (effects == "all" && screen.AtPrompt && compositor.Focus == view)
+        if (Appearance.TypingSparks && screen.AtPrompt && compositor.Focus == view)
         {
             if (sparkedIn == view && screen.CursorY == sparkedRow && screen.CursorX != sparkedColumn)
                 sparks.Emit(effectsModule.ToLocal(chrome.ToWorld(view.CursorPoint)), 3, colour);
@@ -181,49 +182,34 @@ internal sealed partial class DuskScene
         else if (screen.Finished != finishedSeen)
         {
             finishedSeen = screen.Finished;
-            if (screen.LastExit == 0 && screen.LastTook >= BURST_AFTER)
+            if (Appearance.SaveSparks && screen.LastExit == 0 && screen.LastTook >= BURST_AFTER)
                 sparks.Burst(effectsModule.ToLocal(chrome.ToWorld(view.CursorPoint)), 36, colour);
         }
     }
 
-    private void UpdateAcrylic()
+    private bool ResolveAppearance()
     {
-        if (options.SelfTest)
-            return;
-
-        if (AcrylicLook)
+        if (!options.SelfTest && systemAppearance is null && Engine.WindowManager.Host.Appearance is { } found)
         {
-            IPlatformAppearance? appearance = Engine.WindowManager.Host.Appearance ??
-                (PlatformAppearance.IsSupported ? PlatformAppearance.Current : null);
-            string shown = HexAppearance.ThemeFor(shared.ThemeFollowSystem, appearance?.IsDark, SKIN_NAME, settings.Theme);
-            var accent = appearance?.Accent;
-            if (requestedAcrylicTheme != shown || acrylicAccent != accent)
-            {
-                requestedAcrylicTheme = shown;
-                acrylicAccent = accent;
-                if (accent is { } color)
-                    Horizon.UI.Skinning.UISkin.SetSystemAccent(new Vector4(color.R, color.G, color.B, 1f));
-                compositor.SetSkin(SKIN_DIRECTORY, SKIN_FILE, shown);
-            }
-        }
-        else
-        {
-            requestedAcrylicTheme = null;
+            systemAppearance = found;
+            found.Changed += WakeAppearance;
         }
 
-        if (!frame.UpdateBackdrop(AcrylicLook, options.SelfTest))
-            return;
+        IPlatformAppearance? platform = options.SelfTest ? null : systemAppearance ??
+            (PlatformAppearance.IsSupported ? PlatformAppearance.Current : null);
+        return frame.ResolveAppearance(shared, Engine.WindowManager, options.SelfTest, platform?.IsDark,
+            platform?.ReduceTransparency == true, platform?.IncreaseContrast == true, platform?.ReduceMotion == true,
+            settings.ThemeChoice);
+    }
 
-        if (HasWindowsBackdrop && smoothingBeforeBackdrop is null)
-        {
-            smoothingBeforeBackdrop = GlyphSmoothing.Mode;
-            GlyphSmoothing.Mode = TextSmoothing.Grayscale;
-        }
-        else if (!HasWindowsBackdrop && smoothingBeforeBackdrop is { } before)
-        {
-            GlyphSmoothing.Mode = before;
-            smoothingBeforeBackdrop = null;
-        }
-        ApplyEffects();
+    private void WakeAppearance() => Engine.WindowManager?.Wake();
+
+    private void DisposeAppearance()
+    {
+        PlatformAppearance.Changed -= WakeAppearance;
+        WindowsBackdrop.Changed -= WakeAppearance;
+        if (systemAppearance is not null)
+            systemAppearance.Changed -= WakeAppearance;
+        compositor.DisposePaletteSkins();
     }
 }
