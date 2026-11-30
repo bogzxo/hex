@@ -70,12 +70,22 @@ internal sealed class HexLookPicker : StackPanel
         string? terminalBefore = owner.TerminalTheme;
         string before = settings.Preset;
         var valuesBefore = new Dictionary<string, IRuntimeValue>(StringComparer.Ordinal);
-        foreach (string key in preset.Values.Keys)
-            if (HexPresets.Allows(key) && settings.ValueOf(key) is { } value)
-                valuesBefore.Add(key, value);
+        var applicable = new Dictionary<string, IRuntimeValue>(preset.Values, StringComparer.Ordinal);
+        foreach (var (key, value) in preset.Values)
+        {
+            if (!HexPresets.Allows(key) || UserChoice(settings, key) is not { } previous)
+                continue;
 
-        string? terminal = HexPresets.Apply(preset, settings);
-        var applied = valuesBefore.Keys.ToDictionary(key => key, key => settings.ValueOf(key), StringComparer.Ordinal);
+            valuesBefore.Add(key, previous);
+            if (settings.IsOverridden(key))
+            {
+                settings.SetUser(key, value);
+                applicable.Remove(key);
+            }
+        }
+
+        string? terminal = HexPresets.Apply(preset with { Values = applicable }, settings);
+        var applied = valuesBefore.Keys.ToDictionary(key => key, key => UserChoice(settings, key), StringComparer.Ordinal);
         owner.Keep(settings, terminal, apply: true);
         shown?.Refresh();
         owner.PresetApplied(preset.Name, () =>
@@ -83,14 +93,22 @@ internal sealed class HexLookPicker : StackPanel
             HexSettings now = owner.ReadSettings();
             // If a control was edited after the preset, keep that newer choice.
             foreach (var (key, value) in valuesBefore)
-                if (SettingValues.Same(now.ValueOf(key), applied[key]))
-                    now.TryApply(key, value);
+                if (SettingValues.Same(UserChoice(now, key), applied[key]))
+                {
+                    if (now.IsOverridden(key))
+                        now.SetUser(key, value);
+                    else
+                        now.TryApply(key, value);
+                }
             if (now.Preset == preset.Name)
                 now.Preset = before;
             owner.Keep(now, terminal is not null && owner.TerminalTheme == terminal ? terminalBefore : null, apply: true);
             shown?.Refresh();
         });
     }
+
+    private static IRuntimeValue? UserChoice(HexSettings settings, string key) =>
+        settings.IsOverridden(key) ? settings.UserValue(key) : settings.ValueOf(key);
 
     private HexLookPicker(SettingsPage page, IHexLookOwner owner)
     {

@@ -133,6 +133,33 @@ public class AppearanceCatalogTests
         Assert.Equal(before, HexAppearanceState.Resolve(owner.Saved, Windows).Describe());
     }
 
+    [Fact]
+    public void Applying_and_undoing_a_preset_keeps_workspace_overrides_effective()
+    {
+        var owner = new Owner();
+        string folder = Directory.CreateTempSubdirectory("hex-appearance-preset-").FullName;
+        try
+        {
+            string file = HexSettings.WorkspacePathOf(folder);
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, """let settings = { editor: { material: "solid" } };""");
+            Assert.Null(owner.Saved.LoadWorkspace(folder));
+
+            HexLook fluid = HexPresets.All(owner.Saved, windows: true).Single(preset => preset.Name == HexLooks.FLUID);
+            HexLookPicker.Pick(owner, fluid, null);
+            Assert.Equal("solid", owner.Saved.Material);
+            Assert.Equal("glass", Assert.IsType<StringValue>(owner.Saved.UserValue("material")).Value);
+
+            owner.Undo!();
+            Assert.Equal("solid", owner.Saved.Material);
+            Assert.Equal("solid", Assert.IsType<StringValue>(owner.Saved.UserValue("material")).Value);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
     private static UISetting Row(string key) => EditorSettingsCatalog.Shown.Single(row => row.Key == key);
 
     private static string? Status(string key, HexSettings settings, HexAppearanceEnvironment environment) =>
