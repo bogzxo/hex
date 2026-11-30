@@ -10,8 +10,10 @@ namespace Hex.Dawn;
 // is in the status bar. The edges of what's selected are Handles, zooming and panning Canvas, a double click Texts.
 internal sealed partial class HexDesigner
 {
-    // Tolerance in layout units for snapping alignment guide haptics
-    private const float ALIGN_HAPTIC_TOLERANCE = 1.0f;
+    // Give an entry a visible tolerance even when the canvas is zoomed far out. A larger exit tolerance
+    // filters pointer jitter at the edge of an existing alignment.
+    private float AlignmentTolerance(bool held) =>
+        (held ? 3.0f : 1.5f) / MathF.Max(0.01f, document.Module.Scale.X * document.Module.UnitScale);
 
     // Dragging a component around the canvas
     private bool pointerWasDown;
@@ -98,9 +100,9 @@ internal sealed partial class HexDesigner
             dragging = document.Selection.Count > 0 && (hit is null || document.IsSelected(hit));
             dragMoved = false;
             dragLast = inLayout;
-            // Seed initial alignment state so pressing on an already-aligned element does not fire a spurious pulse.
-            wasSnappedX = settings.Snap > 0.0f || IsAlignedToGuide(document.Selected, horizontal: true);
-            wasSnappedY = settings.Snap > 0.0f || IsAlignedToGuide(document.Selected, horizontal: false);
+            // Pressing an already-aligned element starts inside the guide.
+            wasSnappedX = IsAlignedToGuide(document.Selected, horizontal: true, AlignmentTolerance(false));
+            wasSnappedY = IsAlignedToGuide(document.Selected, horizontal: false, AlignmentTolerance(false));
         }
         else if (dragging && pointer.Down)
         {
@@ -116,12 +118,8 @@ internal sealed partial class HexDesigner
                 codeDirty = true;
             }
 
-            // Fire alignment haptic feedback once per snap edge transition (never continuously while staying aligned).
-            float gridMargin = settings.Snap > 0.0f ? MathF.Min(1.5f, settings.Snap * 0.2f) : 0.0f;
-            bool snappedX = (settings.Snap > 0.0f && MathF.Abs(inLayout.X - dragLast.X) <= gridMargin)
-                || IsAlignedToGuide(document.Selected, horizontal: true);
-            bool snappedY = (settings.Snap > 0.0f && MathF.Abs(inLayout.Y - dragLast.Y) <= gridMargin)
-                || IsAlignedToGuide(document.Selected, horizontal: false);
+            bool snappedX = IsAlignedToGuide(document.Selected, horizontal: true, AlignmentTolerance(wasSnappedX));
+            bool snappedY = IsAlignedToGuide(document.Selected, horizontal: false, AlignmentTolerance(wasSnappedY));
 
             if ((!wasSnappedX && snappedX) || (!wasSnappedY && snappedY))
                 PlatformHaptics.Perform(HapticPattern.Alignment);
@@ -144,7 +142,7 @@ internal sealed partial class HexDesigner
         }
     }
 
-    private static bool IsAlignedToGuide(UIComponent? component, bool horizontal, UIResize edge = UIResize.None)
+    private static bool IsAlignedToGuide(UIComponent? component, bool horizontal, float tolerance, UIResize edge = UIResize.None)
     {
         if (component is null)
             return false;
@@ -156,7 +154,7 @@ internal sealed partial class HexDesigner
         bool checkMin = edge == UIResize.None || (edge & (horizontal ? UIResize.Left : UIResize.Bottom)) != 0;
         bool checkMax = edge == UIResize.None || (edge & (horizontal ? UIResize.Right : UIResize.Top)) != 0;
 
-        if (edge == UIResize.None && MathF.Abs(center) <= ALIGN_HAPTIC_TOLERANCE)
+        if (edge == UIResize.None && MathF.Abs(center) <= tolerance)
             return true;
 
         if (component.Parent is not { } parent)
@@ -164,7 +162,7 @@ internal sealed partial class HexDesigner
 
         UIRect parentBounds = parent.Bounds;
         float parentCenter = horizontal ? parentBounds.Center.X : parentBounds.Center.Y;
-        if (edge == UIResize.None && MathF.Abs(center - parentCenter) <= ALIGN_HAPTIC_TOLERANCE)
+        if (edge == UIResize.None && MathF.Abs(center - parentCenter) <= tolerance)
             return true;
 
         var siblings = parent.Children;
@@ -179,9 +177,9 @@ internal sealed partial class HexDesigner
             float otherCenter = horizontal ? other.Center.X : other.Center.Y;
             float otherMax = horizontal ? other.Max.X : other.Max.Y;
 
-            if (checkMin && (MathF.Abs(min - otherMin) <= ALIGN_HAPTIC_TOLERANCE || MathF.Abs(min - otherMax) <= ALIGN_HAPTIC_TOLERANCE)
-                || checkMax && (MathF.Abs(max - otherMax) <= ALIGN_HAPTIC_TOLERANCE || MathF.Abs(max - otherMin) <= ALIGN_HAPTIC_TOLERANCE)
-                || edge == UIResize.None && MathF.Abs(center - otherCenter) <= ALIGN_HAPTIC_TOLERANCE)
+            if (checkMin && (MathF.Abs(min - otherMin) <= tolerance || MathF.Abs(min - otherMax) <= tolerance)
+                || checkMax && (MathF.Abs(max - otherMax) <= tolerance || MathF.Abs(max - otherMin) <= tolerance)
+                || edge == UIResize.None && MathF.Abs(center - otherCenter) <= tolerance)
             {
                 return true;
             }

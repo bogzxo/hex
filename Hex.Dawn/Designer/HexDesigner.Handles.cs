@@ -38,9 +38,9 @@ internal sealed partial class HexDesigner
                 }
 
                 // Bounds follow the layout pass, so check the guide even when the pointer has stopped moving.
-                bool snappedX = IsAlignedToGuide(held, horizontal: true, held.ActiveGrip);
-                bool snappedY = IsAlignedToGuide(held, horizontal: false, held.ActiveGrip);
-                if (snappedX && !resizeGuideX || snappedY && !resizeGuideY || resized && settings.Snap > 0.0f)
+                bool snappedX = IsAlignedToGuide(held, horizontal: true, AlignmentTolerance(resizeGuideX), held.ActiveGrip);
+                bool snappedY = IsAlignedToGuide(held, horizontal: false, AlignmentTolerance(resizeGuideY), held.ActiveGrip);
+                if (snappedX && !resizeGuideX || snappedY && !resizeGuideY)
                     PlatformHaptics.Perform(HapticPattern.Alignment);
                 resizeGuideX = snappedX;
                 resizeGuideY = snappedY;
@@ -70,8 +70,8 @@ internal sealed partial class HexDesigner
         only!.BeginResize(on, inLayout);
         stage.HighlightLitGrips = on;
         resizing = only;
-        resizeGuideX = IsAlignedToGuide(only, horizontal: true, on);
-        resizeGuideY = IsAlignedToGuide(only, horizontal: false, on);
+        resizeGuideX = IsAlignedToGuide(only, horizontal: true, AlignmentTolerance(false), on);
+        resizeGuideY = IsAlignedToGuide(only, horizontal: false, AlignmentTolerance(false), on);
         return true;
     }
 
