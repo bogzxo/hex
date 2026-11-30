@@ -40,11 +40,12 @@ public class HexHdrTests
             Assert.Equal(3.25f, restored.HdrHeadroomCap, precision: 3);
             Assert.False(restored.HdrBatterySdr);
 
-            // Clamping and invalid choice rejection
             string text = File.ReadAllText(file);
-            Assert.Contains("hdr_mode", text);
+            Assert.Contains("hdr_simulate: true", text);
             Assert.Contains("hdr_headroom_cap", text);
-            Assert.Contains("hdr_battery_sdr", text);
+            Assert.Contains("reduce_on_battery: false", text);
+            Assert.DoesNotContain("hdr_mode", text);
+            Assert.DoesNotContain("hdr_battery_sdr", text);
         }
         finally
         {
