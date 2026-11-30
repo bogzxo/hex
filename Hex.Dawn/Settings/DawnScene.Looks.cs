@@ -64,11 +64,11 @@ internal sealed partial class DawnScene : IHexLookOwner
             item.IsEnabled = () => material != "acrylic" || SettingsPageTexts.CanUseAcrylic(ReadAppearanceEnvironment());
         }
 
-        appearance.Add(Said("settings_appearance.open"), () => OpenSettings(EditorSettingsCatalog.LOOKS), icon: "settings-gear");
-        commands.Add("View/appearance", Said("settings_appearance.command_preset"), ChoosePreset, icon: "color-mode");
+        commands.Add(appearance, Said("settings_appearance.open"), () => OpenSettings(EditorSettingsCatalog.LOOKS), icon: "settings-gear");
+        commands.Add("View/appearance", Said("settings_appearance.command_preset"), ChoosePreset, icon: "color-mode").PaletteOnly = true;
         commands.Add("View/appearance", Said("settings_appearance.command_mode"), () =>
-            SetAppearanceChoice("theme_mode", SettingsPageTexts.WantsLight(settings, ReadAppearanceEnvironment()) ? "dark" : "light"));
-        commands.Add("View/appearance", Said("settings_appearance.command_material"), ChooseMaterial);
+            SetAppearanceChoice("theme_mode", SettingsPageTexts.WantsLight(settings, ReadAppearanceEnvironment()) ? "dark" : "light")).PaletteOnly = true;
+        commands.Add("View/appearance", Said("settings_appearance.command_material"), ChooseMaterial).PaletteOnly = true;
     }
 
     private void SetAppearanceChoice(string key, string choice)
