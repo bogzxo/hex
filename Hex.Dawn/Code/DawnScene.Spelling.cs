@@ -24,7 +24,8 @@ internal sealed partial class DawnScene
 
     private void UpdateSpelling()
     {
-        if (!settings.SpellCheck || !OperatingSystem.IsWindows())
+        if (!settings.SpellCheck || spellChecker is not { IsAvailable: true } ||
+            (OperatingSystem.IsMacOS() && !settings.SpellingSystem))
         {
             if (spellingTarget is not null) ResetSpelling(null);
             return;
@@ -76,6 +77,7 @@ internal sealed partial class DawnScene
 
     private void StartSpellingCheck(CodeEditor editor, SpellingTarget prior, int first, int last, string? markdown)
     {
+        ISpellChecker checker = spellChecker!;
         SpellingLine[] snapshot = markdown is null ? SpellingLines(prior) : [];
         var work = new CancellationTokenSource();
         spellingWork = work;
@@ -85,7 +87,7 @@ internal sealed partial class DawnScene
             var lines = markdown is null
                 ? snapshot.Select(line => line with { Text = HexSpelling.Mask(line.Text, inlineCode: true) }).ToArray()
                 : HexSpelling.MarkdownLines(markdown, first, last, cancel).ToArray();
-            return OperatingSystem.IsWindows() ? WindowsSpelling.Check(prior.Language, lines, cancel) : new SpellingResult(null, []);
+            return checker.Check(prior.Language, lines, cancel);
         }, result =>
         {
             work.Dispose();
@@ -374,6 +376,7 @@ internal sealed partial class DawnScene
                         string path = SpellingDictionaryPath;
                         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                         File.AppendAllText(path, key + Environment.NewLine);
+                        spellChecker?.Learn(issue.Word);
                     }
                     PersonalSpelling().Add(key);
                     if (spellingTarget == target) PublishSpelling(target, result);

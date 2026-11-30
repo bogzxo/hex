@@ -1,5 +1,6 @@
 using System.Numerics;
 
+using Horizon.Platform;
 using Horizon.Rendering;
 using Horizon.UI;
 using Horizon.UI.Components;
@@ -57,7 +58,8 @@ internal sealed partial class HexExplorer
         shown.Add(context.Strings.Said("explorer_files.duplicate"), () => Duplicate(entry.Path), icon: "clone").IsEnabled = () => !entry.IsRoot;
         shown.AddSeparator();
         shown.Add(context.Strings.Said("explorer_files.rename_menu"), () => RenamePath(entry.Path), "F2", "edit").IsEnabled = () => !entry.IsRoot;
-        shown.Add(context.Strings.Said(OperatingSystem.IsMacOS() ? "explorer_files.reveal_mac" : "explorer_files.reveal"), () => RevealInExplorer(entry.Path), icon: "link-external");
+        shown.Add(context.Strings.Said(OperatingSystem.IsMacOS() ? "explorer_files.reveal_mac" : "explorer_files.reveal"),
+            () => RevealInExplorer(entry.Path, SelectedPaths?.Invoke(entry.Path)), icon: "link-external");
         shown.Add(context.Strings.Said("explorer_files.delete_menu"), () => DeletePath(entry.Path), "Del", "trash").IsEnabled = () => !entry.IsRoot;
         shown.AddSeparator();
         shown.Add(context.Strings.Said("explorer_files.copy_path"), () =>
@@ -123,7 +125,9 @@ internal sealed partial class HexExplorer
     internal void RevealInSystem(string path) => RevealInExplorer(path);
 
     /// <summary>A file or a folder shown in the machine's own file explorer, picked there.</summary>
-    internal void RevealInExplorer(string path)
+    internal void RevealInExplorer(string path) => RevealInExplorer(path, null);
+
+    private void RevealInExplorer(string path, IReadOnlyList<string>? selection)
     {
         try
         {
@@ -131,7 +135,10 @@ internal sealed partial class HexExplorer
                 // Backslashes, explorer opens Documents instead of picking anything for a path written with forward ones
                 System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{Path.GetFullPath(path)}\"");
             else if (OperatingSystem.IsMacOS())
-                System.Diagnostics.Process.Start("open", ["-R", path]);
+            {
+                if (!PlatformMacServices.RevealInFinder(selection is { Count: > 0 } ? selection : [path]))
+                    throw new InvalidOperationException("Finder is unavailable.");
+            }
             else if (!ShowInFileManager(path))
                 System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Directory.Exists(path) ? path : Path.GetDirectoryName(path)!) { UseShellExecute = true });
         }

@@ -1,9 +1,11 @@
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 
 using Hex.Core;
+using Horizon.Logging;
 
 namespace Hex.Dawn;
 
@@ -39,6 +41,8 @@ internal sealed unsafe class MacSpotlightIndex : IDisposable
 
     private static int frameworkChecked;
     private static bool frameworkAvailable;
+    private static readonly Lazy<nint> Completion = new(() =>
+        MacCompletionBlock.Create((nint)(delegate* unmanaged[Cdecl]<nint, nint, void>)&IndexCompleted));
 
     /// <summary>
     /// Builds pure cross-platform CoreSpotlight metadata for a file or workspace root.
@@ -140,7 +144,7 @@ internal sealed unsafe class MacSpotlightIndex : IDisposable
             }
             catch (Exception e)
             {
-                Console.WriteLine($"[Hex] CoreSpotlight indexing failed, {e.GetType().Name}: {e.Message}");
+                Log.Warning($"[Hex] CoreSpotlight indexing failed, {e.GetType().Name}: {e.Message}");
             }
             finally
             {
@@ -253,8 +257,17 @@ internal sealed unsafe class MacSpotlightIndex : IDisposable
                     }
                 }
 
-                if (SendUInt(itemsArray, sel_registerName("count")) > 0)
-                    SendVoid(defaultIndex, sel_registerName("indexSearchableItems:completionHandler:"), itemsArray, 0);
+                nuint count = SendUInt(itemsArray, sel_registerName("count"));
+                if (count == 0)
+                    return;
+                nint completion = Completion.Value;
+                if (completion != 0)
+                {
+                    Log.Info($"[Hex] CoreSpotlight submitted {count} items.");
+                    SendVoid(defaultIndex, sel_registerName("indexSearchableItems:completionHandler:"), itemsArray, completion);
+                }
+                else
+                    Log.Warning("[Hex] CoreSpotlight could not create an indexing completion handler.");
             }
             finally
             {
@@ -263,9 +276,32 @@ internal sealed unsafe class MacSpotlightIndex : IDisposable
         }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
         {
-            // CoreSpotlight unavailable on this host
+            Log.Warning($"[Hex] CoreSpotlight is unavailable: {e.Message}");
         }
     }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static void IndexCompleted(nint block, nint error)
+    {
+        try
+        {
+            if (error == 0)
+            {
+                Log.Info("[Hex] CoreSpotlight indexing completed.");
+                return;
+            }
+
+            nint description = Send(error, sel_registerName("localizedDescription"));
+            string? message = Marshal.PtrToStringUTF8(Send(description, sel_registerName("UTF8String")));
+            nint code = Send(error, sel_registerName("code"));
+            Log.Warning($"[Hex] CoreSpotlight indexing failed ({code}): {message ?? "Unknown error"}");
+        }
+        catch (Exception)
+        {
+            // The native completion callback must not throw.
+        }
+    }
+
 
     private static string ClassifyContentType(string path, bool isWorkspace)
     {

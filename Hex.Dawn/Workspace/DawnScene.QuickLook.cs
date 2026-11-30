@@ -243,6 +243,13 @@ internal sealed partial class DawnScene
             return;
         }
 
+        if (OperatingSystem.IsMacOS() && !options.SelfTest && UsesSystemQuickLook(ClassifyQuickLook(target)) &&
+            Horizon.Platform.PlatformMacServices.ToggleQuickLook(target))
+        {
+            CloseQuickLook();
+            return;
+        }
+
         if (quickLookOpen && quickLookPath is not null && PlatformPaths.Same(quickLookPath, target))
         {
             CloseQuickLook();
@@ -251,6 +258,8 @@ internal sealed partial class DawnScene
 
         ShowQuickLook(target, originRect, fromExplorer, fromPalette: originRect is not null && textDialog is { IsOpen: true });
     }
+
+    internal static bool UsesSystemQuickLook(QuickLookKind kind) => kind == QuickLookKind.Binary;
 
     /// <summary>Closes the Quick Look preview card and disposes temporary GPU and audio resources.</summary>
     internal void CloseQuickLook()

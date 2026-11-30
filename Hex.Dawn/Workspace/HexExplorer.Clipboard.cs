@@ -1,3 +1,6 @@
+using Horizon.Input;
+using Horizon.Platform;
+
 namespace Hex.Dawn;
 
 // Files copied and cut in the explorer and pasted into a folder, VS Code's way of shuffling files about. The clipboard is
@@ -10,23 +13,10 @@ internal sealed partial class HexExplorer
 
     // Whether those were cut, a paste moves them and empties the clipboard
     private bool clippedCut;
+    private long? clippedPasteboardChangeCount;
 
     /// <summary>Whether there's anything to paste, something copied or cut that's still on the disk.</summary>
-    internal bool CanPaste
-    {
-        get
-        {
-            if (transferring || clipped.Count == 0)
-                return false;
-            for (int i = 0; i < clipped.Count; i++)
-            {
-                string path = clipped[i];
-                if (File.Exists(path) || Directory.Exists(path))
-                    return true;
-            }
-            return false;
-        }
-    }
+    internal bool CanPaste => !transferring && PasteSources().Paths.Count > 0;
     private bool transferring;
     private int clipVersion;
     internal Action<IReadOnlyList<string>>? PastedPaths { get; set; }
@@ -61,6 +51,7 @@ internal sealed partial class HexExplorer
             if (!workspace.Folders.Contains(path, PlatformPaths.Comparer) && !clipped.Any(parent => PlatformPaths.IsUnder(path, parent)))
                 clipped.Add(path);
         clippedCut = cut;
+        clippedPasteboardChangeCount = PlatformMacServices.PasteboardChangeCount;
         treeDirty = true;
         if (clipped.Count > 0)
             context.Notices.Say(context.Strings.Said(cut ? "explorer_files.cut_said" : "explorer_files.copied_said", ("name", Path.GetFileName(clipped[0].TrimEnd('\\', '/'))), ("count", clipped.Count.ToString())));
@@ -73,23 +64,47 @@ internal sealed partial class HexExplorer
     /// <returns>Where each one ended up.</returns>
     internal List<string> PasteInto(string folder)
     {
+        var (paths, cut) = PasteSources();
         string into = Path.GetFullPath(folder);
-        return FinishTransfer(Transfer(clipped.ToArray(), into, clippedCut), into, clippedCut, clipVersion);
+        return FinishTransfer(Transfer(paths, into, cut), into, cut, clipVersion);
     }
 
     internal void PasteIntoAsync(string folder)
     {
-        if (!CanPaste) return;
+        if (transferring)
+            return;
+
+        var (paths, cut) = PasteSources();
+        if (paths.Count == 0)
+            return;
         string into = Path.GetFullPath(folder);
-        string[] sources = clipped.ToArray();
-        bool cut = clippedCut;
         int version = clipVersion;
         transferring = true;
-        context.Work.InBackground("explorer-transfer", () => Transfer(sources, into, cut), results =>
+        context.Work.InBackground("explorer-transfer", () => Transfer(paths, into, cut), results =>
         {
             transferring = false;
             FinishTransfer(results, into, cut, version);
         });
+    }
+
+    private (IReadOnlyList<string> Paths, bool Cut) PasteSources()
+    {
+        bool hasInternal = clipped.Any(Exists);
+        if (hasInternal && (clippedPasteboardChangeCount is not { } previous ||
+            PlatformMacServices.PasteboardChangeCount is not { } current || current == previous))
+            return (clipped.ToArray(), clippedCut);
+
+        IReadOnlyList<string> system = ClipboardPicture.ReadFiles();
+        if (system.Count > 0)
+        {
+            string[] paths = system.Where(path => Path.IsPathFullyQualified(path) && Exists(path))
+                .Distinct(PlatformPaths.Comparer).ToArray();
+            if (paths.Length > 0)
+                return (paths, false);
+        }
+        return hasInternal ? (clipped.ToArray(), clippedCut) : ([], false);
+
+        static bool Exists(string path) => File.Exists(path) || Directory.Exists(path);
     }
 
     /// <summary>

@@ -5,6 +5,7 @@ using System.Runtime.Versioning;
 using System.Text;
 
 using Hex.Shell;
+using Horizon.Logging;
 
 namespace Hex.Dawn;
 
@@ -552,6 +553,13 @@ internal sealed partial class DawnScene
     [SupportedOSPlatform("macos")]
     private unsafe void PublishMacUserActivity(HandoffActivityPayload payload)
     {
+        Dictionary<string, string> userInfo = ToHandoffUserInfo(payload);
+        if (!TryParseHandoffPayload(payload.ActivityType, userInfo, out _))
+        {
+            Log.Warning("[Hex] Handoff skipped an invalid activity payload.");
+            return;
+        }
+
         try
         {
             nint pool = HandoffAutoreleasePoolPush();
@@ -572,7 +580,6 @@ internal sealed partial class DawnScene
                 HandoffSendVoidBool(activity, HandoffSel("setEligibleForHandoff:"), 1);
                 HandoffSendVoidBool(activity, HandoffSel("setEligibleForSearch:"), 1);
 
-                Dictionary<string, string> userInfo = ToHandoffUserInfo(payload);
                 nint dict = HandoffSendUInt(HandoffGetClass("NSMutableDictionary"), HandoffSel("dictionaryWithCapacity:"), (nuint)userInfo.Count);
                 if (dict != 0)
                 {
@@ -582,8 +589,19 @@ internal sealed partial class DawnScene
                     HandoffSendVoidObj(activity, HandoffSel("setUserInfo:"), dict);
                 }
 
-                HandoffSendVoidBool(activity, HandoffSel("setNeedsSave:"), 1);
+                nint nativeType = HandoffSend(activity, HandoffSel("activityType"));
+                string? type = Marshal.PtrToStringUTF8(HandoffSend(nativeType, HandoffSel("UTF8String")));
+                nint nativeInfo = HandoffSend(activity, HandoffSel("userInfo"));
+                nint keyCount = HandoffSend(nativeInfo, HandoffSel("count"));
+                if (type != payload.ActivityType || keyCount != userInfo.Count)
+                {
+                    Log.Warning("[Hex] Handoff could not set the activity type or user info.");
+                    HandoffSendVoid(activity, HandoffSel("release"));
+                    return;
+                }
+
                 HandoffSendVoid(activity, HandoffSel("becomeCurrent"));
+                Log.Info($"[Hex] Handoff becomeCurrent: {type}, {keyCount} user-info keys.");
 
                 nint previous = macUserActivity;
                 macUserActivity = activity;
@@ -600,7 +618,7 @@ internal sealed partial class DawnScene
         }
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
         {
-            // Foundation NSUserActivity unavailable.
+            Log.Warning($"[Hex] Handoff activity is unavailable: {e.Message}");
         }
     }
 
