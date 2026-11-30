@@ -131,6 +131,60 @@ internal sealed partial class DawnScene
         test.Check("gestures: a horizontal swipe opens the places peek again after leaving Agentic", () =>
             Face == HexFace.Dawn && swipePeekOverlay is { Visible: true });
 
+        int lookupLine = -1;
+        test.Run(CancelSwipePlace);
+        test.Hover(() =>
+        {
+            lookupLine = code.PositionAt(code.CodeBounds.Center).Line;
+            var target = new Horizon.UI.Components.UITextPosition(lookupLine, 2);
+            Vector2 point = code.PlaceOf(target);
+            return code.Module?.ToWorld(point) ?? Vector2.Zero;
+        });
+        test.Run(() => Engine.Input.Post(new InputEvent { Kind = InputEventKind.Pressure, PressureStage = 2, Pressure = 0.8f }));
+        test.Wait();
+        test.Check("gestures: crossing pressure stage two looks up the word under the pointer", () =>
+            IsLookUpOpen && lookupLine > 0 && code.Document.Caret.Line == lookupLine);
+        test.Run(CloseLookUp);
+        test.Run(() => Engine.Input.Post(new InputEvent { Kind = InputEventKind.Pressure, PressureStage = 2, Pressure = 0.9f }));
+        test.Wait();
+        test.Check("gestures: pressure held at stage two does not reopen Look Up", () => !IsLookUpOpen);
+        test.Run(() => Engine.Input.Post(new InputEvent { Kind = InputEventKind.Pressure, PressureStage = 0 }));
+        test.Settle(0.25f);
+
+        string picture = Path.Combine(testFolder, "gestures_picture.png");
+        test.Run(() =>
+        {
+            CancelSwipePlace();
+            File.WriteAllBytes(picture, Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="));
+            Open(picture);
+        });
+        test.Wait();
+        test.Hover(() => imagePicture.Module is { } module ? module.ToWorld(imagePicture.Bounds.Center) : Vector2.Zero);
+        test.Run(() => Engine.Input.Post(new InputEvent { Kind = InputEventKind.Rotate, RotationDelta = 30 }));
+        test.Wait();
+        test.Check("gestures: rotate reaches the open picture", () =>
+            document.Path == picture && MathF.Abs(imagePicture.RotationRadians - MathF.PI / 6) < 0.001f);
+        test.Run(() =>
+        {
+            Remember(placesBack, new HexPlace(file, 0, 0));
+            PostSwipe(ScrollPhase.Touching);
+        });
+        test.Wait();
+        test.Check("gestures: the places peek opens over a picture", () =>
+            document.Path == picture && swipePeekOverlay is { Visible: true } && swipeArmed);
+        test.Run(() => PostSwipe(ScrollPhase.Released));
+        test.Wait();
+        test.Check("gestures: swiping back from a picture returns to the file", () =>
+            document.Path == file && placesForward.Count > 0 && placesForward[^1] == new HexPlace(picture, -1, 0));
+        test.Run(() =>
+        {
+            Open(picture);
+            if (document.Path == picture)
+                CloseNow();
+            Open(file);
+        });
+        test.Wait();
+
         test.Run(() =>
         {
             CancelSwipePlace();
@@ -139,5 +193,7 @@ internal sealed partial class DawnScene
                 CloseNow();
         });
         test.Wait();
+        TestActivityHaptics(test);
+        TestDesignerGestures(test);
     }
 }

@@ -318,7 +318,7 @@ internal sealed partial class DawnScene
         {
             ArriveSide();
             if (left.Shown && !leftDrop.Active)
-                PlayDetentHaptic();
+                PlayPanelFeedback();
         }
     }
 }
@@ -438,7 +438,7 @@ internal sealed class ActivityDockPill(StackPanel activity) : UIComponent
                 float approachSign = MathF.Sign(pillY.Value - targetY);
                 pillY.Snap(targetY + approachSign * HAPTIC_DROP_APPROACH);
             }
-            DawnScene.PlayDetentHaptic();
+            DawnScene.PlayPanelFeedback();
         }
 
         pillY.SetTarget(targetY);

@@ -591,7 +591,7 @@ internal sealed partial class DawnScene : Scene
         UpdateSwipePlaces(dt);
         UpdateLookUp(dt);
         if (LayoutTools && DocumentGestureSurfaceVisible(canvas))
-            designer.UpdateCanvasZoom();
+            designer.UpdateCanvasGestures();
         Profile.Mark("pointer_gestures");
 
         // The editor fitted round the canvas last, after the components moved along, a side sliding in or out has taken

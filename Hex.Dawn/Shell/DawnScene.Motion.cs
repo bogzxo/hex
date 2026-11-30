@@ -125,8 +125,8 @@ internal sealed partial class DawnScene
     private const float OPEN_TIME = 0.16f, OPEN_FROM = 0.92f;
 
     // Coalesce simultaneous detent triggers within a single frame so one click plays one crisp detent.
-    private const long DETENT_DEBOUNCE_MS = 25;
-    private static long lastDetentTick;
+    private const long PANEL_FEEDBACK_DEBOUNCE_MS = 25;
+    private static long lastPanelFeedbackTick;
 
     // Whether this editor has opened out (once, as it first came on screen, a start or a wake, not back from Dusk), how
     // long it takes, 0 for not opening, and when it started, 0 until its first tick on screen
@@ -298,15 +298,15 @@ internal sealed partial class DawnScene
         Engine.WindowManager?.RequestSmooth();
     }
 
-    /// <summary>Fires a single crisp Apple alignment haptic + subtle detent acoustic cue (coalesced within a frame).</summary>
-    internal static void PlayDetentHaptic()
+    /// <summary>Plays the activity rail and panel transition cue, with tactile feedback under the All policy.</summary>
+    internal static void PlayPanelFeedback()
     {
         long now = System.Environment.TickCount64;
-        if (now - lastDetentTick < DETENT_DEBOUNCE_MS)
+        if (now - lastPanelFeedbackTick < PANEL_FEEDBACK_DEBOUNCE_MS)
             return;
 
-        lastDetentTick = now;
-        PlatformHaptics.Perform(HapticPattern.Alignment);
+        lastPanelFeedbackTick = now;
+        PlatformHaptics.Perform(HapticPattern.Generic);
         HexAcoustics.Play(HexAcousticKind.Detent);
     }
 
@@ -376,7 +376,7 @@ internal sealed partial class DawnScene
             if (isLeft)
                 ArriveSide();
             if (!instantly)
-                PlayDetentHaptic();
+                PlayPanelFeedback();
             if (drop.Active)
                 Engine.WindowManager?.RequestSmooth();
         }
@@ -387,7 +387,7 @@ internal sealed partial class DawnScene
             if (isLeft)
                 SnapSideArrive();
             if (!instantly)
-                PlayDetentHaptic();
+                PlayPanelFeedback();
         }
     }
 

@@ -395,7 +395,8 @@ internal sealed partial class DawnScene
 
     private void ExecuteSpringTarget(SpringTarget target, UITreeItem? folderRow, UIRect bounds)
     {
-        PlatformHaptics.Perform(HapticPattern.LevelChange);
+        if (target.Kind != SpringTargetKind.Folder || Engine.WindowManager.FileDrag is not { Paths.Count: > 0 })
+            PlatformHaptics.Perform(HapticPattern.LevelChange);
         springFlashBounds = bounds;
         springFlashRow = folderRow;
 

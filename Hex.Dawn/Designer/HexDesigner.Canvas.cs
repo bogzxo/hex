@@ -248,21 +248,24 @@ internal sealed partial class HexDesigner
         context.Notices.Say(context.Strings.Said("designer_canvas.actual_size"));
     }
 
-    /// <summary>Zooms the canvas under the pointer with the wheel or a trackpad pinch.</summary>
-    internal void UpdateCanvasZoom()
+    /// <summary>Pans with precise scrolling and zooms around the pointer with a wheel or pinch.</summary>
+    internal void UpdateCanvasGestures()
     {
         var mouse = window.Mouse;
-        if (mouse.ScrollNotches == 0.0f && mouse.Magnify == 0.0f)
+        float unitsPerPoint = compositor.UIScale > 0.0f ? compositor.DisplayScale / compositor.UIScale : 1.0f;
+        Vector2 pan = mouse.PreciseScrollNotchesAt(unitsPerPoint);
+        float wheel = pan == Vector2.Zero ? mouse.ScrollNotches : 0.0f;
+        if (pan == Vector2.Zero && wheel == 0.0f && mouse.Magnify == 0.0f)
             return;
 
         Vector2 pointer = compositor.Pointer.Position;
         if (!PointerOnCanvas(pointer) || artPicker is { IsOpen: true } || canvas.ActiveGrip != UIResize.None || canvas.IsResizing)
             return;
 
-        // The wheel is in notches, fractional for trackpad scroll. A pinch is a change of size.
+        canvasPan += new Vector2(pan.X, -pan.Y) * Horizon.Input.PreciseScroll.NotchPoints;
         Vector2 inChrome = chrome.ToLocal(pointer);
-        if (mouse.ScrollNotches != 0.0f)
-            ZoomCanvas(MathF.Pow(ZOOM_STEP, mouse.ScrollNotches), inChrome);
+        if (wheel != 0.0f)
+            ZoomCanvas(MathF.Pow(ZOOM_STEP, wheel), inChrome);
         if (mouse.Magnify != 0.0f)
             ZoomCanvas(Horizon.Input.PreciseScroll.PinchFactor(mouse.Magnify), inChrome);
     }

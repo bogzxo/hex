@@ -44,7 +44,7 @@ internal sealed partial class DawnScene
         if (mouse.Swipe is var swiped and not 0
             && !options.SelfTest
             && !swipeTracking
-            && CodeSurfaceInteractive())
+            && (CodeSurfaceInteractive() || PictureSurfaceInteractive()))
         {
             GoPlace(back: swiped < 0);
         }
@@ -70,7 +70,7 @@ internal sealed partial class DawnScene
         if (document.Path is not { } path)
             return null;
 
-        if (!document.IsText && document.View == HexView.Design)
+        if (document.Picture is not null || document.HdrImage is not null || (!document.IsText && document.View == HexView.Design))
             return new HexPlace(path, -1, 0);
 
         var caret = code.Document.Caret;
@@ -213,13 +213,14 @@ internal sealed partial class DawnScene
             return;
         }
 
-        if (!CodeSurfaceInteractive())
+        bool picture = PictureSurfaceInteractive();
+        if (!picture && !CodeSurfaceInteractive())
         {
             CancelSwipePlace();
             return;
         }
 
-        float currentScrollX = code.ScrollXPixels;
+        float currentScrollX = picture ? 0.0f : code.ScrollXPixels;
 
         if (swipeFingersDown && rawX != 0.0f)
         {
@@ -233,7 +234,7 @@ internal sealed partial class DawnScene
                 if (!swipeTracking)
                 {
                     bool atLeftEdge = currentScrollX <= 0.5f;
-                    bool atRightEdge = code.WordWrap || (MathF.Abs(currentScrollX - swipeLastScrollX) <= 0.25f && swipeRightEdgeTicks >= 1);
+                    bool atRightEdge = picture || code.WordWrap || (MathF.Abs(currentScrollX - swipeLastScrollX) <= 0.25f && swipeRightEdgeTicks >= 1);
 
                     if (deltaUnits > 0.0f && atLeftEdge && placesBack.Count > 0)
                     {
@@ -376,7 +377,8 @@ internal sealed partial class DawnScene
 
     private void UpdateSwipeOverlayVisual(bool back, float bandedPull, bool armed)
     {
-        if (bandedPull <= 0.25f || !codeScroll.VisibleInHierarchy || codeScroll.Bounds.IsEmpty)
+        UIComponent surface = imageView.VisibleInHierarchy ? imageView : codeScroll;
+        if (bandedPull <= 0.25f || !surface.VisibleInHierarchy || surface.Bounds.IsEmpty)
         {
             swipePeekOverlay?.Hide();
             return;
@@ -388,7 +390,7 @@ internal sealed partial class DawnScene
 
         swipePeekOverlay ??= chrome.AddComponent(new SwipePeekOverlay());
         swipePeekOverlay.Glass = compositor.PopupGlass;
-        swipePeekOverlay.Configure(chrome.Root.Bounds, codeScroll.Bounds, back, progress, armed, label);
+        swipePeekOverlay.Configure(chrome.Root.Bounds, surface.Bounds, back, progress, armed, label);
     }
 
     private string ResolveSwipeTargetLabel(bool back)

@@ -140,18 +140,18 @@ internal sealed partial class DawnScene
     }
 
     /// <summary>Opens the macOS Look Up popover anchored near the active editor caret.</summary>
-    internal void ShowLookUp() => ShowLookUp(null);
+    internal void ShowLookUp() => ShowLookUpAt(null);
 
-    private void ShowLookUp(UITextPosition? position)
+    private bool ShowLookUpAt(UITextPosition? pointerAt)
     {
         if (LayoutTools || !document.IsText)
-            return;
+            return false;
 
         CodeEditor editor = document.Editor;
         UITextDocument textDoc = editor.Document;
-        UITextPosition caret = position ?? textDoc.Caret;
+        UITextPosition caret = pointerAt ?? textDoc.Caret;
         if (caret.Line < 0 || caret.Line >= textDoc.LineCount)
-            return;
+            return false;
 
         string line = textDoc.LineAt(caret.Line);
         bool foundColor = TryExtractHexColorAtColumn(line, caret.Column, out LookUpColorMatch colorMatch);
@@ -165,9 +165,13 @@ internal sealed partial class DawnScene
 
         if (!foundColor && string.IsNullOrWhiteSpace(word))
         {
-            Say("Nothing to look up at caret.");
-            return;
+            if (pointerAt is null)
+                Say("Nothing to look up at caret.");
+            return false;
         }
+
+        if (pointerAt is not null && caret != textDoc.Caret)
+            textDoc.Select(caret, caret);
 
         EnsureLookUpCard();
         lookUpFocusBefore = compositor.Focus;
@@ -177,7 +181,7 @@ internal sealed partial class DawnScene
         lookUpDoc = document;
         lookUpDocVersion = textDoc.Version;
         lookUpCaret = textDoc.Caret;
-        lookUpAnchor = position;
+        lookUpAnchor = pointerAt;
         lookUpWasPointerDown = compositor.Pointer.Down;
 
         if (foundColor)
@@ -217,6 +221,7 @@ internal sealed partial class DawnScene
         ApplyLookUpMotion();
         PlatformHaptics.Perform(HapticPattern.Generic);
         Engine.WindowManager?.RequestSmooth();
+        return true;
     }
 
     /// <summary>Closes the Look Up popover synchronously and plays a crisp spring exit when motion is enabled.</summary>
@@ -251,8 +256,12 @@ internal sealed partial class DawnScene
     /// <summary>Every tick: handles Force Click trigger over the active CodeEditor, dismissal, and UISpring motion; zero work when closed.</summary>
     private void UpdateLookUp(float dt)
     {
-        if (!options.SelfTest && Engine.Input?.Mouse.ForceClicked == true && LookUpUnderPointer())
-            return;
+        if (Engine.Input.Mouse.ForceClicked && CodeSurfaceInteractive() && code.Module is { } module)
+        {
+            Vector2 point = module.ToLocal(compositor.Pointer.Position);
+            if (code.CodeBounds.Contains(point) && ShowLookUpAt(code.PositionAt(point)))
+                return;
+        }
 
         if (!lookUpOpen && !lookUpClosing)
             return;
@@ -354,9 +363,12 @@ internal sealed partial class DawnScene
             return false;
 
         Vector2 point = module.ToLocal(compositor.Pointer.Position);
+        if (editor == code && !code.CodeBounds.Contains(point))
+            return false;
+
         UITextPosition at = editor.PositionAt(point);
         var (start, end) = editor.Document.WordAt(at);
-        if (end > start && (editor == commitMessage || editor.IsProseAt(
+        if (!options.SelfTest && end > start && (editor == commitMessage || editor.IsProseAt(
             new UITextPosition(at.Line, Math.Clamp(at.Column, start, end - 1)))))
         {
             string word = editor.Document.LineAt(at.Line)[start..end];
@@ -365,10 +377,7 @@ internal sealed partial class DawnScene
                 return true;
         }
 
-        if (editor != code)
-            return false;
-        ShowLookUp(at);
-        return true;
+        return editor == code && ShowLookUpAt(at);
     }
 
     private void EnsureLookUpCard()

@@ -37,6 +37,7 @@ internal sealed class HexPictureView : UIComponent
             if (string.Equals(imagePath, value, StringComparison.Ordinal))
                 return;
             imagePath = value;
+            RotationRadians = 0.0f;
             if (HexHdrInspector.IsHdrExtension(value) && value is not null)
                 LoadHdrFile(value);
         }
@@ -51,6 +52,11 @@ internal sealed class HexPictureView : UIComponent
 
     /// <summary>How big it's drawn, a pixel of it to so many of the screen's, 0 for fitted to the room.</summary>
     public float Zoom { get; private set; }
+
+    internal float RotationRadians { get; private set; }
+
+    // Keep the HDR comparison divider vertical while its two panes are in use.
+    private float ImageAngle => HdrInspectorOpen && Inspector.SplitCompare ? 0.0f : RotationRadians;
 
     /// <summary>Told when Escape is pressed or the picture is double clicked out of.</summary>
     public Action? OnClose { get; set; }
@@ -130,10 +136,10 @@ internal sealed class HexPictureView : UIComponent
                 return Zoom > 0.0f ? Zoom : 1.0f;
 
             if (ActiveTexture is { Width: > 0, Height: > 0 } texture)
-                return MathF.Min(1.0f, MathF.Min(Bounds.Width / texture.Width, Bounds.Height / texture.Height));
+                return FitScale(texture.Width, texture.Height);
 
             if (Inspector.Source is { Width: > 0, Height: > 0 } src)
-                return MathF.Min(1.0f, MathF.Min(Bounds.Width / src.Width, Bounds.Height / src.Height));
+                return FitScale(src.Width, src.Height);
 
             return 1.0f;
         }
@@ -157,6 +163,7 @@ internal sealed class HexPictureView : UIComponent
     public void Fit()
     {
         Zoom = 0.0f;
+        RotationRadians = 0.0f;
         offset = Vector2.Zero;
         OnZoomed?.Invoke();
     }
@@ -204,6 +211,24 @@ internal sealed class HexPictureView : UIComponent
                 SchedulePreviewUpload();
             }
         }
+    }
+
+    private float FitScale(float width, float height)
+    {
+        var (sin, cos) = MathF.SinCos(ImageAngle);
+        float across = MathF.Abs(cos) * width + MathF.Abs(sin) * height;
+        float up = MathF.Abs(sin) * width + MathF.Abs(cos) * height;
+        return MathF.Min(1.0f, MathF.Min(Bounds.Width / across, Bounds.Height / up));
+    }
+
+    public override bool OnRotate(float degrees, Vector2 point)
+    {
+        if (!float.IsFinite(degrees) || HdrInspectorOpen && Inspector.SplitCompare)
+            return false;
+
+        RotationRadians = MathF.IEEERemainder(RotationRadians + degrees * (MathF.PI / 180.0f), MathF.Tau);
+        OnZoomed?.Invoke();
+        return true;
     }
 
     protected override bool OnMagnify(float amount)
@@ -472,7 +497,7 @@ internal sealed class HexPictureView : UIComponent
         lastImageRect = imageRect;
 
         list.PushClip(Bounds);
-        list.Image(picture, imageRect, Vector4.One);
+        list.RotatedImage(picture, imageRect, ImageAngle, Vector4.One);
 
         if (Bounds.Width >= 180.0f && Bounds.Height >= 100.0f)
         {
@@ -663,6 +688,8 @@ internal sealed class HexPictureView : UIComponent
             return;
 
         Vector2 pointer = module.ToLocal(module.Compositor.Pointer.Position);
+        if (ImageAngle != 0.0f)
+            pointer = imageRect.Center + Vector2.Transform(pointer - imageRect.Center, Matrix3x2.CreateRotation(-ImageAngle));
         if (!imageRect.Contains(pointer))
             return;
 
