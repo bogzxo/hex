@@ -139,7 +139,12 @@ internal sealed partial class DawnScene
         if (options.SelfTest)
             return;
 
-        bool wantHdr = ResolvePreferHdrPipeline(settings.HdrMode, EffectiveHdrHeadroom, options.SelfTest, EnvHorizonHdr);
+        // A Mac can report a current headroom of 1 until the app starts presenting EDR content.
+        // Use the screen's potential to opt in, and use its live headroom to tone map.
+        float pipelineHeadroom = OperatingSystem.IsMacOS() && string.Equals(settings.HdrMode, "auto", StringComparison.OrdinalIgnoreCase)
+            ? hdrBatteryLimited ? 1.0f : WindowManager.DisplayColor.MaxPotentialHeadroom
+            : EffectiveHdrHeadroom;
+        bool wantHdr = ResolvePreferHdrPipeline(settings.HdrMode, pipelineHeadroom, options.SelfTest, EnvHorizonHdr);
         if (hdrLastPreferred == wantHdr)
             return;
 
