@@ -24,6 +24,32 @@ public sealed class HexLinkPairingDecisionTests
             await Assert.ThrowsAsync<IOException>(() => result);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_peer_that_closes_without_a_decision_is_disconnected(bool afterLocalConfirmation)
+    {
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var (local, peer) = HexLinkTestKit.Pair();
+        using (local)
+        using (peer)
+        {
+            var shown = new HexLinkPairing(HexLinkTestKit.DeviceB, "123456", "loopback", cancel.Token);
+            var localAnswer = new TaskCompletionSource<HexLinkRights?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task<(string Verdict, HexLinkRights Granted)> deciding =
+                HexLinkTransport.Decide(local, _ => localAnswer.Task, shown, cancel);
+
+            if (afterLocalConfirmation)
+            {
+                localAnswer.SetResult(HexLinkRights.View);
+                Assert.Equal("confirm", await HexLinkTestMachine.ReadLine(peer));
+            }
+
+            peer.Dispose();
+            Assert.Equal(("failed", HexLinkRights.None), await deciding);
+        }
+    }
+
     private sealed class DecisionStream(string reply) : MemoryStream(Encoding.UTF8.GetBytes(reply.Length == 0 ? "" : reply + "\n"))
     {
         private readonly TaskCompletionSource sending = new(TaskCreationOptions.RunContinuationsAsynchronously);

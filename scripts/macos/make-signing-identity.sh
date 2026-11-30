@@ -22,8 +22,14 @@ if [ "$(uname -s)" != "Darwin" ]; then
     exit 1
 fi
 
-keychain="$(/usr/bin/security login-keychain -d user | sed -n 's/^[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p')"
-[ -n "$keychain" ] || { echo "The login keychain could not be found." >&2; exit 1; }
+keychain="$HOME/Library/Keychains/login.keychain-db"
+if [ ! -f "$keychain" ]; then
+    keychain="$(/usr/bin/security default-keychain -d user | sed -n 's/^[[:space:]]*"\(.*\)"[[:space:]]*$/\1/p' || true)"
+fi
+if [ ! -f "$keychain" ]; then
+    echo "make-signing-identity.sh: could not find the login or default user keychain. Open Keychain Access and check that the login keychain exists." >&2
+    exit 1
+fi
 
 find_fingerprint() {
     /usr/bin/security find-identity -v -p codesigning "$keychain" | awk -v wanted="$name" '

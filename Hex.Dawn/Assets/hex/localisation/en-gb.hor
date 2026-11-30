@@ -5847,6 +5847,7 @@ conflict_tab_kept: "{name} is still open, so its conflict was not settled. Close
         pair_check: "Check it is the same on both screens. If it isn't, cancel: somebody may be in between.",
         pair_grant: "What {device} may do here",
         pair_go: "Pair",
+        pair_auth_waiting: "Authentication accepted. Waiting for the other device's decision.",
         pair_ended: "The pairing ended on the other side.",
         pair_ended_why: "The pairing ended: {why}.",
         fleet_head_tip: "Agents on {device}. This machine may {there} there.",

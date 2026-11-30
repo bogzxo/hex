@@ -233,7 +233,7 @@ internal sealed partial class HexLinkTransport
             Audit?.Write(result.Paired ? "paired" : "pairing failed", device.Id, $"{address}, \"{device.Name}\", {result.Reason}{(result.Paired ? ", granted " + string.Join(' ', HexLinkTrust.RightsNames(result.Granted)) : "")}");
             try
             {
-                Paired?.Invoke(result);
+                Paired?.Invoke(result with { DecisionToken = ended.Token });
             }
             catch (Exception e)
             {
@@ -256,7 +256,7 @@ internal sealed partial class HexLinkTransport
         SslStream? ssl = null;
         HexLinkDevice? device = null;
         string code = "", address = host;
-        HexLinkPairResult result = HexLinkPairResult.Failed("failed");
+        HexLinkPairResult result = Failed("failed");
         bool kept = false;
         try
         {
@@ -271,7 +271,7 @@ internal sealed partial class HexLinkTransport
             await Say(ssl, HelloLine(mode), ended.Token);
             Hello? hello = ParseHello(await Answer(ssl, ended.Token), pin);
             if (hello is null || hello.Mode != mode || hello.Version != 1)
-                return result = HexLinkPairResult.Failed(invite is null ? "failed" : "version");
+                return result = Failed(invite is null ? "failed" : "version");
             device = hello.Device;
 
             HexLinkPairingTerms? terms = null;
@@ -283,20 +283,20 @@ internal sealed partial class HexLinkTransport
                 await Say(ssl, "commit " + HexLinkSas.Hex(HexLinkSas.CommitmentOf(joinerNonce)), ended.Token);
                 byte[]? hostNonce = HexLinkSas.BytesAfter(await Answer(ssl, ended.Token), "nonce");
                 if (hostNonce is null)
-                    return result = HexLinkPairResult.Failed("mismatch", device);
+                    return result = Failed("mismatch");
                 await Say(ssl, "reveal " + HexLinkSas.Hex(joinerNonce), ended.Token);
                 if (await Answer(ssl, ended.Token) != "ready")
-                    return result = HexLinkPairResult.Failed("mismatch", device);
+                    return result = Failed("mismatch");
 
                 code = HexLinkSas.CodeOf(pin, identity.Id, hostNonce, joinerNonce);
             }
 
             (string verdict, HexLinkRights granted) = await Decide(ssl, ask, new HexLinkPairing(device, code, address, ended.Token, Invited: invite is not null, Terms: terms), ended);
             if (verdict != "paired")
-                return result = HexLinkPairResult.Failed(verdict, device, code);
+                return result = Failed(verdict);
 
             trust.Add(device, granted, savedHost ?? address, port);
-            result = new HexLinkPairResult(true, "paired", device, code, granted, null);
+            result = new HexLinkPairResult(true, "paired", device, code, granted, null) { DecisionToken = ended.Token };
             try
             {
                 if (await Answer(ssl, ended.Token) == "link")
@@ -334,12 +334,15 @@ internal sealed partial class HexLinkTransport
                 await ssl.DisposeAsync();
             Audit?.Write(result.Paired ? "paired" : "pairing failed", device?.Id ?? "", $"{address}, joined, {result.Reason}");
         }
+
+        HexLinkPairResult Failed(string reason) =>
+            HexLinkPairResult.Failed(reason, device, code) with { DecisionToken = ended.Token };
     }
 
     /// <summary>
     /// Asks this side's person and hears the other side's answer at once, so a decline over there closes the dialog here.
     /// Says this side's answer as soon as there is one. "paired" with what this side granted when both confirmed, else
-    /// declined-here or declined-there.
+    /// declined-here, declined-there or failed if the peer disconnects without a decision.
     /// </summary>
     internal static async Task<(string Verdict, HexLinkRights Granted)> Decide(Stream ssl, Func<HexLinkPairing, Task<HexLinkRights?>> ask, HexLinkPairing shown, CancellationTokenSource ended)
     {
@@ -349,7 +352,7 @@ internal sealed partial class HexLinkTransport
         {
             ended.Cancel();
             if (theirs.IsCompletedSuccessfully)
-                return ("declined-there", HexLinkRights.None);
+                return (theirs.Result == "deny" ? "declined-there" : "failed", HexLinkRights.None);
             await theirs;
         }
 
@@ -380,7 +383,12 @@ internal sealed partial class HexLinkTransport
             return ("declined-here", HexLinkRights.None);
         }
 
-        return await theirs == "confirm" ? ("paired", granted.Value) : ("declined-there", HexLinkRights.None);
+        return await theirs switch
+        {
+            "confirm" => ("paired", granted.Value),
+            "deny" => ("declined-there", HexLinkRights.None),
+            _ => ("failed", HexLinkRights.None)
+        };
     }
 
     // The person's answer, an asking that threw taken as a decline

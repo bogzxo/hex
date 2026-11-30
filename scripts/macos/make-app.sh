@@ -98,6 +98,15 @@ host_arch="$(uname -m)"; [ "$host_arch" = "x86_64" ] && host_arch="x64"
 [ -z "$arch" ] && arch="$host_arch"
 case "$arch" in arm64|x64|universal) ;; *) echo "make-app.sh: --arch is arm64, x64 or universal" >&2; exit 2 ;; esac
 
+xcode_major="$(xcodebuild -version 2>/dev/null | awk '/^Xcode / { split($2, version, "."); print version[1] }' || true)"
+case "$xcode_major" in
+    ''|*[!0-9]*) xcode_major=0 ;;
+esac
+if [ "$xcode_major" -ge 26 ] && ! xcodebuild -checkFirstLaunchStatus >/dev/null; then
+    echo "make-app.sh: Xcode setup is incomplete. Run xcodebuild -runFirstLaunch, then retry." >&2
+    exit 1
+fi
+
 # .NET is where the installer puts it, a shell started from the Finder or ssh may not have it on the PATH
 for dir in /usr/local/share/dotnet "$HOME/.dotnet" /opt/homebrew/bin; do
     [ -x "$dir/dotnet" ] && export PATH="$dir:$PATH"
@@ -235,10 +244,6 @@ iconutil -c icns "$icons" -o "$app/Contents/Resources/Hex.icns"
 # Xcode 26 and later can compile layered icons. Older build hosts still package the existing .icns.
 asset_icon="Hex"
 [ "$channel" = "dev" ] && asset_icon="HexDev"
-xcode_major="$(xcodebuild -version 2>/dev/null | awk '/^Xcode / { split($2, version, "."); print version[1] }' || true)"
-case "$xcode_major" in
-    ''|*[!0-9]*) xcode_major=0 ;;
-esac
 if [ "$xcode_major" -ge 26 ]; then
     icon_output="$(mktemp -d "$work/icon-assets.XXXXXX")"
     clean_icon_output() {
@@ -281,7 +286,7 @@ for lib in "$app"/Contents/MacOS/modules/*.dylib; do [ -e "$lib" ] && sign "$lib
 for lib in "$app"/Contents/MacOS/*.dylib; do [ -e "$lib" ] && sign "$lib"; done
 sign "$app/Contents/MacOS/Hex"
 if [ -n "$local_fingerprint" ]; then
-    sign -r "designated => identifier \"$bundle_id\" and certificate leaf = H\"$local_fingerprint\"" "$app"
+    sign -r="designated => identifier \"$bundle_id\" and certificate leaf = H\"$local_fingerprint\"" "$app"
 else
     sign "$app"
 fi
