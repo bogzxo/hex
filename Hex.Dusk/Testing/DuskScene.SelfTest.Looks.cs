@@ -52,12 +52,9 @@ internal sealed partial class DuskScene
 
     private void TestLooks(DuskScript test)
     {
-        test.Run(() =>
-        {
-            ShowSettings();
-            SettingsPage?.Enter("material", new Horizon.HIDL.Runtime.StringValue("glass"));
-            SettingsPage?.GoTo(EditorSettingsCatalog.MATERIAL);
-        });
+        test.Run(() => ShowSettings(EditorSettingsCatalog.MATERIAL));
+        test.Settle(0.3f);
+        test.Run(() => SettingsPage?.Enter("material", new Horizon.HIDL.Runtime.StringValue("glass")));
         test.Settle(0.3f);
         test.Check("appearance: Dusk settings show the localised cards and platform rows", () =>
         {
@@ -66,6 +63,7 @@ internal sealed partial class DuskScene
 
             return page.Settings.Where(row => row.Group.StartsWith("Appearance · ", StringComparison.Ordinal))
                     .All(row => !row.Title.StartsWith('@') && !row.Help.StartsWith('@'))
+                && page.CurrentGroup == EditorSettingsCatalog.MATERIAL
                 && page.ChoiceShown("material").Label == "Glass"
                 && page.HiddenOf?.Invoke("haptics") == !OperatingSystem.IsMacOS()
                 && page.HiddenOf?.Invoke("taskbar_progress") == !OperatingSystem.IsWindows();

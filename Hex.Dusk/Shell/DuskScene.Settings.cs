@@ -29,7 +29,9 @@ internal sealed partial class DuskScene
     /// <summary>The page while it is up, for the self test.</summary>
     internal SettingsPage? SettingsPage => settingsView?.Window.Parent is not null ? settingsView.Page : null;
 
-    private void ShowSettings()
+    private void ShowSettings() => ShowSettings(null);
+
+    private void ShowSettings(string? section)
     {
         if (chooser is { IsOpen: true })
             chooser.Close();
@@ -37,6 +39,8 @@ internal sealed partial class DuskScene
         if (settingsView is { Window.Parent: not null } open)
         {
             open.Window.BringToFront();
+            if (section is not null)
+                open.Page.GoTo(section);
             open.Page.Search.Focus();
             return;
         }
@@ -115,7 +119,10 @@ internal sealed partial class DuskScene
             settingsView?.Refresh();
             lookPicker?.Refresh();
         });
-        settingsView.Page.GoToPart(TERMINAL_PART);
+        if (section is null)
+            settingsView.Page.GoToPart(TERMINAL_PART);
+        else
+            settingsView.Page.GoTo(section);
         settingsView.Page.Search.Focus();
     }
 

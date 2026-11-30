@@ -69,11 +69,8 @@ internal sealed partial class DuskScene : IHexLookOwner
         yield return UIChoice.Of(SettingsPageTexts.Appearance("command_mode"), ToggleDuskMode) with { Icon = "color-mode" };
         yield return UIChoice.Of(SettingsPageTexts.Appearance("command_material"), ChooseDuskMaterial) with { Icon = "color-mode" };
         yield return UIChoice.Of(SettingsPageTexts.Appearance("command_hdr"), ToggleDuskHdr);
-        yield return UIChoice.Of(SettingsPageTexts.Appearance("open"), () =>
-        {
-            ShowSettings();
-            SettingsPage?.GoTo(EditorSettingsCatalog.LOOKS);
-        }) with { Icon = "settings-gear" };
+        yield return UIChoice.Of(SettingsPageTexts.Appearance("open"), () => ShowSettings(EditorSettingsCatalog.LOOKS))
+            with { Icon = "settings-gear" };
     }
 
     private void ChooseDuskPreset()
