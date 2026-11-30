@@ -29,16 +29,17 @@ internal static partial class McpBridge
         // reads it and it was a window in somebody's way
         DropOwnConsole();
 
-        string folder = FolderOf(args);
-        McpListing? listing = Resolve(folder, args);
+        var (folder, explicitFolder) = FolderOf(args, CurrentFolder());
+        string target = folder ?? "the default workspace";
+        McpListing? listing = Resolve(folder, explicitFolder);
         if (listing is null)
         {
             if (args.Contains("--mcp-connect"))
             {
-                Say($"no matching Hex MCP server for {folder}; open Hex with --window --mcp first. Attach-only mode never opens a window.");
+                Say($"no matching Hex MCP server for {target}; open Hex with --window --mcp first. Attach-only mode never opens a window.");
                 return 1;
             }
-            listing = FindOrStart(folder, program, args);
+            listing = FindOrStart(folder, explicitFolder, program);
             if (listing is null)
                 return 1;
         }
@@ -50,8 +51,8 @@ internal static partial class McpBridge
         if (pipe is null)
             return 1;
 
-        Say($"talking to Hex {listing.Pid} for {folder}");
-        Pump(pipe, listing.Pid, () => Again(folder, args, chat));
+        Say($"talking to Hex {listing.Pid} for {target}");
+        Pump(pipe, listing.Pid, () => Again(folder, explicitFolder, chat));
         return 0;
     }
 
@@ -120,36 +121,34 @@ internal static partial class McpBridge
     /// The Hex on the folder after the one talked to went, waited for while it restarts. Null when none came back in
     /// time, the bridge ends then as it always did.
     /// </summary>
-    private static (NamedPipeClientStream Pipe, int Pid)? Again(string folder, string[] args, string? chat)
+    private static (NamedPipeClientStream Pipe, int Pid)? Again(string? folder, bool explicitFolder, string? chat)
     {
+        string target = folder ?? "the default workspace";
         long giveUp = Environment.TickCount64 + AGAIN_WAIT_MS;
         while (Environment.TickCount64 < giveUp)
         {
-            if (Resolve(folder, args) is { } listing && McpDiscovery.Running(listing.Pid) && Open(listing, chat) is { } pipe)
+            if (Resolve(folder, explicitFolder) is { } listing && McpDiscovery.Running(listing.Pid) && Open(listing, chat) is { } pipe)
             {
-                Say($"talking to Hex {listing.Pid} again for {folder}");
+                Say($"talking to Hex {listing.Pid} again for {target}");
                 return (pipe, listing.Pid);
             }
 
             Thread.Sleep(AGAIN_EVERY_MS);
         }
 
-        Say($"no Hex came back for {folder} in {AGAIN_WAIT_MS / 1000} seconds");
+        Say($"no Hex came back for {target} in {AGAIN_WAIT_MS / 1000} seconds");
         return null;
     }
 
-    private static McpListing? Resolve(string folder, string[] args) =>
-        Select(folder, McpDiscovery.All(), ExplicitFolder(args));
+    private static McpListing? Resolve(string? folder, bool explicitFolder) =>
+        Select(folder, McpDiscovery.All(), explicitFolder);
 
     /// <summary>The pipe to the running Hex that has the folder open, tagged with the agent chat; null when none (never starts one).</summary>
     internal static Stream? OpenForFolder(string folder, string chat) =>
         Select(folder, McpDiscovery.All(), true) is { } listing && McpDiscovery.Running(listing.Pid) ? Open(listing, chat) : null;
 
-    internal static bool ExplicitFolder(string[] args) => args.Contains("--folder")
-        || args.Any(arg => !arg.StartsWith('-') && Directory.Exists(arg));
-
     /// <summary>An explicit workspace takes priority; otherwise a single editor is unambiguous.</summary>
-    internal static McpListing? Select(string folder, IEnumerable<McpListing> listings, bool explicitFolder)
+    internal static McpListing? Select(string? folder, IEnumerable<McpListing> listings, bool explicitFolder)
     {
         var all = listings.OrderBy(listing => listing.Pid).ToList();
         return McpDiscovery.For(folder, all) ?? (!explicitFolder && all.Count == 1 ? all[0] : null);
@@ -172,36 +171,51 @@ internal static partial class McpBridge
         finally { if (owned) gate.ReleaseMutex(); }
     }
 
-    private static McpListing? FindOrStart(string folder, string program, string[] args) =>
-        UnderLaunchLock(Path.GetFullPath(McpDiscovery.Folder).ToUpperInvariant(), () => Resolve(folder, args), () =>
+    private static McpListing? FindOrStart(string? folder, bool explicitFolder, string program) =>
+        UnderLaunchLock(Path.GetFullPath(McpDiscovery.Folder).ToUpperInvariant(), () => Resolve(folder, explicitFolder), () =>
         {
-            Say($"no Hex has {folder} open, starting one");
+            Say($"no Hex has {folder ?? "the default workspace"} open, starting one");
             return StartHex(program, folder);
         });
 
-    /// <summary>The folder it's for, --folder's, a folder named on its own, or where it was started.</summary>
-    private static string FolderOf(string[] args)
+    /// <summary>The first usable folder, preferring --folder, then a positional folder, then the working directory.</summary>
+    internal static (string? Folder, bool Explicit) FolderOf(string[] args, string? currentDirectory)
     {
         int at = Array.IndexOf(args, "--folder");
-        if (at >= 0 && at + 1 < args.Length && Directory.Exists(args[at + 1]))
-            return Path.GetFullPath(args[at + 1]);
+        if (at >= 0 && at + 1 < args.Length && ExistingFolder(args[at + 1]) is { } named)
+            return (named, true);
 
         foreach (string arg in args)
         {
-            if (!arg.StartsWith('-') && Directory.Exists(arg))
-                return Path.GetFullPath(arg);
+            if (!arg.StartsWith('-') && ExistingFolder(arg) is { } positional)
+                return (positional, true);
         }
 
-        return Directory.GetCurrentDirectory();
+        return (ExistingFolder(currentDirectory), false);
+
+        static string? ExistingFolder(string? path) =>
+            Directory.Exists(path) ? McpDiscovery.NormalizeFolder(path) : null;
+    }
+
+    private static string? CurrentFolder()
+    {
+        try
+        {
+            return Directory.GetCurrentDirectory();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     /// <summary>A Hex started on the folder with its server on, waited for until it's written its file. Null if it never did.</summary>
-    private static McpListing? StartHex(string program, string folder)
+    private static McpListing? StartHex(string program, string? folder)
     {
         int pid;
         try
         {
-            pid = Launch(program, ["--window", "--folder", folder, "--mcp"]);
+            pid = Launch(program, folder is null ? ["--window", "--mcp"] : ["--window", "--folder", folder, "--mcp"]);
         }
         catch (Exception e)
         {
