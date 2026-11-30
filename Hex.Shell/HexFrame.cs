@@ -2,6 +2,7 @@ using System.Numerics;
 
 using Hex.Core;
 using Horizon.Engine;
+using Horizon.Platform;
 
 using Horizon.UI;
 using Horizon.UI.Components;
@@ -153,6 +154,9 @@ internal sealed class HexFrame
         bool square = skin.CornerRadius <= 0.0f;
         bool flush = HexLooks.Flush(skin, glassy);
         Vector4 window = square ? card : skin.FieldColor with { W = 1.0f };
+
+        if (OperatingSystem.IsWindows() && GameEngine.Instance?.WindowManager.Host.Window is { } platformWindow)
+            platformWindow.SetFrameAppearance(HexAppearance.FrameFor(skin.Palette.IsDark, window, skin.BorderColor, PlatformAppearance.IncreaseContrast));
 
         Glow.Visible = true;
         Glow.UseSkin(skin);

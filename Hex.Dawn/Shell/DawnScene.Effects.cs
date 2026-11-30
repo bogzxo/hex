@@ -41,8 +41,8 @@ internal sealed partial class DawnScene
     /// <summary>Whether a save throws a burst.</summary>
     private bool SaveSparks => EffectsOn && settings.EffectSparks;
 
-    /// <summary>Whether the dialogs, menus, palette and sides are on glass, disabled when OS requests Reduce Transparency.</summary>
-    private bool Glassy => settings.EffectGlass && !OsReduceTransparency;
+    /// <summary>Whether the dialogs, menus, palette and sides are on glass.</summary>
+    private bool Glassy => settings.EffectGlass && !OsReduceTransparency && !WindowsHighContrast;
 
     /// <summary>Whether typing throws sparks off the caret.</summary>
     private bool TypingSparks => settings.Effects == "all" && settings.EffectSparks;
