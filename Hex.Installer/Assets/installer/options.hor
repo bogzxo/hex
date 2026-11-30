@@ -1,7 +1,7 @@
 // Installation preferences, shown by Customize. Names are bound in InstallerScene.
 #define layout
 let options_window = compositor.window({
-    size: vec(660, 440), visible: false, title: "@installer.integration.title", icon: "settings-gear",
+    size: vec(660, 480), visible: false, title: "@installer.integration.title", icon: "settings-gear",
     resize_grip: false, movable: false, padding: vec(24, 18, 24, 20), lift: 28,
     intro: "fade", intro_time: 0.16,
 });
@@ -15,6 +15,8 @@ let desktop_dusk = compositor.toggle({ parent: options_shortcuts, size: vec(296,
 let application_menu = compositor.toggle({ parent: options_shortcuts, size: vec(296, 28), label: "@installer.integration.menu_linux", state: true, lbl_scale: 0.135 });
 let menu_dusk = compositor.toggle({ parent: options_shortcuts, size: vec(296, 28), label: "@installer.integration.menu_dusk", state: true, lbl_scale: 0.135 });
 let windows_app_paths = compositor.toggle({ parent: options_shortcuts, size: vec(296, 28), label: "@installer.integration.app_paths", state: true, lbl_scale: 0.135, tooltip: "@installer.integration.app_paths_help" });
+let windows_explorer_menu = compositor.toggle({ parent: options_shortcuts, size: vec(296, 28), label: "@installer.integration.explorer_menu", state: false, lbl_scale: 0.135 });
+let windows_file_types = compositor.toggle({ parent: options_shortcuts, size: vec(296, 28), label: "@installer.integration.file_types", state: false, lbl_scale: 0.135 });
 let options_modules = compositor.stack({ parent: options_columns, spacing: 10 });
 let modules_heading = compositor.label({ parent: options_modules, size: vec(296, 20), text: "@installer.modules.heading", text_scale: 0.12, dim: true, align: "top_left" });
 let module_link = compositor.toggle({ parent: options_modules, size: vec(296, 28), label: "@installer.modules.link", state: true, lbl_scale: 0.135, tooltip: "@installer.modules.link_help" });

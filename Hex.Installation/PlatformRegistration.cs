@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Security;
-using System.Text;
+using Hex.Shell;
 using Microsoft.Win32;
 
 namespace Hex.Installation;
@@ -11,6 +11,10 @@ public static class PlatformRegistration
     // The registry keys of a channel's installation, the dev build's its own so it never takes the stable one's place
     private static string UninstallKey(InstallChannel channel) => @"Software\Microsoft\Windows\CurrentVersion\Uninstall\" + InstallChannels.Names(channel).Key;
     private static string AppKey(InstallChannel channel) => @"Software\Microsoft\Windows\CurrentVersion\App Paths\" + InstallChannels.Names(channel).Command;
+    private const string ExplorerPreference = "HexExplorerMenu";
+    private const string FileTypesPreference = "HexFileTypes";
+    private const string FileTypesPending = "HexFileTypesPending";
+
     private static string Setup(string root) => Path.Combine(root, "installer", InstallPaths.InstallerExecutable);
     private static string Quote(string value) => "\"" + value.Replace("\"", "\\\"") + "\"";
     public static string ShellQuote(string value) => "'" + value.Replace("'", "'\"'\"'") + "'";
@@ -68,8 +72,11 @@ public static class PlatformRegistration
         string exe = Path.Combine(root, InstallPaths.Executable);
         var names = InstallChannels.Names(channel);
         bool owned;
+        int? previousExplorer, previousFileTypes;
         using (var existing = Registry.CurrentUser.OpenSubKey(UninstallKey(channel)))
         {
+            previousExplorer = existing?.GetValue(ExplorerPreference) as int?;
+            previousFileTypes = existing?.GetValue(FileTypesPreference) as int?;
             owned = existing?.GetValue("InstallLocation") is string location && location.Equals(root, StringComparison.OrdinalIgnoreCase);
             if (existing?.GetValue("InstallLocation") is string installed && !installed.Equals(root, StringComparison.OrdinalIgnoreCase))
                 throw new IOException(InstallText.Get("errors.already_registered", ("path", installed)));
@@ -95,17 +102,48 @@ public static class PlatformRegistration
         // The dev build's shortcuts say Dev and sit in a Start menu folder of their own
         string programs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), names.Name);
         string suffix = channel == InstallChannel.Dev ? " Dev" : "";
-        void SetShortcut(bool enabled, string path, string target, string arguments)
+        bool dev = channel == InstallChannel.Dev;
+        string dawnId = InstalledAppId(dev, dusk: false);
+        string duskId = InstalledAppId(dev, dusk: true);
+        void SetShortcut(bool enabled, string path, string target, string arguments, string? appId)
         {
-            if (enabled) { Directory.CreateDirectory(Path.GetDirectoryName(path)!); Shortcut(path, target, arguments, root); }
-            else if (owned) DeleteShortcutOwned(path, root);
+            if (enabled)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                WindowsShortcut.Create(path, target, arguments, root, exe, appId);
+            }
+            else if (owned)
+                DeleteShortcutOwned(path, root);
         }
-        SetShortcut(choices.ApplicationMenu, Path.Combine(programs, $"Hex{suffix}.lnk"), exe, "");
-        SetShortcut(choices.ApplicationMenu && choices.MenuDusk, Path.Combine(programs, $"Dusk{suffix}.lnk"), exe, "--dusk");
-        SetShortcut(choices.ApplicationMenu, Path.Combine(programs, $"Uninstall Hex{suffix}.lnk"), Setup(root), $"--uninstall --target {Quote(root)}");
-        SetShortcut(choices.DesktopHex, Path.Combine(Desktop, $"Hex{suffix}.lnk"), exe, "");
-        SetShortcut(choices.DesktopDusk, Path.Combine(Desktop, $"Dusk{suffix}.lnk"), exe, "--dusk");
+        SetShortcut(choices.ApplicationMenu, Path.Combine(programs, $"Hex{suffix}.lnk"), exe, "", dawnId);
+        SetShortcut(choices.ApplicationMenu && choices.MenuDusk, Path.Combine(programs, $"Dusk{suffix}.lnk"), exe, "--dusk", duskId);
+        SetShortcut(choices.ApplicationMenu, Path.Combine(programs, $"Uninstall Hex{suffix}.lnk"), Setup(root), $"--uninstall --target {Quote(root)}", null);
+        SetShortcut(choices.DesktopHex, Path.Combine(Desktop, $"Hex{suffix}.lnk"), exe, "", dawnId);
+        SetShortcut(choices.DesktopDusk, Path.Combine(Desktop, $"Dusk{suffix}.lnk"), exe, "--dusk", duskId);
         if (Directory.Exists(programs) && !Directory.EnumerateFileSystemEntries(programs).Any()) Directory.Delete(programs);
+
+        using var integration = Registry.CurrentUser.OpenSubKey(UninstallKey(channel), writable: true)
+            ?? throw new IOException("The Hex installation registry key disappeared.");
+        int explorer = choices.WindowsExplorerMenu ? 1 : 0;
+        if ((previousExplorer ?? 0) != explorer)
+        {
+            HexExplorerMenu.Set(Registry.CurrentUser, exe, HexExplorerMenu.Verb(dev), InstallText.Get("integration.explorer_verb"), explorer != 0);
+            HexFileTypes.NotifyShell();
+        }
+        int fileTypes = choices.WindowsFileTypes ? 1 : 0;
+        if ((previousFileTypes ?? 0) != fileTypes)
+            integration.SetValue(FileTypesPending, fileTypes);
+        else if (integration.GetValue(FileTypesPending) is null &&
+            HexFileTypes.Installed(Registry.CurrentUser, exe, HexFileTypes.ProgId(dev), HexFileTypes.Name(dev)))
+            integration.SetValue(FileTypesPending, 1);
+        integration.SetValue(ExplorerPreference, explorer);
+        integration.SetValue(FileTypesPreference, fileTypes);
+
+        if (!dev)
+        {
+            HexFileTypes.SetProtocol(Registry.CurrentUser, exe, enabled: true);
+            HexFileTypes.NotifyShell();
+        }
     }
 
     [SupportedOSPlatform("windows")]
@@ -113,7 +151,18 @@ public static class PlatformRegistration
     {
         using (var key = Registry.CurrentUser.OpenSubKey(UninstallKey(channel)))
             if (key?.GetValue("InstallLocation") is not string installed || !installed.Equals(root, StringComparison.OrdinalIgnoreCase)) return;
-        Registry.CurrentUser.DeleteSubKeyTree(UninstallKey(channel), false);
+        string exe = Path.Combine(root, InstallPaths.Executable);
+        bool dev = channel == InstallChannel.Dev;
+        HexFileTypes.Set(Registry.CurrentUser, exe, HexFileTypes.ProgId(dev), HexFileTypes.Name(dev), !dev, enabled: false);
+        HexExplorerMenu.Set(Registry.CurrentUser, exe, HexExplorerMenu.Verb(dev), "", enabled: false);
+        if (dev)
+            HexExplorerMenu.Set(Registry.CurrentUser, exe, HexExplorerMenu.Verb(dev: false), "", enabled: false);
+        else
+            HexFileTypes.SetProtocol(Registry.CurrentUser, exe, enabled: false);
+        string icon = Path.Combine(root, "Assets", InstallationIcon(channel));
+        RemoveToastIdentity(Registry.CurrentUser, icon, InstalledAppId(dev, dusk: false));
+        RemoveToastIdentity(Registry.CurrentUser, icon, InstalledAppId(dev, dusk: true));
+        HexFileTypes.NotifyShell();
         RemoveAppPath(root, channel);
         string programs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), InstallChannels.Names(channel).Name);
         string suffix = channel == InstallChannel.Dev ? " Dev" : "";
@@ -121,6 +170,7 @@ public static class PlatformRegistration
         if (Directory.Exists(programs) && !Directory.EnumerateFileSystemEntries(programs).Any()) Directory.Delete(programs);
         DeleteShortcutOwned(Path.Combine(Desktop, $"Hex{suffix}.lnk"), root);
         DeleteShortcutOwned(Path.Combine(Desktop, $"Dusk{suffix}.lnk"), root);
+        Registry.CurrentUser.DeleteSubKeyTree(UninstallKey(channel), false);
     }
 
     [SupportedOSPlatform("windows")]
@@ -131,24 +181,53 @@ public static class PlatformRegistration
             Registry.CurrentUser.DeleteSubKeyTree(AppKey(channel), false);
     }
 
-    private static void Shortcut(string path, string exe, string arguments, string cwd)
+    internal static string InstalledAppId(bool dev, bool dusk) => HexAppId.ForMode(dusk, dev ? "Dev" : "");
+
+    /// <summary>Applies a pending installer choice using the running Hex's language list.</summary>
+    [SupportedOSPlatform("windows")]
+    public static void ApplyPendingWindowsFileTypes(string exe, Func<IEnumerable<string>> extensions)
     {
-        static string Ps(string s) => "'" + s.Replace("'", "''") + "'";
-        string script = $"$ErrorActionPreference='Stop'; $w=New-Object -ComObject WScript.Shell; $s=$w.CreateShortcut({Ps(path)}); $s.TargetPath={Ps(exe)}; $s.Arguments={Ps(arguments)}; $s.WorkingDirectory={Ps(cwd)}; $s.IconLocation={Ps(Path.Combine(cwd, "Hex.exe"))}; $s.Save()";
-        Run(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"),
-            "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script)));
+        string root = Path.GetDirectoryName(exe)!;
+        if (!File.Exists(Path.Combine(root, InstallPaths.Manifest)))
+            return;
+        InstallChannel channel = InstallChannels.Of(root);
+        using var key = Registry.CurrentUser.OpenSubKey(UninstallKey(channel), writable: true);
+        if (key?.GetValue(FileTypesPending) is not int pending ||
+            key.GetValue("InstallLocation") is not string installed || !installed.Equals(root, StringComparison.OrdinalIgnoreCase))
+            return;
+        bool dev = channel == InstallChannel.Dev;
+        HexFileTypes.Set(Registry.CurrentUser, exe, HexFileTypes.ProgId(dev), HexFileTypes.Name(dev), !dev,
+            enabled: pending != 0, extensions: pending != 0 ? extensions() : null);
+        key.DeleteValue(FileTypesPending, throwOnMissingValue: false);
+        HexFileTypes.NotifyShell();
     }
 
+    [SupportedOSPlatform("windows")]
+    internal static void RemoveToastIdentity(RegistryKey user, string expectedIcon, string appId)
+    {
+        string path = @"Software\Classes\AppUserModelId\" + appId;
+        using RegistryKey? key = user.OpenSubKey(path);
+        if (key?.GetValue("IconUri") is not string icon)
+            return;
+        if (Uri.TryCreate(icon, UriKind.Absolute, out Uri? uri) && uri.IsFile)
+            icon = uri.LocalPath;
+        if (icon.Equals(expectedIcon, StringComparison.OrdinalIgnoreCase))
+            user.DeleteSubKeyTree(path, false);
+    }
+
+    [SupportedOSPlatform("windows")]
     private static void DeleteShortcutOwned(string path, string root)
     {
-        if (!File.Exists(path)) return;
-        static string Ps(string s) => "'" + s.Replace("'", "''") + "'";
-        string script = $"$ErrorActionPreference='Stop'; $w=New-Object -ComObject WScript.Shell; $s=$w.CreateShortcut({Ps(path)}); if ($s.TargetPath -ieq {Ps(Path.Combine(root, InstallPaths.Executable))} -or $s.TargetPath -ieq {Ps(Setup(root))}) {{ Remove-Item -LiteralPath {Ps(path)} }}";
-        Run(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"),
-            "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script)));
+        if (!File.Exists(path))
+            return;
+        string target = WindowsShortcut.ReadTarget(path);
+        if (target.Equals(Path.Combine(root, InstallPaths.Executable), StringComparison.OrdinalIgnoreCase) ||
+            target.Equals(Setup(root), StringComparison.OrdinalIgnoreCase))
+            File.Delete(path);
     }
 
     private static string Desktop => Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory) is { Length: > 0 } desktop ? desktop : Path.Combine(InstallPaths.Home, "Desktop");
+    private static string InstallationIcon(InstallChannel channel) => channel == InstallChannel.Dev ? "hex_icon_dev.png" : "hex_icon.png";
     private static string LinuxApplications => Path.Combine(Environment.GetEnvironmentVariable("XDG_DATA_HOME") is { Length: > 0 } data && Path.IsPathRooted(data) ? data : Path.Combine(InstallPaths.Home, ".local", "share"), "applications");
 
     public static string DesktopEntry(string root, bool dusk = false, bool uninstall = false, InstallChannel channel = InstallChannel.Stable)
@@ -159,7 +238,7 @@ public static class PlatformRegistration
         // The dev build's launchers say so, beside the stable one's in the same menu
         if (channel == InstallChannel.Dev)
             name += " Dev";
-        string icon = channel == InstallChannel.Dev ? "hex_icon_dev.png" : "hex_icon.png";
+        string icon = InstallationIcon(channel);
         return $"[Desktop Entry]\nType=Application\nName={name}\nExec={DesktopQuote(exe)}{args}\nIcon={Path.Combine(root, "Assets", icon)}\nTerminal=false\nCategories={(dusk ? "System;TerminalEmulator;" : "Development;IDE;")}\nStartupWMClass={(dusk ? "hex-dusk" : "hex-dawn")}\nX-Hex-Install={root}\n";
     }
 

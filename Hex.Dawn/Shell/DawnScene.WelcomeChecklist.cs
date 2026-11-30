@@ -1,4 +1,6 @@
+using Hex.Installation;
 using Horizon.Rendering;
+using Horizon.UI.Scripting;
 using Horizon.UI;
 using Horizon.UI.Components;
 using System.Numerics;
@@ -34,6 +36,21 @@ internal sealed partial class DawnScene
         "servers" => ServersLeft() is (> 0, 0, false),
         _ => false
     };
+
+    partial void InitWindowsSystem()
+    {
+        if (!OperatingSystem.IsWindows() || options.SelfTest || Environment.ProcessPath is not { } exe)
+            return;
+
+        try
+        {
+            PlatformRegistration.ApplyPendingWindowsFileTypes(exe, CodeLanguages.KnownExtensions);
+        }
+        catch (Exception e)
+        {
+            Console.WriteLine($"[Hex] Open with registration couldn't be updated, {e.Message}");
+        }
+    }
 
     // Whether a step was seen to from the list, kept in the settings
     private bool Marked(string step) => settings.WelcomeDone.Split(',').Contains(step, StringComparer.Ordinal);
@@ -118,7 +135,11 @@ internal sealed partial class DawnScene
             });
         }
         if (folded)
+        {
+            if (!settings.WelcomeChecklistHidden)
+                AddDevDriveAdvice(list, width);
             return;
+        }
         list.Add(new Spacer { Size = new Vector2(width, 6) });
 
         for (int i = 0; i < steps.Length; i++)
@@ -141,6 +162,36 @@ internal sealed partial class DawnScene
                 OnLink = _ => OpenSettingAt("no_ai")
             });
         }
+        AddDevDriveAdvice(list, width);
+    }
+
+    private void AddDevDriveAdvice(StackPanel list, float width)
+    {
+        const string dismissal = "dev_drive";
+        if (Marked(dismissal) || explorer.workspace.Folders.FirstOrDefault() is not { } folder ||
+            HexDevDrive.Detect(folder) != DevDriveKind.Ntfs)
+            return;
+
+        list.Add(new Label
+        {
+            Text = Said("welcome.dev_drive"), TextScale = 0.135f, Dim = true, Wrap = true,
+            Size = new Vector2(width, 0), Align = Origin.Left, Anchor = Origin.Left, Pivot = Origin.Left
+        });
+        var actions = list.Add(new StackPanel { Direction = UIDirection.Horizontal, Spacing = 8 });
+        actions.Add(new Button
+        {
+            Label = Said("welcome.dev_drive_link"), Style = "button_flat", LabelScale = 0.135f,
+            Size = new Vector2(134, 28), OnPressed = () => OpenInBrowser("https://learn.microsoft.com/windows/dev-drive/")
+        });
+        actions.Add(new Button
+        {
+            Label = Said("welcome.dev_drive_dismiss"), Style = "button_flat", LabelScale = 0.135f,
+            Size = new Vector2(134, 28), OnPressed = () =>
+            {
+                MarkGettingDone(dismissal);
+                RefillGettingStarted();
+            }
+        });
     }
 
     // A step's row: its tick, its name over how it is now, and its switch or button at the right

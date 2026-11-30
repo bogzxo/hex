@@ -4,7 +4,8 @@ namespace Hex.Installation;
 
 /// <summary>Optional integrations and feature modules. Missing fields retain the defaults used by older installer versions.</summary>
 public sealed record InstallChoices(bool DesktopHex = true, bool DesktopDusk = false, bool ApplicationMenu = true,
-    bool MenuDusk = true, bool WindowsAppPaths = true, IReadOnlyDictionary<string, bool>? Modules = null)
+    bool MenuDusk = true, bool WindowsAppPaths = true, IReadOnlyDictionary<string, bool>? Modules = null,
+    bool WindowsExplorerMenu = false, bool WindowsFileTypes = false)
 {
     /// <summary>Known optional module ids in display order.</summary>
     public static readonly string[] KnownModules = ["link", "local_ai", "agentic", "notebooks", "designer"];
@@ -35,7 +36,9 @@ public sealed record InstallChoices(bool DesktopHex = true, bool DesktopDusk = f
             ["desktop_dusk"] = DesktopDusk,
             ["application_menu"] = ApplicationMenu,
             ["menu_dusk"] = MenuDusk,
-            ["windows_app_paths"] = WindowsAppPaths
+            ["windows_app_paths"] = WindowsAppPaths,
+            ["windows_explorer_menu"] = WindowsExplorerMenu,
+            ["windows_file_types"] = WindowsFileTypes
         };
         if (Modules is { Count: > 0 })
         {
@@ -69,7 +72,9 @@ public sealed record InstallChoices(bool DesktopHex = true, bool DesktopDusk = f
             node["application_menu"]?.GetValue<bool>() ?? true,
             node["menu_dusk"]?.GetValue<bool>() ?? true,
             node["windows_app_paths"]?.GetValue<bool>() ?? true,
-            modules);
+            modules,
+            node["windows_explorer_menu"]?.GetValue<bool>() ?? false,
+            node["windows_file_types"]?.GetValue<bool>() ?? false);
     }
 
     public bool Equals(InstallChoices? other)
@@ -78,7 +83,8 @@ public sealed record InstallChoices(bool DesktopHex = true, bool DesktopDusk = f
         if (ReferenceEquals(this, other)) return true;
         if (DesktopHex != other.DesktopHex || DesktopDusk != other.DesktopDusk
             || ApplicationMenu != other.ApplicationMenu || MenuDusk != other.MenuDusk
-            || WindowsAppPaths != other.WindowsAppPaths)
+            || WindowsAppPaths != other.WindowsAppPaths || WindowsExplorerMenu != other.WindowsExplorerMenu
+            || WindowsFileTypes != other.WindowsFileTypes)
             return false;
 
         Dictionary<string, bool> left = EffectiveModules();
@@ -101,6 +107,8 @@ public sealed record InstallChoices(bool DesktopHex = true, bool DesktopDusk = f
         hash.Add(ApplicationMenu);
         hash.Add(MenuDusk);
         hash.Add(WindowsAppPaths);
+        hash.Add(WindowsExplorerMenu);
+        hash.Add(WindowsFileTypes);
         foreach (var (key, value) in EffectiveModules().OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
         {
             hash.Add(key, StringComparer.OrdinalIgnoreCase);

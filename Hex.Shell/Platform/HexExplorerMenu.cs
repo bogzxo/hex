@@ -1,90 +1,60 @@
 using System.Runtime.Versioning;
-
 using Microsoft.Win32;
 
 namespace Hex.Shell;
 
-/// <summary>
-/// Open in Hex on Explorer's right click, for a file, a folder and the inside of a folder. It's the user's own keys
-/// under HKCU\Software\Classes, so no admin and nobody else's menu, and Hex.exe started on a path does the rest (a file
-/// to the Dawn that's running, a folder as its workspace). Whether it's there is read off the registry every time, the
-/// keys are the setting.
-/// </summary>
-public static class HexExplorerMenu
+/// <summary>Per-user classic Explorer verbs for files, directories and directory backgrounds.</summary>
+[SupportedOSPlatform("windows")]
+internal static class HexExplorerMenu
 {
-    // The verb's key under each kind of thing Explorer right clicks, and what it hands the command for it
-    private const string VERB = "Hex";
-    private static readonly (string Under, string Path)[] Places =
+    private static readonly (string Shell, string Argument)[] Places =
     [
-        (@"Software\Classes\*\shell\" + VERB, "%1"),
-        (@"Software\Classes\Directory\shell\" + VERB, "%1"),
-        (@"Software\Classes\Directory\Background\shell\" + VERB, "%V")
+        (@"Software\Classes\*\shell", "%1"),
+        (@"Software\Classes\Directory\shell", "%1"),
+        (@"Software\Classes\Directory\Background\shell", "%V")
     ];
 
-    /// <summary>Whether this can be done at all, it's a Windows thing.</summary>
-    public static bool Possible => OperatingSystem.IsWindows() && Environment.ProcessPath is not null;
+    internal static string Verb(bool dev) => dev ? "HexDev" : "Hex";
 
-    /// <summary>Whether the entries are in the menu, every one of them.</summary>
-    public static bool Installed
+    internal static bool Installed(RegistryKey user, string exe, string verb) =>
+        Places.All(place => OwnsCommand(user, $@"{place.Shell}\{verb}", Command(exe, place.Argument)));
+
+    internal static void Set(RegistryKey user, string exe, string verb, string title, bool enabled)
     {
-        get
+        foreach ((string shell, string argument) in Places)
         {
-            if (!OperatingSystem.IsWindows())
-                return false;
-            try
+            string path = $@"{shell}\{verb}";
+            string command = Command(exe, argument);
+            if (!enabled)
             {
-                foreach ((string under, _) in Places)
-                {
-                    using RegistryKey? command = Registry.CurrentUser.OpenSubKey(under + @"\command");
-                    if (command is null)
-                        return false;
-                }
-
-                return true;
+                if (OwnsCommand(user, path, command))
+                    user.DeleteSubKeyTree(path, throwOnMissingSubKey: false);
+                continue;
             }
-            catch (Exception)
-            {
-                return false;
-            }
+
+            using RegistryKey? existing = user.OpenSubKey(path);
+            if (existing is not null && !OwnsCommand(user, path, command))
+                throw new IOException("Another Hex installation owns the Explorer menu entry.");
+        }
+
+        if (!enabled)
+            return;
+
+        foreach ((string shell, string argument) in Places)
+        {
+            using RegistryKey entry = user.CreateSubKey($@"{shell}\{verb}");
+            entry.SetValue("", title);
+            entry.SetValue("Icon", $"\"{exe}\",0");
+            using RegistryKey command = entry.CreateSubKey("command");
+            command.SetValue("", Command(exe, argument));
         }
     }
 
-    /// <summary>Puts the entries in or takes them out. What went wrong when it didn't, null when it did.</summary>
-    public static string? Set(bool on)
-    {
-        if (!OperatingSystem.IsWindows() || Environment.ProcessPath is not { } exe)
-            return "the Explorer menu is only a thing on Windows";
-        try
-        {
-            if (on)
-                Install(exe);
-            else
-                Uninstall();
-            return null;
-        }
-        catch (Exception problem)
-        {
-            return problem.Message;
-        }
-    }
+    internal static string Command(string exe, string argument = "%1") => $"\"{exe}\" \"{argument}\"";
 
-    [SupportedOSPlatform("windows")]
-    private static void Install(string exe)
+    internal static bool OwnsCommand(RegistryKey user, string key, string command)
     {
-        foreach ((string under, string path) in Places)
-        {
-            using RegistryKey verb = Registry.CurrentUser.CreateSubKey(under);
-            verb.SetValue(null, HexText.Get("settings_catalog.explorer_menu_verb"));
-            verb.SetValue("Icon", $"\"{exe}\",0");
-            using RegistryKey command = verb.CreateSubKey("command");
-            command.SetValue(null, $"\"{exe}\" \"{path}\"");
-        }
-    }
-
-    [SupportedOSPlatform("windows")]
-    private static void Uninstall()
-    {
-        foreach ((string under, _) in Places)
-            Registry.CurrentUser.DeleteSubKeyTree(under, throwOnMissingSubKey: false);
+        using RegistryKey? registered = user.OpenSubKey($@"{key}\command");
+        return registered?.GetValue("") is string value && value.Equals(command, StringComparison.OrdinalIgnoreCase);
     }
 }

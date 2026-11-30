@@ -51,7 +51,7 @@ public static partial class HexIdentity
 
     /// <summary>The id Windows knows a mode by, a Debug or nightly build's its own.</summary>
     public static string AppIdOf(HexMode mode) =>
-        (mode == HexMode.Dusk ? "bogzxo.Hex.Dusk" : "bogzxo.Hex.Dawn") + (BuildSuffix.Length > 0 ? "." + BuildSuffix : string.Empty);
+        HexAppId.ForMode(mode == HexMode.Dusk, BuildSuffix);
 
     /// <summary>
     /// The id a mode's windows go by on Linux, X11's WM_CLASS and Wayland's app id (hex-dawn, hex-dusk), the desktop
