@@ -165,6 +165,7 @@ internal sealed partial class DawnScene
         if (HexModules.IsEnabled(HexModuleId.Agentic))
             commands.DeclareSubmenu("Agents/data", "agent_data", Said("agent_data.title"), "database", "folder", "usage", "clean");
         commands.DeclareSubmenu("Help/developer", "developer", Said("menus.developer"), "tools");
+        AddFramePacingCommand();
     }
 
     /// <summary>
