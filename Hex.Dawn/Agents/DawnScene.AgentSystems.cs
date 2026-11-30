@@ -51,6 +51,7 @@ internal sealed partial class DawnScene
 
         /// <summary>The height it's drawn at, easing towards its rows', below zero before it's first known.</summary>
         public float Shown { get; set; } = -1.0f;
+        public bool Folding { get; set; }
         public List<Action<float>> Refresh { get; } = [];
         public long Made { get; set; } = NOT_DRAWN;
         public bool Open { get; set; } = true;
@@ -85,7 +86,7 @@ internal sealed partial class DawnScene
     /// panel's made again. Read off the layout it was a frame or two behind, the list over the chat sized for what had
     /// been and the chat under it jumping as it caught up.
     /// </summary>
-    private static float SystemsTall(SystemsPanel? panel) => panel is null ? 0.0f : panel.Shown >= 0.0f ? panel.Shown : SystemsRowsTall(panel);
+    private static float SystemsTall(SystemsPanel? panel) => panel is null ? 0.0f : panel.Shown >= 0.0f ? MathF.Round(panel.Shown) : SystemsRowsTall(panel);
 
     /// <summary>
     /// Every frame, the panel's height eased a step towards its rows', a fifth of a second or so to get there, at once
@@ -101,11 +102,14 @@ internal sealed partial class DawnScene
             ? wanted
             : panel.Shown + (wanted - panel.Shown) * (1.0f - MathF.Exp(-dt * 5.0f / time));
         bool moving = MathF.Abs(shown - wanted) >= 0.5f;
-        panel.Shown = MathF.Round(shown);
-        if (MathF.Abs(panel.Holder.Size.Y - panel.Shown) >= 0.5f)
-            panel.Holder.Size = new Vector2(0, panel.Shown);
-        if (moving && panel.Holder.Visible)
+        panel.Shown = shown;
+        float layoutHeight = MathF.Round(shown);
+        if (MathF.Abs(panel.Holder.Size.Y - layoutHeight) >= 0.5f)
+            panel.Holder.Size = new Vector2(0, layoutHeight);
+        if (moving && panel.Holder.Visible && (panel.Folding || Horizon.Core.WindowManager.LegacyFramePacing))
             Engine.WindowManager.RequestSmooth();
+        else if (!moving && systemsSettle == 0 && panel.Made != NOT_DRAWN)
+            panel.Folding = false;
         return moving;
     }
 
@@ -135,6 +139,7 @@ internal sealed partial class DawnScene
     private void SystemsFolded(SystemsPanel panel)
     {
         panel.Made = NOT_DRAWN;
+        panel.Folding = true;
         systemsSettle = 3;
         Engine.WindowManager.NoteChange();
     }

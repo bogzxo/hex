@@ -415,7 +415,8 @@ internal sealed partial class DawnScene
                 if (member)
                     continue;
                 if (!fresh && !still)
-                    SlideRowIn(row, 0.0f, entry.Kind == HexAgentEntryKind.User ? 16.0f : 0.0f);
+                    SlideRowIn(row, fromX: entry.Kind == HexAgentEntryKind.User ? 16.0f : 0.0f,
+                        decorative: entry.Kind != HexAgentEntryKind.User);
             }
         }
         finally
@@ -547,7 +548,7 @@ internal sealed partial class DawnScene
             agentsTyping = agentsRows.Add(MakeTypingDots());
             BounceDots(agentsTyping);
             if (!still)
-                SlideRowIn(agentsTyping);
+                SlideRowIn(agentsTyping, decorative: true);
         }
         else if (!chat.Running && agentsTyping is not null)
         {
@@ -567,7 +568,7 @@ internal sealed partial class DawnScene
         {
             agentsWaitingRow = agentsRows.Add(MakeWaitingRow(chat));
             if (!still)
-                SlideRowIn(agentsWaitingRow);
+                SlideRowIn(agentsWaitingRow, decorative: true);
         }
         else if (!chat.RunGoing && agentsWaitingRow is not null)
         {

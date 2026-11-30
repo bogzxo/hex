@@ -16,12 +16,15 @@ internal sealed partial class DawnScene
     private float AgentsMotion(float seconds) => HexMotion.Duration(seconds, settings.UiAnimation);
 
     /// <summary>A row sliding up into its place and fading in, the delay for a few coming at once one after another.</summary>
-    private void SlideRowIn(UIComponent row, float delay = 0.0f, float fromX = 0.0f)
+    private void SlideRowIn(UIComponent row, float delay = 0.0f, float fromX = 0.0f, bool decorative = false)
     {
         float time = AgentsMotion(AGENTS_SLIDE);
         if (time <= 0.0f)
             return;
-        row.SlideIn(new Vector2(fromX * 0.5f, -6.0f), time, AgentsMotion(delay), Easing.OutCubic);
+        if (decorative && !Horizon.Core.WindowManager.LegacyFramePacing)
+            row.FadeIn(time * 0.6f, AgentsMotion(delay)).UseStreamingCadence();
+        else
+            row.SlideIn(new Vector2(fromX * 0.5f, -6.0f), time, AgentsMotion(delay), Easing.OutCubic);
     }
 
     /// <summary>A row that just changed (a tool that finished) swelling a touch and settling back.</summary>
@@ -31,7 +34,7 @@ internal sealed partial class DawnScene
         if (time <= 0.0f)
             return;
         row.VisualScale = new Vector2(0.995f, 0.995f);
-        row.TweenScale(1.0f, time).SetEasing(Easing.OutCubic);
+        row.TweenScale(1.0f, time).SetEasing(Easing.OutCubic).UseStreamingCadence();
     }
 
     /// <summary>A button coming into sight with a pop, Stop as an agent starts.</summary>
