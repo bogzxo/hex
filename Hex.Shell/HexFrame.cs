@@ -46,7 +46,7 @@ internal sealed class HexFrame
     private readonly UICompositor compositor;
     private readonly HexLightEffects lightEffects = new();
     private HexHorizon? horizon;
-    private bool wantedBackdropAlpha;
+    private static bool wantedBackdropAlpha;
     private (bool Desired, bool Active, bool Popup) backdrop;
     private static WindowsBackdrop.Status reportedBackdrop;
 
@@ -99,7 +99,8 @@ internal sealed class HexFrame
 
         WindowsBackdrop.SetAcrylicLook(acrylicLook, GameEngine.Instance?.WindowManager.IsFocused == true);
         bool wantsAlpha = WindowsBackdrop.WantsAlpha;
-        if (wantsAlpha != wantedBackdropAlpha)
+        bool alphaChanged = wantsAlpha != wantedBackdropAlpha;
+        if (alphaChanged)
         {
             wantedBackdropAlpha = wantsAlpha;
             GameEngine.Instance?.Graphics.RequestSwapchainRecreate();
@@ -113,7 +114,7 @@ internal sealed class HexFrame
         }
 
         var next = (WindowsBackdrop.Desired, WindowsBackdrop.Active, AcrylicPopup(acrylicLook).HasValue);
-        if (next == backdrop)
+        if (!alphaChanged && next == backdrop)
             return false;
 
         backdrop = next;
