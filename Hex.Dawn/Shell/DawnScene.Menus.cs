@@ -1,6 +1,7 @@
 using System.Numerics;
 
 using Hex.Core.Modules;
+using Hex.Shell;
 
 using Horizon.Engine;
 using Horizon.HIDL.Runtime;
@@ -19,6 +20,21 @@ namespace Hex.Dawn;
 // somebody wants them is Keys.
 internal sealed partial class DawnScene
 {
+    private void AddInterfaceSoundsCommand()
+    {
+        MenuItem sounds = commands.Add("View/appearance", "Toggle Interface Sounds", ToggleInterfaceSounds, icon: "unmute");
+        sounds.PaletteOnly = true;
+        sounds.IsChecked = () => HexAcoustics.Enabled;
+    }
+
+    private void ToggleInterfaceSounds()
+    {
+        HexAcoustics.Enabled = !HexAcoustics.Enabled;
+        if (HexAcoustics.Enabled)
+            HexAcoustics.Play(HexAcousticKind.Detent);
+        Say(HexAcoustics.Enabled ? "Interface sounds enabled." : "Interface sounds muted.");
+    }
+
     private void WireToolbar()
     {
         layout.Get<Button>("play_button").OnPressed = RunOrPlay;

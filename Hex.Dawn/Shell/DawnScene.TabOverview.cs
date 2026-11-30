@@ -193,8 +193,6 @@ internal sealed partial class DawnScene
             CloseTimeMachine();
         if (textDialog is { IsOpen: true })
             textDialog.Close();
-        if (IsActivityPopoverOpen)
-            CloseActivityPopover();
 
         tabOverviewFocusBefore = compositor.Focus;
         tabOverviewOpen = true;

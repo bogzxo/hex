@@ -251,58 +251,6 @@ public sealed class AppleIsmsTests
         Assert.Equal("42", explicitNum.CopyText);
     }
 
-    /* HexActivityPill geometry, motion and zero-allocation percentage formatting */
-
-    [Fact]
-    public void Activity_pill_keeps_the_idle_slot_for_short_long_and_hovered_labels()
-    {
-        var title = new Horizon.UI.Components.TitleBar();
-        var pill = title.Add(new HexActivityPill());
-        title.LeadingAccessory = pill;
-        var bar = new Horizon.UI.UIRect(Vector2.Zero, new Vector2(760.0f, 40.0f));
-
-        title.ArrangeTree(bar);
-        var idle = pill.Bounds;
-        Assert.False(pill.Visible);
-        Assert.True(idle.Width > 0.0f);
-
-        foreach (string label in new[] { "Agent working", new string('A', 150) })
-        {
-            pill.SetState(active: true, succeeded: false, failed: false, attention: false, progress: 0.5f,
-                label, detail: string.Empty, accent: Vector4.One, hasGlass: false, glass: null);
-            title.ArrangeTree(bar);
-            Assert.Equal(idle, pill.Bounds);
-        }
-
-        // Layout does not get a different desired size from a paint-only hover change.
-        typeof(Horizon.UI.Components.UIComponent).GetProperty(nameof(pill.IsHovered))!.SetValue(pill, true);
-        title.ArrangeTree(bar);
-        Assert.Equal(idle, pill.Bounds);
-    }
-
-    [Fact]
-    public void Activity_spinner_phase_keeps_time_over_skipped_frames_and_wraps()
-    {
-        Assert.Equal(0.0f, HexActivityPill.SpinnerPhase(0.0));
-        Assert.Equal(3.6f, HexActivityPill.SpinnerPhase(1.0), 5);
-        Assert.Equal(0.12f, HexActivityPill.SpinnerPhase(1.0 + 1.0 / 30.0) - HexActivityPill.SpinnerPhase(1.0), 5);
-        Assert.Equal(3.6f, HexActivityPill.SpinnerPhase(1.0 + 100 * Math.Tau / 3.6), 5);
-    }
-
-    [Fact]
-    public void ActivityPillFormatsCachedPercentagesWithoutAllocating()
-    {
-        string first = HexActivityPill.FormatPercent(0.65f);
-        string second = HexActivityPill.FormatPercent(0.65f);
-        Assert.Equal("65%", first);
-        Assert.Same(first, second);
-
-        Assert.Equal("0%", HexActivityPill.FormatPercent(0.0f));
-        Assert.Equal("100%", HexActivityPill.FormatPercent(1.0f));
-        Assert.Equal("100%", HexActivityPill.FormatPercent(1.5f));
-        Assert.Equal(string.Empty, HexActivityPill.FormatPercent(-1.0f));
-        Assert.Equal(string.Empty, HexActivityPill.FormatPercent(float.NaN));
-    }
 
     /* Safari Tab Overview filtering & responsive column count */
 
@@ -616,7 +564,7 @@ public sealed class AppleIsmsTests
     public void OverlayExitSpringsSettleCleanlyAndSnapInstantlyWhenMotionDisabled()
     {
         // Verify exit spring curves matching TimeMachine (1 -> 0.94), QuickNote (1 -> 0.88 + diagonal (+24,-24)),
-        // LookUp (1 -> 0.94), and ActivityPopover (1 -> 0.96 + +4px rise).
+        // and LookUp (1 -> 0.94).
         var scale = new UISpring(1.0f);
         var opacity = new UISpring(1.0f);
         var offset = new UISpring2D(Vector2.Zero);
