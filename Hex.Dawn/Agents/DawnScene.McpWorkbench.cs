@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
+using Horizon.Core;
 using Horizon.HIDL.Runtime;
 
 namespace Hex.Dawn;
@@ -57,14 +58,16 @@ internal sealed partial class DawnScene
             "Read Hex's settings, one by its key with what it does, or all of them (optionally narrowed by a word).",
             McpSchema.Object([
                 ("key", McpSchema.String("A setting's key, like minimap or tab_size.")),
-                ("find", McpSchema.String("Only settings whose key or title contains this."))]), ReadOnly: true),
+                ("find", McpSchema.String("Only settings whose key or title contains this.")),
+                ("section", McpSchema.String("Read from the editor or terminal section."))]), ReadOnly: true),
             SettingsGet),
 
         new(new McpTool("hex_settings_set", "Change a setting",
             "Change one of Hex's settings by its key, the way its row in the settings window would. Kept in the user's settings file.",
             McpSchema.Object([
                 ("key", McpSchema.String("The setting's key.")),
-                ("value", McpSchema.Any("The value, a boolean, number or string as the setting is."))], "key", "value")),
+                ("value", McpSchema.Any("The value, as required by the setting.")),
+                ("section", McpSchema.String("Change the editor or terminal setting."))], "key", "value")),
             SettingsSet),
 
         new(new McpTool("hex_haptics", "Read haptic feedback counters",
@@ -271,18 +274,111 @@ internal sealed partial class DawnScene
         BooleanValue flag => flag.Value ? "true" : "false",
         NumberValue number => number.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
         StringValue text => JsonValue.Create(text.Value).ToJsonString(),
+        ObjectValue made => HexJson.FromHidl(made)?.ToJsonString() ?? "{}",
         _ => value.ToString() ?? string.Empty
     };
+
+    private static bool McpAppearanceKey(string key) => key is
+        "theme" or "theme_mode" or "material" or "motion" or "decorative_effects" or "effect_typing_sparks"
+        or "hdr" or "hdr_simulate" or "reduce_on_battery" or "preset" or "presets" or "ui_animation";
+
+    private HexAppearanceState ResolveMcpAppearance() => HexAppearanceState.Resolve(settings, HexAppearanceEnvironment.Current(
+        ThemeAppearance?.IsDark, OsReduceTransparency, OsIncreaseContrast, OsReduceMotion, WindowManager.DisplayColor,
+        Engine.WindowManager.IsFocused, WindowManager.DisplayTiming.RefreshHz, terminals.Settings.ThemeChoice));
+
+    private static string? AppearanceRenameNote(string key) => AppearanceMigration.RenamedTo(key) is { } to
+        ? $"The setting '{key}' was renamed. Use {to}."
+        : null;
+
+    private static string[]? AppearanceChoices(string key) => key switch
+    {
+        "theme_mode" => ["system", "light", "dark"],
+        "material" => ["solid", "glass", "acrylic"],
+        "motion" => ["system", "reduced"],
+        "hdr" => ["auto", "off"],
+        _ => null
+    };
+
+    private bool SetMcpAppearance(string key, IRuntimeValue value)
+    {
+        switch (key, value)
+        {
+            case ("editor_skin", StringValue named) when Horizon.UI.Skinning.UISkins.Find(named.Value) is not null:
+                UseEditorSkin(named.Value, null, save: true);
+                return true;
+            case ("editor_skin", StringValue named):
+                // The old MCP row also took the title of a skin and theme from its choices.
+                var editor = new EditorSource(this, all: true);
+                if (editor.Settings.First(row => row.Key == key).Choices?.Contains(named.Value) != true)
+                    return false;
+                editor.Set(key, value);
+                return true;
+            case ("editor_theme", StringValue named):
+                if (Horizon.UI.Skinning.UISkins.Find(settings.EditorSkin)?.Has(named.Value) != true)
+                    return false;
+                UseEditorSkin(settings.EditorSkin, named.Value, save: true);
+                return true;
+            case ("look", StringValue picked):
+                settings.Preset = picked.Value;
+                break;
+            case ("looks", ObjectValue saved):
+                var converted = new Dictionary<string, IRuntimeValue>(StringComparer.Ordinal) { ["looks"] = saved };
+                AppearanceMigration.MapWorkspace(converted, settings);
+                settings.TryApply("presets", converted["presets"]);
+                break;
+            default:
+                IRuntimeValue? current = settings.ValueOf(key);
+                if (current is null || current.GetType() != value.GetType() ||
+                    AppearanceChoices(key) is { } choices && value is StringValue selected && !choices.Contains(selected.Value))
+                    return false;
+
+                if (settings.IsOverridden(key))
+                    settings.SetUser(key, value);
+                else
+                    settings.TryApply(key, value);
+                break;
+        }
+
+        SaveSettings();
+        return true;
+    }
 
     private IEnumerable<McpToolResult?> SettingsGet(JsonObject arguments)
     {
         var said = new StringBuilder();
-        string? key = arguments.String("key"), find = arguments.String("find");
+        string? key = arguments.String("key"), find = arguments.String("find"), section = arguments.String("section");
+        if (section is null or SettingsSections.EDITOR)
+        {
+            if (key == "appearance_now")
+            {
+                yield return McpToolResult.Text(ResolveMcpAppearance().Describe());
+                yield break;
+            }
+
+            if (key is not null && (McpAppearanceKey(key) || AppearanceRenameNote(key) is not null))
+            {
+                string? note = AppearanceRenameNote(key);
+                yield return McpToolResult.Text($"{key} = {McpValue(settings.ValueOf(key))}" + (note is null ? "" : $"\n{note}"));
+                yield break;
+            }
+
+            if (key is null)
+            {
+                if (find is null || "appearance_now".Contains(find, StringComparison.OrdinalIgnoreCase))
+                    said.AppendLine($"appearance_now = {ResolveMcpAppearance().Describe()}");
+                foreach (string name in settings.EditorValues().Keys.Where(McpAppearanceKey))
+                    if (find is null || name.Contains(find, StringComparison.OrdinalIgnoreCase))
+                        said.AppendLine($"{name} = {McpValue(settings.ValueOf(name))}");
+            }
+        }
+
         foreach (ISettingsSource source in McpSettingsSources())
         {
+            if (section is not null && source.Section != section)
+                continue;
             foreach (UISetting setting in source.Settings)
             {
-                if (setting.ButtonsOnly)
+                if (setting.ButtonsOnly || source.Section == SettingsSections.EDITOR && McpAppearanceKey(setting.Key))
                     continue;
 
                 if (key is not null)
@@ -311,6 +407,31 @@ internal sealed partial class DawnScene
     private IEnumerable<McpToolResult?> SettingsSet(JsonObject arguments)
     {
         string key = arguments.String("key") ?? string.Empty;
+        string? section = arguments.String("section");
+        string? rename = section is null or SettingsSections.EDITOR ? AppearanceRenameNote(key) : null;
+        if (section is null or SettingsSections.EDITOR)
+        {
+            if (key == "appearance_now")
+            {
+                yield return McpToolResult.Error("appearance_now is read-only.");
+                yield break;
+            }
+
+            if (McpAppearanceKey(key) || key is "editor_skin" or "editor_theme" or "look" or "looks")
+            {
+                IRuntimeValue value = HexJson.ToHidl(arguments["value"]);
+                if (!SetMcpAppearance(key, value))
+                {
+                    yield return McpToolResult.Error(AppearanceChoices(key) is { } choices
+                        ? $"{key} is one of {string.Join(", ", choices)}." : $"That value is not valid for {key}.");
+                    yield break;
+                }
+
+                yield return McpToolResult.Text($"{key} = {McpValue(settings.ValueOf(key))} now." + (rename is null ? "" : $"\n{rename}"));
+                yield break;
+            }
+        }
+
         if (key == "mcp_server")
         {
             yield return McpToolResult.Error("mcp_server is the door you came in by, it's only changed by hand.");
@@ -347,7 +468,8 @@ internal sealed partial class DawnScene
 
         foreach (ISettingsSource source in McpSettingsSources())
         {
-            if (source.Settings.FirstOrDefault(setting => setting.Key == key && !setting.ButtonsOnly) is not { } setting)
+            if (section is not null && source.Section != section ||
+                source.Settings.FirstOrDefault(setting => setting.Key == key && !setting.ButtonsOnly) is not { } setting)
                 continue;
 
             JsonNode? given = arguments["value"];
@@ -374,7 +496,7 @@ internal sealed partial class DawnScene
             source.Set(key, value);
             settingsView?.Refresh();
             yield return null;
-            yield return McpToolResult.Text($"{key} = {McpValue(source.Get(key))} now.");
+            yield return McpToolResult.Text($"{key} = {McpValue(source.Get(key))} now." + (rename is null ? "" : $"\n{rename}"));
             yield break;
         }
 
