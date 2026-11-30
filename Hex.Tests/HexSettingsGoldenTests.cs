@@ -40,6 +40,8 @@ public class HexSettingsGoldenTests
         ["render_upscaler"] = Text("fsr1"),
         ["render_composition"] = Text("whole_frame"),
         ["effects"] = Text("subtle"),
+        ["haptics"] = Text("all"),
+        ["frame_rate"] = Text("60"),
         ["render_whitespace"] = Text("all"),
         ["cursor_style"] = Text("block"),
         ["rulers"] = Text("80, 120, abc, 80"),

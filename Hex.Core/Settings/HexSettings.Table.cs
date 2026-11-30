@@ -140,6 +140,7 @@ internal sealed partial class HexSettings
         Choice("text_smoothing", settings => settings.TextSmoothing, (settings, value) => settings.TextSmoothing = value, "auto", "subpixel", "grayscale"),
         Choice("render_composition", settings => settings.RenderComposition, (settings, value) => settings.RenderComposition = value, "native_ui", "whole_frame"),
         .. HdrRows,
+        .. NativeRows,
         Choice("effects", settings => settings.Effects, (settings, value) => settings.Effects = value, "none", "subtle", "all"),
         Flag("effect_sparks", settings => settings.EffectSparks, (settings, value) => settings.EffectSparks = value),
         Flag("effect_motion", settings => settings.EffectMotion, (settings, value) => settings.EffectMotion = value),
@@ -340,6 +341,33 @@ internal sealed partial class HexSettings
 
     // Keys a file may have that are no row: where the extensions' settings were before they had a section of their own
     private static readonly string[] onceKeys = ["extension_settings"];
+
+    /// <summary>
+    /// A setting's value now, by its row, for a reader with no case of its own for the key (the settings window, MCP's
+    /// hex_settings_get). Null for a key that is no row.
+    /// </summary>
+    public IRuntimeValue? ValueOf(string key)
+    {
+        if (RowOf(key) is not { } row)
+            return null;
+
+        var written = new HIDLObject();
+        row.Write(this, written);
+        return written.ToValue().Properties.GetValueOrDefault(key);
+    }
+
+    /// <summary>
+    /// Sets a setting by its row, read as a file's value would be (a choice it doesn't know, or a value of the wrong kind,
+    /// is left as it was). False for a key that is no row. Saving is the caller's.
+    /// </summary>
+    public bool TryApply(string key, IRuntimeValue value)
+    {
+        if (RowOf(key) is not { } row)
+            return false;
+
+        row.Read(this, new Dictionary<string, IRuntimeValue>(StringComparer.Ordinal) { [key] = value });
+        return true;
+    }
 
     /// <summary>Whether a key of the editor's section is one Hex reads, now or once. Anything else in a file is somebody else's and is kept.</summary>
     internal static bool IsKnown(string key) => RowOf(key) is not null || Array.IndexOf(onceKeys, key) >= 0;

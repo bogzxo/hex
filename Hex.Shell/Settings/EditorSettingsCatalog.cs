@@ -75,6 +75,12 @@ public static class EditorSettingsCatalog
     /// <summary>The key of the folders Link's synced files leave out the operating system's own files for.</summary>
     public const string LINK_SYSTEM_FILE_FOLDERS = "link_system_file_folders";
 
+    /// <summary>
+    /// The row that says whether the system lets Hex post notifications (PlatformNotifications.Permission), with a button
+    /// to the system's own settings for them. It keeps nothing of its own.
+    /// </summary>
+    public const string NOTIFY_PERMISSION = "notify_permission";
+
     public const string GIT_ENABLED = "git_enabled";
 
     public static bool RequiresGit(string key) => key != GIT_ENABLED && key.StartsWith("git_", StringComparison.Ordinal);
@@ -250,6 +256,7 @@ public static class EditorSettingsCatalog
             Keywords: "hdr edr battery power energy sdr"),
 
         new("low_latency", HexText.Get("settings_catalog.low_latency_title"), UIFormKind.Flag, HexText.Get("settings_catalog.low_latency_help"), LATENCY),
+        Choice("frame_rate", LATENCY, Hex.Core.HexSettings.FrameRates),
         // A note and nothing else: a row with no control and no buttons, its name and its sentence. It keeps nothing of its own
         new(PERFORMANCE_NOTE, HexText.Get("settings_catalog.performance_battery_note_title"), UIFormKind.Text, HexText.Get("settings_catalog.performance_battery_note_help"), LATENCY, ButtonsOnly: true),
 
@@ -257,6 +264,8 @@ public static class EditorSettingsCatalog
         new("ui_animation", HexText.Get("settings_catalog.ui_animation_title"), UIFormKind.Number, HexText.Get("settings_catalog.ui_animation_help"), INTERFACE, Least: 0.0f, Most: 3.0f, Step: 0.1f, Slider: true, Unit: "×"),
         new("scroll_speed", HexText.Get("settings_catalog.scroll_speed_title"), UIFormKind.Number, HexText.Get("settings_catalog.scroll_speed_help"), INTERFACE, Least: 0.25f, Most: 5.0f, Step: 0.25f, Slider: true, Unit: "×"),
         new("middle_scroll_speed", HexText.Get("settings_catalog.middle_scroll_speed_title"), UIFormKind.Number, HexText.Get("settings_catalog.middle_scroll_speed_help"), INTERFACE, Least: 0.25f, Most: 5.0f, Step: 0.25f, Slider: true, Unit: "×"),
+        new("macos_system_momentum", HexText.Get("settings_catalog.macos_system_momentum_title"), UIFormKind.Flag, HexText.Get("settings_catalog.macos_system_momentum_help"), INTERFACE),
+        Choice("haptics", INTERFACE, Hex.Core.HexSettings.HapticsChoices),
         new("caret_glide", HexText.Get("settings_catalog.caret_glide_title"), UIFormKind.Number, HexText.Get("settings_catalog.caret_glide_help"), CARET, Least: 0.0f, Most: 0.3f, Step: 0.005f, Slider: true, Unit: "s"),
 
         new("backdrop", HexText.Get("settings_catalog.backdrop_title"), UIFormKind.Flag, HexText.Get("settings_catalog.backdrop_help"), BACKDROP),
@@ -282,6 +291,7 @@ public static class EditorSettingsCatalog
         new("minimap", HexText.Get("settings_catalog.minimap_title"), UIFormKind.Flag, HexText.Get("settings_catalog.minimap_help"), TEXT),
         new("spell_check", HexText.Get("spelling.title"), UIFormKind.Flag, HexText.Get("spelling.help"), CODE),
         new("spell_check_language", HexText.Get("spelling.language"), UIFormKind.Text, HexText.Get("spelling.language_help"), CODE, Placeholder: HexText.Get("spelling.language_placeholder")),
+        new("spelling_system", HexText.Get("settings_catalog.spelling_system_title"), UIFormKind.Flag, HexText.Get("settings_catalog.spelling_system_help"), CODE),
         new("inlay_hints", HexText.Get("settings_catalog.inlay_hints_title"), UIFormKind.Flag, HexText.Get("settings_catalog.inlay_hints_help"), CODE),
         new("code_lens_references", HexText.Get("settings_catalog.code_lens_references_title"), UIFormKind.Flag, HexText.Get("settings_catalog.code_lens_references_help"), CODE),
         new("semantic_highlighting", HexText.Get("settings_catalog.semantic_highlighting_title"), UIFormKind.Flag, HexText.Get("settings_catalog.semantic_highlighting_help"), CODE),
@@ -291,6 +301,7 @@ public static class EditorSettingsCatalog
         new("reopen_last", HexText.Get("settings_catalog.reopen_last_title"), UIFormKind.Flag, HexText.Get("settings_catalog.reopen_last_help"), STARTUP),
         new("macos_native_menu", HexText.Get("settings_catalog.macos_native_menu_title"), UIFormKind.Flag, HexText.Get("settings_catalog.macos_native_menu_help"), INTERFACE),
         new("theme_follow_system", HexText.Get("settings_catalog.theme_follow_system_title"), UIFormKind.Flag, HexText.Get("settings_catalog.theme_follow_system_help"), INTERFACE),
+        new("taskbar_progress", HexText.Get("settings_catalog.taskbar_progress_title"), UIFormKind.Flag, HexText.Get("settings_catalog.taskbar_progress_help"), INTERFACE),
         new("persistent_process", HexText.Get("settings_catalog.persistent_process_title"), UIFormKind.Flag, HexText.Get("settings_catalog.persistent_process_help"), STARTUP),
         new("persistent_at_login", HexText.Get("settings_catalog.persistent_at_login_title"), UIFormKind.Flag, HexText.Get("settings_catalog.persistent_at_login_help"), STARTUP),
         new("trim_whitespace", HexText.Get("settings_catalog.trim_whitespace_title"), UIFormKind.Flag, HexText.Get("settings_catalog.trim_whitespace_help"), SAVE),
@@ -378,16 +389,21 @@ public static class EditorSettingsCatalog
 
         new("debugger_path", HexText.Get("settings_catalog.debugger_path_title"), UIFormKind.Text, HexText.Get("settings_catalog.debugger_path_help"), RUN, Placeholder: HexText.Get("settings_catalog.debugger_path_placeholder")),
         new("run_to_terminal", HexText.Get("settings_catalog.run_to_terminal_title"), UIFormKind.Flag, HexText.Get("settings_catalog.run_to_terminal_help"), RUN),
+        new("notify_task_finished", HexText.Get("settings_catalog.notify_task_finished_title"), UIFormKind.Flag, HexText.Get("settings_catalog.notify_task_finished_help"), RUN),
+        new(NOTIFY_PERMISSION, HexText.Get("settings_catalog.notify_permission_title"), UIFormKind.Text, HexText.Get("settings_catalog.notify_permission_help"), RUN,
+            Buttons: [HexText.Get("settings_catalog.notify_permission_button")], ButtonsOnly: true),
         new("mcp_server", HexText.Get("settings_catalog.mcp_server_title"), UIFormKind.Flag, HexText.Get("settings_catalog.mcp_server_help"), AGENTS),
         new("no_ai", HexText.Get("settings_catalog.no_ai_title"), UIFormKind.Flag, HexText.Get("settings_catalog.no_ai_help"), AGENTS),
         new("agents_resume_after_limit", HexText.Get("settings_catalog.agents_resume_after_limit_title"), UIFormKind.Flag, HexText.Get("settings_catalog.agents_resume_after_limit_help"), AGENTS),
         new("agents_auto_settle_seconds", HexText.Get("settings_catalog.agents_auto_settle_seconds_title"), UIFormKind.Whole, HexText.Get("settings_catalog.agents_auto_settle_seconds_help"), AGENTS, Least: 0.0f, Most: 3600.0f),
+        new("notify_agent_finished", HexText.Get("settings_catalog.notify_agent_finished_title"), UIFormKind.Flag, HexText.Get("settings_catalog.notify_agent_finished_help"), AGENTS),
         new("agent_data_folder", HexText.Get("settings_catalog.agent_data_folder_title"), UIFormKind.Text, HexText.Get("settings_catalog.agent_data_folder_help"), AGENTS, Placeholder: HexText.Get("settings_catalog.agent_data_folder_placeholder")),
         new("link", HexText.Get("settings_catalog.link_title"), UIFormKind.Flag, HexText.Get("settings_catalog.link_help"), LINK),
         new("link_port", HexText.Get("settings_catalog.link_port_title"), UIFormKind.Whole, HexText.Get("settings_catalog.link_port_help"), LINK, Least: 1024.0f, Most: 65535.0f),
         new("link_name", HexText.Get("settings_catalog.link_name_title"), UIFormKind.Text, HexText.Get("settings_catalog.link_name_help"), LINK, Placeholder: HexText.Get("settings_catalog.link_name_placeholder")),
         new("link_discoverable", HexText.Get("settings_catalog.link_discoverable_title"), UIFormKind.Flag, HexText.Get("settings_catalog.link_discoverable_help"), LINK),
         new("link_talk_open_on_message", HexText.Get("settings_catalog.link_talk_open_on_message_title"), UIFormKind.Flag, HexText.Get("settings_catalog.link_talk_open_on_message_help"), LINK),
+        new("link_pair_biometrics", HexText.Get("settings_catalog.link_pair_biometrics_title"), UIFormKind.Flag, HexText.Get("settings_catalog.link_pair_biometrics_help"), LINK),
         Choice("link_invite_rights", LINK, ["work_together", "use_agents"]),
 
         new(LINK_SYSTEM_FILE_FOLDERS, HexText.Get("settings_catalog.link_system_file_folders_title"), UIFormKind.List, HexText.Get("settings_catalog.link_system_file_folders_help"), LINK_SYNC,
@@ -450,6 +466,7 @@ public static class EditorSettingsCatalog
     private static string ParentOf(string key) => key switch
     {
         "auto_save_delay" => "auto_save",
+        "spelling_system" => "spell_check",
         "git_autofetch_interval" => "git_autofetch",
         "backdrop_wrap_margin" or "wrap_flow" => "backdrop_wrap",
         "discord_show_file" or "discord_show_workspace" or "discord_show_language_icon" or "discord_idle_minutes" or "discord_hide_globs" => "discord_presence",
@@ -525,6 +542,9 @@ public static class EditorSettingsCatalog
         ["middle_scroll_speed"] = new NumberValue(1.0f),
         ["caret_glide"] = new NumberValue(0.0f),
         ["low_latency"] = Values.Bool(false),
+        ["frame_rate"] = new StringValue("display"),
+        ["haptics"] = new StringValue("snaps"),
+        ["macos_system_momentum"] = Values.Bool(true),
         ["backdrop"] = Values.Bool(false),
         ["backdrop_terminal"] = Values.Bool(false),
         ["backdrop_image"] = new StringValue(string.Empty),
@@ -562,6 +582,7 @@ public static class EditorSettingsCatalog
         ["minimap"] = Values.Bool(true),
         ["spell_check"] = Values.Bool(false),
         ["spell_check_language"] = new StringValue(string.Empty),
+        ["spelling_system"] = Values.Bool(true),
         ["inlay_hints"] = Values.Bool(true),
         ["code_lens_references"] = Values.Bool(true),
         ["semantic_highlighting"] = Values.Bool(true),
@@ -577,6 +598,8 @@ public static class EditorSettingsCatalog
         ["git_line_length"] = new NumberValue(72.0f),
         ["debugger_path"] = new StringValue(string.Empty),
         ["run_to_terminal"] = Values.Bool(false),
+        ["notify_task_finished"] = Values.Bool(true),
+        ["notify_agent_finished"] = Values.Bool(true),
         ["mcp_server"] = Values.Bool(true),
         ["no_ai"] = Values.Bool(false),
         ["agents_resume_after_limit"] = Values.Bool(true),
@@ -587,10 +610,12 @@ public static class EditorSettingsCatalog
         ["link_name"] = new StringValue(string.Empty),
         ["link_discoverable"] = Values.Bool(true),
         ["link_talk_open_on_message"] = Values.Bool(true),
+        ["link_pair_biometrics"] = Values.Bool(true),
         ["link_invite_rights"] = new StringValue("work_together"),
         ["reopen_last"] = Values.Bool(false),
         ["macos_native_menu"] = Values.Bool(true),
         ["theme_follow_system"] = Values.Bool(Hex.Core.HexSettings.ThemeFollowSystemDefault(OperatingSystem.IsMacOS())),
+        ["taskbar_progress"] = Values.Bool(true),
         ["persistent_process"] = Values.Bool(false),
         ["persistent_at_login"] = Values.Bool(false),
         ["trim_whitespace"] = Values.Bool(true),

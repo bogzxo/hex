@@ -214,6 +214,69 @@ internal sealed partial class HexSettings
     ];
 
     /// <summary>
+    /// Which haptic pulses a trackpad gives: none, the snaps and detents (a split grip reaching its centre, a guide lining up),
+    /// or every one. The engine's PlatformHaptics.Policy follows it.
+    /// </summary>
+    public string Haptics = "snaps";
+
+    /// <summary>Allowed values for <see cref="Haptics"/>.</summary>
+    public static readonly string[] HapticsChoices = ["off", "snaps", "all"];
+
+    /// <summary>The engine's haptic policy for a <see cref="Haptics"/> value, the snaps for anything it doesn't know.</summary>
+    public static Horizon.Platform.HapticPolicy HapticPolicyOf(string value) => value switch
+    {
+        "off" => Horizon.Platform.HapticPolicy.Off,
+        "all" => Horizon.Platform.HapticPolicy.All,
+        _ => Horizon.Platform.HapticPolicy.Snaps
+    };
+
+    /// <summary>The most frames a second Hex draws: as many as the display shows, or held to 60 or 30.</summary>
+    public string FrameRate = "display";
+
+    /// <summary>Allowed values for <see cref="FrameRate"/>.</summary>
+    public static readonly string[] FrameRates = ["display", "60", "30"];
+
+    /// <summary>Whether a task or build finishing while Hex isn't the app in front posts a system notification.</summary>
+    public bool NotifyTaskFinished = true;
+
+    /// <summary>Whether an agent finishing or failing while Hex isn't the app in front posts a system notification.</summary>
+    public bool NotifyAgentFinished = true;
+
+    /// <summary>Whether approving a Link pairing that grants more than viewing asks for Touch ID or Windows Hello first, where there is one.</summary>
+    public bool LinkPairBiometrics = true;
+
+    /// <summary>On a Mac, whether a trackpad's flick keeps scrolling by the system's own momentum rather than Hex's glide.</summary>
+    public bool MacSystemMomentum = true;
+
+    /// <summary>Whether spelling is checked by the system's own spell checker where there is one, rather than Hex's word list.</summary>
+    public bool SpellingSystem = true;
+
+    /// <summary>On Windows, whether the taskbar button shows the progress of a running task or build.</summary>
+    public bool TaskbarProgress = true;
+
+    /// <summary>
+    /// Whether a key is one of the native work's settings above, which the settings window and MCP read and set through
+    /// their rows (<see cref="ValueOf"/>, <see cref="TryApply"/>) rather than a case of their own each.
+    /// </summary>
+    public static bool IsNativeKey(string key) => Array.IndexOf(NativeKeys, key) >= 0;
+
+    private static readonly string[] NativeKeys = [.. NativeRows.Select(row => row.Key)];
+
+    // The settings of the native work on a Mac and on Windows, declared here up front so the packages that read them
+    // share one file of settings (docs/macos-native-plan-2.md, docs/windows-native-plan.md)
+    private static HexSettingRow[] NativeRows =>
+    [
+        Choice("haptics", settings => settings.Haptics, (settings, value) => settings.Haptics = value, HapticsChoices),
+        Choice("frame_rate", settings => settings.FrameRate, (settings, value) => settings.FrameRate = value, FrameRates),
+        Flag("notify_task_finished", settings => settings.NotifyTaskFinished, (settings, value) => settings.NotifyTaskFinished = value),
+        Flag("notify_agent_finished", settings => settings.NotifyAgentFinished, (settings, value) => settings.NotifyAgentFinished = value),
+        Flag("link_pair_biometrics", settings => settings.LinkPairBiometrics, (settings, value) => settings.LinkPairBiometrics = value),
+        Flag("macos_system_momentum", settings => settings.MacSystemMomentum, (settings, value) => settings.MacSystemMomentum = value),
+        Flag("spelling_system", settings => settings.SpellingSystem, (settings, value) => settings.SpellingSystem = value),
+        Flag("taskbar_progress", settings => settings.TaskbarProgress, (settings, value) => settings.TaskbarProgress = value)
+    ];
+
+    /// <summary>
     /// Whether the effects that are on throw sparks, whether the caret glides, and whether the dialogs, menus, palette and
     /// side panels sit over a blur of what is behind them. New settings start in the Flat look; saved choices are read below.
     /// </summary>
