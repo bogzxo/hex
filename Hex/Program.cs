@@ -17,6 +17,7 @@ namespace Hex;
 /// </summary>
 internal static partial class Program
 {
+    [STAThread]
     public static int Main(string[] args)
     {
         // The roles with no window (HexRoles) touch no AppKit and no SDL video on the way, which is what keeps them off a Mac's
