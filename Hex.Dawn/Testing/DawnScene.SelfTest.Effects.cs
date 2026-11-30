@@ -16,18 +16,19 @@ internal sealed partial class DawnScene
     private void TestEffects(HexPointerScript test)
     {
         string file = Path.Combine(testFolder, "effects.txt");
-        string was = settings.Effects;
+        bool was = settings.DecorativeEffects, wasTypingSparks = settings.EffectTypingSparks;
+        string wasMaterial = settings.Material;
         float wasGlide = settings.CaretGlide;
         float wasAnimation = settings.UiAnimation;
-        bool wasSparks = settings.EffectSparks, wasMotion = settings.EffectMotion, wasGlass = settings.EffectGlass;
+        bool wasSparks = settings.EffectSparks;
 
         test.Run(() =>
         {
             File.WriteAllText(file, "sparks\n");
             Open(file);
-            settings.Effects = "none";
-            settings.EffectMotion = false;
-            settings.EffectGlass = false;
+            settings.DecorativeEffects = false;
+            settings.CaretGlide = 0;
+            settings.Material = "solid";
             ApplyEffects();
         });
         test.Settle(0.2f);
@@ -36,9 +37,9 @@ internal sealed partial class DawnScene
 
         test.Run(() =>
         {
-            settings.Effects = "subtle";
+            settings.DecorativeEffects = true;
+            settings.EffectTypingSparks = false;
             settings.EffectSparks = true;
-            settings.EffectMotion = true;
             settings.CaretGlide = Hex.Shell.EditorSettingsCatalog.CARET_GLIDE;
             settings.UiAnimation = 1.0f;
             ApplyEffects();
@@ -58,7 +59,7 @@ internal sealed partial class DawnScene
         test.Run(() =>
         {
             chrome.Dialog?.Close();
-            settings.EffectGlass = true;
+            settings.Material = "glass";
             ApplyEffects();
         });
         test.WaitFor(() => compositor.GlassDrawn.Panes > 0 && chrome.Dialog is null, 3.0f);
@@ -135,16 +136,16 @@ internal sealed partial class DawnScene
             test.WaitFor(() => SettingsWindow is null, 3.0f);
             test.Settle(0.3f);
         }
-        test.Run(() => settings.EffectGlass = false);
+        test.Run(() => settings.Material = "solid");
         test.Run(ApplyEffects);
         test.WaitFor(() => compositor.GlassDrawn.Panes == 0, 3.0f);
         test.Check("effects: and switched off on its own, the glass goes and the rest stays", () => left.Glass is null && code.CaretGlide > 0.0f && compositor.GlassDrawn.Panes == 0);
-        test.Run(() => settings.EffectGlass = true);
+        test.Run(() => settings.Material = "glass");
         test.Run(ApplyEffects);
 
         test.Run(() =>
         {
-            settings.Effects = "all";
+            settings.DecorativeEffects = settings.EffectTypingSparks = true;
             ApplyEffects();
             code.Focus();
         });
@@ -216,19 +217,20 @@ internal sealed partial class DawnScene
 
         test.Run(() =>
         {
-            settings.Effects = was;
+            settings.DecorativeEffects = was;
+            settings.EffectTypingSparks = wasTypingSparks;
             settings.EffectSparks = wasSparks;
-            settings.EffectMotion = wasMotion;
             settings.CaretGlide = wasGlide;
             settings.UiAnimation = wasAnimation;
-            settings.EffectGlass = wasGlass;
+            settings.Material = wasMaterial;
             ApplyEffects();
 
             // Closed without asking, it was typed into and a question about saving it sat over every part after this one
             CloseNow();
         });
         test.Settle(0.2f);
-        test.Check("effects: and put back nothing is left flying", () => was != "none" || sparks.Count == 0);
-        test.Check("effects: and the glass is as it was", () => wasGlass == (left.Glass is not null) && wasGlass == (compositor.PopupGlass is not null));
+        test.Check("effects: and put back nothing is left flying", () => was || sparks.Count == 0);
+        test.Check("effects: and the glass is as it was", () => (wasMaterial == "glass") == (left.Glass is not null) &&
+            (wasMaterial == "glass") == (compositor.PopupGlass is not null));
     }
 }

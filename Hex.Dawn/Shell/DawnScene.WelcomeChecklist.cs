@@ -28,7 +28,7 @@ internal sealed partial class DawnScene
     /// <summary>Whether a step of Getting started is done, by the thing itself or by having been seen to from the list.</summary>
     private bool GettingDone(string step) => Marked(step) || step switch
     {
-        "look" => !string.Equals(settings.Look, HexSettings.USUAL_LOOK, StringComparison.Ordinal),
+        "look" => !string.Equals(settings.Preset, HexSettings.USUAL_LOOK, StringComparison.Ordinal),
         "size" => settings.InterfaceSize != 1.0f,
         "agents" => AgentSystems().Any(system => StateOf(system) != AgentStates.Missing),
         "vs_keys" => settings.VisualStudioKeysChosen,
@@ -199,7 +199,7 @@ internal sealed partial class DawnScene
     {
         (string? key, string said, UIComponent control) = step switch
         {
-            "look" => ("look", Said("welcome.getting_look_about", ("look", HexLooks.Current(settings, terminals.Settings.Theme)?.Name ?? settings.Look)),
+            "look" => ("look", Said("welcome.getting_look_about", ("look", HexPresets.Current(settings, terminals.Settings.ThemeChoice, OperatingSystem.IsWindows())?.Name ?? settings.Preset)),
                 GettingAction(step, done ? "change" : "pick", () => OpenSettingAt("look"))),
             "size" => ("interface_size", Said("welcome.getting_size_about", ("size", DescribeSize(compositor.Scale))),
                 GettingAction(step, "change", () => OpenSettingAt("interface_size"))),

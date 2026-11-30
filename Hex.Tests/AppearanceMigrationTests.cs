@@ -188,29 +188,42 @@ public class AppearanceMigrationTests
         Assert.Equal(new StringValue("reduced"), editor["motion"]);
     }
 
-    [Fact]
-    public void Every_legacy_builtin_maps_to_the_same_choices()
+    [Theory]
+    [InlineData("solstice", "solstice", "dark", "solid", false, false)]
+    [InlineData("solstice_day", "solstice", "light", "solid", false, false)]
+    [InlineData("graphite", "graphite", "dark", "solid", false, false)]
+    [InlineData("acrylic", "fluent", "dark", "acrylic", false, false)]
+    [InlineData("acrylic_light", "fluent", "light", "acrylic", false, false)]
+    [InlineData("visual_studio", "visual_studio", "dark", "solid", false, false)]
+    [InlineData(null, "solstice", "dark", "glass", true, true)]
+    [InlineData(null, "solstice", "dark", "glass", true, false)]
+    [InlineData(null, "solstice", "dark", "solid", false, false)]
+    public void Legacy_builtin_appearance_maps_to_canonical_choices(string? legacyTheme, string family, string mode,
+        string material, bool glass, bool fluid)
     {
-        foreach (HexLook look in HexLooks.BuiltIn)
+        var values = new Dictionary<string, IRuntimeValue>
         {
-            var old = new HexSettings(null) { ThemeMode = "dark" };
-            HexLooks.Apply(look, old);
+            ["effect_glass"] = Values.Bool(glass),
+            ["effects"] = new StringValue("none"),
+            ["effect_motion"] = Values.Bool(glass),
+            ["caret_glide"] = new NumberValue(glass ? 0.075f : 0),
+            ["ui_animation"] = new NumberValue(1),
+            ["glass_blur"] = new NumberValue(fluid ? 10 : 40)
+        };
+        if (legacyTheme is not null)
+            values["editor_theme"] = new StringValue(legacyTheme);
 
-            var values = new Dictionary<string, IRuntimeValue>(look.Values, StringComparer.Ordinal);
-            AppearanceMigration.MapPreset(values);
-            var settings = new HexSettings(null) { ThemeMode = "dark" };
-            string? terminal = HexPresets.Apply(new HexLook(look.Name, values), settings);
-            var state = HexAppearanceState.Resolve(settings, Windows with { TerminalTheme = terminal ?? "solstice_dusk" });
-            Assert.Equal(old.EditorTheme, state.EditorTheme);
-            Assert.Equal(old.Material, state.Material);
-            Assert.Equal(old.EffectMotion ? old.CaretGlide : 0, state.CaretGlide);
-            Assert.Equal(old.DecorativeEffects, state.DecorativeEffects);
-            Assert.Equal(old.AnimationSpeed, state.AnimationSpeed);
-            Assert.Equal(old.CodeFont, settings.CodeFont);
-            Assert.Equal(old.CSharpColors, settings.CSharpColors);
-            Assert.Equal(old.VisualStudioKeys, settings.VisualStudioKeys);
-            Assert.DoesNotContain(values.Keys, key => AppearanceMigration.RenamedTo(key) is not null);
-        }
+        AppearanceMigration.MapPreset(values);
+        var settings = new HexSettings(null) { ThemeMode = "dark" };
+        HexPresets.Apply(new HexLook("Migrated", values), settings);
+
+        Assert.Equal(family, settings.Theme);
+        Assert.Equal(mode, settings.ThemeMode);
+        Assert.Equal(material, settings.Material);
+        Assert.False(settings.DecorativeEffects);
+        Assert.Equal(glass ? 0.075f : 0, settings.CaretGlide);
+        Assert.Equal(fluid ? 10 : 40, settings.GlassBlur);
+        Assert.DoesNotContain(values.Keys, key => AppearanceMigration.RenamedTo(key) is not null);
     }
 
     [Fact]

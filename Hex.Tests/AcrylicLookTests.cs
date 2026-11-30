@@ -14,14 +14,14 @@ public sealed class AcrylicLookTests
     [InlineData(false, "acrylic_light")]
     public void Acrylic_follows_the_system_mode_without_changing_its_saved_choice(bool dark, string expected)
     {
-        var settings = new HexSettings(null) { ThemeFollowSystem = true };
-        HexLooks.Apply(HexLooks.Acrylic, settings);
-        Assert.True(settings.ThemeFollowSystem);
+        var settings = new HexSettings(null) { ThemeMode = "system" };
+        HexPresets.Apply(HexPresets.All(settings, windows: true).Single(preset => preset.Name == HexPresets.WindowsAcrylic), settings);
+        Assert.Equal("system", settings.ThemeMode);
         Assert.Equal("acrylic", settings.EditorTheme);
-        Assert.Equal(expected, HexAppearance.ThemeFor(settings.ThemeFollowSystem, dark, settings.EditorSkin, settings.EditorTheme));
+        Assert.Equal(expected, HexAppearanceState.Resolve(settings, new HexAppearanceEnvironment(Windows: true, WindowsBuild: 22621, SystemDark: dark)).EditorTheme);
         Assert.Equal("acrylic", HexLooks.TerminalTheme(HexLooks.Acrylic));
         Assert.Equal("acrylic_light", HexLooks.TerminalTheme(HexLooks.AcrylicLight));
-        Assert.False(settings.EffectGlass);
+        Assert.Equal("acrylic", settings.Material);
     }
 
     [Theory]

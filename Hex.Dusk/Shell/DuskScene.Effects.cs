@@ -42,24 +42,6 @@ internal sealed partial class DuskScene
     private UIModule effectsModule => frame.EffectsModule;
     private Sparks sparks => frame.Sparks;
 
-    private string effects
-    {
-        get => shared.Effects;
-        set => shared.Effects = value;
-    }
-
-    private bool effectSparks
-    {
-        get => shared.EffectSparks;
-        set => shared.EffectSparks = value;
-    }
-
-    private bool effectGlass
-    {
-        get => shared.EffectGlass;
-        set => shared.EffectGlass = value;
-    }
-
     // How quickly Dusk's own UI moves, the motion's ui_animation, Dawn's too
     private float uiAnimation
     {

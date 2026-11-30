@@ -103,7 +103,7 @@ internal sealed partial class DuskScene
             ? HexText.Get("settings_page.restart_required_tip")
             : null;
         settingsView.Window.Color = compositor.Skin?.Palette.Raised;
-        settingsView.Window.Glass = effectGlass ? HexGlass.Window(popupGlass) : null;
+        settingsView.Window.Glass = Glassy ? HexGlass.Window(popupGlass) : null;
 
         chrome.Root.Add(settingsView.Window);
 

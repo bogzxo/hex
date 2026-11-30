@@ -36,10 +36,9 @@ public class HexUxTests
     {
         var settings = new HexSettings(null);
         Assert.Equal(HexSettings.USUAL_LOOK, HexLooks.Solstice.Name);
-        Assert.Equal(HexLooks.Solstice.Name, HexLooks.Current(settings, HexSettings.USUAL_TERMINAL_THEME)?.Name);
+        Assert.Equal(HexLooks.Solstice.Name, HexLooks.Current(settings, AppearanceMigration.Match)?.Name);
         Assert.Equal(HexSettings.USUAL_THEME, settings.EditorTheme);
-        Assert.False(settings.EffectGlass);
-        Assert.False(settings.EffectMotion);
+        Assert.Equal("solid", settings.Material);
         Assert.Equal(1, settings.UiAnimation);
         Assert.Equal(0, settings.CaretGlide);
         foreach (string key in HexLooks.Flat.Values.Keys)
@@ -73,10 +72,10 @@ public class HexUxTests
             original.CaretGlide = 0.08f;
             Assert.Null(original.Save());
             var restored = new HexSettings(path);
-            Assert.True(restored.EffectGlass && restored.EffectMotion);
+            Assert.Equal("glass", restored.Material);
             Assert.Equal(1.5f, restored.UiAnimation);
             Assert.Equal(0.08f, restored.CaretGlide);
-            Assert.Equal(HexLooks.FLUID, restored.Look);
+            Assert.Equal(HexLooks.FLUID, restored.Preset);
         }
         finally { Directory.Delete(folder, true); }
     }

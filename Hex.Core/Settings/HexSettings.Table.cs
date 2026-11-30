@@ -315,7 +315,7 @@ internal sealed partial class HexSettings
     public IRuntimeValue? ValueOf(string key)
     {
         if (RowOf(key) is not { } row)
-            return LegacyAppearanceValue(this, key);
+            return null;
 
         var written = new HIDLObject();
         row.Write(this, written);

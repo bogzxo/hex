@@ -24,6 +24,27 @@ internal static class AppearanceMigration
         ["looks"] = "presets"
     };
 
+    // 2026-11-30: Remove these MCP adapters after the first release with appearance version 2.
+    // The file migration must continue to recognise the same old keys.
+    public const string McpFollowSystem = "theme_follow_system";
+    public const string McpCaretMotion = "effect_motion";
+    public const string McpBatterySdr = "hdr_battery_sdr";
+
+    public static IRuntimeValue? McpValue(HexSettings settings, string key) => key switch
+    {
+        "editor_skin" => new StringValue(settings.EditorSkin),
+        "editor_theme" => new StringValue(settings.EditorTheme),
+        McpFollowSystem => Values.Bool(settings.ThemeMode == "system"),
+        "effect_glass" => Values.Bool(settings.Material == "glass"),
+        McpCaretMotion => Values.Bool(settings.CaretGlide > 0),
+        "effects" => new StringValue(!settings.DecorativeEffects ? "none" : settings.EffectTypingSparks ? "all" : "subtle"),
+        "hdr_mode" => new StringValue(settings.Hdr == "off" ? "off" : settings.HdrSimulate ? "on" : "auto"),
+        McpBatterySdr => Values.Bool(settings.ReduceOnBattery),
+        "look" => new StringValue(settings.Preset),
+        "looks" => settings.ValueOf("presets"),
+        _ => null
+    };
+
     public static string? RenamedTo(string key) => Renamed.GetValueOrDefault(key);
 
     public static bool HasLegacyValues(Dictionary<string, IRuntimeValue> editor) =>
@@ -60,7 +81,7 @@ internal static class AppearanceMigration
     public static void MapWorkspace(Dictionary<string, IRuntimeValue> values, HexSettings user)
     {
         if (values.GetValueOrDefault(VersionKey) is not NumberValue { Value: >= Version })
-            MapValues(values, user.EditorSkin, user.EditorTheme, user.ThemeFollowSystem, overlay: true);
+            MapValues(values, user.EditorSkin, user.EditorTheme, user.ThemeMode == "system", overlay: true);
     }
 
     public static void MapPreset(Dictionary<string, IRuntimeValue> values, bool followsSystem = false)

@@ -11,11 +11,15 @@ internal static class HexPresets
 
     private static readonly HexLook[] BuiltIn =
     [
-        FromLook(HexLooks.Solstice, mode: HexSettings.FollowsSystemByDefault ? "system" : "dark"),
-        FromLook(HexLooks.Fluid),
-        FromLook(HexLooks.Frosted),
-        FromLook(HexLooks.Acrylic, WindowsAcrylic, "system"),
-        FromLook(HexLooks.VisualStudio)
+        HexLooks.Solstice,
+        HexLooks.Fluid,
+        HexLooks.Frosted,
+        new(WindowsAcrylic, new Dictionary<string, IRuntimeValue>(HexLooks.Acrylic.Values, StringComparer.Ordinal)
+        {
+            ["theme_mode"] = new StringValue("system"),
+            [HexLooks.TERMINAL_THEME] = new StringValue(AppearanceMigration.Match)
+        }, BuiltIn: true),
+        HexLooks.VisualStudio
     ];
 
     private static readonly string[] Keys =
@@ -25,15 +29,6 @@ internal static class HexPresets
         "effect_caret_glow", "effect_spotlight", "effect_ripples", "effect_trail",
         "hdr", "hdr_headroom_cap", "frame_rate", "haptics", "scroll_speed", "middle_scroll_speed", "macos_system_momentum"
     ];
-
-    private static HexLook FromLook(HexLook look, string? name = null, string? mode = null)
-    {
-        var values = new Dictionary<string, IRuntimeValue>(look.Values, StringComparer.Ordinal);
-        AppearanceMigration.MapPreset(values);
-        if (mode is not null)
-            values["theme_mode"] = new StringValue(mode);
-        return new(name ?? look.Name, values, BuiltIn: true);
-    }
 
     public static List<HexLook> All(HexSettings settings, bool windows) =>
         [.. BuiltIn.Where(preset => windows || preset.Name != WindowsAcrylic),

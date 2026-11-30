@@ -32,41 +32,35 @@ public class HexAppearanceTests
     [Fact]
     public void Following_the_system_is_off_for_settings_that_are_never_kept_and_is_kept_when_set()
     {
-        Assert.Equal(HexSettings.FollowsSystemByDefault, new HexSettings(null).ThemeFollowSystem);
-        Assert.Equal(HexSettings.FollowsSystemByDefault, EditorSettingsCatalog.Usual.Single(usual => usual.Key == "theme_follow_system").Value is Horizon.HIDL.Runtime.BooleanValue { Value: true });
+        Assert.Equal(HexSettings.FollowsSystemByDefault, new HexSettings(null).ThemeMode == "system");
+        Assert.Equal(HexSettings.FollowsSystemByDefault, EditorSettingsCatalog.Usual.Single(usual => usual.Key == "theme_mode").Value is Horizon.HIDL.Runtime.StringValue { Value: "system" });
 
         string folder = Path.Combine(Path.GetTempPath(), "hex-appearance-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try
         {
             string file = Path.Combine(folder, "settings.hor");
-            var written = new HexSettings(file) { ThemeFollowSystem = true, EditorTheme = "graphite" };
+            var written = new HexSettings(file) { ThemeMode = "system", EditorTheme = "graphite" };
             Assert.Null(written.Save());
             Assert.DoesNotContain("theme_follow_system", File.ReadAllText(file));
             Assert.Equal(!HexSettings.FollowsSystemByDefault, File.ReadAllText(file).Contains("theme_mode"));
 
             var read = new HexSettings(file);
-            Assert.True(read.ThemeFollowSystem);
+            Assert.Equal("system", read.ThemeMode);
             Assert.Equal("graphite", read.EditorTheme);
 
             // turned off it reads as off from a file that exists, and is written only where off is not the default (a Mac, Windows 11)
-            read.ThemeFollowSystem = false;
+            read.ThemeMode = "dark";
             Assert.Null(read.Save());
             Assert.DoesNotContain("theme_follow_system", File.ReadAllText(file));
             Assert.Contains("theme_mode: \"dark\"", File.ReadAllText(file));
-            Assert.False(new HexSettings(file).ThemeFollowSystem);
+            Assert.Equal("dark", new HexSettings(file).ThemeMode);
         }
         finally
         {
             Directory.Delete(folder, true);
         }
     }
-
-    [Theory]
-    [InlineData(true, true)]
-    [InlineData(false, false)]
-    public void The_default_follows_the_system_only_where_the_system_is_followed_by_default(bool followedByDefault, bool follows) =>
-        Assert.Equal(follows, HexSettings.ThemeFollowSystemDefault(followedByDefault));
 
     [Theory]
     // only a system followed by default (a Mac, Windows 11), with a file that is there, that was not decided before
@@ -90,21 +84,21 @@ public class HexAppearanceTests
             section.Add("tab_size", 3.0f);
             File.WriteAllText(old, Horizon.UI.Components.SettingsSections.Write(old, (Horizon.UI.Components.SettingsSections.EDITOR, section)));
             HexSettings.PinFollowSystem(old);
-            Assert.False(new HexSettings(old).ThemeFollowSystem);
+            Assert.Equal("dark", new HexSettings(old).ThemeMode);
             Assert.DoesNotContain("theme_follow_system", File.ReadAllText(old));
             Assert.Equal(HexSettings.FollowsSystemByDefault, File.ReadAllText(old).Contains("theme_mode"));
 
             // decided once: following turned on later is kept and not pinned again
-            var on = new HexSettings(old) { ThemeFollowSystem = true };
+            var on = new HexSettings(old) { ThemeMode = "system" };
             Assert.Null(on.Save());
             HexSettings.PinFollowSystem(old);
-            Assert.True(new HexSettings(old).ThemeFollowSystem);
+            Assert.Equal("system", new HexSettings(old).ThemeMode);
 
             // no file: a new install, decided with the file still not there, and following on a Mac or Windows 11
             string fresh = Path.Combine(folder, "fresh.hor");
             HexSettings.PinFollowSystem(fresh);
             Assert.False(File.Exists(fresh));
-            Assert.Equal(HexSettings.FollowsSystemByDefault, new HexSettings(fresh).ThemeFollowSystem);
+            Assert.Equal(HexSettings.FollowsSystemByDefault, new HexSettings(fresh).ThemeMode == "system");
         }
         finally
         {

@@ -108,8 +108,7 @@ internal sealed partial class DawnScene : IHexLookOwner
 
     private void PickLook(HexLook look)
     {
-        // The legacy look fixtures still exercise the underlying theme variants.
-        HexLook preset = HexLookPicker.Available(this).FirstOrDefault(item => item.Name == look.Name) ?? HexLookPicker.FromLegacy(look);
+        HexLook preset = HexLookPicker.Available(this).FirstOrDefault(item => item.Name == look.Name) ?? look;
         HexLookPicker.Pick(this, preset, lookPicker);
     }
 

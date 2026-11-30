@@ -108,7 +108,7 @@ public static class EditorSettingsCatalog
     /// </summary>
     private static readonly Dictionary<string, string> formerly = new(StringComparer.Ordinal)
     {
-        ["effect_motion"] = "motion", ["caret_glide"] = "motion", ["ui_animation"] = "motion", ["scroll_speed"] = "motion", ["middle_scroll_speed"] = "motion",
+        ["caret_glide"] = "motion", ["ui_animation"] = "motion", ["scroll_speed"] = "motion", ["middle_scroll_speed"] = "motion",
         ["mcp_server"] = "run and debug", ["no_ai"] = "run and debug", ["agents_resume_after_limit"] = "run and debug", ["agents_auto_settle_seconds"] = "run and debug",
         ["link"] = "run and debug", ["link_port"] = "run and debug", ["link_name"] = "run and debug", ["link_discoverable"] = "run and debug", ["link_talk_open_on_message"] = "run and debug",
         ["format_on_type"] = "text", ["format_on_save"] = "files", ["trim_whitespace"] = "files", ["final_newline"] = "files", ["auto_save"] = "files", ["auto_save_delay"] = "files",
@@ -544,13 +544,8 @@ public static class EditorSettingsCatalog
         ["render_upscaler"] = new StringValue("cas"),
         ["render_sharpness"] = new NumberValue(0.0f),
         ["text_smoothing"] = new StringValue("auto"),
-        ["hdr_mode"] = new StringValue("auto"),
         ["hdr_headroom_cap"] = new NumberValue(2.5f),
-        ["hdr_battery_sdr"] = Values.Bool(true),
-        ["effects"] = new StringValue("none"),
-        ["effect_glass"] = Values.Bool(false),
         ["effect_sparks"] = Values.Bool(false),
-        ["effect_motion"] = Values.Bool(false),
         ["effect_caret_glow"] = Values.Bool(false),
         ["effect_spotlight"] = Values.Bool(false),
         ["effect_ripples"] = Values.Bool(false),
@@ -635,7 +630,6 @@ public static class EditorSettingsCatalog
         ["link_invite_rights"] = new StringValue("work_together"),
         ["reopen_last"] = Values.Bool(false),
         ["macos_native_menu"] = Values.Bool(true),
-        ["theme_follow_system"] = Values.Bool(Hex.Core.HexSettings.ThemeFollowSystemDefault(Hex.Core.HexSettings.FollowsSystemByDefault)),
         ["taskbar_progress"] = Values.Bool(true),
         ["persistent_process"] = Values.Bool(false),
         ["persistent_at_login"] = Values.Bool(false),

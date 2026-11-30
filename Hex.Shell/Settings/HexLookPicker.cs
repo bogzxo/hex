@@ -38,13 +38,6 @@ internal sealed class HexLookPicker : StackPanel
     internal static bool IsUnavailable(HexLook preset, IHexLookOwner owner) =>
         preset.BuiltIn && preset.Name == HexPresets.WindowsAcrylic && !SettingsPageTexts.CanUseAcrylic(owner.AppearanceEnvironment);
 
-    internal static HexLook FromLegacy(HexLook look)
-    {
-        var values = new Dictionary<string, IRuntimeValue>(look.Values, StringComparer.Ordinal);
-        AppearanceMigration.MapPreset(values);
-        return look with { Values = values };
-    }
-
     public static HexLookPicker AddTo(SettingsWindow view, IHexLookOwner owner)
     {
         var picker = new HexLookPicker(view.Page, owner);

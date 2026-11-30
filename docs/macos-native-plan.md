@@ -286,7 +286,7 @@ Filled in as packages land (what was built, how it was checked, and on which mac
   * Drag is native (`performWindowDragWithEvent:` with the press kept by an SDL watch), double-click zoom follows `AppleActionOnDoubleClick`, and full screen works.
   * The first build broke input: `setStyleMask:` rebuilt the frame view and reset `contentView.nextResponder`, which dropped SDL2's `Cocoa_WindowListener` (the mouse moves and releases) out of the responder chain. So clicks stayed held and nothing hovered. `MacWindowChrome.KeepSdlListening` puts it back and checks every tick.
   * Verified on this Mac with posted CGEvents, and by the person. `HORIZON_MAC_CHROME=off` turns the chrome off.
-* **P, appearance** (a4525a8, 593903e): `MacAppearance` (effectiveAppearance, controlAccentColor, and the change notifications) and the `theme_follow_system` setting.
+* **P, appearance** (a4525a8, 593903e): `MacAppearance` (effectiveAppearance, controlAccentColor, and the change notifications) and the original system appearance toggle.
   * The setting defaults on on a Mac and is not written into fresh files. Existing installs are pinned off once, by a marker file.
   * Themes can say `accent_color: system`.
   * Unit tests and the settings selftest (347/347) pass.

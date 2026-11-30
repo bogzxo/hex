@@ -326,19 +326,20 @@ internal sealed partial class DawnScene
                 break;
             case ("effect_glass", BooleanValue glass):
                 return SetMcpAppearance("material", new StringValue(glass.Value ? "glass" : "solid"));
-            case ("theme_follow_system", BooleanValue follow):
+            case (AppearanceMigration.McpFollowSystem, BooleanValue follow):
                 return SetMcpAppearance("theme_mode", new StringValue(follow.Value ? "system" : HexSettings.ModeOf(settings.EditorSkin, settings.EditorTheme)));
-            case ("hdr_battery_sdr", BooleanValue battery):
+            case (AppearanceMigration.McpBatterySdr, BooleanValue battery):
                 return SetMcpAppearance("reduce_on_battery", battery);
             case ("hdr_mode", StringValue { Value: "auto" or "on" or "off" } hdr):
                 settings.HdrSimulate = hdr.Value == "on";
                 return SetMcpAppearance("hdr", new StringValue(hdr.Value == "off" ? "off" : "auto"));
-            case ("effect_motion", BooleanValue motion):
-                settings.EffectMotion = motion.Value;
-                ApplyEffects();
-                break;
+            case (AppearanceMigration.McpCaretMotion, BooleanValue motion):
+                return SetMcpAppearance("caret_glide", new NumberValue(motion.Value
+                    ? (settings.CaretGlide > 0 ? settings.CaretGlide : EditorSettingsCatalog.CARET_GLIDE)
+                    : 0));
             case ("effects", StringValue { Value: "none" or "subtle" or "all" } effects):
-                settings.Effects = effects.Value;
+                settings.DecorativeEffects = effects.Value != "none";
+                settings.EffectTypingSparks = effects.Value == "all";
                 ApplyEffects();
                 break;
             default:
@@ -390,7 +391,7 @@ internal sealed partial class DawnScene
             if (key is not null && (McpAppearanceKey(key) || AppearanceRenameNote(key) is not null))
             {
                 string? note = AppearanceRenameNote(key);
-                yield return McpToolResult.Text($"{key} = {McpValue(settings.ValueOf(key))}" + (note is null ? "" : $"\n{note}"));
+                yield return McpToolResult.Text($"{key} = {McpValue(note is null ? settings.ValueOf(key) : AppearanceMigration.McpValue(settings, key))}" + (note is null ? "" : $"\n{note}"));
                 yield break;
             }
 

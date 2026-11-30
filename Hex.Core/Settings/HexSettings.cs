@@ -91,9 +91,6 @@ internal sealed partial class HexSettings
     /// <summary>Whether this system follows its own appearance unless told otherwise: a Mac, and Windows 11 (build 22000 on).</summary>
     public static bool FollowsSystemByDefault => OperatingSystem.IsMacOS() || OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
 
-    /// <summary>The default of following the system: on for a system that follows by default (<see cref="FollowsSystemByDefault"/>), off anywhere else.</summary>
-    public static bool ThemeFollowSystemDefault(bool follows) => follows;
-
     /// <summary>
     /// Whether following the system has to be written as off into a settings file: on a system that follows by default,
     /// for a file that is there, when it was not decided before (<paramref name="decided"/>, a marker kept beside the
@@ -171,9 +168,6 @@ internal sealed partial class HexSettings
 
     /// <summary>The share of each side drawn with a manual render scale, 25 to 100, and how hard CAS sharpens, 0 to 1.</summary>
     public float RenderScalePercent = 75.0f, RenderSharpness = 0.0f;
-
-    /// <summary>Allowed values for <see cref="HdrMode"/>.</summary>
-    public static readonly string[] HdrModes = ["auto", "on", "off"];
 
     /// <summary>The least and most <see cref="HdrHeadroomCap"/> goes to.</summary>
     public const float LEAST_HDR_HEADROOM_CAP = 1.0f, MOST_HDR_HEADROOM_CAP = 4.0f;

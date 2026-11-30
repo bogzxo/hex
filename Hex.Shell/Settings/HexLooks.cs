@@ -20,7 +20,7 @@ internal sealed record HexLook(string Name, IReadOnlyDictionary<string, IRuntime
 /// it at its rim), Frosted Glass (thicker, blurrier, quieter behind a lot of text), Flat (solid
 /// panels, nothing glows or glides) and Visual Studio (that editor's dark theme, square and flat, see
 /// HexLooks.VisualStudio), and the user saves their own from whatever the settings are at. The user's are kept in the
-/// editor's section as looks and the one picked last as look (HexSettings reads and writes both), so Dawn and Dusk pick
+/// editor's section as presets and the one picked last as preset, so Dawn and Dusk pick
 /// from the same list and a look saved in either is there in the other.
 /// <para>
 /// A look is matched against the settings as they are, so picking one and then dragging a slider leaves no look picked,
@@ -32,16 +32,8 @@ internal static partial class HexLooks
     /// <summary>The ones that come with Hex, by the names they're shown and kept under.</summary>
     public const string FLUID = "Fluid Glass", FROSTED = "Frosted Glass", FLAT = "Flat", VISUAL_STUDIO = "Visual Studio";
 
-    /// <summary>Every key of the editor's section a look sets, the glass, the effects and the motion.</summary>
-    public static readonly string[] Keys =
-    [
-        "effect_glass", "glass_blur", "glass_clarity", "glass_bend",
-        "effects", "effect_sparks", "effect_caret_glow", "effect_spotlight", "effect_ripples", "effect_trail",
-        "effect_motion", "ui_animation", "caret_glide"
-    ];
-
-    /// <summary>The themes, which a look the user saves takes along and the glass ones of Hex's leave be. Dusk's is the terminal section's theme.</summary>
-    public const string EDITOR_SKIN = "editor_skin", EDITOR_THEME = "editor_theme", TERMINAL_THEME = "terminal_theme";
+    /// <summary>The terminal section's theme, shared by both modes.</summary>
+    public const string TERMINAL_THEME = "terminal_theme";
 
     // How near two numbers have to be to be the same setting, a slider lands on whatever the pointer made of it
     private const float NEAR = 0.002f;
@@ -52,17 +44,18 @@ internal static partial class HexLooks
     /// </summary>
     public static readonly HexLook Fluid = new(FLUID, new Dictionary<string, IRuntimeValue>(StringComparer.Ordinal)
     {
-        ["effect_glass"] = Values.Bool(true),
+        ["material"] = new StringValue("glass"),
         ["glass_blur"] = new NumberValue(UIGlass.Clear.Blur),
         ["glass_clarity"] = new NumberValue(UIGlass.Clear.Clarity),
         ["glass_bend"] = new NumberValue(UIGlass.Clear.Bend),
-        ["effects"] = new StringValue("none"),
+        ["decorative_effects"] = Values.Bool(false),
+        ["effect_typing_sparks"] = Values.Bool(false),
         ["effect_sparks"] = Values.Bool(false),
         ["effect_caret_glow"] = Values.Bool(true),
         ["effect_spotlight"] = Values.Bool(false),
         ["effect_ripples"] = Values.Bool(false),
         ["effect_trail"] = Values.Bool(false),
-        ["effect_motion"] = Values.Bool(true),
+        ["motion"] = new StringValue("system"),
         ["ui_animation"] = new NumberValue(1.0f),
         ["caret_glide"] = new NumberValue(EditorSettingsCatalog.CARET_GLIDE)
     }, BuiltIn: true);
@@ -73,17 +66,18 @@ internal static partial class HexLooks
     /// </summary>
     public static readonly HexLook Frosted = new(FROSTED, new Dictionary<string, IRuntimeValue>(StringComparer.Ordinal)
     {
-        ["effect_glass"] = Values.Bool(true),
+        ["material"] = new StringValue("glass"),
         ["glass_blur"] = new NumberValue(HexGlass.FROSTED_BLUR),
         ["glass_clarity"] = new NumberValue(HexGlass.FROSTED_CLARITY),
         ["glass_bend"] = new NumberValue(HexGlass.FROSTED_BEND),
-        ["effects"] = new StringValue("none"),
+        ["decorative_effects"] = Values.Bool(false),
+        ["effect_typing_sparks"] = Values.Bool(false),
         ["effect_sparks"] = Values.Bool(false),
         ["effect_caret_glow"] = Values.Bool(true),
         ["effect_spotlight"] = Values.Bool(false),
         ["effect_ripples"] = Values.Bool(false),
         ["effect_trail"] = Values.Bool(false),
-        ["effect_motion"] = Values.Bool(true),
+        ["motion"] = new StringValue("system"),
         ["ui_animation"] = new NumberValue(1.0f),
         ["caret_glide"] = new NumberValue(EditorSettingsCatalog.CARET_GLIDE)
     }, BuiltIn: true);
@@ -94,14 +88,15 @@ internal static partial class HexLooks
     /// </summary>
     public static readonly HexLook Flat = new(FLAT, new Dictionary<string, IRuntimeValue>(StringComparer.Ordinal)
     {
-        ["effect_glass"] = Values.Bool(false),
-        ["effects"] = new StringValue("none"),
+        ["material"] = new StringValue("solid"),
+        ["decorative_effects"] = Values.Bool(false),
+        ["effect_typing_sparks"] = Values.Bool(false),
         ["effect_sparks"] = Values.Bool(false),
         ["effect_caret_glow"] = Values.Bool(false),
         ["effect_spotlight"] = Values.Bool(false),
         ["effect_ripples"] = Values.Bool(false),
         ["effect_trail"] = Values.Bool(false),
-        ["effect_motion"] = Values.Bool(false),
+        ["motion"] = new StringValue("system"),
         ["ui_animation"] = new NumberValue(1.0f),
         ["caret_glide"] = new NumberValue(0.0f)
     }, BuiltIn: true);
@@ -112,10 +107,9 @@ internal static partial class HexLooks
     /// <summary>The quiet neutral workspace, with shared colours in Dawn and Dusk.</summary>
     public static readonly HexLook Graphite = new("Graphite", new Dictionary<string, IRuntimeValue>(Flat.Values, StringComparer.Ordinal)
     {
-        [EDITOR_SKIN] = new StringValue("flat"),
-        [EDITOR_THEME] = new StringValue("graphite"),
+        ["theme"] = new StringValue("graphite"),
+        ["theme_mode"] = new StringValue("dark"),
         [TERMINAL_THEME] = new StringValue("graphite"),
-        ["effect_motion"] = Values.Bool(true),
         ["ui_animation"] = new NumberValue(1.0f)
     }, BuiltIn: true);
 
@@ -126,18 +120,18 @@ internal static partial class HexLooks
     /// </summary>
     public static readonly HexLook Solstice = new("Solstice", new Dictionary<string, IRuntimeValue>(Flat.Values, StringComparer.Ordinal)
     {
-        [EDITOR_SKIN] = new StringValue("flat"),
-        [EDITOR_THEME] = new StringValue("solstice"),
-        [TERMINAL_THEME] = new StringValue("solstice_dusk"),
+        ["theme"] = new StringValue("solstice"),
+        ["theme_mode"] = new StringValue(HexSettings.FollowsSystemByDefault ? "system" : "dark"),
+        [TERMINAL_THEME] = new StringValue(AppearanceMigration.Match),
         [CSHARP_COLORS] = new StringValue("resharper")
     }, BuiltIn: true);
 
     /// <summary>Solstice on paper, for a bright room.</summary>
     public static readonly HexLook SolsticeDay = new("Solstice Day", new Dictionary<string, IRuntimeValue>(Flat.Values, StringComparer.Ordinal)
     {
-        [EDITOR_SKIN] = new StringValue("flat"),
-        [EDITOR_THEME] = new StringValue("solstice_day"),
-        [TERMINAL_THEME] = new StringValue("solstice_day_dusk"),
+        ["theme"] = new StringValue("solstice"),
+        ["theme_mode"] = new StringValue("light"),
+        [TERMINAL_THEME] = new StringValue(AppearanceMigration.Match),
         [CSHARP_COLORS] = new StringValue("resharper")
     }, BuiltIn: true);
 
@@ -149,10 +143,10 @@ internal static partial class HexLooks
 
     private static HexLook MakeAcrylic(string name, string theme) => new(name, new Dictionary<string, IRuntimeValue>(Flat.Values, StringComparer.Ordinal)
     {
-        [EDITOR_SKIN] = new StringValue("flat"),
-        [EDITOR_THEME] = new StringValue(theme),
+        ["theme"] = new StringValue("fluent"),
+        ["theme_mode"] = new StringValue(theme == "acrylic_light" ? "light" : "dark"),
+        ["material"] = new StringValue("acrylic"),
         [TERMINAL_THEME] = new StringValue(theme),
-        ["effect_motion"] = Values.Bool(true),
         ["ui_animation"] = new NumberValue(0.75f)
     }, BuiltIn: true);
 
@@ -174,161 +168,39 @@ internal static partial class HexLooks
     public static bool Flush(Horizon.UI.Skinning.UISkin skin, bool glassy) =>
         skin.CornerRadius <= 0.0f || (!glassy && Flush(skin));
 
-    /// <summary>Hex's own and then the user's, in the order they were saved.</summary>
-    public static List<HexLook> All(HexSettings settings) =>
-        [.. BuiltIn, .. settings.Looks.Select(saved => new HexLook(saved.Name, LegacyPresetValues(saved.Values)))];
-
-    /// <summary>A look by its name, null for one there isn't.</summary>
-    public static HexLook? Find(HexSettings settings, string name) =>
-        All(settings).Find(look => look.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-
-    /// <summary>
-    /// The look the settings are in, the one picked last while it still says what they are, otherwise the first that does,
-    /// null for settings no look has (Custom).
-    /// </summary>
+    /// <summary>The selected preset, or the first preset that matches the current settings.</summary>
     public static HexLook? Current(HexSettings settings, string terminalTheme)
     {
-        if (terminalTheme == AppearanceMigration.Match)
-            terminalTheme = HexSettings.MatchingTerminalTheme(settings.EditorSkin, settings.EditorTheme);
-
-        List<HexLook> all = All(settings);
-        if (all.Find(look => look.Name == settings.Look) is { } picked && Matches(picked, settings, terminalTheme))
-            return picked;
-
-        return all.Find(look => Matches(look, settings, terminalTheme));
+        if (terminalTheme == HexSettings.MatchingTerminalTheme(settings.EditorSkin, settings.EditorTheme))
+            terminalTheme = AppearanceMigration.Match;
+        return HexPresets.Current(settings, terminalTheme, OperatingSystem.IsWindows())
+            ?? BuiltIn.FirstOrDefault(look => look.Values.All(pair => Same(Get(settings, pair.Key, terminalTheme), pair.Value)));
     }
 
-    /// <summary>Whether every value a look sets is what the settings have now.</summary>
-    public static bool Matches(HexLook look, HexSettings settings, string terminalTheme)
-    {
-        foreach (var (key, value) in look.Values)
-        {
-            if (!Same(Get(settings, key, terminalTheme), value))
-                return false;
-        }
+    /// <summary>Applies a preset's editor values.</summary>
+    public static void Apply(HexLook look, HexSettings settings) => HexPresets.Apply(look, settings);
 
-        return true;
-    }
+    /// <summary>The terminal theme a preset carries, or null to keep the current choice.</summary>
+    public static string? TerminalTheme(HexLook look) => GetTheme(look, TERMINAL_THEME);
 
-    /// <summary>
-    /// A look's values put into the settings, its themes as well (the editor's skin and theme into the settings, Dusk's
-    /// is the mode's to put in force, see <see cref="TerminalTheme"/>). When the look carries an editor theme of its own,
-    /// following the system appearance is turned off so an explicit pick is shown immediately instead of being overridden.
-    /// Nothing is kept or put on screen, that's the mode's.
-    /// </summary>
-    public static void Apply(HexLook look, HexSettings settings)
-    {
-        foreach (var (key, value) in look.Values)
-            Set(settings, key, value);
-        if (HasEditorTheme(look))
-        {
-            if (HexAppearance.IsAcrylicTheme(settings.EditorTheme))
-                settings.Material = "acrylic";
-            else
-                settings.ThemeFollowSystem = false;
-        }
-        settings.Look = look.Name;
-    }
+    private static string? GetTheme(HexLook look, string key) =>
+        look.Values.GetValueOrDefault(key) is StringValue { Value.Length: > 0 } named ? named.Value : null;
 
-    /// <summary>The theme a look has for Dusk, null for one that leaves it be.</summary>
-    public static string? TerminalTheme(HexLook look) =>
-        look.Values.TryGetValue(TERMINAL_THEME, out IRuntimeValue? theme) && theme is StringValue { Value.Length: > 0 } named ? named.Value : null;
+    /// <summary>Captures the current appearance and terminal theme.</summary>
+    public static Dictionary<string, IRuntimeValue> Capture(HexSettings settings, string terminalTheme) =>
+        HexPresets.Capture(settings, terminalTheme);
 
-    /// <summary>Whether a look changes the editor's skin or theme.</summary>
-    public static bool HasEditorTheme(HexLook look) => look.Values.ContainsKey(EDITOR_SKIN) || look.Values.ContainsKey(EDITOR_THEME);
-
-    /// <summary>Everything a look saved by the user keeps, as the settings and Dusk's theme have it now.</summary>
-    public static Dictionary<string, IRuntimeValue> Capture(HexSettings settings, string terminalTheme)
-    {
-        var values = new Dictionary<string, IRuntimeValue>(StringComparer.Ordinal);
-        foreach (string key in Keys)
-        {
-            if (Get(settings, key, terminalTheme) is { } value)
-                values[key] = value;
-        }
-
-        values[EDITOR_SKIN] = new StringValue(settings.EditorSkin);
-        values[EDITOR_THEME] = new StringValue(settings.EditorTheme);
-        if (terminalTheme.Length > 0)
-            values[TERMINAL_THEME] = new StringValue(terminalTheme);
-        return values;
-    }
-
-    /// <summary>
-    /// Keeps the settings as a look of the user's by a name, over the one of theirs by that name if there is one, and picks
-    /// it. False for a name that's empty or one of Hex's own, which aren't the user's to change.
-    /// </summary>
-    public static bool Save(HexSettings settings, string name, string terminalTheme)
-    {
-        name = name.Trim();
-        if (name.Length == 0 || BuiltIn.Any(look => look.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))
-            return false;
-
-        Dictionary<string, IRuntimeValue> values = Capture(settings, terminalTheme);
-        AppearanceMigration.MapPreset(values, settings.ThemeFollowSystem);
-        int at = settings.Looks.FindIndex(saved => saved.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-        if (at >= 0)
-            settings.Looks[at] = (settings.Looks[at].Name, values);
-        else
-            settings.Looks.Add((name, values));
-
-        settings.Look = at >= 0 ? settings.Looks[at].Name : name;
-        return true;
-    }
-
-    /// <summary>Forgets a look of the user's. False for one of Hex's own or one there isn't.</summary>
+    /// <summary>Deletes a saved preset by name.</summary>
     public static bool Delete(HexSettings settings, string name)
     {
-        int at = settings.Looks.FindIndex(saved => saved.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
-        if (at < 0)
+        int index = settings.Presets.FindIndex(saved => saved.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (index < 0)
             return false;
 
-        settings.Looks.RemoveAt(at);
-        if (settings.Look.Equals(name, StringComparison.OrdinalIgnoreCase))
-            settings.Look = string.Empty;
+        settings.Presets.RemoveAt(index);
+        if (settings.Preset.Equals(name, StringComparison.OrdinalIgnoreCase))
+            settings.Preset = string.Empty;
         return true;
-    }
-
-    /// <summary>A name for a new look that none of them has yet, My look, My look 2 and on.</summary>
-    public static string FreshName(HexSettings settings, string stem)
-    {
-        List<HexLook> all = All(settings);
-        string name = stem;
-        for (int n = 2; all.Any(look => look.Name.Equals(name, StringComparison.OrdinalIgnoreCase)); n++)
-            name = $"{stem} {n}";
-        return name;
-    }
-
-    // The old picker reads these keys to paint its previews. Presets always keep the new keys on disk.
-    internal static Dictionary<string, IRuntimeValue> LegacyPresetValues(IReadOnlyDictionary<string, IRuntimeValue> preset)
-    {
-        var legacy = new Dictionary<string, IRuntimeValue>(preset, StringComparer.Ordinal);
-        if (legacy.Remove("theme", out var theme) && theme is StringValue family)
-        {
-            var (skin, name) = HexSettings.SkinAndFamily(family.Value);
-            bool light = legacy.GetValueOrDefault("theme_mode") is StringValue { Value: "light" };
-            string variant = skin == HexSettings.USUAL_SKIN ? HexSettings.VariantOf(name, light) ?? name : name;
-            legacy[EDITOR_SKIN] = new StringValue(skin);
-            legacy[EDITOR_THEME] = new StringValue(variant);
-            if (legacy.GetValueOrDefault(TERMINAL_THEME) is StringValue { Value: AppearanceMigration.Match })
-                legacy[TERMINAL_THEME] = new StringValue(HexSettings.MatchingTerminalTheme(skin, variant));
-        }
-
-        legacy.Remove("theme_mode");
-        if (legacy.Remove("material", out var material))
-            legacy["effect_glass"] = Values.Bool(material is StringValue { Value: "glass" });
-        if (legacy.Remove("decorative_effects", out var effects))
-        {
-            bool typing = legacy.GetValueOrDefault("effect_typing_sparks") is BooleanValue { Value: true };
-            legacy["effects"] = new StringValue(effects is BooleanValue { Value: true } ? typing ? "all" : "subtle" : "none");
-        }
-
-        legacy.Remove("effect_typing_sparks");
-        if (legacy.Remove("motion", out var motion) && motion is StringValue { Value: "reduced" })
-            legacy["ui_animation"] = new NumberValue(0.0f);
-        if (legacy.GetValueOrDefault("caret_glide") is NumberValue glide)
-            legacy["effect_motion"] = Values.Bool(glide.Value > 0);
-        return legacy;
     }
 
     /// <summary>The glass a look makes for the popups, as its values say and the settings fill in, null for a look with the glass off.</summary>
@@ -336,7 +208,7 @@ internal static partial class HexLooks
     {
         float Number(string key, float otherwise) => look.Values.TryGetValue(key, out IRuntimeValue? value) && value is NumberValue number ? number.Value : otherwise;
 
-        bool on = look.Values.TryGetValue("effect_glass", out IRuntimeValue? glass) ? glass is BooleanValue { Value: true } : settings.EffectGlass;
+        bool on = (GetTheme(look, "material") ?? settings.Material) == "glass";
         if (!on)
             return null;
 
@@ -345,59 +217,8 @@ internal static partial class HexLooks
     }
 
     /// <summary>What a key of a look is in the settings now, Dusk's theme from what the mode says it is.</summary>
-    public static IRuntimeValue? Get(HexSettings settings, string key, string terminalTheme) => key switch
-    {
-        "effect_glass" => Values.Bool(settings.EffectGlass),
-        "glass_blur" => new NumberValue(settings.GlassBlur),
-        "glass_clarity" => new NumberValue(settings.GlassClarity),
-        "glass_bend" => new NumberValue(settings.GlassBend),
-        "effects" => new StringValue(settings.Effects),
-        "effect_sparks" => Values.Bool(settings.EffectSparks),
-        "effect_caret_glow" => Values.Bool(settings.EffectCaretGlow),
-        "effect_spotlight" => Values.Bool(settings.EffectSpotlight),
-        "effect_ripples" => Values.Bool(settings.EffectRipples),
-        "effect_trail" => Values.Bool(settings.EffectTrail),
-        "effect_motion" => Values.Bool(settings.EffectMotion),
-        "ui_animation" => new NumberValue(settings.UiAnimation),
-        "caret_glide" => new NumberValue(settings.CaretGlide),
-        CODE_FONT => new StringValue(settings.CodeFont),
-        CSHARP_COLORS => new StringValue(settings.CSharpColors),
-        VISUAL_STUDIO_KEYS => Values.Bool(settings.VisualStudioKeys),
-        EDITOR_SKIN => new StringValue(settings.EditorSkin),
-        EDITOR_THEME => new StringValue(settings.EditorTheme),
-        TERMINAL_THEME => new StringValue(terminalTheme),
-        _ => HexPresets.Allows(key) ? settings.ValueOf(key) : null
-    };
-
-    // A key of a look put into the settings, held to what each setting takes. Dusk's theme isn't the editor's section's
-    private static void Set(HexSettings settings, string key, IRuntimeValue value)
-    {
-        switch (key, value)
-        {
-            case ("effect_glass", BooleanValue on): settings.EffectGlass = on.Value; break;
-            case ("glass_blur", NumberValue blur): settings.GlassBlur = Math.Clamp(blur.Value, 0.0f, 64.0f); break;
-            case ("glass_clarity", NumberValue clarity): settings.GlassClarity = Math.Clamp(clarity.Value, 0.0f, 1.0f); break;
-            case ("glass_bend", NumberValue bend): settings.GlassBend = Math.Clamp(bend.Value, 0.0f, 24.0f); break;
-            case ("effects", StringValue { Value: "none" or "subtle" or "all" } effects): settings.Effects = effects.Value; break;
-            case ("effect_sparks", BooleanValue on): settings.EffectSparks = on.Value; break;
-            case ("effect_caret_glow", BooleanValue on): settings.EffectCaretGlow = on.Value; break;
-            case ("effect_spotlight", BooleanValue on): settings.EffectSpotlight = on.Value; break;
-            case ("effect_ripples", BooleanValue on): settings.EffectRipples = on.Value; break;
-            case ("effect_trail", BooleanValue on): settings.EffectTrail = on.Value; break;
-            case ("effect_motion", BooleanValue on): settings.EffectMotion = on.Value; break;
-            case ("ui_animation", NumberValue speed): settings.UiAnimation = Math.Clamp(speed.Value, 0.0f, 3.0f); break;
-            case ("caret_glide", NumberValue glide): settings.CaretGlide = Math.Clamp(glide.Value, 0.0f, 0.3f); break;
-            case (CODE_FONT, StringValue font): settings.CodeFont = font.Value; break;
-            case (CSHARP_COLORS, StringValue { Value: "resharper" or "visual_studio" or "skin" } colors): settings.CSharpColors = colors.Value; break;
-            case (VISUAL_STUDIO_KEYS, BooleanValue on): settings.VisualStudioKeys = on.Value; break;
-            case (EDITOR_SKIN, StringValue { Value.Length: > 0 } skin): settings.EditorSkin = skin.Value; break;
-            case (EDITOR_THEME, StringValue theme): settings.EditorTheme = theme.Value; break;
-            default:
-                if (HexPresets.Allows(key))
-                    settings.TryApply(key, value);
-                break;
-        }
-    }
+    public static IRuntimeValue? Get(HexSettings settings, string key, string terminalTheme) =>
+        key == TERMINAL_THEME ? new StringValue(terminalTheme) : settings.ValueOf(key);
 
     // Whether two values of a setting are the same one, numbers as near as a slider lands
     internal static bool Same(IRuntimeValue? a, IRuntimeValue? b) => (a, b) switch

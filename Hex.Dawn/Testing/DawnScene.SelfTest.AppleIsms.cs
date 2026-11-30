@@ -82,20 +82,20 @@ internal sealed partial class DawnScene
         }
 
         // Snapshot initial visual and workspace state for guaranteed restoration.
-        string lookBefore = settings.Look;
+        string lookBefore = settings.Preset;
         string skinBefore = settings.EditorSkin;
         string themeBefore = settings.EditorTheme;
-        bool glassBefore = settings.EffectGlass;
+        string materialBefore = settings.Material;
         float blurBefore = settings.GlassBlur;
         float clarityBefore = settings.GlassClarity;
         float bendBefore = settings.GlassBend;
-        string effectsBefore = settings.Effects;
+        bool effectsBefore = settings.DecorativeEffects;
+        bool typingSparksBefore = settings.EffectTypingSparks;
         bool sparksBefore = settings.EffectSparks;
         bool caretGlowBefore = settings.EffectCaretGlow;
         bool spotlightBefore = settings.EffectSpotlight;
         bool ripplesBefore = settings.EffectRipples;
         bool trailBefore = settings.EffectTrail;
-        bool motionBefore = settings.EffectMotion;
         float animationBefore = settings.UiAnimation;
         float glideBefore = settings.CaretGlide;
 
@@ -729,20 +729,20 @@ float4 SampleLiquidGlass(Texture2D backdrop, SamplerState linearClamp, float2 uv
             left.Show(initialLeftShown, instantly: true);
             treeDirty = true;
 
-            settings.Look = lookBefore;
+            settings.Preset = lookBefore;
             settings.EditorSkin = skinBefore;
             settings.EditorTheme = themeBefore;
-            settings.EffectGlass = glassBefore;
+            settings.Material = materialBefore;
             settings.GlassBlur = blurBefore;
             settings.GlassClarity = clarityBefore;
             settings.GlassBend = bendBefore;
-            settings.Effects = effectsBefore;
+            settings.DecorativeEffects = effectsBefore;
+            settings.EffectTypingSparks = typingSparksBefore;
             settings.EffectSparks = sparksBefore;
             settings.EffectCaretGlow = caretGlowBefore;
             settings.EffectSpotlight = spotlightBefore;
             settings.EffectRipples = ripplesBefore;
             settings.EffectTrail = trailBefore;
-            settings.EffectMotion = motionBefore;
             settings.UiAnimation = animationBefore;
             settings.CaretGlide = glideBefore;
             UseEditorSkin(skinBefore, themeBefore, save: false);

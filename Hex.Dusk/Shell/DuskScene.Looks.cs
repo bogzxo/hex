@@ -102,7 +102,7 @@ internal sealed partial class DuskScene : IHexLookOwner
 
     private void PickLook(HexLook look)
     {
-        HexLook preset = HexLookPicker.Available(this).FirstOrDefault(item => item.Name == look.Name) ?? HexLookPicker.FromLegacy(look);
+        HexLook preset = HexLookPicker.Available(this).FirstOrDefault(item => item.Name == look.Name) ?? look;
         HexLookPicker.Pick(this, preset, lookPicker);
     }
 

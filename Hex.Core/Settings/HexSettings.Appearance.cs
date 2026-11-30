@@ -50,11 +50,9 @@ internal sealed partial class HexSettings
     private NumberValue? appearanceVersion;
     private string? appearanceBackupSource;
     private string? legacyThemeVariant;
-    private bool? legacyCaretSwitch;
-    private float lastCaretGlide;
     public float AnimationSpeed = 1.0f;
 
-    // The old page and drawing code keep using these until the appearance controls are replaced.
+    // Parts of the selected theme used by the skin picker and palette tools.
     public string EditorSkin
     {
         get => SkinAndFamily(Theme).Skin;
@@ -84,48 +82,6 @@ internal sealed partial class HexSettings
         }
     }
 
-    public bool ThemeFollowSystem
-    {
-        get => ThemeMode == "system";
-        set => ThemeMode = value ? "system" : ModeOf(EditorSkin, EditorTheme);
-    }
-
-    public bool EffectGlass
-    {
-        get => Material == "glass";
-        set
-        {
-            if (value || Material == "glass")
-                Material = value ? "glass" : "solid";
-        }
-    }
-
-    public string Effects
-    {
-        get => !DecorativeEffects ? "none" : EffectTypingSparks ? "all" : "subtle";
-        set
-        {
-            DecorativeEffects = value != "none";
-            EffectTypingSparks = value == "all";
-        }
-    }
-
-    public bool EffectMotion
-    {
-        get => legacyCaretSwitch ?? CaretGlide > 0;
-        set
-        {
-            legacyCaretSwitch = value;
-            if (!value)
-            {
-                lastCaretGlide = CaretGlide;
-                CaretGlide = 0;
-            }
-            else if (CaretGlide == 0)
-                CaretGlide = lastCaretGlide;
-        }
-    }
-
     public float UiAnimation
     {
         get => Motion == "reduced" ? 0.0f : AnimationSpeed;
@@ -135,30 +91,6 @@ internal sealed partial class HexSettings
             AnimationSpeed = value == 0 ? 1.0f : Math.Clamp(value, 0.25f, 3.0f);
         }
     }
-
-    public string HdrMode
-    {
-        get => Hdr == "off" ? "off" : HdrSimulate ? "on" : "auto";
-        set
-        {
-            Hdr = value == "off" ? "off" : "auto";
-            HdrSimulate = value == "on";
-        }
-    }
-
-    public bool HdrBatterySdr
-    {
-        get => ReduceOnBattery;
-        set => ReduceOnBattery = value;
-    }
-
-    public string Look
-    {
-        get => Preset;
-        set => Preset = value;
-    }
-
-    public List<(string Name, Dictionary<string, IRuntimeValue> Values)> Looks => Presets;
 
     public static (string Skin, string Family) SkinAndFamily(string theme)
     {
@@ -195,21 +127,6 @@ internal sealed partial class HexSettings
         "solstice_day" => "solstice_day_dusk",
         "" => USUAL_TERMINAL_THEME,
         _ => variant
-    };
-
-    public static IRuntimeValue? LegacyAppearanceValue(HexSettings settings, string key) => key switch
-    {
-        "editor_skin" => new StringValue(settings.EditorSkin),
-        "editor_theme" => new StringValue(settings.EditorTheme),
-        "theme_follow_system" => Values.Bool(settings.ThemeFollowSystem),
-        "effect_glass" => Values.Bool(settings.EffectGlass),
-        "effect_motion" => Values.Bool(settings.EffectMotion),
-        "effects" => new StringValue(settings.Effects),
-        "hdr_mode" => new StringValue(settings.HdrMode),
-        "hdr_battery_sdr" => Values.Bool(settings.HdrBatterySdr),
-        "look" => new StringValue(settings.Look),
-        "looks" => PresetObject(settings.Presets).ToValue(),
-        _ => null
     };
 
     private static HIDLObject PresetObject(IEnumerable<(string Name, Dictionary<string, IRuntimeValue> Values)> saved)
