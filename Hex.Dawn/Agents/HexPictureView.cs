@@ -47,6 +47,7 @@ internal sealed class HexPictureView : UIComponent
 
     /// <summary>Whether the HDR inspector bar is expanded (auto-opened for .hdr/.exr, opt-in toggle for SDR images).</summary>
     public bool HdrInspectorOpen { get; set; }
+    public string? DisplayHeadroomLabel { get; set; }
 
     /// <summary>How big it's drawn, a pixel of it to so many of the screen's, 0 for fitted to the room.</summary>
     public float Zoom { get; private set; }
@@ -493,7 +494,7 @@ internal sealed class HexPictureView : UIComponent
     private void PaintInspectorTogglePill(UIDrawList list)
     {
         UISkin skin = list.Skin;
-        const string label = "HDR Inspect";
+        string label = DisplayHeadroomLabel ?? "HDR Inspect";
         float textW = skin.Font.Measure(label, PILL_TEXT_SCALE, markup: false).X;
         float width = textW + 20.0f;
         float right = Bounds.Max.X - PILL_MARGIN;
@@ -631,8 +632,8 @@ internal sealed class HexPictureView : UIComponent
 
         const string leftFull = "SDR 1.0×";
         const string leftCompact = "SDR";
-        string rightFull = string.Create(CultureInfo.InvariantCulture, $"EDR {Inspector.DisplayHeadroom:0.0}×");
-        const string rightCompact = "EDR";
+        string rightFull = DisplayHeadroomLabel ?? string.Create(CultureInfo.InvariantCulture, $"EDR {Inspector.DisplayHeadroom:0.0}×");
+        string rightCompact = DisplayHeadroomLabel ?? "EDR";
 
         float leftFullW = list.Skin.Font.Measure(leftFull, PILL_TEXT_SCALE, markup: false).X + 14.0f;
         float leftCompactW = list.Skin.Font.Measure(leftCompact, PILL_TEXT_SCALE, markup: false).X + 12.0f;

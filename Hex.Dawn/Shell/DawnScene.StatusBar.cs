@@ -81,6 +81,9 @@ internal sealed partial class DawnScene
 
         // How much is selected, first of the right side so it grows out into the gap. After Ln and Col it pushed them and
         // everything before them a hundred pixels to the left as a selection was made and back again as it went
+        if (OperatingSystem.IsMacOS())
+            macEdrItem = statusBar.Add(string.Empty, right: true);
+
         selectionItem = statusBar.Add(string.Empty, right: true);
         selectionItem.IsVisible = Code;
 
