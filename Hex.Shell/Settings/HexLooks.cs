@@ -14,7 +14,7 @@ namespace Hex.Shell;
 internal sealed record HexLook(string Name, IReadOnlyDictionary<string, IRuntimeValue> Values, bool BuiltIn = false);
 
 /// <summary>
-/// Hex's looks, the profiles of how it's drawn. Seven come with it: Graphite (neutral surfaces and restrained motion),
+/// Hex's looks, the profiles of how it's drawn. They include Acrylic (system materials over a quiet palette), Graphite (neutral surfaces and restrained motion),
 /// Solstice and Solstice Day (Hex's own, flush, an accent a mode),
 /// Fluid Glass (clear glass that bends what is behind
 /// it at its rim), Frosted Glass (thicker, blurrier, quieter behind a lot of text), Flat (solid
@@ -141,8 +141,23 @@ internal static partial class HexLooks
         [CSHARP_COLORS] = new StringValue("resharper")
     }, BuiltIn: true);
 
+    /// <summary>The Windows material and its solid-palette fallback, shared by the editor and terminal.</summary>
+    public static readonly HexLook Acrylic = MakeAcrylic("Acrylic Dark", "acrylic");
+
+    /// <summary>The light palette of the Acrylic look.</summary>
+    public static readonly HexLook AcrylicLight = MakeAcrylic("Acrylic Light", "acrylic_light");
+
+    private static HexLook MakeAcrylic(string name, string theme) => new(name, new Dictionary<string, IRuntimeValue>(Flat.Values, StringComparer.Ordinal)
+    {
+        [EDITOR_SKIN] = new StringValue("flat"),
+        [EDITOR_THEME] = new StringValue(theme),
+        [TERMINAL_THEME] = new StringValue(theme),
+        ["effect_motion"] = Values.Bool(true),
+        ["ui_animation"] = new NumberValue(0.75f)
+    }, BuiltIn: true);
+
     /// <summary>The ones that come with Hex, in the order they're shown.</summary>
-    public static readonly HexLook[] BuiltIn = [Solstice, SolsticeDay, Graphite, Fluid, Frosted, Flat, VisualStudio];
+    public static readonly HexLook[] BuiltIn = [Solstice, SolsticeDay, Graphite, Acrylic, AcrylicLight, Fluid, Frosted, Flat, VisualStudio];
 
     /// <summary>
     /// Whether a skin's window is drawn flush, its panes against each other with no gaps between them and no round to
@@ -202,7 +217,7 @@ internal static partial class HexLooks
     {
         foreach (var (key, value) in look.Values)
             Set(settings, key, value);
-        if (HasEditorTheme(look))
+        if (HasEditorTheme(look) && !HexAppearance.IsAcrylicTheme(settings.EditorTheme))
             settings.ThemeFollowSystem = false;
         settings.Look = look.Name;
     }

@@ -17,6 +17,8 @@ internal static partial class HexAppearance
     /// <summary>The themes of the flat skin that are on paper. Every other theme of it is dark.</summary>
     private static readonly HashSet<string> Light = new(StringComparer.Ordinal) { "light", "solstice_day" };
 
+    internal static bool IsAcrylicTheme(string? theme) => theme is "acrylic" or "acrylic_light";
+
     /// <summary>
     /// The theme to draw the editor in. The person's own while they don't follow the system, in a skin without the pairs, or
     /// when it is the system's mode already. Otherwise its other half: Solstice and Graphite go to Solstice Day (and Solstice
@@ -26,6 +28,9 @@ internal static partial class HexAppearance
     {
         if (!followSystem || isDark is not bool dark || !string.Equals(skin, "flat", StringComparison.Ordinal) || userTheme.Length == 0)
             return userTheme;
+
+        if (IsAcrylicTheme(userTheme))
+            return dark ? "acrylic" : "acrylic_light";
 
         bool userIsLight = Light.Contains(userTheme);
         if (userIsLight != dark)
