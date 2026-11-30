@@ -102,13 +102,16 @@ internal sealed partial class HexSettings
     /// </summary>
     public static bool ThemeFollowNeedsPin(bool follows, bool fileExists, bool decided) => follows && fileExists && !decided;
 
-    /// <summary>Records a fresh install before it first creates a settings file.</summary>
+    /// <summary>Keeps the existing mode on older installs or records that a new install can follow the system.</summary>
     public static void PinFollowSystem(string path, string? old = null)
     {
-        if (!FollowsSystemByDefault || File.Exists(path) || old is not null && File.Exists(old))
+        if (!FollowsSystemByDefault || File.Exists(path + ".appearance"))
             return;
 
-        WriteAppearanceMarker(path);
+        if (File.Exists(path) || old is not null && File.Exists(old))
+            _ = new HexSettings(path, old, pinAppearance: true);
+        else
+            WriteAppearanceMarker(path);
     }
 
     private static void WriteAppearanceMarker(string path)
@@ -647,7 +650,8 @@ internal sealed partial class HexSettings
 
     /// <param name="path">Where it is kept, null for settings that are never read or written (the editor testing itself).</param>
     /// <param name="old">The file the editor's settings were in before they were a section of Hex's one, read when the section isn't there yet.</param>
-    public HexSettings(string? path, string? old = null)
+    /// <param name="pinAppearance">Whether this is the first startup check of an existing install.</param>
+    public HexSettings(string? path, string? old = null, bool pinAppearance = false)
     {
         this.path = path;
         if (path is null)
@@ -674,7 +678,7 @@ internal sealed partial class HexSettings
                 return;
 
             values ??= new Dictionary<string, IRuntimeValue>(StringComparer.Ordinal);
-            UpgradeAppearance(path, old, all, values);
+            UpgradeAppearance(path, old, all, values, pinAppearance);
 
             var byExtension = all is not null && all.ContainsKey(Horizon.UI.Components.SettingsSections.EDITOR)
                 ? Horizon.UI.Components.SettingsSections.Section(all, Horizon.UI.Components.SettingsSections.EXTENSIONS)
@@ -868,6 +872,8 @@ internal sealed partial class HexSettings
         // Only values that differ from their default. A setting the workspace overrides is written with the user value,
         // the workspace value never ends up in here
         var settings = new HIDLObject();
+        if (appearanceVersion is { } version)
+            settings.Add(AppearanceMigration.VersionKey, version);
         foreach (var (key, value) in EditorValues())
         {
             // The languages files were set to by hand are a folder's, never the user's
@@ -875,10 +881,7 @@ internal sealed partial class HexSettings
                 continue;
 
             IRuntimeValue? own = WorkspaceValues.ContainsKey(key) ? userValues.GetValueOrDefault(key) : value;
-            if (key == AppearanceMigration.VersionKey)
-                own = new NumberValue(Math.Max(AppearanceVersion, AppearanceMigration.Version));
-
-            if (own is not null && (!IsUsual(key, own) || key == AppearanceMigration.VersionKey || (key == "theme_mode" && userValues.ContainsKey(key))))
+            if (own is not null && (!IsUsual(key, own) || (key == "theme_mode" && userValues.ContainsKey(key))))
                 settings.Add(key, own);
         }
 

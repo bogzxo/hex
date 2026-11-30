@@ -32,8 +32,6 @@ internal static class HexPresets
         AppearanceMigration.MapPreset(values);
         if (mode is not null)
             values["theme_mode"] = new StringValue(mode);
-        if (values.ContainsKey("ui_animation"))
-            values.TryAdd("motion", new StringValue("system"));
         return new(name ?? look.Name, values, BuiltIn: true);
     }
 

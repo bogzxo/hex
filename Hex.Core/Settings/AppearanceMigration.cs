@@ -26,6 +26,9 @@ internal static class AppearanceMigration
 
     public static string? RenamedTo(string key) => Renamed.GetValueOrDefault(key);
 
+    public static bool HasLegacyValues(Dictionary<string, IRuntimeValue> editor) =>
+        editor.Keys.Any(Renamed.ContainsKey) || editor.GetValueOrDefault("ui_animation") is NumberValue { Value: 0 };
+
     private static readonly HashSet<string> BuiltInPresets = new(StringComparer.OrdinalIgnoreCase)
     {
         "Solstice", "Fluid Glass", "Frosted Glass", "Windows Acrylic", "Visual Studio"
@@ -38,8 +41,7 @@ internal static class AppearanceMigration
             return false;
 
         string? terminalTheme = terminal.GetValueOrDefault("theme") is StringValue named ? named.Value : null;
-        if (!pinFollowSystem && !editor.Keys.Any(Renamed.ContainsKey) &&
-            editor.GetValueOrDefault("ui_animation") is not NumberValue { Value: 0 } && terminalTheme is null or Match)
+        if (!pinFollowSystem && !HasLegacyValues(editor))
             return false;
 
         string skin = Text(editor, "editor_skin", HexSettings.USUAL_SKIN);
@@ -69,6 +71,9 @@ internal static class AppearanceMigration
         // The old preset picker pinned an explicit theme, except for the Fluent palettes.
         bool follows = followsSystem && hasTheme && skin == HexSettings.USUAL_SKIN && variant is "acrylic" or "acrylic_light";
         MapValues(values, skin, variant, follows, overlay: true);
+        if (values.GetValueOrDefault("ui_animation") is NumberValue)
+            values.TryAdd("motion", new StringValue("system"));
+
         if (hasTheme && values.GetValueOrDefault("terminal_theme") is StringValue terminal && MatchesTerminal(skin, variant, terminal.Value))
             values["terminal_theme"] = new StringValue(Match);
     }

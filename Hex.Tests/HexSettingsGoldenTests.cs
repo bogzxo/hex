@@ -117,8 +117,6 @@ public class HexSettingsGoldenTests
             // Keep the same fixture across platforms with different defaults.
             if (key == "theme_mode" && which != "changed")
                 value = Text("dark");
-            if (key == AppearanceMigration.VersionKey)
-                value = new NumberValue(AppearanceMigration.Version);
 
             if (key == API_KEY && !OperatingSystem.IsWindows() && !HexLinkSecrets.FileOnlyByEnvironment)
                 value = null;

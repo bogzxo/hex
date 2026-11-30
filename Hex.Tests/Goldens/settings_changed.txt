@@ -9,7 +9,6 @@ hdr_simulate = true
 reduce_on_battery = false
 preset = "Mine"
 presets = {     Mine: {         material: "glass",         glass_blur: 12     } }
-appearance_version = 2
 left_width = 0.37
 right_width = 0.37
 layers_height = 0.37

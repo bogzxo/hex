@@ -47,7 +47,7 @@ internal sealed partial class HexSettings
     public string Preset = USUAL_LOOK;
     public readonly List<(string Name, Dictionary<string, IRuntimeValue> Values)> Presets = [];
 
-    internal int AppearanceVersion = AppearanceMigration.Version;
+    private NumberValue? appearanceVersion;
     private string? appearanceBackupSource;
     private string? legacyThemeVariant;
     private bool? legacyCaretSwitch;
@@ -249,25 +249,22 @@ internal sealed partial class HexSettings
                     if (its is ObjectValue preset)
                         settings.Presets.Add((name, new Dictionary<string, IRuntimeValue>(preset.Properties, StringComparer.Ordinal)));
             },
-            (settings, written) => written.Add("presets", PresetObject(settings.Presets))),
-        Special(AppearanceMigration.VersionKey,
-            (settings, values) =>
-            {
-                if (values.GetValueOrDefault(AppearanceMigration.VersionKey) is NumberValue { Value: >= 0 and < int.MaxValue } version)
-                    settings.AppearanceVersion = (int)version.Value;
-            },
-            (settings, written) => written.Add(AppearanceMigration.VersionKey, (float)settings.AppearanceVersion))
+            (settings, written) => written.Add("presets", PresetObject(settings.Presets)))
     ];
     private void UpgradeAppearance(string path, string? old, Dictionary<string, IRuntimeValue>? all,
-        Dictionary<string, IRuntimeValue> editor)
+        Dictionary<string, IRuntimeValue> editor, bool pinAppearance)
     {
         Dictionary<string, IRuntimeValue> terminal = all is null ? [] : SettingsSections.Section(all, SettingsSections.TERMINAL);
         bool modernExists = File.Exists(path);
         string? original = modernExists ? path : old is not null && File.Exists(old) ? old : null;
-        bool pin = ThemeFollowNeedsPin(FollowsSystemByDefault, original is not null, File.Exists(path + ".appearance"));
+        bool pin = (pinAppearance || old is not null || AppearanceMigration.HasLegacyValues(editor)) &&
+            ThemeFollowNeedsPin(FollowsSystemByDefault, original is not null, File.Exists(path + ".appearance"));
         var terminalBefore = terminal.GetValueOrDefault("theme");
-        if (!AppearanceMigration.Migrate(editor, terminal, FollowsSystemByDefault, pin) || original is null ||
-            modernExists && all is null)
+        bool migrated = AppearanceMigration.Migrate(editor, terminal, FollowsSystemByDefault, pin);
+        if (editor.GetValueOrDefault(AppearanceMigration.VersionKey) is NumberValue { Value: >= AppearanceMigration.Version } version)
+            appearanceVersion = version;
+
+        if (!migrated || original is null || modernExists && all is null)
             return;
 
         appearanceBackupSource = original;

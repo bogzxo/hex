@@ -224,7 +224,8 @@ public class AppearanceMigrationTests
             Assert.True(AppearanceMigration.Migrate(values, [], followsByDefault: true, pinFollowSystem: false));
             var settings = new HexSettings(null);
             foreach (var (key, value) in values)
-                Assert.True(settings.TryApply(key, value), key);
+                if (key != AppearanceMigration.VersionKey)
+                    Assert.True(settings.TryApply(key, value), key);
             var state = HexAppearanceState.Resolve(settings, Windows with { SystemDark = dark, HdrDisplay = true });
             bool acrylic = HexAppearance.IsAcrylicTheme(theme);
 

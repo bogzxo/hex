@@ -336,7 +336,7 @@ internal sealed partial class HexSettings
     }
 
     /// <summary>Whether a key of the editor's section is one Hex reads, now or once. Anything else in a file is somebody else's and is kept.</summary>
-    internal static bool IsKnown(string key) => RowOf(key) is not null || AppearanceMigration.RenamedTo(key) is not null || Array.IndexOf(onceKeys, key) >= 0;
+    internal static bool IsKnown(string key) => RowOf(key) is not null || key == AppearanceMigration.VersionKey || AppearanceMigration.RenamedTo(key) is not null || Array.IndexOf(onceKeys, key) >= 0;
 
     /* The kinds of row there are many of */
 

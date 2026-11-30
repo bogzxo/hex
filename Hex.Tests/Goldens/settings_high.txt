@@ -9,7 +9,6 @@ hdr_simulate = false
 reduce_on_battery = true
 preset = "not a choice"
 presets = {}
-appearance_version = 2
 left_width = 1000000
 right_width = 1000000
 layers_height = 1000000
