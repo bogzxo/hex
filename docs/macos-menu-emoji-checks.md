@@ -20,11 +20,19 @@ mkdir "$check_dir/project"
 
 Use the default maximized window. Expect 122 of 122 checks to pass, including the tall menu staying inside the window, scrolling with the wheel, and selecting its last row. The self-test injects wheel notches. The Horizon unit test covers fractional macOS scroll deltas at 2× scale.
 
-## Emoji screenshot
+## Grapheme editing and emoji screenshot
+
+Run the Horizon grapheme, system font and LSP tests on the Mac. The system font test invokes CoreText for the four emoji clusters.
 
 ```sh
-printf '%s\n' 'const string Label = "before 🙂 after";' > "$check_dir/project/emoji.cs"
+dotnet test "${horizon_root}Horizon.Tests/Horizon.Tests.csproj" -nr:false \
+  --filter 'FullyQualifiedName~UITextGraphemeTests|FullyQualifiedName~SystemEmojiFontTests|FullyQualifiedName~OnTypeFormattingUsesOnlyAdvertisedTriggers'
+printf '%s\n' 'a 🙂 b 👍🏽 c 🇬🇧 d' 'a 👨‍👩‍👧 b é c' > "$check_dir/project/emoji.cs"
 "$hex_bin" --window --mcp --fresh --folder "$check_dir/project" --open "$check_dir/project/emoji.cs"
 ```
 
-While that window is open, connect an MCP client using the same executable and the arguments `--mcp-connect --folder "$check_dir/project"`. Call `hex_screenshot` with `{"scale":1}` and save the PNG response. The code editor should show one colored smiling face between `before` and `after`. Close the test window and stop the build servers with `dotnet build-server shutdown`.
+Connect the MCP client to the isolated window with `--mcp-connect --folder "$check_dir/project"`. Call `hex_screenshot` with `{"scale":1}` and save the PNG. Expect one colored glyph for each smile, skin-tone thumb, flag, and family. Each emoji occupies two code cells. The following text should stay aligned to the grid.
+
+Use `hex_open` with `{"path":"emoji.cs","line":1,"column":3}`, then send one `Right` with `hex_key`. The status bar should advance from column 3 to 4. The UTF-16 position reported by `hex_editor` moves from column 3 to 5. One `Backspace` removes the entire smile. Undo, go back one cluster with `Left`, and send one `Delete` to remove it again. The unit tests cover the same sequence for the thumb, flag, family, and combining accent.
+
+Close the isolated window and stop the build servers with `dotnet build-server shutdown`.
