@@ -123,7 +123,7 @@ public class AppearanceCatalogTests
     public void Appearance_status_actions_target_the_setting_that_controls_the_override(
         bool windows, string setting, string condition, string? expected)
     {
-        var environment = new HexAppearanceEnvironment(Windows: windows, WindowsBuild: 22621, HdrDisplay: true,
+        var environment = new HexAppearanceEnvironment(Windows: windows, WindowsBuild: 22621, HdrDisplay: true, DisplayHz: 165,
             ReduceTransparency: condition == "transparency", ReduceMotion: condition == "motion",
             Contrast: condition == "contrast", LowPower: condition == "power", OnBattery: condition == "battery");
         var settings = new HexSettings(null) { Material = "glass" };

@@ -1,3 +1,5 @@
+using Hex.Core;
+
 using Horizon.HIDL.Runtime;
 
 namespace Hex.Shell;
@@ -33,7 +35,7 @@ internal static partial class HexLooks
         ["caret_glide"] = new NumberValue(0.0f),
         ["theme"] = new StringValue(VISUAL_STUDIO_THEME),
         ["theme_mode"] = new StringValue("dark"),
-        [TERMINAL_THEME] = new StringValue(VISUAL_STUDIO_THEME),
+        [TERMINAL_THEME] = new StringValue(AppearanceMigration.Match),
         [CODE_FONT] = new StringValue("cascadia_mono"),
         [CSHARP_COLORS] = new StringValue("skin"),
         [VISUAL_STUDIO_KEYS] = Values.Bool(true)
