@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 
+using Horizon.Logging;
 using Horizon.Platform;
 
 namespace Hex.Dawn;
@@ -18,6 +19,7 @@ internal sealed partial class DawnScene
     // Cached signature of workspace + recent files so Dock menu updates allocate 0 bytes on steady ticks
     private int dockMenuSignature;
     private bool dockMenuPopulated;
+    private string? dockFolderHistory;
 
     /// <summary>Every tick, on a Mac: what waits for the person is counted and the Dock told when it changed.</summary>
     private void UpdateMacDock()
@@ -66,9 +68,11 @@ internal sealed partial class DawnScene
 
     private void UpdateMacDockMenu(IPlatformAttention dock)
     {
+        IReadOnlyList<string> currentFolders = explorer.workspace.Folders;
+        UpdateDockFolders(currentFolders);
+        IReadOnlyList<string> folders = dockState.RecentFolders;
+
         var hash = new HashCode();
-        IReadOnlyList<string> folders = explorer.workspace.Folders;
-        hash.Add(explorer.workspace.Name, StringComparer.Ordinal);
         hash.Add(folders.Count);
         for (int i = 0; i < folders.Count; i++)
             hash.Add(folders[i], StringComparer.Ordinal);
@@ -93,36 +97,74 @@ internal sealed partial class DawnScene
 
         if (folders.Count > 0)
         {
-            items.Add(PlatformMenuItem.Separator());
-            int folderLimit = Math.Min(4, folders.Count);
-            for (int i = 0; i < folderLimit; i++)
+            var openFolders = folders.Where(Directory.Exists).Select(folder => new PlatformMenuItem
             {
-                string folder = folders[i];
-                string label = WorkspacePaths.FolderName(folder);
-                items.Add(new PlatformMenuItem
+                Label = WorkspacePaths.FolderName(folder),
+                Picked = () => EnqueueDockWork(() =>
                 {
-                    Label = label,
-                    Picked = () => EnqueueDockWork(() => RevealInExplorer(folder))
-                });
+                    Engine.WindowManager.BringToFront();
+                    if (explorer.workspace.Folders.Contains(folder, PlatformPaths.Comparer))
+                        RevealInExplorer(folder);
+                    else
+                        explorer.OpenFolder(folder);
+                })
+            }).ToArray();
+            if (openFolders.Length > 0)
+            {
+                items.Add(PlatformMenuItem.Separator());
+                items.AddRange(openFolders);
             }
         }
 
         if (recent.Count > 0)
         {
-            items.Add(PlatformMenuItem.Separator());
-            int recentLimit = Math.Min(6, recent.Count);
-            for (int i = 0; i < recentLimit; i++)
+            var openFiles = recent.Where(File.Exists).Take(6).Select(path => new PlatformMenuItem
             {
-                string path = recent[i];
-                items.Add(new PlatformMenuItem
+                Label = Path.GetFileName(path),
+                Picked = () => EnqueueDockWork(() =>
                 {
-                    Label = Path.GetFileName(path),
-                    Picked = () => EnqueueDockWork(() => Open(path))
-                });
+                    Engine.WindowManager.BringToFront();
+                    Open(path);
+                })
+            }).ToArray();
+            if (openFiles.Length > 0)
+            {
+                items.Add(PlatformMenuItem.Separator());
+                items.AddRange(openFiles);
             }
         }
 
         dock.SetDockMenu(items);
+    }
+
+    private void UpdateDockFolders(IReadOnlyList<string> folders)
+    {
+        if (dockFolderHistory is null && KeepsRecent)
+        {
+            dockFolderHistory = HexFiles.Kept("hex_recent_folders.txt");
+            try
+            {
+                if (File.Exists(dockFolderHistory))
+                    dockState.ReadFolders(File.ReadLines(dockFolderHistory).Where(Directory.Exists));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Log.Warning($"[Dock] Could not read recent folders: {e.Message}");
+            }
+        }
+
+        if (!dockState.RememberFolders(folders) || dockFolderHistory is null)
+            return;
+
+        try
+        {
+            byte[] contents = System.Text.Encoding.UTF8.GetBytes(string.Join('\n', dockState.RecentFolders) + "\n");
+            HexLinkFiles.WriteAtomic(dockFolderHistory, contents);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Warning($"[Dock] Could not save recent folders: {e.Message}");
+        }
     }
 
     private void EnqueueDockWork(Action action)
