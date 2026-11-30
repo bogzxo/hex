@@ -63,7 +63,7 @@ internal sealed partial class HexDesigner
         // The hover of what is pointed at, so it can be seen while it is set up. Not while it is being dragged about
         HoldHover(overCanvas && !dragging ? document.Module.FindAt(pointer.Position) : null);
 
-        if (UpdateCanvasView(inChrome, overCanvas, pressed))
+        if (UpdateCanvasPan(inChrome, overCanvas, pressed))
         {
             dragging = false;
             wasSnappedX = wasSnappedY = false;

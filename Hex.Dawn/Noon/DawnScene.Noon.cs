@@ -258,6 +258,7 @@ internal sealed partial class DawnScene
             noonView.Visible = noon;
         if (noon)
         {
+            CancelSwipePlace();
             agentsViewIndex = IndexIn(left, agentsView);
             noonCenter.Add(agentsView);
             agentsView.Visible = true;

@@ -101,12 +101,22 @@ internal sealed partial class DuskScene
         // The bars on glass over the field of light, or solid, see DuskScene.Materials
         DressChrome();
         HexMotion.Apply(panel, host.Settings, uiAnimation);
-        menu.Visible = HexMacMenu.ShowInWindowMenu(OperatingSystem.IsMacOS(), shared.MacNativeMenu, options.SelfTest);
+        ApplyInWindowMenu();
+    }
+
+    private void ApplyInWindowMenu()
+    {
+        bool isMac = OperatingSystem.IsMacOS();
+        bool fullScreen = isMac && Engine.WindowManager.Host.Window?.IsFullscreen == true;
+        menu.Visible = HexMacMenu.ShowInWindowMenu(isMac, shared.MacNativeMenu, fullScreen, options.SelfTest);
     }
 
     /// <summary>Every tick, sparks off the cursor as it moves along a prompt, and a burst for a long command that went well.</summary>
     private void UpdateEffects()
     {
+        if (OperatingSystem.IsMacOS() && !options.SelfTest)
+            ApplyInWindowMenu();
+
         // Pause ambient lights and sparks while the window is unfocused or minimized so the GPU stays asleep on battery.
         // Self-tests keep effects active even if another desktop window currently holds focus.
         bool windowActive = options.SelfTest || (Engine.WindowManager.IsFocused && !Engine.WindowManager.IsMinimized);

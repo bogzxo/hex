@@ -1,4 +1,5 @@
 using System.Numerics;
+using Hex.Shell;
 using Horizon.Input;
 
 namespace Hex.Dawn;
@@ -13,6 +14,16 @@ internal sealed partial class DawnScene
     {
         string file = Path.Combine(testFolder, "gestures_long.txt");
         float before = 0.0f;
+        Vector2 editorPoint = default;
+        bool peekCancelledAtSwitch = false;
+
+        void PostSwipe(ScrollPhase phase) => Engine.Input.Post(new InputEvent
+        {
+            Kind = InputEventKind.Scroll,
+            ScrollX = phase == ScrollPhase.Touching ? 20.0f : 0.0f,
+            ScrollPrecise = true,
+            ScrollPhase = phase
+        });
 
         test.Run(() =>
         {
@@ -52,9 +63,15 @@ internal sealed partial class DawnScene
         test.Check("gestures: a small pinch in is not rounded away", () => settings.CodeZoom < 1.15f && settings.CodeZoom > 1.13f);
 
         test.Run(() => ZoomCode(0.0f));
-        test.Run(() => Engine.Input.Post(new InputEvent { Kind = InputEventKind.Magnify, Magnification = 0.004f }));
+        // The displayed zoom catches at 100%, while the underlying zoom accumulates each small change.
+        for (int i = 0; i < 7; i++)
+        {
+            test.Run(() => Engine.Input.Post(new InputEvent { Kind = InputEventKind.Magnify, Magnification = 0.004f }));
+            test.Wait();
+        }
         test.Settle(0.3f);
-        test.Check("gestures: a pinch of a fraction of a per cent leaves the usual size (no snap back)", () => settings.CodeZoom > 1.0f);
+        test.Check("gestures: small pinches accumulate past the usual-size detent", () =>
+            MathF.Abs(settings.CodeZoom - MathF.Pow(1.004f, 7)) < 0.001f);
 
         // Smart zoom goes to a bigger size and back (from a size within two per cent of the usual one it is already "usual")
         test.Run(() => ZoomCode(1.3f, smooth: true));
@@ -80,6 +97,43 @@ internal sealed partial class DawnScene
 
         test.Run(() =>
         {
+            editorPoint = compositor.Pointer.Position;
+            Remember(placesBack, new HexPlace(file, 30, 0));
+            PostSwipe(ScrollPhase.Touching);
+        });
+        test.Wait();
+        test.Check("gestures: a horizontal swipe opens the places peek over the editor", () => swipePeekOverlay is { Visible: true });
+        test.Run(() =>
+        {
+            before = settings.CodeZoom;
+            bool animateBefore = facesMoveInTest;
+            facesMoveInTest = true;
+            SwitchFace(HexFace.Noon);
+            facesMoveInTest = animateBefore;
+            peekCancelledAtSwitch = InAgentic() && swipePeekOverlay is not { Visible: true } && !swipeTracking && !swipeAnimating;
+        });
+        test.Check("gestures: opening Agentic immediately cancels the places peek", () => peekCancelledAtSwitch);
+        test.Hover(() => editorPoint);
+        test.Run(() =>
+        {
+            PostSwipe(ScrollPhase.Touching);
+            Engine.Input.Post(new InputEvent { Kind = InputEventKind.Magnify, Magnification = 0.2f });
+        });
+        test.Wait();
+        test.Check("gestures: a swipe and pinch over Agentic leave the places peek hidden and editor zoom unchanged", () =>
+            InAgentic() && swipePeekOverlay is not { Visible: true } && settings.CodeZoom == before);
+        test.Run(() => PostSwipe(ScrollPhase.Released));
+        test.Run(() => SwitchFace(HexFace.Dawn));
+        test.Settle(0.3f);
+        test.Hover(() => code.Module is { } module ? module.ToWorld(code.Bounds.Center) : Vector2.Zero);
+        test.Run(() => PostSwipe(ScrollPhase.Touching));
+        test.Wait();
+        test.Check("gestures: a horizontal swipe opens the places peek again after leaving Agentic", () =>
+            Face == HexFace.Dawn && swipePeekOverlay is { Visible: true });
+
+        test.Run(() =>
+        {
+            CancelSwipePlace();
             ZoomCode(0.0f);
             if (document.Path is { } open && PlatformPaths.Same(open, file))
                 CloseNow();

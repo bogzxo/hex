@@ -43,12 +43,8 @@ internal sealed partial class DawnScene
         // Three-finger horizontal trackpad swipe navigates Back/Forward places when not captured by editor scroll or an overlay
         if (mouse.Swipe is var swiped and not 0
             && !options.SelfTest
-            && !dialog
             && !swipeTracking
-            && chrome.Popup is null
-            && chrome.Dialog is null
-            && !tabOverviewOpen
-            && !timeMachineOpen)
+            && CodeSurfaceInteractive())
         {
             GoPlace(back: swiped < 0);
         }
@@ -217,19 +213,9 @@ internal sealed partial class DawnScene
             return;
         }
 
-        bool canSwipe = codeScroll.Visible
-            && document.IsText
-            && !plainShown
-            && chrome.Popup is null
-            && chrome.Dialog is null
-            && !UIFileBrowser.AnyOpen
-            && codeScroll.Bounds.Contains(chrome.ToLocal(compositor.Pointer.Position));
-
-        if (!canSwipe)
+        if (!CodeSurfaceInteractive())
         {
-            if (swipeTracking)
-                ReleaseSwipePlace(commitAllowed: false);
-            StepSwipeReturn(dt);
+            CancelSwipePlace();
             return;
         }
 
@@ -293,7 +279,7 @@ internal sealed partial class DawnScene
         {
             swipeRightEdgeTicks = 0;
             if (swipeTracking)
-                ReleaseSwipePlace(commitAllowed: true);
+                ReleaseSwipePlace();
         }
 
         swipeLastScrollX = currentScrollX;
@@ -321,9 +307,9 @@ internal sealed partial class DawnScene
         StepSwipeReturn(dt);
     }
 
-    private void ReleaseSwipePlace(bool commitAllowed)
+    private void ReleaseSwipePlace()
     {
-        bool commit = commitAllowed && swipeArmed;
+        bool commit = swipeArmed;
         bool back = swipeDirectionBack;
         swipeTracking = false;
         swipeArmed = false;
@@ -333,6 +319,19 @@ internal sealed partial class DawnScene
 
         if (commit)
             GoPlace(back: back);
+    }
+
+    private void CancelSwipePlace()
+    {
+        swipePreviewActive = false;
+        swipeTracking = false;
+        swipeAnimating = false;
+        swipeArmed = false;
+        swipeFingersDown = false;
+        swipeRawPull = swipePendingX = swipePendingY = 0.0f;
+        swipeRightEdgeTicks = 0;
+        swipeSpring.Snap(0.0f);
+        swipePeekOverlay?.Hide();
     }
 
     private void StepSwipeReturn(float dt)
@@ -361,13 +360,7 @@ internal sealed partial class DawnScene
     {
         if (pullUnits <= 0.0f)
         {
-            swipePreviewActive = false;
-            swipeTracking = false;
-            swipeAnimating = false;
-            swipeArmed = false;
-            swipeRawPull = 0.0f;
-            swipeSpring.Snap(0.0f);
-            swipePeekOverlay?.Hide();
+            CancelSwipePlace();
             return;
         }
 
@@ -383,7 +376,7 @@ internal sealed partial class DawnScene
 
     private void UpdateSwipeOverlayVisual(bool back, float bandedPull, bool armed)
     {
-        if (bandedPull <= 0.25f || !codeScroll.Visible || codeScroll.Bounds.IsEmpty)
+        if (bandedPull <= 0.25f || !codeScroll.VisibleInHierarchy || codeScroll.Bounds.IsEmpty)
         {
             swipePeekOverlay?.Hide();
             return;

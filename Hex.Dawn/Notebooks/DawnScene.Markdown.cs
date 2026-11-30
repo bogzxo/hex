@@ -41,8 +41,8 @@ internal sealed partial class DawnScene
         {
             Anchor = Origin.TopLeft, Pivot = Origin.TopLeft,
             Zoom = steps => ZoomCode(CodeZoomFactor(steps), smooth: MathF.Abs(steps) < 1.0f),
-            Pinch = factor => ZoomCode(factor, smooth: true),
-            SmartZoom = SmartZoomCode
+            Pinch = factor => PinchZoomOn(markdownScroll, factor),
+            SmartZoom = () => SmartZoomOn(markdownScroll)
         });
         markdownWritten = markdownScroll.Add(new MarkdownPagePanel
         {

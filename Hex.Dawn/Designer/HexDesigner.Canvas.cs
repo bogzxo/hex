@@ -248,22 +248,30 @@ internal sealed partial class HexDesigner
         context.Notices.Say(context.Strings.Said("designer_canvas.actual_size"));
     }
 
-    /// <summary>
-    /// Helper method to zoom with the wheel and pan with the middle button (or space and the left one) while the pointer is
-    /// over the canvas. True while the canvas is being panned, which is all the pointer is doing then.
-    /// </summary>
-    private bool UpdateCanvasView(Vector2 inChrome, bool overCanvas, bool pressed)
+    /// <summary>Zooms the canvas under the pointer with the wheel or a trackpad pinch.</summary>
+    internal void UpdateCanvasZoom()
+    {
+        var mouse = window.Mouse;
+        if (mouse.ScrollNotches == 0.0f && mouse.Magnify == 0.0f)
+            return;
+
+        Vector2 pointer = compositor.Pointer.Position;
+        if (!PointerOnCanvas(pointer) || artPicker is { IsOpen: true } || canvas.ActiveGrip != UIResize.None || canvas.IsResizing)
+            return;
+
+        // The wheel is in notches, fractional for trackpad scroll. A pinch is a change of size.
+        Vector2 inChrome = chrome.ToLocal(pointer);
+        if (mouse.ScrollNotches != 0.0f)
+            ZoomCanvas(MathF.Pow(ZOOM_STEP, mouse.ScrollNotches), inChrome);
+        if (mouse.Magnify != 0.0f)
+            ZoomCanvas(Horizon.Input.PreciseScroll.PinchFactor(mouse.Magnify), inChrome);
+    }
+
+    /// <summary>Pans the canvas with the middle button or Space and the left button. True while panning.</summary>
+    private bool UpdateCanvasPan(Vector2 inChrome, bool overCanvas, bool pressed)
     {
         var mouse = window.Mouse;
         var keyboard = context.Keyboard;
-
-        // The wheel in notches, a trackpad's is the fraction of a notch its points are (Scroll is in SDL's units, a tenth of a
-        // point on a Mac), and its pinch is a change of size
-        if (overCanvas && mouse.ScrollNotches != 0.0f && chrome.Popup is null)
-            ZoomCanvas(MathF.Pow(ZOOM_STEP, mouse.ScrollNotches), inChrome);
-        if (overCanvas && mouse.Magnify != 0.0f && chrome.Popup is null)
-            ZoomCanvas(Horizon.Input.PreciseScroll.PinchFactor(mouse.Magnify), inChrome);
-
         bool spaceDrag = keyboard.IsDown(Key.Space) && compositor.Focus is null && stage.Focus is null;
         bool held = mouse.IsDown(MouseButton.Middle) || (spaceDrag && compositor.Pointer.Down);
 

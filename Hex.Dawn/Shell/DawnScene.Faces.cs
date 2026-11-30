@@ -69,7 +69,9 @@ internal sealed partial class DawnScene
             EnsureNoon();
         }
 
-        if (face == Face || FaceTransition() is not { } fade)
+        // A crossfade would keep the outgoing peek in its captured frame after the overlay was cancelled.
+        bool leavingPeek = face == HexFace.Noon && swipePeekOverlay is { Visible: true };
+        if (face == Face || leavingPeek || FaceTransition() is not { } fade)
         {
             ShowFace(face);
             return;

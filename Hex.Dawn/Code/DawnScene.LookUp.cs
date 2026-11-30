@@ -244,15 +244,7 @@ internal sealed partial class DawnScene
     {
         if (!options.SelfTest
             && Engine.Input?.Mouse.ForceClicked == true
-            && !LayoutTools
-            && document.IsText
-            && codeScroll.Visible
-            && chrome.Dialog is null
-            && chrome.Popup is null
-            && !tabOverviewOpen
-            && !timeMachineOpen
-            && document.Editor.Module is { } editorModule
-            && document.Editor.Bounds.Contains(editorModule.ToLocal(compositor.Pointer.Position)))
+            && CodeSurfaceInteractive())
         {
             ShowLookUp();
             return;
