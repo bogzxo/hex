@@ -194,9 +194,11 @@ internal sealed partial class DawnScene
 
     private IEnumerable<McpToolResult?> TerminalSend(JsonObject arguments)
     {
-        // The page brought up, which starts a shell the first time, waited for until the shell's there
+        // A shell when there's none, opened behind the scenes (the panel only brought up when agents_reveal_terminal says),
+        // waited for until it's there
         if (!PanelOpen || bottom.Selected != CONSOLE_PAGE || terminalPanel.FocusedView is null)
             ShowPanel(CONSOLE_PAGE);
+        OpenTerminalsQuietly();
 
         long giveUp = System.Environment.TickCount64 + 15_000;
         while (System.Environment.TickCount64 < giveUp && terminalPanel.FocusedView is not { Process.IsRunning: true })

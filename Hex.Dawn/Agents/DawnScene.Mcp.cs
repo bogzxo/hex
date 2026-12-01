@@ -351,6 +351,10 @@ internal sealed class HexMcpCall(string name, IEnumerator<McpToolResult?> run, f
         // The editor's thread runs every client's calls, so who's calling is said for this step and taken back after it
         McpServer.CallingChat.Value = chat;
         started = true;
+
+        // What the step does is the agent's, the panel under the editor isn't brought up for it, unless it drives the
+        // screen the way a person does (HexPanelReveal)
+        using HexPanelReveal.Scope asking = HexPanelReveal.DrivesScreen(name) ? default : HexPanelReveal.AsAgent();
         try
         {
             if (!run.MoveNext())

@@ -199,8 +199,8 @@ internal sealed partial class DawnScene
         commands.Add("View/sides", Said("menus.debug"), () => ShowSide(HexSide.Debug), icon: "debug-alt");
         commands.Add("View/sides", Said("menus.outline"), explorer.ShowOutline, "Ctrl+Shift+O", "list-tree", UIKeyUse.BoundWhileTyping).IsVisible = () => !LayoutTools;
         commands.Add("View/sides", Said("menus.toolbox"), explorer.ShowOutline, "Ctrl+Shift+O", "layout").IsVisible = () => LayoutTools;
-        commands.Add("View/panels", Said("menus.problems"), () => ShowPanel(PROBLEMS_PAGE), icon: "error");
-        commands.Add("View/panels", Said("menus.output"), () => ShowPanel(OUTPUT_PAGE), icon: "output");
+        commands.Add("View/panels", Said("menus.problems"), () => ShowPanelAsked(PROBLEMS_PAGE), icon: "error");
+        commands.Add("View/panels", Said("menus.output"), () => ShowPanelAsked(OUTPUT_PAGE), icon: "output");
 
         // Ctrl+` is bound on its own with the terminal's keys (BuildTerminal), the menu only says it
         commands.Add("View/panels", Said("menus.terminal"), ToggleTerminalFocus, "Ctrl+`", "terminal");

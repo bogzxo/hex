@@ -232,6 +232,9 @@ internal sealed class HexWorkspace
     /// <summary>Whether the explorer shows the solution rather than the folders, null for the solution when there's one only.</summary>
     public bool? SolutionView { get; set; }
 
+    /// <summary>Whether the panel under the editor was left open, null for a workspace that never said (shut).</summary>
+    public bool? Panel { get; set; }
+
     /// <summary>The solution the Solution view shows, a .sln or .slnx, null for the one at the top of the folders.</summary>
     public string? Solution { get; set; }
 
@@ -307,6 +310,7 @@ internal sealed class HexWorkspace
         Terminal = values.TryGetValue("terminal", out var terminal) && terminal is ObjectValue session ? session : null;
         RunTarget = HexRunTarget.From(values.GetValueOrDefault("run_target"), relativeTo);
         SolutionView = values.GetValueOrDefault("solution_view") is BooleanValue view ? view.Value : null;
+        Panel = values.GetValueOrDefault("panel") is BooleanValue panel ? panel.Value : null;
         Solution = values.GetValueOrDefault("solution") is StringValue { Value.Length: > 0 } solution ? WorkspacePaths.Read(solution.Value, relativeTo) : null;
         Configuration = values.GetValueOrDefault("configuration") is StringValue { Value.Length: > 0 } configuration ? configuration.Value : DEBUG;
 
@@ -399,6 +403,8 @@ internal sealed class HexWorkspace
             workspace.Add("terminal", session);
         if (SolutionView is { } view)
             workspace.Add("solution_view", view);
+        if (Panel is { } panel)
+            workspace.Add("panel", panel);
         if (Solution is { } solution)
             workspace.Add("solution", WorkspacePaths.Write(solution, relativeTo));
         if (Configuration != DEBUG)

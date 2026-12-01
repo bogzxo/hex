@@ -60,9 +60,10 @@ internal sealed partial class DawnScene
                 yield break;
             }
 
+            // Opened behind the tab that's up, the panel only brought up when agents_reveal_terminal says (HexPanelReveal)
             if (!PanelOpen || bottom.Selected != CONSOLE_PAGE)
                 ShowPanel(CONSOLE_PAGE);
-            TerminalTab made = terminalPanel.NewTab(profile, arguments.String("folder") is { } folder ? McpPath(folder) : null);
+            TerminalTab made = OpenTerminalTab(profile, arguments.String("folder") is { } folder ? McpPath(folder) : null);
             long giveUp = System.Environment.TickCount64 + 15_000;
             while (System.Environment.TickCount64 < giveUp && made.FocusedView?.Process is not { IsRunning: true })
                 yield return null;
@@ -90,8 +91,12 @@ internal sealed partial class DawnScene
         switch (action)
         {
             case "select":
+                // The tab the agent's commands go to next, the keyboard left where it was
                 ShowPanel(CONSOLE_PAGE);
+                UIComponent? had = compositor.Focus;
                 terminalPanel.Select(chosen);
+                if (HexPanelReveal.Quiet && compositor.Focus != had)
+                    compositor.Focus = had;
                 yield return null;
                 yield return McpToolResult.Text($"Now on {McpTabLine(chosen)}.");
                 break;
@@ -265,7 +270,7 @@ internal sealed partial class DawnScene
             yield break;
         }
 
-        TerminalTab? tab = privateRoot is null ? McpTab(arguments.String("tab")) : terminalPanel.NewTab(workingDirectory: privateRoot);
+        TerminalTab? tab = privateRoot is null ? McpTab(arguments.String("tab")) : OpenTerminalTab(null, privateRoot);
         if (privateRoot is not null)
         {
             long giveUp = System.Environment.TickCount64 + 15_000;
@@ -283,7 +288,10 @@ internal sealed partial class DawnScene
 
         if (tab is null)
         {
+            // No shell yet: the one the terminal page would have opened, opened behind the scenes. The page brought up to
+            // open it came up for every agent's first command, and was left open for the next time Hex started
             ShowPanel(CONSOLE_PAGE);
+            OpenTerminalsQuietly();
             long giveUp = System.Environment.TickCount64 + 15_000;
             while (System.Environment.TickCount64 < giveUp && terminalPanel.FocusedView is not { Process.IsRunning: true })
                 yield return null;

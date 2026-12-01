@@ -148,6 +148,32 @@ internal sealed partial class DawnScene
         test.WaitFor(() => chrome.Dialog is not { IsOpen: true }, 2.0f);
         test.Check("mcp: and Escape takes it away", () => chrome.Dialog is not { IsOpen: true });
 
+        // An agent's command runs out of sight: the panel left shut, and the keyboard left in the code (HexPanelReveal)
+        Horizon.UI.Components.UIComponent? focusBefore = null;
+        int tabsBefore = 0;
+        test.Run(() =>
+        {
+            CollapsePanel(true);
+            code.Focus();
+            focusBefore = compositor.Focus;
+            tabsBefore = terminalPanel.Tabs.Count;
+        });
+        Ask("hex_terminal_run", new JsonObject { ["command"] = "echo quiet-run-7c2", ["timeout"] = 20.0 }, 30.0f);
+        test.Check("mcp: an agent's hex_terminal_run runs in a shell behind the scenes, the panel left shut and the keyboard where it was", () =>
+            !HexMcpTestClient.Failed(answer) && Answered().Contains("quiet-run-7c2", StringComparison.Ordinal)
+            && !PanelOpen && compositor.Focus == focusBefore && terminalPanel.Tabs.Count >= Math.Max(1, tabsBefore));
+        Ask("hex_terminal", new JsonObject { ["action"] = "new" }, 20.0f);
+        test.Check("mcp: and a tab it opens is opened behind the one that's up, nothing brought up", () =>
+            !HexMcpTestClient.Failed(answer) && !PanelOpen && compositor.Focus == focusBefore);
+        Ask("hex_run_command", new JsonObject { ["name"] = "View: Terminal" });
+        test.Check("mcp: but a command that's for showing the terminal shows it, whoever ran it", () =>
+            PanelOpen && bottom.Selected == CONSOLE_PAGE && !HexMcpTestClient.Failed(answer));
+        test.Run(() =>
+        {
+            CollapsePanel(true);
+            code.Focus();
+        });
+
         Ask("hex_click", new JsonObject { ["id"] = "c99999999" });
         test.Check("mcp: an id that isn't on screen is the tool failing, said so", () => HexMcpTestClient.Failed(answer) && Answered().Contains("isn't on screen", StringComparison.Ordinal));
         test.Run(() => answer = client?.Call("hex_open", new JsonObject { ["nonsense"] = 1 }));

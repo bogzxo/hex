@@ -34,13 +34,14 @@ internal sealed partial class DawnScene
         {
             if (tab is not null)
                 terminalPanel.CloseTab(tab);
-            tab = terminalPanel.NewTab(profile, folder);
+            tab = OpenTerminalTab(profile, folder);
             tab.Tag = key;
             tab.Renamed = title;
             view = tab.FocusedView;
         }
-        else
+        else if (!HexPanelReveal.Quiet)
         {
+            // An agent's task goes on in its tab behind the one that's up
             terminalPanel.Select(tab!);
             terminalPanel.FocusPane(view);
         }

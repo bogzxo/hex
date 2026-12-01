@@ -152,7 +152,23 @@ internal sealed partial class HexDebugging
 
     // Work done off the editor's thread (the build, the launch, the variables asked for) handed back to it
     private readonly ConcurrentQueue<Action> debugWork = new();
-    private bool building;
+    private bool buildingNow;
+
+    // Whether the session going was started by an agent (hex_debug_start), what it hands back to the editor's thread is
+    // done as its: a build of an agent's that breaks doesn't bring the panel up (HexPanelReveal)
+    private bool startedQuietly;
+
+    // Every start of a session says it's building, which is when who started it is taken
+    private bool building
+    {
+        get => buildingNow;
+        set
+        {
+            if (value && !buildingNow)
+                startedQuietly = HexPanelReveal.Quiet;
+            buildingNow = value;
+        }
+    }
     private CancellationTokenSource? debugBuild;
 
     private void CancelDebugBuild()
@@ -877,8 +893,12 @@ internal sealed partial class HexDebugging
     /// <summary>Every tick, what the debugger and the work off the editor's thread had to say.</summary>
     internal void Update()
     {
-        while (debugWork.TryDequeue(out Action? work))
-            work();
+        if (!debugWork.IsEmpty)
+        {
+            using HexPanelReveal.Scope asking = startedQuietly ? HexPanelReveal.AsAgent() : default;
+            while (debugWork.TryDequeue(out Action? work))
+                work();
+        }
         UpdateModuleView();
 
         // What the program wrote, while it goes and for a moment after

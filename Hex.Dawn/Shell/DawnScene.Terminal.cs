@@ -128,6 +128,8 @@ internal sealed partial class DawnScene : ITerminalHostUi
             return;
         }
 
+        // Asked for by name, by whoever pressed it or ran it (an agent's hex_run_command or hex_key too)
+        using HexPanelReveal.Scope asked = HexPanelReveal.AsPerson();
         ShowPanel(CONSOLE_PAGE);
         FocusTerminal();
     }
@@ -142,8 +144,47 @@ internal sealed partial class DawnScene : ITerminalHostUi
             return;
         }
 
+        using HexPanelReveal.Scope asked = HexPanelReveal.AsPerson();
         ShowPanel(CONSOLE_PAGE);
         FocusTerminal();
+    }
+
+    /// <summary>
+    /// A terminal tab for whoever's asking: the person's brought up with the keyboard in it, an agent's opened behind the
+    /// tab that's up, the panel and the keyboard left as they are.
+    /// </summary>
+    private TerminalTab OpenTerminalTab(TerminalProfile? profile, string? folder)
+    {
+        terminals.EnsureStarted();
+        bool quiet = HexPanelReveal.Quiet;
+        UIComponent? had = compositor.Focus;
+        TerminalTab tab = terminalPanel.NewTab(profile ?? terminals.UsualProfile, folder, background: quiet);
+        if (quiet && compositor.Focus != had)
+            compositor.Focus = had;
+        return tab;
+    }
+
+    /// <summary>
+    /// A shell for an agent's command when there's none: what the terminal page coming up would have opened (the tabs the
+    /// workspace kept, or a shell), opened without it coming up and without the keyboard going there.
+    /// </summary>
+    private void OpenTerminalsQuietly()
+    {
+        if (terminalPanel.Tabs.Count > 0)
+            return;
+
+        terminals.EnsureStarted();
+        UIComponent? had = compositor.Focus;
+        if (terminals.Settings.RestoreSessions && explorer.workspace.Terminal is { } kept && TerminalSessions.Restore(terminalPanel, kept, RestoredTerminalProfile))
+        {
+            if (compositor.Focus != had)
+                compositor.Focus = had;
+            return;
+        }
+
+        terminalPanel.NewTab(terminals.UsualProfile, TerminalFolder(), background: true);
+        if (compositor.Focus != had)
+            compositor.Focus = had;
     }
 
     /// <summary>Ctrl+Shift+`, another terminal in the page.</summary>
