@@ -1,3 +1,34 @@
+# Hex 3.7.0 Dexamphetamine
+
+Hex made to feel at home on Windows 11 and macOS, and a new Appearance page.
+
+## Windows
+
+- Acrylic: the window, and every menu, popup and dialog in it, can be see-through to the desktop the way Windows' own apps are.
+- Native window chrome, taskbar progress, notifications and jump lists, Explorer integration and an installer.
+- IME, pen, touch and precision touchpad input, ConPTY terminals, and keeping the machine awake while agents, tasks or builds run.
+
+## macOS
+
+- Trackpad gestures with the system's own momentum, haptics on snaps and guides, rotate, Force Click and Look Up.
+- Native text input (IME, dictation, emoji), a signed app bundle, notifications, Touch ID pairing, the Dock menu, Services, Quick Look, Spotlight and Handoff, and a login item that starts Hex in the background.
+- Full screen shows Hex's own menu strip.
+
+## Frame pacing
+
+- Hex draws at each display's own rate (60, 120 or 165 Hz), drops to under 2 frames a second when idle, draws nothing while hidden, and holds a steady 30 while agents stream.
+- Battery, Low Power Mode and the Mac's thermal state slow it down when they should.
+
+## Appearance
+
+- One Appearance page: Theme, Material (Solid, Glass, Acrylic), Motion, Display and Feel, each in one place, saying when the system overrides a choice and opening the right system setting. Old settings move over by themselves, with a backup.
+
+## Fixes
+
+- Emoji and accented letters draw and edit as one character.
+- Hovering a tab no longer pushes the tabs after it along.
+- Hex no longer keeps a Mac's display from sleeping.
+
 # Hex 3.6.5 Dexamphetamine
 
 Five more passes over Horizon and Hex. The numbers are measured against 3.6.0 on the same machine, see `docs/benchmarks.md`.
