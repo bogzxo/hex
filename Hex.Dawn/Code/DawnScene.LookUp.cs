@@ -714,7 +714,7 @@ internal sealed partial class DawnScene
         Vector4 raisedBg = skin?.Palette.Raised ?? panelBg;
         Vector4 fieldBg = skin?.FieldColor ?? new Vector4(0.08f, 0.09f, 0.12f, 0.90f);
 
-        lookUpCard.Glass = glassy ? PopupGlass : null;
+        lookUpCard.Glass = CardGlass(glassy);
         lookUpCard.Color = glassy ? panelBg with { W = 0.88f } : raisedBg with { W = 1.0f };
         lookUpCard.Radius = radius;
         lookUpCard.Outline = crystalEdge;

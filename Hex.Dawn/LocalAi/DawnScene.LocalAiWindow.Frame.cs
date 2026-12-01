@@ -88,7 +88,8 @@ internal sealed partial class DawnScene
         if (localAiRemembered is { } before)
             window.Position = before.Position;
         DressWindow(window);
-        window.Glass = null;
+        // Solid, or the in-app acrylic in the Acrylic look
+        window.Glass = frame.AcrylicPopup;
         window.BeforeEscape = () =>
         {
             // Escape lets go of a box being typed into first, and closes the window when nothing is edited

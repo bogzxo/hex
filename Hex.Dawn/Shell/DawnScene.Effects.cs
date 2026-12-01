@@ -17,6 +17,10 @@ internal sealed partial class DawnScene
     private UIGlass PopupGlass => HexFrame.PopupGlass(settings);
     private UIGlass SideGlass => HexFrame.SideGlass(settings);
 
+    // What a card that pops up over the editor sits on: the popups' glass on glass, in-app acrylic in the Acrylic look
+    // while the window's own backdrop is on, solid otherwise
+    private UIGlass? CardGlass(bool glassy) => glassy ? PopupGlass : frame.AcrylicPopup;
+
     // The lights and the sparks and the module over everything that they're in, the frame's (HexFrame)
     private UIModule effectsModule => frame.EffectsModule;
     private Sparks sparks => frame.Sparks;

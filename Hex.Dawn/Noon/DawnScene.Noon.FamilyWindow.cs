@@ -50,8 +50,9 @@ internal sealed partial class DawnScene
             MinSize = new Vector2(420, 300)
         };
         DressWindow(window);
-        // Solid, a page of messages read through glass had the chat behind it showing through its words
-        window.Glass = null;
+        // Solid, a page of messages read through glass had the chat behind it showing through its words. In the Acrylic
+        // look the in-app acrylic, which is opaque, so nothing shows through it either
+        window.Glass = frame.AcrylicPopup;
         window.OnClosed = () =>
         {
             window.Parent?.Remove(window);

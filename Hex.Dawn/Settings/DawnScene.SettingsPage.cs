@@ -93,7 +93,7 @@ internal sealed partial class DawnScene
         // the window's height suggested was picked, so the setting that made every word smaller made these bigger
         settingsView.Page.OnResetAllAsked = AskResetAllSettings;
         settingsView.Window.Color = compositor.Skin?.Palette.Raised;
-        settingsView.Window.Glass = Glassy ? HexGlass.Window(PopupGlass) : null;
+        settingsView.Window.Glass = Glassy ? HexGlass.Window(PopupGlass) : frame.AcrylicPopup;
         settingsView.AddTitleAction("json", Said("settings_window.open_file"), OpenSettingsFileFromWindow);
         settingsView.AddTitleAction("keyboard", Said("settings_window.keyboard"), OpenKeysWindow);
         settingsPanels.Clear();

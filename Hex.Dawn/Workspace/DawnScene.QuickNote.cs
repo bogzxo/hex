@@ -630,7 +630,7 @@ internal sealed partial class DawnScene
 
         if (quickNoteCard is not null)
         {
-            quickNoteCard.Glass = glassy ? PopupGlass : null;
+            quickNoteCard.Glass = CardGlass(glassy);
             quickNoteCard.Color = glassy ? panelBg with { W = 0.86f } : raisedBg with { W = 1.0f };
             quickNoteCard.Radius = radius;
             quickNoteCard.Outline = crystalEdge;
@@ -646,7 +646,7 @@ internal sealed partial class DawnScene
 
         if (quickNotePeekChip is not null)
         {
-            quickNotePeekChip.Glass = glassy ? PopupGlass : null;
+            quickNotePeekChip.Glass = CardGlass(glassy);
             quickNotePeekChip.Color = glassy ? panelBg with { W = 0.88f } : raisedBg with { W = 1.0f };
             quickNotePeekChip.Radius = square ? 0.0f : 12.0f;
             quickNotePeekChip.Outline = crystalEdge;

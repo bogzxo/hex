@@ -722,7 +722,7 @@ internal sealed partial class DawnScene
         Vector4 fieldBg = skin?.FieldColor ?? new Vector4(0.08f, 0.09f, 0.12f, 0.92f);
 
         bool glassy = Glassy;
-        quickLookCard.Glass = glassy ? PopupGlass : null;
+        quickLookCard.Glass = CardGlass(glassy);
         quickLookCard.Color = glassy ? panelBg with { W = 0.88f } : raisedBg with { W = 1.0f };
         quickLookCard.Outline = cardOutline;
         quickLookCard.Radius = outerRadius;

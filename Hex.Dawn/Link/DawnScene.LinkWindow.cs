@@ -111,8 +111,9 @@ internal sealed partial class DawnScene
             MinSize = LINK_WINDOW_LEAST
         };
         DressWindow(window);
-        // Solid, the rows of devices read through glass had the editor behind them showing through
-        window.Glass = null;
+        // Solid, the rows of devices read through glass had the editor behind them showing through. In the Acrylic look
+        // the in-app acrylic, which is opaque, so nothing shows through it either
+        window.Glass = frame.AcrylicPopup;
         window.BeforeEscape = () =>
         {
             // Escape lets go of a box being typed into first, and closes the window when nothing is edited

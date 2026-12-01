@@ -459,7 +459,7 @@ internal sealed partial class DawnScene
 
         tabOverviewOverlay.Color = TabOverviewScrim;
 
-        tabOverviewTopBar.Glass = glassy ? PopupGlass : null;
+        tabOverviewTopBar.Glass = CardGlass(glassy);
         tabOverviewTopBar.Color = panelBg with { W = glassy ? 0.86f : 0.96f };
         tabOverviewTopBar.Radius = radius;
         tabOverviewTopBar.Outline = crystalEdge;
@@ -485,7 +485,7 @@ internal sealed partial class DawnScene
     {
         card.Selected = isSelected;
         card.AccentColor = accent;
-        card.Glass = glassy ? PopupGlass : null;
+        card.Glass = CardGlass(glassy);
         card.Color = panelBg with { W = glassy ? 0.84f : 0.96f };
         card.Radius = radius;
         card.Outline = isSelected ? accent with { W = 0.95f } : crystalEdge;

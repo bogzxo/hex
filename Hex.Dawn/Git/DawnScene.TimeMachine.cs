@@ -616,13 +616,13 @@ internal sealed partial class DawnScene
         bool glassy = Glassy;
         foreach (Panel backCard in timeMachineBackCards)
         {
-            backCard.Glass = glassy ? PopupGlass : null;
+            backCard.Glass = CardGlass(glassy);
             backCard.Color = glassy ? panelBg with { W = 0.72f } : raisedBg with { W = 1.0f };
             backCard.Outline = cardOutline;
             backCard.Radius = outerRadius;
         }
 
-        timeMachineFrontCard.Glass = glassy ? PopupGlass : null;
+        timeMachineFrontCard.Glass = CardGlass(glassy);
         timeMachineFrontCard.Color = glassy ? panelBg with { W = 0.90f } : raisedBg with { W = 1.0f };
         timeMachineFrontCard.Outline = cardOutline;
         timeMachineFrontCard.Radius = outerRadius;
