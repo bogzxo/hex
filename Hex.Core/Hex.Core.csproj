@@ -28,6 +28,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Hex.Platform\Hex.Platform.csproj" />
     <ProjectReference Include="$(HorizonRoot)Horizon\Horizon.csproj" />
     <ProjectReference Include="$(HorizonRoot)Horizon.Tooling\Horizon.Tooling.csproj" />
     <ProjectReference Include="$(HorizonRoot)Horizon.UI\Horizon.UI.csproj" />

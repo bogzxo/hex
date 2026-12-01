@@ -23,6 +23,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Hex.Installer", "Hex.Instal
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Hex.Installation", "Hex.Installation\Hex.Installation.csproj", "{193DDC0C-1866-4DC8-9031-33AF54BB09FF}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Hex.Platform", "Hex.Platform\Hex.Platform.csproj", "{7C23DF51-E5E2-4891-BC5E-044E16FB746B}"
+EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Hex.Installer.Tests", "Hex.Installer.Tests\Hex.Installer.Tests.csproj", "{0493C66F-BCBC-48C4-9600-36637F8AA40C}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Horizon.UI", "horizon\Horizon.UI\Horizon.UI.csproj", "{70E4B00C-0E10-4C7A-99FF-249DCA33A864}"
@@ -237,6 +239,18 @@ Global
 		{6CCCF87E-998E-4542-A7C5-928FE33C2761}.Release|x64.Build.0 = Release|Any CPU
 		{6CCCF87E-998E-4542-A7C5-928FE33C2761}.Release|x86.ActiveCfg = Release|Any CPU
 		{6CCCF87E-998E-4542-A7C5-928FE33C2761}.Release|x86.Build.0 = Release|Any CPU
+		{7C23DF51-E5E2-4891-BC5E-044E16FB746B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7C23DF51-E5E2-4891-BC5E-044E16FB746B}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7C23DF51-E5E2-4891-BC5E-044E16FB746B}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{7C23DF51-E5E2-4891-BC5E-044E16FB746B}.Debug|x64.Build.0 = Debug|Any CPU
+		{7C23DF51-E5E2-4891-BC5E-044E16FB746B}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{7C23DF51-E5E2-4891-BC5E-044E16FB746B}.Debug|x86.Build.0 = Debug|Any CPU
+		{7C23DF51-E5E2-4891-BC5E-044E16FB746B}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7C23DF51-E5E2-4891-BC5E-044E16FB746B}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7C23DF51-E5E2-4891-BC5E-044E16FB746B}.Release|x64.ActiveCfg = Release|Any CPU
+		{7C23DF51-E5E2-4891-BC5E-044E16FB746B}.Release|x64.Build.0 = Release|Any CPU
+		{7C23DF51-E5E2-4891-BC5E-044E16FB746B}.Release|x86.ActiveCfg = Release|Any CPU
+		{7C23DF51-E5E2-4891-BC5E-044E16FB746B}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
