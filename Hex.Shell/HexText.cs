@@ -25,7 +25,12 @@ public static partial class HexText
     public const string FILE = "Assets/hex/localisation/en-gb.hor";
 
     private static IReadOnlyDictionary<string, string> strings = ReadOnlyDictionary<string, string>.Empty;
-    private static bool read;
+
+    // Whether the file has been read, set only once the texts are in: set first, a second thread asking at the same moment
+    // (a static catalog made on another thread, the tests run side by side) went on with no texts and kept every one of
+    // them as its key with an @ in front for good. The first to ask reads, the others wait for it
+    private static volatile bool read;
+    private static readonly Lock reading = new();
 
     /// <summary>Every text by its key, read the first time it's asked for.</summary>
     public static IReadOnlyDictionary<string, string> Strings
@@ -33,7 +38,13 @@ public static partial class HexText
         get
         {
             if (!read)
-                Read();
+            {
+                lock (reading)
+                {
+                    if (!read)
+                        ReadNow();
+                }
+            }
             return strings;
         }
     }
@@ -41,7 +52,12 @@ public static partial class HexText
     /// <summary>Reads the file again. What went wrong when it didn't read (the texts there were stay), null when it did.</summary>
     public static string? Read()
     {
-        read = true;
+        lock (reading)
+            return ReadNow();
+    }
+
+    private static string? ReadNow()
+    {
         try
         {
             string path = Path.Combine(Hex.Core.HexHost.ProgramFolder, FILE);
@@ -57,6 +73,11 @@ public static partial class HexText
         catch (Exception e)
         {
             return e.Message;
+        }
+        finally
+        {
+            // Read or not, it isn't tried on every text asked for after
+            read = true;
         }
     }
 
