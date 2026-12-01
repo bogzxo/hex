@@ -112,7 +112,7 @@ internal sealed partial class DawnScene
         focusModeActive = true;
         focusChromeSettled = false;
 
-        left.Show(false);
+        ShowLeftPanel(false);
         right.Show(false);
         bottom.Show(false);
 
@@ -153,7 +153,7 @@ internal sealed partial class DawnScene
             focusModeFrom = null;
             if (!Quiet)
             {
-                if (was.Left) left.Show(true);
+                if (was.Left) ShowLeftPanel(true, feedback: false);
                 if (was.Right) right.Show(true);
                 if (was.Panel) bottom.Show(true);
             }

@@ -330,7 +330,7 @@ internal sealed partial class DawnScene
             searchQuery.Text = string.Empty;
         ShowSearchMessage();
 
-        left.Show(true);
+        ShowLeftPanel(true);
         Side = HexSide.Search;
         treeScroll.Offset = 0;
     }

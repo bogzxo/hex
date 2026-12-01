@@ -34,24 +34,37 @@ internal sealed partial class DawnScene
     private (float Left, float Center, float Right) ColumnWidths(float width)
     {
         float leftAmount = left.SlideAmount, rightAmount = right.SlideAmount;
-        float visible = leftAmount + rightAmount;
-        float available = MathF.Max(0, width - root.Padding.Total.X - body.Padding.Total.X - activity.Bounds.Width - center.Padding.Total.X
-            - left.Padding.Total.X * leftAmount - right.Padding.Total.X * rightAmount);
+        float available = width - root.Padding.Total.X - body.Padding.Total.X - activity.Bounds.Width - center.Padding.Total.X
+            - right.Padding.Total.X * rightAmount;
+        float leftPadding = left.Padding.Total.X;
+        float preferredLeft = PreferredSide(settings.LeftWidth, usualLeft);
+        float preferredRight = PreferredSide(settings.RightWidth, usualRight);
+        bool resizeLeft = SideIsResizing(leftGrips), resizeRight = SideIsResizing(rightGrips);
 
-        // One open side leaves more room for the document. Opening the other shares that room as it slides in.
-        float oneSideCenter = Math.Clamp(available * 0.65f, MIN_CENTER, 390);
-        float targetCenter = float.Lerp(oneSideCenter, MIN_CENTER, MathF.Min(leftAmount, rightAmount));
-        float reserve = Math.Clamp(available - MIN_SIDE * visible, MIN_CENTER, targetCenter);
-        float sideBudget = MathF.Max(0, available - reserve);
-        float least = visible > 0 ? Math.Clamp(sideBudget / visible, MIN_SIDE * 0.5f, MIN_SIDE) : MIN_SIDE;
+        // Keep the drawer's content at its fully open width throughout the slide. The columns beside it share
+        // the space between their two resting widths, in step with the portion of the drawer that's visible.
+        var (leftWidth, rightOpen) = Fit(leftOpen: true);
+        float rightWidth = leftAmount >= 1.0f || rightAmount <= 0.0f
+            ? rightOpen
+            : float.Lerp(Fit(leftOpen: false).Right, rightOpen, leftAmount);
+        float centerWidth = available - (leftWidth + leftPadding) * leftAmount - rightWidth * rightAmount;
+        return (leftWidth, MathF.Max(MIN_CENTER, centerWidth), rightWidth);
 
-        float leftWidth = PreferredSide(settings.LeftWidth, usualLeft);
-        float rightWidth = PreferredSide(settings.RightWidth, usualRight);
-        float extra = (leftWidth - least) * leftAmount + (rightWidth - least) * rightAmount;
-        float share = extra > 0 ? Math.Clamp((sideBudget - least * visible) / extra, 0, 1) : 1;
-        leftWidth = SideIsResizing(leftGrips) ? treeScroll.Size.X : MathF.Floor(float.Lerp(least, leftWidth, share));
-        rightWidth = SideIsResizing(rightGrips) ? inspectorScroll.Size.X : MathF.Floor(float.Lerp(least, rightWidth, share));
-        return (leftWidth, MathF.Max(MIN_CENTER, available - leftWidth * leftAmount - rightWidth * rightAmount), rightWidth);
+        (float Left, float Right) Fit(bool leftOpen)
+        {
+            float room = MathF.Max(0.0f, available - (leftOpen ? leftPadding : 0.0f));
+            float visible = rightAmount + (leftOpen ? 1.0f : 0.0f);
+            float oneSideCenter = Math.Clamp(room * 0.65f, MIN_CENTER, 390.0f);
+            float targetCenter = leftOpen ? float.Lerp(oneSideCenter, MIN_CENTER, rightAmount) : oneSideCenter;
+            float reserve = Math.Clamp(room - MIN_SIDE * visible, MIN_CENTER, targetCenter);
+            float sideBudget = MathF.Max(0.0f, room - reserve);
+            float least = visible > 0.0f ? Math.Clamp(sideBudget / visible, MIN_SIDE * 0.5f, MIN_SIDE) : MIN_SIDE;
+            float extra = (preferredRight - least) * rightAmount + (leftOpen ? preferredLeft - least : 0.0f);
+            float share = extra > 0.0f ? Math.Clamp((sideBudget - least * visible) / extra, 0.0f, 1.0f) : 1.0f;
+            return (
+                resizeLeft ? treeScroll.Size.X : MathF.Floor(float.Lerp(least, preferredLeft, share)),
+                resizeRight ? inspectorScroll.Size.X : MathF.Floor(float.Lerp(least, preferredRight, share)));
+        }
     }
 
     /// <summary>
@@ -231,7 +244,7 @@ internal sealed partial class DawnScene
         inspectorScroll.Size = inspectorScroll.Size with { X = PreferredSide(settings.RightWidth, usualRight) };
         layersScroll.Size = layersScroll.Size with { Y = settings.LayersHeight > 0.0f ? Math.Clamp(settings.LayersHeight, MIN_LAYERS, MAX_LAYERS) : usualLayers };
 
-        ShowLeftPanel(!settings.SideBarHidden, instantly);
+        ShowLeftPanel(!settings.SideBarHidden, instantly, feedback: false);
         ShowRightPanel(!settings.PropertiesHidden, instantly);
     }
 

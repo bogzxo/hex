@@ -510,7 +510,7 @@ internal sealed partial class DawnScene
         else
             explorer.OpenUpTo(path);
 
-        left.Show(true);
+        ShowLeftPanel(true);
         Side = HexSide.Explorer;
     }
 

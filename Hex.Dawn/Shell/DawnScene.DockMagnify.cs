@@ -19,6 +19,8 @@ internal sealed partial class DawnScene
     private const float DOCK_PRESS_SCALE = 0.92f;
 
     private UISpring[]? dockPressSprings;
+    // Sidebar buttons use the drawer's landing pulse. Their press still animates.
+    private readonly HashSet<Button> sidebarActivityButtons = [];
     private bool[]? dockWasPressed;
     private bool[]? dockHapticFired;
     private bool dockPressSettled = true;
@@ -164,7 +166,7 @@ internal sealed partial class DawnScene
             return;
 
         EnsureDockPressSlots(childCount);
-        if (!dockHapticFired![index])
+        if (!dockHapticFired![index] && !sidebarActivityButtons.Contains(target))
             PlayPanelFeedback();
         dockHapticFired[index] = false;
 
@@ -252,7 +254,7 @@ internal sealed partial class DawnScene
             }
 
             bool pressed = btn.IsPressed && btn.IsHovered && btn.EnabledInHierarchy;
-            if (pressed && !dockWasPressed![i])
+            if (pressed && !dockWasPressed![i] && !sidebarActivityButtons.Contains(btn))
             {
                 PlayPanelFeedback();
                 dockHapticFired![i] = true;

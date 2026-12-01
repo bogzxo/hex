@@ -543,7 +543,7 @@ internal sealed partial class DawnScene
         // (Search rows, Designer toolbox, tall inspectors) can never push the status bar off the bottom of the window.
         left.Clip = true;
         right.Clip = true;
-        left.Size = left.Size with { Y = height };
+        left.Size = new Vector2(leftWidth + left.Padding.Total.X, height);
         center.Size = center.Size with { Y = height };
         right.Size = right.Size with { Y = height };
 

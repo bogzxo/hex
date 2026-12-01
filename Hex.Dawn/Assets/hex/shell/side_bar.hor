@@ -10,6 +10,7 @@ let left = compositor.stack({
     padding: vec(10, 10, 10, 10),
     spacing: 6,
     slide: "left",
+    slide_as_unit: true,
 });
 
 // The title of what the side bar is on, with a button at the far end that reads the files again from the disk

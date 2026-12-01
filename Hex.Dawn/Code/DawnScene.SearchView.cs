@@ -111,7 +111,7 @@ internal sealed partial class DawnScene
 
     private void ShowSearchView(bool replacing)
     {
-        left.Show(true);
+        ShowLeftPanel(true);
         Side = HexSide.Search;
         RebuildTree();
         treeDirty = false;

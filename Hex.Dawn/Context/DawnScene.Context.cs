@@ -367,7 +367,7 @@ internal sealed partial class DawnScene : IDocuments, IWorkspace, INotices, IWor
 
     void IPanels.ShowSide(HexSide side)
     {
-        left.Show(true);
+        ShowLeftPanel(true);
         Side = side;
 
         // Debugging shows its side as it stops at a breakpoint, the keyboard stays in the code for that

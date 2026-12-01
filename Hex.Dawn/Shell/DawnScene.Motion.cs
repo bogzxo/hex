@@ -10,7 +10,7 @@ using Hex.Shell;
 namespace Hex.Dawn;
 
 /// <summary>
-/// Zero-allocation spring state for Apple-esque haptic drop arrival on <c>left</c>, <c>right</c>, and <c>bottom</c>
+/// Zero-allocation spring state for the haptic drop arrival on <c>right</c> and <c>bottom</c>
 /// panels. Layout commits immediately on the toggle tick so center editors and minimaps never reflow or drift, while
 /// the arriving panel drops visually into place with a tight detent spring and rapid opacity fade-in.
 /// </summary>
@@ -134,10 +134,11 @@ internal sealed partial class DawnScene
     private float openTime;
     private long openStarted;
 
-    // Zero-allocation haptic-drop state for left, right, and bottom chrome panels
-    private PanelDropState leftDrop, rightDrop, bottomDrop;
-    private bool leftWasShown, rightWasShown, bottomWasShown;
+    // The left drawer has its own slide. The other panels keep their visual drops.
+    private PanelDropState rightDrop, bottomDrop;
+    private bool rightWasShown, bottomWasShown;
     private bool panelDropsInitialized;
+    private bool leftLandingPending;
 
     // Velocity-preserving spring state for side-bar view switches and code file switches (zero alloc when idle)
     private struct SideArriveEntry
@@ -313,20 +314,26 @@ internal sealed partial class DawnScene
     private bool PanelDropMotionAllowed(UIComponent panel) =>
         compositor.AnimationSpeed > 0.0f && UIDrawList.Motion && panel.SlideTime > 0.0f;
 
-    /// <summary>Shows or hides the left sidebar with immediate layout commit and Apple haptic-drop visual arrival.</summary>
-    internal void ShowLeftPanel(bool show, bool instantly = false)
+    /// <summary>Slides the sidebar in or out, with one detent when an interactive open lands.</summary>
+    internal void ShowLeftPanel(bool show, bool instantly = false, bool feedback = true)
     {
-        bool before = left.Shown;
-        left.Show(show, instantly: true);
-        if (!panelDropsInitialized)
+        if (left.Shown != show || instantly)
         {
-            leftWasShown = left.Shown;
-            leftDrop.SnapNeutral();
-            leftDrop.ApplyTo(left);
-            return;
+            leftLandingPending = show && !instantly && feedback && panelDropsInitialized && body.Visible;
+            SnapSideArrive();
         }
 
-        OnPanelShownChanged(left, ref leftDrop, ref leftWasShown, before, instantly, isLeft: true);
+        left.Show(show, instantly || !UIDrawList.Motion);
+    }
+
+    private void FinishLeftPanelSlide()
+    {
+        if (!leftLandingPending || left.Sliding)
+            return;
+
+        leftLandingPending = false;
+        if (left.Shown && body.Visible)
+            PlatformHaptics.PerformDiscrete(HapticPattern.LevelChange);
     }
 
     /// <summary>Shows or hides the right inspector panel with immediate layout commit and Apple haptic-drop visual arrival.</summary>
@@ -342,7 +349,7 @@ internal sealed partial class DawnScene
             return;
         }
 
-        OnPanelShownChanged(right, ref rightDrop, ref rightWasShown, before, instantly, isLeft: false);
+        OnPanelShownChanged(right, ref rightDrop, ref rightWasShown, before, instantly);
     }
 
     /// <summary>Shows or hides the bottom panel with immediate layout commit and Apple haptic-drop visual arrival.</summary>
@@ -358,10 +365,10 @@ internal sealed partial class DawnScene
             return;
         }
 
-        OnPanelShownChanged(bottom, ref bottomDrop, ref bottomWasShown, before, instantly, isLeft: false);
+        OnPanelShownChanged(bottom, ref bottomDrop, ref bottomWasShown, before, instantly);
     }
 
-    private void OnPanelShownChanged(UIComponent panel, ref PanelDropState drop, ref bool wasShown, bool before, bool instantly, bool isLeft)
+    private void OnPanelShownChanged(UIComponent panel, ref PanelDropState drop, ref bool wasShown, bool before, bool instantly)
     {
         bool now = panel.Shown;
         wasShown = now;
@@ -373,8 +380,6 @@ internal sealed partial class DawnScene
             bool animate = !instantly && PanelDropMotionAllowed(panel);
             drop.BeginOpen(animate);
             drop.ApplyTo(panel);
-            if (isLeft)
-                ArriveSide();
             if (!instantly)
                 PlayPanelFeedback();
             if (drop.Active)
@@ -384,8 +389,6 @@ internal sealed partial class DawnScene
         {
             drop.SnapNeutral();
             drop.ApplyTo(panel);
-            if (isLeft)
-                SnapSideArrive();
             if (!instantly)
                 PlayPanelFeedback();
         }
@@ -395,33 +398,25 @@ internal sealed partial class DawnScene
     {
         if (!panelDropsInitialized)
         {
-            if (left is not null) { leftWasShown = left.Shown; leftDrop.SnapNeutral(); leftDrop.ApplyTo(left); }
             if (right is not null) { rightWasShown = right.Shown; rightDrop.SnapNeutral(); rightDrop.ApplyTo(right); }
             if (bottom is not null) { bottomWasShown = bottom.Shown; bottomDrop.SnapNeutral(); bottomDrop.ApplyTo(bottom); }
             panelDropsInitialized = true;
             return;
         }
 
-        // Catch any direct Show(...) calls on left/right/bottom that bypassed ShowLeftPanel/ShowRightPanel/ShowBottomPanel.
-        if (left.Shown != leftWasShown)
-            OnPanelShownChanged(left, ref leftDrop, ref leftWasShown, leftWasShown, instantly: false, isLeft: true);
+        // Catch direct Show(...) calls on the right and bottom panels.
         if (right.Shown != rightWasShown)
-            OnPanelShownChanged(right, ref rightDrop, ref rightWasShown, rightWasShown, instantly: false, isLeft: false);
+            OnPanelShownChanged(right, ref rightDrop, ref rightWasShown, rightWasShown, instantly: false);
         if (bottom.Shown != bottomWasShown)
-            OnPanelShownChanged(bottom, ref bottomDrop, ref bottomWasShown, bottomWasShown, instantly: false, isLeft: false);
+            OnPanelShownChanged(bottom, ref bottomDrop, ref bottomWasShown, bottomWasShown, instantly: false);
 
-        if (!leftDrop.Active && !rightDrop.Active && !bottomDrop.Active)
+        if (!rightDrop.Active && !bottomDrop.Active)
             return;
 
         float speed = compositor.AnimationSpeed;
         bool motion = speed > 0.0f && UIDrawList.Motion;
         bool moving = false;
 
-        if (leftDrop.Active)
-        {
-            moving |= leftDrop.Step(dt, speed, motion && left.SlideTime > 0.0f);
-            leftDrop.ApplyTo(left);
-        }
         if (rightDrop.Active)
         {
             moving |= rightDrop.Step(dt, speed, motion && right.SlideTime > 0.0f);

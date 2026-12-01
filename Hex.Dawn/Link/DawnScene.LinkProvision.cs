@@ -94,7 +94,7 @@ internal sealed partial class DawnScene
             (Said("link.provision.open_workspace"), () =>
             {
                 card?.Close();
-                left.Show(true);
+                ShowLeftPanel(true);
                 Side = HexSide.Explorer;
                 FocusSideList();
             }));

@@ -179,7 +179,7 @@ internal sealed partial class DawnScene
     private void ShowExported(string target)
     {
         explorer.OpenUpTo(target);
-        left.Show(true);
+        ShowLeftPanel(true);
         Side = HexSide.Explorer;
     }
 

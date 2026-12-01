@@ -1,6 +1,7 @@
 using System.Numerics;
 
 using Horizon.HIDL.Runtime;
+using Horizon.Platform;
 using Horizon.UI;
 using Horizon.UI.Components;
 using Horizon.UI.Skinning;
@@ -490,48 +491,87 @@ internal sealed partial class DawnScene
         test.Wait();
     }
 
-    // The side bar commits layout immediately on toggle (zero center/minimap width scrub) and arrives via an Apple haptic drop
+    // Exercise the command's toggle with a provider even on machines that have no haptic hardware.
     private void TestSlidingSides(HexPointerScript test)
     {
-        float wide = 0.0f, closedWidth = 0.0f, openWidthImmediate = 0.0f, time = left.SlideTime, animation = settings.UiAnimation;
-        bool dropMidFlight = false;
+        float openWidth = 0.0f, closedWidth = 0.0f, closingWidth = 0.0f, openingWidth = 0.0f;
+        float contentWidth = 0.0f, contentX = 0.0f;
+        float time = left.SlideTime, animation = settings.UiAnimation;
+        string motion = settings.Motion, haptics = settings.Haptics;
+        bool sidebarHidden = settings.SideBarHidden, wasShown = left.Shown;
+        IPlatformHaptics? previous = null;
+        long baseline = 0;
+
         test.Run(() =>
         {
-            // The self test starts with the UI holding still, which snaps panel drops immediately
+            previous = PlatformHaptics.Current;
+            PlatformHaptics.Current = new GestureTestHaptics();
+            settings.Haptics = "snaps";
+            FollowHapticsSetting();
+            baseline = PlatformHaptics.PerformedTotal;
+            settings.Motion = "full";
             settings.UiAnimation = 1.0f;
             ApplyEffects();
             left.SlideTime = UIComponent.DEFAULT_SLIDE_TIME;
-            wide = center.Bounds.Width;
-            ToggleSideBar();
+            Side = HexSide.Explorer;
+            ShowLeftPanel(true, instantly: true);
         });
         test.Wait();
+        test.Check("slide: restoring the open side bar is instant and silent", () =>
+            left.Shown && !left.Sliding && PlatformHaptics.PerformedTotal == baseline);
+        test.Run(() =>
+        {
+            openWidth = center.Bounds.Width;
+            contentWidth = treeTitle.Parent!.Bounds.Width;
+            contentX = treeTitle.Bounds.Min.X;
+            ToggleSideBar();
+        });
+        test.Settle(0.025f);
+        test.Run(() => closingWidth = center.Bounds.Width);
+        test.Check("slide: closing moves the whole side bar left while the middle grows", () =>
+            !left.Shown && left.Visible && left.Sliding && closingWidth > openWidth
+            && Near(treeTitle.Parent!.Bounds.Width, contentWidth, 0.5f) && treeTitle.Bounds.Min.X < contentX);
+        test.Settle(0.30f);
         test.Run(() => closedWidth = center.Bounds.Width);
-        test.Check("slide: closing the side bar hides it immediately and widens the middle in one step", () =>
-            !left.Shown && !left.Visible && !left.Sliding && closedWidth > wide
-            && left.VisualOffset == Vector2.Zero && left.VisualScale == Vector2.One && left.Opacity == 1.0f);
+        test.Check("slide: the side bar leaves fully and silently", () =>
+            !left.Visible && !left.Sliding && closingWidth < closedWidth && PlatformHaptics.PerformedTotal == baseline);
+
+        test.Run(ToggleSideBar);
+        test.Settle(0.025f);
+        test.Run(() => openingWidth = center.Bounds.Width);
+        test.Check("slide: opening moves full-width contents in before the thump", () =>
+            left.Shown && left.Sliding && openingWidth < closedWidth && openingWidth > openWidth
+            && Near(treeTitle.Parent!.Bounds.Width, contentWidth, 0.5f) && treeTitle.Bounds.Min.X < contentX
+            && PlatformHaptics.PerformedTotal == baseline);
+        test.Settle(0.30f);
+        test.Check("slide: the open side bar lands once and the middle returns to its resting width", () =>
+            left.Shown && !left.Sliding && Near(center.Bounds.Width, openWidth, 0.5f)
+            && Near(treeTitle.Bounds.Min.X, contentX, 0.5f) && PlatformHaptics.PerformedTotal == baseline + 1);
 
         test.Run(() =>
         {
+            settings.Motion = "reduced";
+            ApplyEffects();
             ToggleSideBar();
-            dropMidFlight = left.VisualOffset.Y > 0.0f || left.VisualScale.X < 1.0f || left.Opacity < 1.0f;
         });
-        test.Wait();
-        test.Run(() =>
-        {
-            openWidthImmediate = center.Bounds.Width;
-            dropMidFlight |= left.VisualOffset.Y > 0.0f || left.VisualScale.X < 1.0f || left.Opacity < 1.0f;
-        });
-        test.Check("slide: opening the side bar snaps center width immediately while playing the visual haptic drop", () =>
-            left.Shown && left.Visible && !left.Sliding && Near(openWidthImmediate, wide, 2) && dropMidFlight);
+        test.Check("slide: reduced motion closes instantly and silently", () =>
+            !left.Visible && !left.Sliding && PlatformHaptics.PerformedTotal == baseline + 1);
+        test.Run(ToggleSideBar);
+        test.Check("slide: reduced motion opens instantly", () => left.Visible && !left.Sliding);
+        test.Settle(0.12f);
+        test.Check("slide: the instant open also lands once", () =>
+            Near(center.Bounds.Width, openWidth, 0.5f) && PlatformHaptics.PerformedTotal == baseline + 2);
 
-        test.Settle(0.55f);
-        test.Check("slide: and settles cleanly to neutral visual transform and full opacity", () =>
-            left.Shown && left.Visible && !left.Sliding && Near(center.Bounds.Width, wide, 2)
-            && left.VisualOffset == Vector2.Zero && left.VisualScale == Vector2.One && left.Opacity == 1.0f && leftDrop.IsSettled);
         test.Run(() =>
         {
             left.SlideTime = time;
+            settings.SideBarHidden = sidebarHidden;
+            ShowLeftPanel(wasShown, instantly: true);
+            settings.Motion = motion;
             settings.UiAnimation = animation;
+            settings.Haptics = haptics;
+            PlatformHaptics.Current = previous;
+            FollowHapticsSetting();
             ApplyEffects();
         });
     }

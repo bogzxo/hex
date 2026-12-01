@@ -219,7 +219,7 @@ internal sealed partial class DawnScene
             return;
         }
         EnsureAgentsPanel();
-        left.Show(true);
+        ShowLeftPanel(true);
         Side = HexSide.Agents;
         RebuildTree();
         treeDirty = false;

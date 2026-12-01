@@ -71,7 +71,7 @@ internal sealed partial class DawnScene
 
         settings.LeftWidth = start.LeftWidth;
         settings.RightWidth = start.RightWidth;
-        if (left.Shown != start.Left) left.Show(start.Left, instantly: true);
+        ShowLeftPanel(start.Left, instantly: true);
         if (right.Shown != start.Right) right.Show(start.Right, instantly: true);
         foreach (string folder in explorer.workspace.Folders.ToArray())
         {

@@ -181,7 +181,6 @@ internal sealed partial class DawnScene : Scene
         left = layout.Get<StackPanel>("left");
         center = layout.Get<StackPanel>("center");
         right = layout.Get<StackPanel>("right");
-        left.Slide = UISlide.None;
         right.Slide = UISlide.None;
         codeScroll = layout.Get<Panel>("code_scroll");
         menu = layout.Get<MenuBar>("menu");
@@ -598,6 +597,7 @@ internal sealed partial class DawnScene : Scene
         // its step by now and the middle is sized to what it will be laid out as. Fitted first, it was a step behind and
         // the right side shook a few pixels to and fro for as long as the slide took
         FitChrome();
+        FinishLeftPanelSlide();
         Profile.Mark("fit");
         Weigh(6);
         Profile.End();

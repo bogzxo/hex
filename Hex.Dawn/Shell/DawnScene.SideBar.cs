@@ -107,9 +107,11 @@ internal sealed partial class DawnScene
 
     private void WireActivityBar()
     {
-        void BindActivity(string name, Action action)
+        void BindActivity(string name, Action action, bool opensSidebar = true)
         {
             Button button = layout.Get<Button>(name);
+            if (opensSidebar)
+                sidebarActivityButtons.Add(button);
             button.OnPressed = () =>
             {
                 PulseDockButton(button);
@@ -128,8 +130,8 @@ internal sealed partial class DawnScene
 
         // No robot on the activity bar with Agentic or No AI off, there's no Agents view for it to bring up
         layout.Get<Button>("act_agents").Visible = HexModules.IsEnabled(HexModuleId.Agentic);
-        BindActivity("act_settings", OpenSettings);
-        BindActivity("act_extensions", ShowExtensions);
+        BindActivity("act_settings", OpenSettings, opensSidebar: false);
+        BindActivity("act_extensions", ShowExtensions, opensSidebar: false);
 
         // VS Code's keys for its Extensions view, which is the settings' Extensions here
         commands.Add("View/sides", Said("activity.extensions_command"), ShowExtensions, "Ctrl+Shift+X", "extensions", UIKeyUse.BoundWhileTyping);
@@ -147,7 +149,7 @@ internal sealed partial class DawnScene
         foreach (string act in (string[])["act_explorer", "act_search", "act_outline", "act_design", "act_debug", "act_tests", "act_git", "act_agents", "act_settings", "act_extensions"])
             layout.Get<Button>(act).TabTo = by => by > 0 && left.Shown && sideTree.Visible ? sideTree : null;
 
-        activityDockPill ??= new ActivityDockPill(activity);
+        activityDockPill ??= new ActivityDockPill(activity, sidebarActivityButtons);
         activityDockPill.EnsureAttached();
     }
 
@@ -314,11 +316,10 @@ internal sealed partial class DawnScene
         if (refreshButton is not null)
             refreshButton.Visible = side == HexSide.Explorer;
         treeScroll.Offset = 0;
-        if (switched)
+        if (switched && left.Shown && !left.Sliding && !leftLandingPending)
         {
             ArriveSide();
-            if (left.Shown && !leftDrop.Active)
-                PlayPanelFeedback();
+            PlayPanelFeedback();
         }
     }
 }
@@ -330,7 +331,7 @@ internal sealed partial class DawnScene
 /// from zero, drops into newly selected <c>act_*</c> tabs via a crisp short-approach haptic spring, paints a
 /// crystal-clear hollow rim without a milky veil over icon glyphs, and composes cleanly with press detent pulses.
 /// </summary>
-internal sealed class ActivityDockPill(StackPanel activity) : UIComponent
+internal sealed class ActivityDockPill(StackPanel activity, IReadOnlySet<Button>? sidebarButtons = null) : UIComponent
 {
     private const float INDICATOR_WIDTH = 3.0f;
     private const float HAPTIC_DROP_APPROACH = 8.0f;
@@ -438,7 +439,8 @@ internal sealed class ActivityDockPill(StackPanel activity) : UIComponent
                 float approachSign = MathF.Sign(pillY.Value - targetY);
                 pillY.Snap(targetY + approachSign * HAPTIC_DROP_APPROACH);
             }
-            DawnScene.PlayPanelFeedback();
+            if (sidebarButtons?.Contains(active) != true)
+                DawnScene.PlayPanelFeedback();
         }
 
         pillY.SetTarget(targetY);
