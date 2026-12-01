@@ -24,7 +24,7 @@ internal sealed partial class DuskScene
     private const string TERMINAL_PART = "Terminal";
 
     /// <summary>The editor's rows Dusk's window shows, those Dawn's does but the one that opens the Local AI window, which Dusk hasn't got.</summary>
-    internal static readonly UISetting[] DuskEditorRows = [.. EditorSettingsCatalog.Shown.Where(row => row.Key != EditorSettingsCatalog.LOCAL_AI_WINDOW)];
+    internal static UISetting[] DuskEditorRows => [.. EditorSettingsCatalog.Shown.Where(row => row.Key != EditorSettingsCatalog.LOCAL_AI_WINDOW)];
 
     /// <summary>The page while it is up, for the self test.</summary>
     internal SettingsPage? SettingsPage => settingsView?.Window.Parent is not null ? settingsView.Page : null;
@@ -57,8 +57,8 @@ internal sealed partial class DuskScene
                 settingsView?.Reveal(which == 0 ? "code_font" : "code_zoom");
             else if (key == "panels")
                 PutEditorPanelsBack();
-            else if (key == EditorSettingsCatalog.PHOTOS_PERSISTENT)
-                settingsView?.Reveal("persistent_process");
+            else if (which == 0 && EditorSettingsCatalog.ModuleLinkTarget(key) is { } target)
+                settingsView?.Reveal(target);
             else if (key == EditorSettingsCatalog.PHOTOS_DEFAULT)
             {
                 if (settingsView is { } photosView)
@@ -105,6 +105,12 @@ internal sealed partial class DuskScene
         {
             appearance = new(host.Settings.Path);
             RefreshDuskAppearance(appearance);
+        };
+        followDuskSettingsPage = saved =>
+        {
+            appearance = saved;
+            RefreshDuskAppearance(appearance);
+            RefreshModuleRestartUi(editor);
         };
         settingsView.Page.NoteOf = key => HexModules.ModuleKeyNeedsRestart(key, ConfiguredModuleValue(editor, key))
             ? HexText.Get("settings_page.restart_required")
@@ -233,6 +239,7 @@ internal sealed partial class DuskScene
         settingsView = null;
         lookPicker = null;
         refreshDuskAppearance = null;
+        followDuskSettingsPage = null;
         modulesRestartPanel = null;
         panel.FocusedView?.Focus();
 

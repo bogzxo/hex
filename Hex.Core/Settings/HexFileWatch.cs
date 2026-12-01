@@ -8,11 +8,12 @@ namespace Hex.Core;
 /// change to take in. What the settings file and the workspace's each kept a copy of, and Hex Photos follows the settings
 /// Dawn writes with.
 /// </summary>
-internal sealed class HexFileWatch : IDisposable
+internal sealed class HexFileWatch(double wakeAfterQuietSeconds = 0.0) : IDisposable
 {
+    private readonly object gate = new();
     private FileSystemWatcher? watcher;
+    private Timer? settledWake;
     private long changedAt;
-    private int changed;
 
     /// <summary>
     /// Watches <paramref name="filter"/> in <paramref name="folder"/> from now on, what was watched before let go of. The
@@ -29,12 +30,18 @@ internal sealed class HexFileWatch : IDisposable
             made.Renamed += Touched;
             if (deletes)
                 made.Deleted += Touched;
-            made.EnableRaisingEvents = true;
-            watcher = made;
+            lock (gate)
+            {
+                watcher = made;
+                if (wakeAfterQuietSeconds > 0.0)
+                    settledWake = new Timer(WakeWhenSettled, made, Timeout.Infinite, Timeout.Infinite);
+                made.EnableRaisingEvents = true;
+            }
             return null;
         }
         catch (Exception e)
         {
+            Stop();
             return e.Message;
         }
     }
@@ -42,9 +49,18 @@ internal sealed class HexFileWatch : IDisposable
     /// <summary>Nothing watched, and a change heard and not taken in forgotten.</summary>
     public void Stop()
     {
-        watcher?.Dispose();
-        watcher = null;
-        Interlocked.Exchange(ref changed, 0);
+        FileSystemWatcher? stoppedWatcher;
+        Timer? stoppedWake;
+        lock (gate)
+        {
+            stoppedWatcher = watcher;
+            watcher = null;
+            stoppedWake = settledWake;
+            settledWake = null;
+            Interlocked.Exchange(ref changedAt, 0);
+        }
+        stoppedWake?.Dispose();
+        stoppedWatcher?.Dispose();
     }
 
     public void Dispose() => Stop();
@@ -55,25 +71,57 @@ internal sealed class HexFileWatch : IDisposable
     /// </summary>
     public bool TakeSettled(double seconds)
     {
-        if (Volatile.Read(ref changed) == 0)
+        long touched = Interlocked.Read(ref changedAt);
+        if (touched == 0)
             return false;
 
-        double remaining = seconds - Stopwatch.GetElapsedTime(Interlocked.Read(ref changedAt)).TotalSeconds;
+        double remaining = seconds - Stopwatch.GetElapsedTime(touched).TotalSeconds;
         if (remaining > 0.0)
         {
             Horizon.Engine.GameEngine.Instance?.WindowManager.RequestTickIn(remaining);
             return false;
         }
 
-        Interlocked.Exchange(ref changed, 0);
-        return true;
+        // A new write may have arrived while the previous burst was being checked.
+        return Interlocked.CompareExchange(ref changedAt, 0, touched) == touched;
     }
 
-    // On a thread of the pool, noted for the editor's thread to take in once the burst settles
+    // On a thread of the pool, noted for the editor's thread to take in once the burst settles.
     private void Touched(object sender, FileSystemEventArgs e)
     {
-        Interlocked.Exchange(ref changedAt, Stopwatch.GetTimestamp());
-        Interlocked.Exchange(ref changed, 1);
-        Horizon.Engine.GameEngine.Instance?.WindowManager.Wake();
+        lock (gate)
+        {
+            if (!ReferenceEquals(sender, watcher))
+                return;
+
+            Interlocked.Exchange(ref changedAt, Stopwatch.GetTimestamp());
+            if (settledWake is not null)
+                ScheduleWake(wakeAfterQuietSeconds);
+            else
+                Horizon.Engine.GameEngine.Instance?.WindowManager.Wake();
+        }
+    }
+
+    private void ScheduleWake(double remainingSeconds) =>
+        settledWake!.Change(Math.Max(1, (int)Math.Ceiling(remainingSeconds * 1000.0)), Timeout.Infinite);
+
+    // A dormant window ignores tick deadlines. Wake it once the file is ready to read.
+    private void WakeWhenSettled(object? watched)
+    {
+        lock (gate)
+        {
+            if (!ReferenceEquals(watched, watcher))
+                return;
+
+            long touched = Interlocked.Read(ref changedAt);
+            if (touched == 0)
+                return;
+
+            double remaining = wakeAfterQuietSeconds - Stopwatch.GetElapsedTime(touched).TotalSeconds;
+            if (remaining > 0.0)
+                ScheduleWake(remaining);
+            else
+                Horizon.Engine.GameEngine.Instance?.WindowManager.Wake();
+        }
     }
 }

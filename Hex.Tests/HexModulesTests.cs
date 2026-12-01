@@ -19,13 +19,12 @@ public sealed class HexModulesTests : IDisposable
     [Fact]
     public void Catalog_exposes_all_first_party_modules_and_supports_registration()
     {
-        string[] expected = [HexModuleId.Link, HexModuleId.LocalAi, HexModuleId.Agentic, HexModuleId.Notebooks, HexModuleId.Designer, HexModuleId.Photos];
-        foreach (string id in expected)
+        Assert.NotEmpty(HexModuleCatalog.BuiltIns);
+        foreach (HexModule module in HexModuleCatalog.BuiltIns)
         {
-            HexModuleDescriptor? descriptor = HexModuleCatalog.Find(id);
-            Assert.NotNull(descriptor);
-            Assert.Equal($"module_{id}", descriptor.SettingKey);
-            Assert.True(descriptor.DefaultEnabled);
+            Assert.Same(module, HexModuleCatalog.Find(module.Id));
+            Assert.Equal($"module_{module.Id}", module.SettingKey);
+            Assert.Equal(module.DefaultEnabled, new HexSettings(null).ModuleEnabled(module.Id));
         }
 
         HexModuleDescriptor notebooks = HexModuleCatalog.Find("NOTEBOOKS")!;
@@ -42,6 +41,43 @@ public sealed class HexModulesTests : IDisposable
         Assert.False(photos.RestartRequired);
         Assert.Null(photos.NativeLibrary);
         Assert.Equal(HexModuleId.Photos, HexModuleCatalog.All[^1].Id);
+    }
+
+    [Fact]
+    public void A_registered_module_appends_settings_to_warm_catalogs()
+    {
+        const string id = "test_extra_module", section = "Hex · Extra module";
+        var number = new ModuleNumber("test_extra_number", 2.0f, section, 1.0f, 4.0f, Scope: ModuleSettingScope.Workspace);
+        var link = new ModuleSettingLink("test_extra_link", section, "persistent_process", "settings_catalog.photos_persistent_button");
+        var module = new HexModule(id, defaultEnabled: false, settings: [number, link]);
+        var existing = new HexSettings(null);
+        Assert.Null(existing.ValueOf(number.Key));
+        Assert.DoesNotContain(EditorSettingsCatalog.Settings, row => row.Key == number.Key);
+
+        HexModuleCatalog.Register(module);
+        try
+        {
+            Assert.Equal(new NumberValue(number.Default), existing.ValueOf(number.Key));
+            Assert.Equal(new NumberValue(number.Default), EditorSettingsCatalog.Usual[number.Key]);
+            Assert.Equal(section, EditorSettingsCatalog.Settings.Single(row => row.Key == number.Key).Group);
+            Assert.Equal(link.TargetKey, EditorSettingsCatalog.ModuleLinkTarget(link.Key));
+            Assert.Contains(section, EditorSettingsCatalog.Sections);
+            Assert.Equal([module.SettingKey, number.Key], existing.EditorValues().Keys.TakeLast(2));
+            Assert.False(HexSettings.IsWorkspaceKey(module.SettingKey));
+            Assert.True(HexSettings.IsWorkspaceKey(number.Key));
+            Assert.False(existing.ModuleEnabled(id));
+            Assert.Null(existing.ValueOf(link.Key));
+
+            Assert.True(existing.TryApply(number.Key, new NumberValue(99.0f)));
+            HexSettings copy = existing.Snapshot();
+            existing.Set(number, 3.0f);
+            Assert.Equal(4.0f, copy.Get(number));
+            Assert.Equal(3.0f, existing.Get(number));
+        }
+        finally
+        {
+            HexModuleCatalog.RemoveRuntimeDefinitionForTests(id);
+        }
     }
 
     [Fact]
@@ -91,12 +127,11 @@ public sealed class HexModulesTests : IDisposable
     [Fact]
     public void Settings_round_trip_module_flags_as_user_only_and_sync_to_runtime()
     {
-        string[] keys = ["module_link", "module_local_ai", "module_agentic", "module_notebooks", "module_designer", "module_photos"];
-        foreach (string key in keys)
+        foreach (HexModule module in HexModuleCatalog.BuiltIns)
         {
-            Assert.False(HexSettings.IsWorkspaceKey(key));
-            Assert.Contains(EditorSettingsCatalog.Settings, row => row.Key == key && row.Group == EditorSettingsCatalog.MODULES);
-            Assert.Equal(Values.Bool(true), EditorSettingsCatalog.Usual[key]);
+            Assert.False(HexSettings.IsWorkspaceKey(module.SettingKey));
+            Assert.Contains(EditorSettingsCatalog.Settings, row => row.Key == module.SettingKey && row.Group == EditorSettingsCatalog.MODULES);
+            Assert.Equal(Values.Bool(module.DefaultEnabled), EditorSettingsCatalog.Usual[module.SettingKey]);
         }
 
         string folder = Path.Combine(Path.GetTempPath(), "hex-modules-settings-" + Guid.NewGuid().ToString("N"));
@@ -168,6 +203,33 @@ public sealed class HexModulesTests : IDisposable
 
         HexModules.TickActiveHosts(0.016f);
         Assert.Equal(1, activeHost.Ticks);
+    }
+
+    [Fact]
+    public void Live_hooks_follow_configured_transitions_and_a_host_is_created_on_demand()
+    {
+        HexModule photos = PhotosModule.Definition;
+        int enabled = 0, disabled = 0, created = 0;
+        using var on = HexModules.OnEnabled(photos.Id, () => enabled++, runForCurrentState: true);
+        using var off = HexModules.OnDisabled(photos.Id, () => disabled++);
+        HexModules.RegisterHost(photos.Id, () =>
+        {
+            created++;
+            return new FakeModuleHost(photos.Id, active: false);
+        });
+
+        Assert.Equal(1, enabled);
+        Assert.Equal(0, disabled);
+        HexModules.ApplyConfiguredTransition(photos, previous: true, current: false);
+        HexModules.ApplyConfiguredTransition(photos, previous: false, current: false);
+        Assert.Equal(1, disabled);
+        Assert.Null(HexModules.ActivateHost(photos.Id));
+
+        HexModules.ApplyConfiguredTransition(photos, previous: false, current: true);
+        Assert.Equal(2, enabled);
+        Assert.Equal(0, created);
+        Assert.True(HexModules.ActivateHost(photos.Id)!.IsActive);
+        Assert.Equal(1, created);
     }
 
     [Fact]

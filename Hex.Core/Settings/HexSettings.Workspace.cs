@@ -1,3 +1,5 @@
+using Hex.Core.Modules;
+
 using Horizon.HIDL;
 using Horizon.HIDL.Runtime;
 using Horizon.UI.Components;
@@ -112,9 +114,6 @@ internal sealed partial class HexSettings
     // A setting the folder sets is written to the user's file from here, and goes back to this when the folder lets go
     private Dictionary<string, IRuntimeValue> userValues = new(StringComparer.Ordinal);
 
-    // Every default value, made the first time it's asked for
-    private static Dictionary<string, IRuntimeValue>? usual;
-
     private readonly Dictionary<string, IRuntimeValue> workspaceValues = new(StringComparer.Ordinal);
 
     /// <summary>The workspace settings file, null while no folder is open. It needn't exist.</summary>
@@ -124,7 +123,8 @@ internal sealed partial class HexSettings
     public IReadOnlyDictionary<string, IRuntimeValue> WorkspaceValues => workspaceValues;
 
     /// <summary>Whether a key has workspace scope.</summary>
-    public static bool IsWorkspaceKey(string key) => WorkspaceKeys.Contains(key) || AppearanceWorkspaceKeys.Contains(key);
+    public static bool IsWorkspaceKey(string key) => WorkspaceKeys.Contains(key) || AppearanceWorkspaceKeys.Contains(key)
+        || HexModuleCatalog.FindSetting(key).Setting is { Scope: ModuleSettingScope.Workspace } and not ModuleSettingLink;
 
     private static readonly HashSet<string> AppearanceWorkspaceKeys = new(StringComparer.Ordinal)
     {
@@ -141,7 +141,7 @@ internal sealed partial class HexSettings
     public bool IsOverridden(string key) => workspaceValues.ContainsKey(key);
 
     /// <summary>Every setting's default value, by key.</summary>
-    public static IReadOnlyDictionary<string, IRuntimeValue> Usual => usual ??= new HexSettings(null).EditorValues();
+    public static IReadOnlyDictionary<string, IRuntimeValue> Usual => RowCatalog.Usual.Value;
 
     // Whether a value is a setting's default value, by how it's written
     private static bool IsUsual(string key, IRuntimeValue value)
@@ -272,5 +272,13 @@ internal sealed partial class HexSettings
     }
 
     /// <summary>A copy of the settings as they are now, to tell what changed once a folder's are read.</summary>
-    public HexSettings Snapshot() => (HexSettings)MemberwiseClone();
+    public HexSettings Snapshot()
+    {
+        var copy = (HexSettings)MemberwiseClone();
+        if (moduleFlags is not null)
+            copy.moduleFlags = new(moduleFlags, StringComparer.OrdinalIgnoreCase);
+        if (moduleValues is not null)
+            copy.moduleValues = new(moduleValues, StringComparer.Ordinal);
+        return copy;
+    }
 }

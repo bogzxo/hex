@@ -1,5 +1,7 @@
 using System.Numerics;
 
+using Hex.Core.Modules;
+
 using Horizon.HIDL.Runtime;
 using Horizon.UI;
 using Horizon.UI.Components;
@@ -141,17 +143,8 @@ internal sealed partial class DawnScene
         });
     }
 
-    // Only a module that changes on a restart says so, one that follows its switch at once (Photos) never does
-    private bool ModuleKeyPendingRestart(string key) => key switch
-    {
-        "module_link" => Hex.Core.Modules.HexModules.NeedsRestart(Hex.Core.Modules.HexModuleId.Link, settings.ModuleLink),
-        "module_local_ai" => Hex.Core.Modules.HexModules.NeedsRestart(Hex.Core.Modules.HexModuleId.LocalAi, settings.ModuleLocalAi),
-        "module_agentic" => Hex.Core.Modules.HexModules.NeedsRestart(Hex.Core.Modules.HexModuleId.Agentic, settings.ModuleAgentic),
-        "module_notebooks" => Hex.Core.Modules.HexModules.NeedsRestart(Hex.Core.Modules.HexModuleId.Notebooks, settings.ModuleNotebooks),
-        "module_designer" => Hex.Core.Modules.HexModules.NeedsRestart(Hex.Core.Modules.HexModuleId.Designer, settings.ModuleDesigner),
-        "module_photos" => Hex.Core.Modules.HexModules.NeedsRestart(Hex.Core.Modules.HexModuleId.Photos, settings.ModulePhotos),
-        _ => false
-    };
+    private bool ModuleKeyPendingRestart(string key) => HexModuleCatalog.FindSettingKey(key) is { } module
+        && HexModules.NeedsRestart(module.Id, settings.ModuleEnabled(module.Id));
 
     /// <summary>
     /// What a row says after its key about the other scope or a pending restart. On User a setting the workspace overrides

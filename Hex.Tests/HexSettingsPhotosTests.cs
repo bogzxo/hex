@@ -1,4 +1,5 @@
 using Hex.Core;
+using Hex.Core.Modules;
 using Hex.Shell;
 using Horizon.HIDL;
 using Horizon.HIDL.Runtime;
@@ -9,8 +10,7 @@ namespace Hex.Tests;
 /// <summary>Hex Photos' settings: what they start as, what the file may set them to, and that another process reads what Dawn wrote.</summary>
 public sealed class HexSettingsPhotosTests : IDisposable
 {
-    private static readonly string[] Keys =
-        ["photos_fit", "photos_stage", "photos_filmstrip", "photos_info", "photos_slideshow_seconds", "photos_confirm_delete", "photos_smooth"];
+    private static readonly string[] Keys = [.. PhotosModule.Definition.Settings.Where(setting => setting is not ModuleSettingLink).Select(setting => setting.Key)];
 
     private readonly string root = Path.Combine(Path.GetTempPath(), "hex-photos-settings-" + Guid.NewGuid().ToString("N"));
 

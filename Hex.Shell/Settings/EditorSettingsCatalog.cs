@@ -1,3 +1,5 @@
+using Hex.Core.Modules;
+
 using Horizon.HIDL.Runtime;
 using Horizon.UI.Components;
 
@@ -102,7 +104,9 @@ public static class EditorSettingsCatalog
     /// The sections in the order they're shown inside their parts, the editor's text first, Hex's modules first of the
     /// program's own and the looks first of how Hex looks, they're the whole of the rest of it in one go.
     /// </summary>
-    public static readonly string[] Sections = [TEXT, CARET, CODE, SAVE, FILES, GIT, RUN, KEYS, DESIGNER,
+    public static string[] Sections => ModuleCatalog.Sections;
+
+    private static readonly string[] BuiltInSections = [TEXT, CARET, CODE, SAVE, FILES, GIT, RUN, KEYS, DESIGNER,
         MODULES, PHOTOS, STARTUP, WindowsSource.GROUP, DISCORD,
         LOOKS, THEME, MATERIAL, MOTION, DISPLAY, TEXT_SIZE, SCROLLING, WINDOW, BACKDROP,
         LATENCY, RENDERING, POWER,
@@ -113,7 +117,9 @@ public static class EditorSettingsCatalog
     /// terminal's and goes with Dawn's under how Hex looks). The editor comes first, the window opens on it, and Hex, the
     /// program's own, right after it.
     /// </summary>
-    public static readonly string[] Parts = ["Editor", HEX_PART, "Terminal", "Appearance", "Performance", "AI", "Link", "Extensions"];
+    public static string[] Parts => ModuleCatalog.Parts;
+
+    private static readonly string[] BuiltInParts = ["Editor", HEX_PART, "Terminal", "Appearance", "Performance", "AI", "Link", "Extensions"];
 
     /// <summary>The part of the program itself, its modules, startup, Windows and Discord.</summary>
     public const string HEX_PART = "Hex";
@@ -244,7 +250,7 @@ public static class EditorSettingsCatalog
         Choices = [.. HexFrame.Scales.Select(scale => $"{scale * 100:0}%")]
     };
 
-    public static readonly UISetting[] Settings = Linked(
+    private static readonly UISetting[] BuiltInSettings = Linked(
     [
         AppearanceRow("appearance_presets", LOOKS, UIFormKind.Text) with { ButtonsOnly = true },
         ThemeCards.Row(),
@@ -434,31 +440,16 @@ public static class EditorSettingsCatalog
         new("snap", HexText.Get("settings_catalog.snap_title"), UIFormKind.Whole, HexText.Get("settings_catalog.snap_help"), DESIGNER, Least: 0.0f, Most: 16.0f),
         new("canvas_handles", HexText.Get("settings_catalog.canvas_handles_title"), UIFormKind.Flag, HexText.Get("settings_catalog.canvas_handles_help"), DESIGNER),
 
-        new("module_link", HexText.Get("settings_catalog.module_link_title"), UIFormKind.Flag, ModuleHelp(Hex.Core.Modules.HexModuleId.Link, "settings_catalog.module_link_help"), MODULES),
-        new("module_local_ai", HexText.Get("settings_catalog.module_local_ai_title"), UIFormKind.Flag, ModuleHelp(Hex.Core.Modules.HexModuleId.LocalAi, "settings_catalog.module_local_ai_help"), MODULES),
-        new("module_agentic", HexText.Get("settings_catalog.module_agentic_title"), UIFormKind.Flag, ModuleHelp(Hex.Core.Modules.HexModuleId.Agentic, "settings_catalog.module_agentic_help"), MODULES),
-        new("module_notebooks", HexText.Get("settings_catalog.module_notebooks_title"), UIFormKind.Flag, ModuleHelp(Hex.Core.Modules.HexModuleId.Notebooks, "settings_catalog.module_notebooks_help"), MODULES),
-        new("module_designer", HexText.Get("settings_catalog.module_designer_title"), UIFormKind.Flag, ModuleHelp(Hex.Core.Modules.HexModuleId.Designer, "settings_catalog.module_designer_help"), MODULES),
-        new("module_photos", HexText.Get("settings_catalog.module_photos_title"), UIFormKind.Flag, ModuleHelp(Hex.Core.Modules.HexModuleId.Photos, "settings_catalog.module_photos_help"), MODULES),
+        .. HexModuleCatalog.BuiltIns.Select(ModuleToggleRow),
 
-        new(PHOTOS_PERSISTENT, HexText.Get("settings_catalog.photos_persistent_title"), UIFormKind.Text, HexText.Get("settings_catalog.photos_persistent_help"), PHOTOS,
-            Buttons: [HexText.Get("settings_catalog.photos_persistent_button")], ButtonsOnly: true),
-        .. (OperatingSystem.IsWindows() ? [PhotosDefaultRow(registered: false)] : Array.Empty<UISetting>()),
-        Choice("photos_fit", PHOTOS, Hex.Core.HexSettings.PhotosFits),
-        Choice("photos_stage", PHOTOS, Hex.Core.HexSettings.PhotosStages),
-        new("photos_filmstrip", HexText.Get("settings_catalog.photos_filmstrip_title"), UIFormKind.Flag, HexText.Get("settings_catalog.photos_filmstrip_help"), PHOTOS),
-        new("photos_info", HexText.Get("settings_catalog.photos_info_title"), UIFormKind.Flag, HexText.Get("settings_catalog.photos_info_help"), PHOTOS),
-        new("photos_slideshow_seconds", HexText.Get("settings_catalog.photos_slideshow_seconds_title"), UIFormKind.Number, HexText.Get("settings_catalog.photos_slideshow_seconds_help"), PHOTOS,
-            Least: Hex.Core.HexSettings.LEAST_SLIDESHOW_SECONDS, Most: Hex.Core.HexSettings.MOST_SLIDESHOW_SECONDS, Step: 0.5f, Slider: true, Unit: "s"),
-        new("photos_confirm_delete", HexText.Get("settings_catalog.photos_confirm_delete_title"), UIFormKind.Flag, HexText.Get("settings_catalog.photos_confirm_delete_help"), PHOTOS),
-        new("photos_smooth", HexText.Get("settings_catalog.photos_smooth_title"), UIFormKind.Flag, HexText.Get("settings_catalog.photos_smooth_help"), PHOTOS)
+        .. HexModuleCatalog.BuiltIns.SelectMany(ModuleContentRows)
     ]);
 
     /// <summary>
     /// The first row of Hex · Photos, which keeps nothing of its own: Hex Photos stays ready for the next picture while the
     /// persistent process is on, and its button goes to that row of Hex · Startup.
     /// </summary>
-    public const string PHOTOS_PERSISTENT = "photos_persistent";
+    public const string PHOTOS_PERSISTENT = PhotosModule.PersistentKey;
 
     /// <summary>
     /// The second row of Hex · Photos, on Windows only, which keeps nothing of its own: whether Hex Photos is registered
@@ -506,12 +497,67 @@ public static class EditorSettingsCatalog
     }
 
     /// <summary>Whether a setting is one of Hex Photos' rows, which the window shows only while module_photos is on.</summary>
-    public static bool IsPhotosRow(string key) => key.StartsWith("photos_", StringComparison.Ordinal);
+    public static bool IsPhotosRow(string key) => key == PHOTOS_DEFAULT || HexModuleCatalog.FindSetting(key).Module?.Id == HexModuleId.Photos;
 
-    private static string ModuleHelp(string moduleId, string helpKey)
+    internal static string? HideWithModule(string key)
     {
-        string help = HexText.Get(helpKey);
-        if (!Hex.Core.Modules.HexModules.IsInstalled(moduleId))
+        if (key == PHOTOS_DEFAULT)
+            return HexModuleId.Photos;
+
+        var (module, setting) = HexModuleCatalog.FindSetting(key);
+        return setting is { HideWithModule: true } ? module?.Id : null;
+    }
+
+    public static string? ModuleLinkTarget(string key) => (HexModuleCatalog.FindSetting(key).Setting as ModuleSettingLink)?.TargetKey;
+
+    private static IEnumerable<UISetting> ModuleContentRows(HexModule module)
+    {
+        foreach (ModuleSetting setting in module.Settings)
+        {
+            yield return ModuleContentRow(setting);
+            if (setting == PhotosModule.Persistent && OperatingSystem.IsWindows())
+                yield return PhotosDefaultRow(registered: false);
+        }
+    }
+
+    private static UISetting ModuleContentRow(ModuleSetting setting)
+    {
+        string key = setting.Key;
+        string title = HexText.Get(setting.Text?.TitleKey ?? $"settings_catalog.{key}_title");
+        string help = HexText.Get(setting.Text?.HelpKey ?? $"settings_catalog.{key}_help");
+        string section = setting.Section;
+
+        return setting switch
+        {
+            ModuleFlag => new(key, title, UIFormKind.Flag, help, section),
+            ModuleChoice choice => new(key, title, UIFormKind.Choice,
+                setting.Text?.HelpKey is null ? GetModuleText($"settings_choices.{key}_row", $"settings_catalog.{key}_help") : help,
+                section, Choices: [.. choice.Choices],
+                ChoiceLabels: [.. choice.Choices.Select(value => HexText.Strings.GetValueOrDefault($"settings_choices.{key}_{value}", string.Empty))],
+                ChoiceHelp: [.. choice.Choices.Select(value => HexText.Strings.GetValueOrDefault($"settings_choices.{key}_{value}_help", string.Empty))]),
+            ModuleNumber number => new(key, title, UIFormKind.Number, help, section, Least: number.Least, Most: number.Most,
+                Step: number.Step, Slider: number.Slider, Unit: number.Unit),
+            ModuleText => new(key, title, UIFormKind.Text, help, section),
+            ModuleSettingLink link => new(key, title, UIFormKind.Text, help, section,
+                Buttons: [HexText.Get(link.ButtonTextKey)], ButtonsOnly: true),
+            _ => throw new ArgumentException($"Unsupported module setting kind for '{key}'.", nameof(setting))
+        };
+    }
+
+    private static UISetting ModuleToggleRow(HexModule module)
+    {
+        string key = $"settings_catalog.{module.SettingKey}";
+        return new(module.SettingKey, GetModuleText($"{key}_title", module.TitleKey), UIFormKind.Flag,
+            ModuleHelp(module, $"{key}_help"), MODULES);
+    }
+
+    private static string GetModuleText(string key, string fallback) =>
+        HexText.Strings.TryGetValue(key, out string? text) ? text : HexText.Get(fallback);
+
+    private static string ModuleHelp(HexModule module, string helpKey)
+    {
+        string help = GetModuleText(helpKey, module.HelpKey);
+        if (!HexModules.IsInstalled(module.Id))
             help = $"{help} {HexText.Get("settings_catalog.module_not_installed_hint")}";
         return help;
     }
@@ -520,7 +566,43 @@ public static class EditorSettingsCatalog
     /// The rows of <see cref="Settings"/> the settings window shows, in both modes: all but the Local AI window's, which
     /// are the one row that opens it, where the first of them was.
     /// </summary>
-    public static readonly UISetting[] Shown = ShownOf(Settings);
+    public static UISetting[] Shown => ModuleCatalog.Shown;
+
+    public static UISetting[] Settings => ModuleCatalog.Settings;
+
+    private static readonly UISetting[] BuiltInShown = ShownOf(BuiltInSettings);
+
+    private static readonly string[] BuiltInModuleSections =
+        [.. BuiltInSections.Union(HexModuleCatalog.BuiltIns.SelectMany(module => module.Settings.Select(setting => setting.Section)))];
+    private static volatile ModuleCatalogRows? cachedModuleCatalog;
+
+    private static ModuleCatalogRows ModuleCatalog
+    {
+        get
+        {
+            IReadOnlyList<HexModule> definitions = HexModuleCatalog.Definitions;
+            if (cachedModuleCatalog is { } cached && ReferenceEquals(cached.Definitions, definitions))
+                return cached;
+
+            HexModule[] additions = [.. definitions.Skip(HexModuleCatalog.BuiltIns.Count)];
+            if (additions.Length == 0)
+                return cachedModuleCatalog = new(definitions, BuiltInSettings, BuiltInShown, BuiltInUsual,
+                    BuiltInModuleSections, [.. BuiltInParts.Union(BuiltInModuleSections.Select(SettingsPage.PartOf))]);
+
+            UISetting[] added = Linked([.. additions.SelectMany(module => ModuleContentRows(module).Prepend(ModuleToggleRow(module)))]);
+            UISetting[] rows = [.. BuiltInSettings, .. added];
+            var usual = new Dictionary<string, IRuntimeValue>(BuiltInUsual, StringComparer.Ordinal);
+            foreach (HexModule module in additions)
+                AddModuleDefaults(usual, module);
+
+            string[] sections = [.. BuiltInModuleSections.Union(added.Select(row => row.Group))];
+            string[] parts = [.. BuiltInParts.Union(sections.Select(SettingsPage.PartOf))];
+            return cachedModuleCatalog = new(definitions, rows, ShownOf(rows), usual, sections, parts);
+        }
+    }
+
+    private sealed record ModuleCatalogRows(IReadOnlyList<HexModule> Definitions, UISetting[] Settings, UISetting[] Shown,
+        Dictionary<string, IRuntimeValue> Usual, string[] Sections, string[] Parts);
 
     private static UISetting[] ShownOf(UISetting[] rows)
     {
@@ -614,7 +696,9 @@ public static class EditorSettingsCatalog
     public static float UsualNumber(string key) => Usual.GetValueOrDefault(key) is NumberValue number ? number.Value : 0.0f;
 
     /// <summary>New-install and reset values. Flat surfaces and no decorative motion, the interface moving at its usual speed.</summary>
-    public static readonly IReadOnlyDictionary<string, IRuntimeValue> Usual = new Dictionary<string, IRuntimeValue>(StringComparer.Ordinal)
+    public static IReadOnlyDictionary<string, IRuntimeValue> Usual => ModuleCatalog.Usual;
+
+    private static readonly Dictionary<string, IRuntimeValue> BuiltInUsual = new(StringComparer.Ordinal)
     {
         ["theme"] = new StringValue(Hex.Core.HexSettings.USUAL_THEME),
         ["theme_mode"] = new StringValue(Hex.Core.HexSettings.FollowsSystemByDefault ? "system" : "dark"),
@@ -791,20 +875,29 @@ public static class EditorSettingsCatalog
         ["edit_predictions_notice_done"] = Values.Bool(false),
 
         ["snap"] = new NumberValue(0.0f),
-        ["canvas_handles"] = Values.Bool(true),
-        ["module_link"] = Values.Bool(true),
-        ["module_local_ai"] = Values.Bool(true),
-        ["module_agentic"] = Values.Bool(true),
-        ["module_notebooks"] = Values.Bool(true),
-        ["module_designer"] = Values.Bool(true),
-        ["module_photos"] = Values.Bool(true),
-
-        ["photos_fit"] = new StringValue("fit"),
-        ["photos_stage"] = new StringValue("dark"),
-        ["photos_filmstrip"] = Values.Bool(true),
-        ["photos_info"] = Values.Bool(false),
-        ["photos_slideshow_seconds"] = new NumberValue(4.0f),
-        ["photos_confirm_delete"] = Values.Bool(true),
-        ["photos_smooth"] = Values.Bool(true)
+        ["canvas_handles"] = Values.Bool(true)
     };
+
+    static EditorSettingsCatalog()
+    {
+        foreach (HexModule module in HexModuleCatalog.BuiltIns)
+            AddModuleDefaults(BuiltInUsual, module);
+    }
+
+    private static void AddModuleDefaults(Dictionary<string, IRuntimeValue> usual, HexModule module)
+    {
+        usual.Add(module.SettingKey, Values.Bool(module.DefaultEnabled));
+        foreach (ModuleSetting setting in module.Settings)
+        {
+            IRuntimeValue? value = setting switch
+            {
+                ModuleSetting<bool> flag => Values.Bool(flag.Default),
+                ModuleSetting<float> number => new NumberValue(number.Default),
+                ModuleSetting<string> text => new StringValue(text.Default),
+                _ => null
+            };
+            if (value is not null)
+                usual.Add(setting.Key, value);
+        }
+    }
 }

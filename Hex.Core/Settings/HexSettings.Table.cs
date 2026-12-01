@@ -1,3 +1,5 @@
+using Hex.Core.Modules;
+
 using Horizon.HIDL;
 using Horizon.HIDL.Runtime;
 
@@ -37,7 +39,7 @@ internal sealed partial class HexSettings
     /// Every setting of the editor's section, in the order the file has them. Most are a kind there are many of (a flag,
     /// a number between two ends, one of a few words), the rest say how they are read and written themselves.
     /// </summary>
-    internal static readonly HexSettingRow[] Rows =
+    private static readonly HexSettingRow[] BuiltInRows =
     [
         .. AppearanceRows,
         Free("left_width", settings => settings.LeftWidth, (settings, value) => settings.LeftWidth = value),
@@ -90,12 +92,7 @@ internal sealed partial class HexSettings
         Choice("csharp_colors", settings => settings.CSharpColors, (settings, value) => settings.CSharpColors = value, "resharper", "visual_studio", "skin"),
         Flag("mcp_server", settings => settings.McpServer, (settings, value) => settings.McpServer = value),
         Flag("no_ai", settings => settings.NoAi, (settings, value) => settings.NoAi = value),
-        Flag("module_link", settings => settings.ModuleLink, (settings, value) => settings.ModuleLink = value),
-        Flag("module_local_ai", settings => settings.ModuleLocalAi, (settings, value) => settings.ModuleLocalAi = value),
-        Flag("module_agentic", settings => settings.ModuleAgentic, (settings, value) => settings.ModuleAgentic = value),
-        Flag("module_notebooks", settings => settings.ModuleNotebooks, (settings, value) => settings.ModuleNotebooks = value),
-        Flag("module_designer", settings => settings.ModuleDesigner, (settings, value) => settings.ModuleDesigner = value),
-        Flag("module_photos", settings => settings.ModulePhotos, (settings, value) => settings.ModulePhotos = value),
+        .. HexModuleCatalog.BuiltIns.Select(ModuleFlagRow),
         Flag("agents_resume_after_limit", settings => settings.AgentsResumeAfterLimit, (settings, value) => settings.AgentsResumeAfterLimit = value),
         Whole("agents_auto_settle_seconds", settings => settings.AgentsAutoSettleSeconds, (settings, value) => settings.AgentsAutoSettleSeconds = value, 0.0f, 3600.0f),
         OnDisk("agent_data_folder", settings => settings.AgentDataFolder, (settings, value) => settings.AgentDataFolder = value.Trim().Trim('"')),
@@ -206,7 +203,7 @@ internal sealed partial class HexSettings
         .. LocalAiRows,
         .. AiEditRows,
         .. DiscordRows,
-        .. PhotosRows,
+        .. HexModuleCatalog.BuiltIns.SelectMany(ModuleValueRows),
         Special("files_associations",
             (settings, values) =>
             {
@@ -293,19 +290,43 @@ internal sealed partial class HexSettings
             (settings, written) => written.Add("catalog_extensions", Horizon.HIDL.Library.Natives.List(settings.CatalogExtensions.Order(StringComparer.OrdinalIgnoreCase))))
     ];
 
-    private static Dictionary<string, HexSettingRow>? rowsByKey;
-    private static Dictionary<string, (float Least, float Most)>? ranges;
+    private static volatile SettingsRowCatalog? cachedRowCatalog;
+
+    private static SettingsRowCatalog RowCatalog
+    {
+        get
+        {
+            IReadOnlyList<HexModule> definitions = HexModuleCatalog.Definitions;
+            if (cachedRowCatalog is { } cached && ReferenceEquals(cached.Definitions, definitions))
+                return cached;
+
+            HexSettingRow[] rows = definitions.Count == HexModuleCatalog.BuiltIns.Count ? BuiltInRows
+                : [.. BuiltInRows, .. definitions.Skip(HexModuleCatalog.BuiltIns.Count).SelectMany(AllModuleRows)];
+            return cachedRowCatalog = new(definitions, rows);
+        }
+    }
+
+    private sealed class SettingsRowCatalog(IReadOnlyList<HexModule> definitions, HexSettingRow[] rows)
+    {
+        public IReadOnlyList<HexModule> Definitions { get; } = definitions;
+        public HexSettingRow[] Rows { get; } = rows;
+        public Dictionary<string, HexSettingRow> ByKey { get; } = rows.ToDictionary(row => row.Key, StringComparer.Ordinal);
+        public Lazy<Dictionary<string, (float Least, float Most)>> Ranges { get; } = new(() =>
+            rows.Where(row => row.Ranged).ToDictionary(row => row.Key, row => (row.Least, row.Most), StringComparer.Ordinal));
+        public Lazy<Dictionary<string, IRuntimeValue>> Usual { get; } = new(() => new HexSettings(null).EditorValues(rows));
+    }
+
+    internal static HexSettingRow[] Rows => RowCatalog.Rows;
 
     /// <summary>The row of a key, null for a key that is no setting of the editor's.</summary>
-    internal static HexSettingRow? RowOf(string key) =>
-        (rowsByKey ??= Rows.ToDictionary(row => row.Key, StringComparer.Ordinal)).GetValueOrDefault(key);
+    internal static HexSettingRow? RowOf(string key) => RowCatalog.ByKey.GetValueOrDefault(key);
 
     /// <summary>
     /// The ends of every number that has them, by key: what a file's value is held to as it's read. A slider of the
     /// settings window offers no more than this and often less, the file is for whoever writes it by hand.
     /// </summary>
     public static IReadOnlyDictionary<string, (float Least, float Most)> Ranges =>
-        ranges ??= Rows.Where(row => row.Ranged).ToDictionary(row => row.Key, row => (row.Least, row.Most), StringComparer.Ordinal);
+        RowCatalog.Ranges.Value;
 
     // Keys a file may have that are no row: where the extensions' settings were before they had a section of their own
     private static readonly string[] onceKeys = ["extension_settings"];

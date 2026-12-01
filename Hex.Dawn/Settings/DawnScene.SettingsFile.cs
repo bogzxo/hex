@@ -1,5 +1,7 @@
 using System.Diagnostics;
 
+using Hex.Core.Modules;
+
 using Horizon.UI.Components;
 
 namespace Hex.Dawn;
@@ -330,14 +332,7 @@ internal sealed partial class DawnScene
         Hex.Core.HexData.UseAgentFolder(settings.AgentDataFolder);
         HexSettings now = settings;
 
-        // Photos follows its switch at once wherever it was flipped (Dusk's window, the file by hand), the other modules
-        // wait for a restart and say so in the window
-        if (now.ModulePhotos != was.ModulePhotos)
-        {
-            Hex.Core.Modules.HexModules.SetEnabled(Hex.Core.Modules.HexModuleId.Photos, now.ModulePhotos);
-            if (!options.SelfTest)
-                Hex.Shell.PhotosDefaultApp.ModuleSwitched(now.ModulePhotos);
-        }
+        HexModules.ApplyLiveSettings(was, now);
         if (now.EditorSkin != was.EditorSkin || now.EditorTheme != was.EditorTheme)
             UseEditorSkin(now.EditorSkin, now.EditorTheme, save: false);
         if (now.InterfaceSize != was.InterfaceSize)

@@ -6,7 +6,7 @@ namespace Hex.Core.Modules;
 /// Runtime feature gate and host registry for Hex's optional modules. Checked on startup and on live toggles so
 /// disabled modules allocate nothing, register no ticks, and never load optional native libraries.
 /// </summary>
-public static class HexModules
+public static partial class HexModules
 {
     /// <summary>CLI flag to disable a module for this run: <c>--no-module link</c> or <c>--no-module=link,notebooks</c>.</summary>
     public const string DISABLE_ARGUMENT = "--no-module";
@@ -44,7 +44,6 @@ public static class HexModules
     public static void ForceOff(string id)
     {
         ForcedOff[id] = true;
-        EnabledMap[id] = false;
     }
 
     /// <summary>Whether the named module was forced off by a CLI override for this process.</summary>
@@ -110,12 +109,9 @@ public static class HexModules
     internal static int PendingModuleRestartCount(HexSettings settings)
     {
         int count = 0;
-        if (NeedsRestart(HexModuleId.Link, settings.ModuleLink)) count++;
-        if (NeedsRestart(HexModuleId.LocalAi, settings.ModuleLocalAi)) count++;
-        if (NeedsRestart(HexModuleId.Agentic, settings.ModuleAgentic)) count++;
-        if (NeedsRestart(HexModuleId.Notebooks, settings.ModuleNotebooks)) count++;
-        if (NeedsRestart(HexModuleId.Designer, settings.ModuleDesigner)) count++;
-        if (NeedsRestart(HexModuleId.Photos, settings.ModulePhotos)) count++;
+        foreach (HexModule module in HexModuleCatalog.Definitions)
+            if (NeedsRestart(module.Id, settings.ModuleEnabled(module.Id)))
+                count++;
         return count;
     }
 
@@ -123,15 +119,7 @@ public static class HexModules
     internal static bool HasPendingModuleRestart(HexSettings settings) => PendingModuleRestartCount(settings) > 0;
 
     /// <summary>Applies user settings to the runtime module flags. CLI forced-off overrides always win.</summary>
-    public static void SetEnabled(string id, bool enabled)
-    {
-        if (ForcedOff.ContainsKey(id))
-        {
-            EnabledMap[id] = false;
-            return;
-        }
-        EnabledMap[id] = enabled;
-    }
+    public static void SetEnabled(string id, bool enabled) => EnabledMap[id] = enabled;
 
     /// <summary>
     /// Whether the named module is enabled right now. Respects CLI overrides, <see cref="HexAi.Off"/> (which turns off
@@ -210,6 +198,8 @@ public static class HexModules
         {
             Hosts.Clear();
             hostSnapshot = [];
+            EnabledHooks.Clear();
+            DisabledHooks.Clear();
         }
     }
 }

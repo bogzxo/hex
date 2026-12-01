@@ -383,23 +383,6 @@ internal sealed partial class HexSettings
     public string[] LinkSystemFileFolders = [];
 
     /// <summary>
-    /// Optional feature modules that can be switched off in Settings or omitted during installation. User-only, never
-    /// workspace-scoped. See <see cref="Hex.Core.Modules.HexModules"/>.
-    /// </summary>
-    public bool ModuleLink = true, ModuleLocalAi = true, ModuleAgentic = true, ModuleNotebooks = true, ModuleDesigner = true, ModulePhotos = true;
-
-    /// <summary>Syncs the optional module settings into <see cref="Hex.Core.Modules.HexModules"/>.</summary>
-    public void ApplyModules()
-    {
-        Modules.HexModules.SetEnabled(Modules.HexModuleId.Link, ModuleLink);
-        Modules.HexModules.SetEnabled(Modules.HexModuleId.LocalAi, ModuleLocalAi);
-        Modules.HexModules.SetEnabled(Modules.HexModuleId.Agentic, ModuleAgentic);
-        Modules.HexModules.SetEnabled(Modules.HexModuleId.Notebooks, ModuleNotebooks);
-        Modules.HexModules.SetEnabled(Modules.HexModuleId.Designer, ModuleDesigner);
-        Modules.HexModules.SetEnabled(Modules.HexModuleId.Photos, ModulePhotos);
-    }
-
-    /// <summary>
     /// Whether Hex is without its agents, No AI. Agentic, the Agents panel, the chats and the extensions that are agent
     /// systems never made, and the MCP server's tools about agents left out of it (see HexAi). Read as the editor
     /// starts, so a change takes a restart.
@@ -891,10 +874,12 @@ internal sealed partial class HexSettings
     }
 
     /// <summary>Every one of the editor's settings as it is now by its key, in the order the file has them.</summary>
-    public Dictionary<string, IRuntimeValue> EditorValues()
+    public Dictionary<string, IRuntimeValue> EditorValues() => EditorValues(Rows);
+
+    private Dictionary<string, IRuntimeValue> EditorValues(HexSettingRow[] rows)
     {
         var written = new HIDLObject();
-        foreach (HexSettingRow row in Rows)
+        foreach (HexSettingRow row in rows)
             row.Write(this, written);
         return written.ToValue().Properties;
     }

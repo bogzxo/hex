@@ -21,23 +21,22 @@ internal sealed partial class DawnScene
         bool designerWas = settings.ModuleDesigner;
         bool photosWas = settings.ModulePhotos;
 
-        string[] allIds = [HexModuleId.Link, HexModuleId.LocalAi, HexModuleId.Agentic, HexModuleId.Notebooks, HexModuleId.Designer, HexModuleId.Photos];
-        string[] allKeys = ["module_link", "module_local_ai", "module_agentic", "module_notebooks", "module_designer", "module_photos"];
+        IReadOnlyList<HexModule> modules = HexModuleCatalog.BuiltIns;
+        string[] allKeys = [.. modules.Select(module => module.SettingKey)];
 
         test.Run(() => ShowFace(HexFace.Dawn));
         OnCode(test, dataFile);
 
         // 1. Catalog and defaults
-        test.Check("modules: catalog registers all 6 built-in modules and all 6 are enabled by default", () =>
-            allIds.All(id => HexModuleCatalog.All.Any(descriptor => descriptor.Id == id && descriptor.DefaultEnabled))
-            && allIds.All(id => HexModules.IsEnabled(id)));
+        test.Check("modules: built-in modules start with their catalog defaults", () =>
+            modules.All(module => HexModules.IsEnabled(module.Id) == module.DefaultEnabled));
 
-        // 2. Settings UI shows all 6 module toggles in Hex · Modules
+        // 2. Settings UI shows all module toggles in Hex · Modules
         test.Run(() => OpenSettings(EditorSettingsCatalog.MODULES));
         test.WaitFor(() => SettingsWindow is { Visible: true } && SettingsPage is not null, 2.0f);
         test.Wait();
 
-        test.Check("modules: Hex · Modules contains all 6 module settings", () =>
+        test.Check("modules: Hex · Modules contains all module settings", () =>
             SettingsPage is { } page
             && allKeys.All(key => page.Settings.Any(setting => setting.Key == key && setting.Group == EditorSettingsCatalog.MODULES)));
 
@@ -53,8 +52,8 @@ internal sealed partial class DawnScene
 
         test.Run(() => SettingsPage!.Find("@section:modules"));
         test.Wait();
-        test.Check("modules: searching @section:modules shows all 6 module toggles", () =>
-            SettingsPage is { RowsShown: 6 } page && allKeys.All(page.IsRowShown));
+        test.Check("modules: searching @section:modules shows all module toggles", () =>
+            SettingsPage is { } page && page.RowsShown == allKeys.Length && allKeys.All(page.IsRowShown));
 
         test.Run(() => SettingsPage!.Find(string.Empty));
         test.Wait();
@@ -181,8 +180,8 @@ internal sealed partial class DawnScene
         });
         OnCode(test, dataFile);
         test.Wait();
-        test.Check("modules: restoring all 6 module flags leaves HexModules and the editor clean", () =>
-            allIds.All(HexModules.IsEnabled)
+        test.Check("modules: restoring all module flags leaves HexModules and the editor clean", () =>
+            modules.All(module => HexModules.IsEnabled(module.Id) == module.DefaultEnabled)
             && Face == HexFace.Dawn
             && SettingsWindow is null
             && !stage.Enabled);
