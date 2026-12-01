@@ -357,7 +357,7 @@ internal sealed partial class PhotoScene
 
     private void Print()
     {
-        if (OperatingSystem.IsWindows())
+        if (OperatingSystem.IsWindows() && folder?.Current is { } shown && HexShellActions.HasVerb(Path.GetExtension(shown), "print"))
             Shell(PhotoShell.Print);
     }
 
@@ -414,7 +414,9 @@ internal sealed partial class PhotoScene
         {
             menu.Add(HexText.Get("photos_viewer.menu_open_with"), OpenWith);
             menu.Add(HexText.Get("photos_viewer.menu_reveal"), Reveal, "Ctrl+E", "folder-opened");
-            menu.Add(HexText.Get("photos_viewer.menu_print"), Print, "Ctrl+P");
+            // Only where Windows can print the kind (Print Pictures for JPEG and PNG, nothing for a RAW without its app)
+            if (folder?.Current is { } shown && HexShellActions.HasVerb(Path.GetExtension(shown), "print"))
+                menu.Add(HexText.Get("photos_viewer.menu_print"), Print, "Ctrl+P");
             menu.Add(HexText.Get("photos_viewer.menu_wallpaper"), Wallpaper);
             menu.AddSeparator();
         }

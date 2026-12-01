@@ -131,23 +131,55 @@ internal static unsafe partial class HexShellActions
         }
     }
 
+    /// <summary>What ShellExecuteEx is asked for a verb on a file: the verb, the file, the window over which it shows, how.</summary>
+    internal readonly record struct VerbRequest(string Verb, string File, nint Owner, uint Mask, int Show);
+
+    /// <summary>The request for a verb on a file, the file made whole, the verb by its shell menu (IDList) so openas and print work.</summary>
+    internal static VerbRequest RequestFor(string verb, string path, nint owner) =>
+        new(verb, Path.GetFullPath(path), owner, SEE_MASK_INVOKEIDLIST, SW_SHOWNORMAL);
+
+    /// <summary>The size of SHELLEXECUTEINFOW as laid out here, Windows' own (112 bytes on 64 bits, 60 on 32).</summary>
+    internal static int ExecuteInfoSize => sizeof(ExecuteInfo);
+
+    /// <summary>
+    /// Whether Windows has a command for a verb on files of a kind (print on .jpg), what the Print row is offered by. The
+    /// shell's own verbs (openas) have no command of their own and aren't asked here.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public static bool HasVerb(string extension, string verb)
+    {
+        // A command line, or a COM handler as Windows' own picture verbs are (DelegateExecute, DropTarget: Print Pictures)
+        foreach (int what in (ReadOnlySpan<int>)[1 /* ASSOCSTR_COMMAND */, 18 /* ASSOCSTR_DELEGATEEXECUTE */, 17 /* ASSOCSTR_DROPTARGET */])
+        {
+            uint size = 0;
+            // S_FALSE with the length asked for: there is one
+            if (AssocQueryStringW(0, what, extension, verb, null, &size) >= 0 && size > 1)
+                return true;
+        }
+        return false;
+    }
+
     private static string? Verb(string verb, string path, nint owner)
     {
-        fixed (char* verbText = verb)
-        fixed (char* file = path)
+        VerbRequest request = RequestFor(verb, path, owner);
+        fixed (char* verbText = request.Verb)
+        fixed (char* file = request.File)
         {
             var info = new ExecuteInfo
             {
                 cbSize = (uint)sizeof(ExecuteInfo),
-                fMask = SEE_MASK_INVOKEIDLIST,
-                hwnd = owner,
+                fMask = request.Mask,
+                hwnd = request.Owner,
                 lpVerb = verbText,
                 lpFile = file,
-                nShow = SW_SHOWNORMAL
+                nShow = request.Show
             };
             return ShellExecuteExW(&info) ? null : $"Windows couldn't ({Marshal.GetLastPInvokeError()})";
         }
     }
+
+    [LibraryImport("shlwapi.dll", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int AssocQueryStringW(uint flags, int what, string association, string? extra, char* output, uint* size);
 
     /// <summary>SHELLEXECUTEINFOW, field for field.</summary>
     [StructLayout(LayoutKind.Sequential)]
