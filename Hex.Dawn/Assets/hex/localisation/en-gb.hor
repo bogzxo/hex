@@ -143,6 +143,9 @@ let strings = {
 
     // What Hex opens on when nothing is open
     welcome: {
+        dev_drive: "This workspace is on an NTFS drive. A Dev Drive makes builds and git faster.",
+        dev_drive_link: "Set up a Dev Drive",
+        dev_drive_dismiss: "Don't show again",
         title: "Hex[color:accent]3[/color]",
         subtitle: "Open a folder to start. Hex finds its languages, git and tasks from there.",
         subtitle_back: "Pick up where you left off, or open something new.",
@@ -2609,10 +2612,7 @@ let strings = {
         jump_workspaces: "Workspaces",
         jump_new_window: "New Window",
         jump_new_scratchpad: "New Scratchpad",
-        jump_open_dusk: "Open Dusk",
-        dev_drive: "This workspace is on an NTFS drive. A Dev Drive makes builds and git faster.",
-        dev_drive_link: "Set up a Dev Drive",
-        dev_drive_dismiss: "Don't show again"
+        jump_open_dusk: "Open Dusk"
     },
     settings_catalog: {
         render_scale_title: "Render scale",
