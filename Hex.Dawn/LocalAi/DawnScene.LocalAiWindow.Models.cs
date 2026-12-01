@@ -176,19 +176,8 @@ internal sealed partial class DawnScene
 
     private void RevealLocalAiFile(string path)
     {
-        try
-        {
-            if (OperatingSystem.IsWindows())
-                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"") { UseShellExecute = true });
-            else if (OperatingSystem.IsMacOS())
-                Process.Start(new ProcessStartInfo("open", $"-R \"{path}\"") { UseShellExecute = true });
-            else
-                Process.Start(new ProcessStartInfo("xdg-open", Path.GetDirectoryName(path) ?? path) { UseShellExecute = true });
-        }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
-        {
-            Say(e.Message, error: true);
-        }
+        if (HexShellActions.Reveal(path, selectOnLinux: false) is { } problem)
+            Say(problem, error: true);
     }
 
     // Deleting a model's file is asked first, and the roles that had it are let go

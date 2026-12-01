@@ -1,3 +1,4 @@
+using Hex.Platform;
 using Hex.Shell;
 using Microsoft.Win32;
 
@@ -53,7 +54,7 @@ public sealed class WindowsRegistrationTests
         {
             using RegistryKey registry = Registry.CurrentUser.CreateSubKey(key);
             HexExplorerMenu.Set(registry, exe, verb, "Open in Hex W6 Test", true);
-            HexFileTypes.SetProtocol(registry, exe, true);
+            HexShellRegistration.SetEditorProtocol(registry, exe, true);
             string dawn = PlatformRegistration.InstalledAppId(false, false);
             string dusk = PlatformRegistration.InstalledAppId(false, true);
             const string toastKeys = @"Software\Classes\AppUserModelId\";
@@ -71,12 +72,12 @@ public sealed class WindowsRegistrationTests
                     HexExplorerMenu.Set(registry, other, verb, "Other", true);
             });
             HexExplorerMenu.Set(registry, other, verb, "", false);
-            HexFileTypes.SetProtocol(registry, other, false);
+            HexShellRegistration.SetEditorProtocol(registry, other, false);
             Assert.True(HexExplorerMenu.Installed(registry, exe, verb));
             Assert.True(HexExplorerMenu.OwnsCommand(registry, @"Software\Classes\hex\shell\open", HexExplorerMenu.Command(exe)));
 
             HexExplorerMenu.Set(registry, exe, verb, "", false);
-            HexFileTypes.SetProtocol(registry, exe, false);
+            HexShellRegistration.SetEditorProtocol(registry, exe, false);
             PlatformRegistration.RemoveToastIdentity(registry, icon, dawn);
             PlatformRegistration.RemoveToastIdentity(registry, icon, dusk);
             Assert.False(HexExplorerMenu.Installed(registry, exe, verb));

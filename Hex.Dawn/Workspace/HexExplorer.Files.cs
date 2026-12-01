@@ -8,9 +8,11 @@ using Horizon.UI.Components;
 namespace Hex.Dawn;
 
 // The explorer, the folders of the workspace as a tree on the left, and what can be done to their files from it. Made,
-// renamed and deleted (into the trash, see HexTrash).
+// renamed and deleted (into the trash, see HexShellActions).
 internal sealed partial class HexExplorer
 {
+    internal Action<Menu, ExplorerEntry>? ModuleExplorerItems { get; init; }
+
     /* The explorer */
 
     internal void ExplorerPressed(ExplorerEntry entry)
@@ -41,9 +43,7 @@ internal sealed partial class HexExplorer
         if (!entry.IsFolder)
             shown.Add(context.Strings.Said("explorer_files.open"), () => context.Documents.Open(entry.Path), icon: "go-to-file");
 
-        // A picture in Hex Photos, the viewer of its own, while its module is on
-        if (!entry.IsFolder && Hex.Core.Modules.HexModules.IsEnabled(Hex.Core.Modules.HexModuleId.Photos) && Hex.Core.Photos.PhotoKinds.IsPhoto(entry.Path))
-            shown.Add(context.Strings.Said("photos_viewer.open_in"), () => DawnScene.OpenInHexPhotos(entry.Path, message => context.Notices.Say(message, true)), icon: "file-media");
+        ModuleExplorerItems?.Invoke(shown, entry);
 
         // A folder of a project in the Solution view has Solution Explorer's Add first
         if (entry.IsFolder)
@@ -135,20 +135,12 @@ internal sealed partial class HexExplorer
     {
         try
         {
-            if (OperatingSystem.IsWindows())
-                // Backslashes, explorer opens Documents instead of picking anything for a path written with forward ones
-                System.Diagnostics.Process.Start("explorer.exe", $"/select,\"{Path.GetFullPath(path)}\"");
-            else if (OperatingSystem.IsMacOS())
-            {
-                if (!PlatformMacServices.RevealInFinder(selection is { Count: > 0 } ? selection : [path]))
-                    throw new InvalidOperationException("Finder is unavailable.");
-            }
-            else if (!ShowInFileManager(path))
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Directory.Exists(path) ? path : Path.GetDirectoryName(path)!) { UseShellExecute = true });
+            if (HexShellActions.Reveal(path, selection) is { } problem)
+                ShellProblem(path, problem);
         }
         catch (Exception e)
         {
-            context.Notices.Say(context.Strings.Said("explorer_files.not_shown", ("name", Path.GetFileName(path)), ("why", e.Message)), error: true);
+            ShellProblem(path, e.Message);
         }
     }
 
@@ -161,41 +153,17 @@ internal sealed partial class HexExplorer
 
         try
         {
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Path.GetFullPath(path)) { UseShellExecute = true });
+            if (HexShellActions.OpenDefault(path) is { } problem)
+                ShellProblem(path, problem);
         }
         catch (Exception e)
         {
-            context.Notices.Say(context.Strings.Said("explorer_files.not_shown", ("name", Path.GetFileName(path)), ("why", e.Message)), error: true);
+            ShellProblem(path, e.Message);
         }
     }
 
-    /// <summary>
-    /// On Linux, a file picked in the desktop's file manager (Files, Dolphin, Thunar and the rest answer
-    /// org.freedesktop.FileManager1 on the session's bus), false when nothing answered and the folder should be opened instead.
-    /// </summary>
-    private static bool ShowInFileManager(string path)
-    {
-        try
-        {
-            using var asked = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("dbus-send")
-            {
-                ArgumentList =
-                {
-                    "--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "--type=method_call",
-                    "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems",
-                    $"array:string:{new Uri(Path.GetFullPath(path)).AbsoluteUri}", "string:"
-                },
-                UseShellExecute = false,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true
-            });
-            return asked is not null && asked.WaitForExit(3000) && asked.ExitCode == 0;
-        }
-        catch (Exception)
-        {
-            return false;
-        }
-    }
+    private void ShellProblem(string path, string problem) =>
+        context.Notices.Say(context.Strings.Said("explorer_files.not_shown", ("name", Path.GetFileName(path)), ("why", problem)), error: true);
 
     /// <summary>
     /// A row's name typed over in the explorer rather than asked for in a dialog, by the path of the row. False when the
@@ -602,7 +570,7 @@ internal sealed partial class HexExplorer
 
         try
         {
-            HexTrash.Discard(full);
+            HexShellActions.Recycle(full);
         }
         catch (Exception e)
         {

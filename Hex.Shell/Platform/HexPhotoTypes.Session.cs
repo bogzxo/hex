@@ -6,7 +6,7 @@ using Microsoft.Win32;
 namespace Hex.Shell;
 
 // Hex Photos' registration for this Hex.exe and the user's own registry: the settings row's and the module switch's way in.
-// Apart from HexPhotoTypes.cs, which the installer compiles in too and which knows nothing of the running Hex.
+// The installer uses the same association spec and registry writer from Hex.Platform.
 internal static partial class HexPhotoTypes
 {
     /* For the settings row and the module switch, this Hex.exe and the user's own registry */

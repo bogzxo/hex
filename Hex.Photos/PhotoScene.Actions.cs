@@ -339,7 +339,7 @@ internal sealed partial class PhotoScene
     {
         if (folder?.Current is not { } path || !OperatingSystem.IsWindows())
             return;
-        PhotoShell.Run(() => verb(path), problem =>
+        HexShellActions.RunWindows(() => verb(path), problem =>
         {
             if (problem is not null)
                 toSay.Enqueue(HexText.Get("photos_viewer.shell_failed", ("problem", problem)));
@@ -364,13 +364,13 @@ internal sealed partial class PhotoScene
     private void Reveal()
     {
         if (OperatingSystem.IsWindows())
-            Shell(PhotoShell.Reveal);
+            Shell(path => HexShellActions.Reveal(path));
     }
 
     private void Wallpaper()
     {
         if (OperatingSystem.IsWindows())
-            Shell(PhotoShell.Wallpaper, HexText.Get("photos_viewer.wallpaper_set"));
+            Shell(HexShellActions.Wallpaper, HexText.Get("photos_viewer.wallpaper_set"));
     }
 
     /// <summary>The keys of what's done with the picture, the viewer's own walking and zooming aside. True when taken.</summary>
