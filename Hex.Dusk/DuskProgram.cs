@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Numerics;
 
+using Hex.Platform;
 using Hex.Shell;
 
 using Horizon.Core;
@@ -23,6 +24,15 @@ public static class DuskProgram
     private const string ARGUMENT_WINDOW = "--window";
     private const string ARGUMENT_RUN = "--run";
     private const string ARGUMENT_EXEC = "-e";
+
+    internal static HexAppSpec App { get; } = new HexAppSpec<string[]>(
+        "Dusk", HexAppIdentity.Dusk, HexIdentity.ICON, HexIdentity.LOADING_COLOR,
+        "debug.log", new("main", "dusk: engine made", "dusk: scene made"),
+        args => HexIdentity.ModeOf(args.Arguments, args.ProcessPath) == HexMode.Dusk ? args.Arguments : null,
+        RunFromDesktop, legacyMode: HexMode.Dusk);
+
+    private static void RunFromDesktop(string[] args) =>
+        Run(Dropped([.. args.Where(arg => !arg.Equals("--dusk", StringComparison.OrdinalIgnoreCase))]));
 
     /// <summary>
     /// Starts the terminal. Without arguments it comes up maximised with the machine's usual shell in a tab.
@@ -105,54 +115,48 @@ public static class DuskProgram
 
         Vector2? size = ParseSize(ValueOf(args, ARGUMENT_SIZE));
 
-        // A self test runs as a game to be paced and a game opens the speakers, a terminal has no sound to test
-        if (selfTest)
-            Environment.SetEnvironmentVariable("HORIZON_AUDIO", "off");
-
-        using var engine = new GameEngine(GameEngineConfiguration.Default with
+        bool fast = selfTest && !options.Watch;
+        var window = new HexAppWindow(selfTest, selfTest && !options.App ? RunMode.Game : RunMode.Application,
+            size, FastFrames: fast, FastUpdates: fast);
+        HexAppHost.RunWindow(App, window, () =>
         {
-            // A terminal, nobody plays it with a controller
-            Gamepads = false,
-            // Its settings and caches next to Hex.exe, Program.Main says so already and this says it to the engine
-            FilesBesideProgram = !Hex.Core.HexBundle.Inside,
-            WindowConfiguration = WindowManagerConfiguration.Default1600x900 with
-            {
-                WindowTitle = "Dusk",
-                WindowIcon = HexIdentity.ICON,
-                CustomFrame = true,
-                // Drawn at the scale of whatever screen it's on like any other program, a self test the same size anywhere
-                ScaleToDisplay = !selfTest,
-                AppId = HexIdentity.WindowIdOf(HexMode.Dusk),
-                Mode = selfTest && !options.App ? RunMode.Game : RunMode.Application,
-                Behaviour = ApplicationBehaviour.All,
-                WindowSize = size ?? WindowManagerConfiguration.Default1600x900.WindowSize,
-                Maximized = size is null,
-                VSync = true,
-                FramesPerSecond = selfTest && !options.Watch ? 240.0 : WindowManager.LegacyFramePacing ? 120.0 : 0.0,
-                UpdatesPerSecond = selfTest && !options.Watch ? 240.0 : 120.0
-            }
-        });
-
-        // F12 is the terminal's, the engine took a screenshot with it and left a folder of them by Hex.exe
-        engine.ScreenshotKey = null;
-
-        // The frame or two before the terminal draws is Hex's dark ground, not the engine's night blue
-        engine.LoadingScreen.Color = HexIdentity.LOADING_COLOR;
-
-        Horizon.UI.Components.TerminalSettings.MatchThemeByDefault = !selfTest;
-
-        var scene = new DuskScene(options);
-
-        // The editor in the same window, Ctrl+Alt+Shift+D, when Hex.exe says how to make it, never in a self test
-        if (!selfTest && Other is { } other)
-            Hex.Shell.HexModes.Host(Hex.Shell.HexMode.Dusk, scene, (mode, folder) => mode == Hex.Shell.HexMode.Dusk ? scene : other(folder));
-
-        engine.SetScene(scene);
-        engine.Run();
-        Hex.Shell.HexModes.Shutdown();
+            var scene = new DuskScene(options);
+            // The editor in the same window, Ctrl+Alt+Shift+D, when Hex.exe says how to make it, never in a self test.
+            if (!selfTest && Other is { } other)
+                HexModes.Host(HexMode.Dusk, scene, (mode, folder) => mode == HexMode.Dusk ? scene : other(folder));
+            return scene;
+        }, configure: _ => Horizon.UI.Components.TerminalSettings.MatchThemeByDefault = !selfTest,
+            stopped: HexModes.Shutdown);
     }
 
-    /// <summary>How Hex.exe makes the editor for the same window, on a folder, see Hex.Shell.HexModes.</summary>
+    // Paths before the first option are file drops. Dusk uses the first folder as its working directory.
+    private static string[] Dropped(string[] args)
+    {
+        int first = Array.FindIndex(args, arg => arg.StartsWith('-'));
+        if (first < 0)
+            first = args.Length;
+
+        string? folder = null;
+        foreach (string path in args[..first])
+        {
+            string full;
+            try
+            {
+                full = Path.GetFullPath(path.Trim('"'));
+            }
+            catch (Exception)
+            {
+                continue;
+            }
+
+            if (Directory.Exists(full))
+                folder ??= full;
+        }
+
+        string[] kept = args[first..];
+        return folder is not null && !kept.Contains("--cwd") ? [.. kept, "--cwd", folder] : kept;
+    }
+
     public static Func<string?, Scene>? Other { get; set; }
 
     /// <summary>The terminal as a scene of its own, for the window the editor is in, its first tab in a folder (null for here).</summary>

@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Numerics;
 
+using Hex.Platform;
+
 using Horizon.Core;
 using Horizon.Engine;
 
@@ -38,6 +40,13 @@ public static partial class DawnProgram
     // Where layouts go when nobody says otherwise, next to the editor
     // Next to the program, in the user's Library for a bundle (which is never written)
     private static readonly string DEFAULT_WORKSPACE = Hex.Core.HexBundle.Inside ? Path.Combine(Hex.Core.HexHost.WritableFolder, "layouts") : "layouts";
+
+    internal static HexAppSpec App { get; } = new HexAppSpec<string[]>(
+        "Hex", HexAppIdentity.Dawn, HexIdentity.ICON, HexIdentity.LOADING_COLOR,
+        "debug.log", new("main", "engine made", "editor made"), args => args.Arguments, Run,
+        legacyMode: HexMode.Dawn);
+
+    internal static Func<IEnumerable<HexChildSelfTestSuite>>? ModuleSelfTests { get; set; }
 
     /// <summary>
     /// Starts the editor. Without arguments it comes up maximised with an empty layout.
@@ -198,91 +207,44 @@ public static partial class DawnProgram
         // The editor lays itself out to whatever window it gets, so it takes all there is
         Vector2? size = ParseSize(ValueOf(args, ARGUMENT_SIZE));
 
-        // A self test runs as a game to be paced, and a game opens the speakers: their thread clearing a silent buffer
-        // every couple of milliseconds was a quarter of what agentic-perf measured of an idle editor. An editor has no
-        // sound, so neither has its self test
-        if (selfTest)
-            Environment.SetEnvironmentVariable("HORIZON_AUDIO", "off");
-
-        using var engine = new GameEngine(GameEngineConfiguration.Default with
-        {
-            // A text editor, nobody plays it with a controller
-            Gamepads = false,
-            // Its settings and caches next to Hex.exe, Program.Main says so already and this says it to the engine
-            FilesBesideProgram = !Hex.Core.HexBundle.Inside,
-            WindowConfiguration = WindowManagerConfiguration.Default1600x900 with
-            {
-                WindowTitle = "Hex",
-                WindowIcon = HexIdentity.ICON,
-                CustomFrame = true,
-                // Drawn at the scale of whatever screen it's on like any other program, a self test the same size anywhere
-                ScaleToDisplay = !selfTest,
-                AppId = HexIdentity.WindowIdOf(HexMode.Dawn),
-
-
-                Mode = selfTest && !nativeShortcuts ? RunMode.Game : RunMode.Application,
-                Behaviour = ApplicationBehaviour.All,
-                WindowSize = size ?? WindowManagerConfiguration.Default1600x900.WindowSize,
-                Maximized = size is null,
-                StartHidden = background,
-                VSync = true,
-                FramesPerSecond = selfTest && !options.Watch ? 240.0 : WindowManager.LegacyFramePacing ? 120.0 : 0.0,
-                UpdatesPerSecond = selfTest && !options.Watch && !nativeShortcuts ? 240.0 : 120.0
-            }
-        });
-
-        // F12 is go to definition, the engine took a screenshot with it as well and left a folder of them by Hex.exe
-        engine.ScreenshotKey = null;
-
-        // The frame or two before the editor draws is the ground of Hex's own dark look, not the engine's night blue
-        engine.LoadingScreen.Color = HexIdentity.LOADING_COLOR;
-
-        Horizon.Core.Diagnostics.StartupTrace.Mark("engine made");
+        bool fast = selfTest && !options.Watch;
+        var windowOptions = new HexAppWindow(selfTest, selfTest && !nativeShortcuts ? RunMode.Game : RunMode.Application,
+            size, StartHidden: background, FastFrames: fast, FastUpdates: fast && !nativeShortcuts);
 
         // The terminal in the same window, Ctrl+Alt+Shift+D, when Hex.exe says how to make it. Not in a self test, which
-        // is the one mode and nothing else, unless it asks for the suite that goes between the two
+        // is the one mode and nothing else, unless it asks for the suite that goes between the two.
         bool bothTested = selfTest && options.Suites?.Any(suite => suite is "dusk-noon" or "face-switch") == true;
         DawnScene MakeEditor(HexOptions with)
         {
             var editor = new DawnScene(with);
             if ((!selfTest || bothTested) && Other is { } other)
-                Hex.Shell.HexModes.Host(Hex.Shell.HexMode.Dawn, editor, (mode, folder) => mode == Hex.Shell.HexMode.Dawn ? editor : other(folder));
+                HexModes.Host(HexMode.Dawn, editor, (mode, folder) => mode == HexMode.Dawn ? editor : other(folder));
             return editor;
         }
 
-        // Every editor after the first made the same way, in this process, when it sleeps between uses
-        if (!selfTest)
-            DawnResident.Prepare(MakeEditor, options);
+        // A system launch starts with the device and hidden window. It needs no editor until the first request.
+        HexAppHost.RunWindow(App, windowOptions, () => background ? DawnResident.StartAsleep() : MakeEditor(options),
+            configure: engine =>
+            {
+                if (!selfTest)
+                    DawnResident.Prepare(MakeEditor, options);
 
 #if DEBUG
-        // The engine's own debugger is on F8, F9 and F10 in a Debug build, which are the C# debugger's here, so it's on
-        // Pause and the rest of it on its buttons
-        if (engine.Debugger is { } debugger)
-        {
-            debugger.ToggleKey = Horizon.Input.Key.Pause;
-            debugger.PauseKey = null;
-            debugger.StepKey = null;
-        }
+                // The C# debugger already has F8, F9 and F10. Hex gives the engine debugger Pause and its own buttons.
+                if (engine.Debugger is { } debugger)
+                {
+                    debugger.ToggleKey = Horizon.Input.Key.Pause;
+                    debugger.PauseKey = null;
+                    debugger.StepKey = null;
+                }
 #endif
-
-        // Started with the system there's no editor yet, only the device and the hidden window. Made in a call of its own
-        // so nothing here holds on to it: an editor put away (DawnResident) was kept alive by this frame for the whole run
-        Begin(engine, () => background ? DawnResident.StartAsleep() : MakeEditor(options));
-        engine.Run();
-        Hex.Shell.HexModes.Shutdown();
-
-        // The language servers go with the editor. serve-d stayed on after it, with its DCD, one more of each a run
-        Horizon.UI.Scripting.LanguageServers.StopAll();
-
-        // Where the time went, with HEX_PROFILE set
-        DawnScene.Profile.Report();
-    }
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static void Begin(GameEngine engine, Func<Scene> first)
-    {
-        engine.SetScene(first());
-        Horizon.Core.Diagnostics.StartupTrace.Mark("editor made");
+            },
+            stopped: static () =>
+            {
+                HexModes.Shutdown();
+                Horizon.UI.Scripting.LanguageServers.StopAll();
+                DawnScene.Profile.Report();
+            });
     }
 
     // The layouts the editor loads as it starts, its own and the shell's parts it includes, the welcome page's among them

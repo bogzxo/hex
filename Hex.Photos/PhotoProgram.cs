@@ -4,10 +4,9 @@ using System.Runtime.InteropServices;
 
 using Hex.Core;
 using Hex.Core.Photos;
+using Hex.Platform;
 using Hex.Shell;
 
-using Horizon.Core;
-using Horizon.Engine;
 using Horizon.UI.Components;
 
 namespace Hex.Photos;
@@ -22,32 +21,40 @@ public static partial class PhotoProgram
 {
     private const string ARGUMENT_SELF_TEST = "--selftest", ARGUMENT_EXIT = "--exit", ARGUMENT_SIZE = "--size";
 
-    /// <summary>
-    /// Runs Hex Photos when the command line is its, true then (the program ends after), false for a line that's
-    /// Dawn's or Dusk's. Called by Hex.exe before either of them is made, the log not started yet.
-    /// </summary>
-    public static bool TryRun(string[] args)
-    {
-        if (args.Length == 0)
-            return false;
+    internal static HexAppSpec App { get; } = new HexAppSpec<PhotoStart>(
+        "Hex Photos", HexAppIdentity.Photos, HexIdentity.ICON, new Vector3(0.075f, 0.075f, 0.085f),
+        "photos.log", new("photos: main", "photos: engine made", "photos: scene made"),
+        Match, Run, Forward, childSelfTest: new("photos",
+            "Hex Photos started on its own as Explorer starts it, its own test: opens, fits, walks, zooms, turns, says what the picture is, deletes to a bin of its own",
+            static () => ["--photo", Path.Combine(Path.GetTempPath(), "selftest.png"), "--window", "--selftest", "--exit", "--size", "1100x720"],
+            "[Photos selftest]", TimeSpan.FromSeconds(60), "photos: Hex Photos ran its own test and every check of it passed",
+            PipeVariable: "HEX_PHOTOS_PIPE"));
 
-        PhotoLaunch? launch = PhotoLaunch.Parse(args, Directory.GetCurrentDirectory(), moduleOn: true);
-        if (launch is null)
-            return false;
+    private sealed record PhotoStart(PhotoLaunch Launch, HexSettings? Settings, string SettingsPath, bool SelfTest);
+
+    /// <summary>Runs Hex Photos when it owns the command line.</summary>
+    public static bool TryRun(string[] args) => App.TryRun(new(args, Environment.ProcessPath), null);
+
+    private static PhotoStart? Match(HexAppArgs args)
+    {
+        if (args.Arguments.Length == 0 ||
+            PhotoLaunch.Parse(args.Arguments, Directory.GetCurrentDirectory(), moduleOn: true) is not { } launch)
+            return null;
 
         // A picture on its own is Hex Photos' only while the module is on, Dawn opens it in a tab otherwise
         string settingsPath = SettingsPath();
-        HexSettings? settings = null;
-        if (!launch.Explicit)
-        {
-            settings = ReadSettings(settingsPath);
-            if (!settings.ModulePhotos)
-                return false;
-        }
+        HexSettings? settings = launch.Explicit ? null : ReadSettings(settingsPath);
+        if (settings is { ModulePhotos: false })
+            return null;
 
-        Run(launch, settings, settingsPath);
-        return true;
+        return new PhotoStart(launch, settings, settingsPath,
+            launch.Rest.Contains(ARGUMENT_SELF_TEST, StringComparer.OrdinalIgnoreCase));
     }
+
+    // A running viewer takes the picture before this start can open its log.
+    private static bool Forward(PhotoStart start) =>
+        !start.Launch.Window && !start.SelfTest &&
+        HexInstance.Tell(PhotoLaunch.Pipe, PhotoLaunch.Line(start.Launch.Picture));
 
     /// <summary>The settings file Dawn and Dusk keep, next to Hex.exe.</summary>
     internal static string SettingsPath() => TerminalFiles.Settings(HexHost.ProgramFolder);
@@ -56,18 +63,10 @@ public static partial class PhotoProgram
     internal static HexSettings ReadSettings(string path) =>
         new(path, Path.Combine(HexHost.ProgramFolder, HexSettings.FILE));
 
-    private static void Run(PhotoLaunch launch, HexSettings? settings, string settingsPath)
+    private static void Run(PhotoStart start)
     {
-        bool selfTest = launch.Rest.Contains(ARGUMENT_SELF_TEST, StringComparer.OrdinalIgnoreCase);
+        var (launch, settings, settingsPath, selfTest) = start;
         bool exit = launch.Rest.Contains(ARGUMENT_EXIT, StringComparer.OrdinalIgnoreCase);
-
-        // The Hex Photos running already shows it, and this one goes, before it starts a log that would wipe that one's
-        if (!launch.Window && !selfTest && HexInstance.Tell(PhotoLaunch.Pipe, PhotoLaunch.Line(launch.Picture)))
-            return;
-
-        HexLog.Initialize(HexBundle.Inside ? HexBundle.LogFolder : AppContext.BaseDirectory, "photos.log");
-        Horizon.Core.Diagnostics.StartupTrace.Mark("photos: main");
-        HexIdentity.ClaimPhotos();
 
         Directory.SetCurrentDirectory(HexHost.ProgramFolder);
 
@@ -84,40 +83,10 @@ public static partial class PhotoProgram
 
         settings ??= ReadSettings(settingsPath);
         Vector2? size = ParseSize(ValueOf(launch.Rest, ARGUMENT_SIZE));
-        if (selfTest)
-            Environment.SetEnvironmentVariable("HORIZON_AUDIO", "off");
-
-        using var engine = new GameEngine(GameEngineConfiguration.Default with
-        {
-            // A picture viewer, no controller and no sound
-            Gamepads = false,
-            FilesBesideProgram = !HexBundle.Inside,
-            WindowConfiguration = WindowManagerConfiguration.Default1600x900 with
-            {
-                WindowTitle = "Hex Photos",
-                WindowIcon = HexIdentity.ICON,
-                CustomFrame = true,
-                ScaleToDisplay = !selfTest,
-                AppId = HexIdentity.PhotosWindowId,
-                Mode = RunMode.Application,
-                Behaviour = ApplicationBehaviour.All,
-                WindowSize = size ?? WindowManagerConfiguration.Default1600x900.WindowSize,
-                Maximized = size is null,
-                VSync = true,
-                FramesPerSecond = WindowManager.LegacyFramePacing ? 120.0 : 0.0,
-                UpdatesPerSecond = 120.0
-            }
-        });
-
-        engine.ScreenshotKey = null;
-        engine.LoadingScreen.Color = new Vector3(0.075f, 0.075f, 0.085f);
-        Horizon.Core.Diagnostics.StartupTrace.Mark("photos: engine made");
-
-        var scene = new PhotoScene(new PhotoOptions(launch.Picture, selfTest, exit, firstFit), loader, settings, settingsPath);
-        engine.SetScene(scene);
-        Horizon.Core.Diagnostics.StartupTrace.Mark("photos: scene made");
-        engine.Run();
-        scene.Stop();
+        var options = new PhotoOptions(launch.Picture, selfTest, exit, firstFit);
+        HexAppHost.RunWindow(App, new(selfTest, Size: size),
+            () => new PhotoScene(options, loader, settings, settingsPath),
+            stopScene: static scene => ((PhotoScene)scene).Stop());
     }
 
     // The primary screen's size in pixels, before there's a window to ask; a usual one where the system can't say

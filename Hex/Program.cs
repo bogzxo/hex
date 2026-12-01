@@ -87,16 +87,26 @@ internal static partial class Program
         if (Hex.Core.McpBridge.IsBridgeMode(args))
             return Hex.Core.McpBridge.Run(args, Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "Hex.exe"));
 
-        // A picture opened from Explorer (--photo, or nothing but pictures while the Photos module is on) is Hex Photos,
-        // a viewer of its own with a log of its own, nothing of the editor's loaded or started
-        if (Hex.Photos.PhotoProgram.TryRun(args))
-            return Environment.ExitCode;
+        return HexAppHost.Run(new(args, Environment.ProcessPath), DesktopFaces.Routes, InitializeLegacyFaces);
+    }
 
-        HexLog.Initialize(Hex.Core.HexBundle.Inside ? Hex.Core.HexBundle.LogFolder : AppContext.BaseDirectory);
-        // Trace only after selecting Hex's logger. Tracing earlier creates the default logger,
-        // which holds debug.log open and prevents Hex's single-file logger from writing it.
-        Horizon.Core.Diagnostics.StartupTrace.Mark("main");
+    private static class DesktopFaces
+    {
+        internal static readonly Func<HexAppSpec>[] Routes =
+            [static () => Hex.Photos.PhotoProgram.App, static () => DuskProgram.App, static () => DawnProgram.App];
 
+        internal static IEnumerable<HexChildSelfTestSuite> SelfTests()
+        {
+            foreach (Func<HexAppSpec> route in Routes)
+                if (route().ChildSelfTest is { } suite)
+                    yield return suite;
+        }
+    }
+
+    // The editor and terminal share terminal registration and the in-window mode switch.
+    private static void InitializeLegacyFaces(HexAppArgs launch)
+    {
+        string[] args = launch.Arguments;
 #if DEBUG
         // A debug console is opt-in, ordinary launches only open the editor or terminal window
         if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("HEX_CONSOLE") == "on")
@@ -117,64 +127,13 @@ internal static partial class Program
         // Optional modules forced off for this run (--no-module link,notebooks) before either mode starts
         Hex.Core.Modules.HexModules.ApplyArguments(args);
 
-        HexMode mode = HexIdentity.ModeOf(args, Environment.ProcessPath);
-        HexIdentity.Claim(mode);
-
-        string[] rest = [.. args.Where(arg => !arg.Equals("--dusk", StringComparison.OrdinalIgnoreCase))];
-        rest = Dropped(rest, mode);
-
         // Either mode can swap to the other in its own window (Ctrl+Alt+Shift+D), each made the first time it's wanted
         DawnProgram.Other = DuskProgram.Scene;
+        DawnProgram.ModuleSelfTests = DesktopFaces.SelfTests;
 
         // The native self test posts keys to the desktop's own window, which only Hex.exe knows the platform of
         DawnProgram.NativeWindow = engine => engine.WindowManager.Host is Horizon.Platform.Desktop.DesktopHost desktop ? desktop.Window.Win32Handle : 0;
         DuskProgram.Other = DawnProgram.Scene;
-
-        if (mode == HexMode.Dusk)
-        {
-            DuskProgram.Run(rest);
-        }
-        else
-        {
-            DawnProgram.Run(rest);
-        }
-
-        return Environment.ExitCode;
-    }
-
-    /// <summary>
-    /// The paths on their own made into what Dusk takes, a folder <c>--cwd</c>. A path is what comes before the first
-    /// option, so never an option's value (<c>--size 1600x900</c>). Dawn reads its own paths, anywhere in the line and
-    /// with a line and column after them (see HexLaunch), so for it the arguments are left as they are.
-    /// </summary>
-    private static string[] Dropped(string[] args, HexMode mode)
-    {
-        if (mode == HexMode.Dawn)
-            return args;
-
-        int first = Array.FindIndex(args, arg => arg.StartsWith('-'));
-        if (first < 0)
-            first = args.Length;
-
-        string? folder = null;
-        foreach (string path in args[..first])
-        {
-            string full;
-            try
-            {
-                full = Path.GetFullPath(path.Trim('"'));
-            }
-            catch (Exception)
-            {
-                continue;
-            }
-
-            if (Directory.Exists(full))
-                folder ??= full;
-        }
-
-        string[] kept = args[first..];
-        return folder is not null && !kept.Contains("--cwd") ? [.. kept, "--cwd", folder] : kept;
     }
 
     /// <summary>
