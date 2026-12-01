@@ -33,6 +33,8 @@ let strings = {
             notebooks_help: "Interactive Jupyter notebooks, math typesetting, and SVG rendering.",
             designer: "UI Designer",
             designer_help: "Visual Horizon UI layout editor and live canvas.",
+            photos: "Hex Photos",
+            photos_help: "A fast picture viewer of its own for opening pictures.",
         },
         window: {
             title: "Hex Setup",

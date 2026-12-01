@@ -95,6 +95,7 @@ internal sealed partial class HexSettings
         Flag("module_agentic", settings => settings.ModuleAgentic, (settings, value) => settings.ModuleAgentic = value),
         Flag("module_notebooks", settings => settings.ModuleNotebooks, (settings, value) => settings.ModuleNotebooks = value),
         Flag("module_designer", settings => settings.ModuleDesigner, (settings, value) => settings.ModuleDesigner = value),
+        Flag("module_photos", settings => settings.ModulePhotos, (settings, value) => settings.ModulePhotos = value),
         Flag("agents_resume_after_limit", settings => settings.AgentsResumeAfterLimit, (settings, value) => settings.AgentsResumeAfterLimit = value),
         Whole("agents_auto_settle_seconds", settings => settings.AgentsAutoSettleSeconds, (settings, value) => settings.AgentsAutoSettleSeconds = value, 0.0f, 3600.0f),
         OnDisk("agent_data_folder", settings => settings.AgentDataFolder, (settings, value) => settings.AgentDataFolder = value.Trim().Trim('"')),
@@ -205,6 +206,7 @@ internal sealed partial class HexSettings
         .. LocalAiRows,
         .. AiEditRows,
         .. DiscordRows,
+        .. PhotosRows,
         Special("files_associations",
             (settings, values) =>
             {

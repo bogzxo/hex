@@ -36,6 +36,7 @@
     <ProjectReference Include="..\Hex.Dusk\Hex.Dusk.csproj" />
     <ProjectReference Include="..\Hex.Core\Hex.Core.csproj" />
     <ProjectReference Include="..\Hex.Dawn\Hex.Dawn.csproj" />
+    <ProjectReference Include="..\Hex.Photos\Hex.Photos.csproj" />
     <ProjectReference Include="$(HorizonRoot)Horizon\Horizon.csproj" />
     <ProjectReference Include="$(HorizonRoot)Horizon.UI\Horizon.UI.csproj" />
     <ProjectReference Include="$(HorizonRoot)Horizon.Terminal\Horizon.Terminal.csproj" />

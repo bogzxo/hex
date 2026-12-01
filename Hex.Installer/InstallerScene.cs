@@ -27,7 +27,7 @@ internal sealed class InstallerScene : Scene
     private InstallChannel channel;
     private readonly WindowPanel optionsWindow;
     private readonly ToggleButton desktopHex, desktopDusk, applicationMenu, menuDusk, windowsAppPaths, windowsExplorerMenu, windowsFileTypes;
-    private readonly ToggleButton moduleLink, moduleLocalAi, moduleAgentic, moduleNotebooks, moduleDesigner;
+    private readonly ToggleButton moduleLink, moduleLocalAi, moduleAgentic, moduleNotebooks, moduleDesigner, modulePhotos;
     private InstallChoices choices;
     private string installRoot;
     private Task<string?>? folderPick;
@@ -66,6 +66,7 @@ internal sealed class InstallerScene : Scene
         moduleAgentic = preferences.Get<ToggleButton>("module_agentic");
         moduleNotebooks = preferences.Get<ToggleButton>("module_notebooks");
         moduleDesigner = preferences.Get<ToggleButton>("module_designer");
+        modulePhotos = preferences.Get<ToggleButton>("module_photos");
         applicationMenu.Label = InstallText.Get(OperatingSystem.IsWindows() ? "integration.menu_windows" : "integration.menu_linux");
         menuDusk.Label = InstallText.Get(OperatingSystem.IsWindows() ? "integration.menu_dusk_windows" : "integration.menu_dusk");
         desktopDusk.Visible = applicationMenu.Visible = menuDusk.Visible = !OperatingSystem.IsMacOS();
@@ -79,7 +80,8 @@ internal sealed class InstallerScene : Scene
                 ["local_ai"] = moduleLocalAi.State,
                 ["agentic"] = moduleAgentic.State,
                 ["notebooks"] = moduleNotebooks.State,
-                ["designer"] = moduleDesigner.State
+                ["designer"] = moduleDesigner.State,
+                ["photos"] = modulePhotos.State
             };
             choices = new(desktopHex.State, desktopDusk.State, applicationMenu.State, menuDusk.State, windowsAppPaths.State, modules,
                 windowsExplorerMenu.State, windowsFileTypes.State);
@@ -316,6 +318,7 @@ internal sealed class InstallerScene : Scene
         moduleAgentic.State = choices.IsModuleEnabled("agentic");
         moduleNotebooks.State = choices.IsModuleEnabled("notebooks");
         moduleDesigner.State = choices.IsModuleEnabled("designer");
+        modulePhotos.State = choices.IsModuleEnabled("photos");
         optionsWindow.Visible = true;
         optionsWindow.OnClosed = () => primary.Enabled = !busy;
         ui.Focus = desktopHex;

@@ -192,6 +192,9 @@ internal sealed partial class HexSettings
     /// <summary>Whether an agent finishing or failing while Hex isn't the app in front posts a system notification.</summary>
     public bool NotifyAgentFinished = true;
 
+    /// <summary>Whether the terminal under the editor comes up when an agent runs a command in it. Off, agents' commands run out of sight.</summary>
+    public bool AgentsRevealTerminal;
+
     /// <summary>Whether approving a Link pairing that grants more than viewing asks for Touch ID or Windows Hello first, where there is one.</summary>
     public bool LinkPairBiometrics = true;
 
@@ -220,6 +223,7 @@ internal sealed partial class HexSettings
         Choice("frame_rate", settings => settings.FrameRate, (settings, value) => settings.FrameRate = value, FrameRates),
         Flag("notify_task_finished", settings => settings.NotifyTaskFinished, (settings, value) => settings.NotifyTaskFinished = value),
         Flag("notify_agent_finished", settings => settings.NotifyAgentFinished, (settings, value) => settings.NotifyAgentFinished = value),
+        Flag("agents_reveal_terminal", settings => settings.AgentsRevealTerminal, (settings, value) => settings.AgentsRevealTerminal = value),
         Flag("link_pair_biometrics", settings => settings.LinkPairBiometrics, (settings, value) => settings.LinkPairBiometrics = value),
         Flag(MAC_SYSTEM_MOMENTUM, settings => settings.MacSystemMomentum, (settings, value) => settings.MacSystemMomentum = value),
         Flag("spelling_system", settings => settings.SpellingSystem, (settings, value) => settings.SpellingSystem = value),
@@ -382,7 +386,7 @@ internal sealed partial class HexSettings
     /// Optional feature modules that can be switched off in Settings or omitted during installation. User-only, never
     /// workspace-scoped. See <see cref="Hex.Core.Modules.HexModules"/>.
     /// </summary>
-    public bool ModuleLink = true, ModuleLocalAi = true, ModuleAgentic = true, ModuleNotebooks = true, ModuleDesigner = true;
+    public bool ModuleLink = true, ModuleLocalAi = true, ModuleAgentic = true, ModuleNotebooks = true, ModuleDesigner = true, ModulePhotos = true;
 
     /// <summary>Syncs the optional module settings into <see cref="Hex.Core.Modules.HexModules"/>.</summary>
     public void ApplyModules()
@@ -392,6 +396,7 @@ internal sealed partial class HexSettings
         Modules.HexModules.SetEnabled(Modules.HexModuleId.Agentic, ModuleAgentic);
         Modules.HexModules.SetEnabled(Modules.HexModuleId.Notebooks, ModuleNotebooks);
         Modules.HexModules.SetEnabled(Modules.HexModuleId.Designer, ModuleDesigner);
+        Modules.HexModules.SetEnabled(Modules.HexModuleId.Photos, ModulePhotos);
     }
 
     /// <summary>

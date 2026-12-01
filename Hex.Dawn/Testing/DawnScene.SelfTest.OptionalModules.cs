@@ -6,7 +6,7 @@ using Horizon.UI.Components;
 
 namespace Hex.Dawn;
 
-// Optional modules in Editor · Modules: all 5 built-in modules registered and enabled by default,
+// Optional modules in Hex · Modules: all 6 built-in modules registered and enabled by default,
 // surfaced in Settings, lazy Designer stage disabled while editing code, restart-only toggling with
 // "Restart required" row notes, themed Restart Hex button (both in the Modules panel and top scope bar),
 // clicking a boolean row itself to toggle, and clean state restoration.
@@ -19,24 +19,25 @@ internal sealed partial class DawnScene
         bool agenticWas = settings.ModuleAgentic;
         bool notebooksWas = settings.ModuleNotebooks;
         bool designerWas = settings.ModuleDesigner;
+        bool photosWas = settings.ModulePhotos;
 
-        string[] allIds = [HexModuleId.Link, HexModuleId.LocalAi, HexModuleId.Agentic, HexModuleId.Notebooks, HexModuleId.Designer];
-        string[] allKeys = ["module_link", "module_local_ai", "module_agentic", "module_notebooks", "module_designer"];
+        string[] allIds = [HexModuleId.Link, HexModuleId.LocalAi, HexModuleId.Agentic, HexModuleId.Notebooks, HexModuleId.Designer, HexModuleId.Photos];
+        string[] allKeys = ["module_link", "module_local_ai", "module_agentic", "module_notebooks", "module_designer", "module_photos"];
 
         test.Run(() => ShowFace(HexFace.Dawn));
         OnCode(test, dataFile);
 
         // 1. Catalog and defaults
-        test.Check("modules: catalog registers all 5 built-in modules and all 5 are enabled by default", () =>
+        test.Check("modules: catalog registers all 6 built-in modules and all 6 are enabled by default", () =>
             allIds.All(id => HexModuleCatalog.All.Any(descriptor => descriptor.Id == id && descriptor.DefaultEnabled))
             && allIds.All(id => HexModules.IsEnabled(id)));
 
-        // 2. Settings UI shows all 5 module toggles in Editor · Modules
+        // 2. Settings UI shows all 6 module toggles in Hex · Modules
         test.Run(() => OpenSettings(EditorSettingsCatalog.MODULES));
         test.WaitFor(() => SettingsWindow is { Visible: true } && SettingsPage is not null, 2.0f);
         test.Wait();
 
-        test.Check("modules: Editor · Modules contains all 5 module settings", () =>
+        test.Check("modules: Hex · Modules contains all 6 module settings", () =>
             SettingsPage is { } page
             && allKeys.All(key => page.Settings.Any(setting => setting.Key == key && setting.Group == EditorSettingsCatalog.MODULES)));
 
@@ -52,8 +53,8 @@ internal sealed partial class DawnScene
 
         test.Run(() => SettingsPage!.Find("@section:modules"));
         test.Wait();
-        test.Check("modules: searching @section:modules shows all 5 module toggles", () =>
-            SettingsPage is { RowsShown: 5 } page && allKeys.All(page.IsRowShown));
+        test.Check("modules: searching @section:modules shows all 6 module toggles", () =>
+            SettingsPage is { RowsShown: 6 } page && allKeys.All(page.IsRowShown));
 
         test.Run(() => SettingsPage!.Find(string.Empty));
         test.Wait();
@@ -140,7 +141,39 @@ internal sealed partial class DawnScene
             && !ModuleRestartButtonVisible
             && ModulesRestartPanel is { PendingCount: 0, RestartButton.Visible: false });
 
-        // 8. Restore editor state cleanly
+        // 8. Hex · Photos shows Hex Photos' rows only while its module is on
+        test.Check("modules: with module_photos on, Hex · Photos has its rows", () =>
+            !photosWas || SettingsPage is { } page && page.IsRowShown("photos_fit") && page.IsRowShown("photos_smooth"));
+
+        // The default photo viewer's row on Windows only, second, saying what the registry has. Never pressed here, its
+        // buttons write the real registry
+        test.Check("modules: the default photo viewer row is second in Hex · Photos on Windows, and says what the registry has", () =>
+            SettingsPage is { } page && (OperatingSystem.IsWindows()
+                ? page.Settings.Where(setting => setting.Group == EditorSettingsCatalog.PHOTOS).Select(setting => setting.Key).Take(2)
+                      .SequenceEqual([EditorSettingsCatalog.PHOTOS_PERSISTENT, EditorSettingsCatalog.PHOTOS_DEFAULT])
+                  && page.Settings.Single(setting => setting.Key == EditorSettingsCatalog.PHOTOS_DEFAULT) is var row
+                  && EditorSettingsCatalog.ShowsRegistered(row) == PhotosDefaultApp.Registered()
+                  && (!photosWas || page.IsRowShown(EditorSettingsCatalog.PHOTOS_DEFAULT))
+                : page.Settings.All(setting => setting.Key != EditorSettingsCatalog.PHOTOS_DEFAULT)));
+        test.Run(() => SettingsPage!.Enter("module_photos", Values.Bool(false)));
+        test.Wait();
+        test.Check("modules: switching module_photos off hides Hex · Photos' rows", () =>
+            !settings.ModulePhotos && SettingsPage is { } page && !page.IsRowShown("photos_fit") && !page.IsRowShown(EditorSettingsCatalog.PHOTOS_PERSISTENT)
+            && !page.IsRowShown(EditorSettingsCatalog.PHOTOS_DEFAULT)
+            && !page.SectionsShown.Contains(EditorSettingsCatalog.PHOTOS));
+        test.Run(() => SettingsPage!.Enter("module_photos", Values.Bool(true)));
+        test.Wait();
+        test.Check("modules: and on again brings them back", () =>
+            settings.ModulePhotos && SettingsPage is { } page && page.IsRowShown("photos_fit") && page.NoteShown("module_photos") is null
+            && HexModules.IsEnabled(HexModuleId.Photos));
+        test.Run(() => SettingsPage!.OnButton?.Invoke(EditorSettingsCatalog.PHOTOS_PERSISTENT, 0));
+        test.Settle(0.5f);
+        test.Check("modules: Keep Hex Photos ready's button goes to the persistent process in Hex · Startup", () =>
+            SettingsPage is { } page && page.KeyWithKeyboard == "persistent_process");
+        test.Run(() => SettingsPage!.Enter("module_photos", Values.Bool(photosWas)));
+        test.Wait();
+
+        // 9. Restore editor state cleanly
         test.Run(() =>
         {
             CloseSettings();
@@ -148,7 +181,7 @@ internal sealed partial class DawnScene
         });
         OnCode(test, dataFile);
         test.Wait();
-        test.Check("modules: restoring all 5 module flags leaves HexModules and the editor clean", () =>
+        test.Check("modules: restoring all 6 module flags leaves HexModules and the editor clean", () =>
             allIds.All(HexModules.IsEnabled)
             && Face == HexFace.Dawn
             && SettingsWindow is null

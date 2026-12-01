@@ -93,6 +93,13 @@ public static class PlatformRegistration
             key.SetValue("NoModify", 1, RegistryValueKind.DWord);
             key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
         }
+        // Hex Photos unticked: a picture registration an earlier install made goes (what it wrote and nothing else). Ticked,
+        // the person registers it from Hex Photos' settings row, Windows lets only them make it the default anyway
+        if (!choices.IsModuleEnabled("photos"))
+        {
+            HexPhotoTypes.Set(Registry.CurrentUser, exe, channel == InstallChannel.Dev, enabled: false);
+            HexFileTypes.NotifyShell();
+        }
         if (choices.WindowsAppPaths)
         {
             using var key = Registry.CurrentUser.CreateSubKey(AppKey(channel));
@@ -154,6 +161,8 @@ public static class PlatformRegistration
         string exe = Path.Combine(root, InstallPaths.Executable);
         bool dev = channel == InstallChannel.Dev;
         HexFileTypes.Set(Registry.CurrentUser, exe, HexFileTypes.ProgId(dev), HexFileTypes.Name(dev), !dev, enabled: false);
+        // Hex Photos' picture registration goes with it, what it wrote and nothing else
+        HexPhotoTypes.Set(Registry.CurrentUser, exe, dev, enabled: false);
         HexExplorerMenu.Set(Registry.CurrentUser, exe, HexExplorerMenu.Verb(dev), "", enabled: false);
         if (dev)
             HexExplorerMenu.Set(Registry.CurrentUser, exe, HexExplorerMenu.Verb(dev: false), "", enabled: false);

@@ -80,12 +80,15 @@ public sealed class InstallChoicesTests : IDisposable
         var custom = new InstallChoices(Modules: new Dictionary<string, bool>
         {
             ["notebooks"] = false,
-            ["designer"] = false
+            ["designer"] = false,
+            ["photos"] = false
         });
         InstallChoices parsed = InstallChoices.FromJson(JsonNode.Parse(custom.ToJson().ToJsonString()));
         Assert.Equal(custom, parsed);
         Assert.False(parsed.IsModuleEnabled("notebooks"));
         Assert.False(parsed.IsModuleEnabled("designer"));
+        Assert.False(parsed.IsModuleEnabled("photos"));
+        Assert.Contains("photos", InstallChoices.KnownModules);
         Assert.True(parsed.IsModuleEnabled("link"));
         Assert.True(parsed.IsModuleEnabled("local_ai"));
         Assert.True(parsed.IsModuleEnabled("agentic"));

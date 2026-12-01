@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Numerics;
 using System.Text;
 
-namespace Hex.Dawn;
+namespace Hex.Shell;
 
 /// <summary>Color gamut / dynamic range classification for scene-referred linear RGB pixels and assets.</summary>
 internal enum HdrGamutClass

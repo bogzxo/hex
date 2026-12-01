@@ -72,7 +72,9 @@ public class HexSettingsGoldenTests
         ["edit_predictions_system_prompt"] = Text("  You answer briefly.\n  "),
         ["edit_predictions_api_key"] = Text("sk-test-not-a-key"),
         ["edit_predictions_disabled_languages"] = Natives.List(["python", " rust ", "python"]),
-        ["edit_predictions_exclude"] = Natives.List(["**/.env", "**/private/**"])
+        ["edit_predictions_exclude"] = Natives.List(["**/.env", "**/private/**"]),
+        ["photos_fit"] = Text("fill"),
+        ["photos_stage"] = Text("black")
     };
 
     // The API key is written protected, different on every machine and every time it's made, and never in a golden. It's

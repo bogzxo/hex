@@ -8,7 +8,7 @@ public sealed record InstallChoices(bool DesktopHex = true, bool DesktopDusk = f
     bool WindowsExplorerMenu = false, bool WindowsFileTypes = false)
 {
     /// <summary>Known optional module ids in display order.</summary>
-    public static readonly string[] KnownModules = ["link", "local_ai", "agentic", "notebooks", "designer"];
+    public static readonly string[] KnownModules = ["link", "local_ai", "agentic", "notebooks", "designer", "photos"];
 
     /// <summary>Whether the named optional module is enabled (defaults to true when omitted).</summary>
     public bool IsModuleEnabled(string id) =>

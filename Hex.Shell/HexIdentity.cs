@@ -60,15 +60,30 @@ public static partial class HexIdentity
     public static string WindowIdOf(HexMode mode) =>
         (mode == HexMode.Dusk ? "hex-dusk" : "hex-dawn") + (BuildSuffix.Length > 0 ? "-" + BuildSuffix.ToLowerInvariant() : string.Empty);
 
+    /// <summary>The id Windows knows Hex Photos by, a program of its own on the taskbar beside Dawn and Dusk.</summary>
+    public static string PhotosAppId => "bogzxo.Hex.Photos" + (BuildSuffix.Length == 0 ? "" : "." + BuildSuffix);
+
+    /// <summary>Hex Photos' window id on Linux, hex-photos with the build's ending.</summary>
+    public static string PhotosWindowId => "hex-photos" + (BuildSuffix.Length > 0 ? "-" + BuildSuffix.ToLowerInvariant() : string.Empty);
+
+    /// <summary>Says to Windows that this process is Hex Photos, its own taskbar button and pin. Before the window is made.</summary>
+    public static void ClaimPhotos()
+    {
+        if (OperatingSystem.IsWindows())
+            ClaimWindows(PhotosAppId, "Hex Photos");
+    }
+
     /// <summary>Says which mode this is, to the program and to Windows. Before the window is made.</summary>
     public static void Claim(HexMode mode)
     {
         Mode = mode;
-        if (!OperatingSystem.IsWindows())
-            return;
+        if (OperatingSystem.IsWindows())
+            ClaimWindows(AppIdOf(mode), mode == HexMode.Dusk ? "Hex Dusk" : "Hex");
+    }
 
-        string appId = AppIdOf(mode);
-        string caption = mode == HexMode.Dusk ? "Hex Dusk" : "Hex";
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void ClaimWindows(string appId, string caption)
+    {
         bool isolated = false;
 #if DEBUG
         if (TryGetWindowsShellTestId(out string testId))

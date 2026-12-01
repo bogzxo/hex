@@ -87,6 +87,11 @@ internal static partial class Program
         if (Hex.Core.McpBridge.IsBridgeMode(args))
             return Hex.Core.McpBridge.Run(args, Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "Hex.exe"));
 
+        // A picture opened from Explorer (--photo, or nothing but pictures while the Photos module is on) is Hex Photos,
+        // a viewer of its own with a log of its own, nothing of the editor's loaded or started
+        if (Hex.Photos.PhotoProgram.TryRun(args))
+            return Environment.ExitCode;
+
         HexLog.Initialize(Hex.Core.HexBundle.Inside ? Hex.Core.HexBundle.LogFolder : AppContext.BaseDirectory);
         // Trace only after selecting Hex's logger. Tracing earlier creates the default logger,
         // which holds debug.log open and prevents Hex's single-file logger from writing it.
@@ -256,6 +261,11 @@ internal static partial class Program
           --size <w>x<h>           the window's size, maximised otherwise
           --check <file...>        check that layouts load and come back out the same, say so, and leave
           --selftest [part...]     click through the editor and say what works, --exit to leave after
+
+        Hex Photos
+          --photo <picture>        the picture in Hex Photos, the picture viewer (what a picture on its own is while
+                                   its module is on); a Hex Photos that's running shows it
+          --window                 a window of its own rather than the Hex Photos that's running
 
         Dusk
           --dusk                   Dusk rather than Dawn (an exe called dusk.exe is Dusk too)

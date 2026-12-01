@@ -19,7 +19,7 @@ public sealed class HexModulesTests : IDisposable
     [Fact]
     public void Catalog_exposes_all_first_party_modules_and_supports_registration()
     {
-        string[] expected = [HexModuleId.Link, HexModuleId.LocalAi, HexModuleId.Agentic, HexModuleId.Notebooks, HexModuleId.Designer];
+        string[] expected = [HexModuleId.Link, HexModuleId.LocalAi, HexModuleId.Agentic, HexModuleId.Notebooks, HexModuleId.Designer, HexModuleId.Photos];
         foreach (string id in expected)
         {
             HexModuleDescriptor? descriptor = HexModuleCatalog.Find(id);
@@ -32,7 +32,16 @@ public sealed class HexModulesTests : IDisposable
         Assert.Equal("Hex.Notebooks.Render", notebooks.NativeLibrary);
         Assert.Contains("Hex.Notebooks.Render", notebooks.OwnedNativeFiles);
         Assert.True(HexModuleCatalog.Find(HexModuleId.Agentic)!.RestartRequired);
-        Assert.False(HexModuleCatalog.Find(HexModuleId.Link)!.RestartRequired);
+        // Every module built into Dawn at start changes on a restart, only Photos follows its switch at once
+        foreach (string id in new[] { HexModuleId.Link, HexModuleId.LocalAi, HexModuleId.Notebooks, HexModuleId.Designer })
+            Assert.True(HexModuleCatalog.Find(id)!.RestartRequired, id);
+
+        // Hex Photos is a program of its own, no native library to leave out and nothing to restart
+        HexModuleDescriptor photos = HexModuleCatalog.Find(HexModuleId.Photos)!;
+        Assert.Equal(("modules.photos_title", "modules.photos_help"), (photos.TitleKey, photos.HelpKey));
+        Assert.False(photos.RestartRequired);
+        Assert.Null(photos.NativeLibrary);
+        Assert.Equal(HexModuleId.Photos, HexModuleCatalog.All[^1].Id);
     }
 
     [Fact]
@@ -58,9 +67,31 @@ public sealed class HexModulesTests : IDisposable
     }
 
     [Fact]
+    public void Hex_part_follows_the_editor_with_modules_photos_startup_windows_and_discord()
+    {
+        Assert.Equal(["Editor", "Hex", "Terminal", "Appearance", "Performance", "AI", "Link", "Extensions"], EditorSettingsCatalog.Parts);
+        string[] hex = [.. EditorSettingsCatalog.Sections.Where(section => section.StartsWith("Hex · ", StringComparison.Ordinal))];
+        Assert.Equal([EditorSettingsCatalog.MODULES, EditorSettingsCatalog.PHOTOS, EditorSettingsCatalog.STARTUP, WindowsSource.GROUP, EditorSettingsCatalog.DISCORD], hex);
+        Assert.Equal(Array.IndexOf(EditorSettingsCatalog.Sections, EditorSettingsCatalog.DESIGNER) + 1, Array.IndexOf(EditorSettingsCatalog.Sections, EditorSettingsCatalog.MODULES));
+
+        // Photos holds Hex Photos' rows and only those
+        Assert.All(EditorSettingsCatalog.Settings.Where(row => row.Group == EditorSettingsCatalog.PHOTOS), row => Assert.True(EditorSettingsCatalog.IsPhotosRow(row.Key)));
+
+        // The rows that moved out of the editor keep their keys and are still found by its name
+        foreach (string key in new[] { "module_link", "module_designer", "reopen_last", "persistent_process", "persistent_at_login", HexSettings.DISCORD_PRESENCE, "discord_hide_globs" })
+        {
+            var row = EditorSettingsCatalog.Settings.Single(setting => setting.Key == key);
+            Assert.StartsWith("Hex · ", row.Group, StringComparison.Ordinal);
+            Assert.Contains("editor", row.Keywords, StringComparison.OrdinalIgnoreCase);
+        }
+        Assert.All(new[] { "reopen_last", "persistent_process", "persistent_at_login" },
+            key => Assert.Equal(EditorSettingsCatalog.STARTUP, EditorSettingsCatalog.Settings.Single(setting => setting.Key == key).Group));
+    }
+
+    [Fact]
     public void Settings_round_trip_module_flags_as_user_only_and_sync_to_runtime()
     {
-        string[] keys = ["module_link", "module_local_ai", "module_agentic", "module_notebooks", "module_designer"];
+        string[] keys = ["module_link", "module_local_ai", "module_agentic", "module_notebooks", "module_designer", "module_photos"];
         foreach (string key in keys)
         {
             Assert.False(HexSettings.IsWorkspaceKey(key));
@@ -73,7 +104,7 @@ public sealed class HexModulesTests : IDisposable
         try
         {
             string file = Path.Combine(folder, "settings.hor");
-            var written = new HexSettings(file) { ModuleNotebooks = false, ModuleDesigner = false };
+            var written = new HexSettings(file) { ModuleNotebooks = false, ModuleDesigner = false, ModulePhotos = false };
             Assert.Null(written.Save());
 
             var read = new HexSettings(file);
@@ -82,11 +113,13 @@ public sealed class HexModulesTests : IDisposable
             Assert.True(read.ModuleAgentic);
             Assert.False(read.ModuleNotebooks);
             Assert.False(read.ModuleDesigner);
+            Assert.False(read.ModulePhotos);
 
             read.ApplyModules();
             Assert.True(HexModules.IsEnabled(HexModuleId.Link));
             Assert.False(HexModules.IsEnabled(HexModuleId.Notebooks));
             Assert.False(HexModules.IsEnabled(HexModuleId.Designer));
+            Assert.False(HexModules.IsEnabled(HexModuleId.Photos));
         }
         finally
         {
@@ -150,7 +183,7 @@ public sealed class HexModulesTests : IDisposable
     [Fact]
     public void Pending_restart_helpers_detect_saved_changes_and_ignore_forced_off_modules()
     {
-        // Active session defaults all 5 modules to enabled
+        // Active session defaults every module to enabled
         var settings = new HexSettings(Path.Combine(Path.GetTempPath(), "hex-pending-restart-" + Guid.NewGuid().ToString("N") + ".hor"));
         Assert.False(HexModules.HasPendingModuleRestart(settings));
         Assert.Equal(0, HexModules.PendingModuleRestartCount(settings));
@@ -187,6 +220,26 @@ public sealed class HexModulesTests : IDisposable
         settings.ModuleDesigner = true;
         Assert.False(HexModules.HasPendingModuleRestart(settings));
         Assert.Equal(0, HexModules.PendingModuleRestartCount(settings));
+    }
+
+    [Fact]
+    public void A_module_that_follows_its_switch_at_once_never_says_restart_required_or_counts_as_pending()
+    {
+        var settings = new HexSettings(Path.Combine(Path.GetTempPath(), "hex-no-restart-" + Guid.NewGuid().ToString("N") + ".hor"));
+
+        // Photos switched off in the file while the session still has it on: different, but nothing waits for a restart
+        settings.ModulePhotos = false;
+        Assert.True(HexModules.IsConfiguredDifferent(HexModuleId.Photos, false));
+        Assert.False(HexModules.NeedsRestart(HexModuleId.Photos, false));
+        Assert.False(HexModules.ModuleKeyNeedsRestart("module_photos", false));
+        Assert.Equal(0, HexModules.PendingModuleRestartCount(settings));
+        Assert.Equal(0, HexModules.PendingRestartCount(key => key != "module_photos"));
+
+        // A restart-only module beside it still counts, and only it
+        settings.ModuleNotebooks = false;
+        Assert.True(HexModules.NeedsRestart(HexModuleId.Notebooks, false));
+        Assert.Equal(1, HexModules.PendingModuleRestartCount(settings));
+        Assert.Equal(1, HexModules.PendingRestartCount(key => key is not ("module_photos" or "module_notebooks")));
     }
 
     [Fact]

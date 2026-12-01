@@ -1,11 +1,12 @@
 using System.Diagnostics;
 
-namespace Hex.Dawn;
+namespace Hex.Core;
 
 /// <summary>
 /// A file watched for changes from outside Hex, a burst of them (an editor's save is several) taken as one once it has
 /// settled. The watcher tells on a thread of the pool, the editor asks every tick on its own whether there's a settled
-/// change to take in. What the settings file and the workspace's each kept a copy of.
+/// change to take in. What the settings file and the workspace's each kept a copy of, and Hex Photos follows the settings
+/// Dawn writes with.
 /// </summary>
 internal sealed class HexFileWatch : IDisposable
 {

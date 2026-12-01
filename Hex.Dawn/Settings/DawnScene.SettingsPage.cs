@@ -79,6 +79,9 @@ internal sealed partial class DawnScene
         // editor's rows a little over the rest. Reset all settings asks first
         settingsView.Page.HomePart = EDITOR_PART;
         settingsView.Page.Common = CommonSettings;
+
+        // The default photo viewer's row says what the registry has now, swapped before the page is built
+        PhotosDefaultApp.Sync(settingsView.Page);
         // The row to the Local AI window goes with it while AI is off for this run, the window doesn't open then
         SettingsPageTexts.ConfigureAppearance(settingsView.Page, () => settings, ReadAppearanceEnvironment);
         var hiddenAppearance = settingsView.Page.HiddenOf;
@@ -361,6 +364,7 @@ internal sealed partial class DawnScene
             "module_agentic" => Values.Bool(hex.settings.ModuleAgentic),
             "module_notebooks" => Values.Bool(hex.settings.ModuleNotebooks),
             "module_designer" => Values.Bool(hex.settings.ModuleDesigner),
+            "module_photos" => Values.Bool(hex.settings.ModulePhotos),
             "agents_resume_after_limit" => Values.Bool(hex.settings.AgentsResumeAfterLimit),
             "agents_auto_settle_seconds" => new NumberValue(hex.settings.AgentsAutoSettleSeconds),
             "debugger_path" => new StringValue(hex.settings.DebuggerPath),
@@ -469,14 +473,14 @@ internal sealed partial class DawnScene
             "files_associations" => UIFormPairs.Value(hex.settings.FileAssociations.Select(pair => (pair.Key, pair.Value))),
             "disabled_extensions" => Natives.List(hex.ExtensionNames().Where((_, at) => !hex.extensions.All[at].Enabled)),
             EditorSettingsCatalog.NOTIFY_PERMISSION => new StringValue(NotificationPermissionText()),
-            _ when HexSettings.IsNativeKey(key) => hex.settings.ValueOf(key),
+            _ when HexSettings.IsNativeKey(key) || HexSettings.IsPhotosKey(key) => hex.settings.ValueOf(key),
             _ => null
         };
 
         public bool IsModified(string key) => hex.ScopedModified(key) ?? key switch
         {
             INTERFACE_SIZE => hex.compositor.Scale != 1.0f,
-            "panels" or "glass_style" or "appearance_presets" or "appearance_code_text" or "layout_skin" or EditorSettingsCatalog.ARRANGE_BACKDROP or EditorSettingsCatalog.LLAMACPP_SETUP or EditorSettingsCatalog.LOCAL_AI_WINDOW or EditorSettingsCatalog.PERFORMANCE_NOTE or EditorSettingsCatalog.NOTIFY_PERMISSION or "render_scale_now" => false,
+            "panels" or "glass_style" or "appearance_presets" or "appearance_code_text" or "layout_skin" or EditorSettingsCatalog.ARRANGE_BACKDROP or EditorSettingsCatalog.LLAMACPP_SETUP or EditorSettingsCatalog.LOCAL_AI_WINDOW or EditorSettingsCatalog.PERFORMANCE_NOTE or EditorSettingsCatalog.NOTIFY_PERMISSION or EditorSettingsCatalog.PHOTOS_PERSISTENT or EditorSettingsCatalog.PHOTOS_DEFAULT or "render_scale_now" => false,
             "disabled_extensions" => hex.extensions.All.Any(extension => !extension.Enabled),
             _ => !SettingValues.Same(Get(key), EditorSettingsCatalog.Usual.GetValueOrDefault(key))
         };
@@ -675,6 +679,16 @@ internal sealed partial class DawnScene
                     break;
                 case ("module_designer", BooleanValue moduleDesigner):
                     settings.ModuleDesigner = moduleDesigner.Value;
+                    hex.RefreshModuleRestartUi();
+                    break;
+                case ("module_photos", BooleanValue modulePhotos):
+                    // Photos follows its switch at once (Hex Photos reads the file itself), so what offers to open a
+                    // picture in it comes and goes now rather than after a restart
+                    settings.ModulePhotos = modulePhotos.Value;
+                    Hex.Core.Modules.HexModules.SetEnabled(Hex.Core.Modules.HexModuleId.Photos, modulePhotos.Value);
+                    // Not while testing itself: the registration it would take back is the real registry's
+                    if (!hex.options.SelfTest)
+                        PhotosDefaultApp.ModuleSwitched(modulePhotos.Value);
                     hex.RefreshModuleRestartUi();
                     break;
                 case ("backdrop", BooleanValue on):
@@ -1047,8 +1061,9 @@ internal sealed partial class DawnScene
                     hex.RebuildExtensionSections();
                     return;
                 default:
-                    // The native work's settings are read where they're used (DawnScene.MacNative), so their rows set them
-                    if (!HexSettings.IsNativeKey(key) || !settings.TryApply(key, value))
+                    // The native work's settings are read where they're used (DawnScene.MacNative), and Hex Photos' by Hex
+                    // Photos out of the file, so their rows set them
+                    if (!HexSettings.IsNativeKey(key) && !HexSettings.IsPhotosKey(key) || !settings.TryApply(key, value))
                         return;
                     break;
             }
@@ -1096,6 +1111,13 @@ internal sealed partial class DawnScene
                     break;
                 case (EditorSettingsCatalog.NOTIFY_PERMISSION, _):
                     hex.OpenSystemNotificationSettings();
+                    break;
+                case (EditorSettingsCatalog.PHOTOS_PERSISTENT, _):
+                    hex.settingsView?.Reveal("persistent_process");
+                    break;
+                case (EditorSettingsCatalog.PHOTOS_DEFAULT, _):
+                    if (hex.settingsView is { } photosView)
+                        PhotosDefaultApp.Press(photosView.Page, which, said => hex.Notify(said, error: true));
                     break;
                 case ("local_ai_predict_model", EditorSettingsCatalog.MODEL_CHANGE):
                     hex.PickModelFor(LocalAiRole.Predict);

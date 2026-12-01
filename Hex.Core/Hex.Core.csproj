@@ -23,6 +23,7 @@
     <InternalsVisibleTo Include="Hex.Shell" />
     <InternalsVisibleTo Include="Hex.Dawn" />
     <InternalsVisibleTo Include="Hex.Dusk" />
+    <InternalsVisibleTo Include="Hex.Photos" />
     <InternalsVisibleTo Include="Hex.Tests" />
   </ItemGroup>
 

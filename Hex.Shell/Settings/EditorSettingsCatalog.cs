@@ -75,7 +75,7 @@ public static class EditorSettingsCatalog
     /// <summary>The Modules section of Hex: optional feature modules that can be switched on or off.</summary>
     public const string MODULES = "Hex · Modules";
 
-    /// <summary>The Photos section of Hex, the Photos module's own rows. It has none yet, and a section with no rows isn't shown.</summary>
+    /// <summary>The Photos section of Hex, the Photos module's own rows (Hex Photos, the picture viewer), hidden while the module is off.</summary>
     public const string PHOTOS = "Hex · Photos";
 
     /// <summary>
@@ -418,6 +418,7 @@ public static class EditorSettingsCatalog
         new("agents_resume_after_limit", HexText.Get("settings_catalog.agents_resume_after_limit_title"), UIFormKind.Flag, HexText.Get("settings_catalog.agents_resume_after_limit_help"), AGENTS),
         new("agents_auto_settle_seconds", HexText.Get("settings_catalog.agents_auto_settle_seconds_title"), UIFormKind.Whole, HexText.Get("settings_catalog.agents_auto_settle_seconds_help"), AGENTS, Least: 0.0f, Most: 3600.0f),
         new("notify_agent_finished", HexText.Get("settings_catalog.notify_agent_finished_title"), UIFormKind.Flag, HexText.Get("settings_catalog.notify_agent_finished_help"), AGENTS),
+        new("agents_reveal_terminal", HexText.Get("settings_catalog.agents_reveal_terminal_title"), UIFormKind.Flag, HexText.Get("settings_catalog.agents_reveal_terminal_help"), AGENTS),
         new("agent_data_folder", HexText.Get("settings_catalog.agent_data_folder_title"), UIFormKind.Text, HexText.Get("settings_catalog.agent_data_folder_help"), AGENTS, Placeholder: HexText.Get("settings_catalog.agent_data_folder_placeholder")),
         new("link", HexText.Get("settings_catalog.link_title"), UIFormKind.Flag, HexText.Get("settings_catalog.link_help"), LINK),
         new("link_port", HexText.Get("settings_catalog.link_port_title"), UIFormKind.Whole, HexText.Get("settings_catalog.link_port_help"), LINK, Least: 1024.0f, Most: 65535.0f),
@@ -437,8 +438,75 @@ public static class EditorSettingsCatalog
         new("module_local_ai", HexText.Get("settings_catalog.module_local_ai_title"), UIFormKind.Flag, ModuleHelp(Hex.Core.Modules.HexModuleId.LocalAi, "settings_catalog.module_local_ai_help"), MODULES),
         new("module_agentic", HexText.Get("settings_catalog.module_agentic_title"), UIFormKind.Flag, ModuleHelp(Hex.Core.Modules.HexModuleId.Agentic, "settings_catalog.module_agentic_help"), MODULES),
         new("module_notebooks", HexText.Get("settings_catalog.module_notebooks_title"), UIFormKind.Flag, ModuleHelp(Hex.Core.Modules.HexModuleId.Notebooks, "settings_catalog.module_notebooks_help"), MODULES),
-        new("module_designer", HexText.Get("settings_catalog.module_designer_title"), UIFormKind.Flag, ModuleHelp(Hex.Core.Modules.HexModuleId.Designer, "settings_catalog.module_designer_help"), MODULES)
+        new("module_designer", HexText.Get("settings_catalog.module_designer_title"), UIFormKind.Flag, ModuleHelp(Hex.Core.Modules.HexModuleId.Designer, "settings_catalog.module_designer_help"), MODULES),
+        new("module_photos", HexText.Get("settings_catalog.module_photos_title"), UIFormKind.Flag, ModuleHelp(Hex.Core.Modules.HexModuleId.Photos, "settings_catalog.module_photos_help"), MODULES),
+
+        new(PHOTOS_PERSISTENT, HexText.Get("settings_catalog.photos_persistent_title"), UIFormKind.Text, HexText.Get("settings_catalog.photos_persistent_help"), PHOTOS,
+            Buttons: [HexText.Get("settings_catalog.photos_persistent_button")], ButtonsOnly: true),
+        .. (OperatingSystem.IsWindows() ? [PhotosDefaultRow(registered: false)] : Array.Empty<UISetting>()),
+        Choice("photos_fit", PHOTOS, Hex.Core.HexSettings.PhotosFits),
+        Choice("photos_stage", PHOTOS, Hex.Core.HexSettings.PhotosStages),
+        new("photos_filmstrip", HexText.Get("settings_catalog.photos_filmstrip_title"), UIFormKind.Flag, HexText.Get("settings_catalog.photos_filmstrip_help"), PHOTOS),
+        new("photos_info", HexText.Get("settings_catalog.photos_info_title"), UIFormKind.Flag, HexText.Get("settings_catalog.photos_info_help"), PHOTOS),
+        new("photos_slideshow_seconds", HexText.Get("settings_catalog.photos_slideshow_seconds_title"), UIFormKind.Number, HexText.Get("settings_catalog.photos_slideshow_seconds_help"), PHOTOS,
+            Least: Hex.Core.HexSettings.LEAST_SLIDESHOW_SECONDS, Most: Hex.Core.HexSettings.MOST_SLIDESHOW_SECONDS, Step: 0.5f, Slider: true, Unit: "s"),
+        new("photos_confirm_delete", HexText.Get("settings_catalog.photos_confirm_delete_title"), UIFormKind.Flag, HexText.Get("settings_catalog.photos_confirm_delete_help"), PHOTOS),
+        new("photos_smooth", HexText.Get("settings_catalog.photos_smooth_title"), UIFormKind.Flag, HexText.Get("settings_catalog.photos_smooth_help"), PHOTOS)
     ]);
+
+    /// <summary>
+    /// The first row of Hex · Photos, which keeps nothing of its own: Hex Photos stays ready for the next picture while the
+    /// persistent process is on, and its button goes to that row of Hex · Startup.
+    /// </summary>
+    public const string PHOTOS_PERSISTENT = "photos_persistent";
+
+    /// <summary>
+    /// The second row of Hex · Photos, on Windows only, which keeps nothing of its own: whether Hex Photos is registered
+    /// with Windows as a picture viewer (HexPhotoTypes), and the buttons that register it, open Default apps on it or take
+    /// it back. What it says and its buttons follow the registry, see <see cref="PhotosDefaultRow"/> and PhotosDefaultApp.
+    /// </summary>
+    public const string PHOTOS_DEFAULT = "photos_default_app";
+
+    /// <summary>The buttons of <see cref="PHOTOS_DEFAULT"/>: Make Hex the photo viewer while it isn't registered, Default apps and Remove while it is.</summary>
+    public const int PHOTOS_MAKE_DEFAULT = 0, PHOTOS_DEFAULT_APPS = 0, PHOTOS_UNREGISTER = 1;
+
+    /// <summary>The default photo viewer's row as it is while Hex Photos is registered with Windows or isn't.</summary>
+    public static UISetting PhotosDefaultRow(bool registered) =>
+        new(PHOTOS_DEFAULT, HexText.Get("settings_catalog.photos_default_app_title"), UIFormKind.Text,
+            HexText.Get(registered ? "settings_catalog.photos_default_app_help_registered" : "settings_catalog.photos_default_app_help"), PHOTOS,
+            Buttons: registered
+                ? [HexText.Get("settings_catalog.photos_default_app_apps"), HexText.Get("settings_catalog.photos_default_app_remove")]
+                : [HexText.Get("settings_catalog.photos_default_app_make")],
+            ButtonsOnly: true, Keywords: KeywordsOf(PHOTOS_DEFAULT));
+
+    /// <summary>Whether a default photo viewer's row is the one for Hex Photos registered, by its buttons.</summary>
+    public static bool ShowsRegistered(UISetting row) => row.Buttons is { Length: 2 };
+
+    /// <summary>
+    /// The rows with the default photo viewer's swapped for the one <paramref name="registered"/> says, in its place.
+    /// Null when there's nothing to swap: no such row, or it says so already.
+    /// </summary>
+    public static UISetting[]? PhotosDefaultSwapped(IReadOnlyList<UISetting> rows, bool registered)
+    {
+        int at = -1;
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (rows[i].Key == PHOTOS_DEFAULT)
+            {
+                at = i;
+                break;
+            }
+        }
+        if (at < 0 || ShowsRegistered(rows[at]) == registered)
+            return null;
+
+        UISetting[] swapped = [.. rows];
+        swapped[at] = PhotosDefaultRow(registered);
+        return swapped;
+    }
+
+    /// <summary>Whether a setting is one of Hex Photos' rows, which the window shows only while module_photos is on.</summary>
+    public static bool IsPhotosRow(string key) => key.StartsWith("photos_", StringComparison.Ordinal);
 
     private static string ModuleHelp(string moduleId, string helpKey)
     {
@@ -635,6 +703,7 @@ public static class EditorSettingsCatalog
         ["run_to_terminal"] = Values.Bool(false),
         ["notify_task_finished"] = Values.Bool(true),
         ["notify_agent_finished"] = Values.Bool(true),
+        ["agents_reveal_terminal"] = Values.Bool(false),
         ["mcp_server"] = Values.Bool(true),
         ["no_ai"] = Values.Bool(false),
         ["agents_resume_after_limit"] = Values.Bool(true),
@@ -727,6 +796,15 @@ public static class EditorSettingsCatalog
         ["module_local_ai"] = Values.Bool(true),
         ["module_agentic"] = Values.Bool(true),
         ["module_notebooks"] = Values.Bool(true),
-        ["module_designer"] = Values.Bool(true)
+        ["module_designer"] = Values.Bool(true),
+        ["module_photos"] = Values.Bool(true),
+
+        ["photos_fit"] = new StringValue("fit"),
+        ["photos_stage"] = new StringValue("dark"),
+        ["photos_filmstrip"] = Values.Bool(true),
+        ["photos_info"] = Values.Bool(false),
+        ["photos_slideshow_seconds"] = new NumberValue(4.0f),
+        ["photos_confirm_delete"] = Values.Bool(true),
+        ["photos_smooth"] = Values.Bool(true)
     };
 }

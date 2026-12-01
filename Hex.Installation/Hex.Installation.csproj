@@ -12,5 +12,6 @@
     <Compile Include="..\Hex.Shell\HexAppId.cs" Link="HexAppId.cs" />
     <Compile Include="..\Hex.Shell\Platform\HexExplorerMenu.cs" Link="HexExplorerMenu.cs" />
     <Compile Include="..\Hex.Shell\Platform\HexFileTypes.cs" Link="HexFileTypes.cs" />
+    <Compile Include="..\Hex.Shell\Platform\HexPhotoTypes.cs" Link="HexPhotoTypes.cs" />
   </ItemGroup>
 </Project>

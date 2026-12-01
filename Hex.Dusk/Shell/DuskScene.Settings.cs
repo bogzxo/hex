@@ -57,6 +57,13 @@ internal sealed partial class DuskScene
                 settingsView?.Reveal(which == 0 ? "code_font" : "code_zoom");
             else if (key == "panels")
                 PutEditorPanelsBack();
+            else if (key == EditorSettingsCatalog.PHOTOS_PERSISTENT)
+                settingsView?.Reveal("persistent_process");
+            else if (key == EditorSettingsCatalog.PHOTOS_DEFAULT)
+            {
+                if (settingsView is { } photosView)
+                    PhotosDefaultApp.Press(photosView.Page, which, said => Notify(said, error: true));
+            }
             else
                 SettingPressed(editor, key, which);
         };
@@ -90,6 +97,9 @@ internal sealed partial class DuskScene
         // Dusk's window is the terminal's, the other parts fold away the first time it opens and a search puts the
         // terminal's rows a little over the rest
         settingsView.Page.HomePart = TERMINAL_PART;
+
+        // The default photo viewer's row says what the registry has now, swapped before the page is built
+        PhotosDefaultApp.Sync(settingsView.Page);
         SettingsPageTexts.ConfigureAppearance(settingsView.Page, () => appearance, ReadDuskAppearanceEnvironment);
         refreshDuskAppearance = () =>
         {

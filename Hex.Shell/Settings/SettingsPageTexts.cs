@@ -116,6 +116,7 @@ public static class SettingsPageTexts
         "taskbar_progress" => !OperatingSystem.IsWindows(),
         "reduce_on_battery" => !DeviceHasBattery.Value && !environment().OnBattery,
         "glass_style" or "glass_blur" or "glass_clarity" or "glass_bend" => settings().Material != "glass",
+        _ when EditorSettingsCatalog.IsPhotosRow(key) => !settings().ModulePhotos,
         _ => false
     };
 

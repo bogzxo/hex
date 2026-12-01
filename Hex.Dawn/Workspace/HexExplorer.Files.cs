@@ -41,6 +41,10 @@ internal sealed partial class HexExplorer
         if (!entry.IsFolder)
             shown.Add(context.Strings.Said("explorer_files.open"), () => context.Documents.Open(entry.Path), icon: "go-to-file");
 
+        // A picture in Hex Photos, the viewer of its own, while its module is on
+        if (!entry.IsFolder && Hex.Core.Modules.HexModules.IsEnabled(Hex.Core.Modules.HexModuleId.Photos) && Hex.Core.Photos.PhotoKinds.IsPhoto(entry.Path))
+            shown.Add(context.Strings.Said("photos_viewer.open_in"), () => DawnScene.OpenInHexPhotos(entry.Path, message => context.Notices.Say(message, true)), icon: "file-media");
+
         // A folder of a project in the Solution view has Solution Explorer's Add first
         if (entry.IsFolder)
             AddMenuOf?.Invoke(shown, entry.Path);

@@ -13,6 +13,7 @@ public static class HexModuleId
     public const string Agentic = "agentic";
     public const string Notebooks = "notebooks";
     public const string Designer = "designer";
+    public const string Photos = "photos";
 }
 
 /// <summary>
@@ -23,7 +24,11 @@ public static class HexModuleId
 /// <param name="TitleKey">Localisation key for the display name.</param>
 /// <param name="HelpKey">Localisation key for the short description.</param>
 /// <param name="DefaultEnabled">Whether the module is enabled on a fresh install when not overridden.</param>
-/// <param name="RestartRequired">Whether toggling in Settings takes effect after restarting Hex.</param>
+/// <param name="RestartRequired">
+/// Whether toggling in Settings takes effect only after restarting Hex: the row says Restart required and the module
+/// counts in the Modules restart banner until then. False for a module that follows its switch at once (Photos, whose
+/// program reads the file itself); every module that's built into Dawn at start is true.
+/// </param>
 /// <param name="NativeLibrary">Optional cross-platform native shared library base name (without lib prefix or extension), null if pure managed.</param>
 /// <param name="NativeFilePatterns">Optional file patterns (globs/substrings) inside the release archive that belong exclusively to this module so the installer can omit them when deselected.</param>
 public sealed record HexModuleDescriptor(
@@ -55,14 +60,14 @@ public static class HexModuleCatalog
             "modules.link_title",
             "modules.link_help",
             DefaultEnabled: true,
-            RestartRequired: false),
+            RestartRequired: true),
         new(
             HexModuleId.LocalAi,
             "module_local_ai",
             "modules.local_ai_title",
             "modules.local_ai_help",
             DefaultEnabled: true,
-            RestartRequired: false),
+            RestartRequired: true),
         new(
             HexModuleId.Agentic,
             "module_agentic",
@@ -76,7 +81,7 @@ public static class HexModuleCatalog
             "modules.notebooks_title",
             "modules.notebooks_help",
             DefaultEnabled: true,
-            RestartRequired: false,
+            RestartRequired: true,
             NativeLibrary: "Hex.Notebooks.Render",
             NativeFilePatterns: ["Hex.Notebooks.Render", "libSkiaSharp", "SkiaSharp", "Svg.Skia", "Svg.Custom", "Svg.SceneGraph", "CSharpMath", "ExCSS"]),
         new(
@@ -84,6 +89,13 @@ public static class HexModuleCatalog
             "module_designer",
             "modules.designer_title",
             "modules.designer_help",
+            DefaultEnabled: true,
+            RestartRequired: true),
+        new(
+            HexModuleId.Photos,
+            "module_photos",
+            "modules.photos_title",
+            "modules.photos_help",
             DefaultEnabled: true,
             RestartRequired: false)
     ];

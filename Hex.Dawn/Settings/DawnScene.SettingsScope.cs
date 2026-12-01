@@ -118,7 +118,7 @@ internal sealed partial class DawnScene
     /// <summary>The top-bar Restart Hex button while the Settings window is open. For the self test.</summary>
     internal Button? ModuleRestartButton => restartModulesButton;
 
-    /// <summary>The Editor · Modules restart banner panel while the Settings window is open. For the self test.</summary>
+    /// <summary>The Hex · Modules restart banner panel while the Settings window is open. For the self test.</summary>
     internal Hex.Shell.ModulesRestartPanel? ModulesRestartPanel => modulesRestartPanel;
 
     private void RefreshModuleRestartUi()
@@ -141,13 +141,15 @@ internal sealed partial class DawnScene
         });
     }
 
+    // Only a module that changes on a restart says so, one that follows its switch at once (Photos) never does
     private bool ModuleKeyPendingRestart(string key) => key switch
     {
-        "module_link" => Hex.Core.Modules.HexModules.IsConfiguredDifferent(Hex.Core.Modules.HexModuleId.Link, settings.ModuleLink),
-        "module_local_ai" => Hex.Core.Modules.HexModules.IsConfiguredDifferent(Hex.Core.Modules.HexModuleId.LocalAi, settings.ModuleLocalAi),
-        "module_agentic" => Hex.Core.Modules.HexModules.IsConfiguredDifferent(Hex.Core.Modules.HexModuleId.Agentic, settings.ModuleAgentic),
-        "module_notebooks" => Hex.Core.Modules.HexModules.IsConfiguredDifferent(Hex.Core.Modules.HexModuleId.Notebooks, settings.ModuleNotebooks),
-        "module_designer" => Hex.Core.Modules.HexModules.IsConfiguredDifferent(Hex.Core.Modules.HexModuleId.Designer, settings.ModuleDesigner),
+        "module_link" => Hex.Core.Modules.HexModules.NeedsRestart(Hex.Core.Modules.HexModuleId.Link, settings.ModuleLink),
+        "module_local_ai" => Hex.Core.Modules.HexModules.NeedsRestart(Hex.Core.Modules.HexModuleId.LocalAi, settings.ModuleLocalAi),
+        "module_agentic" => Hex.Core.Modules.HexModules.NeedsRestart(Hex.Core.Modules.HexModuleId.Agentic, settings.ModuleAgentic),
+        "module_notebooks" => Hex.Core.Modules.HexModules.NeedsRestart(Hex.Core.Modules.HexModuleId.Notebooks, settings.ModuleNotebooks),
+        "module_designer" => Hex.Core.Modules.HexModules.NeedsRestart(Hex.Core.Modules.HexModuleId.Designer, settings.ModuleDesigner),
+        "module_photos" => Hex.Core.Modules.HexModules.NeedsRestart(Hex.Core.Modules.HexModuleId.Photos, settings.ModulePhotos),
         _ => false
     };
 

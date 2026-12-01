@@ -9,7 +9,7 @@ using Horizon.UI.Components;
 using Horizon.UI.Drawing;
 using Horizon.UI.Skinning;
 
-namespace Hex.Dawn;
+namespace Hex.Shell;
 
 /// <summary>
 /// A picture to look at closely, the whole of it fitted at first (a small one at its own size) and zoomed by the wheel
@@ -63,6 +63,49 @@ internal sealed class HexPictureView : UIComponent
 
     /// <summary>Told whenever the zoom moves, for a line saying how far.</summary>
     public Action? OnZoomed { get; set; }
+
+    /// <summary>
+    /// Whether the arrow keys walk to the next or the previous picture rather than look round this one, a picture viewer's
+    /// keys (Hex Photos): Left, Right, Page Up and Page Down a picture at a time and Home and End to the first and the
+    /// last, told to <see cref="OnWalk"/>, with Control the arrows looking round as they do otherwise, and a double click
+    /// going between fitted and a pixel a pixel. Off, Dawn's tab.
+    /// </summary>
+    public bool ArrowsWalk { get; set; }
+
+    /// <summary>Told of a walk when <see cref="ArrowsWalk"/> is on: -1 or 1 a picture, <see cref="int.MinValue"/> to the first, <see cref="int.MaxValue"/> to the last.</summary>
+    public Action<int>? OnWalk { get; set; }
+
+    /// <summary>Whether the picture is being dragged round, for an animation to hold still meanwhile.</summary>
+    public bool Dragging => grabbed is not null || draggingSplit;
+
+    /// <summary>Asked first of every key, true when it took it and the view does nothing with it (a viewer's own keys).</summary>
+    public Func<UIKeyPress, bool>? KeyFirst { get; set; }
+
+    /// <summary>The view turned by a quarter, clockwise or back, the picture left as it is.</summary>
+    public void Turn(bool clockwise)
+    {
+        RotationRadians = MathF.IEEERemainder(RotationRadians + (clockwise ? 0.5f : -0.5f) * MathF.PI, MathF.Tau);
+        OnZoomed?.Invoke();
+    }
+
+    /// <summary>Zoomed so the picture covers the whole room, cut at its edges rather than leaving bands.</summary>
+    public void Cover()
+    {
+        if (ActiveTexture is not { Width: > 0, Height: > 0 } texture || Bounds.IsEmpty)
+            return;
+        var (sin, cos) = MathF.SinCos(ImageAngle);
+        float across = (MathF.Abs(cos) * texture.Width + MathF.Abs(sin) * texture.Height) * PictureScale;
+        float up = (MathF.Abs(sin) * texture.Width + MathF.Abs(cos) * texture.Height) * PictureScale;
+        Zoom = Math.Clamp(MathF.Max(Bounds.Width / across, Bounds.Height / up), LEAST, MOST);
+        offset = Vector2.Zero;
+        OnZoomed?.Invoke();
+    }
+
+    /// <summary>
+    /// How much bigger than its texture the picture is, for a texture that is a fitted first look at a bigger picture: the
+    /// zoom said and the fit worked out in the picture's own pixels, so the full one coming in after changes nothing seen.
+    /// </summary>
+    public float PictureScale { get; set; } = 1.0f;
 
     // Where its middle is from the room's, moved by dragging, and where the pointer was as the drag went on
     private Vector2 offset;
@@ -136,7 +179,7 @@ internal sealed class HexPictureView : UIComponent
                 return Zoom > 0.0f ? Zoom : 1.0f;
 
             if (ActiveTexture is { Width: > 0, Height: > 0 } texture)
-                return FitScale(texture.Width, texture.Height);
+                return FitScale(texture.Width * PictureScale, texture.Height * PictureScale);
 
             if (Inspector.Source is { Width: > 0, Height: > 0 } src)
                 return FitScale(src.Width, src.Height);
@@ -273,8 +316,23 @@ internal sealed class HexPictureView : UIComponent
             }
         }
 
+        // A viewer's double click goes between fitted and a pixel a pixel, the way the trackpad's smart zoom does
+        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (ArrowsWalk && System.Diagnostics.Stopwatch.GetElapsedTime(lastDown, now).TotalSeconds < DOUBLE_CLICK && Vector2.Distance(point, lastDownAt) < 6.0f)
+        {
+            lastDown = 0;
+            OnSmartMagnify();
+            return;
+        }
+        lastDown = now;
+        lastDownAt = point;
+
         grabbed = point;
     }
+
+    private const double DOUBLE_CLICK = 0.4;
+    private long lastDown;
+    private Vector2 lastDownAt;
 
     protected override void OnPointerDrag(Vector2 point)
     {
@@ -298,6 +356,27 @@ internal sealed class HexPictureView : UIComponent
 
     protected override void OnKeyDown(in UIKeyPress press)
     {
+        if (KeyFirst?.Invoke(press) == true)
+            return;
+
+        // A viewer's keys: the arrows and the page keys walk the folder, with Control they look round as below
+        if (ArrowsWalk && !press.Control && !press.Alt)
+        {
+            int walk = press.Key switch
+            {
+                Key.Left or Key.PageUp => -1,
+                Key.Right or Key.PageDown => 1,
+                Key.Home => int.MinValue,
+                Key.End => int.MaxValue,
+                _ => 0
+            };
+            if (walk != 0)
+            {
+                OnWalk?.Invoke(walk);
+                return;
+            }
+        }
+
         switch (press.Key)
         {
             case Key.Escape:
@@ -491,7 +570,7 @@ internal sealed class HexPictureView : UIComponent
         if (picture is not { IsValid: true })
             return;
 
-        float shown = Shown;
+        float shown = Shown * PictureScale;
         var size = new Vector2(picture.Width * shown, picture.Height * shown);
         UIRect imageRect = UIRect.FromCenter(Bounds.Center + offset, size);
         lastImageRect = imageRect;
@@ -665,7 +744,7 @@ internal sealed class HexPictureView : UIComponent
         float rightFullW = list.Skin.Font.Measure(rightFull, PILL_TEXT_SCALE, markup: false).X + 14.0f;
         float rightCompactW = list.Skin.Font.Measure(rightCompact, PILL_TEXT_SCALE, markup: false).X + 12.0f;
 
-        if (DawnScene.TryFitHdrSplitBadge(clamped, splitX, rightSide: false, dividerGap: 8.0f, edgeInset: 4.0f,
+        if (TryFitHdrSplitBadge(clamped, splitX, rightSide: false, dividerGap: 8.0f, edgeInset: 4.0f,
                 leftFull, leftFullW, leftCompact, leftCompactW, labelBottom, labelTop,
                 out string leftLabel, out UIRect leftRect))
         {
@@ -673,13 +752,47 @@ internal sealed class HexPictureView : UIComponent
             DrawCenteredText(list, leftRect, leftLabel, PILL_TEXT_SCALE, Vector4.One);
         }
 
-        if (DawnScene.TryFitHdrSplitBadge(clamped, splitX, rightSide: true, dividerGap: 8.0f, edgeInset: 4.0f,
+        if (TryFitHdrSplitBadge(clamped, splitX, rightSide: true, dividerGap: 8.0f, edgeInset: 4.0f,
                 rightFull, rightFullW, rightCompact, rightCompactW, labelBottom, labelTop,
                 out string rightLabel, out UIRect rightRect))
         {
             PaintGlassPill(list, rightRect, new Vector4(0.08f, 0.09f, 0.12f, 0.72f), new Vector4(1.0f, 1.0f, 1.0f, 0.24f));
             DrawCenteredText(list, rightRect, rightLabel, PILL_TEXT_SCALE, Vector4.One);
         }
+    }
+
+    // One side's SDR/EDR badge, the full label or the short one, kept inside the clipped picture (DawnScene.Hdr's own,
+    // for the view that came out of Dawn into the shell)
+    private static bool TryFitHdrSplitBadge(UIRect clippedImage, float splitX, bool rightSide, float dividerGap, float edgeInset,
+        string fullLabel, float fullWidth, string compactLabel, float compactWidth, float bottom, float top, out string label, out UIRect rect)
+    {
+        float minX = clippedImage.Min.X + edgeInset;
+        float maxX = clippedImage.Max.X - edgeInset;
+        float available = rightSide ? maxX - (splitX + dividerGap) : (splitX - dividerGap) - minX;
+        label = string.Empty;
+        rect = default;
+        if (available <= 0.0f)
+            return false;
+
+        float width;
+        if (fullWidth <= available)
+            (label, width) = (fullLabel, fullWidth);
+        else if (compactWidth <= available)
+            (label, width) = (compactLabel, compactWidth);
+        else
+            return false;
+
+        if (rightSide)
+        {
+            float x0 = splitX + dividerGap;
+            rect = new UIRect(new Vector2(x0, bottom), new Vector2(MathF.Min(x0 + width, maxX), top));
+        }
+        else
+        {
+            float x1 = splitX - dividerGap;
+            rect = new UIRect(new Vector2(MathF.Max(x1 - width, minX), bottom), new Vector2(x1, top));
+        }
+        return rect.Width > 0.0f;
     }
 
     private void PaintHoverProbePill(UIDrawList list, UIRect imageRect, int texWidth, int texHeight)
