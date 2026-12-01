@@ -412,10 +412,12 @@ internal sealed partial class DawnScene
 
     private void FitChrome()
     {
-        UIRect screen = chrome.Root.Bounds;
-        if (screen.IsEmpty || top.Bounds.IsEmpty)
+        if (chrome.Root.Bounds.IsEmpty || top.Bounds.IsEmpty)
             return;
 
+        // The compositor arranges the root when it captures this tick. Fit the editor and its
+        // surrounding panels to the incoming size so they reach the new bounds in that same capture.
+        Vector2 screen = camera.ViewSize / (chrome.Scale * chrome.UnitScale);
         float defaultGap = compositor.Skin?.Spacing ?? 0.0f;
         UIComponent shown = LayoutTools ? canvas : notebookView.Visible ? notebookView : codeScroll;
         UIComponent? leftFlexible = treeScroll.Visible ? treeScroll
@@ -445,7 +447,7 @@ internal sealed partial class DawnScene
         float toolbarWidth = WidthShowing(toolbar);
         bool linkTalkActive = linkTalkPanel is not null && body.Visible && LinkPeers.Count > 0 && linkTalkOpen && right.Shown && rightHead.IsShownInHierarchy;
         var fitKey = new ChromeFitKey(
-            screen.Size,
+            screen,
             root.Padding.Total,
             body.Padding.Total,
             top.Bounds.Height,
@@ -532,11 +534,11 @@ internal sealed partial class DawnScene
         lastChromeFit = fitKey;
 
         // Between the title bar with the menus on top and the status bar at the bottom
-        float height = screen.Height - root.Padding.Total.Y - body.Padding.Total.Y - top.Bounds.Height - statusBar.Bounds.Height;
+        float height = screen.Y - root.Padding.Total.Y - body.Padding.Total.Y - top.Bounds.Height - statusBar.Bounds.Height;
         if (height <= 0.0f)
             return;
 
-        var (leftWidth, centerWidth, rightWidth) = ColumnWidths(screen.Width);
+        var (leftWidth, centerWidth, rightWidth) = ColumnWidths(screen.X);
         centerWidth -= FitLinkTalk(centerWidth, height);
 
         // Strictly constrain all body columns to the available body height and clip side panels so overflowing content
