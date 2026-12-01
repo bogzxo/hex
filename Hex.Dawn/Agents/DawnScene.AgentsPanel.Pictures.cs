@@ -110,6 +110,9 @@ internal sealed partial class DawnScene
     // The picture full screen, while it's up, and its line of how far it's zoomed
     private Panel? pictureFull;
 
+    /// <summary>How far down the full picture's bar sits, clear of a title bar that tall by the same gap as before (12).</summary>
+    internal static float PictureBarTop(float titleBarHeight) => MathF.Max(0.0f, titleBarHeight) + 12.0f;
+
     /// <summary>A picture over the whole window to zoom and drag, Escape or its cross putting it away.</summary>
     internal void ShowPictureFull(string path)
     {
@@ -126,10 +129,15 @@ internal sealed partial class DawnScene
 
         var overlay = chrome.Root.Add(new Panel { Fill = UIFill.Both, Color = new Vector4(0.02f, 0.02f, 0.03f, 0.92f) });
         pictureFull = overlay;
-        var view = overlay.Add(new HexPictureView { Fill = UIFill.Both, Picture = picture, Padding = new UIEdges(24, 56, 24, 24) });
+
+        // Its bar under the window's title bar, the way Tab Overview's is (ComputeTabOverviewTopMargin). In the title bar's
+        // strip the window's caption took the pointer, its buttons couldn't be pressed, and the window can still be
+        // dragged by the strip over it
+        float barTop = PictureBarTop(top.Visible ? top.Bounds.Height : 0.0f);
+        var view = overlay.Add(new HexPictureView { Fill = UIFill.Both, Picture = picture, Padding = new UIEdges(24, barTop + 44, 24, 24) });
         var bar = overlay.Add(new StackPanel
         {
-            Direction = UIDirection.Horizontal, Spacing = 6, Anchor = Origin.Top, Pivot = Origin.Top, Position = new Vector2(0, -12), Size = new Vector2(0, 30),
+            Direction = UIDirection.Horizontal, Spacing = 6, Anchor = Origin.Top, Pivot = Origin.Top, Position = new Vector2(0, -barTop), Size = new Vector2(0, 30),
             Padding = new UIEdges(10, 3, 10, 3), Radius = 8, Color = Skin?.Palette.Raised ?? new Vector4(0.15f, 0.15f, 0.18f, 1.0f)
         });
         var name = bar.Add(new Label { Text = UIRichText.Literal($"{Path.GetFileName(path)}  ·  {picture.Width} × {picture.Height}"), TextScale = 0.13f, Anchor = Origin.Left, Pivot = Origin.Left });

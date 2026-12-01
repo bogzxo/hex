@@ -637,7 +637,8 @@ internal sealed partial class DawnScene
                 Spacing = 8.0f
             });
 
-            var header = cardStack.Add(new Panel
+            // The header and the body are the card's own surface, a click or the pointer on them is on the card
+            var header = cardStack.Add(new TabCardSurface
             {
                 Fill = UIFill.Horizontal,
                 Size = new Vector2(0.0f, 38.0f),
@@ -702,7 +703,7 @@ internal sealed partial class DawnScene
             });
 
             float snippetHeight = MathF.Max(90.0f, cardHeight - 38.0f - 28.0f);
-            var bodyPanel = cardStack.Add(new Panel
+            var bodyPanel = cardStack.Add(new TabCardSurface
             {
                 Fill = UIFill.Horizontal,
                 Size = new Vector2(0.0f, snippetHeight),
@@ -1005,6 +1006,16 @@ internal sealed partial class DawnScene
                 list.RoundOutline(Bounds, radius, 1.5f, AccentColor with { W = 0.42f });
             }
         }
+    }
+
+    /// <summary>
+    /// A filled part of a Tab Overview card (its header, its body), only drawn. A panel with a fill stops the pointer, so a
+    /// click on the title or the preview stopped there and never reached the card: only its bare edge switched tabs, and
+    /// the card wasn't lit with the pointer over its middle. The close button in the header keeps its own press.
+    /// </summary>
+    private sealed class TabCardSurface : Panel
+    {
+        protected override bool HitTestVisible => false;
     }
 
     /// <summary>Read-only transparent syntax-highlighted snippet editor that passes clicks through to its Tab Overview card.</summary>
