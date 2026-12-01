@@ -80,17 +80,12 @@ internal sealed partial class PhotoScene : Scene
         ActiveCamera = camera;
         // The look's theme as the settings say it, which the resolved appearance agrees with unless the system's light or
         // dark says otherwise: the skin isn't read a second time on the first tick for the same theme
-        drawnTheme = ThemeOf(settings);
-        // And the system's accent in it from the start, the same reason
-        if (!options.SelfTest && Horizon.Platform.PlatformAppearance.Accent is { } accent)
-        {
-            systemAccent = accent;
-            Horizon.UI.Skinning.UISkin.SetSystemAccent(new Vector4(accent.R, accent.G, accent.B, 1.0f));
-        }
-        compositor = AddComponent(new UICompositor(camera, SKIN_DIRECTORY, SKIN_FILE, drawnTheme));
+        string initialTheme = ThemeOf(settings);
+        var initialAccent = HexSceneLook.ApplyInitialAccent(options.SelfTest);
+        compositor = AddComponent(new UICompositor(camera, SKIN_DIRECTORY, SKIN_FILE, initialTheme));
         compositor.ResizesWindow = true;
         Horizon.Core.Diagnostics.StartupTrace.Mark("photos: compositor");
-        BuildFrame();
+        BuildFrame(initialTheme, initialAccent);
         module = compositor.CreateModule();
 
         // The room under the title bar the picture has, its padding the bar (a view's own padding is its children's)
@@ -251,7 +246,7 @@ internal sealed partial class PhotoScene : Scene
             FirstTick();
 
         UpdateSettings();
-        if (firstTick && !asleep)
+        if (firstTick && !Asleep)
             UpdateLook();
         UpdateResident(dt);
         TakeScanned();

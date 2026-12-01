@@ -4,7 +4,6 @@ using Hex.Core;
 using Hex.Shell;
 
 using Horizon.HIDL.Runtime;
-using Horizon.Platform;
 using Horizon.UI;
 using Horizon.UI.Components;
 using Horizon.UI.Drawing;
@@ -14,10 +13,6 @@ namespace Hex.Dusk;
 // Dusk uses the same resolved material, motion and decorative effects as Dawn.
 internal sealed partial class DuskScene
 {
-    private IPlatformAppearance? systemAppearance;
-    private HexAppearance.ContrastColors? windowsContrast;
-    private (float R, float G, float B)? systemAccent;
-    private string? drawnTheme;
     private bool Glassy => frame.Glassy;
     private bool AcrylicLook => frame.AcrylicLook;
     private bool HasWindowsBackdrop => frame.HasWindowsBackdrop;
@@ -54,20 +49,13 @@ internal sealed partial class DuskScene
     private int sparkedColumn = -1, sparkedRow = -1;
     private TerminalView? finishedIn;
     private int finishedSeen;
-    private bool effectsPaused;
-
-    private bool EffectsOn => Appearance.DecorativeEffects;
 
     private void BuildEffects()
     {
         // Nothing behind Dusk's UI but the window, the terminals are the UI, so the picture under the glass is kept
-        frame.BuildEffects();
+        look.BuildEffects();
         ReadEffects();
-        if (!options.SelfTest)
-        {
-            PlatformAppearance.Changed += WakeAppearance;
-            WindowsBackdrop.Changed += WakeAppearance;
-        }
+        look.FollowAppearance();
     }
 
     /// <summary>The effects as the settings file has them now, put in force.</summary>
@@ -77,23 +65,31 @@ internal sealed partial class DuskScene
         if (frame?.Sparks is null)
             return;
 
-        // Read as Dawn reads them, the editor's section is both modes'
-        shared = new HexSettings(host.Settings.Path);
+        // The editor's section is shared with Dawn. Reload immediately for in-app writes.
+        if (editorSettingsFollow is null)
+            shared = new HexSettings(host.Settings.Path);
+        else if (editorSettingsFollow.Reload())
+            return;
+
         ApplyEffects();
     }
 
+    private HexLookInputs LookInputs => new(settings.ThemeChoice, settings.Animations);
+
     /// <summary>The effects as they are now, put in force.</summary>
-    private void ApplyEffects()
+    private void ApplyEffects() => look.Apply(shared, LookInputs);
+
+    private void DressAppearance()
     {
-        ResolveAppearance();
-        DrawAppearanceTheme();
-        frame.UpdateBackdrop(options.SelfTest);
-        float speed = settings.Animations ? Appearance.AnimationSpeed : 0.0f;
-        frame.ApplyEffects(shared, speed, options.SelfTest);
         DressChrome();
-        HexMotion.Apply(panel, settings, speed);
+        HexMotion.Apply(panel, settings, look.AnimationSpeed);
         ApplyInWindowMenu();
     }
+
+    private Vector2? CaretForLights() =>
+        panel.FocusedView is { } focused && compositor.Focus == focused
+            ? effectsModule.ToLocal(chrome.ToWorld(focused.CursorPoint))
+            : null;
 
     private void ApplyInWindowMenu()
     {
@@ -108,35 +104,10 @@ internal sealed partial class DuskScene
         if (OperatingSystem.IsMacOS() && !options.SelfTest)
             ApplyInWindowMenu();
 
-        // The glass's fade as focus comes and goes first, it says what focus the appearance is resolved with
-        bool faded = frame.UpdateGlassFade(Engine.WindowManager, options.SelfTest);
-        bool changed = ResolveAppearance();
-        bool backdropChanged = frame.UpdateBackdrop(options.SelfTest);
-        if (changed || backdropChanged || !frame.IsCurrent || frame.LowLatencyChanged(shared) || DrawAppearanceTheme())
-            ApplyEffects();
-        else if (faded)
-            DressGlassFallback();
-        // Pause ambient lights and sparks while the window is unfocused or minimized so the GPU stays asleep on battery.
-        // Self-tests keep effects active even if another desktop window currently holds focus.
-        bool windowActive = options.SelfTest || (Engine.WindowManager.IsFocused && !Engine.WindowManager.IsMinimized);
-        if (!windowActive)
+        if (!look.Tick(shared, LookInputs))
         {
-            if (!effectsPaused)
-            {
-                effectsPaused = true;
-                frame.Lights?.Clear();
-                frame.Sparks?.Clear();
-                sparkedIn = finishedIn = null;
-            }
+            sparkedIn = finishedIn = null;
             return;
-        }
-        effectsPaused = false;
-
-        // The light, the cursor's glow while a terminal has the keyboard and the pointer's, whenever the effects are on
-        if (EffectsOn)
-        {
-            Vector2? cursor = panel.FocusedView is { } focused && compositor.Focus == focused ? effectsModule.ToLocal(chrome.ToWorld(focused.CursorPoint)) : null;
-            frame.UpdateLights(cursor);
         }
 
         if ((!Appearance.SaveSparks && !Appearance.TypingSparks) || panel.FocusedView is not { } view)
@@ -173,29 +144,9 @@ internal sealed partial class DuskScene
         }
     }
 
-    private bool ResolveAppearance()
-    {
-        if (!options.SelfTest && systemAppearance is null && Engine.WindowManager.Host.Appearance is { } found)
-        {
-            systemAppearance = found;
-            found.Changed += WakeAppearance;
-        }
-
-        IPlatformAppearance? platform = options.SelfTest ? null : systemAppearance ??
-            (PlatformAppearance.IsSupported ? PlatformAppearance.Current : null);
-        return frame.ResolveAppearance(shared, Engine.WindowManager, options.SelfTest, platform?.IsDark,
-            platform?.ReduceTransparency == true, platform?.IncreaseContrast == true, platform?.ReduceMotion == true,
-            settings.ThemeChoice);
-    }
-
-    private void WakeAppearance() => Engine.WindowManager?.Wake();
-
     private void DisposeAppearance()
     {
-        PlatformAppearance.Changed -= WakeAppearance;
-        WindowsBackdrop.Changed -= WakeAppearance;
-        if (systemAppearance is not null)
-            systemAppearance.Changed -= WakeAppearance;
+        look.Dispose();
         compositor.DisposePaletteSkins();
     }
 }

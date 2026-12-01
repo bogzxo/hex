@@ -3,7 +3,6 @@ using System.Numerics;
 using Hex.Core;
 using Hex.Shell;
 
-using Horizon.Platform;
 using Horizon.UI;
 using Horizon.UI.Components;
 using Horizon.UI.Skinning;
@@ -16,106 +15,35 @@ namespace Hex.Photos;
 // neutral dark or black under the picture, or the window's own material through it ("theme").
 internal sealed partial class PhotoScene
 {
+    private static readonly HexLookInputs LookInputs = new(HexSettings.USUAL_TERMINAL_THEME);
+    private HexSceneLook look = null!;
     private HexFrame frame = null!;
     // The frame dresses a status bar with the title bar, Hex Photos has none of its own to show
     private readonly StatusBar noStatusBar = new() { Visible = false };
-    private IPlatformAppearance? systemAppearance;
-    private (float R, float G, float B)? systemAccent;
-    private string? drawnTheme;
-    private bool lightsPaused;
 
     private bool Glassy => frame.Glassy;
     private bool AcrylicLook => frame.AcrylicLook;
     private bool HasWindowsBackdrop => frame.HasWindowsBackdrop;
     private HexAppearanceState Appearance => frame.Appearance;
 
-    /// <summary>The field of light under everything, made before the scene's own module so it's under it.</summary>
-    private void BuildFrame() => frame = new HexFrame(compositor);
+    // The field of light goes under the viewer's own module.
+    private void BuildFrame(string initialTheme, (float R, float G, float B)? initialAccent)
+    {
+        look = new HexSceneLook(compositor, Engine.WindowManager, options.SelfTest,
+            new(SKIN_NAME, SKIN_DIRECTORY, SKIN_FILE), DressChrome, DressGlassFallback,
+            initialTheme: initialTheme, initialAccent: initialAccent);
+        frame = look.Frame;
+    }
 
-    /// <summary>The lights over everything, made after the scene's module, and the system's changes listened for.</summary>
     private void BuildLook()
     {
-        frame.BuildEffects();
-        if (!options.SelfTest)
-        {
-            PlatformAppearance.Changed += WakeLook;
-            WindowsBackdrop.Changed += WakeLook;
-        }
+        look.BuildEffects();
+        look.FollowAppearance();
     }
 
-    private void WakeLook() => Engine.WindowManager?.Wake();
+    private void ApplyLook() => look.Apply(settings, LookInputs);
 
-    /// <summary>The look as the settings and the system have it now, put in force.</summary>
-    private void ApplyLook()
-    {
-        ResolveLook();
-        DrawTheme();
-        frame.UpdateBackdrop(options.SelfTest);
-        frame.ApplyEffects(settings, Appearance.AnimationSpeed, options.SelfTest);
-        DressChrome();
-    }
-
-    /// <summary>Every tick: the glass's fade as focus comes and goes, the appearance, the backdrop, the pointer's light.</summary>
-    private void UpdateLook()
-    {
-        bool faded = frame.UpdateGlassFade(Engine.WindowManager, options.SelfTest);
-        bool changed = ResolveLook();
-        bool backdropChanged = frame.UpdateBackdrop(options.SelfTest);
-        if (changed || backdropChanged || !frame.IsCurrent || DrawTheme())
-            ApplyLook();
-        else if (faded)
-            DressGlassFallback();
-
-        bool active = options.SelfTest || (Engine.WindowManager.IsFocused && !Engine.WindowManager.IsMinimized && !asleep);
-        if (!active || !Appearance.DecorativeEffects)
-        {
-            if (!lightsPaused)
-            {
-                lightsPaused = true;
-                frame.Lights?.Clear();
-                frame.Sparks?.Clear();
-            }
-            return;
-        }
-        lightsPaused = false;
-        frame.UpdateLights(null);
-    }
-
-    private bool ResolveLook()
-    {
-        if (!options.SelfTest && systemAppearance is null && Engine.WindowManager.Host.Appearance is { } found)
-        {
-            systemAppearance = found;
-            found.Changed += WakeLook;
-        }
-
-        IPlatformAppearance? platform = options.SelfTest ? null : systemAppearance ?? (PlatformAppearance.IsSupported ? PlatformAppearance.Current : null);
-        return frame.ResolveAppearance(settings, Engine.WindowManager, options.SelfTest, platform?.IsDark,
-            platform?.ReduceTransparency == true, platform?.IncreaseContrast == true, platform?.ReduceMotion == true,
-            HexSettings.USUAL_TERMINAL_THEME);
-    }
-
-    /// <summary>The editor's theme of the look on the compositor, and the system's accent. True when either changed.</summary>
-    private bool DrawTheme()
-    {
-        bool accentChanged = false;
-        var accent = options.SelfTest ? null : systemAppearance?.Accent ?? PlatformAppearance.Accent;
-        if (systemAccent != accent)
-        {
-            systemAccent = accent;
-            if (accent is { } colour)
-                UISkin.SetSystemAccent(new Vector4(colour.R, colour.G, colour.B, 1.0f));
-            accentChanged = true;
-        }
-
-        UISkinChoice? flat = UISkins.Find(SKIN_NAME);
-        string theme = flat is not null && flat.Has(Appearance.EditorTheme) ? Appearance.EditorTheme : flat?.UsualTheme ?? Appearance.EditorTheme;
-        if (!accentChanged && drawnTheme == theme)
-            return false;
-        drawnTheme = theme;
-        compositor.SetSkin(SKIN_DIRECTORY, SKIN_FILE, theme);
-        return true;
-    }
+    private void UpdateLook() => look.Tick(settings, LookInputs, sceneActive: !Asleep);
 
     /// <summary>The window dressed for the skin and the material: its tone, the title bar on it, the stage and the strip.</summary>
     private void DressChrome()
@@ -162,11 +90,5 @@ internal sealed partial class PhotoScene
         strip.Ground = bar;
     }
 
-    private void StopLook()
-    {
-        PlatformAppearance.Changed -= WakeLook;
-        WindowsBackdrop.Changed -= WakeLook;
-        if (systemAppearance is not null)
-            systemAppearance.Changed -= WakeLook;
-    }
+    private void StopLook() => look.Dispose();
 }

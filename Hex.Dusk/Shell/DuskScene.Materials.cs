@@ -1,5 +1,7 @@
 using System.Numerics;
 
+using Hex.Shell;
+
 using Horizon.UI;
 using Horizon.UI.Components;
 
@@ -13,14 +15,21 @@ internal sealed partial class DuskScene
 {
     // What Dusk's window has in common with Dawn's: the field of light under everything, the lights and sparks over
     // everything, the bars dressed for the skin, the line under the title bar (Hex.Shell's HexFrame)
-    private Hex.Shell.HexFrame frame = null!;
+    private HexSceneLook look = null!;
+    private HexFrame frame = null!;
 
     // How round a pane is, and the room round the panes inside the panel, under the tabs and along the window's edges
     private const float PANE_RADIUS = 14.0f;
     private static readonly UIEdges PaneRoom = new(6.0f, 0.0f, 6.0f, 6.0f);
 
     /// <summary>The field of light, a module of the compositor under Dusk's own, behind everything.</summary>
-    private void BuildGlow() => frame = new Hex.Shell.HexFrame(compositor);
+    private void BuildGlow()
+    {
+        look = new HexSceneLook(compositor, Engine.WindowManager, options.SelfTest,
+            new(SKIN_NAME, SKIN_DIRECTORY, SKIN_FILE, UseTerminalTheme: true, SystemContrast: true),
+            DressAppearance, DressGlassFallback, CaretForLights);
+        frame = look.Frame;
+    }
 
     /// <summary>The window dressed for the skin and the glass as they are now, its tone, the bars on it and the panes as cards.</summary>
     private void DressChrome()

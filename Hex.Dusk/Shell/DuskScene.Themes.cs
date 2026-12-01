@@ -3,8 +3,6 @@ using System.Numerics;
 using Hex.Core;
 using Hex.Shell;
 
-using Horizon.Platform;
-
 using Horizon.UI.Components;
 using Horizon.UI.Skinning;
 
@@ -70,38 +68,6 @@ internal sealed partial class DuskScene
 
         int index = themes.FindIndex(theme => theme.Name == Appearance.TerminalTheme);
         UseTheme(themes[(index + 1) % themes.Count].Name);
-    }
-
-    private bool DrawAppearanceTheme()
-    {
-        bool paletteChanged = false;
-        if (OperatingSystem.IsWindows())
-        {
-            var contrast = Appearance.SystemColors ? HexAppearance.ReadContrastColors() : (HexAppearance.ContrastColors?)null;
-            if (windowsContrast != contrast)
-            {
-                windowsContrast = contrast;
-                compositor.SetPaletteSkin(SKIN_DIRECTORY, SKIN_FILE, contrast is { } colors ? colors.Apply : null);
-                paletteChanged = true;
-            }
-        }
-
-        var accent = options.SelfTest ? null : systemAppearance?.Accent ?? PlatformAppearance.Accent;
-        if (systemAccent != accent)
-        {
-            systemAccent = accent;
-            if (accent is { } color)
-                UISkin.SetSystemAccent(new Vector4(color.R, color.G, color.B, 1.0f));
-            paletteChanged = true;
-        }
-
-        string theme = ThemeOrUsual(Appearance.TerminalTheme);
-        if (!paletteChanged && drawnTheme == theme)
-            return false;
-
-        drawnTheme = theme;
-        compositor.SetSkin(SKIN_DIRECTORY, SKIN_FILE, theme);
-        return true;
     }
 
     /// <summary>The terminals' colours out of the skin that is on, and the dark behind everything.</summary>
