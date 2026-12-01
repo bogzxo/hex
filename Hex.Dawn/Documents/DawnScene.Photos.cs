@@ -1,31 +1,36 @@
 using System.Diagnostics;
 
-using Hex.Core.Modules;
 using Hex.Core.Photos;
+using Hex.Shell;
 
 namespace Hex.Dawn;
 
 // A picture opened from the editor in Hex Photos, the viewer of its own (a picture in a tab stays the editor's way of
 // showing one). The command palette's for the picture in the tab, the explorer's right click for the file under it, both
 // while the Photos module is on. Hex.exe --photo starts it, or hands the picture to the Hex Photos that's running.
-internal sealed partial class DawnScene
+internal sealed class PhotosModuleContribution : IDawnModuleContribution
 {
-    private void AddPhotosCommands()
+    public void Register(DawnModuleUi ui)
     {
-        var open = commands.Add("File/open", Said("photos_viewer.open_in"), () =>
+        string title = ui.Text("photos_viewer.open_in");
+        ui.Command("File/open", title, () =>
         {
-            if (document.Path is { } path)
-                OpenInHexPhotos(path);
-        }, icon: "file-media");
-        open.PaletteOnly = true;
-        open.IsVisible = () => HexModules.IsEnabled(HexModuleId.Photos) && PhotoKinds.IsPhoto(document.Path);
+            if (ui.ActiveDocumentPath is { } path)
+                OpenInHexPhotos(path, ui.SayProblem);
+        }, icon: "file-media", paletteOnly: true, visible: () => PhotoKinds.IsPhoto(ui.ActiveDocumentPath));
+
+        ui.ExplorerItems((menu, target) =>
+        {
+            if (!target.IsFolder && PhotoKinds.IsPhoto(target.Path))
+                menu.Add(title, () => OpenInHexPhotos(target.Path, ui.SayProblem), icon: "file-media");
+        });
+
+        if (!ui.IsSelfTest)
+            ui.OnDisabled(static () => PhotosDefaultApp.ModuleSwitched(false));
     }
 
-    /// <summary>A picture in Hex Photos, false with what was said when it couldn't be.</summary>
-    internal bool OpenInHexPhotos(string path) => OpenInHexPhotos(path, message => Say(message, error: true));
-
     /// <summary>Starts Hex.exe on a picture as Hex Photos. Said through <paramref name="say"/> when it can't.</summary>
-    internal static bool OpenInHexPhotos(string path, Action<string> say)
+    private static bool OpenInHexPhotos(string path, Action<string> say)
     {
         if (HexHost.NoProcesses("Hex Photos") is { } why)
         {

@@ -203,7 +203,7 @@ internal sealed partial class DawnScene
         ("titlebar-targets", "locate a rendered caption gap and source-text control in native window points", TestTitlebarTargets),
         ("fullscreen-menu", "show the in-window menu on macOS fullscreen enter and hide it on exit", TestFullscreenMenu),
         ("ux", "mode focus, panel alignment, editor tab overflow and narrow layouts", TestUx),
-        ("photos", "Hex Photos started on its own as Explorer starts it, its own test: opens, fits, walks, zooms, turns, says what the picture is, deletes to a bin of its own", TestPhotos),
+        .. ModuleSelfTestSuites(),
         ("accessibility", "every look's colours measured against their grounds, Tab round the main window with every stop ringed, named and big enough, Ctrl+M out of the code, and nothing moving with the motion at 0", TestAccessibility),
         ("interactions", "palette dismissal, single-click results, empty queries, focus and confirmation boundaries", TestInteractions),
         ("agent-commands", "Slash command scrolling, descriptions, keyboard navigation and local dispatch", TestAgentCommands),

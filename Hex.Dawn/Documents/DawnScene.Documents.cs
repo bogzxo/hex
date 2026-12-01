@@ -677,7 +677,7 @@ internal sealed partial class DawnScene
         // A folder right under a file, the way they're opened one after the other, not down with the workspaces
         commands.Add("File/open", Said("welcome.open_folder"), () => explorer.AskFolder(explorer.OpenFolder), "Ctrl+Alt+O", "root-folder-opened", UIKeyUse.BoundWhileTyping);
         AddHostedCommands();
-        AddPhotosCommands();
+        AddModuleContributions(ModuleCommandSlot.FileOpen);
         recentMenu = commands.AddMenu("File/open", Said("documents.open_recent"), "history");
         FillRecentMenu();
 

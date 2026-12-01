@@ -6688,6 +6688,7 @@ conflict_tab_kept: "{name} is still open, so its conflict was not settled. Close
 
     // Optional feature modules shown in Settings and diagnostics (HexModuleCatalog)
     modules: {
+        off: "The {name} module is off.",
         link_title: "Hex Link",
         link_help: "Remote device pairing, file syncing, and Link chat.",
         local_ai_title: "Local AI",

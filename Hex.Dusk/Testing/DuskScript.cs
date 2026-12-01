@@ -1,5 +1,7 @@
 using System.Numerics;
 
+using Hex.Shell;
+
 using Horizon.UI;
 
 namespace Hex.Dusk;
@@ -28,15 +30,14 @@ internal sealed class DuskScript
         bool Secondary = false,
         bool Seconds = false);
 
-    private readonly Queue<Step> steps = new();
-    private Step? current;
+    private readonly HexSelfTestSteps<Step> steps = new("Dusk self-test", Console.WriteLine);
     private float elapsed;
     private Vector2 from, position;
     private bool down, secondary;
 
-    public int Passed { get; private set; }
-    public int Failed { get; private set; }
-    public bool IsFinished { get; private set; }
+    public int Passed => steps.Passed;
+    public int Failed => steps.Failed;
+    public bool IsFinished => steps.IsFinished;
 
     public UIPointer Pointer => new(position, down, secondary);
 
@@ -83,23 +84,14 @@ internal sealed class DuskScript
 
     public void Update(float dt)
     {
-        if (current is null)
+        if (!steps.TryCurrent(out Step step, out bool starting))
+            return;
+
+        if (starting)
         {
-            if (!steps.TryDequeue(out var next))
-            {
-                if (!IsFinished)
-                    Console.WriteLine($"[Dusk self-test] {Passed} of {Passed + Failed} checks passed.");
-
-                IsFinished = true;
-                return;
-            }
-
-            current = next;
             elapsed = 0.0f;
             from = position;
         }
-
-        Step step = current.Value;
 
         if (step.Action is not null)
         {
@@ -109,31 +101,18 @@ internal sealed class DuskScript
             }
             catch (Exception e)
             {
-                Console.WriteLine($"[Dusk self-test] step threw: {e.GetType().Name}: {e.Message}");
-                Console.WriteLine("[Dusk self-test] FAIL: a step threw");
-                Failed++;
+                steps.Report($"step threw: {e.GetType().Name}: {e.Message}");
+                steps.Check("a step threw", false);
             }
 
-            current = null;
+            steps.Complete();
             return;
         }
 
         if (step.Check is not null)
         {
-            bool ok;
-            try
-            {
-                ok = step.Check();
-            }
-            catch (Exception e)
-            {
-                Console.WriteLine($"[Dusk self-test] {step.Name} threw: {e.Message}");
-                ok = false;
-            }
-
-            if (ok) Passed++; else Failed++;
-            Console.WriteLine($"[Dusk self-test] {(ok ? "pass" : "FAIL")}: {step.Name}");
-            current = null;
+            steps.Check(step.Name!, step.Check, e => steps.Report($"{step.Name} threw: {e.Message}"));
+            steps.Complete();
             return;
         }
 
@@ -141,7 +120,7 @@ internal sealed class DuskScript
 
         if (step.Target is null)
         {
-            // A wait whose question blows up is over, with a failure counted for it once, and the test goes on
+            // If a wait throws, count the failure once and advance to the next step.
             bool done;
             try
             {
@@ -149,14 +128,13 @@ internal sealed class DuskScript
             }
             catch (Exception e)
             {
-                Console.WriteLine($"[Dusk self-test] step threw: {e.GetType().Name}: {e.Message}");
-                Console.WriteLine("[Dusk self-test] FAIL: a wait threw");
-                Failed++;
+                steps.Report($"step threw: {e.GetType().Name}: {e.Message}");
+                steps.Check("a wait threw", false);
                 done = true;
             }
 
             if (done)
-                current = null;
+                steps.Complete();
             return;
         }
 
@@ -166,6 +144,6 @@ internal sealed class DuskScript
         secondary = step.Secondary;
 
         if (progress >= 1.0f)
-            current = null;
+            steps.Complete();
     }
 }

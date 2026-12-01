@@ -137,6 +137,28 @@ internal sealed partial class DawnScene
         yield return McpToolResult.Text($"{lines.Count} commands.\n{string.Join('\n', lines)}");
     }
 
+    private string? RefuseDisabledModuleCommand(string name)
+    {
+        foreach (Menu bar in menu.Menus)
+        {
+            foreach (var (item, path) in bar.Everything())
+            {
+                foreach (DawnModuleUi module in moduleContributions)
+                {
+                    if (!module.OwnsDisabledCommand(item))
+                        continue;
+
+                    var choice = new UIChoice(item.Label, item.OnPicked!) { Quiet = path, Keys = item.Shortcut };
+                    if (McpCommandLine(choice).Equals(name, StringComparison.OrdinalIgnoreCase)
+                        || $"{path}: {Plain(item.Label)}".Equals(name, StringComparison.OrdinalIgnoreCase)
+                        || Plain(item.Label).Equals(name, StringComparison.OrdinalIgnoreCase))
+                        return module.RefuseCommand();
+                }
+            }
+        }
+        return null;
+    }
+
     private IEnumerable<McpToolResult?> RunCommand(JsonObject arguments)
     {
         string name = Plain(arguments.String("name") ?? string.Empty);
@@ -148,6 +170,12 @@ internal sealed partial class DawnScene
             ?? all.Find(choice => Plain(choice.Text).Equals(name, StringComparison.OrdinalIgnoreCase));
         if (chosen is null)
         {
+            if (RefuseDisabledModuleCommand(name) is { } notice)
+            {
+                yield return McpToolResult.Error(notice);
+                yield break;
+            }
+
             var near = all.Where(choice => McpCommandLine(choice).Contains(name, StringComparison.OrdinalIgnoreCase)).ToList();
             if (near.Count == 1)
                 chosen = near[0];

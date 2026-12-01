@@ -214,7 +214,7 @@ internal sealed partial class DawnScene : Scene
         DeclareMenus();
         codeEditing = new HexCodeEditing(Context);
         WireDeclarations();
-        explorer = new HexExplorer(Context);
+        explorer = new HexExplorer(Context) { ModuleExplorerItems = AddModuleExplorerItems };
         git = new HexGit(Context);
 
         BuildGit();
@@ -300,8 +300,7 @@ internal sealed partial class DawnScene : Scene
         BuildImageView();
         BuildNotebookView();
         BuildMarkdownPreview();
-        if (HexModules.IsEnabled(HexModuleId.Notebooks))
-            AddNotebookCommands();
+        AddModuleContributions(ModuleCommandSlot.Notebooks);
         BuildDiffs();
         BuildHistory();
         BuildConflicts();
@@ -322,6 +321,7 @@ internal sealed partial class DawnScene : Scene
             AddPredictionCommands();
             AddPickerCommands();
         }
+        AddAdditionalModuleContributions();
         commands.Build(menu);
         LoadKeys();
         WireViews();
@@ -742,6 +742,7 @@ internal sealed partial class DawnScene : Scene
             .Add("welcome", UpdateWelcome)
             .Add("disk", UpdateDiskChanges)
             .Add("settings_file", UpdateSettingsFile)
+            .Add("module_hosts", HexModules.TickActiveHosts)
             .Add("backups", UpdateBackups)
             .Add("find_bar", codeEditing.UpdateFindBar)
             .Add("backdrop", UpdateBackdrop)

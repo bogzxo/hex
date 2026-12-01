@@ -1,4 +1,5 @@
 using Hex.Core.Photos;
+using Hex.Shell;
 
 using Horizon.Graphics;
 using Horizon.Logging;
@@ -12,14 +13,12 @@ namespace Hex.Photos;
 internal sealed partial class PhotoScene
 {
     /// <summary>What a delete does with the file, the recycle bin, or the self test's own folder.</summary>
-    internal Action<string> Discard { get; set; } = Hex.Core.HexTrash.Discard;
+    internal Action<string> Discard { get; set; } = HexShellActions.Recycle;
 
     private sealed record Step(string Name, Action Act, Func<bool> Done, Func<bool> Check);
 
-    private readonly List<Step> steps = [];
-    private int stepAt = -1;
+    private HexSelfTestSteps<Step>? selfTestSteps;
     private float stepFor;
-    private int failures;
     private string testFolder = string.Empty;
 
     /// <summary>The pictures the test works on, made before the scene opens the first of them.</summary>
@@ -52,7 +51,7 @@ internal sealed partial class PhotoScene
         Discard = path => File.Move(path, Path.Combine(bin, Path.GetFileName(path)));
         float fitted = 0;
 
-        steps.AddRange(
+        Step[] plan =
         [
             new("opens the picture, fitted", () => { }, () => view.Picture is { IsValid: true },
                 () => folder?.Current?.EndsWith("photo1.png", StringComparison.Ordinal) == true && view.Shown > 0 && !view.Bounds.IsEmpty),
@@ -67,18 +66,26 @@ internal sealed partial class PhotoScene
             new("deletes to the bin and shows the next", () => DeleteNow(folder!.Current!), () => PhotoFolder.PathComparer.Equals(shownPath, folder!.Current),
                 () => File.Exists(Path.Combine(bin, "photo2.png")) && folder!.Count == 2 && folder.Current!.EndsWith("photo3.png", StringComparison.Ordinal)),
             new("strip and title follow", () => { }, () => true, () => strip.Count == 2 && title.Title.Contains("photo3.png", StringComparison.Ordinal))
-        ]);
-        stepAt = 0;
-        stepFor = 0;
-        steps[0].Act();
+        ];
+
+        var script = new HexSelfTestSteps<Step>("Photos selftest", static line =>
+        {
+            Console.WriteLine(line);
+            Log.Info(line);
+        }, "passed");
+        foreach (Step step in plan)
+            script.Enqueue(step);
+        selfTestSteps = script;
+        stepFor = 0.0f;
+        if (script.TryCurrent(out Step first, out _))
+            first.Act();
     }
 
     private void UpdateSelfTest(float dt)
     {
-        if (stepAt < 0 || stepAt >= steps.Count)
+        if (selfTestSteps is not { } script || !script.TryCurrent(out Step step, out _))
             return;
 
-        Step step = steps[stepAt];
         stepFor += dt;
         bool done = step.Done();
         if (!done && stepFor < 8.0f)
@@ -87,26 +94,22 @@ internal sealed partial class PhotoScene
             return;
         }
 
-        bool passed = done && Passes(step.Check);
-        if (!passed)
-            failures++;
-        string line = $"[Photos selftest] {(passed ? "pass" : "FAIL")}: {step.Name}";
-        Console.WriteLine(line);
-        Log.Info(line);
+        if (done)
+            script.Check(step.Name, step.Check);
+        else
+            script.Check(step.Name, false);
 
-        stepAt++;
-        stepFor = 0;
-        if (stepAt < steps.Count)
+        script.Complete();
+        stepFor = 0.0f;
+        if (script.TryCurrent(out Step next, out _))
         {
-            steps[stepAt].Act();
+            next.Act();
             Engine.WindowManager.RequestTickIn(0.05f);
             return;
         }
 
-        string summary = $"[Photos selftest] {steps.Count - failures} of {steps.Count} passed";
-        Console.WriteLine(summary);
-        Log.Info(summary);
-        Environment.ExitCode = failures == 0 ? 0 : 1;
+        selfTestSteps = null;
+        Environment.ExitCode = script.Failed == 0 ? 0 : 1;
         try
         {
             Directory.Delete(testFolder, recursive: true);
@@ -115,21 +118,6 @@ internal sealed partial class PhotoScene
         {
         }
         if (options.Exit)
-        {
-            quitting = true;
-            Engine.WindowManager.Close();
-        }
-    }
-
-    private static bool Passes(Func<bool> check)
-    {
-        try
-        {
-            return check();
-        }
-        catch (Exception)
-        {
-            return false;
-        }
+            QuitResident();
     }
 }

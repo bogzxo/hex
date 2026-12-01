@@ -448,6 +448,7 @@ internal sealed partial class DawnScene
         AddLinkMenu(shown, tab.Path);
         shown.AddSeparator();
         shown.Add(Said("file_properties.menu"), () => ShowPropertiesOf(tab.Path is { } path ? [path] : null), "Alt+Enter", "info");
+        AddModuleDocumentItems(shown, tab);
         ContextMenu.ShowAt(chrome, compositor.Pointer.Position, shown);
     }
 
