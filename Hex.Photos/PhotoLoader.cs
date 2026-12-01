@@ -163,7 +163,7 @@ internal sealed class PhotoLoader : IDisposable
                     lock (gate)
                         finished.Add(result.Job);
                     Done.Enqueue(result);
-                    Ready?.Invoke();
+                    Tell();
                 }
             }
         }
@@ -193,14 +193,43 @@ internal sealed class PhotoLoader : IDisposable
         }
     }
 
+    // Ready told on a worker, never once the loader is let go of, and nothing it throws (a waiter that's gone) out of the thread
+    private void Tell()
+    {
+        if (stop.IsCancellationRequested || Ready is not { } ready)
+            return;
+        try
+        {
+            ready();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    /// <summary>How long Dispose waits for a decode under way to see it's cancelled (WIC checks between its steps).</summary>
+    private const int STOP_WAIT_MS = 5000;
+
+    /// <summary>
+    /// Everything cancelled, and the workers waited for, so once this returns no decode runs and nobody is told of one
+    /// (<see cref="Ready"/>): a caller may let go of what Ready touches straight after.
+    /// </summary>
     public void Dispose()
     {
+        if (stop.IsCancellationRequested)
+            return;
         stop.Cancel();
+        Ready = null;
         lock (gate)
         {
             waiting.Clear();
             foreach (var cancel in running.Values)
                 cancel.Cancel();
         }
+
+        // Not from a worker itself (a Ready that disposed it), which would wait on its own thread
+        foreach (Thread worker in workers)
+            if (worker != Thread.CurrentThread && worker.IsAlive)
+                worker.Join(STOP_WAIT_MS);
     }
 }

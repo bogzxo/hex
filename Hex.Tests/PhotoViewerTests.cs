@@ -14,6 +14,36 @@ public sealed class PhotoViewerTests
     }
 
     [Fact]
+    public void ALoaderLetGoOfMidDecodeStopsItsWorkersAndTellsNobodyAfter()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "hex-photo-dispose-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(folder);
+        try
+        {
+            byte[] pixels = new byte[2048 * 2048 * 4];
+            string[] paths = [.. Enumerable.Range(0, 6).Select(i => Path.Combine(folder, $"big{i}.png"))];
+            foreach (string path in paths)
+                Horizon.Graphics.ImageFile.SavePng(path, pixels, 2048, 2048);
+
+            for (int round = 0; round < 5; round++)
+            {
+                var ready = new SemaphoreSlim(0);
+                var loader = new PhotoLoader(threads: 2) { Ready = () => ready.Release() };
+                loader.Want([.. paths.Select(path => new PhotoJob(path, PhotoQuality.Full, PhotoFit.Whole(16384)))]);
+                Thread.Sleep(round * 7);
+                loader.Dispose();
+                // Nothing may touch it after Dispose returned, or this throws on a worker and takes the run down
+                ready.Dispose();
+                loader.Dispose();
+            }
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
     public void HexPhotosSleepsOnlyWhileHexStaysRunningAndItsModuleIsOn()
     {
         Assert.True(PhotoScene.Stays(persistentProcess: true, modulePhotos: true, persistentVariable: null));
@@ -64,8 +94,10 @@ public sealed class PhotoViewerTests
             Horizon.Graphics.ImageFile.SavePng(a, pixels, 32, 16);
             Horizon.Graphics.ImageFile.SavePng(b, pixels, 32, 16);
 
-            using var loader = new PhotoLoader(threads: 1);
+            // The loader let go of first (the last declared goes first): its Dispose waits for its worker, so nothing tells the
+            // semaphore after; the other way round a late Ready hit a disposed semaphore
             using var ready = new SemaphoreSlim(0);
+            using var loader = new PhotoLoader(threads: 1);
             loader.Ready = () => ready.Release();
             loader.Want([new PhotoJob(a, PhotoQuality.Full, PhotoFit.Whole(16384)), new PhotoJob(b, PhotoQuality.Fit, new PhotoFit(8, 8, 0))]);
 
