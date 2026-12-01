@@ -9,6 +9,18 @@ namespace Hex.Core.Photos;
 /// </summary>
 internal static class PhotoOrientation
 {
+    /// <summary>
+    /// Whether the container's decoder has turned the picture already, so an EXIF orientation it also carries is not
+    /// applied a second time. HEIF and AVIF keep their turn as the irot and imir transforms of the image item, which a
+    /// decoder applies as it decodes (ISO/IEC 23008-12), and the EXIF orientation a phone writes as well is only a copy of
+    /// them. Not proven on a machine with the HEIF extension yet: no HEIC and no HEIF codec were on the one this was
+    /// written on, so this is the format's rule.
+    /// </summary>
+    public static bool AppliedByDecoder(string format) => format is "HEIF" or "AVIF";
+
+    /// <summary>The orientation still to be applied after decoding, 1 when the decoder has done it (<see cref="AppliedByDecoder"/>).</summary>
+    public static int StillToApply(string format, int orientation) => AppliedByDecoder(format) ? 1 : orientation;
+
     /// <summary>Whether an orientation swaps width and height (5 to 8).</summary>
     public static bool Swaps(int orientation) => orientation is >= 5 and <= 8;
 

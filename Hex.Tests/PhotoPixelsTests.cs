@@ -48,6 +48,18 @@ public sealed class PhotoPixelsTests
     }
 
     [Fact]
+    public void AHeifsTurnIsItsDecodersAndNotAppliedAgain()
+    {
+        Assert.True(PhotoOrientation.AppliedByDecoder("HEIF"));
+        Assert.True(PhotoOrientation.AppliedByDecoder("AVIF"));
+        Assert.False(PhotoOrientation.AppliedByDecoder("JPEG"));
+        Assert.Equal(1, PhotoOrientation.StillToApply(PhotoKinds.Label("phone.heic"), 6));
+        Assert.Equal(1, PhotoOrientation.StillToApply(PhotoKinds.Label("phone.avif"), 8));
+        Assert.Equal(6, PhotoOrientation.StillToApply(PhotoKinds.Label("camera.jpg"), 6));
+        Assert.Equal(6, PhotoOrientation.StillToApply(PhotoKinds.Label("scan.tiff"), 6));
+    }
+
+    [Fact]
     public void MadeSmallerEachPixelIsTheAverageOfWhatWasUnderIt()
     {
         byte[] rgba = new byte[4 * 2 * 4];

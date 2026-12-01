@@ -123,7 +123,7 @@ internal static unsafe partial class PhotoWic
         try
         {
             nint rgba = Convert(thumbnail, Rgba, chain);
-            return PhotoOrientation.Apply(Copy(rgba, width, height), Orientation(frame));
+            return PhotoOrientation.Apply(Copy(rgba, width, height), PhotoOrientation.StillToApply(PhotoKinds.Label(path), Orientation(frame)));
         }
         catch (IOException)
         {
@@ -374,8 +374,11 @@ internal static unsafe partial class PhotoWic
             orientation = PhotoExif.Orientation(path);
         }
 
+        // A HEIF's or an AVIF's decoder turned it already, its EXIF orientation is a copy of that (PhotoOrientation.AppliedByDecoder)
+        string format = PhotoKinds.Label(path);
+        orientation = PhotoOrientation.StillToApply(format, orientation);
         var (uprightWidth, uprightHeight) = PhotoOrientation.Upright(width, height, orientation);
-        return new PhotoFacts(uprightWidth, uprightHeight, PhotoKinds.Label(path), Math.Max(1, frames), orientation, taken, camera);
+        return new PhotoFacts(uprightWidth, uprightHeight, format, Math.Max(1, frames), orientation, taken, camera);
     }
 
     private static int Orientation(nint frame)
