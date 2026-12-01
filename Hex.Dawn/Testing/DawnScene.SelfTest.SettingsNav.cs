@@ -67,7 +67,14 @@ internal sealed partial class DawnScene
         });
         test.Wait();
 
-        // A click on Terminal folds its links away, the rows stay
+        // A click on Terminal folds its links away, the rows stay. Its heading scrolled to first: under Editor's and Hex's
+        // links it's below what the sections show in a window the size the self test's is, and the click went nowhere
+        test.Run(() =>
+        {
+            if (Heading("Terminal") is { } terminal)
+                page.NavScroll.ScrollIntoView(terminal);
+        });
+        test.Wait();
         test.Click(At(() => Heading("Terminal"), 0.5f, 0.3f));
         test.Wait();
         test.Run(() => Shot("settings-nav-folded"));
@@ -77,6 +84,10 @@ internal sealed partial class DawnScene
         test.Click(At(() => Heading("Terminal"), 0.5f, 0.3f));
         test.Wait();
         test.Check("settings nav: and a click again brings them back", () => !SettingsPage.IsPartCollapsed("Terminal") && TerminalLinks());
+
+        // The sections down the left back at their top, where the checks after this look for Commonly used
+        test.Run(() => page.NavScroll.Offset = 0.0f);
+        test.Wait();
 
         // A search opens a folded part it found something in
         test.Run(() =>
@@ -105,8 +116,8 @@ internal sealed partial class DawnScene
         test.Check("settings nav: and Space opens it", () => !SettingsPage.IsPartCollapsed("Terminal"));
         test.Run(() => page.Press(UIKeyboard.UP));
         test.Check("settings nav: Up from a heading goes to the last link of the part over it", () =>
-            page.FocusedSection is { } section && section.StartsWith("Editor · ", StringComparison.Ordinal)
-            && section == page.SectionsShown.Last(group => group.StartsWith("Editor · ", StringComparison.Ordinal)));
+            page.FocusedSection is { } section && section.StartsWith("Hex · ", StringComparison.Ordinal)
+            && section == page.SectionsShown.Last(group => group.StartsWith("Hex · ", StringComparison.Ordinal)));
         test.Run(() => page.Press(UIKeyboard.DOWN));
         test.Check("settings nav: and Down back onto the heading", () => page.FocusedPart == "Terminal");
         test.Run(() => page.Press(UIKeyboard.DOWN));
@@ -176,7 +187,7 @@ internal sealed partial class DawnScene
         test.Check("settings nav: the terminal's font and shell are dropdowns of the fonts and the profiles there are", () =>
             page.Settings.FirstOrDefault(setting => setting.Key == "font") is { Kind: UIFormKind.Choice, Choices: { } fonts } && fonts.Contains("hack")
             && page.Settings.FirstOrDefault(setting => setting.Key == "profile") is { Kind: UIFormKind.Choice, Choices: { Length: >= 2 } });
-        test.Check("settings nav: the Windows rows are Editor · Windows, not Editor · Files", () =>
+        test.Check("settings nav: the Windows rows are Hex · Windows, not Editor · Files", () =>
             new WindowsSource().Settings.Count == 0
             || Group("explorer_menu") == WindowsSource.GROUP && Group("user_path") == WindowsSource.GROUP
             && !page.Settings.Any(setting => setting.Group == EditorSettingsCatalog.FILES && setting.Key is "explorer_menu" or "user_path"));

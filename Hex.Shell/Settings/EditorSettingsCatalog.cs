@@ -11,7 +11,8 @@ namespace Hex.Shell;
 /// <para>
 /// They're in the order the settings window shows them, by what they're about rather than which mode has them. The
 /// editor first, since it's what a developer opens the settings for (its text, tabs and indentation at the very top,
-/// then its code, files, git, running and debugging and its designer), then the terminal's own, then how Hex looks (the
+/// then its code, files, git, running and debugging and its designer), then the program's own (its modules, how it
+/// starts, Windows and Discord), then the terminal's own, then how Hex looks (the
 /// profiles, the themes, the glass, the effects, the picture behind the code and the terminals), then the extensions.
 /// </para>
 /// </summary>
@@ -27,7 +28,14 @@ public static class EditorSettingsCatalog
         BACKDROP = "Appearance · Background picture", RENDERING = "Performance · Rendering", POWER = "Performance · Power",
         INTERFACE = WINDOW, GLASS = MATERIAL, EFFECTS = MOTION, BACKDROP_CODE = BACKDROP, BACKDROP_TERMINALS = BACKDROP,
         TEXT = "Editor · Text", CARET = "Editor · Caret", CODE = "Editor · Code", SAVE = "Editor · Save and format", FILES = "Editor · Files",
-        GIT = "Editor · Git", RUN = "Editor · Run and debug", KEYS = "Editor · Keys", DESIGNER = "Editor · Designer", STARTUP = "Editor · Startup";
+        GIT = "Editor · Git", RUN = "Editor · Run and debug", KEYS = "Editor · Keys", DESIGNER = "Editor · Designer";
+
+    /// <summary>
+    /// The Hex part, what's about the program itself rather than the text being edited: which of its modules are on, how
+    /// it starts and stays, how it sits in Windows (<see cref="WindowsSource.GROUP"/>) and what Discord is told. Startup,
+    /// Modules and Discord were sections of the editor's part, their rows are still found by "editor" (<see cref="formerly"/>).
+    /// </summary>
+    public const string STARTUP = "Hex · Startup";
 
     /// <summary>
     /// The AI part: the agents (the MCP server, the switch that turns every AI off, what finished chats do) and Local AI,
@@ -61,11 +69,14 @@ public static class EditorSettingsCatalog
     /// <summary>The row of the Performance part that says what its switches cost a battery, which keeps nothing of its own.</summary>
     public const string PERFORMANCE_NOTE = "performance_battery_note";
 
-    /// <summary>The Discord section of the editor: what Rich Presence shows of what is being edited (docs/discord.md).</summary>
-    public const string DISCORD = "Editor · Discord";
+    /// <summary>The Discord section of Hex: what Rich Presence shows of what is being edited (docs/discord.md).</summary>
+    public const string DISCORD = "Hex · Discord";
 
-    /// <summary>The Modules section of the editor: optional feature modules that can be switched on or off.</summary>
-    public const string MODULES = "Editor · Modules";
+    /// <summary>The Modules section of Hex: optional feature modules that can be switched on or off.</summary>
+    public const string MODULES = "Hex · Modules";
+
+    /// <summary>The Photos section of Hex, the Photos module's own rows. It has none yet, and a section with no rows isn't shown.</summary>
+    public const string PHOTOS = "Hex · Photos";
 
     /// <summary>
     /// The Link part. Connection is this machine's own side (on or off, its name, port and whether it's found), Sync what
@@ -88,19 +99,24 @@ public static class EditorSettingsCatalog
     public static bool RequiresGit(string key) => key != GIT_ENABLED && key.StartsWith("git_", StringComparison.Ordinal);
 
     /// <summary>
-    /// The sections in the order they're shown inside their parts, the editor's text first and the looks first of how
-    /// Hex looks, they're the whole of the rest of it in one go.
+    /// The sections in the order they're shown inside their parts, the editor's text first, Hex's modules first of the
+    /// program's own and the looks first of how Hex looks, they're the whole of the rest of it in one go.
     /// </summary>
-    public static readonly string[] Sections = [TEXT, CARET, CODE, SAVE, FILES, GIT, RUN, KEYS, DESIGNER, STARTUP, MODULES, DISCORD, WindowsSource.GROUP,
+    public static readonly string[] Sections = [TEXT, CARET, CODE, SAVE, FILES, GIT, RUN, KEYS, DESIGNER,
+        MODULES, PHOTOS, STARTUP, WindowsSource.GROUP, DISCORD,
         LOOKS, THEME, MATERIAL, MOTION, DISPLAY, TEXT_SIZE, SCROLLING, WINDOW, BACKDROP,
         LATENCY, RENDERING, POWER,
         AGENTS, AI, LINK, LINK_SYNC, LINK_AGENTS, LINK_PUBLISH];
 
     /// <summary>
     /// The parts of the settings window in the order they're shown, whichever mode a setting is (Dusk's theme is the
-    /// terminal's and goes with Dawn's under how Hex looks). The editor comes first, the window opens on it.
+    /// terminal's and goes with Dawn's under how Hex looks). The editor comes first, the window opens on it, and Hex, the
+    /// program's own, right after it.
     /// </summary>
-    public static readonly string[] Parts = ["Editor", "Terminal", "Appearance", "Performance", "AI", "Link", "Extensions"];
+    public static readonly string[] Parts = ["Editor", HEX_PART, "Terminal", "Appearance", "Performance", "AI", "Link", "Extensions"];
+
+    /// <summary>The part of the program itself, its modules, startup, Windows and Discord.</summary>
+    public const string HEX_PART = "Hex";
 
     /// <summary>
     /// The section words a row was found by before the sections were drawn again, by its key, added to the words it's
@@ -112,7 +128,10 @@ public static class EditorSettingsCatalog
         ["mcp_server"] = "run and debug", ["no_ai"] = "run and debug", ["agents_resume_after_limit"] = "run and debug", ["agents_auto_settle_seconds"] = "run and debug",
         ["link"] = "run and debug", ["link_port"] = "run and debug", ["link_name"] = "run and debug", ["link_discoverable"] = "run and debug", ["link_talk_open_on_message"] = "run and debug",
         ["format_on_type"] = "text", ["format_on_save"] = "files", ["trim_whitespace"] = "files", ["final_newline"] = "files", ["auto_save"] = "files", ["auto_save_delay"] = "files",
-        ["reopen_last"] = "files", ["persistent_process"] = "files", ["persistent_at_login"] = "files",
+        ["reopen_last"] = "files editor", ["persistent_process"] = "files editor", ["persistent_at_login"] = "files editor",
+        ["module_link"] = "editor", ["module_local_ai"] = "editor", ["module_agentic"] = "editor", ["module_notebooks"] = "editor", ["module_designer"] = "editor",
+        ["discord_presence"] = "editor", ["discord_show_file"] = "editor", ["discord_show_workspace"] = "editor", ["discord_show_language_icon"] = "editor",
+        ["discord_idle_minutes"] = "editor", ["discord_hide_globs"] = "editor",
         ["files_exclude"] = "search", ["search_exclude"] = "search", ["search_use_ignore_files"] = "search",
         ["visual_studio_keys"] = "code", ["code_zoom"] = "code", ["code_font"] = "code", ["wrap_code"] = "code", ["minimap"] = "code",
         ["cursor_style"] = "text", ["caret_fast_after"] = "text", ["caret_fast_rate"] = "text",

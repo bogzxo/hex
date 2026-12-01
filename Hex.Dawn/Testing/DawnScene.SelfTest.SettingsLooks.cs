@@ -17,8 +17,8 @@ internal sealed partial class DawnScene
         string? Group(string key) => SettingsPage?.Settings.FirstOrDefault(setting => setting.Key == key)?.Group;
         test.Run(() => OpenSettings());
         test.Wait();
-        test.Check("settings looks: the editor comes first, then the terminal, how Hex looks, AI, Link and the extensions", () =>
-            SettingsPage!.Settings.Select(setting => setting.Group.Split(" · ")[0]).Distinct().SequenceEqual(["Editor", "Terminal", "Appearance", "Performance", "AI", "Link", "Extensions"])
+        test.Check("settings looks: the editor comes first, then Hex, the terminal, how Hex looks, AI, Link and the extensions", () =>
+            SettingsPage!.Settings.Select(setting => setting.Group.Split(" · ")[0]).Distinct().SequenceEqual(["Editor", "Hex", "Terminal", "Appearance", "Performance", "AI", "Link", "Extensions"])
             && SettingsPage.Settings.Where(setting => setting.Group == EditorSettingsCatalog.THEME).Select(setting => setting.Key).SequenceEqual(["theme", "theme_mode", "terminal_theme"]));
         test.Check("settings looks: the sections go Editor · Text first, then Caret, Code, Save and format, Files and Git, with Looks first of Appearance", () =>
             SettingsPage!.SectionsShown.ToList() is { Count: > 0 } shown && shown[0] == EditorSettingsCatalog.TEXT
@@ -43,6 +43,34 @@ internal sealed partial class DawnScene
         test.Settle(0.3f);
         test.Check("settings looks: the old section words still find the rows that moved out of them", () =>
             SettingsPage!.IsRowShown("link") && SettingsPage.IsRowShown("mcp_server") && SettingsPage.IsRowShown("debugger_path"));
+        // The program's own sections are Hex's, modules first, then Photos (its module is on as Hex comes), and the editor's
+        // name still finds them
+        test.Run(() =>
+        {
+            SettingsPage!.Find(string.Empty);
+            SettingsPage.SetPartCollapsed(EditorSettingsCatalog.HEX_PART, false);
+        });
+        test.Settle(0.3f);
+        test.Check("settings looks: Hex has Modules, Photos, Startup and Discord after the editor", () =>
+            SettingsPage!.SectionsShown.ToList() is var shown
+            && Group("module_link") == EditorSettingsCatalog.MODULES && Group("reopen_last") == EditorSettingsCatalog.STARTUP
+            && Group("persistent_process") == EditorSettingsCatalog.STARTUP && Group(Hex.Core.HexSettings.DISCORD_PRESENCE) == EditorSettingsCatalog.DISCORD
+            && Group("photos_fit") == EditorSettingsCatalog.PHOTOS
+            && shown.IndexOf(EditorSettingsCatalog.MODULES) > shown.IndexOf(EditorSettingsCatalog.DESIGNER)
+            && shown.IndexOf(EditorSettingsCatalog.PHOTOS) == shown.IndexOf(EditorSettingsCatalog.MODULES) + 1
+            && shown.IndexOf(EditorSettingsCatalog.PHOTOS) < shown.IndexOf(EditorSettingsCatalog.STARTUP)
+            && shown.IndexOf(EditorSettingsCatalog.STARTUP) < shown.IndexOf(EditorSettingsCatalog.DISCORD));
+        test.Run(() => SettingsPage!.Find("editor modules"));
+        test.Settle(0.3f);
+        test.Check("settings looks: editor modules still finds the module switches, editor startup and editor discord theirs", () =>
+            SettingsPage!.IsRowShown("module_link") && SettingsPage.IsRowShown("module_designer"));
+        test.Run(() => SettingsPage!.Find("editor startup"));
+        test.Settle(0.3f);
+        test.Check("settings looks: editor startup finds reopen last and the persistent process", () =>
+            SettingsPage!.IsRowShown("reopen_last") && SettingsPage.IsRowShown("persistent_process"));
+        test.Run(() => SettingsPage!.Find("editor discord"));
+        test.Settle(0.3f);
+        test.Check("settings looks: editor discord finds Rich Presence", () => SettingsPage!.IsRowShown(Hex.Core.HexSettings.DISCORD_PRESENCE));
         test.Run(() => SettingsPage!.Find("motion"));
         test.Settle(0.3f);
         test.Check("settings looks: motion finds the caret's glide and the scroll speed", () =>

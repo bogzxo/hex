@@ -34,7 +34,7 @@ There is one registered installation per user. `--target <path>` is available fo
 
 ## Windows integration
 
-Choose **Add Open in Hex to Explorer** in Setup to add the classic menu entry for files, folders, and folder backgrounds. On Windows 11, use **Show more options** to find it. Choose **Show Hex in Open with** to add Hex for the file types it knows when Dawn next opens. Windows keeps the file defaults you picked. Both integrations can also be changed in Hex under Settings → Editor · Windows.
+Choose **Add Open in Hex to Explorer** in Setup to add the classic menu entry for files, folders, and folder backgrounds. On Windows 11, use **Show more options** to find it. Choose **Show Hex in Open with** to add Hex for the file types it knows when Dawn next opens. Windows keeps the file defaults you picked. Both integrations can also be changed in Hex under Settings → Hex · Windows.
 
 Windows shortcuts created by Setup carry the app identity for the installed channel and for Dawn or Dusk. The stable install also handles `hex:` links. Uninstall removes registrations that point to that installation.
 

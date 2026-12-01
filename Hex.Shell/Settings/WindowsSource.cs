@@ -9,14 +9,14 @@ namespace Hex.Shell;
 /// <summary>
 /// The rows that put Hex into Windows itself, Open in Hex on Explorer's right click (<see cref="HexExplorerMenu"/>) and
 /// Hex's folder on the user's PATH (<see cref="HexUserPath"/>), in both modes' settings in a section of their own under
-/// the editor (<see cref="GROUP"/>), they sat at the end of its files and had nothing to do with them. They're
+/// Hex (<see cref="GROUP"/>), they sat at the end of the editor's files and had nothing to do with them. They're
 /// nothing in the settings file, what they say is whether the registry has them, so a Hex that moved or a second copy
 /// never shows a tick that isn't true. Off Windows there are no rows at all.
 /// </summary>
 public sealed class WindowsSource : ISettingsSource
 {
-    /// <summary>The section the rows are in, the editor's part of the window.</summary>
-    public const string GROUP = "Editor · Windows";
+    /// <summary>The section the rows are in, Hex's part of the window. It was the editor's, "editor" still finds them.</summary>
+    public const string GROUP = "Hex · Windows";
 
     private readonly RegistryKey? registrationRoot;
     private readonly string? executable;
@@ -41,8 +41,12 @@ public sealed class WindowsSource : ISettingsSource
             ("user_path", () => HexUserPath.Installed, HexUserPath.Set, "The PATH")
         ];
         Settings = [.. rows.Select(row => new UISetting(row.Key, HexText.Get($"settings_catalog.{row.Key}_title"),
-            UIFormKind.Flag, HexText.Get($"settings_catalog.{row.Key}_help"), GROUP))];
+            UIFormKind.Flag, HexText.Get($"settings_catalog.{row.Key}_help"), GROUP, Keywords: KeywordsOf(row.Key)))];
     }
+
+    // The words a row is found by besides its own, and "editor", the part the section was in
+    private static string KeywordsOf(string key) =>
+        $"{HexText.Strings.GetValueOrDefault($"settings_keywords.{key}", string.Empty)} editor".TrimStart();
 
     public string Section => SettingsSections.EDITOR;
 
