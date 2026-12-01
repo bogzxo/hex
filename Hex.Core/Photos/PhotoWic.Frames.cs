@@ -64,6 +64,9 @@ internal static unsafe partial class PhotoWic
                 disposal = Read(reader, "/grctlext/Disposal") as int? ?? 1;
                 if (Read(reader, "/grctlext/Delay") is int hundredths)
                     delay = PhotoAnimation.DelayOf(hundredths);
+                // A WebP's frame says its duration in milliseconds, in its ANMF chunk
+                else if (Read(reader, "/ANMF/FrameDuration") is int milliseconds)
+                    delay = milliseconds < PhotoAnimation.LEAST_DELAY ? PhotoAnimation.USUAL_DELAY : milliseconds;
             }
 
             if (canvas is null)

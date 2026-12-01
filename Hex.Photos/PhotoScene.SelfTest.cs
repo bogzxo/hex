@@ -3,6 +3,7 @@ using Hex.Shell;
 
 using Horizon.Graphics;
 using Horizon.Logging;
+using Horizon.UI;
 
 namespace Hex.Photos;
 
@@ -44,6 +45,59 @@ internal sealed partial class PhotoScene
         return folder;
     }
 
+    /// <summary>
+    /// A two-frame GIF (red, then blue, a tenth of a second each, looping) in a folder of its own beside the pictures,
+    /// written by hand: every frame one colour, its LZW codes three bits wide with a clear code before the table would grow.
+    /// </summary>
+    internal static string MakeAnimatedGif(string under)
+    {
+        string folder = Path.Combine(under, "moving");
+        Directory.CreateDirectory(folder);
+        const int side = 16;
+        using var gif = new MemoryStream();
+        gif.Write("GIF89a"u8);
+        gif.Write([side, 0, side, 0, 0xF1, 0, 0]); // screen, a global table of four colours
+        gif.Write([255, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0]);
+        gif.Write([0x21, 0xFF, 11, .. "NETSCAPE2.0"u8, 3, 1, 0, 0, 0]); // loop forever
+        foreach (byte colour in (ReadOnlySpan<byte>)[0, 1])
+        {
+            gif.Write([0x21, 0xF9, 4, 0x04, 10, 0, 0, 0]); // 10 hundredths, leave it
+            gif.Write([0x2C, 0, 0, 0, 0, side, 0, side, 0, 0]);
+            gif.WriteByte(2); // LZW minimum code size
+            // Clear (4), then two pixels, clear again: the table never grows past three bits
+            var codes = new List<int>();
+            for (int pixel = 0; pixel < side * side; pixel += 2)
+                codes.AddRange([4, colour, colour]);
+            codes.Add(5);
+            var data = new List<byte>();
+            int bits = 0, used = 0;
+            foreach (int code in codes)
+            {
+                bits |= code << used;
+                used += 3;
+                while (used >= 8)
+                {
+                    data.Add((byte)bits);
+                    bits >>= 8;
+                    used -= 8;
+                }
+            }
+            if (used > 0)
+                data.Add((byte)bits);
+            for (int at = 0; at < data.Count; at += 255)
+            {
+                int count = Math.Min(255, data.Count - at);
+                gif.WriteByte((byte)count);
+                gif.Write(data.GetRange(at, count).ToArray());
+            }
+            gif.WriteByte(0);
+        }
+        gif.WriteByte(0x3B);
+        string path = Path.Combine(folder, "moving.gif");
+        File.WriteAllBytes(path, gif.ToArray());
+        return path;
+    }
+
     private void StartSelfTest()
     {
         testFolder = Path.GetDirectoryName(Path.GetFullPath(options.Picture))!;
@@ -65,7 +119,14 @@ internal sealed partial class PhotoScene
                 () => overlay.Lines[0] == "photo2.png" && overlay.Lines.Any(line => line.Contains("400 × 300", StringComparison.Ordinal))),
             new("deletes to the bin and shows the next", () => DeleteNow(folder!.Current!), () => PhotoFolder.PathComparer.Equals(shownPath, folder!.Current),
                 () => File.Exists(Path.Combine(bin, "photo2.png")) && folder!.Count == 2 && folder.Current!.EndsWith("photo3.png", StringComparison.Ordinal)),
-            new("strip and title follow", () => { }, () => true, () => strip.Count == 2 && title.Title.Contains("photo3.png", StringComparison.Ordinal))
+            new("strip and title follow", () => { }, () => true, () => strip.Count == 2 && title.Title.Contains("photo3.png", StringComparison.Ordinal)),
+            // At the last picture, the slideshow goes round to the first, full screen; Escape ends both
+            new("the slideshow goes round to the first", () => { ToggleSlideshow(); slideshowIn = 0.05f; }, () => folder!.Index == 0,
+                () => slideshowIn >= 0.0f && fullscreen && folder!.Current!.EndsWith("photo1.png", StringComparison.Ordinal)),
+            new("Escape ends the slideshow and full screen", () => Key(new UIKeyPress(Horizon.Input.Key.Escape, false, false, false, false)), () => true,
+                () => slideshowIn < 0.0f && !fullscreen),
+            new("an animated GIF plays its frames", () => Open(MakeAnimatedGif(testFolder)), () => Animating && animationFrame > 0,
+                () => animationFrames.Length == 2 && animationDelays.SequenceEqual([100, 100]) && view.Picture == animationFrames[animationFrame])
         ];
 
         var script = new HexSelfTestSteps<Step>("Photos selftest", static line =>
