@@ -335,8 +335,14 @@ internal sealed partial class DawnScene
         if (!documents.Contains(closing))
             return;
 
+        // Closing a tab that isn't the one up leaves the one up where it is. Shown to be closed, the tab next to it came up
+        // after, Tab Overview's cross on another card switched the editor to a third file
+        HexDocument shown = document;
         Show(closing);
         Close();
+        // Not while it's asking about unsaved changes, the tab asked about stays up for that
+        if (!ReferenceEquals(shown, closing) && !documents.Contains(closing) && documents.Contains(shown) && !ReferenceEquals(document, shown))
+            Show(shown);
     }
 
     /// <summary>

@@ -563,7 +563,10 @@ float4 SampleLiquidGlass(Texture2D backdrop, SamplerState linearClamp, float2 uv
         test.Settle(0.45f);
         test.Check("apple-isms: Safari Tab Overview opens with 4 distinct cards clear of the TitleBar", () =>
             IsTabOverviewOpen
-            && TabOverviewCardCount == 4
+            // The four opened, each once (csPath twice), among whatever tabs suites before this one left open
+            && TabOverviewCardCount >= 4
+            && new[] { csPath, horPath, mdPath, slangPath }.All(path =>
+                tabOverviewFiltered.Count(doc => doc.Path is { } open && PlatformPaths.Same(open, path)) == 1)
             && tabOverviewTopBar is not null
             && tabOverviewTopBar.Bounds.Max.Y <= top.Bounds.Min.Y + 1.0f);
         test.Run(() => Shot("06_safari_tab_overview"));
