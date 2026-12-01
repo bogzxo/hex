@@ -198,7 +198,7 @@ internal sealed partial class DawnScene
         if (terminalPanel is not null)
         {
             terminalPanel.PaneRadius = flush || square ? 0.0f : MathF.Min(TERMINAL_RADIUS, innerRadius);
-            if (AcrylicLook || terminalPanel.Palette.Background.W == 0.95f)
+            if (AcrylicLook || terminalPanel.Palette.Background.W is >= 0.95f and < 1.0f)
                 DressTerminalBackdrop(terminalPanel, acrylic);
         }
 
@@ -239,6 +239,9 @@ internal sealed partial class DawnScene
         foreach (WindowPanel up in chrome.Root.Children.OfType<WindowPanel>())
             DressWindow(up);
 
+        // What is see-through over the window's own Acrylic, as opaque as the fade of focus has it now
+        DressGlassFallback();
+
         // Only rebuild the file tree and inspector when the skin, theme or palette colours changed; dragging glass or
         // motion sliders calls DressChrome every tick without changing any tree item colour.
         int palette = HashCode.Combine(skin.TextColor, skin.DimTextColor, skin.AccentColor, skin.PanelColor, skin.FieldColor);
@@ -268,14 +271,57 @@ internal sealed partial class DawnScene
         window.Glass = Glassy ? Hex.Shell.HexGlass.Window(PopupGlass) : compositor.PopupGlass;
     }
 
-    private static void DressTerminalBackdrop(TerminalPanel panel, bool acrylic)
+    private void DressTerminalBackdrop(TerminalPanel panel, bool acrylic)
     {
-        float alpha = acrylic ? 0.95f : 1.0f;
+        // Over the glass a touch see-through, as opaque as the focus fade has it. In hundredths, so a fade hands the
+        // terminals a new palette a handful of times rather than every frame
+        float alpha = acrylic ? MathF.Round(HexGlassFade.Solid(0.95f, frame.Fallback), 2) : 1.0f;
         if (panel.Palette.Background.W == alpha)
             return;
 
         panel.Palette.Background = panel.Palette.Background with { W = alpha };
         panel.ApplyPalette();
+    }
+
+    /// <summary>
+    /// The surfaces that are see-through over the window's own Acrylic, as opaque as the fade of focus has them
+    /// (<see cref="HexFrame.Fallback"/>): their own tints over the live glass at 0, at 1 the opaque look the window has
+    /// unfocused, which DressChrome gives it once the glass is off. DressChrome ends with it, and it alone is what a tick of
+    /// the fade runs, so nothing is made as it goes.
+    /// </summary>
+    private void DressGlassFallback()
+    {
+        if (compositor.Skin is not { } skin || frame?.Shape is not { } shape || statusBar is null || !HasWindowsBackdrop || !AcrylicLook)
+            return;
+
+        float fallback = frame.Fallback;
+        bool dark = skin.Palette.IsDark;
+        Vector4 card = shape.Card;
+
+        // The bars are the window, and the window under everything goes solid with them
+        top.Color = activity.Color = statusBar.Color = HexFrame.BackdropTint(shape.Window, dark, acrylicLook: true, fallback: fallback);
+        Engine.Graphics.ClearColor = HexFrame.BackdropClear(shape.Window, acrylicLook: true, fallback);
+
+        // The cards: the sides' navigation tint, the middle nearly solid already
+        Vector4 side = HexFrame.BackdropTint(card, dark, acrylicLook: true, sidebar: true, fallback: fallback);
+        left.Color = right.Color = side;
+        center.Color = card with { W = HexGlassFade.Solid(0.92f, fallback) };
+        if (noonView is not null && !OsIncreaseContrast)
+        {
+            noonFleet.Color = noonContext.Color = side;
+            noonCenter.Color = card with { W = HexGlassFade.Solid(0.94f, fallback) };
+        }
+
+        // The ground of the code (the editors on it are clear) and of a picture, the card's own in a square look
+        if (!shape.Square)
+        {
+            codeScroll.Color = skin.FieldColor with { W = HexGlassFade.Solid(0.70f, fallback) };
+            if (imageView is not null)
+                imageView.Color = codeScroll.Color;
+        }
+
+        if (terminalPanel is not null)
+            DressTerminalBackdrop(terminalPanel, acrylic: true);
     }
 
     /// <summary>Keeps the editor island's glass in sync when switching between Design canvas and code/document views.</summary>

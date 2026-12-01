@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 
 using Hex.Core;
@@ -56,6 +57,7 @@ internal sealed class HexFrame
     private static readonly Func<double> FrameRateLimit = () => Volatile.Read(ref frameCeiling);
     private bool backdropActive;
     private bool? preferHdr;
+    private readonly HexGlassFade glassFade = new();
 
     private readonly record struct AppearanceChoices(string Theme, string Mode, string Material, string Motion,
         float Speed, float CaretGlide, bool Effects, bool Glow, bool Spotlight, bool Ripples, bool Trail, bool SaveSparks,
@@ -111,6 +113,32 @@ internal sealed class HexFrame
     public bool AcrylicLook => Appearance?.Material == "acrylic" || Appearance?.BackdropTint == true;
     public bool HasWindowsBackdrop => backdropActive;
 
+    /// <summary>The shape the window was last dressed in (<see cref="Dress"/>), null before it was.</summary>
+    public HexFrameShape? Shape { get; private set; }
+
+    /// <summary>
+    /// How opaque the surfaces over the window's live Acrylic are while focus comes and goes, 0 their own see-through
+    /// tints, 1 the look the window has unfocused, see <see cref="HexGlassFade"/>. Only means anything with the backdrop on.
+    /// </summary>
+    public float Fallback => glassFade.Fallback;
+
+    /// <summary>
+    /// Every tick, before the appearance is resolved: the fade of the glass as the window's focus comes and goes, kept
+    /// drawing while it runs. True when <see cref="Fallback"/> moved, for the scene to dress its see-through surfaces again
+    /// (a change of whether the glass is on comes as a changed appearance).
+    /// </summary>
+    public bool UpdateGlassFade(WindowManager window, bool selfTest)
+    {
+        bool live = backdropActive && Appearance?.Material == "acrylic";
+        bool animate = !selfTest && Appearance is { ReducedMotion: false, AnimationSpeed: > 0.0f } &&
+            !window.IsMinimized && !window.Dormant;
+        float was = glassFade.Fallback;
+        glassFade.Update(Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency, window.IsFocused, live, animate);
+        if (glassFade.Running)
+            window.RequestSmooth();
+        return glassFade.Fallback != was;
+    }
+
     /// <summary>Resolves a new snapshot only when a choice or an environment fact changes.</summary>
     public bool ResolveAppearance(HexSettings settings, WindowManager window, bool selfTest, bool? dark,
         bool reduceTransparency, bool contrast, bool reduceMotion, string terminalTheme)
@@ -120,8 +148,9 @@ internal sealed class HexFrame
             settings.EffectSpotlight, settings.EffectRipples, settings.EffectTrail, settings.EffectSparks,
             settings.EffectTypingSparks, settings.Hdr, settings.HdrSimulate, settings.ReduceOnBattery, settings.FrameRate,
             settings.TextSmoothing);
+        // Focus as the glass's fade has it, which keeps the glass on until the surfaces over it are opaque
         var facts = new AppearanceFacts(dark, reduceTransparency, contrast, reduceMotion, WindowManager.DisplayColor,
-            window.IsFocused, WindowManager.DisplayTiming.RefreshHz, terminalTheme, !selfTest && PlatformPower.IsOnBattery,
+            glassFade.HoldsFocus, WindowManager.DisplayTiming.RefreshHz, terminalTheme, !selfTest && PlatformPower.IsOnBattery,
             !selfTest && PlatformPower.IsLowPowerMode, selfTest ? ThermalLevel.Nominal : PlatformPower.Thermal);
         var inputs = (settings, choices, facts);
         if (appearanceInputs == inputs)
@@ -155,6 +184,8 @@ internal sealed class HexFrame
             AppearanceReason.ReduceTransparency => WindowsBackdrop.Status.TransparencyDisabled,
             AppearanceReason.EnergySaver or AppearanceReason.LowPower => WindowsBackdrop.Status.EnergySaver,
             AppearanceReason.ThermalCritical or AppearanceReason.ThermalSerious => WindowsBackdrop.Status.Thermal,
+            // Hex says when an unfocused window's Acrylic goes off, once its fade has made the window opaque (FocusFromApplication)
+            AppearanceReason.Inactive => WindowsBackdrop.Status.Inactive,
             _ => WindowsBackdrop.Status.Off
         };
         return (kind, pause);
@@ -168,6 +199,7 @@ internal sealed class HexFrame
 
         var (kind, pause) = BackdropRequest(Appearance);
         WindowsBackdrop.PreferSdr = true;
+        WindowsBackdrop.FocusFromApplication = true;
         WindowsBackdrop.Request(kind, pause);
         WindowsBackdrop.Status state = WindowsBackdrop.State;
         if (state != reportedBackdrop && state is not (WindowsBackdrop.Status.WaitingForSurface or WindowsBackdrop.Status.WaitingForFrame))
@@ -207,20 +239,22 @@ internal sealed class HexFrame
     }
 
     /// <summary>A light premultiplied tint across the window, including the gaps between panels.</summary>
-    public static Vector4 BackdropClear(Vector4 window, bool acrylicLook)
+    /// <param name="fallback">How opaque the focus fade has made the surfaces over Acrylic (<see cref="Fallback"/>), the window solid at 1.</param>
+    public static Vector4 BackdropClear(Vector4 window, bool acrylicLook, float fallback = 0.0f)
     {
-        const float opacity = 0.40f;
+        float opacity = HexGlassFade.Solid(0.40f, fallback);
         return acrylicLook ? (window * opacity) with { W = opacity } : Vector4.Zero;
     }
 
     /// <summary>The accent-neutral tint over the native material for a navigation or command surface.</summary>
-    public static Vector4 BackdropTint(Vector4 surface, bool dark, bool acrylicLook, bool sidebar = false)
+    /// <param name="fallback">How opaque the focus fade has made the surfaces over Acrylic (<see cref="Fallback"/>), solid at 1.</param>
+    public static Vector4 BackdropTint(Vector4 surface, bool dark, bool acrylicLook, bool sidebar = false, float fallback = 0.0f)
     {
         // The navigation tint separates labels from windows moving underneath, even with a bright backdrop.
         float opacity = acrylicLook
             ? dark ? (sidebar ? 0.70f : 0.66f) : (sidebar ? 0.63f : 0.55f)
             : sidebar ? 0.82f : dark ? 0.72f : 0.76f;
-        return surface with { W = opacity };
+        return surface with { W = acrylicLook ? HexGlassFade.Solid(opacity, fallback) : opacity };
     }
 
     /// <summary>The lights and the sparks, in a module of their own made now, so over whatever the scene has made.</summary>
@@ -326,7 +360,7 @@ internal sealed class HexFrame
 
         // The bars are the window and nothing of their own, and the status bar has no line between it and what's over it
         Vector4 none = nativeBackdrop
-            ? BackdropTint(window, skin.Palette.IsDark, AcrylicLook)
+            ? BackdropTint(window, skin.Palette.IsDark, AcrylicLook, fallback: Fallback)
             : window with { W = 0.0f };
         foreach (StackPanel bar in bars)
         {
@@ -339,7 +373,9 @@ internal sealed class HexFrame
         statusBar.Hairline = flush;
 
         HexModeSwitch.Dress(modeToggle, skin, glassy);
-        return new HexFrameShape(square, flush, window, card);
+        var shape = new HexFrameShape(square, flush, window, card);
+        Shape = shape;
+        return shape;
     }
 
     /// <summary>The line under the title bar set for the skin and what's going, see <see cref="HexHorizon"/>. Made over <paramref name="root"/> the first time.</summary>

@@ -59,5 +59,33 @@ internal sealed partial class DuskScene
 
         if (settingsView?.Window is { } settingsWindow)
             settingsWindow.Glass = glassy ? Hex.Shell.HexGlass.Window(popupGlass) : compositor.PopupGlass;
+
+        // What is see-through over the window's own Acrylic, as opaque as the fade of focus has it now
+        DressGlassFallback();
+    }
+
+    /// <summary>
+    /// The surfaces that are see-through over the window's own Acrylic, as opaque as the fade of focus has them
+    /// (<see cref="Hex.Shell.HexFrame.Fallback"/>), Dawn's the same way (DawnScene.DressGlassFallback): their own tints at 0,
+    /// at 1 the opaque look the window has unfocused. DressChrome ends with it, and it alone is what a tick of the fade runs.
+    /// </summary>
+    private void DressGlassFallback()
+    {
+        if (compositor.Skin is not { } skin || frame?.Shape is not { } shape || !HasWindowsBackdrop || !AcrylicLook)
+            return;
+
+        float fallback = frame.Fallback;
+        Vector4 bar = Hex.Shell.HexFrame.BackdropTint(shape.Window, skin.Palette.IsDark, acrylicLook: true, fallback: fallback);
+        top.Color = statusBar.Color = bar;
+        Engine.Graphics.ClearColor = Hex.Shell.HexFrame.BackdropClear(shape.Window, acrylicLook: true, fallback);
+
+        // The panes, a touch see-through over the glass, in hundredths so a fade hands the terminals a new palette a
+        // handful of times rather than every frame
+        float paneAlpha = MathF.Round(Hex.Shell.HexGlassFade.Solid(0.95f, fallback), 2);
+        if (panel.Palette.Background.W != paneAlpha)
+        {
+            panel.Palette.Background = panel.Palette.Background with { W = paneAlpha };
+            panel.ApplyPalette();
+        }
     }
 }

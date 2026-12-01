@@ -81,12 +81,17 @@ internal sealed partial class DawnScene
         }
 
         bool systemChanged = Interlocked.Exchange(ref appearanceChanged, 0) != 0;
+
+        // The glass's fade as focus comes and goes first, it says what focus the appearance is resolved with
+        bool faded = frame.UpdateGlassFade(Engine.WindowManager, !UseLiveAppearance);
         bool changed = RefreshAppearance();
         bool backdropChanged = UpdateWindowsBackdropProbe();
         if (changed || systemChanged)
             ApplyAppearance();
         else if (backdropChanged || !frame.IsCurrent || frame.LowLatencyChanged(settings))
             ApplyEffects();
+        else if (faded)
+            DressGlassFallback();
     }
 
     private void OnPlatformAppearanceChanged()

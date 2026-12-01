@@ -49,7 +49,7 @@ public sealed class WindowsAppearanceTests
     [Theory]
     [InlineData("solstice", "acrylic", true, false, false, WindowsBackdrop.Kind.Acrylic, WindowsBackdrop.Status.Off)]
     [InlineData("fluent", "solid", true, false, false, WindowsBackdrop.Kind.None, WindowsBackdrop.Status.Off)]
-    [InlineData("solstice", "acrylic", false, false, false, WindowsBackdrop.Kind.Acrylic, WindowsBackdrop.Status.Off)]
+    [InlineData("solstice", "acrylic", false, false, false, WindowsBackdrop.Kind.Acrylic, WindowsBackdrop.Status.Inactive)]
     [InlineData("solstice", "acrylic", true, true, false, WindowsBackdrop.Kind.Acrylic, WindowsBackdrop.Status.EnergySaver)]
     [InlineData("solstice", "acrylic", true, false, true, WindowsBackdrop.Kind.Acrylic, WindowsBackdrop.Status.HighContrast)]
     public void RequestedBackdropComesFromTheResolvedMaterial(string theme, string material, bool focused, bool lowPower,

@@ -572,6 +572,77 @@ float4 SampleLiquidGlass(Texture2D backdrop, SamplerState linearClamp, float2 uv
         test.Settle(0.3f);
         test.Check("apple-isms: Safari Tab Overview closes cleanly", () => !IsTabOverviewOpen);
 
+        // A click on what's on a card (its title, its preview) is a click on the card, it switches to that tab. The filled
+        // header and body stopped the pointer, only the card's bare edge did. The close button closes and switches nothing
+        HexDocument? clickedFor = null;
+        TabOverviewCardPanel? OtherCard() => tabOverviewCards.FirstOrDefault(card => card.Document is { } doc && !ReferenceEquals(doc, document));
+        Label? TitleOf(TabOverviewCardPanel? card) => card is null ? null : Descendants(card).OfType<Label>().FirstOrDefault();
+        UIComponent? BodyOf(TabOverviewCardPanel? card) => card is null ? null : Descendants(card).OfType<TabCardSurface>().LastOrDefault();
+
+        test.Run(ShowTabOverview);
+        test.Settle(0.45f);
+        test.Run(() => clickedFor = OtherCard()?.Document);
+        test.Click(At(() => TitleOf(OtherCard())));
+        test.Settle(0.35f);
+        test.Check("apple-isms: a click on a card's title switches to its tab", () =>
+            clickedFor is not null && ReferenceEquals(document, clickedFor) && !IsTabOverviewOpen);
+
+        test.Run(ShowTabOverview);
+        test.Settle(0.45f);
+        test.Run(() => clickedFor = OtherCard()?.Document);
+        test.Click(At(() => BodyOf(OtherCard())));
+        test.Settle(0.35f);
+        test.Check("apple-isms: a click in the middle of a card's preview switches to its tab", () =>
+            clickedFor is not null && ReferenceEquals(document, clickedFor) && !IsTabOverviewOpen);
+
+        HexDocument? shownBefore = null;
+        int cardsBefore = 0;
+        test.Run(ShowTabOverview);
+        test.Settle(0.45f);
+        // A tab with nothing unsaved, closing one with changes asks first. Its card found by its document each time, the
+        // grid is made again as the tab goes
+        test.Run(() =>
+        {
+            shownBefore = document;
+            clickedFor = tabOverviewCards.Select(card => card.Document).FirstOrDefault(doc =>
+                doc is not null && !ReferenceEquals(doc, document) && !doc.Modified && !doc.CodeEdited);
+            cardsBefore = TabOverviewCardCount;
+        });
+        test.Click(At(() => tabOverviewCards.FirstOrDefault(card => ReferenceEquals(card.Document, clickedFor)) is { } card
+            ? Descendants(card).OfType<Button>().FirstOrDefault() : null));
+        test.Settle(0.35f);
+        test.Check("apple-isms: a card's close button closes its tab and switches to nothing", () =>
+        {
+            bool ok = ReferenceEquals(document, shownBefore) && clickedFor is not null && !documents.Contains(clickedFor)
+                && IsTabOverviewOpen && TabOverviewCardCount < cardsBefore;
+            if (!ok)
+                Console.WriteLine($"[Hex self-test]   close: target {clickedFor?.Name ?? "none"} still open {clickedFor is not null && documents.Contains(clickedFor)}, " +
+                    $"shown {document.Name} (was {shownBefore?.Name}), overview {IsTabOverviewOpen}, cards {cardsBefore} -> {TabOverviewCardCount}, dialog {chrome.Dialog is { IsOpen: true }}");
+            return ok;
+        });
+        test.Run(CloseTabOverview);
+        test.Settle(0.3f);
+
+        // The Agents panel's full picture: its bar under the window's title bar, where the caption took the pointer, and a
+        // press on its buttons acts
+        string picturePath = Path.Combine(Hex.Core.HexHost.ProgramFolder, HexFrame.USUAL_BACKDROP);
+        HexPictureView? FullView() => pictureFull is null ? null : Descendants(pictureFull).OfType<HexPictureView>().FirstOrDefault();
+        Button? PictureTool(string icon) => pictureFull is null ? null : Descendants(pictureFull).OfType<Button>().FirstOrDefault(button => button.Icon == icon);
+        float zoomBefore = 0.0f;
+        test.Run(() => ShowPictureFull(picturePath));
+        test.Settle(0.35f);
+        test.Run(() => zoomBefore = FullView()?.Shown ?? 0.0f);
+        test.Check("apple-isms: the full picture's bar is under the window's title bar", () =>
+            PictureTool("zoom-in") is { Module: not null } tool && top.Module is not null
+            && tool.Module.ToWorld(tool.Bounds.Max).Y <= top.Module.ToWorld(top.Bounds.Min).Y + 0.5f);
+        test.Click(At(() => PictureTool("zoom-in")));
+        test.Settle(0.35f);
+        test.Check("apple-isms: a click on the full picture's zoom in zooms it", () => FullView() is { } view && view.Shown > zoomBefore);
+        test.Click(At(() => PictureTool("close")));
+        test.Settle(0.25f);
+        test.Check("apple-isms: and its cross puts it away", () => pictureFull is null);
+        test.Run(() => pictureFull?.Parent?.Remove(pictureFull));
+
         // 7. Spotlight Inline Calculator inside Command Palette
         test.Run(() =>
         {

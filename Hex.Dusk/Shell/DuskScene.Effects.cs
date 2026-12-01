@@ -108,10 +108,14 @@ internal sealed partial class DuskScene
         if (OperatingSystem.IsMacOS() && !options.SelfTest)
             ApplyInWindowMenu();
 
+        // The glass's fade as focus comes and goes first, it says what focus the appearance is resolved with
+        bool faded = frame.UpdateGlassFade(Engine.WindowManager, options.SelfTest);
         bool changed = ResolveAppearance();
         bool backdropChanged = frame.UpdateBackdrop(options.SelfTest);
         if (changed || backdropChanged || !frame.IsCurrent || frame.LowLatencyChanged(shared) || DrawAppearanceTheme())
             ApplyEffects();
+        else if (faded)
+            DressGlassFallback();
         // Pause ambient lights and sparks while the window is unfocused or minimized so the GPU stays asleep on battery.
         // Self-tests keep effects active even if another desktop window currently holds focus.
         bool windowActive = options.SelfTest || (Engine.WindowManager.IsFocused && !Engine.WindowManager.IsMinimized);
