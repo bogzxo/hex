@@ -1,26 +1,22 @@
 using System.IO.Compression;
 using System.Text.Json.Nodes;
 
+using Hex.Core.Modules;
+
 namespace Hex.Installation;
 
 /// <summary>Stages complete replacements beside the destination, then swaps directories with rollback.</summary>
 public static class InstallTransaction
 {
-    private static readonly IReadOnlyDictionary<string, string[]> ModuleNativePatterns =
-        new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["notebooks"] = ["Hex.Notebooks.Render", "libSkiaSharp", "SkiaSharp", "Svg.Skia", "Svg.Custom", "Svg.SceneGraph", "CSharpMath", "ExCSS"]
-        };
-
     /// <summary>Whether an archive file belongs exclusively to a deselected optional module and should be omitted.</summary>
     internal static bool ShouldSkipModuleFile(string relativePath, InstallChoices choices)
     {
         string fileName = Path.GetFileName(relativePath);
-        foreach (var (moduleId, patterns) in ModuleNativePatterns)
+        foreach (HexModule module in HexModuleCatalog.BuiltIns)
         {
-            if (choices.IsModuleEnabled(moduleId))
+            if (choices.IsModuleEnabled(module.Id))
                 continue;
-            foreach (string pattern in patterns)
+            foreach (string pattern in module.OwnedNativeFiles)
             {
                 if (fileName.Contains(pattern, StringComparison.OrdinalIgnoreCase)
                     || relativePath.Contains($"modules/{pattern}", StringComparison.OrdinalIgnoreCase))
@@ -32,8 +28,9 @@ public static class InstallTransaction
 
     private static void WriteInitialModuleSettings(string stage, InstallChoices choices)
     {
-        string[] disabled = [.. InstallChoices.KnownModules.Where(id => !choices.IsModuleEnabled(id))];
-        if (disabled.Length == 0)
+        var chosen = InstallChoices.AvailableModules.Select(module => (module, enabled: choices.IsModuleEnabled(module.Id)))
+            .Where(choice => choice.enabled != choice.module.DefaultEnabled).ToArray();
+        if (chosen.Length == 0)
             return;
 
         string settingsPath = Path.Combine(stage, "settings", "settings.hor");
@@ -50,10 +47,11 @@ public static class InstallTransaction
             "let settings = {",
             "    editor: {"
         };
-        for (int i = 0; i < disabled.Length; i++)
+        for (int i = 0; i < chosen.Length; i++)
         {
-            string comma = i + 1 < disabled.Length ? "," : "";
-            lines.Add($"        module_{disabled[i]}: false{comma}");
+            var (module, enabled) = chosen[i];
+            string comma = i + 1 < chosen.Length ? "," : "";
+            lines.Add($"        {module.SettingKey}: {(enabled ? "true" : "false")}{comma}");
         }
         lines.Add("    }");
         lines.Add("};");

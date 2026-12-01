@@ -1,5 +1,7 @@
 using System.IO.Compression;
 using System.Text.Json.Nodes;
+
+using Hex.Core.Modules;
 using Hex.Installation;
 
 namespace Hex.Installer.Tests;
@@ -71,11 +73,13 @@ public sealed class InstallChoicesTests : IDisposable
     }
 
     [Fact]
-    public void ModuleChoicesRoundTripAndDefaultMissingModulesToEnabled()
+    public void ModuleChoicesRoundTripAndUseCatalogDefaults()
     {
         var defaults = new InstallChoices();
-        foreach (string id in InstallChoices.KnownModules)
-            Assert.True(defaults.IsModuleEnabled(id));
+        foreach (HexModule module in HexModuleCatalog.BuiltIns)
+            Assert.Equal(module.DefaultEnabled, defaults.IsModuleEnabled(module.Id));
+        Assert.Equal(HexModuleCatalog.BuiltIns.Where(module => module.InstallerVisible).Select(module => module.Id),
+            InstallChoices.KnownModules);
 
         var custom = new InstallChoices(Modules: new Dictionary<string, bool>
         {
@@ -88,12 +92,10 @@ public sealed class InstallChoicesTests : IDisposable
         Assert.False(parsed.IsModuleEnabled("notebooks"));
         Assert.False(parsed.IsModuleEnabled("designer"));
         Assert.False(parsed.IsModuleEnabled("photos"));
-        Assert.Contains("photos", InstallChoices.KnownModules);
-        Assert.True(parsed.IsModuleEnabled("link"));
-        Assert.True(parsed.IsModuleEnabled("local_ai"));
-        Assert.True(parsed.IsModuleEnabled("agentic"));
+        foreach (HexModule module in HexModuleCatalog.BuiltIns.Where(module => !custom.Modules!.ContainsKey(module.Id)))
+            Assert.Equal(module.DefaultEnabled, parsed.IsModuleEnabled(module.Id));
 
-        // Legacy manifest without "modules" defaults every module to enabled
+        // A legacy manifest without "modules" uses the catalog defaults.
         InstallChoices legacy = InstallChoices.FromJson(JsonNode.Parse("{\"desktop_hex\":true}"));
         Assert.Equal(new InstallChoices(), legacy);
         Assert.Throws<InvalidOperationException>(() => InstallChoices.FromJson(JsonNode.Parse("{\"modules\":{\"notebooks\":\"nope\"}}")));

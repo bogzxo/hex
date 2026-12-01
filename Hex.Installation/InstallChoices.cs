@@ -1,5 +1,7 @@
 using System.Text.Json.Nodes;
 
+using Hex.Core.Modules;
+
 namespace Hex.Installation;
 
 /// <summary>Optional integrations and feature modules. Missing fields retain the defaults used by older installer versions.</summary>
@@ -7,19 +9,23 @@ public sealed record InstallChoices(bool DesktopHex = true, bool DesktopDusk = f
     bool MenuDusk = true, bool WindowsAppPaths = true, IReadOnlyDictionary<string, bool>? Modules = null,
     bool WindowsExplorerMenu = false, bool WindowsFileTypes = false)
 {
-    /// <summary>Known optional module ids in display order.</summary>
-    public static readonly string[] KnownModules = ["link", "local_ai", "agentic", "notebooks", "designer", "photos"];
+    /// <summary>Modules offered on the installer's Customize page.</summary>
+    public static IReadOnlyList<HexModule> AvailableModules { get; } =
+        Array.AsReadOnly(HexModuleCatalog.BuiltIns.Where(module => module.InstallerVisible).ToArray());
 
-    /// <summary>Whether the named optional module is enabled (defaults to true when omitted).</summary>
+    /// <summary>Known optional module IDs in display order.</summary>
+    public static readonly string[] KnownModules = [.. AvailableModules.Select(module => module.Id)];
+
+    /// <summary>Whether the named module is enabled. Omitted choices use its catalog default.</summary>
     public bool IsModuleEnabled(string id) =>
-        Modules is null || !Modules.TryGetValue(id, out bool enabled) || enabled;
+        Modules is not null && Modules.TryGetValue(id, out bool enabled) ? enabled : HexModuleCatalog.ConfiguredDefault(id);
 
     /// <summary>Effective module map including all known modules with their resolved enabled state.</summary>
     public Dictionary<string, bool> EffectiveModules()
     {
         var map = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
-        foreach (string id in KnownModules)
-            map[id] = IsModuleEnabled(id);
+        foreach (HexModule module in AvailableModules)
+            map[module.Id] = IsModuleEnabled(module.Id);
         if (Modules is not null)
         {
             foreach (var (id, enabled) in Modules)

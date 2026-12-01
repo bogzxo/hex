@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Numerics;
+using Hex.Core.Modules;
 using Hex.Installation;
 using Horizon.Engine;
 using Horizon.Rendering;
@@ -27,7 +28,7 @@ internal sealed class InstallerScene : Scene
     private InstallChannel channel;
     private readonly WindowPanel optionsWindow;
     private readonly ToggleButton desktopHex, desktopDusk, applicationMenu, menuDusk, windowsAppPaths, windowsExplorerMenu, windowsFileTypes;
-    private readonly ToggleButton moduleLink, moduleLocalAi, moduleAgentic, moduleNotebooks, moduleDesigner, modulePhotos;
+    private readonly Dictionary<string, ToggleButton> moduleToggles = new(StringComparer.OrdinalIgnoreCase);
     private InstallChoices choices;
     private string installRoot;
     private Task<string?>? folderPick;
@@ -61,12 +62,14 @@ internal sealed class InstallerScene : Scene
         windowsAppPaths = preferences.Get<ToggleButton>("windows_app_paths");
         windowsExplorerMenu = preferences.Get<ToggleButton>("windows_explorer_menu");
         windowsFileTypes = preferences.Get<ToggleButton>("windows_file_types");
-        moduleLink = preferences.Get<ToggleButton>("module_link");
-        moduleLocalAi = preferences.Get<ToggleButton>("module_local_ai");
-        moduleAgentic = preferences.Get<ToggleButton>("module_agentic");
-        moduleNotebooks = preferences.Get<ToggleButton>("module_notebooks");
-        moduleDesigner = preferences.Get<ToggleButton>("module_designer");
-        modulePhotos = preferences.Get<ToggleButton>("module_photos");
+        var moduleOptions = preferences.Get<StackPanel>("options_modules");
+        foreach (HexModule moduleOption in InstallChoices.AvailableModules)
+        {
+            var toggle = preferences.Instantiate("module_option.hor", moduleOptions).Get<ToggleButton>("module_option");
+            toggle.Label = $"@installer.modules.{moduleOption.Id}";
+            toggle.Tooltip = $"@installer.modules.{moduleOption.Id}_help";
+            moduleToggles.Add(moduleOption.Id, toggle);
+        }
         applicationMenu.Label = InstallText.Get(OperatingSystem.IsWindows() ? "integration.menu_windows" : "integration.menu_linux");
         menuDusk.Label = InstallText.Get(OperatingSystem.IsWindows() ? "integration.menu_dusk_windows" : "integration.menu_dusk");
         desktopDusk.Visible = applicationMenu.Visible = menuDusk.Visible = !OperatingSystem.IsMacOS();
@@ -74,15 +77,9 @@ internal sealed class InstallerScene : Scene
         preferences.Get<Button>("options_cancel").OnPressed = optionsWindow.Close;
         preferences.Get<Button>("options_apply").OnPressed = () =>
         {
-            var modules = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["link"] = moduleLink.State,
-                ["local_ai"] = moduleLocalAi.State,
-                ["agentic"] = moduleAgentic.State,
-                ["notebooks"] = moduleNotebooks.State,
-                ["designer"] = moduleDesigner.State,
-                ["photos"] = modulePhotos.State
-            };
+            Dictionary<string, bool> modules = choices.EffectiveModules();
+            foreach (var (id, toggle) in moduleToggles)
+                modules[id] = toggle.State;
             choices = new(desktopHex.State, desktopDusk.State, applicationMenu.State, menuDusk.State, windowsAppPaths.State, modules,
                 windowsExplorerMenu.State, windowsFileTypes.State);
             optionsWindow.Close();
@@ -313,12 +310,8 @@ internal sealed class InstallerScene : Scene
         windowsAppPaths.State = choices.WindowsAppPaths;
         windowsExplorerMenu.State = choices.WindowsExplorerMenu;
         windowsFileTypes.State = choices.WindowsFileTypes;
-        moduleLink.State = choices.IsModuleEnabled("link");
-        moduleLocalAi.State = choices.IsModuleEnabled("local_ai");
-        moduleAgentic.State = choices.IsModuleEnabled("agentic");
-        moduleNotebooks.State = choices.IsModuleEnabled("notebooks");
-        moduleDesigner.State = choices.IsModuleEnabled("designer");
-        modulePhotos.State = choices.IsModuleEnabled("photos");
+        foreach (var (id, toggle) in moduleToggles)
+            toggle.State = choices.IsModuleEnabled(id);
         optionsWindow.Visible = true;
         optionsWindow.OnClosed = () => primary.Enabled = !busy;
         ui.Focus = desktopHex;

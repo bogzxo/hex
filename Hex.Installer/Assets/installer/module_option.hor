@@ -1,0 +1,3 @@
+// One optional module in Customize. InstallerScene supplies the label, help and choice.
+#define layout
+let module_option = compositor.toggle({ size: vec(296, 28), lbl_scale: 0.135 });

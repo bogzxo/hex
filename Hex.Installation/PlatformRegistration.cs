@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.Versioning;
 using System.Security;
+using Hex.Platform;
 using Hex.Shell;
 using Microsoft.Win32;
 
@@ -97,8 +98,8 @@ public static class PlatformRegistration
         // the person registers it from Hex Photos' settings row, Windows lets only them make it the default anyway
         if (!choices.IsModuleEnabled("photos"))
         {
-            HexPhotoTypes.Set(Registry.CurrentUser, exe, channel == InstallChannel.Dev, enabled: false);
-            HexFileTypes.NotifyShell();
+            HexShellRegistration.Set(Registry.CurrentUser, HexAssociationSpecs.Photos(exe, channel == InstallChannel.Dev), enabled: false);
+            HexShellRegistration.NotifyShell();
         }
         if (choices.WindowsAppPaths)
         {
@@ -135,21 +136,21 @@ public static class PlatformRegistration
         if ((previousExplorer ?? 0) != explorer)
         {
             HexExplorerMenu.Set(Registry.CurrentUser, exe, HexExplorerMenu.Verb(dev), InstallText.Get("integration.explorer_verb"), explorer != 0);
-            HexFileTypes.NotifyShell();
+            HexShellRegistration.NotifyShell();
         }
         int fileTypes = choices.WindowsFileTypes ? 1 : 0;
         if ((previousFileTypes ?? 0) != fileTypes)
             integration.SetValue(FileTypesPending, fileTypes);
         else if (integration.GetValue(FileTypesPending) is null &&
-            HexFileTypes.Installed(Registry.CurrentUser, exe, HexFileTypes.ProgId(dev), HexFileTypes.Name(dev)))
+            HexShellRegistration.Installed(Registry.CurrentUser, HexAssociationSpecs.Editor(exe, dev)))
             integration.SetValue(FileTypesPending, 1);
         integration.SetValue(ExplorerPreference, explorer);
         integration.SetValue(FileTypesPreference, fileTypes);
 
         if (!dev)
         {
-            HexFileTypes.SetProtocol(Registry.CurrentUser, exe, enabled: true);
-            HexFileTypes.NotifyShell();
+            HexShellRegistration.SetEditorProtocol(Registry.CurrentUser, exe, enabled: true);
+            HexShellRegistration.NotifyShell();
         }
     }
 
@@ -160,18 +161,18 @@ public static class PlatformRegistration
             if (key?.GetValue("InstallLocation") is not string installed || !installed.Equals(root, StringComparison.OrdinalIgnoreCase)) return;
         string exe = Path.Combine(root, InstallPaths.Executable);
         bool dev = channel == InstallChannel.Dev;
-        HexFileTypes.Set(Registry.CurrentUser, exe, HexFileTypes.ProgId(dev), HexFileTypes.Name(dev), !dev, enabled: false);
+        HexShellRegistration.Set(Registry.CurrentUser, HexAssociationSpecs.Editor(exe, dev), enabled: false);
         // Hex Photos' picture registration goes with it, what it wrote and nothing else
-        HexPhotoTypes.Set(Registry.CurrentUser, exe, dev, enabled: false);
+        HexShellRegistration.Set(Registry.CurrentUser, HexAssociationSpecs.Photos(exe, dev), enabled: false);
         HexExplorerMenu.Set(Registry.CurrentUser, exe, HexExplorerMenu.Verb(dev), "", enabled: false);
         if (dev)
             HexExplorerMenu.Set(Registry.CurrentUser, exe, HexExplorerMenu.Verb(dev: false), "", enabled: false);
         else
-            HexFileTypes.SetProtocol(Registry.CurrentUser, exe, enabled: false);
+            HexShellRegistration.SetEditorProtocol(Registry.CurrentUser, exe, enabled: false);
         string icon = Path.Combine(root, "Assets", InstallationIcon(channel));
         RemoveToastIdentity(Registry.CurrentUser, icon, InstalledAppId(dev, dusk: false));
         RemoveToastIdentity(Registry.CurrentUser, icon, InstalledAppId(dev, dusk: true));
-        HexFileTypes.NotifyShell();
+        HexShellRegistration.NotifyShell();
         RemoveAppPath(root, channel);
         string programs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), InstallChannels.Names(channel).Name);
         string suffix = channel == InstallChannel.Dev ? " Dev" : "";
@@ -190,7 +191,8 @@ public static class PlatformRegistration
             Registry.CurrentUser.DeleteSubKeyTree(AppKey(channel), false);
     }
 
-    internal static string InstalledAppId(bool dev, bool dusk) => HexAppId.ForMode(dusk, dev ? "Dev" : "");
+    internal static string InstalledAppId(bool dev, bool dusk) =>
+        (dusk ? HexAppIdentity.Dusk : HexAppIdentity.Dawn).AppIdFor(dev ? "Dev" : "");
 
     /// <summary>Applies a pending installer choice using the running Hex's language list.</summary>
     [SupportedOSPlatform("windows")]
@@ -205,10 +207,10 @@ public static class PlatformRegistration
             key.GetValue("InstallLocation") is not string installed || !installed.Equals(root, StringComparison.OrdinalIgnoreCase))
             return;
         bool dev = channel == InstallChannel.Dev;
-        HexFileTypes.Set(Registry.CurrentUser, exe, HexFileTypes.ProgId(dev), HexFileTypes.Name(dev), !dev,
+        HexShellRegistration.Set(Registry.CurrentUser, HexAssociationSpecs.Editor(exe, dev),
             enabled: pending != 0, extensions: pending != 0 ? extensions() : null);
         key.DeleteValue(FileTypesPending, throwOnMissingValue: false);
-        HexFileTypes.NotifyShell();
+        HexShellRegistration.NotifyShell();
     }
 
     [SupportedOSPlatform("windows")]
