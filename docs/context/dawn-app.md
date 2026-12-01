@@ -92,6 +92,22 @@ Env: `HEX_PROFILE=<ms>` writes slow ticks and per-step cost (`Shell/HexProfiler.
 
 ## 5. Command system
 
+### Module contributions
+
+A module can implement `IDawnModuleContribution` in its feature's Dawn code. In `Register(DawnModuleUi ui)`, add commands and submenus to the existing command groups. Use `ExplorerItems` for file and folder context menus and `DocumentItems` for tab menus. Register `OnEnabled` or `OnDisabled` to react to live changes. Dawn removes the hooks when its scene closes.
+
+Dawn gives built-in contributions their existing command positions. Photos registers its palette command in File · Open, its Explorer item next to Open, and its Windows registration cleanup on disable. Notebooks registers the New Notebook command, Notebook menu and keyboard bindings at the same point as before. Export, rendering, the kernel and the notebook view remain in the notebook feature. Designer, Link, Local AI and Agentic keep their existing integration, including Agentic and Noon's lazy startup.
+
+Code supplying an additional module can register its definition and contribution at application startup:
+
+```csharp
+HexModuleCatalog.Register(ExamplesModule.Definition);
+DawnModuleContributions.Register(ExamplesModule.Id, static () => new ExamplesContribution());
+```
+
+Dawn snapshots additional contributions when constructing a window. They append after the built-in contributions, in registration order. Registering one after a window has built its menus takes effect in the next Dawn window. Commands and context items are visible while their module is enabled. A retained command or an exact command request for a registered live module gives the module-off notice when the module is disabled. Disabled restart-only modules skip contribution construction.
+
+
 Defined in **Horizon.UI** (`horizon/Horizon.UI/Components/Popups/UICommands.cs`), one instance `DawnScene.commands` (also `DawnContext.Commands`).
 
 - **Declare menus** once in `DeclareMenus` (`Shell/DawnScene.Menus.cs:122`): `commands.Declare("File", "new","save",...)` for File, Edit, Selection, Layout, Notebook, View, Go, Run, Test, Terminal, Git, Help. Args after the title are **groups** (rule-separated). `DeclareSubmenu("File/new","scratch",title,icon,groups...)` makes a flyout. `ShowMenuWhen(title, Func<bool>)` hides a menu conditionally. No menu may list more than 20 rows (self test enforces); extras go in submenus or `PaletteOnly`.

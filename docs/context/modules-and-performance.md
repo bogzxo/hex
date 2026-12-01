@@ -2,32 +2,25 @@
 
 Token-efficient map for coding agents working on Hex's optional module architecture (`Hex.Core/Modules/`), NativeAOT shared module DLLs (`Hex.Notebooks.Render`), and performance-critical paths across Dawn, Agentic/Noon, and Horizon.
 
-## 1. Optional Module Architecture (`Hex.Core/Modules/`)
+## 1. Optional Module Architecture
+
+See [Write a Hex module](module-platform.md) for the declaration, settings and runtime APIs.
 
 | Type | File | Role |
 |---|---|---|
-| `HexModuleId` | `Hex.Core/Modules/HexModuleId.cs` | Stable string IDs (`link`, `local_ai`, `agentic`, `notebooks`, `designer`, `photos`) — string-backed so future modules register without changing core enums or schemas. |
-| `HexModuleDescriptor` | `Hex.Core/Modules/HexModuleId.cs` | Record describing `Id`, `SettingKey` (`module_*`), `TitleKey`, `HelpKey`, `DefaultEnabled`, `RestartRequired`, `NativeLibrary`, `NativeFilePatterns`. `RestartRequired` is what `HexModules.NeedsRestart` goes by: only such a module shows Restart required and counts in `ModulesRestartPanel`. Link, Local AI, Agentic, Notebooks and Designer are restart-only today (Dawn builds them at start); Photos is live (`HexModules.SetEnabled` on its toggle and on a settings reload). |
-| `HexModuleCatalog` | `Hex.Core/Modules/HexModuleId.cs` | Thread-safe registry (`All`, `Find(id)`, `Register(descriptor)`). First-party modules are pre-registered here. |
-| `IHexModuleHost` | `Hex.Core/Modules/HexModuleId.cs` | Simulation-thread lifecycle interface (`Id`, `IsActive`, `Activate()`, `Deactivate()`, `Tick(dt)`). |
-| `HexModules` | `Hex.Core/Modules/HexModules.cs` | Runtime gate (`--no-module <csv>`, `ApplyArguments`, `ForceOff`, `SetEnabled`, `IsEnabled`, `IsInstalled`) and host registry (`RegisterHost`, `ReconcileHosts`, `TickActiveHosts`). |
-| `HexNativeModule` | `Hex.Core/Modules/HexNativeModule.cs` | Cross-platform NativeAOT shared library loader (`ExistsOnDisk`, `FindOnDisk`, `TryLoad`, `TryGetExport`, `CandidateFileNames`). Searches `<ProgramFolder>/modules/` then beside exe. |
+| `HexModule`, `HexModuleCatalog` | `Hex.Platform/` | Engine-free definitions and ordered catalog shared by the editor, viewer and installer. IDs are stable strings. |
+| `ModuleSetting` | `Hex.Platform/ModuleSetting.cs` | Typed settings and button links. Core uses the declarations to build HIDL table rows and Shell uses them to build the window. |
+| `HexModules`, `IHexModuleHost` | `Hex.Core/Modules/` | Runtime gate, restart policy, lazy hosts and simulation-thread live hooks. |
+| `HexSettingsFollower` | `Hex.Core/Settings/HexSettingsFollower.cs` | Delivers debounced settings changes in Photos and Dusk. Dawn layers workspace settings and validates editor saves through its settings file path. |
+| `HexNativeModule` | `Hex.Core/Modules/HexNativeModule.cs` | Cross-platform NativeAOT shared library loader. Searches `<ProgramFolder>/modules/` then beside the executable. |
 
 ### Key invariants
-- **Zero-alloc hot path**: `HexModules.IsEnabled(id)` allocates **0 bytes** (enforced by `HexPerfBudgetTests.Module_gate_hot_path_allocates_nothing`).
-- **Back-compat with `--no-ai`**: `HexAi.Off` automatically forces `HexModuleId.Agentic` and `HexModuleId.LocalAi` off inside `HexModules.IsEnabled(...)`.
-- **MCP split & cold `--no-module` startup**: Disabling `module_agentic` (or `--no-ai`) turns off the Agents panel, Noon, agent ticks, agent extensions, and `AgentsOnly` MCP tools (`hex_agent_*`, `hex_ask`, `hex_harness_stats`, `hex_show_image`, `hex_plan_*`), while core editor/code/harness MCP tools remain available whenever `mcp_server` is enabled (`DawnScene.Mcp.cs`, `DawnScene.McpWorkbench.cs:McpToolList`). `EnsureAgentsPanel()` and `ApplyAgenticModule()` defer building the Agents panel and agentic subsystem until `module_agentic` is actually enabled, so cold `--no-module` launches pay zero UI/allocation cost for disabled modules.
-- **Lazy native loading**: `HexModules.IsInstalled` checks disk presence via `HexNativeModule.ExistsOnDisk` without loading the DLL into the process.
 
-### Recipe: Add a new optional module
-1. **Register descriptor**: Add a constant to `HexModuleId` and a `HexModuleDescriptor` entry to `HexModuleCatalog.Registered` (`Hex.Core/Modules/HexModuleId.cs`). Include `NativeLibrary` and `NativeFilePatterns` if it ships a separate native DLL.
-2. **Settings**: Add the `module_<id>` boolean field + `Flag("module_<id>", ...)` row in `Hex.Core/Settings/HexSettings*.cs`, expose it in `Hex.Shell/Settings/EditorSettingsCatalog.cs` (section `MODULES`, "Hex · Modules"; the module's own rows go in a `Hex · <Module>` section after it, as `PHOTOS` is kept for Photos, or in the part it belongs to), add `modules.<id>_title` and `modules.<id>_help` in `Hex.Dawn/Assets/hex/localisation/en-gb.hor`, and sync it to `HexModules.SetEnabled(...)` in `DawnScene.Settings.cs`.
-3. **Runtime gate & host**: Gate UI creation, commands, and ticks with `HexModules.IsEnabled(HexModuleId.<Id>)`. For modules with live toggle support (`RestartRequired: false`), implement `IHexModuleHost` and register it with `HexModules.RegisterHost(...)` so `ReconcileHosts()` deactivates and releases timers/watchers/caches on toggle-off.
-4. **Optional NativeAOT shared DLL** (if decoupling heavy third-party dependencies):
-   - Create a separate NativeAOT class library (`<PublishAot>true</PublishAot>`, `NativeLib=Shared`) exporting C-ABI `[UnmanagedCallersOnly(EntryPoint = "...")]` functions.
-   - Place the built `.dll`/`.dylib`/`.so` in `<ProgramFolder>/modules/`.
-   - Load lazily in Hex via `HexNativeModule.TryLoad("<LibName>")` and `TryGetExport(...)` only when `HexModules.IsEnabled(...)` is true.
-5. **Installer**: `HexModuleDescriptor.OwnedNativeFiles` drives installer file filtering so deselected modules omit their native binaries from the install.
+- `HexModules.IsEnabled(id)` allocates zero bytes. `HexPerfBudgetTests.Module_gate_hot_path_allocates_nothing` covers this.
+- `--no-module` overrides configured state. `--no-ai` forces Agentic and Local AI off. Disabling Agentic leaves the core editor and MCP tools available while deferring Agentic resources and commands.
+- Link, Local AI, Agentic, Notebooks and Designer take configuration on restart. Photos follows its configured switch live.
+- `HexModules.IsInstalled` checks on disk through `HexNativeModule.ExistsOnDisk`. Libraries load lazily through `HexNativeModule.TryLoad`.
+- Built-in settings rows keep their order in the HIDL file. Additional registered definitions append their rows. The settings goldens cover defaults, validation and ordering.
 
 ## 2. `Hex.Notebooks.Render` C-ABI Contract
 
@@ -44,7 +37,7 @@ Heavy notebook rendering dependencies (`SkiaSharp`, `Svg.Skia`, `CSharpMath`, `E
 |---|---|---|
 | Main simulation tick | `Hex.Dawn/Shell/DawnScene.cs:UpdateState` | Runs `workTicks`, `lateTicks`, `panelTicks`, status bar, dirty-gated `FitChrome` (`ChromeFitKey`), `DawnScene.Tabs.cs` reused breadcrumbs. |
 | Tick registration | `Hex.Dawn/Shell/DawnScene.cs:DeclareTicks` | Delegates built once in `HexTicks` (`Hex.Dawn/Context/HexTicks.cs`); supports `HexTicks.Weighing` for idle allocation profiling. |
-| File watcher debounce | `Hex.Core/Settings/HexFileWatch.cs:TakeSettled` (Dawn's settings and workspace files, Hex Photos following the settings) | Uses `WindowManager.RequestTickIn(remaining)` while settling (never `RequestFrames()`). |
+| File watcher debounce | `Hex.Core/Settings/HexFileWatch.cs:TakeSettled` (Dawn settings and workspace files, and the shared Photos/Dusk follower) | Uses `WindowManager.RequestTickIn(remaining)` while settling (never `RequestFrames()`). |
 | Lazy view/window builders | `Hex.Dawn/Noon/DawnScene.Noon.cs:EnsureNoon`, `Hex.Dawn/Shell/DawnScene.cs:SyncDesignerStage`, `Hex.Dawn/Agents/DawnScene.AgentsPanel.cs:EnsureAgentsPanel` / `ApplyAgenticModule`, `Hex.Dawn/LocalAi/DawnScene.LocalAiWindow*.cs` | `EnsureAgentsPanel()` / `ApplyAgenticModule()` keep `--no-module` startups cold; `EnsureNoon()` builds Agentic's 3-column UI lazily on first show/warm; `SyncDesignerStage` keeps the 2nd `UICompositor` (`stage`) disabled (`Enabled = false`) while editing code so it costs 0 update/layout/paint work. |
 | Render-thread backdrop loading | `Hex.Dawn/Code/DawnScene.Backdrop.cs`, `Hex.Dusk/Shell/DuskScene.Backdrop.cs` | Loads backdrop textures on the render thread under `WindowManager.Exclusive` without blocking simulation or violating GPU thread ownership. |
 | Indexed file & span queries | `Hex.Core/Harness/HexIndexedFile.cs`, `Hex.Core/Search/HexSearch*.cs`, `Hex.Core/Outline/HexOutline*.cs`, `Hex.Core/Harness/HexCodeIndex*.cs` | `HexIndexedFile` uses a weak `string[]` line cache so idle memory reclaims cleanly; `HexSearch`, `HexOutline`, and `HexCodeIndex` scan via spans to avoid per-line allocations. |
