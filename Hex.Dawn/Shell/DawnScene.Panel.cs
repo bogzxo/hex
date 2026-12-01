@@ -244,6 +244,11 @@ internal sealed partial class DawnScene
 
         // Asked for by name (a task's output, the problems, the terminal), it's opened as well as turned to the page
         CollapsePanel(false);
+
+        // Open now rather than at the next tick's UpdatePanel: the keyboard put in the page straight after (F6, Ctrl+`)
+        // was taken back as the page was still folded away, and nothing had it
+        if (panelFolded || !panelFoldSettled)
+            FoldPanel(false);
         bottom.Select(page);
     }
 
