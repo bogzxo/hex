@@ -258,12 +258,6 @@ internal sealed partial class DawnScene
                 plainPage.Visible = false;
         }
 
-        // Over the code, which goes back into the panel after it whenever the editors are placed again
-        if (plain && plainPage is not null && codeScroll.Children[^1] != plainPage)
-        {
-            codeScroll.Remove(plainPage);
-            codeScroll.Add(plainPage);
-        }
         foreach (WelcomeSizing sizing in welcomeSizes)
             sizing.Fit(compositor.Skin);
 
@@ -278,8 +272,8 @@ internal sealed partial class DawnScene
         UILayout made = layout.Instantiate(WELCOME_LAYOUT, into);
         Panel page = made.Get<Panel>("welcome");
 
-        // The card's own colour, the middle of the window it sits in. Its own near black was a slab in the navy
-        if (compositor.Skin is { } skin)
+        // The canvas needs its own fill. The plain welcome takes its background from the code panel, including on acrylic.
+        if (into == canvas && compositor.Skin is { } skin)
             page.Color = skin.PanelColor with { W = 1.0f };
 
         var newLayout = made.Get<Button>("new_layout");
