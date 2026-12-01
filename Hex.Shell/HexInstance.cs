@@ -18,7 +18,10 @@ public sealed partial class HexInstance : IDisposable
     private readonly Action? woken;
 
     /// <summary>The pipe a mode listens on, the user's name in it so two people on one machine don't meet.</summary>
-    public static string PipeOf(HexMode mode) => $"hex-{mode.ToString().ToLowerInvariant()}-{Environment.UserName.ToLowerInvariant()}";
+    public static string PipeOf(HexMode mode) =>
+        mode == HexMode.Dusk && Environment.GetEnvironmentVariable("HEX_DUSK_PIPE") is { Length: > 0 } named
+            ? named
+            : $"hex-{mode.ToString().ToLowerInvariant()}-{Environment.UserName.ToLowerInvariant()}";
 
     /// <summary>Says a line to the one of a mode that is running, false when none is listening. Lets it come to the front.</summary>
     public static bool Tell(HexMode mode, string line) => Tell(PipeOf(mode), line);

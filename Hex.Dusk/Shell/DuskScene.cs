@@ -126,6 +126,7 @@ internal sealed partial class DuskScene : Scene
         BuildMenus();
         BuildModes();
         BuildEffects();
+        StartFollowingEditorSettings();
 
         Hex.Shell.HexModes.OnClose(Hex.Shell.HexMode.Dusk, () => closeConfirmed || panel.Tabs.Count <= 1 || AskToClose());
 
@@ -176,13 +177,6 @@ internal sealed partial class DuskScene : Scene
         if (options.Run is { Length: > 0 } run)
             tab.Views.FirstOrDefault()?.SendWhenReady(run + "\r");
         host.Raise("on_start");
-    }
-
-    private void StartInstance()
-    {
-        // the self test leaves the pipe to the Dusk somebody has open
-        if (!options.SelfTest)
-            instance = new Hex.Shell.HexInstance(Hex.Shell.HexMode.Dusk, Engine.WindowManager.Wake);
     }
 
     // The skin the terminals' colours were last taken from, the compositor swaps its skin a tick after it is asked to
@@ -274,6 +268,7 @@ internal sealed partial class DuskScene : Scene
         if (!Engine.WindowManager.IsMinimized && compositor.Skin is { } worn && !top.Bounds.IsEmpty)
             frame.UpdateHorizon(chrome.Root, worn, top.Bounds.Height, chrome.Root.Bounds.Width, Hex.Shell.HexHorizonState.Idle, null, Glassy);
         host.Update(dt);
+        editorSettingsFollow?.Tick();
         UpdateWorkActivity();
         UpdateSession(dt);
 
@@ -295,6 +290,7 @@ internal sealed partial class DuskScene : Scene
     protected override void DisposeOther()
     {
         DisposeWorkActivity();
+        editorSettingsFollow?.Dispose();
         DisposeAppearance();
         instance?.Dispose();
         host.Dispose();

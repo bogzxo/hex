@@ -243,7 +243,7 @@ internal sealed partial class DawnScene
     /// (it has the pipe) and never a self test. File, Exit quits for real.
     /// </summary>
     private bool PersistentProcess => DawnResident.Possible && Remote.Owned && !options.SelfTest &&
-        (settings.PersistentProcess || System.Environment.GetEnvironmentVariable("HEX_PERSISTENT") == "1");
+        HexResident.WantsToStay(settings.PersistentProcess, System.Environment.GetEnvironmentVariable("HEX_PERSISTENT"));
 
     // File, Exit asked, Hex quits for real whatever PersistentProcess says
     private volatile bool quitting;

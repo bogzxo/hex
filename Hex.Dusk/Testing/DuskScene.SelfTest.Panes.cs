@@ -213,10 +213,10 @@ internal sealed partial class DuskScene
         else
         {
             test.Check("there's no key for everywhere of Hex's own here, the desktop's is", () => Engine.WindowManager.RegisterHotKey("Ctrl+Alt+Shift+F11") < 0);
-            test.Run(() => TakeInstanceLine("toggle"));
+            test.Run(() => TakeToggleLine("toggle"));
             test.WaitFor(() => Engine.WindowManager.IsDropped, 2.0f);
             test.Check("hex --dusk --toggle drops it down", () => Engine.WindowManager.IsDropped);
-            test.Run(() => TakeInstanceLine("toggle"));
+            test.Run(() => TakeToggleLine("toggle"));
             test.WaitFor(() => !Engine.WindowManager.IsDropped, 2.0f);
             test.Check("and takes it back up", () => !Engine.WindowManager.IsDropped);
         }

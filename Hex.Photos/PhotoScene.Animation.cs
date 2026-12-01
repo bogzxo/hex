@@ -71,7 +71,7 @@ internal sealed partial class PhotoScene
             StopAnimation();
             return;
         }
-        if (!Animating || asleep || falling || view.Dragging)
+        if (!Animating || Asleep || FallingAsleep || view.Dragging)
             return;
 
         animationElapsed += dt * 1000.0;

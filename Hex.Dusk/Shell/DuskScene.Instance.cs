@@ -1,34 +1,38 @@
+using Hex.Shell;
+
 using Horizon.UI.Components;
 
 namespace Hex.Dusk;
 
-// One Dusk at a time. Another start of it (Hex.exe --dusk, from a shell, from Explorer's Open in terminal, a task of
-// Dawn's that runs in Dusk) tells this one through Hex.Shell's HexInstance, "tab|folder|profile|command line", and
-// leaves, and the folder opens here as a tab with the command line typed into it, the window brought to the front.
+// Another start sends its folder, profile, and command line, or toggles Dusk's drop-down window.
 internal sealed partial class DuskScene
 {
-    private Hex.Shell.HexInstance? instance;
+    private HexResident? instance;
 
-    private void UpdateInstance()
+    private void StartInstance()
     {
-        while (instance is not null && instance.TryTake(out string line))
-            TakeInstanceLine(line);
+        // The self-test leaves the pipe to the Dusk somebody has open.
+        if (options.SelfTest)
+            return;
+
+        instance = new HexResident(HexInstance.PipeOf(HexMode.Dusk), Engine.WindowManager.Wake);
+        instance.OnVerb("tab", TakeTabLine);
+        instance.OnVerb("toggle", TakeToggleLine);
+        instance.Start();
     }
 
-    /// <summary>What another start of Dusk said, "tab|folder|profile|command line" or "toggle" (the drop down, hex --dusk --toggle).</summary>
-    private void TakeInstanceLine(string line)
+    private void UpdateInstance() => instance?.Tick(0.0f);
+
+    private void TakeToggleLine(string line)
     {
-        // Four at most, the command line last keeps the bars it has (a pipe)
-        string[] parts = line.Split('|', 4);
-        if (parts is ["toggle"])
-        {
+        if (line == "toggle")
             ToggleQuake();
-            return;
-        }
+    }
 
-        if (parts is not ["tab", ..])
-            return;
-
+    private void TakeTabLine(string line)
+    {
+        // At most four parts. The command line keeps its own pipe operators.
+        string[] parts = line.Split('|', 4);
         string? folder = parts.Length > 1 && Directory.Exists(parts[1]) ? parts[1] : null;
         TerminalProfile? profile = parts.Length > 2 && parts[2].Length > 0 ? host.ProfileCalled(parts[2]) : null;
         TerminalTab tab = panel.NewTab(profile ?? host.UsualProfile, folder);

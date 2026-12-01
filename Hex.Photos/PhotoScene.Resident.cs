@@ -1,11 +1,7 @@
-using System.Collections.Concurrent;
-using System.IO.Pipes;
-
 using Hex.Core;
 using Hex.Core.Photos;
 using Hex.Shell;
 
-using Horizon.Engine;
 using Horizon.Logging;
 
 namespace Hex.Photos;
@@ -17,98 +13,52 @@ namespace Hex.Photos;
 // sleeps and it leaves. Only the Hex Photos that has the pipe sleeps, one started with --window closes for real.
 internal sealed partial class PhotoScene
 {
-    // How long a sleep waits for the textures to be freed on the thread that draws before it sleeps anyway
+    // Let the render thread retire the textures before suspending presentation.
     private const float SLEEP_WAIT = 1.0f;
 
-    private readonly ConcurrentQueue<string> heard = new();
-    private readonly CancellationTokenSource listening = new();
-    private volatile bool pipeOwned, persistent, quitting, sleepAsked;
-    private bool asleep, falling, bringPending;
-    private float fallingFor;
+    private HexResident? resident;
+    private bool bringPending;
 
-    /// <summary>Whether Hex Photos is asleep, its window hidden and nothing on it.</summary>
-    internal bool Asleep => asleep;
+    internal bool Asleep => resident?.Asleep == true;
+    private bool FallingAsleep => resident?.FallingAsleep == true;
 
-    // The setting, or HEX_PERSISTENT=1 the way Dawn takes it, for trying a Hex that stays running without changing it
-    private bool StaysRunning => Stays(settings.PersistentProcess, settings.ModulePhotos, System.Environment.GetEnvironmentVariable("HEX_PERSISTENT"));
-
-    /// <summary>
-    /// Whether Hex Photos sleeps rather than leaves when its window closes: Hex stays running (the setting, or
-    /// HEX_PERSISTENT=1) and the Photos module is on. The module switched off, an asleep one leaves at once and a shown one
-    /// leaves as its window closes, so no new picture comes to it after.
-    /// </summary>
     internal static bool Stays(bool persistentProcess, bool modulePhotos, string? persistentVariable) =>
-        modulePhotos && (persistentProcess || persistentVariable == "1");
+        modulePhotos && HexResident.WantsToStay(persistentProcess, persistentVariable);
 
     private void StartResident()
     {
-        persistent = StaysRunning;
-        if (options.SelfTest || !HexHost.Pipes)
+        resident = new HexResident(Engine.WindowManager, PhotoLaunch.Pipe,
+            new HexResidentPolicy(DropResidentResources, () => gpu is { Retiring: 0 }, SLEEP_WAIT,
+                () => Log.Info("[Photos] Asleep until the next picture."),
+                moduleEnabled => Log.Info(moduleEnabled ? "[Photos] Hex no longer stays running, leaving." : "[Photos] The Photos module is off, leaving.")),
+            "Hex Photos pipe");
+        resident.OnVerb("photo", ReceivePicture);
+        resident.OnVerb(PhotoLaunch.SHOW, ReceiveShow);
+        resident.ApplySettings(settings.PersistentProcess, settings.ModulePhotos);
+        if (!options.SelfTest && HexHost.Pipes)
+            resident.Start();
+    }
+
+    private void ReceivePicture(string line)
+    {
+        if (PhotoLaunch.PictureOf(line) is not { } picture)
             return;
 
-        new Thread(() => HexInstance.Serve(PhotoLaunch.Pipe, line =>
-        {
-            heard.Enqueue(line);
-            GameEngine.Instance?.WindowManager.Wake();
-        }, listening.Token, () => pipeOwned = true, PipeOptions.Asynchronous))
-        { IsBackground = true, Name = "Hex Photos pipe" }.Start();
-
-        Engine.WindowManager.CloseRequested = MayClose;
+        resident!.Resume();
+        Open(picture);
+        bringPending = true;
     }
 
-    // On the window's thread: the x sleeps when Hex stays running and this is the Hex Photos others find
-    private bool MayClose()
+    private void ReceiveShow(string line)
     {
-        if (quitting || !pipeOwned || !persistent)
-            return true;
-        sleepAsked = true;
-        GameEngine.Instance?.WindowManager.Wake();
-        return false;
+        if (line == PhotoLaunch.SHOW && !Asleep)
+            Engine.WindowManager.BringToFront();
     }
 
-    private void UpdateResident(float dt)
+    private void UpdateResident(float dt) => resident?.Tick(dt);
+
+    private void DropResidentResources()
     {
-        while (heard.TryDequeue(out string? line))
-        {
-            if (PhotoLaunch.PictureOf(line) is { } picture)
-            {
-                Wake();
-                Open(picture);
-                bringPending = true;
-            }
-            else if (line == PhotoLaunch.SHOW && !asleep)
-            {
-                Engine.WindowManager.BringToFront();
-            }
-        }
-
-        if (sleepAsked)
-        {
-            sleepAsked = false;
-            FallAsleep();
-        }
-
-        if (falling)
-        {
-            fallingFor += dt;
-            if (gpu is { Retiring: 0 } || fallingFor >= SLEEP_WAIT)
-            {
-                falling = false;
-                asleep = true;
-                Log.Info("[Photos] Asleep until the next picture.");
-                Engine.WindowManager.Sleep();
-            }
-            else
-            {
-                Engine.WindowManager.RequestTickIn(1.0f / 60.0f);
-            }
-        }
-    }
-
-    /// <summary>The window away and everything of the pictures let go of, then sleep once the textures are freed.</summary>
-    private void FallAsleep()
-    {
-        Engine.WindowManager.Hide();
         StopSlideshow();
         StopAnimation();
         framesTried.Clear();
@@ -129,18 +79,7 @@ internal sealed partial class PhotoScene
         held.Clear();
         nudge = 0.0f;
         view.VisualOffset = default;
-        falling = true;
-        fallingFor = 0.0f;
         bringPending = false;
-    }
-
-    private void Wake()
-    {
-        falling = false;
-        if (!asleep)
-            return;
-        asleep = false;
-        Engine.WindowManager.Resume();
     }
 
     /// <summary>The window in front once the picture asked for is on it (a woken Hex Photos shows nothing before that).</summary>
@@ -152,10 +91,8 @@ internal sealed partial class PhotoScene
         Engine.WindowManager.BringToFront();
     }
 
-    /// <summary>The settings read again: persistent_process turned off while asleep, and Hex Photos leaves.</summary>
     private void SettingsChanged(HexSettings was)
     {
-        persistent = StaysRunning;
         if (was.PhotosFilmstrip != settings.PhotosFilmstrip)
         {
             PlaceChrome();
@@ -166,16 +103,10 @@ internal sealed partial class PhotoScene
             infoShown = settings.PhotosInfo;
             infoFor = null;
         }
-        if (!persistent && (asleep || falling))
-        {
-            Log.Info(settings.ModulePhotos ? "[Photos] Hex no longer stays running, leaving." : "[Photos] The Photos module is off, leaving.");
-            quitting = true;
-            Wake();
-            Engine.WindowManager.Close();
-        }
+        resident?.ApplySettings(settings.PersistentProcess, settings.ModulePhotos);
     }
 
-    // --exit: leaves this long after the first picture is shown, for timing a start
+    // --exit leaves half a second after the first picture is shown, for timing a start.
     private float exitIn = -1.0f;
 
     private void UpdateExit(float dt)
@@ -189,15 +120,16 @@ internal sealed partial class PhotoScene
             return;
         }
         exitIn = -1.0f;
-        quitting = true;
-        Engine.WindowManager.Close();
+        QuitResident();
     }
+
+    private void QuitResident() => resident!.Quit();
 
     /// <summary>Everything let go of as the program ends: the pipe, the decodes, the textures' hook.</summary>
     internal void Stop()
     {
-        listening.Cancel();
-        settingsWatch.Dispose();
+        resident?.Dispose();
+        settingsFollow?.Dispose();
         StopExtras();
         StopLook();
         loader.Clear();
