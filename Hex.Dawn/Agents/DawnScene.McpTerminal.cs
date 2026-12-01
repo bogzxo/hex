@@ -45,6 +45,10 @@ internal sealed partial class DawnScene
         return terminalPanel.Tabs.FirstOrDefault(tab => tab.Title.Contains(named, StringComparison.OrdinalIgnoreCase));
     }
 
+    // A tab with a shell of the machine's going in it, what a marked command line can be run in
+    private static bool IsShellTab(TerminalTab tab) =>
+        tab.Profile is null or { Kind: TerminalProfileKind.Shell } && tab.FocusedView?.Process is { IsRunning: true };
+
     private string McpTabLine(TerminalTab tab) =>
         $"{terminalPanel.IndexOf(tab) + 1}. {tab.Title}{(tab == terminalPanel.Current ? " (current)" : string.Empty)}  {tab.Profile?.Name ?? "shell"}, {(tab.FocusedView?.Process is { IsRunning: true } ? "running" : "ended")}";
 
@@ -271,6 +275,16 @@ internal sealed partial class DawnScene
         }
 
         TerminalTab? tab = privateRoot is null ? McpTab(arguments.String("tab")) : OpenTerminalTab(null, privateRoot);
+
+        // No tab named, the current one only when it's a shell. The console (HIDL) or a program's tab never echoes the
+        // marker, and the call waited out its whole timeout. Another shell tab then, or one opened behind the scenes
+        if (privateRoot is null && arguments.String("tab") is not { Length: > 0 } && tab is not null && !IsShellTab(tab))
+        {
+            tab = terminalPanel.Tabs.FirstOrDefault(IsShellTab) ?? OpenTerminalTab(null, TerminalFolder());
+            long shellBy = System.Environment.TickCount64 + 15_000;
+            while (System.Environment.TickCount64 < shellBy && tab.FocusedView?.Process is not { IsRunning: true })
+                yield return null;
+        }
         if (privateRoot is not null)
         {
             long giveUp = System.Environment.TickCount64 + 15_000;

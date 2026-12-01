@@ -160,8 +160,14 @@ internal sealed partial class DawnScene
         });
         Ask("hex_terminal_run", new JsonObject { ["command"] = "echo quiet-run-7c2", ["timeout"] = 20.0 }, 30.0f);
         test.Check("mcp: an agent's hex_terminal_run runs in a shell behind the scenes, the panel left shut and the keyboard where it was", () =>
-            !HexMcpTestClient.Failed(answer) && Answered().Contains("quiet-run-7c2", StringComparison.Ordinal)
-            && !PanelOpen && compositor.Focus == focusBefore && terminalPanel.Tabs.Count >= Math.Max(1, tabsBefore));
+        {
+            bool ok = !HexMcpTestClient.Failed(answer) && Answered().Contains("quiet-run-7c2", StringComparison.Ordinal)
+                && !PanelOpen && compositor.Focus == focusBefore && terminalPanel.Tabs.Count >= Math.Max(1, tabsBefore);
+            if (!ok)
+                Console.WriteLine($"[Hex self-test]   quiet run: failed {HexMcpTestClient.Failed(answer)} open {PanelOpen} focus {compositor.Focus?.GetType().Name ?? "none"} " +
+                    $"(was {focusBefore?.GetType().Name ?? "none"}) tabs {tabsBefore} -> {terminalPanel.Tabs.Count}\n{Answered()}");
+            return ok;
+        });
         Ask("hex_terminal", new JsonObject { ["action"] = "new" }, 20.0f);
         test.Check("mcp: and a tab it opens is opened behind the one that's up, nothing brought up", () =>
             !HexMcpTestClient.Failed(answer) && !PanelOpen && compositor.Focus == focusBefore);
