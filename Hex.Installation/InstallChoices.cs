@@ -9,6 +9,8 @@ public sealed record InstallChoices(bool DesktopHex = true, bool DesktopDusk = f
     bool MenuDusk = true, bool WindowsAppPaths = true, IReadOnlyDictionary<string, bool>? Modules = null,
     bool WindowsExplorerMenu = false, bool WindowsFileTypes = false)
 {
+    private static readonly HexModuleGraph ModuleGraph = new(HexModuleCatalog.BuiltIns);
+
     /// <summary>Modules offered on the installer's Customize page.</summary>
     public static IReadOnlyList<HexModule> AvailableModules { get; } =
         Array.AsReadOnly(HexModuleCatalog.BuiltIns.Where(module => module.InstallerVisible).ToArray());
@@ -16,9 +18,25 @@ public sealed record InstallChoices(bool DesktopHex = true, bool DesktopDusk = f
     /// <summary>Known optional module IDs in display order.</summary>
     public static readonly string[] KnownModules = [.. AvailableModules.Select(module => module.Id)];
 
-    /// <summary>Whether the named module is enabled. Omitted choices use its catalog default.</summary>
-    public bool IsModuleEnabled(string id) =>
+    private bool IsModuleConfigured(string id) =>
         Modules is not null && Modules.TryGetValue(id, out bool enabled) ? enabled : HexModuleCatalog.ConfiguredDefault(id);
+
+    /// <summary>Whether the module and every required module are selected.</summary>
+    public bool IsModuleEnabled(string id) =>
+        ModuleGraph.Find(id) is null ? IsModuleConfigured(id) : ModuleGraph.IsActive(id, IsModuleConfigured);
+
+    /// <summary>Updates a checkbox and all affected module choices.</summary>
+    public InstallChoices WithModule(string id, bool enabled, out IReadOnlyList<HexModuleChange> changes)
+    {
+        changes = ModuleGraph.Plan(id, enabled, IsModuleEnabled) ?? [];
+        if (changes.Count == 0)
+            return this;
+
+        var modules = EffectiveModules();
+        foreach (var (module, selected) in changes)
+            modules[module.Id] = selected;
+        return this with { Modules = modules };
+    }
 
     /// <summary>Effective module map including all known modules with their resolved enabled state.</summary>
     public Dictionary<string, bool> EffectiveModules()
@@ -29,7 +47,7 @@ public sealed record InstallChoices(bool DesktopHex = true, bool DesktopDusk = f
         if (Modules is not null)
         {
             foreach (var (id, enabled) in Modules)
-                map[id] = enabled;
+                map[id] = ModuleGraph.Find(id) is null ? enabled : IsModuleEnabled(id);
         }
         return map;
     }

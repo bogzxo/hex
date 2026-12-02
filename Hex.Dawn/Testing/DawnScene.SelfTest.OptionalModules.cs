@@ -6,7 +6,7 @@ using Horizon.UI.Components;
 
 namespace Hex.Dawn;
 
-// Optional modules in Hex · Modules: all 6 built-in modules registered and enabled by default,
+// Optional modules in Hex · Modules: built-in modules registered and enabled by default,
 // surfaced in Settings, lazy Designer stage disabled while editing code, restart-only toggling with
 // "Restart required" row notes, themed Restart Hex button (both in the Modules panel and top scope bar),
 // clicking a boolean row itself to toggle, and clean state restoration.
@@ -43,7 +43,7 @@ internal sealed partial class DawnScene
         test.Check("modules: no pending restart notice or restart button before any module toggle changes", () =>
             !ModuleRestartButtonVisible
             && ModulesRestartPanel is { HasPending: false }
-            && allKeys.All(key => SettingsPage?.NoteShown(key) is null));
+            && allKeys.Where(key => key != "module_notebooks").All(key => SettingsPage?.NoteShown(key) is null));
 
         test.Run(() => SettingsPage!.Find("@id:module_agentic"));
         test.Wait();
@@ -84,7 +84,8 @@ internal sealed partial class DawnScene
             SettingsPage is { } page
             && page.NoteShown("module_agentic") == restartLabel
             && page.NoteShown("module_designer") == restartLabel
-            && page.NoteShown("module_notebooks") == restartLabel
+            && page.NoteShown("module_notebooks") == Said("modules.needs", ("names", "Graphics"))
+            && page.StatusShown("module_notebooks") == restartLabel
             && page.NoteShown("module_link") is null
             && ModuleRestartButtonVisible
             && ModulesRestartPanel is { PendingCount: 3, RestartButton.Visible: true });
@@ -136,7 +137,7 @@ internal sealed partial class DawnScene
         test.Wait();
         test.Check("modules: toggling modules back to session state clears Restart required and hides Restart buttons", () =>
             SettingsPage is { } page
-            && allKeys.All(key => page.NoteShown(key) is null)
+            && allKeys.Where(key => key != "module_notebooks").All(key => page.NoteShown(key) is null)
             && !ModuleRestartButtonVisible
             && ModulesRestartPanel is { PendingCount: 0, RestartButton.Visible: false });
 
@@ -172,7 +173,39 @@ internal sealed partial class DawnScene
         test.Run(() => SettingsPage!.Enter("module_photos", Values.Bool(photosWas)));
         test.Wait();
 
-        // 9. Restore editor state cleanly
+        // 9. Requirements are offered on enable and dependent disables need confirmation.
+        test.Run(() => SettingsPage!.Find("@id:module_graphics"));
+        test.Wait();
+        test.Check("modules: Graphics names Notebooks as a dependent", () =>
+            SettingsPage?.StatusShown("module_graphics") == Said("modules.needed_by", ("names", "Notebooks")));
+        test.Run(() => SettingsPage!.Enter("module_graphics", Values.Bool(false)));
+        test.Wait();
+        test.Check("modules: turning off Graphics asks before changing either switch", () =>
+            chrome.Dialog?.Buttons.Any(button => button.Label == Said("modules.disable_dependents_confirm")) == true
+            && settings.ModuleEnabled(HexModuleId.Graphics) && settings.ModuleNotebooks);
+        test.Run(() => chrome.Dialog?.Cancel());
+        test.Wait();
+        test.Check("modules: cancelling keeps both switches on", () =>
+            settings.ModuleEnabled(HexModuleId.Graphics) && settings.ModuleNotebooks);
+        test.Run(() => SettingsPage!.Enter("module_graphics", Values.Bool(false)));
+        test.Wait();
+        test.Run(() => chrome.Dialog?.Buttons.FirstOrDefault(button =>
+            button.Label == Said("modules.disable_dependents_confirm"))?.OnPressed?.Invoke());
+        test.Wait();
+        test.Check("modules: confirmed disable cascades and both changes wait for restart", () =>
+            !settings.ModuleEnabled(HexModuleId.Graphics) && !settings.ModuleNotebooks
+            && HexModules.IsEnabled(HexModuleId.Graphics) && HexModules.IsEnabled(HexModuleId.Notebooks)
+            && ModulesRestartPanel is { PendingCount: 2 });
+        test.Run(() => SettingsPage!.Find("@id:module_notebooks"));
+        test.Wait();
+        test.Run(() => SettingsPage!.Enter("module_notebooks", Values.Bool(true)));
+        test.Wait();
+        test.Check("modules: turning on Notebooks enables Graphics and describes the cascade", () =>
+            settings.ModuleEnabled(HexModuleId.Graphics) && settings.ModuleNotebooks
+            && SettingsPage?.StatusShown("module_notebooks") == Said("modules.also_on", ("names", "Graphics"))
+            && !ModuleRestartButtonVisible);
+
+        // 10. Restore editor state cleanly
         test.Run(() =>
         {
             CloseSettings();

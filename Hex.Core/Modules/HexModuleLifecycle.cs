@@ -5,19 +5,18 @@ public static partial class HexModules
     private static readonly Dictionary<string, Action> EnabledHooks = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Dictionary<string, Action> DisabledHooks = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Registers an action for a configured live enable on the simulation thread.</summary>
+    /// <summary>Registers an action for an effective enable on the simulation thread.</summary>
     public static IDisposable OnEnabled(string id, Action action, bool runForCurrentState = false) =>
         OnConfigured(id, action, enabled: true, runForCurrentState);
 
-    /// <summary>Registers an action for a configured live disable on the simulation thread.</summary>
+    /// <summary>Registers an action for an effective disable on the simulation thread.</summary>
     public static IDisposable OnDisabled(string id, Action action, bool runForCurrentState = false) =>
         OnConfigured(id, action, enabled: false, runForCurrentState);
 
     private static IDisposable OnConfigured(string id, Action action, bool enabled, bool runForCurrentState)
     {
         ArgumentNullException.ThrowIfNull(action);
-        bool configured = EnabledMap.GetValueOrDefault(id, HexModuleCatalog.ConfiguredDefault(id));
-        if (runForCurrentState && configured == enabled)
+        if (runForCurrentState && IsEnabled(id) == enabled)
             action();
 
         var hooks = enabled ? EnabledHooks : DisabledHooks;
@@ -50,30 +49,26 @@ public static partial class HexModules
     /// <summary>Applies a changed live preference. Restart-only modules keep their startup state.</summary>
     internal static void ApplyConfiguredTransition(HexModule module, bool previous, bool current)
     {
-        if (module.RestartRequired || previous == current)
-            return;
-
-        SetEnabled(module.Id, current);
-        Action? action;
-        lock (HostsLock)
-            action = (current ? EnabledHooks : DisabledHooks).GetValueOrDefault(module.Id);
-
-        ReconcileHosts();
-        if (current && IsEnabled(module.Id))
-        {
-            foreach (IHexModuleHost host in hostSnapshot)
-                if (host is DeferredHost { WasCreated: true } && HostMatches(host, module.Id))
-                    host.Activate();
-        }
-
-        action?.Invoke();
+        if (previous != current)
+            ApplyModuleChoices([new(module, current)]);
     }
 
     internal static void ApplyLiveSettings(HexSettings previous, HexSettings current)
     {
+        List<HexModuleChange>? changes = null;
         foreach (HexModule module in HexModuleCatalog.Definitions)
-            if (!module.RestartRequired)
-                ApplyConfiguredTransition(module, previous.ModuleEnabled(module.Id), current.ModuleEnabled(module.Id));
+        {
+            bool want = current.ModuleEnabled(module.Id);
+            if (previous.ModuleEnabled(module.Id) != want || IsConfigured(module.Id) != want
+                || !module.RestartRequired && SessionSelected(module.Id) != want)
+                (changes ??= []).Add(new(module, want));
+        }
+
+        if (changes is not null)
+        {
+            ApplyModuleChoices(changes);
+            ReportDependencyProblems();
+        }
     }
 
     /// <summary>Registers a factory. The host is first created when the feature asks to activate it.</summary>

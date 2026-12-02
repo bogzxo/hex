@@ -11,7 +11,8 @@ public static class HexModuleCatalog
         AgenticModule.Definition,
         NotebooksModule.Definition,
         DesignerModule.Definition,
-        PhotosModule.Definition
+        PhotosModule.Definition,
+        GraphicsModule.Definition
     ];
     /// <summary>The definitions shipped with Hex, in persisted settings order.</summary>
     public static IReadOnlyList<HexModule> BuiltIns { get; } = Array.AsReadOnly(FirstParty);
@@ -21,6 +22,9 @@ public static class HexModuleCatalog
 
     /// <summary>All registered modules, including legacy runtime descriptors.</summary>
     public static IReadOnlyList<HexModuleDescriptor> All => snapshot.All;
+
+    /// <summary>Dependencies and their validation results for the current catalog.</summary>
+    public static HexModuleGraph Graph => snapshot.Graph;
 
     /// <summary>Definitions that provide settings, built-in modules followed by runtime additions.</summary>
     public static IReadOnlyList<HexModule> Definitions => snapshot.Definitions;
@@ -100,6 +104,7 @@ public static class HexModuleCatalog
 
     private sealed class CatalogSnapshot(HexModuleDescriptor[] entries)
     {
+        public HexModuleGraph Graph { get; } = new(entries);
         public HexModuleDescriptor[] Entries { get; } = entries;
         public IReadOnlyList<HexModuleDescriptor> All { get; } = Array.AsReadOnly(entries);
         public IReadOnlyList<HexModule> Definitions { get; } = SettingsDefinitions(entries);

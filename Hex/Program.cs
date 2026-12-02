@@ -227,7 +227,7 @@ internal static partial class Program
           --view <design|code|table>  which view a file comes up in
           --face <dawn|noon>       start in the editor or in Agentic, the agents' face (the one the workspace was left in otherwise)
           --no-ai                  this run without any of the agents, No AI whatever the settings say
-          --no-module <id[,...]>   disable optional modules for this run (link, local_ai, agentic, notebooks, designer)
+          --no-module <id[,...]>   disable optional modules and their dependents for this run (alias: --disable-module)
           --link                   Hex Link on for this run whatever the settings say, this Hex linked to the ones it paired with
           --link-port <n>          the port Link listens on for this run, the link_port setting's otherwise
           --workspace <folder>     where layouts go when nobody says otherwise

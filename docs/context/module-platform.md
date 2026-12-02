@@ -29,9 +29,17 @@ Definitions supply localisation keys. Put module copy in Dawn's `modules.<id>_ti
 
 Register extra definitions through `HexModuleCatalog.Register(new HexModule(...))` before opening the settings window or loading the settings file. Registered definitions append persisted and visible rows after the built-in rows. Reopen an already-open window to see new rows. Use stable, unique setting keys. Legacy descriptors still register for runtime gating.
 
+## Dependencies
+
+Declare `requires: [GraphicsModule.Id]` on a definition. Keep dependencies in metadata and gate feature code with `HexModules.IsEnabled(id)`. A configured switch is available separately through `HexModules.IsConfigured(id)` or `settings.ModuleEnabled(id)`. Graphics owns the shared SVG and maths renderer. Notebooks depends on Graphics. Both take effect after a restart.
+
+`HexModuleCatalog.Graph.TopologicalOrder` puts requirements before their dependents. The catalog records missing IDs and cycles in `Graph.Issues`. Invalid definitions remain visible in Hex · Modules and stay inactive. Runtime registration rebuilds and validates the graph, so registering a missing requirement can make a definition eligible.
+
+Settings enable requirements automatically. Turning a requirement off asks you to confirm which dependent switches will also turn off. For `hex_settings_set`, use `cascade: true` to confirm a dependent disable. The installer updates its checkboxes together and keeps shared files while any selected module needs them. `--no-module` and its `--disable-module` alias apply for one process. They and `--no-ai` also block dependents.
+
 ## Runtime
 
-Attach behavior where its dependencies live, using `HexModules.OnEnabled` and `OnDisabled` on the simulation thread. The returned registration is disposable. Live preference transitions run the hooks. Pass `runForCurrentState: true` if a hook needs the already configured state. Restart-required modules use the state loaded at startup. Runtime checks respect `--no-module` and the existing `--no-ai` policy.
+Attach behavior where its dependencies live, using `HexModules.OnEnabled` and `OnDisabled` on the simulation thread. The returned registration is disposable. Effective transitions run enable hooks in dependency order and disable hooks in reverse order. Pass `runForCurrentState: true` if a hook needs the active state at registration. Restart-required modules use the state loaded at startup. Runtime checks respect `--no-module` and the existing `--no-ai` policy.
 
 Call `HexModules.RegisterHost(id, factory)` to make a host available. The feature calls `ActivateHost(id)` when first needed, and the factory runs only if the module is enabled. Dawn ticks active hosts on the simulation thread. A live disable releases the host through its lifecycle contract.
 

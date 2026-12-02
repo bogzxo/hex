@@ -143,9 +143,6 @@ internal sealed partial class DawnScene
         });
     }
 
-    private bool ModuleKeyPendingRestart(string key) => HexModuleCatalog.FindSettingKey(key) is { } module
-        && HexModules.NeedsRestart(module.Id, settings.ModuleEnabled(module.Id));
-
     /// <summary>
     /// What a row says after its key about the other scope or a pending restart. On User a setting the workspace overrides
     /// says so, the value in effect isn't the one shown. On Workspace a setting the folder leaves alone that the user has
@@ -153,8 +150,6 @@ internal sealed partial class DawnScene
     /// </summary>
     private string? ScopeNote(string key)
     {
-        if (ModuleKeyPendingRestart(key))
-            return Said("settings_page.restart_required");
         if (!HexSettings.IsWorkspaceKey(key) || settings.WorkspacePath is null)
             return null;
         if (!InWorkspaceScope)
@@ -165,8 +160,6 @@ internal sealed partial class DawnScene
     // What the note says when the pointer rests on it, the value the other scope has or why a restart is needed
     private string? ScopeNoteTip(string key)
     {
-        if (ModuleKeyPendingRestart(key))
-            return Said("settings_page.restart_required_tip");
         if (ScopeNote(key) is null)
             return null;
         if (!InWorkspaceScope)

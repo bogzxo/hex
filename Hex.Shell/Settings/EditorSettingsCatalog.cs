@@ -558,7 +558,7 @@ public static class EditorSettingsCatalog
     private static string ModuleHelp(HexModule module, string helpKey)
     {
         string help = GetModuleText(helpKey, module.HelpKey);
-        if (!HexModules.IsInstalled(module.Id))
+        if (HexModuleCatalog.Graph.IsActive(module.Id, static _ => true) && !HexModules.IsInstalled(module.Id))
             help = $"{help} {HexText.Get("settings_catalog.module_not_installed_hint")}";
         return help;
     }

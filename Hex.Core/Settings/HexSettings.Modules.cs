@@ -20,6 +20,12 @@ internal sealed partial class HexSettings
     /// <summary>Changes the user-only preference. The runtime applies it according to restart policy.</summary>
     public void SetModuleEnabled(string id, bool enabled) => SetModuleEnabled(id, enabled, HexModuleCatalog.ConfiguredDefault(id));
 
+    internal void ApplyModuleChoices(IReadOnlyList<HexModuleChange> changes)
+    {
+        foreach (var (module, enabled) in changes)
+            SetModuleEnabled(module.Id, enabled);
+    }
+
     private bool ModuleEnabled(HexModuleDescriptor module) =>
         moduleFlags?.GetValueOrDefault(module.Id, module.DefaultEnabled) ?? module.DefaultEnabled;
 
@@ -87,9 +93,5 @@ internal sealed partial class HexSettings
     private static IEnumerable<HexSettingRow> AllModuleRows(HexModule module) => ModuleValueRows(module).Prepend(ModuleFlagRow(module));
 
     /// <summary>Applies the configured module flags at startup.</summary>
-    public void ApplyModules()
-    {
-        foreach (HexModule module in HexModuleCatalog.Definitions)
-            HexModules.SetEnabled(module.Id, ModuleEnabled(module));
-    }
+    public void ApplyModules() => HexModules.InitializeSettings(this);
 }

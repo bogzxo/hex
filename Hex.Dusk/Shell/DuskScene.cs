@@ -123,6 +123,7 @@ internal sealed partial class DuskScene : Scene
         host.Blocked = () => chrome.Dialog is not null;
         host.Start();
         host.Watch();
+        InitializeModuleSettings();
         BuildMenus();
         BuildModes();
         BuildEffects();

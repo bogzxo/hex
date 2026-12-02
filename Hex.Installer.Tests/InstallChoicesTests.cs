@@ -102,6 +102,27 @@ public sealed class InstallChoicesTests : IDisposable
     }
 
     [Fact]
+    public void GraphicsAndNotebooksCheckboxesCascadeAndKeepSharedFiles()
+    {
+        const string renderer = "modules/Hex.Notebooks.Render.dll";
+        var defaults = new InstallChoices();
+        InstallChoices withoutNotebooks = defaults.WithModule(HexModuleId.Notebooks, false, out _);
+        Assert.True(withoutNotebooks.IsModuleEnabled(HexModuleId.Graphics));
+        Assert.False(InstallTransaction.ShouldSkipModuleFile(renderer, withoutNotebooks));
+
+        InstallChoices off = defaults.WithModule(HexModuleId.Graphics, false, out var disabled);
+        Assert.Equal([HexModuleId.Notebooks, HexModuleId.Graphics], disabled.Select(change => change.Module.Id));
+        Assert.False(off.IsModuleEnabled(HexModuleId.Notebooks));
+        Assert.True(InstallTransaction.ShouldSkipModuleFile(renderer, off));
+
+        InstallChoices on = off.WithModule(HexModuleId.Notebooks, true, out var enabled);
+        Assert.Equal([HexModuleId.Graphics, HexModuleId.Notebooks], enabled.Select(change => change.Module.Id));
+        Assert.True(on.IsModuleEnabled(HexModuleId.Graphics));
+        Assert.True(on.IsModuleEnabled(HexModuleId.Notebooks));
+        Assert.False(InstallTransaction.ShouldSkipModuleFile("modules/Hex.Notebooks.Render/ExCSS.dll", on));
+    }
+
+    [Fact]
     public void PrepareSkipsDeselectedModuleNativeFilesAndWritesFreshSettingsWithoutClobberingExisting()
     {
         string root = Path.Combine(folder, "hex-mod"), stage = root + ".stage", zip = Path.Combine(folder, "mod-release.zip");
@@ -121,12 +142,12 @@ public sealed class InstallChoicesTests : IDisposable
             }
         }
 
-        var withoutNotebooks = new InstallChoices(Modules: new Dictionary<string, bool>
+        var withoutGraphics = new InstallChoices(Modules: new Dictionary<string, bool>
         {
-            ["notebooks"] = false,
+            ["graphics"] = false,
             ["link"] = false
         });
-        InstallTransaction.Prepare(zip, stage, root, "2.9.0", choices: withoutNotebooks);
+        InstallTransaction.Prepare(zip, stage, root, "2.9.0", choices: withoutGraphics);
         InstallTransaction.Commit(stage, root, () => { });
 
         Assert.True(File.Exists(Path.Combine(root, "Assets", "core.dat")));
@@ -137,12 +158,13 @@ public sealed class InstallChoicesTests : IDisposable
         Assert.True(File.Exists(settingsFile));
         string settingsText = File.ReadAllText(settingsFile);
         Assert.Contains("module_notebooks: false", settingsText);
+        Assert.Contains("module_graphics: false", settingsText);
         Assert.Contains("module_link: false", settingsText);
         Assert.DoesNotContain("module_designer", settingsText);
 
         // Existing user settings.hor must never be overwritten on update
         File.WriteAllText(settingsFile, "// user custom settings");
-        InstallTransaction.Prepare(zip, stage, root, "2.9.1", choices: withoutNotebooks);
+        InstallTransaction.Prepare(zip, stage, root, "2.9.1", choices: withoutGraphics);
         InstallTransaction.Commit(stage, root, () => { });
         Assert.Equal("// user custom settings", File.ReadAllText(settingsFile));
     }

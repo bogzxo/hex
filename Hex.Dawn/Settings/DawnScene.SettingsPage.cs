@@ -102,6 +102,7 @@ internal sealed partial class DawnScene
         settingsView.AddTitleAction("keyboard", Said("settings_window.keyboard"), OpenKeysWindow);
         settingsPanels.Clear();
         AddScopeBar(settingsView);
+        moduleSettings.Configure(settingsView.Page, () => settings);
         chrome.Root.Add(settingsView.Window);
         foreach (var added in settingSources)
         {
@@ -666,11 +667,9 @@ internal sealed partial class DawnScene
                     hex.NoAiChanged();
                     break;
                 case (_, BooleanValue moduleFlag) when HexModuleCatalog.FindSettingKey(key) is { } module:
-                    bool previous = settings.ModuleEnabled(module.Id);
-                    settings.SetModuleEnabled(module.Id, moduleFlag.Value);
-                    HexModules.ApplyConfiguredTransition(module, previous, moduleFlag.Value);
-                    hex.RefreshModuleRestartUi();
-                    break;
+                    hex.moduleSettings.Change(hex.chrome, module, moduleFlag.Value, () => hex.settings,
+                        hex.ApplyModuleSettings, hex.RefreshModuleRestartUi);
+                    return;
                 case ("backdrop", BooleanValue on):
                     settings.BackdropOn = on.Value;
                     hex.ApplyBackdrop();

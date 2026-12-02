@@ -5,12 +5,13 @@ public sealed record HexModule : HexModuleDescriptor
 {
     public HexModule(string id, bool defaultEnabled = true, bool restartRequired = true,
         bool installerVisible = true, string? nativeLibrary = null, string[]? ownedFilePatterns = null,
-        IReadOnlyList<ModuleSetting>? settings = null)
+        IReadOnlyList<ModuleSetting>? settings = null, IReadOnlyList<string>? requires = null)
         : base(id, $"module_{id}", $"modules.{id}_title", $"modules.{id}_help",
             defaultEnabled, restartRequired, nativeLibrary, ownedFilePatterns)
     {
         InstallerVisible = installerVisible;
         Settings = settings is null ? [] : Array.AsReadOnly(settings.ToArray());
+        Requires = requires is null ? [] : Array.AsReadOnly(requires.ToArray());
     }
 
     public bool InstallerVisible { get; }
@@ -28,6 +29,9 @@ public record HexModuleDescriptor(
     string? NativeLibrary = null,
     string[]? NativeFilePatterns = null)
 {
-    /// <summary>Native archive file patterns owned solely by this module.</summary>
+    /// <summary>Module IDs that must be active before this module can be used.</summary>
+    public IReadOnlyList<string> Requires { get; init; } = [];
+
+    /// <summary>Native archive file patterns owned by this module.</summary>
     public string[] OwnedNativeFiles => NativeFilePatterns ?? [];
 }

@@ -19,6 +19,28 @@ internal sealed partial class DuskScene
     private Action? stopWatchingSettingsAppearance;
     private OllamaModelPicker? ollamaModels;
     private ModulesRestartPanel? modulesRestartPanel;
+    private readonly ModuleSettingsUi moduleSettings = new();
+
+    private void InitializeModuleSettings()
+    {
+        var editor = new HexSettings(host.Settings.Path);
+        HexAi.Decide(editor.NoAi);
+        editor.ApplyModules();
+    }
+
+    private bool ApplyModuleSettings(HexSettings target, IReadOnlyList<HexModuleChange> changes)
+    {
+        target.ApplyModuleChoices(changes);
+        if (target.Save() is { } problem)
+        {
+            Notify(problem, error: true);
+            return false;
+        }
+
+        HexModules.ApplyModuleChoices(changes);
+        refreshDuskAppearance?.Invoke();
+        return true;
+    }
 
     // The part of the settings that's the terminal's, what Dusk's window is for
     private const string TERMINAL_PART = "Terminal";
@@ -112,12 +134,7 @@ internal sealed partial class DuskScene
             RefreshDuskAppearance(appearance);
             RefreshModuleRestartUi(editor);
         };
-        settingsView.Page.NoteOf = key => HexModules.ModuleKeyNeedsRestart(key, ConfiguredModuleValue(editor, key))
-            ? HexText.Get("settings_page.restart_required")
-            : null;
-        settingsView.Page.NoteTipOf = key => HexModules.ModuleKeyNeedsRestart(key, ConfiguredModuleValue(editor, key))
-            ? HexText.Get("settings_page.restart_required_tip")
-            : null;
+        moduleSettings.Configure(settingsView.Page, () => appearance);
         settingsView.Window.Color = compositor.Skin?.Palette.Raised;
         settingsView.Window.Glass = Glassy ? HexGlass.Window(popupGlass) : frame.AcrylicPopup;
 
@@ -163,7 +180,13 @@ internal sealed partial class DuskScene
             _ => file.IsModified(key)
         };
         public IRuntimeValue? Default(string key) => key == "interface_size" ? new StringValue("100%") : file.Default(key);
-        public void Reset(string key) => file.Reset(key);
+        public void Reset(string key)
+        {
+            if (HexModuleCatalog.FindSettingKey(key) is { } module)
+                Set(key, Values.Bool(module.DefaultEnabled));
+            else
+                file.Reset(key);
+        }
         public void Press(string key, int which) => file.Press(key, which);
 
         public IRuntimeValue? Get(string key) => key switch
@@ -176,6 +199,12 @@ internal sealed partial class DuskScene
 
         public void Set(string key, IRuntimeValue value)
         {
+            if (value is BooleanValue flag && HexModuleCatalog.FindSettingKey(key) is { } module)
+            {
+                dusk.moduleSettings.Change(dusk.chrome, module, flag.Value, () => new HexSettings(dusk.host.Settings.Path),
+                    dusk.ApplyModuleSettings, () => dusk.RefreshModuleRestartUi(file));
+                return;
+            }
             switch (key, value)
             {
                 case ("theme", StringValue { Value: ThemeCards.More }):

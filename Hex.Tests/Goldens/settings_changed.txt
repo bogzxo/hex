@@ -61,6 +61,7 @@ module_agentic = false
 module_notebooks = false
 module_designer = false
 module_photos = false
+module_graphics = false
 agents_resume_after_limit = false
 agents_auto_settle_seconds = 15
 agent_data_folder = "hex/test"

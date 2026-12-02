@@ -30,6 +30,8 @@ internal sealed class InstallerScene : Scene
     private readonly ToggleButton desktopHex, desktopDusk, applicationMenu, menuDusk, windowsAppPaths, windowsExplorerMenu, windowsFileTypes;
     private readonly Dictionary<string, ToggleButton> moduleToggles = new(StringComparer.OrdinalIgnoreCase);
     private InstallChoices choices;
+    private InstallChoices moduleSelection = new();
+    private readonly Label moduleNote;
     private string installRoot;
     private Task<string?>? folderPick;
     private (Vector2 Size, float Scale, bool Maximized, float Radius) rounded;
@@ -63,12 +65,14 @@ internal sealed class InstallerScene : Scene
         windowsExplorerMenu = preferences.Get<ToggleButton>("windows_explorer_menu");
         windowsFileTypes = preferences.Get<ToggleButton>("windows_file_types");
         var moduleOptions = preferences.Get<StackPanel>("options_modules");
+        moduleNote = preferences.Get<Label>("options_note");
         foreach (HexModule moduleOption in InstallChoices.AvailableModules)
         {
             var toggle = preferences.Instantiate("module_option.hor", moduleOptions).Get<ToggleButton>("module_option");
             toggle.Label = $"@installer.modules.{moduleOption.Id}";
             toggle.Tooltip = $"@installer.modules.{moduleOption.Id}_help";
             moduleToggles.Add(moduleOption.Id, toggle);
+            toggle.OnPressed = () => SelectModule(moduleOption.Id, toggle.State);
         }
         applicationMenu.Label = InstallText.Get(OperatingSystem.IsWindows() ? "integration.menu_windows" : "integration.menu_linux");
         menuDusk.Label = InstallText.Get(OperatingSystem.IsWindows() ? "integration.menu_dusk_windows" : "integration.menu_dusk");
@@ -77,10 +81,7 @@ internal sealed class InstallerScene : Scene
         preferences.Get<Button>("options_cancel").OnPressed = optionsWindow.Close;
         preferences.Get<Button>("options_apply").OnPressed = () =>
         {
-            Dictionary<string, bool> modules = choices.EffectiveModules();
-            foreach (var (id, toggle) in moduleToggles)
-                modules[id] = toggle.State;
-            choices = new(desktopHex.State, desktopDusk.State, applicationMenu.State, menuDusk.State, windowsAppPaths.State, modules,
+            choices = new(desktopHex.State, desktopDusk.State, applicationMenu.State, menuDusk.State, windowsAppPaths.State, moduleSelection.EffectiveModules(),
                 windowsExplorerMenu.State, windowsFileTypes.State);
             optionsWindow.Close();
         };
@@ -322,6 +323,18 @@ internal sealed class InstallerScene : Scene
         });
     }
 
+    private void SelectModule(string id, bool enabled)
+    {
+        moduleSelection = moduleSelection.WithModule(id, enabled, out var changes);
+        foreach (var (moduleId, toggle) in moduleToggles)
+            toggle.State = moduleSelection.IsModuleEnabled(moduleId);
+
+        string others = string.Join(", ", changes.Where(change => change.Module.Id != id)
+            .Select(change => InstallText.Get($"modules.{change.Module.Id}")));
+        moduleNote.Text = others.Length == 0 ? InstallText.Get("integration.note")
+            : InstallText.Get(enabled ? "modules.also_on" : "modules.also_off", ("names", others));
+    }
+
     private void ShowInstallChoices()
     {
         if (busy || completed || folderPick is not null || options.Update || options.Uninstall) return;
@@ -332,8 +345,10 @@ internal sealed class InstallerScene : Scene
         windowsAppPaths.State = choices.WindowsAppPaths;
         windowsExplorerMenu.State = choices.WindowsExplorerMenu;
         windowsFileTypes.State = choices.WindowsFileTypes;
+        moduleSelection = choices;
+        moduleNote.Text = InstallText.Get("integration.note");
         foreach (var (id, toggle) in moduleToggles)
-            toggle.State = choices.IsModuleEnabled(id);
+            toggle.State = moduleSelection.IsModuleEnabled(id);
         optionsWindow.Visible = true;
         optionsWindow.OnClosed = () => primary.Enabled = !busy;
         ui.Focus = desktopHex;

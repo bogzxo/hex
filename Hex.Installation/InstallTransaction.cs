@@ -12,18 +12,20 @@ public static class InstallTransaction
     internal static bool ShouldSkipModuleFile(string relativePath, InstallChoices choices)
     {
         string fileName = Path.GetFileName(relativePath);
+        bool owned = false;
         foreach (HexModule module in HexModuleCatalog.BuiltIns)
         {
-            if (choices.IsModuleEnabled(module.Id))
-                continue;
             foreach (string pattern in module.OwnedNativeFiles)
             {
-                if (fileName.Contains(pattern, StringComparison.OrdinalIgnoreCase)
-                    || relativePath.Contains($"modules/{pattern}", StringComparison.OrdinalIgnoreCase))
-                    return true;
+                if (!fileName.Contains(pattern, StringComparison.OrdinalIgnoreCase)
+                    && !relativePath.Contains($"modules/{pattern}", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (choices.IsModuleEnabled(module.Id))
+                    return false;
+                owned = true;
             }
         }
-        return false;
+        return owned;
     }
 
     private static void WriteInitialModuleSettings(string stage, InstallChoices choices)

@@ -3,6 +3,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
+using Hex.Core.Modules;
+
 using Horizon.Core;
 using Horizon.HIDL.Runtime;
 
@@ -67,7 +69,8 @@ internal sealed partial class DawnScene
             McpSchema.Object([
                 ("key", McpSchema.String("The setting's key.")),
                 ("value", McpSchema.Any("The value, as required by the setting.")),
-                ("section", McpSchema.String("Change the editor or terminal setting."))], "key", "value")),
+                ("section", McpSchema.String("Change the editor or terminal setting.")),
+                ("cascade", McpSchema.Flag("Confirm turning off other modules that require this module."))], "key", "value")),
             SettingsSet),
 
         new(new McpTool("hex_haptics", "Read haptic feedback counters",
@@ -107,7 +110,7 @@ internal sealed partial class DawnScene
 
     /// <summary>Whether a tool is one only Hex's agents have a use for, the ones No AI leaves out wherever they're listed.</summary>
     internal static bool AgentsOnly(string tool) =>
-        tool.StartsWith("hex_agent_", StringComparison.Ordinal) || tool is "hex_ask" or "hex_harness_stats" or "hex_show_image" || tool.StartsWith("hex_plan_", StringComparison.Ordinal);
+        tool.StartsWith("hex_agent_", StringComparison.Ordinal) || tool is "hex_ask" or "hex_harness_stats" or "hex_show_image" or "hex_show_graphic" || tool.StartsWith("hex_plan_", StringComparison.Ordinal);
 
     /// <summary>Tools that do their work without the editor on screen, so an agent calling them leaves the person in Dusk.</summary>
     private static IEnumerable<HexMcpTool> Behind(IEnumerable<HexMcpTool> tools) => tools.Select(tool => tool with { NeedsEditor = false });
@@ -553,6 +556,33 @@ internal sealed partial class DawnScene
             if (setting.Kind is UIFormKind.Choice or UIFormKind.Cards && setting.Choices is { Length: > 0 } choices && !choices.Contains(((StringValue)value).Value))
             {
                 yield return McpToolResult.Error($"{key} is one of {string.Join(", ", choices)}.");
+                yield break;
+            }
+
+            if (source.Section == SettingsSections.EDITOR && value is BooleanValue flag
+                && HexModuleCatalog.FindSettingKey(key) is { } module)
+            {
+                var plan = HexModuleCatalog.Graph.Plan(module.Id, flag.Value, settings.ModuleEnabled);
+                if (plan is null)
+                {
+                    yield return McpToolResult.Error(Said("modules.cannot_enable"));
+                    yield break;
+                }
+
+                string? cascade = ModuleSettingsUi.CascadeNote(module.Id, flag.Value, plan);
+                if (!flag.Value && cascade is not null && arguments["cascade"]?.GetValue<bool>() != true)
+                {
+                    string names = ModuleSettingsUi.Names(plan.Where(change => change.Module.Id != module.Id)
+                        .Select(change => change.Module.Id));
+                    yield return McpToolResult.Error(Said("modules.disable_dependents_title", ("names", names))
+                        + " Set cascade to true to confirm.");
+                    yield break;
+                }
+
+                if (plan.Count > 0)
+                    ApplyModuleSettings(settings, plan);
+                yield return null;
+                yield return McpToolResult.Text($"{key} = {McpValue(source.Get(key))} now." + (cascade is null ? "" : $"\n{cascade}"));
                 yield break;
             }
 

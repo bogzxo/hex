@@ -28,8 +28,12 @@ public sealed class HexModulesTests : IDisposable
         }
 
         HexModuleDescriptor notebooks = HexModuleCatalog.Find("NOTEBOOKS")!;
-        Assert.Equal("Hex.Notebooks.Render", notebooks.NativeLibrary);
-        Assert.Contains("Hex.Notebooks.Render", notebooks.OwnedNativeFiles);
+        Assert.Equal([HexModuleId.Graphics], notebooks.Requires);
+        Assert.Null(notebooks.NativeLibrary);
+        Assert.Empty(notebooks.OwnedNativeFiles);
+        HexModuleDescriptor graphics = HexModuleCatalog.Find(HexModuleId.Graphics)!;
+        Assert.Equal("Hex.Notebooks.Render", graphics.NativeLibrary);
+        Assert.Contains("Hex.Notebooks.Render", graphics.OwnedNativeFiles);
         Assert.True(HexModuleCatalog.Find(HexModuleId.Agentic)!.RestartRequired);
         // Every module built into Dawn at start changes on a restart, only Photos follows its switch at once
         foreach (string id in new[] { HexModuleId.Link, HexModuleId.LocalAi, HexModuleId.Notebooks, HexModuleId.Designer })
@@ -40,7 +44,7 @@ public sealed class HexModulesTests : IDisposable
         Assert.Equal(("modules.photos_title", "modules.photos_help"), (photos.TitleKey, photos.HelpKey));
         Assert.False(photos.RestartRequired);
         Assert.Null(photos.NativeLibrary);
-        Assert.Equal(HexModuleId.Photos, HexModuleCatalog.All[^1].Id);
+        Assert.Equal(HexModuleId.Graphics, HexModuleCatalog.All[^1].Id);
     }
 
     [Fact]

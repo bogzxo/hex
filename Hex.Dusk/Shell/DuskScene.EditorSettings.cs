@@ -1,4 +1,5 @@
 using Hex.Core;
+using Hex.Core.Modules;
 
 using Horizon.UI.Components;
 
@@ -32,6 +33,7 @@ internal sealed partial class DuskScene
     private void FollowedEditorSettings(SettingsChange change)
     {
         shared = change.Current;
+        HexModules.ApplyLiveSettings(change.Previous, shared);
         ApplyEffects();
         ReadBackdrop(shared);
         followDuskSettingsPage?.Invoke(shared);

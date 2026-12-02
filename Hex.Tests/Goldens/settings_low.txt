@@ -61,6 +61,7 @@ module_agentic = true
 module_notebooks = true
 module_designer = true
 module_photos = true
+module_graphics = true
 agents_resume_after_limit = true
 agents_auto_settle_seconds = 0
 agent_data_folder = ""
