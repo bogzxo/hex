@@ -265,12 +265,12 @@ internal sealed partial class DawnScene
     /// and applied with <paramref name="apply"/>. On User, a setting the workspace overrides is saved to the user
     /// settings and the workspace value stays in effect, which is said. False leaves it to the source as usual.
     /// </summary>
-    private bool SetInScope(string key, IRuntimeValue value, Action<string, IRuntimeValue> apply)
+    private bool SetInScope(string key, IRuntimeValue value, Action<string, IRuntimeValue> apply, bool? workspace = null)
     {
         if (!HexSettings.IsWorkspaceKey(key))
             return false;
 
-        if (InWorkspaceScope)
+        if (workspace ?? InWorkspaceScope)
         {
             if (settings.SetWorkspace(key, value) is { } problem)
                 Say(problem, error: true);

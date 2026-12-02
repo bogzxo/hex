@@ -405,6 +405,7 @@ internal sealed partial class DawnScene : Scene
         {
             AfterStart(extensions.WatchFolders);
             AfterStart(extensions.StartCatalog);
+            AfterStart(MaybeShowWhatsChanged);
         }
 
         // The file open by now was opened before any extension said what views it has, so it's asked again
@@ -557,6 +558,7 @@ internal sealed partial class DawnScene : Scene
         UpdateWindow(dt);
         UpdateMacMenu();
         UpdateAppearance();
+        UpdateWhatsChanged();
         Profile.Mark("window");
         Weigh(0);
         UpdateDesigner(dt);

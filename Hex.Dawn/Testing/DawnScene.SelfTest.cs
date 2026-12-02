@@ -444,6 +444,7 @@ internal sealed partial class DawnScene
         ("shell", "the shell round the editor, the side bar one width whatever is in it, empty notes, the title over the welcome, long tabs, Extensions lit, the explorer's buttons", TestShellLayout),
         ("work", "the work going in the background, its cards and their bars, one at a time a key, stopping it, a failure, an install pressed twice", TestWork),
         ("csharp", "C# through csharp-ls, what's wrong underlined and completion after a dot, when csharp-ls is on this machine", TestCSharp),
+        ("whats-changed", "the release sheet from Help, live keys, Acrylic apply and undo, one-time startup, every look and scale", TestWhatsChanged),
         ("welcome-looks", "the welcome page in every look at 100, 150 and 200%, the first time and with history, everything inside it, pictures with HEX_SELFTEST_SHOTS", TestWelcomeLooks),
         ("getting-started", "the welcome page's Getting started, a link each to the settings nobody finds by looking, as wide as Start's, each opening its setting", TestGettingStarted),
         ("servers-clicks", "the Language Servers window takes each click on its list and its tabs the first time, the keyboard elsewhere before and what it shows changing under the press", TestServersClicks),

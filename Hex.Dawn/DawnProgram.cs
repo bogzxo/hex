@@ -205,6 +205,7 @@ public static partial class DawnProgram
             // The self test of No AI is a run without the agents, there's no taking them out of one that has them
             NoAi: args.Contains(ARGUMENT_NO_AI) || (selfTest && ValuesOf(args, ARGUMENT_SELF_TEST).Contains(NO_AI_SUITE, StringComparer.OrdinalIgnoreCase)),
             Suites: ValuesOf(args, ARGUMENT_SELF_TEST),
+            SuppressWhatsChanged: args.Any(arg => arg.StartsWith("--no-", StringComparison.OrdinalIgnoreCase)),
             // The editor testing itself starts out the same size every time, unless it is told which
             Scale: float.TryParse(ValueOf(args, ARGUMENT_SCALE), CultureInfo.InvariantCulture, out float scale) ? scale : selfTest ? 1.0f : null);
 

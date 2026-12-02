@@ -73,7 +73,8 @@ internal sealed partial class DawnScene
     /// <summary>Registers the Tab Overview command and Shift+Alt+O shortcut.</summary>
     private void BuildTabOverview()
     {
-        MenuItem overview = commands.Add("View/editor", "Tab Overview", ToggleTabOverview, "Shift+Alt+O", "editor-layout", UIKeyUse.BoundWhileTyping);
+        MenuItem overview = commands.Add("View/editor", Said(HexWhatsChanged.TabOverviewCommand), ToggleTabOverview, "Shift+Alt+O", "editor-layout", UIKeyUse.BoundWhileTyping);
+        releaseCommands.Add(HexWhatsChanged.TabOverviewCommand, overview);
         overview.PaletteOnly = true;
         overview.IsChecked = () => IsTabOverviewOpen;
     }

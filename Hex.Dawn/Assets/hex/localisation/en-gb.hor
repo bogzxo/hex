@@ -2065,6 +2065,7 @@ let strings = {
     },
 
     menus: {
+        tab_overview: "Tab Overview",
         command_palette: "Command Palette...",
         dusk_terminal: "Dusk (the Terminal)",
         explorer: "Explorer",
@@ -2395,6 +2396,38 @@ let strings = {
         convert_to_layout: "Convert to Layout..."
     },
 
+    whats_changed: {
+        title: "What’s changed in Hex {version}",
+        also: "Also in this release",
+        notes: "Full release notes",
+        after_updates: "Show after updates",
+        close: "Close",
+        no_summary: "There’s no release summary for this version.",
+        acrylic_on: "You’re already using Acrylic. The window fades to solid when it loses focus.",
+        undo: "Undo",
+        v370: {
+            headline: "A picture viewer of its own, settings that are easier to find, and a quieter editor.",
+            photos_title: "Meet Hex Photos",
+            photos_detail: "Open pictures in a separate viewer. You can also make Hex Photos your default picture viewer.",
+            photos_action: "Photos settings…",
+            settings_title: "Find Hex settings in one place",
+            settings_detail: "The Hex section brings together startup, app, and module settings.",
+            settings_action: "Hex settings…",
+            acrylic_title: "Try the new Acrylic",
+            acrylic_detail: "Let the desktop show through Hex on Windows 11. The window fades to solid when it loses focus.",
+            acrylic_action: "Try Acrylic",
+            acrylic_settings: "Appearance settings…",
+            panel_title: "A quieter bottom panel",
+            panel_detail: "Keep the panel out of the way while agents work. Open it when you need to see what’s running.",
+            panel_action: "Toggle panel",
+            overview_title: "Pick a tab in Tab Overview",
+            overview_detail: "Clicking a tab in the overview now takes you straight to it.",
+            overview_action: "Open Tab Overview",
+            modules: "Extension authors can give modules their own settings and commands.",
+            webp: "Animated WebP pictures play at their intended speed."
+        }
+    },
+
     commands: {
         saved_left: "saved {saved}, Ctrl+S for {skipped} never saved anywhere",
         saved: "saved {saved}",
@@ -2411,6 +2444,7 @@ let strings = {
         shortcuts: "Keyboard Shortcuts...",
         shortcuts_file: "Open Keyboard Shortcuts File",
         reference: "HIDL Reference...",
+        whats_changed: "What’s Changed",
         release_notes: "Release Notes...",
         own_layout: "Open Hex's Own Layout",
         about: "About Hex..."
@@ -2764,6 +2798,8 @@ let strings = {
         no_ai_help: "Hex without any of its agents. Agentic, the Agents panel and its chats, and the extensions that are agent systems (Claude Code, Codex, Antigravity) aren't loaded at all, and the MCP server, when it's on, keeps its tools for finding code and driving the editor but none of those about agents. Hex starts a little quicker for it. Takes effect when Hex starts again, hex --no-ai does it for one run.",
         reopen_last_title: "Reopen the last workspace",
         reopen_last_help: "Whether the workspace and the files that were open come back when Dawn starts.",
+        whats_changed_on_update_title: "Show What’s Changed after updates",
+        whats_changed_on_update_help: "Open the release summary the first time you start Hex after an update.",
         macos_native_menu_title: "macOS menu bar",
         macos_native_menu_help: "On a Mac, whether Hex's menus are in the menu bar along the top of the screen, as in other Mac apps, rather than in the window's title bar. Hex's own keys still answer the keys the menus show. Nothing changes on other systems.",
         haptics_title: "Trackpad haptics",

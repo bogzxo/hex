@@ -427,7 +427,7 @@ internal sealed partial class DawnScene
         // Key rebinding owns its prompt. Other modal dialogs keep their text-box keys,
         // but cannot dispatch commands to the document, debugger or tests behind them.
         bool capturing = UpdateKeyCapture();
-        if (capturing || HasDialog(compositor) || HasDialog(stage))
+        if (capturing || HasDialog(compositor) || HasDialog(stage) || WhatsChangedTakesKeys())
         {
             commands.Keys.CancelChord();
             return;

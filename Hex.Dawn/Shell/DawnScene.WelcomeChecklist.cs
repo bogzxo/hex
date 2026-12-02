@@ -44,7 +44,7 @@ internal sealed partial class DawnScene
 
         try
         {
-            PlatformRegistration.ApplyPendingWindowsFileTypes(exe, CodeLanguages.KnownExtensions);
+            PlatformRegistration.ApplyPendingWindowsFileTypes(exe, WindowsSource.EditorFileTypes);
         }
         catch (Exception e)
         {
@@ -278,23 +278,29 @@ internal sealed partial class DawnScene
     }
 
     // A step's button: the thing done and the step ticked off
-    private Button GettingAction(string step, string label, Action pressed) => new()
+    private Button GettingAction(string step, string label, Action pressed)
     {
-        Label = Said("welcome.getting_" + label),
-        Style = "button_flat",
-        LabelScale = 0.14f,
-        Size = new Vector2(84, 30),
-        Animated = false,
-        Anchor = Origin.TopLeft,
-        Pivot = Origin.TopLeft,
-        OnPressed = () =>
+        var button = WelcomeLink(Said("welcome.getting_" + label), () =>
         {
             // The servers' step is done by the servers being set up, not by a look at the window
             if (step != "servers")
                 MarkGettingDone(step);
             pressed();
             RefillGettingStarted();
-        }
+        });
+        button.LabelScale = 0.14f;
+        button.Size = new Vector2(84, 30);
+        return button;
+    }
+
+    private static Button WelcomeLink(string label, Action pressed) => new()
+    {
+        Label = label,
+        Style = "button_flat",
+        Animated = false,
+        Anchor = Origin.TopLeft,
+        Pivot = Origin.TopLeft,
+        OnPressed = pressed
     };
 
     // The agents there are to run, which are installed, in words

@@ -381,6 +381,7 @@ internal sealed partial class DawnScene
             "backdrop_wrap_margin" => new NumberValue(hex.settings.BackdropWrapMargin),
             "wrap_flow" => new NumberValue(hex.settings.WrapFlow),
             "reopen_last" => Values.Bool(hex.settings.ReopenLast),
+            "whats_changed_on_update" => Values.Bool(hex.settings.WhatsChangedOnUpdate),
             "macos_native_menu" => Values.Bool(hex.settings.MacNativeMenu),
             "persistent_process" => Values.Bool(hex.settings.PersistentProcess),
             "persistent_at_login" => Values.Bool(hex.settings.PersistentAtLogin),
@@ -503,6 +504,13 @@ internal sealed partial class DawnScene
 
             if (!hex.SetInScope(key, value, Apply))
                 Apply(key, value);
+        }
+
+        internal void SetEffectiveMaterial(string material)
+        {
+            var value = new StringValue(material);
+            if (!hex.SetInScope("material", value, Apply, workspace: hex.settings.IsOverridden("material")))
+                Apply("material", value);
         }
 
         // A setting applied and saved, the way changing its row does
@@ -816,6 +824,9 @@ internal sealed partial class DawnScene
                     break;
                 case ("debugger_path", StringValue debuggerPath):
                     settings.DebuggerPath = debuggerPath.Value.Trim().Trim('"');
+                    break;
+                case ("whats_changed_on_update", BooleanValue showChanges):
+                    settings.WhatsChangedOnUpdate = showChanges.Value;
                     break;
                 case ("reopen_last", BooleanValue reopen):
                     settings.ReopenLast = reopen.Value;

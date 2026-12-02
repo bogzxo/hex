@@ -26,6 +26,7 @@ scroll_speed = 0.25
 middle_scroll_speed = 0.25
 canvas_handles = true
 reopen_last = false
+whats_changed_on_update = true
 persistent_process = false
 persistent_at_login = false
 macos_native_menu = true

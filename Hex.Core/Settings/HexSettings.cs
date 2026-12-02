@@ -73,6 +73,9 @@ internal sealed partial class HexSettings
     /// <summary>Whether the editor starts with the layout that was worked on last.</summary>
     public bool ReopenLast;
 
+    /// <summary>Whether Dawn shows the release summary after an update.</summary>
+    public bool WhatsChangedOnUpdate = true;
+
     /// <summary>
     /// Persistent Process: closing the window puts the editor away and leaves Hex asleep with its graphics device and its
     /// window hidden, so starting it again makes the editor in a moment. File, Exit quits for real.

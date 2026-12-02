@@ -59,6 +59,7 @@ internal sealed partial class HexSettings
         Speed("middle_scroll_speed", settings => settings.MiddleScrollSpeed, (settings, value) => settings.MiddleScrollSpeed = value),
         Flag("canvas_handles", settings => settings.CanvasHandles, (settings, value) => settings.CanvasHandles = value),
         Flag("reopen_last", settings => settings.ReopenLast, (settings, value) => settings.ReopenLast = value),
+        Flag("whats_changed_on_update", settings => settings.WhatsChangedOnUpdate, (settings, value) => settings.WhatsChangedOnUpdate = value),
         Flag("persistent_process", settings => settings.PersistentProcess, (settings, value) => settings.PersistentProcess = value),
         Flag("persistent_at_login", settings => settings.PersistentAtLogin, (settings, value) => settings.PersistentAtLogin = value),
         Flag("macos_native_menu", settings => settings.MacNativeMenu, (settings, value) => settings.MacNativeMenu = value),
