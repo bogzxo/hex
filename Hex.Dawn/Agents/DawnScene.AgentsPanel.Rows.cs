@@ -760,8 +760,10 @@ internal sealed partial class DawnScene
                 WriteMarkdown(written, WithPlaces(text[..stableEnd]), string.Empty);
                 stableChildren = written.Children.Count;
             }
+            // After the settled paragraphs, not in their place: a plain write empties the panel first, which left a long reply
+            // showing only what came after its last blank line for as long as its row stood
             if (stableEnd < text.Length)
-                WriteMarkdown(written, WithPlaces(text[stableEnd..]), string.Empty);
+                WriteMarkdown(written, WithPlaces(text[stableEnd..]), string.Empty, append: true);
             WireAgentMarkdownChildren(written, 0, thinking);
             agentStreamState = (streamingEntry, panel, written, stableEnd, stableChildren, thinking, padding);
         }
@@ -801,11 +803,11 @@ internal sealed partial class DawnScene
         int newStableChildren = fromChild;
         if (newStableEnd > state.StableEnd)
         {
-            WriteMarkdown(written, WithPlaces(text[state.StableEnd..newStableEnd]), string.Empty);
+            WriteMarkdown(written, WithPlaces(text[state.StableEnd..newStableEnd]), string.Empty, append: true);
             newStableChildren = written.Children.Count;
         }
         if (newStableEnd < text.Length)
-            WriteMarkdown(written, WithPlaces(text[newStableEnd..]), string.Empty);
+            WriteMarkdown(written, WithPlaces(text[newStableEnd..]), string.Empty, append: true);
 
         WireAgentMarkdownChildren(written, fromChild, state.Thinking);
         FitWritten(written, MathF.Max(32, AgentsWidth() - state.Padding.Total.X), keepWidth: true);

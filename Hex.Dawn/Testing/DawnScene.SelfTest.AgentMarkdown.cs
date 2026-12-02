@@ -143,6 +143,76 @@ internal sealed partial class DawnScene
         test.Check("agents markdown: file URIs also open in the editor", () =>
             document?.Path is { } opened && PlatformPaths.Same(opened, file)
             && code.Document.Caret == new UITextPosition(0, 0));
+
+        // A long reply said while the chat is working is drawn as the last row of a running chat, its settled paragraphs
+        // and then its tail written into one panel. The tail used to empty the panel first, so a long explanation said
+        // between tool calls showed only what came after its last blank line, and the row was never made again
+        HexAgentEntry? between = null, last = null, told = null;
+        const string betweenText = "**What the study found, plain:**\n\nEvery component is updated, visible or not.\n\n| Step | Cost |\n| --- | --- |\n| Layout | small |\n\nNothing is being built from this yet.";
+        const string lastText = "Yes, a display bug.\n\n## What the study found\n\n- **Idle is cheap.**\n\n## Where the other work stands\n- Running: #6, #7.";
+        bool Shows(HexAgentEntry? entry, params string[] parts)
+        {
+            foreach (var shown in agentRowsShown)
+            {
+                if (!ReferenceEquals(shown.Entry, entry))
+                    continue;
+                string all = string.Join("\n", Descendants(shown.Row).OfType<Label>().Select(label => label.Text));
+                return parts.All(part => all.Contains(part, StringComparison.Ordinal));
+            }
+            return false;
+        }
+        test.Run(() =>
+        {
+            ShowFace(HexFace.Dawn);
+            ShowAgentsPanel();
+            // Wide enough for a call's line to say its chat, kind and first line uncut
+            settings.LeftWidth = 900;
+            ApplyPanelSizes();
+            agentChat!.Ask("Explain the study.");
+            between = agentChat.Say(betweenText);
+        });
+        test.Settle(0.4f);
+        test.Check("agents markdown: a long reply streamed as the last row of a running chat keeps its first paragraphs", () =>
+            Shows(between, "What the study found, plain:", "Every component is updated", "Nothing is being built")
+            && Descendants(agentRowsShown.First(shown => ReferenceEquals(shown.Entry, between)).Row).OfType<NotebookMarkdownTable>().Count() == 1);
+        test.Run(() =>
+        {
+            agentChat!.Tool("w1", "mcp__hex__hex_agent_wait", "{\"mode\":\"any\"}");
+            agentChat.SayAsPerson("please explain to me what the study found");
+            agentChat.ToolDone("w1", true, "[instruction from the person watching] please explain to me what the study found");
+            last = agentChat.Say(lastText);
+        });
+        test.Settle(0.4f);
+        test.Check("agents markdown: a reply before a tool call and a message from the person stays whole above them", () =>
+            Shows(between, "What the study found, plain:", "Nothing is being built")
+            && Shows(last, "Yes, a display bug.", "What the study found", "Where the other work stands"));
+        test.Run(() =>
+        {
+            agentChat!.Done();
+            agentChat.Ask("[finding from #7] the screenshots passed");
+            told = agentChat.Tool("m1", "mcp__hex__hex_agent_message", $"{{\"to\":{agentChat.Id},\"kind\":\"instruction\",\"text\":\"Carry on with stage two.\\nDetails.\"}}");
+            agentChat.ToolDone("m1", true, "delivered");
+        });
+        test.Settle(0.4f);
+        test.Check("agents markdown: a turn's last reply stays whole when another turn starts at once", () =>
+            Shows(last, "Yes, a display bug.", "What the study found", "Where the other work stands")
+            && Shows(between, "What the study found, plain:"));
+        test.Check("agents markdown: a message to another agent says its chat, kind and first line, with a button to go to it", () =>
+        {
+            foreach (var shown in agentRowsShown)
+            {
+                if (!ReferenceEquals(shown.Entry, told))
+                    continue;
+                var buttons = Descendants(shown.Row).OfType<Button>().ToList();
+                string id = "#" + agentChat!.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                // Its line cut to the room there is, its tooltip the whole of it
+                return buttons.Any(button => button.Label.Contains("→ " + id, StringComparison.Ordinal)
+                        && button.Tooltip is { } tip && tip.Contains("· instruction · Carry on with stage two.", StringComparison.Ordinal))
+                    && buttons.Any(button => button.Icon == "go-to-file");
+            }
+            return false;
+        });
+
         test.Run(() =>
         {
             ClearAgentChat();

@@ -399,13 +399,26 @@ internal sealed partial class DawnScene
             _ => ToolIcon(call.ToolName ?? string.Empty)
         };
         string name = ShortToolName(call), preview = ToolPreview(call.Input);
+        // A call to another agent says which, its number and name, a message's kind and the first line of what it said,
+        // where its input's first keys said "to · kind: answer" with the chat it went to left out
+        HexAgentChat? target = null;
+        string? targetSaid = null;
+        if (HexAgentRows.AgentCallOf(call.ToolName, call.Input, call.Output) is { } agentCall)
+        {
+            targetSaid = HexAgentRows.AgentTargets(agentCall, chat.Parent, id => AgentChatById(id)?.Shown);
+            preview = "→ " + targetSaid + (agentCall.Kind is { } kind ? " · " + kind : string.Empty)
+                + (agentCall.Summary.Length > 0 ? " · " + agentCall.Summary : string.Empty);
+            string? only = agentCall.ToParent ? chat.Parent?.ToString(System.Globalization.CultureInfo.InvariantCulture) : agentCall.Chats.Count == 1 ? agentCall.Chats[0] : null;
+            if (only is not null && int.TryParse(only, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int id))
+                target = AgentChatById(id);
+        }
         Vector4? toolColour = HexAgentRows.ToolColour(call.ToolName ?? string.Empty, skin?.Palette);
         var button = line.Add(new Button
         {
             Style = "button_flat", Fill = UIFill.Both, Animated = false, Align = Origin.Left, LabelScale = 0.125f, Icon = icon,
             IconColor = call.State switch { HexAgentToolState.Done => toolColour, HexAgentToolState.Failed => skin?.Palette.Error, _ => skin?.ControlTextColor },
             LabelColor = toolColour,
-            Padding = new UIEdges(8, 0, 56, 0), Tooltip = $"{call.ToolName}\n{preview}"
+            Padding = new UIEdges(8, 0, target is null ? 56 : 82, 0), Tooltip = $"{call.ToolName}\n{preview}"
         });
         // Opened and folded in place under its line, kept attached once created
         Panel? opened = null;
@@ -444,6 +457,23 @@ internal sealed partial class DawnScene
         else
             agentsRunningTimes.Remove(call);
 
+        // The chat it went to a press away, past the time at the right, its line's own press opening what it was given
+        if (target is not null)
+        {
+            HexAgentChat going = target;
+            line.Add(new Button
+            {
+                Style = "button_flat", Icon = "go-to-file", Size = new Vector2(24, TOOL_LINE - 2), Animated = false,
+                Anchor = Origin.Right, Pivot = Origin.Right, Position = new Vector2(-52, 0),
+                Tooltip = Said("agents_panel.go_to_chat", ("chat", targetSaid ?? "#" + going.Id.ToString(System.Globalization.CultureInfo.InvariantCulture))),
+                OnPressed = () =>
+                {
+                    if (agentChats.Contains(going))
+                        OpenAgentChat(going);
+                }
+            });
+        }
+
         if (call.Open)
         {
             opened = OpenedCall(call, skin);
@@ -451,6 +481,17 @@ internal sealed partial class DawnScene
         }
 
         return holder;
+    }
+
+    // The chat of a number among those there are, null for one that's gone
+    private HexAgentChat? AgentChatById(int id)
+    {
+        foreach (HexAgentChat chat in agentChats)
+        {
+            if (chat.Id == id)
+                return chat;
+        }
+        return null;
     }
 
     // What a call was given and said back, under its line once it's opened

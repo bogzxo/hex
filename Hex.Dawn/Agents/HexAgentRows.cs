@@ -49,6 +49,133 @@ internal static class HexAgentRows
     }
 
     /// <summary>
+    /// Who a call of one of Hex's agent tools is about, the chats it names (a number, or device:number for one on a linked
+    /// device), whether it goes to the caller's parent (a message with no to), the kind of a message, and the first line
+    /// of what it says as the call's summary.
+    /// </summary>
+    public sealed record AgentCall(IReadOnlyList<string> Chats, bool ToParent, string? Kind, string Summary);
+
+    // The agent tools that name one chat by its id
+    private static readonly HashSet<string> AgentIdTools = new(StringComparer.Ordinal)
+        { "hex_agent_send", "hex_agent_read", "hex_agent_stop", "hex_agent_restart", "hex_agent_approve", "hex_agent_close", "hex_agent_rename", "hex_plan_read" };
+
+    /// <summary>
+    /// The chats a call of hex_agent_message, _send, _wait, _spawn, _read, _stop, _restart, _approve, _close, _rename or
+    /// hex_plan_read is about, read from what it was given (a spawn's from what it said back, the chat it made), null for
+    /// any other tool and for one that names no chat (a rename of the caller's own).
+    /// </summary>
+    public static AgentCall? AgentCallOf(string? toolName, string? input, string? output)
+    {
+        string tool = ToolTitle(toolName ?? string.Empty);
+        if (!tool.StartsWith("hex_agent_", StringComparison.Ordinal) && tool != "hex_plan_read")
+            return null;
+        if (tool != "hex_agent_message" && tool != "hex_agent_wait" && tool != "hex_agent_spawn" && !AgentIdTools.Contains(tool))
+            return null;
+
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(string.IsNullOrWhiteSpace(input) ? "{}" : input);
+            JsonElement root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return null;
+
+            string? Said(string key) => root.TryGetProperty(key, out JsonElement value)
+                ? value.ValueKind switch
+                {
+                    JsonValueKind.String => value.GetString(),
+                    JsonValueKind.Number => value.GetRawText(),
+                    _ => null
+                }
+                : null;
+            string Summary(string? text) => string.IsNullOrWhiteSpace(text) ? string.Empty : OneLine(FirstLine(text), 200);
+
+            switch (tool)
+            {
+                case "hex_agent_message":
+                {
+                    string? to = Said("to"), device = Said("device");
+                    List<string> chats = [];
+                    if (!string.IsNullOrWhiteSpace(to))
+                        chats.Add(device is { Length: > 0 } && !to.Contains(':', StringComparison.Ordinal) ? $"{device}:{to}" : to);
+                    return new AgentCall(chats, chats.Count == 0, Said("kind") ?? "finding", Summary(Said("text")));
+                }
+                case "hex_agent_wait":
+                {
+                    List<string> chats = [];
+                    if (root.TryGetProperty("ids", out JsonElement ids) && ids.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (JsonElement id in ids.EnumerateArray())
+                        {
+                            if (id.ValueKind is JsonValueKind.Number or JsonValueKind.String)
+                                chats.Add(id.ValueKind == JsonValueKind.Number ? id.GetRawText() : id.GetString() ?? string.Empty);
+                        }
+                    }
+                    return chats.Count == 0 ? null : new AgentCall(chats, false, null, string.Empty);
+                }
+                case "hex_agent_spawn":
+                {
+                    // The chat it made is only known once it said so, "#13 ..." at the start of what it said back
+                    string? made = null;
+                    if (output is { Length: > 1 })
+                    {
+                        int hash = output.IndexOf('#');
+                        int end = hash + 1;
+                        while (hash >= 0 && end < output.Length && char.IsAsciiDigit(output[end]))
+                            end++;
+                        if (hash >= 0 && end > hash + 1)
+                            made = output[(hash + 1)..end];
+                    }
+                    return made is null ? null : new AgentCall([made], false, null, Summary(Said("name") ?? Said("prompt")));
+                }
+                default:
+                {
+                    string? id = Said("id");
+                    return string.IsNullOrWhiteSpace(id) ? null : new AgentCall([id], false, null, Summary(Said("text") ?? Said("name")));
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    // A text's first line that has anything on it
+    private static string FirstLine(string text)
+    {
+        foreach (string line in text.Split('\n'))
+        {
+            if (!string.IsNullOrWhiteSpace(line))
+                return line.Trim();
+        }
+        return string.Empty;
+    }
+
+    /// <summary>
+    /// The chats of an agent call as its row says them: one as its number and name ("#12 Aero look"), several as their
+    /// numbers, the first few and how many more ("#6, #7, #9 +2"), the caller's parent as "parent #3 name". name gives a
+    /// chat's name by its number, null for one that's gone, which is then said by its number alone.
+    /// </summary>
+    public static string AgentTargets(AgentCall call, int? parent, Func<int, string?> name, int most = 3)
+    {
+        string One(string chat)
+        {
+            if (int.TryParse(chat, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int id)
+                && name(id) is { Length: > 0 } named)
+                return $"#{chat} {named}";
+            // A linked device's chat as device:chat, the way hex_agent_message takes it
+            return chat.Contains(':', StringComparison.Ordinal) ? chat : $"#{chat}";
+        }
+
+        if (call.ToParent)
+            return parent is { } up ? "parent " + One(up.ToString(System.Globalization.CultureInfo.InvariantCulture)) : "parent";
+        if (call.Chats.Count == 1)
+            return One(call.Chats[0]);
+        string shown = string.Join(", ", call.Chats.Take(most).Select(chat => "#" + chat));
+        return call.Chats.Count > most ? $"{shown} +{call.Chats.Count - most}" : shown;
+    }
+
+    /// <summary>
     /// A tool's input laid out to be read, its JSON indented and with what JSON writers escape for a web page's sake
     /// written as itself: a shell command's && came out as &&, its quotes as ' and its 2> as 2>. What
     /// JSON has to escape (a quote inside a text, a backslash, a line break) still is. Input that isn't JSON as it was.

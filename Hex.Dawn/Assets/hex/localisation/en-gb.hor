@@ -5780,6 +5780,7 @@ local_ai_picker: {
         select_chat: "Open whole chat as text…",
         tools_group: "{count} tool calls · {kinds}",
         tools_running: "{count} tool calls · running {tool}",
+        go_to_chat: "Go to {chat}",
         tools_failed: "{count} failed",
         chat_open_side: "Open in Sidebar",
         image: "Image {number}",

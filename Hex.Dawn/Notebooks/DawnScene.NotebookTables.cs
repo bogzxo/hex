@@ -27,10 +27,11 @@ internal sealed partial class DawnScene
     private const float TABLE_ROW = 24.0f;
     private const float TABLE_TEXT = 0.13f;
 
-    // Helper method for some markdown as labels and tables, into a panel that's emptied first
-    private void WriteMarkdown(StackPanel into, string markdown, string language, List<NotebookPicture>? pictures = null, System.Text.Json.Nodes.JsonObject? attachments = null, bool tools = true)
+    // Helper method for some markdown as labels and tables, into a panel that's emptied first, or after what it has when
+    // append is set (a streamed reply written as its settled paragraphs and then its tail, the second write must not wipe the first)
+    private void WriteMarkdown(StackPanel into, string markdown, string language, List<NotebookPicture>? pictures = null, System.Text.Json.Nodes.JsonObject? attachments = null, bool tools = true, bool append = false)
     {
-        WriteMarkdownPieces(into, markdown, language, pictures, attachments);
+        WriteMarkdownPieces(into, markdown, language, pictures, attachments, append);
 
         // A table in prose (a markdown cell's) is part of the writing, its CSV strip is for the tables a cell put out, it
         // stays on the table's right click
@@ -44,11 +45,14 @@ internal sealed partial class DawnScene
         }
     }
 
-    private void WriteMarkdownPieces(StackPanel into, string markdown, string language, List<NotebookPicture>? pictures, System.Text.Json.Nodes.JsonObject? attachments)
+    private void WriteMarkdownPieces(StackPanel into, string markdown, string language, List<NotebookPicture>? pictures, System.Text.Json.Nodes.JsonObject? attachments, bool append = false)
     {
         markdown = NotebookMarkdown.Normalize(markdown);
-        foreach (UIComponent child in into.Children.ToList())
-            into.Remove(child);
+        if (!append)
+        {
+            foreach (UIComponent child in into.Children.ToList())
+                into.Remove(child);
+        }
 
         if (attachments is not null && pictures is not null)
         {

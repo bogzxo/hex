@@ -230,6 +230,41 @@ public sealed partial class HexAgentsPanelTests : IDisposable
         Assert.Equal(expected, HexAgentRows.ToolPreview(input));
 
     [Fact]
+    public void An_agent_tools_row_says_the_chat_it_went_to_its_kind_and_its_first_line()
+    {
+        static string? Name(int id) => id switch { 3 => "Orchestrator", 12 => "Aero look implementation", _ => null };
+
+        // A message: its chat by number and name, its kind, the first line said; the parent when there's no to
+        HexAgentRows.AgentCall message = HexAgentRows.AgentCallOf("mcp__hex__hex_agent_message", "{\"to\":12,\"kind\":\"answer\",\"text\":\"\\nRulings.\\nMore after.\"}", null)!;
+        Assert.Equal(["12"], message.Chats);
+        Assert.Equal("answer", message.Kind);
+        Assert.Equal("Rulings.", message.Summary);
+        Assert.Equal("#12 Aero look implementation", HexAgentRows.AgentTargets(message, 3, Name));
+        HexAgentRows.AgentCall toParent = HexAgentRows.AgentCallOf("hex_agent_message", "{\"text\":\"found it\"}", null)!;
+        Assert.True(toParent.ToParent);
+        Assert.Equal("finding", toParent.Kind);
+        Assert.Equal("parent #3 Orchestrator", HexAgentRows.AgentTargets(toParent, 3, Name));
+        // A chat that's gone by its number alone, a linked device's as device:chat
+        Assert.Equal("#40", HexAgentRows.AgentTargets(HexAgentRows.AgentCallOf("hex_agent_send", "{\"id\":40,\"text\":\"go\"}", null)!, 3, Name));
+        Assert.Equal("mac:7", HexAgentRows.AgentTargets(HexAgentRows.AgentCallOf("hex_agent_message", "{\"to\":7,\"device\":\"mac\",\"text\":\"x\"}", null)!, 3, Name));
+
+        // A wait's chats by their numbers, the first three and how many more
+        HexAgentRows.AgentCall wait = HexAgentRows.AgentCallOf("mcp__hex__hex_agent_wait", "{\"ids\":[6,7,9,11,12],\"mode\":\"any\"}", null)!;
+        Assert.Equal("#6, #7, #9 +2", HexAgentRows.AgentTargets(wait, 3, Name));
+        Assert.Null(HexAgentRows.AgentCallOf("hex_agent_wait", "{\"mode\":\"any\"}", null));
+
+        // A spawn's chat once it said which, nothing before; the rest by their id, a rename of the caller's own by none
+        Assert.Null(HexAgentRows.AgentCallOf("hex_agent_spawn", "{\"name\":\"Scout\"}", null));
+        HexAgentRows.AgentCall spawned = HexAgentRows.AgentCallOf("hex_agent_spawn", "{\"name\":\"Scout\",\"prompt\":\"look\"}", "Started #13 \"Scout\" with Claude Code opus.")!;
+        Assert.Equal(["13"], spawned.Chats);
+        Assert.Equal("Scout", spawned.Summary);
+        Assert.Equal(["12"], HexAgentRows.AgentCallOf("hex_agent_stop", "{\"id\":12}", null)!.Chats);
+        Assert.Null(HexAgentRows.AgentCallOf("hex_agent_rename", "{\"name\":\"Me\"}", null));
+        Assert.Null(HexAgentRows.AgentCallOf("hex_agent_list", "{}", null));
+        Assert.Null(HexAgentRows.AgentCallOf("Read", "{\"file_path\":\"a.cs\"}", null));
+    }
+
+    [Fact]
     public void Tool_input_is_shown_without_web_escapes()
     {
         string shown = HexAgentRows.Readable("{\"command\":\"a \\u0026\\u0026 b 2\\u003E/dev/null --x=\\u0027y\\u0027\",\"n\":1}");
