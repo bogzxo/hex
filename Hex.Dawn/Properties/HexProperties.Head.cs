@@ -260,15 +260,20 @@ internal static class HexFit
 {
     private const string CUT = "...";
 
-    /// <summary>As much of some text as fits in so much room with dots after it, the text itself when it all fits.</summary>
+    /// <summary>As much text as fits with dots, the whole text if it fits, or nothing if there is no room for dots.</summary>
     internal static string Cut(UISkin skin, string text, float scale, bool bold, float room)
     {
         float Width(ReadOnlySpan<char> part) => skin.Font.MeasureLine(part, scale, bold ? UITextStyle.Bold : UITextStyle.None, default, markup: false);
 
-        if (room <= 0.0f || Width(text) <= room)
+        if (room <= 0.0f)
+            return string.Empty;
+        if (Width(text) <= room)
             return text;
 
         float dots = Width(CUT);
+        if (dots > room)
+            return string.Empty;
+
         int low = 0, high = text.Length;
         while (low < high)
         {

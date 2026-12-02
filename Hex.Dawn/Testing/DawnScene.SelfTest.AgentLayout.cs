@@ -218,10 +218,16 @@ internal sealed partial class DawnScene
         });
         test.Settle(0.3f);
         test.Check("agents layout: calls one after another are one folded row with its words, and open where they are", () =>
-            groupHead is not null && toolGroupsOpen.Count > 0
-            && !Descendants(agentsScroll).OfType<Button>().Any(button => button.Label.Contains("@agents_panel", StringComparison.Ordinal))
-            && Descendants(agentsScroll).OfType<Button>().LastOrDefault(button => button.Label.Contains("2 tool calls", StringComparison.Ordinal)) is { } after
-            && MathF.Abs(after.Bounds.Max.Y - groupTop) < 2.0f);
+        {
+            Button? now = Descendants(agentsScroll).OfType<Button>().LastOrDefault(button => button.Label.Contains("2 tool calls", StringComparison.Ordinal));
+            string? unsaid = Descendants(agentsScroll).OfType<Button>().FirstOrDefault(button => button.Label.Contains("@agents_panel", StringComparison.Ordinal))?.Label;
+            if (groupHead is not null && toolGroupsOpen.Count > 0 && unsaid is null && now is not null && MathF.Abs(now.Bounds.Max.Y - groupTop) < 2.0f)
+                return true;
+
+            Console.WriteLine(FormattableString.Invariant(
+                $"[Hex self-test]   group: head {groupHead is not null}, open {toolGroupsOpen.Count}, unsaid '{unsaid}', top {groupTop:F1} -> {now?.Bounds.Max.Y:F1}, offset {agentsScroll.Offset:F1}/{agentsScroll.MaxOffset:F1}"));
+            return false;
+        });
 
         // Each chat keeps where it was read to. Scrolled up in the long one, away to another and back, it's where it was
         HexAgentChat? longChat = null, other = null;
@@ -669,11 +675,15 @@ internal sealed partial class DawnScene
                 agentsView.DragResize(start + new Vector2(width - dragFromWidth, 0));
                 return ++step > 110;
             }, 10);
-            test.Run(agentsView.EndResize);
+            test.Run(() => agentsView.EndResize());
             test.Check($"agents layout: wrapped helper text reflows monotonically while {(narrowing ? "narrowing" : "widening")}", () =>
             {
-                if (reversal > 1) Console.WriteLine($"[Hex self-test] helper crossed back by {reversal:0.0} px");
-                return step == 111 && minLines < maxLines && reversal <= 1;
+                if (step == 111 && minLines < maxLines && reversal <= 1)
+                    return true;
+
+                Console.WriteLine(FormattableString.Invariant(
+                    $"[Hex self-test]   helper {(narrowing ? "narrowing" : "widening")}: {step} steps, {minLines}-{maxLines} lines, reversal {reversal:0.0} px"));
+                return false;
             });
         }
     }

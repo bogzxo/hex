@@ -58,7 +58,7 @@ internal sealed partial class DawnScene
 
     // The title as it was set, as it was cut to fit and the room it was cut for, so it's measured only when one changed
     private string treeTitleWhole = string.Empty, treeTitleShown = string.Empty;
-    private float treeTitleRoom = -1.0f;
+    private float treeTitleRoom = float.NaN;
 
     // How far the title stays from the first of the buttons after it
     private const float TITLE_GAP = 6.0f;
@@ -66,14 +66,14 @@ internal sealed partial class DawnScene
     /// <summary>Every tick, the side bar's title cut short with dots when the buttons at the end of its row leave it too little room.</summary>
     private void FitTreeTitle(float dt)
     {
-        if (compositor.Skin is not { } skin || treeTitle.Parent is not { } head || !treeTitle.Visible)
+        if (compositor.Skin is not { } skin || treeTitle.Parent is not { } head || !treeTitle.Visible || head.Bounds.Width <= 0.0f)
             return;
 
         // A title set since it was last cut is the whole of it now
         if (!ReferenceEquals(treeTitle.Text, treeTitleShown))
         {
             treeTitleWhole = treeTitle.Text;
-            treeTitleRoom = -1.0f;
+            treeTitleRoom = float.NaN;
         }
 
         float right = head.Bounds.Max.X;
