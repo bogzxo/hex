@@ -452,16 +452,103 @@ internal sealed partial class DawnScene
         test.Settle(0.2f);
         test.Check("agents layout: a long chat keeps its latest rows, the rest read back from its file when asked", () =>
             longest!.Dropped > 0 && longest.Entries.Count <= HexAgentChat.MOST_ENTRIES + HexAgentChat.SPILL_BATCH
-            && earlierBefore == 1 && agentsEarlierShown > 0 && agentsEarlier!.Children.Count > earlierBefore
-            && Descendants(agentsEarlier).OfType<Label>().Any(label => label.Text.Contains("Line 1 of a long chat.", StringComparison.Ordinal)));
+            && earlierBefore == 1 && agentsEarlierShown > 0 && agentsEarlierEntries.Count == agentsEarlierShown
+            && agentsRows.Children.Count > agentsEarlierEntries.Count
+            && agentsEarlierEntries.Any(entry => entry.Text.Contains("Line 1 of a long chat.", StringComparison.Ordinal)));
         // Back at its latest for a minute, what was read back goes back to its file, the button for it there again
         test.Run(() => agentsScroll.ScrollToEnd());
         test.Settle(0.2f);
         test.Run(() => agentsEarlierAtEnd = System.Environment.TickCount64 - EARLIER_KEPT_MS - 1);
         test.Settle(0.2f);
         test.Check("agents layout: rows read back from the file go back to it after a minute at the chat's latest", () =>
-            agentsEarlierShown == 0 && agentsEarlier!.Children.Count == 1);
+            agentsEarlierShown == 0 && agentsEarlierEntries.Count == 0 && agentsEarlier!.Children.Count == 1);
         test.Run(() => CloseAgentChat(longest!));
+
+        // Scrolled up by the middle button or the wheel as its earlier rows come back from its file, the row in sight moves
+        // only as far and as the way it was scrolled: it never runs up to the top, the chat reading back a hundred rows at a
+        // time rather than every one to its start. Opened with nothing touched it's at its newest
+        HexAgentChat? deep = null;
+        float rowWas = 0.0f, worstStep = 0.0f;
+        bool inSight = true, oneWay = true;
+        int shownFrom = 0, earlierFrom = 0;
+        Vector2 middleAt = default;
+        // The row under the button when the scroll began, further down the list by the rows read back over it since
+        UIComponent? Tracked() => agentsEarlier is null ? null
+            : agentsScroll.ComponentOf(agentsRows.IndexOf(agentsEarlier) + 1 + agentsEarlierEntries.Count - earlierFrom);
+        void Begin()
+        {
+            shownFrom = agentsEarlierShown;
+            earlierFrom = agentsEarlierEntries.Count;
+            rowWas = Tracked()?.Bounds.Max.Y ?? 0.0f;
+            worstStep = 0.0f;
+            inSight = Tracked() is not null;
+            oneWay = true;
+        }
+        void Sample()
+        {
+            UIRect view = agentsScroll.Bounds;
+            if (Tracked() is not { } row || row.Bounds.Max.Y < view.Min.Y || row.Bounds.Min.Y > view.Max.Y)
+            {
+                inSight = false;
+                return;
+            }
+            // Scrolled up, what's in sight goes down the screen, never back up
+            float step = row.Bounds.Max.Y - rowWas;
+            oneWay &= step <= 0.5f;
+            worstStep = MathF.Max(worstStep, MathF.Abs(step));
+            rowWas = row.Bounds.Max.Y;
+        }
+        test.Run(() =>
+        {
+            deep = new HexAgentChat(++agentChatsMade, "layout_agent");
+            agentChats.Add(deep);
+            deep.Ask("A deep one");
+            for (int i = 1; i <= 600; i++)
+                deep.Say($"Deep line {i} of a long chat.");
+            deep.Done();
+            OpenAgentChat(deep);
+        });
+        test.Settle(0.4f);
+        test.Check("agents layout: a long chat opened with nothing touched is at its newest, nothing read back", () =>
+            deep!.Dropped > EARLIER_STEP * 2 && agentsScroll.MaxOffset > 0 && agentsScroll.Offset >= agentsScroll.MaxOffset - 1.0f
+            && agentsEarlierShown == 0);
+
+        // Middle-clicked and held above where it was clicked, near the top, so earlier rows come in under the scroll
+        test.Run(() =>
+        {
+            agentsScroll.Offset = 30.0f;
+            middleAt = chrome.ToWorld(agentsScroll.Bounds.Center);
+        });
+        test.Settle(0.15f);
+        test.Run(Begin);
+        test.MiddleClick(() => middleAt);
+        test.Hover(() => middleAt + new Vector2(0, 50));
+        for (int i = 0; i < 12; i++)
+        {
+            test.Settle(0.05f);
+            test.Run(Sample);
+        }
+        test.MiddleClick(() => middleAt);
+        test.Run(() => Console.WriteLine(FormattableString.Invariant(
+            $"[Hex self-test]   middle: in sight {inSight}, one way {oneWay}, worst step {worstStep:F1}, read back {shownFrom} -> {agentsEarlierShown} of {deep!.Dropped}")));
+        test.Check("agents layout: middle-scrolled up as earlier rows come back from the file, what's in sight moves only with the scroll", () =>
+            inSight && oneWay && worstStep < 200.0f && agentsEarlierShown > shownFrom && agentsEarlierShown < deep!.Dropped);
+
+        // The wheel the same, easing up into the top as the next rows come in over it
+        test.Run(() => agentsScroll.Offset = 30.0f);
+        test.Settle(0.15f);
+        test.Run(Begin);
+        test.Run(() => agentsScroll.Wheel(2.0f));
+        for (int i = 0; i < 12; i++)
+        {
+            test.Settle(0.05f);
+            test.Run(Sample);
+        }
+        test.Run(() => Console.WriteLine(FormattableString.Invariant(
+            $"[Hex self-test]   wheel: in sight {inSight}, one way {oneWay}, worst step {worstStep:F1}, read back {shownFrom} -> {agentsEarlierShown} of {deep!.Dropped}")));
+        test.Check("agents layout: wheeled up as earlier rows come back from the file, what's in sight moves only with the wheel", () =>
+            inSight && oneWay && worstStep < 200.0f && agentsEarlierShown > shownFrom && agentsEarlierShown <= shownFrom + EARLIER_STEP);
+        test.Run(() => CloseAgentChat(deep!));
 
         // The box's words are in the UI's font, whose narrow letters take less room than a digit. A line of them half
         // again as wide as the box wraps once, not three times as it did when it was counted in digits

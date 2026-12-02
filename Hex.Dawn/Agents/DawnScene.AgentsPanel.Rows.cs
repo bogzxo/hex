@@ -237,7 +237,8 @@ internal sealed partial class DawnScene
             int spilled = key.Item2 - agentRowsFor.Dropped;
             if (spilled > 0 && spilled <= agentRowsShown.Count)
             {
-                int prefixStart = agentsEarlier is not null ? 1 : 0;
+                // Past the button and the rows read back under it
+                int prefixStart = agentsEarlier is not null ? 1 + agentsEarlierEntries.Count : 0;
                 for (int i = 0; i < spilled; i++)
                 {
                     var dropped = agentRowsShown[i];
@@ -253,6 +254,9 @@ internal sealed partial class DawnScene
                 // If the new first entry was a hidden member of a spilled tool group, force it to rebuild as group head
                 if (agentRowsShown.Count > 0 && agentRowsShown[0].Row is Panel { Visible: false, Children.Count: 0 })
                     agentRowsShown[0] = agentRowsShown[0] with { Version = int.MinValue, Seen = -1 };
+                // The rows read back are that many further from the file's end now, the next read goes on from them
+                if (agentsEarlierShown > 0)
+                    agentsEarlierShown = Math.Min(chat.Dropped, agentsEarlierShown + spilled);
                 UpdateAgentEarlierCount(chat);
                 agentRowsFor = key;
                 fresh = false;
@@ -281,6 +285,7 @@ internal sealed partial class DawnScene
                         SaveChatRowsToCache(leaving, agentRowsFor.Narrow, agentRowsFor.Skin, agentRowsFor.Motion);
                 }
                 agentScrollWanted = chat is null ? null : (chat, agentScrolls.GetValueOrDefault(chat.Id));
+                agentScrollWantedScrolls = agentsScroll.Scrolls;
                 agentsScroll.ScrollToEnd();
             }
 

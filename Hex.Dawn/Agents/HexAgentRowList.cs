@@ -177,6 +177,8 @@ internal sealed class HexAgentRowList
         rows.Insert(index, row);
         // The thing's own number above every count made here, which never gets near it
         rowKeys.Insert(index, of is null ? ++made : (1L << 40) + System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(of));
+        // Put in above what's on screen, what's on screen stays where it is
+        Shown.ItemsInserted(index, 1);
         Moved(index);
         return row;
     }
@@ -191,6 +193,7 @@ internal sealed class HexAgentRowList
         Moved(at);
         rows.RemoveAt(at);
         rowKeys.RemoveAt(at);
+        Shown.ItemsRemoved(at, 1);
         waiting.Remove(row);
         Shown.ItemCount = rows.Count;
         if (row.Parent == Shown)
@@ -215,6 +218,8 @@ internal sealed class HexAgentRowList
         }
         rows.RemoveRange(index, take);
         rowKeys.RemoveRange(index, take);
+        // Taken out above what's on screen (rows spilled off a long chat's front), what's on screen stays where it is
+        Shown.ItemsRemoved(index, take);
         Moved(index);
     }
 
@@ -247,6 +252,7 @@ internal sealed class HexAgentRowList
     public void Clear(UIComponent? keep = null)
     {
         Shown.Rebind();
+        Shown.Unanchor();
         for (int i = rows.Count - 1; i >= 0; i--)
         {
             UIComponent row = rows[i];
