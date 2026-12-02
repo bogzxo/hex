@@ -35,6 +35,40 @@ internal sealed partial class DawnScene
             Step(cycle, "classic", "dark", "solid", contrast: false);
         }
 
+        // Acrylic through a run of looks and back, light and dark, contrast and a square look between: the glass comes back
+        // each time, DWM never left refusing it for good, the fade never left opaque, and its tint the look's own tone
+        string[] modes = ["dark", "light"];
+        string[] families = ["fluent", "solstice", "visual_studio", "graphite", "classic"];
+        for (int round = 0; round < 12; round++)
+        {
+            string family = families[round % families.Length], mode = modes[round % 2];
+            bool contrast = round % 5 == 4;
+            test.Run(() =>
+            {
+                appearanceStressContrast = contrast;
+                settings.ThemeMode = mode;
+                settings.Theme = family;
+                settings.Material = "acrylic";
+                AppearanceSettingChanged();
+                Engine.WindowManager.RequestUncappedFrames(0.2);
+            });
+            test.Settle(0.25f);
+        }
+        test.Run(() =>
+        {
+            appearanceStressContrast = false;
+            settings.ThemeMode = "dark";
+            settings.Theme = "fluent";
+            settings.Material = "acrylic";
+            AppearanceSettingChanged();
+        });
+        test.WaitFor(() => WindowsBackdrop.State is not (WindowsBackdrop.Status.WaitingForSurface or WindowsBackdrop.Status.WaitingForFrame), 3);
+        test.Check("appearance-stress: after a dozen looks Acrylic is back, DWM not left refusing it and the fade not left opaque", () =>
+            !WindowsBackdrop.FrameFailed && Appearance.ChosenMaterial == "acrylic"
+            && (Appearance.Material != "acrylic" || (WindowsBackdrop.State == WindowsBackdrop.Status.Active && frame.Fallback == 0.0f))
+            && WindowsBackdrop.AcrylicTint is { } tint && compositor.Skin is { } skin
+            && MathF.Abs(tint.X - skin.FieldColor.X) < 0.01f && MathF.Abs(tint.Z - skin.FieldColor.Z) < 0.01f);
+
         test.Run(() =>
         {
             CloseSettings();

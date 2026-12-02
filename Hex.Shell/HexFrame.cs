@@ -148,6 +148,12 @@ internal sealed class HexFrame
             settings.EffectSpotlight, settings.EffectRipples, settings.EffectTrail, settings.EffectSparks,
             settings.EffectTypingSparks, settings.Hdr, settings.HdrSimulate, settings.ReduceOnBattery, settings.FrameRate,
             settings.TextSmoothing);
+
+        // A change of the look under a fade ends it where it was going, the look resolved again from there (Settle)
+        if (appearanceInputs is { } was && (was.Choices != choices || was.Facts.Dark != dark || was.Facts.Contrast != contrast
+            || was.Facts.ReduceTransparency != reduceTransparency))
+            glassFade.Settle();
+
         // Focus as the glass's fade has it, which keeps the glass on until the surfaces over it are opaque
         var facts = new AppearanceFacts(dark, reduceTransparency, contrast, reduceMotion, WindowManager.DisplayColor,
             glassFade.HoldsFocus, WindowManager.DisplayTiming.RefreshHz, terminalTheme, !selfTest && PlatformPower.IsOnBattery,
@@ -242,9 +248,13 @@ internal sealed class HexFrame
     /// <param name="fallback">How opaque the focus fade has made the surfaces over Acrylic (<see cref="Fallback"/>), the window solid at 1.</param>
     public static Vector4 BackdropClear(Vector4 window, bool acrylicLook, float fallback = 0.0f)
     {
-        float opacity = HexGlassFade.Solid(0.40f, fallback);
+        float opacity = HexGlassFade.Solid(HexAcrylicLook.CLEAR, fallback);
         return acrylicLook ? (window * opacity) with { W = opacity } : Vector4.Zero;
     }
+
+    // The window's tone and the text of the look last dressed, what a surface over Acrylic is made opaque enough for
+    // (HexAcrylicLook.SurfaceOpacity). Both faces dress the one window
+    private static Vector4 glassWindow = new(0.1f, 0.1f, 0.1f, 1.0f), glassText = Vector4.One;
 
     /// <summary>The accent-neutral tint over the native material for a navigation or command surface.</summary>
     /// <param name="fallback">How opaque the focus fade has made the surfaces over Acrylic (<see cref="Fallback"/>), solid at 1.</param>
@@ -254,6 +264,8 @@ internal sealed class HexFrame
         float opacity = acrylicLook
             ? dark ? (sidebar ? 0.70f : 0.66f) : (sidebar ? 0.63f : 0.55f)
             : sidebar ? 0.82f : dark ? 0.72f : 0.76f;
+        if (acrylicLook)
+            opacity = HexAcrylicLook.SurfaceOpacity(opacity, glassWindow, surface, glassText, dark);
         return surface with { W = acrylicLook ? HexGlassFade.Solid(opacity, fallback) : opacity };
     }
 
@@ -338,6 +350,14 @@ internal sealed class HexFrame
         bool square = skin.CornerRadius <= 0.0f;
         bool flush = HexLooks.Flush(skin, glassy);
         Vector4 window = square ? card : skin.FieldColor with { W = 1.0f };
+
+        // Acrylic in the look's own tone, and the surfaces over it as opaque as their text needs (HexAcrylicLook). The
+        // system's layer was one grey for every dark theme and one off-white for every light one
+        glassWindow = window;
+        glassText = skin.TextColor with { W = 1.0f };
+        if (OperatingSystem.IsWindows())
+            WindowsBackdrop.AcrylicTint = Appearance?.ChosenMaterial == "acrylic"
+                ? HexAcrylicLook.SystemTint(window, skin.Palette.IsDark) : null;
 
         if (OperatingSystem.IsWindows() && GameEngine.Instance?.WindowManager.Host.Window is { } platformWindow)
             platformWindow.SetFrameAppearance(HexAppearance.FrameFor(skin.Palette.IsDark, window, skin.BorderColor, Appearance?.SystemColors == true));

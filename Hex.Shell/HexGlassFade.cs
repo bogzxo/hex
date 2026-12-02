@@ -126,6 +126,27 @@ internal sealed class HexGlassFade
             HoldsFocus = false;
     }
 
+    /// <summary>
+    /// The look changed under a fade (a theme, light or dark, the material): what it was going to is where it is now, a
+    /// fade out ended with the glass off, a fade in or a wait for the glass ended with the surfaces see-through. A fade
+    /// carried across a change was easing between the old look's colours, and a wait at opaque stayed opaque.
+    /// </summary>
+    public void Settle()
+    {
+        if (running)
+        {
+            running = false;
+            Fallback = to;
+            if (to == 1.0f)
+                HoldsFocus = false;
+            return;
+        }
+
+        // Waiting at opaque for the glass to come back with the window focused
+        if (HoldsFocus && Fallback > 0.0f)
+            Fallback = 0.0f;
+    }
+
     internal static float EaseOut(float t)
     {
         float rest = 1.0f - t;
