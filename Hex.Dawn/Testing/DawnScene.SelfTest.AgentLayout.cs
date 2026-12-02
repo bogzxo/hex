@@ -25,6 +25,7 @@ internal sealed partial class DawnScene
             File.WriteAllText(file, "Agent layout fixture\n");
             Open(file);
             ShowAgentsPanel();
+            NewAgentChat();
         });
         test.Settle(0.3f);
         test.Run(() =>
@@ -199,8 +200,12 @@ internal sealed partial class DawnScene
         // Calls one after another are one row folded, its words said, and opened it stays where it was on screen
         float groupTop = 0;
         Button? groupHead = null;
+        Button? ToolGroupHead() => Descendants(agentsScroll).OfType<Button>()
+            .LastOrDefault(button => button.Label.Contains("2 tool calls", StringComparison.Ordinal));
         test.Run(() =>
         {
+            // New calls can arrive while someone is reading earlier rows. Reveal the tail before clicking its group.
+            agentsScroll.Offset = 0;
             agentChat!.Ask("Two calls in a row");
             agentChat.Tool("g1", "mcp__hex__hex_read", """{"path":"a.cs"}""");
             agentChat.ToolDone("g1", true, "a");
@@ -209,17 +214,19 @@ internal sealed partial class DawnScene
             agentChat.Say("Done with both.");
             agentChat.Done();
         });
-        test.Settle(0.4f);
+        test.Wait();
+        test.Run(() => agentsScroll.ScrollToEnd());
+        test.WaitFor(() => ToolGroupHead() is { Bounds.IsEmpty: false }, 4.0f);
         test.Run(() =>
         {
-            groupHead = Descendants(agentsScroll).OfType<Button>().LastOrDefault(button => button.Label.Contains("2 tool calls", StringComparison.Ordinal));
+            groupHead = ToolGroupHead();
             groupTop = groupHead?.Bounds.Max.Y ?? 0;
             groupHead?.OnPressed!();
         });
-        test.Settle(0.3f);
+        test.WaitFor(() => agentsStickHeld is null, 4.0f);
         test.Check("agents layout: calls one after another are one folded row with its words, and open where they are", () =>
         {
-            Button? now = Descendants(agentsScroll).OfType<Button>().LastOrDefault(button => button.Label.Contains("2 tool calls", StringComparison.Ordinal));
+            Button? now = ToolGroupHead();
             string? unsaid = Descendants(agentsScroll).OfType<Button>().FirstOrDefault(button => button.Label.Contains("@agents_panel", StringComparison.Ordinal))?.Label;
             if (groupHead is not null && toolGroupsOpen.Count > 0 && unsaid is null && now is not null && MathF.Abs(now.Bounds.Max.Y - groupTop) < 2.0f)
                 return true;
@@ -629,8 +636,8 @@ internal sealed partial class DawnScene
 
         test.Run(() =>
         {
-            agentChats.Remove(other!);
-            ClearAgentChat();
+            CloseAgentChat(other!);
+            CloseAgentChat(longChat!);
             settings.UiAnimation = animation;
             extensions.ForgetAgents(provider!);
             extensions.Remove(provider!);
@@ -661,24 +668,31 @@ internal sealed partial class DawnScene
                 dragFromWidth = agentsView.Bounds.Width;
                 agentsView.BeginResize(UIResize.Right, start);
             });
-            test.WaitFor(() =>
+            // Sample once per layout update. A slow frame leaves the remaining widths queued.
+            const int samples = 111;
+            for (int sample = 0; sample < samples; sample++)
             {
-                // Sample every layout, including the first measure after the sidebar updates its rows.
-                Label hint = agentsRows.Children.OfType<Label>().Skip(1).First();
-                float below = agentsRows.Children[0].Bounds.Max.Y - agentsRows.Children.OfType<Button>().First().Bounds.Max.Y;
-                if (step > 1)
-                    reversal = Math.Max(reversal, narrowing ? previous - below : below - previous);
-                previous = below;
-                minLines = Math.Min(minLines, hint.LineCount);
-                maxLines = Math.Max(maxLines, hint.LineCount);
-                float width = narrowing ? 400 - step * 2 : MIN_SIDE + step * 2;
-                agentsView.DragResize(start + new Vector2(width - dragFromWidth, 0));
-                return ++step > 110;
-            }, 10);
+                float width = narrowing ? 400 - sample * 2 : MIN_SIDE + sample * 2;
+                test.Run(() =>
+                {
+                    if (agentsRows.Children.OfType<Label>().Skip(1).FirstOrDefault() is { } hint
+                        && agentsRows.Children.OfType<Button>().FirstOrDefault() is { } firstButton)
+                    {
+                        float below = agentsRows.Children[0].Bounds.Max.Y - firstButton.Bounds.Max.Y;
+                        if (step > 1)
+                            reversal = Math.Max(reversal, narrowing ? previous - below : below - previous);
+                        previous = below;
+                        minLines = Math.Min(minLines, hint.LineCount);
+                        maxLines = Math.Max(maxLines, hint.LineCount);
+                        step++;
+                    }
+                    agentsView.DragResize(start + new Vector2(width - dragFromWidth, 0));
+                });
+            }
             test.Run(() => agentsView.EndResize());
             test.Check($"agents layout: wrapped helper text reflows monotonically while {(narrowing ? "narrowing" : "widening")}", () =>
             {
-                if (step == 111 && minLines < maxLines && reversal <= 1)
+                if (step == samples && minLines < maxLines && reversal <= 1)
                     return true;
 
                 Console.WriteLine(FormattableString.Invariant(
