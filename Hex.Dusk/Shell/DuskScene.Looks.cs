@@ -10,8 +10,41 @@ internal sealed partial class DuskScene : IHexLookOwner
 {
     private HexLookPicker? lookPicker;
     private Action? refreshDuskAppearance;
+    private HexSettings? duskLookPending;
+    private long duskLookRetryAt;
 
-    HexSettings IHexLookOwner.ReadSettings() => new(host.Settings.Path);
+    private HexSettings ReadDuskLookSettings() => duskLookPending ?? new(host.Settings.Path);
+
+    private void SaveDuskLook(HexSettings kept)
+    {
+        if (kept.Save() is not { } problem)
+        {
+            duskLookPending = null;
+            return;
+        }
+
+        bool alreadyPending = duskLookPending is not null;
+        duskLookPending = kept;
+        duskLookRetryAt = System.Environment.TickCount64 + 1000;
+        Engine.WindowManager.RequestTickIn(1.0);
+        if (!alreadyPending)
+            Notify(problem, error: true);
+    }
+
+    private bool UpdateDuskLookSave()
+    {
+        if (duskLookPending is not { } pending)
+            return false;
+
+        long remaining = duskLookRetryAt - System.Environment.TickCount64;
+        if (remaining > 0)
+            Engine.WindowManager.RequestTickIn(remaining / 1000.0);
+        else
+            SaveDuskLook(pending);
+        return duskLookPending is not null;
+    }
+
+    HexSettings IHexLookOwner.ReadSettings() => ReadDuskLookSettings();
     string IHexLookOwner.TerminalTheme => settings.ThemeChoice;
     HexAppearanceEnvironment IHexLookOwner.AppearanceEnvironment => ReadDuskAppearanceEnvironment();
 
@@ -20,13 +53,14 @@ internal sealed partial class DuskScene : IHexLookOwner
 
     void IHexLookOwner.Keep(HexSettings kept, string? terminalTheme, bool apply)
     {
-        kept.Save();
+        SaveDuskLook(kept);
         if (apply)
         {
             if (terminalTheme is not null && terminalTheme != settings.ThemeChoice)
                 new TerminalSettingsSource(host).Set("theme", new StringValue(terminalTheme));
-            ReadEffects();
-            ReadBackdrop();
+            shared = kept;
+            ApplyEffects();
+            ReadBackdrop(kept);
         }
 
         refreshDuskAppearance?.Invoke();
@@ -51,7 +85,7 @@ internal sealed partial class DuskScene : IHexLookOwner
 
     private void SetDuskAppearance(string key, string choice)
     {
-        HexSettings saved = new(host.Settings.Path);
+        HexSettings saved = ReadDuskLookSettings();
         if (saved.TryApply(key, new StringValue(choice)))
             ((IHexLookOwner)this).Keep(saved, null, apply: true);
         lookPicker?.Refresh();
@@ -82,7 +116,7 @@ internal sealed partial class DuskScene : IHexLookOwner
 
     private void ToggleDuskMode()
     {
-        HexSettings saved = new(host.Settings.Path);
+        HexSettings saved = ReadDuskLookSettings();
         SetDuskAppearance("theme_mode", SettingsPageTexts.WantsLight(saved, ReadDuskAppearanceEnvironment()) ? "dark" : "light");
     }
 
@@ -96,7 +130,7 @@ internal sealed partial class DuskScene : IHexLookOwner
 
     private void ToggleDuskHdr()
     {
-        HexSettings saved = new(host.Settings.Path);
+        HexSettings saved = ReadDuskLookSettings();
         SetDuskAppearance("hdr", saved.Hdr == "auto" ? "off" : "auto");
     }
 

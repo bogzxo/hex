@@ -63,7 +63,7 @@ internal sealed partial class DawnScene
         string text;
         try
         {
-            text = open?.Editor.Text ?? File.ReadAllText(path);
+            text = open?.Editor.Text ?? SettingsSections.ReadFileText(path);
         }
         catch (Exception)
         {
@@ -272,7 +272,10 @@ internal sealed partial class DawnScene
         if (settingsWatched is { } watched && PlatformPaths.Same(full, watched))
             TakeInSettingsFile();
         else if (settings.WorkspacePath is { } folders && PlatformPaths.Same(full, Path.GetFullPath(folders)))
+        {
+            settings.ForgetWorkspaceWrite(folders);
             TakeInWorkspaceSettingsFile();
+        }
         else
             return;
 
@@ -284,7 +287,7 @@ internal sealed partial class DawnScene
     {
         try
         {
-            return File.Exists(path) ? File.ReadAllText(path) : null;
+            return SettingsSections.ReadFileText(path);
         }
         catch (Exception)
         {
@@ -300,12 +303,10 @@ internal sealed partial class DawnScene
     private void TakeInSettingsFile()
     {
         // A write of Hex's own still on the pool is over before the file is looked at
-        settingsWrites.Wait();
+        WaitForSettingsWrite();
         if (settingsWatched is not { } path || ReadSettingsText(path) is not { } text || text == settingsKnown)
             return;
 
-        // What was read replaces the settings, a change not yet written goes with them
-        zoomSettingsPending = null;
         settingsKnown = text;
         CheckSettingsFiles();
         string name = Path.GetFileName(path);
@@ -315,9 +316,12 @@ internal sealed partial class DawnScene
             return;
         }
 
+        // A valid explicit file edit supersedes a save that has not landed yet.
+        zoomSettingsPending = null;
         // The folder's own go over the user's again, as they did over the ones before
         HexSettings was = settings;
         settings = new HexSettings(path);
+        settings.KeepWorkspaceWritesFrom(was);
         settings.LoadWorkspace(WorkspaceSettingsFolder());
         workspaceSettingsOf = settings;
         workspaceSettingsFolder = WorkspaceSettingsFolder();
@@ -458,6 +462,14 @@ internal sealed partial class DawnScene
     /// <summary>A change to the workspace settings file from outside reloaded once it has settled. Every tick, nothing to do most of them.</summary>
     private void UpdateWorkspaceSettingsFile()
     {
+        var (currentSaved, retryIn) = settings.RetryWorkspaceWrites();
+        if (currentSaved)
+            KnowWorkspaceSettingsFile();
+        if (retryIn is { } delay)
+            Horizon.Engine.GameEngine.Instance?.WindowManager.RequestTickIn(delay);
+
+        if (settings.WorkspacePath is { } path && settings.WorkspaceWritePending(path))
+            return;
         if (workspaceWatch.TakeSettled(SETTINGS_SETTLE))
             TakeInWorkspaceSettingsFile();
     }

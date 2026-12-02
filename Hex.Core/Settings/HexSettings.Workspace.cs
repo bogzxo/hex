@@ -184,8 +184,13 @@ internal sealed partial class HexSettings
         string? at = folder is null ? null : WorkspacePathOf(folder);
         Dictionary<string, IRuntimeValue>? read = null;
         string? error = null;
-        if (at is not null && SettingsSections.TryRead(at, out error) is { } all)
-            read = SettingsSections.Section(all, SettingsSections.EDITOR);
+        if (at is not null)
+        {
+            if (workspaceWritesPending?.GetValueOrDefault(at) is { } pending)
+                read = pending.ToValue().Properties;
+            else if (SettingsSections.TryRead(at, out error) is { } all)
+                read = SettingsSections.Section(all, SettingsSections.EDITOR);
+        }
 
         bool same = at is not null && WorkspacePath is not null && PlatformPaths.Same(at, WorkspacePath);
         if (error is not null && same)
@@ -261,14 +266,70 @@ internal sealed partial class HexSettings
 
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(at)!);
-            DocumentFile.Write(at, SettingsSections.Write(at, (SettingsSections.EDITOR, editor)), new System.Text.UTF8Encoding(false));
+            WriteWorkspaceFile(at, editor);
+            ForgetWorkspaceWrite(at);
             return null;
         }
         catch (Exception e)
         {
-            return $"couldn't keep the folder's settings: {e.Message}";
+            bool alreadyPending = WorkspaceWritePending(at);
+            RememberWorkspaceWrite(at, editor);
+            return alreadyPending ? null : $"couldn't keep the folder's settings: {e.Message}";
         }
+    }
+
+    private Dictionary<string, HIDLObject>? workspaceWritesPending;
+    private long workspaceRetryAt;
+
+    private void RememberWorkspaceWrite(string path, HIDLObject editor)
+    {
+        (workspaceWritesPending ??= new(PlatformPaths.Comparer))[path] = editor;
+        workspaceRetryAt = System.Environment.TickCount64 + 1000;
+    }
+
+    private static void WriteWorkspaceFile(string path, HIDLObject editor)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string text = SettingsSections.Write(path, (SettingsSections.EDITOR, editor));
+        DocumentFile.WriteWithRetry(path, text, new System.Text.UTF8Encoding(false));
+    }
+
+    internal bool WorkspaceWritePending(string path) => workspaceWritesPending?.ContainsKey(path) == true;
+
+    internal void ForgetWorkspaceWrite(string path) => workspaceWritesPending?.Remove(path);
+
+    internal void KeepWorkspaceWritesFrom(HexSettings previous)
+    {
+        workspaceWritesPending = previous.workspaceWritesPending;
+        workspaceRetryAt = previous.workspaceRetryAt;
+    }
+
+    internal (bool CurrentSaved, double? RetryIn) RetryWorkspaceWrites(bool force = false)
+    {
+        if (workspaceWritesPending is not { Count: > 0 } pending)
+            return (false, null);
+
+        long remaining = workspaceRetryAt - System.Environment.TickCount64;
+        if (!force && remaining > 0)
+            return (false, remaining / 1000.0);
+
+        bool currentSaved = false;
+        foreach (var (path, editor) in pending.ToArray())
+        {
+            try
+            {
+                WriteWorkspaceFile(path, editor);
+                pending.Remove(path);
+                currentSaved |= WorkspacePath is { } current && PlatformPaths.Same(path, current);
+            }
+            catch (Exception)
+            {
+                // The caller already reported the first failure. Keep the latest values for this path.
+            }
+        }
+
+        workspaceRetryAt = System.Environment.TickCount64 + 1000;
+        return (currentSaved, pending.Count > 0 ? 1.0 : null);
     }
 
     /// <summary>A copy of the settings as they are now, to tell what changed once a folder's are read.</summary>

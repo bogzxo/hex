@@ -73,6 +73,7 @@ internal sealed partial class DuskScene
         var editor = new FileSectionSource(host.Settings.Path, SettingsSections.EDITOR,
             [.. DuskEditorRows.Select(row => row.Key == "theme" ? ThemeCards.Row(appearance.Theme) : row)],
             EditorSettingsCatalog.Usual);
+        editor.SaveFailed = problem => Notify(problem, error: true);
         editor.Pressed = (key, which) =>
         {
             if (key == "appearance_code_text")
@@ -106,7 +107,10 @@ internal sealed partial class DuskScene
 
         // Editor · Text as well, the tab size and the rest Dawn applies to its files, written into the same section.
         // Each source keeps the keys of the section it doesn't have, so the two write side by side
-        var text = new FileSectionSource(host.Settings.Path, SettingsSections.EDITOR, EditorSettingsCatalog.Text, EditorSettingsCatalog.Usual);
+        var text = new FileSectionSource(host.Settings.Path, SettingsSections.EDITOR, EditorSettingsCatalog.Text, EditorSettingsCatalog.Usual)
+        {
+            SaveFailed = problem => Notify(problem, error: true)
+        };
 
         if (!HexAi.Off)
             ollamaModels = new();

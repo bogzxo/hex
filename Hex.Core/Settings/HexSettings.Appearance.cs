@@ -210,7 +210,7 @@ internal sealed partial class HexSettings
                 }
 
                 string text = SettingsSections.Write(path, [.. sections]);
-                DocumentFile.Write(path, text, new System.Text.UTF8Encoding(false));
+                DocumentFile.WriteWithRetry(path, text, new System.Text.UTF8Encoding(false));
                 appearanceBackupSource = null;
             }
 

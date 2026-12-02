@@ -134,7 +134,10 @@ internal sealed partial class DuskScene
 
         if (keep)
         {
-            var editor = new FileSectionSource(host.Settings.Path, SettingsSections.EDITOR, EditorSettingsCatalog.Settings, EditorSettingsCatalog.Usual);
+            var editor = new FileSectionSource(host.Settings.Path, SettingsSections.EDITOR, EditorSettingsCatalog.Settings, EditorSettingsCatalog.Usual)
+        {
+            SaveFailed = problem => Notify(problem, error: true)
+        };
             editor.Set("backdrop_terminal", Values.Bool(true));
             Keep(editor, "terminal_backdrop_scale", panel.BackdropScale);
             Keep(editor, "terminal_backdrop_across", panel.BackdropOffset.X);

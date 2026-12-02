@@ -66,7 +66,9 @@ internal sealed partial class DuskScene
             return;
 
         // The editor's section is shared with Dawn. Reload immediately for in-app writes.
-        if (editorSettingsFollow is null)
+        if (duskLookPending is { } pending)
+            shared = pending;
+        else if (editorSettingsFollow is null)
             shared = new HexSettings(host.Settings.Path);
         else if (editorSettingsFollow.Reload())
             return;

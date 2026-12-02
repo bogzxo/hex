@@ -43,7 +43,7 @@ internal sealed partial class DuskScene
             return;
 
         // Read as Dawn reads them, the backdrop is the editor's section's for both modes
-        HexSettings settings = saved ?? new(host.Settings.Path);
+        HexSettings settings = saved ?? ReadDuskLookSettings();
         if (!settings.BackdropTerminal)
         {
             CancelPendingBackdrop();

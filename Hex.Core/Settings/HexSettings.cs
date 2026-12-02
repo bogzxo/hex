@@ -3,6 +3,7 @@ using System.Globalization;
 using Horizon.HIDL;
 using Horizon.HIDL.Runtime;
 using Horizon.Logging;
+using Horizon.UI.Components;
 using Horizon.UI.Drawing;
 
 namespace Hex.Core;
@@ -617,7 +618,7 @@ internal sealed partial class HexSettings
         if (all is not null && all.ContainsKey(Horizon.UI.Components.SettingsSections.EDITOR))
             return Horizon.UI.Components.SettingsSections.Section(all, Horizon.UI.Components.SettingsSections.EDITOR);
         return old is not null && File.Exists(old)
-            ? Horizon.UI.Components.SettingsSections.ReadText(File.ReadAllText(old))
+            ? SettingsSections.ReadText(SettingsSections.ReadFileText(old))
             : null;
     }
 
@@ -794,48 +795,45 @@ internal sealed partial class HexSettings
     }
 
     /// <summary>Writes the settings to their file. Says what went wrong if they couldn't be, null if they could.</summary>
-    public string? Save()
-    {
-        string? text = Compose();
-        return text is null ? null : Write(text);
-    }
+    public string? Save() => path is null ? null : WriteSections(SectionsForWrite()).Problem;
 
     /// <summary>Where the settings are kept, null for settings that are never written.</summary>
     public string? FilePath => path;
 
     private static readonly object WriteLock = new();
 
-    /// <summary>
-    /// Writes what <see cref="Compose"/> made, the part of a save that waits on the disk, safe on a thread of its own (one
-    /// write at a time). Says what went wrong, null when it went well.
-    /// </summary>
-    public string? Write(string text)
+    // Merge sections and publish on one disk turn. The file text is only returned after a successful publication.
+    internal (string? Text, string? Problem) WriteSections((string Name, HIDLObject Section)[] sections)
     {
         if (path is null)
-            return null;
+            return (null, null);
 
         try
         {
             lock (WriteLock)
             {
-                if (appearanceBackupSource is { } source)
-                    BackupAppearance(path, source);
-                DocumentFile.Write(path, text, new System.Text.UTF8Encoding(false));
-                appearanceBackupSource = null;
+                string text = SettingsSections.Write(path, sections);
+                PublishSettings(path, text);
+                return (text, null);
             }
-            return null;
         }
         catch (Exception e)
         {
-            return $"couldn't keep the settings for next time: {e.Message}";
+            return (null, $"couldn't keep the settings for next time: {e.Message}");
         }
     }
 
-    /// <summary>The text of the settings file as these settings would write it now, null for settings that are never written. Reads the settings, so on the thread that changes them.</summary>
-    public string? Compose()
+    private void PublishSettings(string file, string text)
     {
-        if (path is null)
-            return null;
+        if (appearanceBackupSource is { } source)
+            BackupAppearance(file, source);
+        DocumentFile.WriteWithRetry(file, text, new System.Text.UTF8Encoding(false));
+        appearanceBackupSource = null;
+    }
+
+    // Snapshot the owned sections on the settings thread. Reading and retaining the terminal section belongs to the disk write.
+    internal (string Name, HIDLObject Section)[] SectionsForWrite()
+    {
 
         var extensions = new HIDLObject();
         foreach (string id in ExtensionSettings.Where(told => told.Value.Count > 0).Select(told => told.Key).Order(StringComparer.OrdinalIgnoreCase))
@@ -871,9 +869,7 @@ internal sealed partial class HexSettings
                 settings.Add(key, value);
         }
 
-        // the editor's and the extensions' sections of Hex's one settings file, the terminal's kept as it is
-        return Horizon.UI.Components.SettingsSections.Write(path, (Horizon.UI.Components.SettingsSections.EDITOR, settings),
-            (Horizon.UI.Components.SettingsSections.EXTENSIONS, extensions));
+        return [(SettingsSections.EDITOR, settings), (SettingsSections.EXTENSIONS, extensions)];
     }
 
     /// <summary>Every one of the editor's settings as it is now by its key, in the order the file has them.</summary>

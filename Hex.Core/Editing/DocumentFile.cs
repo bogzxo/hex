@@ -76,8 +76,12 @@ internal static class DocumentFile
     public static bool Write(string path, string text, Encoding encoding, Func<bool> recheck) =>
         Write(path, text, encoding, recheck, File.Replace);
 
+    /// <summary>Publishes a settings save, retaining its staged bytes across transient sharing failures.</summary>
+    public static void WriteWithRetry(string path, string text, Encoding encoding) =>
+        Write(path, text, encoding, null, File.Replace, retryTransient: true);
+
     internal static bool Write(string path, string text, Encoding encoding, Func<bool>? recheck,
-        Action<string, string, string?> replace)
+        Action<string, string, string?> replace, bool retryTransient = false)
     {
         // Follow a symbolic link as an ordinary text save does; do not replace the link itself.
         path = Path.GetFullPath(path);
@@ -91,6 +95,18 @@ internal static class DocumentFile
                 file.Flush(flushToDisk: true);
             }
             using IDisposable publication = FilePublication.Enter(path);
+            if (retryTransient)
+            {
+                Horizon.Platform.FileAccessRetry.Run(() =>
+                {
+                    if (File.Exists(path))
+                        replace(temporary, path, null);
+                    else
+                        File.Move(temporary, path);
+                });
+                return true;
+            }
+
             if (File.Exists(path))
             {
                 try

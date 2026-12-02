@@ -269,7 +269,8 @@ internal sealed partial class DuskScene : Scene
         if (!Engine.WindowManager.IsMinimized && compositor.Skin is { } worn && !top.Bounds.IsEmpty)
             frame.UpdateHorizon(chrome.Root, worn, top.Bounds.Height, chrome.Root.Bounds.Width, Hex.Shell.HexHorizonState.Idle, null, Glassy);
         host.Update(dt);
-        editorSettingsFollow?.Tick();
+        if (!UpdateDuskLookSave())
+            editorSettingsFollow?.Tick();
         UpdateWorkActivity();
         UpdateSession(dt);
 
