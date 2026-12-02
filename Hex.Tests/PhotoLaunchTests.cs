@@ -66,6 +66,28 @@ public sealed class PhotoLaunchTests
     }
 
     [Fact]
+    public void PicturesAloneGoToHexPhotosWhateverIsRunningAndEditorSaysOtherwise()
+    {
+        // Explorer's open command, quoted path and all, from wherever Explorer starts it: Hex Photos while the module is on
+        string picture = Path.Combine(Here, "holiday photo.jpg");
+        Assert.Equal(picture, Parse(true, "\"" + picture + "\"")?.Picture);
+        Assert.Equal(picture, Parse(true, picture)?.Picture);
+        Assert.Null(Parse(false, picture));
+        // The editor asked for: a tab, even with --photo
+        Assert.Null(Parse(true, "--editor", picture));
+        Assert.Null(Parse(true, picture, "--EDITOR"));
+        Assert.Null(Parse(true, "--editor", "--photo", picture));
+    }
+
+    [Fact]
+    public void TheEditorsOpenWithLeavesPicturesToHexPhotos()
+    {
+        string[] known = [".cs", ".json", ".svg", ".png", ".jpg"];
+        Assert.Equal([".cs", ".json", ".svg"], Hex.Shell.WindowsSource.EditorFileTypes(known, photosOn: true));
+        Assert.Equal(known, Hex.Shell.WindowsSource.EditorFileTypes(known, photosOn: false));
+    }
+
+    [Fact]
     public void ThePipesLineCarriesThePicture()
     {
         string picture = Path.Combine(Here, "odd|name.jpg");

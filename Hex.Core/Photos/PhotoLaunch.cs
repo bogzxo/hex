@@ -11,6 +11,9 @@ internal sealed record PhotoLaunch(string Picture, bool Explicit, bool Window, s
     /// <summary>The option that says Hex Photos, with the picture after it.</summary>
     public const string ARGUMENT = "--photo";
 
+    /// <summary>The editor rather than Hex Photos for the pictures on the line, a tab of Dawn's each.</summary>
+    public const string EDITOR = "--editor";
+
     /// <summary>A window of its own rather than the photo process that's running, as for Dawn and Dusk.</summary>
     public const string WINDOW = "--window";
 
@@ -27,6 +30,10 @@ internal sealed record PhotoLaunch(string Picture, bool Explicit, bool Window, s
     {
         exists ??= File.Exists;
         isPhoto ??= PhotoKinds.IsPhoto;
+
+        // The editor asked for outright: the pictures open as its tabs, whatever else the line says
+        if (args.Any(arg => arg.Equals(EDITOR, StringComparison.OrdinalIgnoreCase)))
+            return null;
         bool window = args.Contains(WINDOW, StringComparer.OrdinalIgnoreCase);
 
         // Said outright, whatever else is on the line: the open command of the ProgID, the Open in Hex Photos command

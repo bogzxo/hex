@@ -81,7 +81,17 @@ public sealed class WindowsSource : ISettingsSource
     [SupportedOSPlatform("windows")]
     private string? SetFileTypes(bool enabled) =>
         WriteIntegration((user, exe) => HexFileTypes.Set(user, exe, HexFileTypes.ProgId(HexVersion.Dev),
-            HexFileTypes.Name(HexVersion.Dev), !HexVersion.Dev, enabled, enabled ? CodeLanguages.KnownExtensions() : null));
+            HexFileTypes.Name(HexVersion.Dev), !HexVersion.Dev, enabled, enabled ? EditorFileTypes() : null));
+
+    /// <summary>
+    /// The kinds the editor puts itself in Open with for: the languages it knows, less the pictures while Hex Photos is on,
+    /// which are Hex Photos' to open (its own ProgID) and only a tab of the editor's from inside it.
+    /// </summary>
+    internal static IEnumerable<string> EditorFileTypes() => EditorFileTypes(CodeLanguages.KnownExtensions(),
+        Hex.Core.Modules.HexModules.IsEnabled(Hex.Core.Modules.PhotosModule.Id));
+
+    internal static IEnumerable<string> EditorFileTypes(IEnumerable<string> known, bool photosOn) =>
+        photosOn ? known.Where(extension => !Hex.Core.Photos.PhotoKinds.Windows.Contains(extension)) : known;
 
     [SupportedOSPlatform("windows")]
     private bool ReadIntegration(Func<RegistryKey, string, bool> read)

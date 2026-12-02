@@ -206,6 +206,7 @@ internal static partial class Program
           --line <n>               the line to put the caret on in it
           --folder <folder>        a folder to open as the workspace (what a folder on its own is)
           --window                 a window of its own rather than the Dawn that's running
+          --editor                 pictures open in the editor's tabs, not Hex Photos
           --mcp-connect            MCP stdio bridge to an existing editor only; never opens a window
           --harness-hook           Claude Code's PreToolUse hook, turns a shell search of the workspace back to Hex's tools
           --mcp                    MCP stdio bridge, starts one editor if needed; --window --mcp opens the editor with its server
