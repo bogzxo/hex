@@ -125,6 +125,14 @@ internal sealed partial class PhotoScene
                 () => slideshowIn >= 0.0f && fullscreen && folder!.Current!.EndsWith("photo1.png", StringComparison.Ordinal)),
             new("Escape ends the slideshow and full screen", () => Key(new UIKeyPress(Horizon.Input.Key.Escape, false, false, false, false)), () => true,
                 () => slideshowIn < 0.0f && !fullscreen),
+            new("an 8-bit picture has no HDR button", () => { }, () => true, () => !view.HdrControlsShown && !view.HdrInspectorOpen),
+            new("the stage is glass over Acrylic, opaque on a solid window, black full screen", () => SetFullscreen(true), () => true,
+                () => StageColor("theme", false, "acrylic", true, true, 0.0f, compositor.Skin!.FieldColor).W < 1.0f
+                    && StageColor("theme", false, "acrylic", true, true, 1.0f, compositor.Skin!.FieldColor).W == 1.0f
+                    && StageColor("theme", false, "solid", false, false, 0.0f, compositor.Skin!.FieldColor).W == 1.0f
+                    && room.Color == new System.Numerics.Vector4(0.0f, 0.0f, 0.0f, 1.0f)),
+            new("leaving full screen gives the stage back", () => SetFullscreen(false), () => true,
+                () => room.Color == StageColor(settings.PhotosStage, false, Appearance.Material, HasWindowsBackdrop, AcrylicLook, frame.Fallback, compositor.Skin!.FieldColor)),
             new("an animated GIF plays its frames", () => Open(MakeAnimatedGif(testFolder)), () => Animating && animationFrame > 0,
                 () => animationFrames.Length == 2 && animationDelays.SequenceEqual([100, 100]) && view.Picture == animationFrames[animationFrame])
         ];

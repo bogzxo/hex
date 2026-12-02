@@ -62,13 +62,7 @@ internal sealed partial class PhotoScene
     /// <summary>What's under the picture, and the strip and the information's ground, for the stage setting and the material.</summary>
     private void DressStage(UISkin skin, HexFrameShape shape)
     {
-        room.Color = settings.PhotosStage switch
-        {
-            "black" => new Vector4(0.0f, 0.0f, 0.0f, 1.0f),
-            // The window's own: its material through, the field of light or the tone
-            "theme" => Vector4.Zero,
-            _ => new Vector4(0.075f, 0.075f, 0.085f, 1.0f)
-        };
+        room.Color = StageColor(settings.PhotosStage, fullscreen, Appearance.Material, HasWindowsBackdrop, AcrylicLook, frame.Fallback, skin.FieldColor);
 
         Vector4 bar = HasWindowsBackdrop
             ? HexFrame.BackdropTint(shape.Window, skin.Palette.IsDark, AcrylicLook, fallback: frame.Fallback)
@@ -76,6 +70,24 @@ internal sealed partial class PhotoScene
         strip.Ground = bar;
         overlay.Ground = bar with { W = MathF.Max(bar.W, 0.82f) };
         overlay.TextColor = skin.TextColor with { W = 1.0f };
+    }
+
+    /// <summary>
+    /// What's under the picture. Full screen black whatever the setting (no desktop through a picture that fills the
+    /// screen); "dark" and "black" opaque; "theme" the window's material round the picture with the tint Dawn's code and
+    /// picture ground has (the field colour, 0.70 over Acrylic as opaque as the focus fade makes it, 0.80 over Mica or the
+    /// in-app glass), opaque on a solid window. The picture itself is always drawn opaque over it.
+    /// </summary>
+    internal static Vector4 StageColor(string stage, bool fullscreen, string material, bool nativeBackdrop, bool acrylicLook, float fallback, Vector4 field)
+    {
+        if (fullscreen || stage == "black")
+            return new Vector4(0.0f, 0.0f, 0.0f, 1.0f);
+        if (stage != "theme")
+            return new Vector4(0.075f, 0.075f, 0.085f, 1.0f);
+        float alpha = nativeBackdrop && acrylicLook ? HexGlassFade.Solid(0.70f, fallback)
+            : nativeBackdrop || material == "glass" ? 0.80f
+            : 1.0f;
+        return field with { W = alpha };
     }
 
     /// <summary>What's see-through over the window's own Acrylic, as opaque as the fade of focus has it now.</summary>
@@ -88,6 +100,8 @@ internal sealed partial class PhotoScene
         title.Color = bar;
         Engine.Graphics.ClearColor = HexFrame.BackdropClear(shape.Window, acrylicLook: true, fallback);
         strip.Ground = bar;
+        overlay.Ground = bar with { W = MathF.Max(bar.W, 0.82f) };
+        room.Color = StageColor(settings.PhotosStage, fullscreen, Appearance.Material, HasWindowsBackdrop, AcrylicLook, fallback, skin.FieldColor);
     }
 
     private void StopLook() => look.Dispose();

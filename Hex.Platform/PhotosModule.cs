@@ -10,7 +10,8 @@ public static class PhotosModule
 
     public static readonly ModuleSettingLink Persistent = new(PersistentKey, Section, "persistent_process", "settings_catalog.photos_persistent_button");
     public static readonly ModuleChoice Fit = new("photos_fit", "fit", Section, Array.AsReadOnly(new[] { "fit", "fill", "actual" }));
-    public static readonly ModuleChoice Stage = new("photos_stage", "dark", Section, Array.AsReadOnly(new[] { "dark", "black", "theme" }));
+    // "theme" is the window's own material round the picture (its glass, Acrylic or Mica with Dawn's tint), the others opaque
+    public static readonly ModuleChoice Stage = new("photos_stage", "theme", Section, Array.AsReadOnly(new[] { "dark", "black", "theme" }));
     public static readonly ModuleFlag Filmstrip = new("photos_filmstrip", true, Section);
     public static readonly ModuleFlag Info = new("photos_info", false, Section);
     public static readonly ModuleNumber SlideshowSeconds = new("photos_slideshow_seconds", 4.0f, Section,

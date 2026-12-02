@@ -44,6 +44,32 @@ public sealed class PhotoViewerTests
     }
 
     [Fact]
+    public void TheHdrButtonIsOnlyForPicturesBeyondSdr()
+    {
+        Assert.False(Hex.Shell.HexPictureView.ShowsHdrControls(null));
+        // An 8-bit sRGB picture: nothing to inspect
+        byte[] grey = [128, 128, 128, 255, 200, 100, 50, 255];
+        Assert.False(Hex.Shell.HexPictureView.ShowsHdrControls(Hex.Shell.HexHdrInspector.FromSrgbRgba8(2, 1, grey)));
+        // Light past SDR white, and an HDR file
+        Assert.True(Hex.Shell.HexPictureView.ShowsHdrControls(Hex.Shell.HexHdrInspector.FromLinearRgba(1, 1, [4.0f, 4.0f, 4.0f, 1.0f], isHdrAsset: false)));
+        Assert.True(Hex.Shell.HexPictureView.ShowsHdrControls(Hex.Shell.HexHdrInspector.FromLinearRgba(1, 1, [0.5f, 0.5f, 0.5f, 1.0f])));
+    }
+
+    [Fact]
+    public void TheStageIsTheWindowsMaterialOnlyWhereThereIsOne()
+    {
+        var field = new System.Numerics.Vector4(0.1f, 0.1f, 0.12f, 1.0f);
+        Assert.Equal(0.70f, PhotoScene.StageColor("theme", false, "acrylic", true, true, 0.0f, field).W, 3);
+        Assert.Equal(1.0f, PhotoScene.StageColor("theme", false, "acrylic", true, true, 1.0f, field).W, 3); // unfocused, faded solid
+        Assert.Equal(0.80f, PhotoScene.StageColor("theme", false, "mica", true, false, 0.0f, field).W, 3);
+        Assert.Equal(0.80f, PhotoScene.StageColor("theme", false, "glass", false, false, 0.0f, field).W, 3);
+        Assert.Equal(1.0f, PhotoScene.StageColor("theme", false, "solid", false, false, 0.0f, field).W, 3);
+        Assert.Equal(new System.Numerics.Vector4(0, 0, 0, 1), PhotoScene.StageColor("theme", true, "acrylic", true, true, 0.0f, field));
+        Assert.Equal(1.0f, PhotoScene.StageColor("dark", false, "acrylic", true, true, 0.0f, field).W, 3);
+        Assert.Equal("theme", Hex.Core.Modules.PhotosModule.Stage.Default);
+    }
+
+    [Fact]
     public void HexPhotosSleepsOnlyWhileHexStaysRunningAndItsModuleIsOn()
     {
         Assert.True(PhotoScene.Stays(persistentProcess: true, modulePhotos: true, persistentVariable: null));

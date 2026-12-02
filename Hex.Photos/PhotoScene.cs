@@ -546,6 +546,8 @@ internal sealed partial class PhotoScene : Scene
         fullscreen = on;
         Engine.WindowManager.Apply(Engine.WindowManager.Display with { Fullscreen = on });
         PlaceChrome();
+        // Full screen the stage is black whatever the material (StageColor)
+        DressChrome();
     }
 
     /// <summary>The window closed, which puts Hex Photos to sleep when it stays running, see PhotoScene.Resident.</summary>

@@ -1,5 +1,6 @@
 using System.Numerics;
 
+using Horizon.UI;
 using Horizon.UI.Components;
 using Horizon.UI.Drawing;
 using Horizon.UI.Skinning;
@@ -19,7 +20,16 @@ internal sealed class PhotoRoom : UIComponent
 
     protected override void Paint(UIDrawList list)
     {
-        if (Color.W > 0.0f)
-            list.Rect(Bounds, Color);
+        if (Color.W > 0.0f && !Stage.IsEmpty)
+            list.Rect(Stage, Color);
     }
+
+    /// <summary>
+    /// The room itself: the bounds less the padding, the title bar's and the strip's, which are theirs to dress (painting
+    /// the whole bounds put an opaque stage under the glass bars and nothing of the window's material showed anywhere).
+    /// The drawing's y goes up, the top padding is at its top.
+    /// </summary>
+    public UIRect Stage => Bounds.IsEmpty ? default : new UIRect(
+        new Vector2(Bounds.Min.X + Padding.Left, Bounds.Min.Y + Padding.Bottom),
+        new Vector2(Bounds.Max.X - Padding.Right, Bounds.Max.Y - Padding.Top));
 }

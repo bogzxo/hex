@@ -158,6 +158,18 @@ internal sealed class HexPictureView : UIComponent
         return true;
     }
 
+    /// <summary>
+    /// Whether the HDR controls (the pill and its inspector bar) are there: only for a picture beyond SDR sRGB 8-bit as the
+    /// inspector classifies it, an HDR asset (.hdr, .exr), colours outside sRGB, or light brighter than SDR white. An 8-bit
+    /// picture (every one Hex Photos and the picture tab decode through WIC or stb) has none: the pill offered an
+    /// inspector there with nothing to inspect.
+    /// </summary>
+    public static bool ShowsHdrControls(HdrImageBuffer? source) =>
+        source is { Width: > 0, Height: > 0 } hdr && (hdr.IsHdrAsset || hdr.Gamut != HdrGamutClass.Srgb || hdr.PeakFactor > 1.0f);
+
+    /// <summary>Whether this view's picture has the HDR controls, see <see cref="ShowsHdrControls"/>.</summary>
+    public bool HdrControlsShown => ShowsHdrControls(Inspector.Source);
+
     /// <summary>Attaches a decoded linear float buffer to the inspector and activates the inspector bar for HDR assets.</summary>
     public void LoadHdrBuffer(in HdrImageBuffer buffer)
     {
@@ -242,6 +254,10 @@ internal sealed class HexPictureView : UIComponent
 
     protected override void Update(float dt)
     {
+        // Walked on to an SDR picture: its inspector closes, the controls went with the HDR one
+        if (HdrInspectorOpen && !HdrControlsShown)
+            HdrInspectorOpen = false;
+
         if (Inspector.Source is not null)
         {
             if (HdrInspectorOpen && Inspector.AdvanceZebraAnimation(dt))
@@ -406,7 +422,7 @@ internal sealed class HexPictureView : UIComponent
             case Key.Down:
                 offset.Y += 40.0f;
                 break;
-            case Key.I:
+            case Key.I when HdrControlsShown:
                 HdrInspectorOpen = !HdrInspectorOpen;
                 break;
             case Key.LeftBracket when HdrInspectorOpen:
@@ -578,7 +594,7 @@ internal sealed class HexPictureView : UIComponent
         list.PushClip(Bounds);
         list.RotatedImage(picture, imageRect, ImageAngle, Vector4.One);
 
-        if (Bounds.Width >= 180.0f && Bounds.Height >= 100.0f)
+        if (Bounds.Width >= 180.0f && Bounds.Height >= 100.0f && HdrControlsShown)
         {
             if (HdrInspectorOpen && Inspector.SplitCompare)
                 PaintSplitWipeHandle(list, imageRect);

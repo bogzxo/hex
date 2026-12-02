@@ -37,7 +37,7 @@ public sealed class HexSettingsPhotosTests : IDisposable
         var settings = new HexSettings(null);
         Assert.True(settings.ModulePhotos);
         Assert.Equal("fit", settings.PhotosFit);
-        Assert.Equal("dark", settings.PhotosStage);
+        Assert.Equal("theme", settings.PhotosStage);
         Assert.True(settings.PhotosFilmstrip);
         Assert.False(settings.PhotosInfo);
         Assert.Equal(4.0f, settings.PhotosSlideshowSeconds);
@@ -65,7 +65,7 @@ public sealed class HexSettingsPhotosTests : IDisposable
         HexSettings odd = UserSettings(("photos_fit", new StringValue("stretch")), ("photos_stage", new StringValue("purple")),
             ("photos_slideshow_seconds", new NumberValue(999.0f)));
         Assert.Equal("fit", odd.PhotosFit);
-        Assert.Equal("dark", odd.PhotosStage);
+        Assert.Equal("theme", odd.PhotosStage);
         Assert.Equal(HexSettings.MOST_SLIDESHOW_SECONDS, odd.PhotosSlideshowSeconds);
 
         HexSettings quick = UserSettings(("photos_slideshow_seconds", new NumberValue(0.0f)));
@@ -76,7 +76,7 @@ public sealed class HexSettingsPhotosTests : IDisposable
     public void What_Dawn_saves_another_process_reads_out_of_the_same_file()
     {
         HexSettings dawn = UserSettings();
-        Assert.True(dawn.TryApply("photos_stage", new StringValue("theme")));
+        Assert.True(dawn.TryApply("photos_stage", new StringValue("black")));
         Assert.True(dawn.TryApply("photos_slideshow_seconds", new NumberValue(10.0f)));
         // A choice it doesn't know leaves the row as it was
         Assert.True(dawn.TryApply("photos_fit", new StringValue("nope")));
@@ -84,7 +84,7 @@ public sealed class HexSettingsPhotosTests : IDisposable
         Assert.Null(dawn.Save());
 
         var photos = new HexSettings(Path.Combine(root, "settings.hor"));
-        Assert.Equal("theme", photos.PhotosStage);
+        Assert.Equal("black", photos.PhotosStage);
         Assert.Equal(10.0f, photos.PhotosSlideshowSeconds);
         Assert.Equal("fit", photos.PhotosFit);
         Assert.False(photos.PhotosFilmstrip);
