@@ -1,5 +1,6 @@
 using System.Numerics;
 
+using Hex.Core;
 using Hex.Core.Photos;
 using Hex.Shell;
 
@@ -116,6 +117,23 @@ internal sealed partial class PhotoScene
         byte[] resizePixels = new byte[2048 * 1536 * 4];
         Array.Fill(resizePixels, (byte)255);
         ImageFile.SavePng(resizePicture, resizePixels, 2048, 1536);
+        HexSettings originalSettings = settings;
+
+        void FollowLook(string mode, string material)
+        {
+            HexSettings next = settings.Snapshot();
+            next.Theme = "solstice";
+            next.ThemeMode = mode;
+            next.Material = material;
+            next.PhotosStage = "theme";
+            ApplyFollowedSettings(new(settings, next, ["theme", "theme_mode", "material", "photos_stage"]));
+        }
+
+        bool StageMatches(bool dark) => compositor.Skin is { } skin && skin.Palette.IsDark == dark
+            && room.Color == StageColor(settings.PhotosStage, false, Appearance.Material,
+                HasWindowsBackdrop, AcrylicLook, frame.Fallback, skin.FieldColor);
+
+        bool OverlayMatches() => compositor.Skin is { } skin && overlay.TextColor == (skin.TextColor with { W = 1.0f });
 
         Step[] plan =
         [
@@ -145,7 +163,13 @@ internal sealed partial class PhotoScene
                     && room.Color == new System.Numerics.Vector4(0.0f, 0.0f, 0.0f, 1.0f)),
             new("leaving full screen gives the stage back", () => SetFullscreen(false), () => true,
                 () => room.Color == StageColor(settings.PhotosStage, false, Appearance.Material, HasWindowsBackdrop, AcrylicLook, frame.Fallback, compositor.Skin!.FieldColor)),
-            new("opens a large picture at the original fit", () => Open(resizePicture),
+            new("dresses the stage with the initial dark palette", () => FollowLook("dark", "acrylic"),
+                () => StageMatches(dark: true), () => Appearance.ChosenMaterial == "acrylic" && OverlayMatches()),
+            new("redresses the stage and info when the light palette loads", () => FollowLook("light", "acrylic"),
+                () => StageMatches(dark: false), () => Appearance.ChosenMaterial == "acrylic" && OverlayMatches()),
+            new("redresses the dark stage when the palette and material change together", () => FollowLook("dark", "solid"),
+                () => StageMatches(dark: true), () => Appearance.Material == "solid" && OverlayMatches()),
+            new("opens a large picture at the original fit", () => { ApplyFollowedSettings(new(settings, originalSettings, [])); Open(resizePicture); },
                 () => PhotoFolder.PathComparer.Equals(shownPath, resizePicture) && view is { Zoom: 0, Picture.IsValid: true },
                 () =>
                 {
