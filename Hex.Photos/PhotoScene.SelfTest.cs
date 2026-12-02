@@ -1,3 +1,5 @@
+using System.Numerics;
+
 using Hex.Core.Photos;
 using Hex.Shell;
 
@@ -104,6 +106,16 @@ internal sealed partial class PhotoScene
         string bin = Path.Combine(testFolder, "bin");
         Discard = path => File.Move(path, Path.Combine(bin, Path.GetFileName(path)));
         float fitted = 0;
+        Vector2 beforeResize = default;
+        float beforeResizeFit = 0;
+        var window = Engine.WindowManager;
+        var originalDisplay = window.Display;
+        string resizeFolder = Path.Combine(testFolder, "resize");
+        Directory.CreateDirectory(resizeFolder);
+        string resizePicture = Path.Combine(resizeFolder, "photo.png");
+        byte[] resizePixels = new byte[2048 * 1536 * 4];
+        Array.Fill(resizePixels, (byte)255);
+        ImageFile.SavePng(resizePicture, resizePixels, 2048, 1536);
 
         Step[] plan =
         [
@@ -133,7 +145,22 @@ internal sealed partial class PhotoScene
                     && room.Color == new System.Numerics.Vector4(0.0f, 0.0f, 0.0f, 1.0f)),
             new("leaving full screen gives the stage back", () => SetFullscreen(false), () => true,
                 () => room.Color == StageColor(settings.PhotosStage, false, Appearance.Material, HasWindowsBackdrop, AcrylicLook, frame.Fallback, compositor.Skin!.FieldColor)),
-            new("an animated GIF plays its frames", () => Open(MakeAnimatedGif(testFolder)), () => Animating && animationFrame > 0,
+            new("opens a large picture at the original fit", () => Open(resizePicture),
+                () => PhotoFolder.PathComparer.Equals(shownPath, resizePicture) && view is { Zoom: 0, Picture.IsValid: true },
+                () =>
+                {
+                    beforeResize = window.ViewportSize;
+                    beforeResizeFit = view.Shown;
+                    return camera.ViewSize == beforeResize;
+                }),
+            new("growing the window refits the picture with enough pixels for the new room",
+                () => window.Apply(originalDisplay with { WindowSize = beforeResize + new Vector2(160, 120) }),
+                () => window.ViewportSize.X > beforeResize.X && view.Shown > beforeResizeFit && view.PictureScale == 1.0f,
+                () => camera.ViewSize == window.ViewportSize
+                    && MathF.Abs(view.Bounds.Width - window.ViewportSize.X) < 0.5f
+                    && view.Picture is { IsValid: true } texture && texture.Width >= view.Bounds.Width && texture.Height >= view.Bounds.Height),
+            new("an animated GIF plays its frames", () => { window.Apply(originalDisplay); Open(MakeAnimatedGif(testFolder)); },
+                () => Animating && animationFrame > 0,
                 () => animationFrames.Length == 2 && animationDelays.SequenceEqual([100, 100]) && view.Picture == animationFrames[animationFrame])
         ];
 

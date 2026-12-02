@@ -241,6 +241,11 @@ internal sealed partial class PhotoScene : Scene
 
     public override void UpdateState(float dt)
     {
+        // Lay out and draw in client pixels, including while the window is being resized.
+        Vector2 viewport = Engine.WindowManager.ViewportSize;
+        if (viewport.X > 0 && viewport.Y > 0 && camera.ViewSize != viewport)
+            camera.ViewSize = viewport;
+
         gpu ??= new PhotoTextures(Engine.WindowManager);
         if (!firstTick)
             FirstTick();

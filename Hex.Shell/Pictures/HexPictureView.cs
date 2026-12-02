@@ -96,7 +96,8 @@ internal sealed class HexPictureView : UIComponent
         var (sin, cos) = MathF.SinCos(ImageAngle);
         float across = (MathF.Abs(cos) * texture.Width + MathF.Abs(sin) * texture.Height) * PictureScale;
         float up = (MathF.Abs(sin) * texture.Width + MathF.Abs(cos) * texture.Height) * PictureScale;
-        Zoom = Math.Clamp(MathF.Max(Bounds.Width / across, Bounds.Height / up), LEAST, MOST);
+        Vector2 room = RoomPixels;
+        Zoom = Math.Clamp(MathF.Max(room.X / across, room.Y / up), LEAST, MOST);
         offset = Vector2.Zero;
         OnZoomed?.Invoke();
     }
@@ -106,6 +107,9 @@ internal sealed class HexPictureView : UIComponent
     /// zoom said and the fit worked out in the picture's own pixels, so the full one coming in after changes nothing seen.
     /// </summary>
     public float PictureScale { get; set; } = 1.0f;
+
+    private float PixelsPerUnit => Module?.UnitScale ?? 1.0f;
+    private Vector2 RoomPixels => Bounds.Size * PixelsPerUnit;
 
     // Where its middle is from the room's, moved by dragging, and where the pointer was as the drag went on
     private Vector2 offset;
@@ -245,7 +249,7 @@ internal sealed class HexPictureView : UIComponent
     protected override void Arrange(UIRect content)
     {
         base.Arrange(content);
-        var size = new Vector2(Bounds.Width, Bounds.Height);
+        Vector2 size = RoomPixels;
         if (size == laid)
             return;
         laid = size;
@@ -277,7 +281,8 @@ internal sealed class HexPictureView : UIComponent
         var (sin, cos) = MathF.SinCos(ImageAngle);
         float across = MathF.Abs(cos) * width + MathF.Abs(sin) * height;
         float up = MathF.Abs(sin) * width + MathF.Abs(cos) * height;
-        return MathF.Min(1.0f, MathF.Min(Bounds.Width / across, Bounds.Height / up));
+        Vector2 room = RoomPixels;
+        return MathF.Min(1.0f, MathF.Min(room.X / across, room.Y / up));
     }
 
     public override bool OnRotate(float degrees, Vector2 point)
@@ -587,12 +592,21 @@ internal sealed class HexPictureView : UIComponent
             return;
 
         float shown = Shown * PictureScale;
-        var size = new Vector2(picture.Width * shown, picture.Height * shown);
+        Vector2 size = new Vector2(picture.Width, picture.Height) * (shown / PixelsPerUnit);
         UIRect imageRect = UIRect.FromCenter(Bounds.Center + offset, size);
+        float angle = ImageAngle;
+        if (shown == 1.0f)
+        {
+            // At actual size, center on the pixel grid even when the room and image have different parity.
+            Vector2 orientedSize = MathF.Abs(angle) == MathF.PI / 2.0f ? new Vector2(size.Y, size.X) : size;
+            Vector2 corner = imageRect.Center - orientedSize * 0.5f;
+            Vector2 shift = list.OnScreenPixel(corner) - corner;
+            imageRect = new UIRect(imageRect.Min + shift, imageRect.Max + shift);
+        }
         lastImageRect = imageRect;
 
         list.PushClip(Bounds);
-        list.RotatedImage(picture, imageRect, ImageAngle, Vector4.One);
+        list.RotatedImage(picture, imageRect, angle, Vector4.One);
 
         if (Bounds.Width >= 180.0f && Bounds.Height >= 100.0f && HdrControlsShown)
         {
