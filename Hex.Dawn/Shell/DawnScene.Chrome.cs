@@ -414,6 +414,7 @@ internal sealed partial class DawnScene
     {
         if (chrome.Root.Bounds.IsEmpty || top.Bounds.IsEmpty)
             return;
+        fitProbe?.Invoke();
 
         // The compositor arranges the root when it captures this tick. Fit the editor and its
         // surrounding panels to the incoming size so they reach the new bounds in that same capture.

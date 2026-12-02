@@ -145,6 +145,9 @@ internal sealed partial class DawnScene
                 && wideFleet == 500 && wideContext == 500;
         });
 
+        // Each dragged step by step with the other watched every frame (DawnScene.SelfTest.SideDrag)
+        TestNoonSideDrag(test);
+
         // Dawn has none of them
         test.Run(() => ShowFace(HexFace.Dawn));
         test.Wait();

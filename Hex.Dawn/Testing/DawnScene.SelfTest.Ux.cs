@@ -41,6 +41,8 @@ internal sealed partial class DawnScene
     private void TestUx(HexPointerScript test)
     {
         OnCode(test, dataFile);
+        // The sides dragged at 150%, the one across them held still every frame (DawnScene.SelfTest.SideDrag)
+        TestSideDrag(test);
         float scale = compositor.Scale;
         float keptLeft = settings.LeftWidth;
         float keptRight = settings.RightWidth;

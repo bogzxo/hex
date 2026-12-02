@@ -359,6 +359,7 @@ internal sealed partial class DawnScene
         UIRect screen = chrome.Root.Bounds;
         if (screen.IsEmpty || top.Bounds.IsEmpty)
             return;
+        fitProbe?.Invoke();
 
         float viewWidth = screen.Width - root.Padding.Total.X;
         float viewHeight = screen.Height - root.Padding.Total.Y - top.Bounds.Height - statusBar.Bounds.Height;

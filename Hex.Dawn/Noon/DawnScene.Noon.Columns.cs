@@ -20,6 +20,9 @@ internal sealed partial class DawnScene
     // How wide Details is laid out this frame, and how wide it was when its rows were last made
     private float noonContextWide = NOON_CONTEXT, noonContextDrawnWide = -1.0f;
 
+    // How wide each column was last laid out while it wasn't being dragged, what it's kept at while the other is
+    private float noonHeldFleet, noonHeldContext;
+
     // The handles on the two lines, the fleet's and Details'
     private Hex.Shell.HexSplitter? noonFleetSplitter, noonContextSplitter;
 
@@ -40,6 +43,8 @@ internal sealed partial class DawnScene
         {
             if (size.X >= MIN_NOON_FLEET)
                 settings.NoonFleetWidth = MathF.Floor(size.X);
+            // The chat and Details fitted round it in the tick of the drag, not the next
+            FitNoon();
         };
         noonFleet.OnResizeEnded = size =>
         {
@@ -50,7 +55,11 @@ internal sealed partial class DawnScene
 
         noonContext.MinSize = new Vector2(MIN_NOON_CONTEXT, 0.0f);
         noonContext.MaxSize = new Vector2(MAX_NOON_CONTEXT, 0.0f);
-        noonContext.OnResized = size => settings.NoonContextWidth = MathF.Floor(size.X);
+        noonContext.OnResized = size =>
+        {
+            settings.NoonContextWidth = MathF.Floor(size.X);
+            FitNoon();
+        };
         noonContext.OnResizeEnded = _ => SaveSettings();
 
         // Held by the handles on the lines alone, as Dawn's sides are, never by a grip of their own as well
@@ -76,10 +85,28 @@ internal sealed partial class DawnScene
             contextWidth = MathF.Floor(contextLeast + (contextWidth - contextLeast) * share);
         }
 
-        if (fleet && noonFleet.IsResizing)
-            fleetWidth = noonFleet.Size.X;
-        if (context && noonContext.IsResizing)
-            contextWidth = noonContext.Size.X;
+        // One being dragged: the other kept as it was when the drag began, against its edge, and the dragged one stopping
+        // where the chat would go under its least (HexSideColumns). Shared out again from the dragged one's width each
+        // tick, the other column changed width and slid about under the drag
+        float pixels = (chrome.Scale * chrome.UnitScale).X;
+        bool fleetDragged = fleet && noonFleet.IsResizing, contextDragged = context && noonContext.IsResizing;
+        if (fleetDragged && !contextDragged)
+        {
+            if (context && noonHeldContext > 0.0f)
+                contextWidth = noonHeldContext;
+            fleetWidth = HexSideColumns.Dragged(noonFleet.Size.X, MIN_NOON_FLEET * 0.5f, MAX_NOON_FLEET, width - contextWidth, NOON_MIDDLE_LEAST, pixels);
+        }
+        else if (contextDragged && !fleetDragged)
+        {
+            if (fleet && noonHeldFleet > 0.0f)
+                fleetWidth = noonHeldFleet;
+            contextWidth = HexSideColumns.Dragged(noonContext.Size.X, MIN_NOON_CONTEXT, MAX_NOON_CONTEXT, width - fleetWidth, NOON_MIDDLE_LEAST, pixels);
+        }
+
+        if (!fleetDragged)
+            noonHeldFleet = fleetWidth;
+        if (!contextDragged)
+            noonHeldContext = contextWidth;
 
         // The most each is dragged to, the chat keeping its least beside the other
         float fleetMost = Math.Clamp(width - contextWidth - NOON_MIDDLE_LEAST, MIN_NOON_FLEET, MAX_NOON_FLEET);

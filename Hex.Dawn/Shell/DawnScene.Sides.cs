@@ -28,6 +28,12 @@ internal sealed partial class DawnScene
     // The sizes the layout gives the panels, which is what resetting them goes back to
     private float usualLeft, usualRight, usualLayers;
 
+    // How wide each side was last laid out while it wasn't being dragged, what it's kept at while the other is
+    private float heldLeft, heldRight;
+
+    // For the self test, every tick as the sides are fitted (and Agentic's columns), what the last layout came to read
+    private Action? fitProbe;
+
     private static float PreferredSide(float saved, float usual) => Math.Clamp(saved > 0 ? saved : usual, MIN_SIDE, MAX_SIDE);
 
     // Fit the sides for this frame. Their saved widths are what they go back to when the window has room again.
@@ -47,6 +53,29 @@ internal sealed partial class DawnScene
         float rightWidth = leftAmount >= 1.0f || rightAmount <= 0.0f
             ? rightOpen
             : float.Lerp(Fit(leftOpen: false).Right, rightOpen, leftAmount);
+
+        // A side being dragged: the other keeps the width it had as the drag began, against its edge of the window, and
+        // the dragged one stops where the middle would go under its least (HexSideColumns). Shared out afresh from the
+        // dragged width every tick, the other side changed width and slid about under the drag
+        float pixels = (chrome.Scale * chrome.UnitScale).X;
+        if (resizeLeft && !resizeRight && leftAmount > 0.0f)
+        {
+            rightWidth = heldRight > 0.0f ? heldRight : rightWidth;
+            float room = (available - rightWidth * rightAmount) / leftAmount - leftPadding;
+            leftWidth = HexSideColumns.Dragged(treeScroll.Size.X, MIN_SIDE * 0.5f, MAX_SIDE, room, MIN_CENTER / leftAmount, pixels);
+        }
+        else if (resizeRight && !resizeLeft && rightAmount > 0.0f)
+        {
+            leftWidth = heldLeft > 0.0f ? heldLeft : leftWidth;
+            float room = (available - (leftWidth + leftPadding) * leftAmount) / rightAmount;
+            rightWidth = HexSideColumns.Dragged(inspectorScroll.Size.X, MIN_SIDE * 0.5f, MAX_SIDE, room, MIN_CENTER / rightAmount, pixels);
+        }
+
+        if (!resizeLeft)
+            heldLeft = leftWidth;
+        if (!resizeRight)
+            heldRight = rightWidth;
+
         float centerWidth = available - (leftWidth + leftPadding) * leftAmount - rightWidth * rightAmount;
         return (leftWidth, MathF.Max(MIN_CENTER, centerWidth), rightWidth);
 
@@ -89,6 +118,10 @@ internal sealed partial class DawnScene
                 running.ValuesTree.Size = running.ValuesTree.Size with { X = size.X };
                 if (size.X >= MIN_SIDE) settings.RightWidth = size.X;
             }
+
+            // The rest fitted round it now, in the tick of the drag: the side grew this tick and the middle shrank the
+            // next, the side across pushed along by the difference for a frame
+            FitChrome();
         });
         panel.OnResizeEnded = size =>
         {
