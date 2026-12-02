@@ -11,10 +11,10 @@ namespace Hex.Dawn;
 
 internal sealed partial class DawnScene
 {
-    private sealed class NotebookRenderJob(JsonNode data, Func<NotebookPixels> render, float density)
+    private sealed class NotebookRenderJob(JsonNode data, Func<GraphicPixels> render, float density)
     {
         public JsonNode Data { get; } = data;
-        public Func<NotebookPixels> Render { get; } = render;
+        public Func<GraphicPixels> Render { get; } = render;
         public float Density { get; } = density;
         public List<NotebookPicture> Waiting { get; } = [];
     }
@@ -28,22 +28,22 @@ internal sealed partial class DawnScene
     /// pixel of the screen.
     /// </summary>
     private float PictureDensity(bool zoomed) =>
-        Math.Clamp(compositor.UIScale * (zoomed ? settings.CodeZoom : 1.0f), NotebookRender.LeastDensity, NotebookRender.MostDensity);
+        Math.Clamp(compositor.UIScale * (zoomed ? settings.CodeZoom : 1.0f), GraphicsRender.LeastDensity, GraphicsRender.MostDensity);
 
     private readonly Dictionary<JsonNode, NotebookRenderJob> notebookRenders = new(ReferenceEqualityComparer.Instance);
     private readonly Queue<NotebookRenderJob> notebookRenderQueue = [];
-    private readonly Queue<(NotebookRenderJob Job, NotebookPixels? Pixels, string? Error)> notebookRendered = [];
+    private readonly Queue<(NotebookRenderJob Job, GraphicPixels? Pixels, string? Error)> notebookRendered = [];
     private bool notebookRenderWorker;
     private readonly SemaphoreSlim notebookRenderUploaded = new(0);
 
     /// <param name="render">How the picture is rendered at a density, see <see cref="PictureDensity"/>.</param>
     /// <param name="zoomed">Whether it's shown at the code's zoom (an output) or at its own size, see PictureDensity.</param>
     /// <param name="keepDense">Whether it renders itself again at another density as it's fitted (see NotebookPicture.KeepDense), math in prose does it as it reflows instead.</param>
-    private NotebookPicture? RenderedPicture(JsonNode data, Func<float, NotebookPixels> render, List<NotebookPicture> pictures, bool zoomed, string? fallback = null, bool mathInk = false, bool keepDense = true)
+    private NotebookPicture? RenderedPicture(JsonNode data, Func<float, GraphicPixels> render, List<NotebookPicture> pictures, bool zoomed, string? fallback = null, bool mathInk = false, bool keepDense = true, bool deferUntilVisible = false)
     {
         if (Engine.WindowManager.Graphics is null) return null;
         float density = PictureDensity(zoomed);
-        if (outputPictures.TryGetValue(data, out var texture) && renderedSizes.TryGetValue(data, out var rendered) && rendered.Value.Density == density)
+        if (!deferUntilVisible && outputPictures.TryGetValue(data, out var texture) && renderedSizes.TryGetValue(data, out var rendered) && rendered.Value.Density == density)
         {
             var cached = new NotebookPicture(rendered.Value.Natural)
             {
@@ -54,7 +54,11 @@ internal sealed partial class DawnScene
             pictures.Add(cached);
             return cached;
         }
-        var picture = new NotebookPicture(new Vector2(360, 28)) { Anchor = Origin.TopLeft, Pivot = Origin.TopLeft, MathInk = mathInk };
+        var picture = new NotebookPicture(new Vector2(360, 28))
+        {
+            Anchor = Origin.TopLeft, Pivot = Origin.TopLeft, MathInk = mathInk,
+            RenderWhenVisible = deferUntilVisible, FullWidth = deferUntilVisible
+        };
         picture.RenderFallback = fallback;
         picture.RenderStatus = picture.Add(new Label
         {
@@ -62,32 +66,51 @@ internal sealed partial class DawnScene
             Anchor = Origin.TopLeft, Pivot = Origin.TopLeft, Size = new Vector2(352, 28), Align = Origin.TopLeft
         });
         picture.Tooltip = NotebookFile.Text(data);
-        picture.Density = density;
         if (keepDense)
             picture.KeepDense = () => KeepDense(picture, data, render, zoomed);
-        pictures.Add(picture);
-        QueueNotebookRender(data, () => render(density), picture, density);
+        if (!deferUntilVisible)
+        {
+            picture.Density = density;
+            pictures.Add(picture);
+            QueueNotebookRender(data, () => render(density), picture, density);
+        }
         return picture;
     }
 
     // Helper method for a picture rendered again, in its place, once what it's shown on wants another density of it.
     // Nothing is made while the density stays what it was, it's asked every tick a cell is fitted
-    private void KeepDense(NotebookPicture picture, JsonNode data, Func<float, NotebookPixels> render, bool zoomed)
+    private void KeepDense(NotebookPicture picture, JsonNode data, Func<float, GraphicPixels> render, bool zoomed) =>
+        SetPictureDensity(picture, data, render, PictureDensity(zoomed));
+
+    private void SetPictureDensity(NotebookPicture picture, JsonNode data, Func<float, GraphicPixels> render, float density)
     {
-        float density = PictureDensity(zoomed);
         if (density == picture.Density)
             return;
 
         picture.Density = density;
+        if (picture.RenderWhenVisible && outputPictures.TryGetValue(data, out var texture)
+            && renderedSizes.TryGetValue(data, out var rendered) && rendered.Value.Density == density)
+        {
+            Texture? old = picture.Texture;
+            picture.Texture = texture;
+            if (!picture.FullWidth)
+                picture.Natural = rendered.Value.Natural;
+            if (picture.RenderStatus is { } status)
+                status.Visible = false;
+            if (old is not null && !ReferenceEquals(old, texture))
+                FreeOutputPicture(old);
+            picture.Rendered?.Invoke();
+            return;
+        }
         QueueDenseNotebookRender(data, render, picture, density);
     }
 
     // Keep the capturing closure out of the idle density check: the compiler allocates
     // a closure at method entry even when that method returns before the lambda.
-    private void QueueDenseNotebookRender(JsonNode data, Func<float, NotebookPixels> render, NotebookPicture picture, float density) =>
+    private void QueueDenseNotebookRender(JsonNode data, Func<float, GraphicPixels> render, NotebookPicture picture, float density) =>
         QueueNotebookRender(data, () => render(density), picture, density);
 
-    private void QueueNotebookRender(JsonNode data, Func<NotebookPixels> render, NotebookPicture picture, float density)
+    private void QueueNotebookRender(JsonNode data, Func<GraphicPixels> render, NotebookPicture picture, float density)
     {
         EnsureNotebookPicturesHook();
         lock (notebookRenders)
@@ -113,7 +136,7 @@ internal sealed partial class DawnScene
         float zoom = settings.CodeZoom;
         float firstWidth = width, firstZoom = zoom;
         var key = JsonValue.Create(latex)!;
-        var picture = RenderedPicture(key, density => NotebookRender.MarkdownMath(latex, density, firstWidth, firstZoom), pictures, zoomed: false, mathInk: true, keepDense: false);
+        var picture = RenderedPicture(key, density => GraphicsRender.MarkdownMath(latex, density, firstWidth, firstZoom), pictures, zoomed: false, mathInk: true, keepDense: false);
         if (picture is null) return null;
         picture.RenderKey = key;
         picture.Reflow = (available, requestedZoom) =>
@@ -143,7 +166,7 @@ internal sealed partial class DawnScene
         picture.RenderKey = key;
         float density = PictureDensity(zoomed: false);
         picture.Density = density;
-        QueueNotebookRender(key, () => NotebookRender.MarkdownMath(latex, density, width, zoom), picture, density);
+        QueueNotebookRender(key, () => GraphicsRender.MarkdownMath(latex, density, width, zoom), picture, density);
     }
 
     // A single worker bounds peak CPU and raster memory. Closing or replacing a cell cancels queued work.
@@ -159,9 +182,10 @@ internal sealed partial class DawnScene
                     notebookRenderWorker = false;
                     return;
                 }
-                if (job.Waiting.Count == 0) continue;
+                if (job.Waiting.Count == 0 || !notebookRenders.TryGetValue(job.Data, out var current) || !ReferenceEquals(current, job))
+                    continue;
             }
-            NotebookPixels? pixels = null;
+            GraphicPixels? pixels = null;
             string? error = null;
             try { pixels = job.Render(); }
             catch (Exception e) when (e is not OutOfMemoryException)
@@ -184,6 +208,7 @@ internal sealed partial class DawnScene
                 notebookRenderUploaded.Release();
                 if (!notebookRenders.TryGetValue(job.Data, out var current) || !ReferenceEquals(current, job)) continue;
                 notebookRenders.Remove(job.Data);
+                job.Waiting.RemoveAll(static picture => picture.RenderBy != 0 && System.Environment.TickCount64 >= picture.RenderBy);
                 if (job.Waiting.Count == 0) continue;
                 if (pixels is { Pixels: var image, Natural: var natural })
                 {
@@ -195,10 +220,12 @@ internal sealed partial class DawnScene
                     {
                         if (picture.Texture is { } old) replaced.Add(old);
                         picture.Texture = texture;
-                        picture.Natural = natural;
+                        if (!picture.FullWidth)
+                            picture.Natural = natural;
                         // A cached picture can be rerendered at a new density without a placeholder label.
                         if (picture.RenderStatus is { } status)
                             status.Visible = false;
+                        picture.Rendered?.Invoke();
                     }
                     foreach (var old in replaced) FreeOutputPicture(old);
                     FreeOutputPicture(texture);
@@ -217,6 +244,7 @@ internal sealed partial class DawnScene
                             picture.Natural = new Vector2(600, 60);
                             status.Size = new Vector2(592, 60);
                         }
+                        picture.Rendered?.Invoke();
                     }
                 }
             }

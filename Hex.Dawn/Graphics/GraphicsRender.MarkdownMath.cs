@@ -4,10 +4,10 @@ using Hex.Core;
 
 namespace Hex.Dawn;
 
-internal static unsafe partial class NotebookRender
+internal static unsafe partial class GraphicsRender
 {
     /// <summary>Document prose uses the UI fonts; only formula runs go through mathematical typesetting.</summary>
-    internal static NotebookPixels MarkdownMath(string source, float density, float width = 600, float zoom = 1)
+    internal static GraphicPixels MarkdownMath(string source, float density, float width = 600, float zoom = 1)
     {
         EnsureEnabled();
         if (source.Length > 32_000)
@@ -38,6 +38,6 @@ internal static unsafe partial class NotebookRender
             return UnpackManagedBitmap(rc, w, h, natW, natH, pixels, error);
         }
 
-        throw new InvalidOperationException("Notebooks rendering module is not installed.");
+        throw new InvalidOperationException("Graphics rendering library is not installed.");
     }
 }

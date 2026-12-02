@@ -630,6 +630,8 @@ public sealed partial class HexAgentsPanelTests : IDisposable
         Assert.EndsWith("claude-mcp-1.json", first[8]);
         Assert.Equal(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--replay-user-messages", "--verbose", "--mcp-config", first[8], "--permission-mode", "acceptEdits",
             "--permission-prompt-tool", "stdio", "--append-system-prompt", HexAgentProfiles.HARNESS_RULES, "--agents", first[16], "--allowedTools", "mcp__hex Read"], first);
+        Assert.Contains(HexAgentProfiles.INLINE_GRAPHICS_RULES, first[14], StringComparison.Ordinal);
+        Assert.Contains(HexAgentProfiles.GRAPHICS_TOOL_RULES, first[14], StringComparison.Ordinal);
         Assert.EndsWith("claude-agents-1.json", first[16]);
         using (System.Text.Json.JsonDocument agents = System.Text.Json.JsonDocument.Parse(File.ReadAllText(first[16])))
             Assert.EndsWith(HexAgentProfiles.HARNESS_RULES, agents.RootElement.GetProperty("Explore").GetProperty("prompt").GetString());
@@ -967,7 +969,10 @@ public sealed partial class HexAgentsPanelTests : IDisposable
             "-c", "mcp_servers.hex.tool_timeout_sec=660", "-c", "mcp_servers.hex.enabled=true",
             "-c", "mcp_servers.hex.env_vars=[\"HEX_HOME\"]",
             "-c", "mcp_servers.hex.default_tools_approval_mode=\"approve\""], Arguments(runtime, run, api));
-        Assert.Contains(HexAgentProfiles.HARNESS_RULES.Replace("\n", "\\n").Replace("\"", "\\\"")[..40], Said(runtime, run, api, "hi"));
+        string launch = Said(runtime, run, api, "hi");
+        Assert.Contains(HexAgentProfiles.HARNESS_RULES.Replace("\n", "\\n").Replace("\"", "\\\"")[..40], launch);
+        Assert.Contains("benchmark results", launch, StringComparison.Ordinal);
+        Assert.Contains("hex_show_graphic", launch, StringComparison.Ordinal);
 
         // A chat that's been in a thread takes it up again
         chat.Session = "thread-1";

@@ -13,14 +13,13 @@ using Horizon.Graphics;
 namespace Hex.Dawn;
 
 /// <summary>A picture rendered, and how big it is in the layout's units, which is its pixels over the density it was rendered at.</summary>
-internal readonly record struct NotebookPixels(ImagePixels Pixels, Vector2 Natural);
+internal readonly record struct GraphicPixels(ImagePixels Pixels, Vector2 Natural);
 
 /// <summary>
-/// CPU rendering of static notebook graphics. Delegates to the optional <c>Hex.Notebooks.Render</c> NativeAOT shared
-/// library via C-ABI (with a lazy Debug JIT fallback when running un-published builds) so Hex never loads SkiaSharp,
-/// Svg.Skia, or CSharpMath unless the Notebooks module is enabled and a graphic is rendered.
+/// CPU rendering of SVG and mathematical typesetting for previews, notebooks and agent chat. Loads the optional
+/// <c>Hex.Notebooks.Render</c> native library or its managed development copy when Graphics first needs a render.
 /// </summary>
-internal static unsafe partial class NotebookRender
+internal static unsafe partial class GraphicsRender
 {
     /// <summary>
     /// The fewest and the most pixels a unit of the layout is rendered at. A picture is rendered at the density it's
@@ -38,7 +37,7 @@ internal static unsafe partial class NotebookRender
     private static ManagedFallback? managedFallback;
 
     /// <param name="density">How many pixels a unit of the layout is, see <see cref="LeastDensity"/>.</param>
-    public static NotebookPixels Svg(string source, float density)
+    public static GraphicPixels Svg(string source, float density)
     {
         EnsureEnabled();
         if (source.Length > MaxSource)
@@ -65,11 +64,11 @@ internal static unsafe partial class NotebookRender
             return UnpackManagedBitmap(rc, w, h, natW, natH, pixels, error);
         }
 
-        throw new InvalidOperationException("Notebooks rendering module is not installed.");
+        throw new InvalidOperationException("Graphics rendering library is not installed.");
     }
 
     /// <param name="density">How many pixels a unit of the layout is, see <see cref="LeastDensity"/>.</param>
-    public static NotebookPixels Math(string source, float density, bool prose = false, bool transparent = false, float width = 600, float zoom = 1)
+    public static GraphicPixels Math(string source, float density, bool prose = false, bool transparent = false, float width = 600, float zoom = 1)
     {
         EnsureEnabled();
         if (source.Length > 32_000)
@@ -96,7 +95,7 @@ internal static unsafe partial class NotebookRender
             return UnpackManagedBitmap(rc, w, h, natW, natH, pixels, error);
         }
 
-        throw new InvalidOperationException("Notebooks rendering module is not installed.");
+        throw new InvalidOperationException("Graphics rendering library is not installed.");
     }
 
     internal static string Undelimit(string source)
@@ -110,13 +109,15 @@ internal static unsafe partial class NotebookRender
         return text;
     }
 
+    public static bool Enabled => HexModules.IsEnabled(HexModuleId.Graphics);
+
     private static void EnsureEnabled()
     {
-        if (!HexModules.IsEnabled(HexModuleId.Notebooks))
-            throw new InvalidOperationException("Notebooks module is disabled.");
+        if (!Enabled)
+            throw new InvalidOperationException("Graphics module is off.");
     }
 
-    private static NotebookPixels UnpackBitmap(
+    private static GraphicPixels UnpackBitmap(
         NativeExports native, int rc,
         int w, int h, float natW, float natH,
         byte* pixPtr, int pixLen, byte* errPtr, int errLen)
@@ -128,12 +129,12 @@ internal static unsafe partial class NotebookRender
                 byte[] pixels = new byte[pixLen];
                 if (pixLen > 0 && pixPtr != null)
                     new ReadOnlySpan<byte>(pixPtr, pixLen).CopyTo(pixels);
-                return new NotebookPixels(new ImagePixels(w, h, pixels), new Vector2(natW, natH));
+                return new GraphicPixels(new ImagePixels(w, h, pixels), new Vector2(natW, natH));
             }
 
             string message = errPtr != null && errLen > 0
                 ? Encoding.UTF8.GetString(new ReadOnlySpan<byte>(errPtr, errLen))
-                : "Notebook graphic rendering failed.";
+                : "Graphic rendering failed.";
             throw rc == 1 ? new ArgumentException(message) : new InvalidOperationException(message);
         }
         finally
@@ -143,11 +144,11 @@ internal static unsafe partial class NotebookRender
         }
     }
 
-    private static NotebookPixels UnpackManagedBitmap(int rc, int w, int h, float natW, float natH, byte[] pixels, string? error)
+    private static GraphicPixels UnpackManagedBitmap(int rc, int w, int h, float natW, float natH, byte[] pixels, string? error)
     {
         if (rc == 0)
-            return new NotebookPixels(new ImagePixels(w, h, pixels), new Vector2(natW, natH));
-        string message = string.IsNullOrEmpty(error) ? "Notebook graphic rendering failed." : error;
+            return new GraphicPixels(new ImagePixels(w, h, pixels), new Vector2(natW, natH));
+        string message = string.IsNullOrEmpty(error) ? "Graphic rendering failed." : error;
         throw rc == 1 ? new ArgumentException(message) : new InvalidOperationException(message);
     }
 
@@ -162,7 +163,8 @@ internal static unsafe partial class NotebookRender
                 return;
 
             nativeExports = TryLoadNative();
-            if (nativeExports is null && RuntimeFeature.IsDynamicCodeSupported)
+            // A development build carries the managed module. Try it whenever the native module is unavailable.
+            if (nativeExports is null)
                 managedFallback = TryLoadManagedFallback();
 
             Volatile.Write(ref backendInitialized, true);
@@ -190,38 +192,34 @@ internal static unsafe partial class NotebookRender
         return new NativeExports(freeAddr, svgAddr, mathAddr, mdMathAddr, mathSvgAddr);
     }
 
-    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Debug JIT fallback only; guarded by RuntimeFeature.IsDynamicCodeSupported and unreachable in NativeAOT.")]
-    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "Debug JIT fallback only; guarded by RuntimeFeature.IsDynamicCodeSupported and unreachable in NativeAOT.")]
-    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "Debug JIT fallback only; guarded by RuntimeFeature.IsDynamicCodeSupported and unreachable in NativeAOT.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The managed renderer is an external, untrimmed development module. NativeAOT rejects managed assembly loading.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2075", Justification = "The managed renderer is an external, untrimmed development module. NativeAOT rejects managed assembly loading.")]
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "NativeAOT rejects managed assembly loading, and the fallback reports the exception.")]
     private static ManagedFallback? TryLoadManagedFallback()
     {
-        string? dllPath = FindManagedModulePath();
-        if (dllPath is null)
-            return null;
-
+        string? dllPath = null;
         try
         {
+            dllPath = FindManagedModulePath();
+            if (dllPath is null)
+                return null;
+
             var alc = new NotebookManagedLoadContext(dllPath);
             Assembly assembly = alc.LoadFromAssemblyPath(dllPath);
-            Type? type = assembly.GetType("Hex.Notebooks.Render.NotebookRenderNative");
-            if (type is null)
-                return null;
-
-            MethodInfo? svgMethod = type.GetMethod("RenderSvgManaged", BindingFlags.Public | BindingFlags.Static);
-            MethodInfo? mathMethod = type.GetMethod("RenderMathManaged", BindingFlags.Public | BindingFlags.Static);
-            MethodInfo? mdMathMethod = type.GetMethod("RenderMarkdownMathManaged", BindingFlags.Public | BindingFlags.Static);
-            MethodInfo? mathSvgMethod = type.GetMethod("RenderMathSvgManaged", BindingFlags.Public | BindingFlags.Static);
-            if (svgMethod is null || mathMethod is null || mdMathMethod is null || mathSvgMethod is null)
-                return null;
+            Type type = assembly.GetType("Hex.Notebooks.Render.NotebookRenderNative", throwOnError: true)!;
+            MethodInfo Export(string name) =>
+                type.GetMethod(name, BindingFlags.Public | BindingFlags.Static)
+                ?? throw new MissingMethodException(type.FullName, name);
 
             return new ManagedFallback(
-                svgMethod.CreateDelegate<RenderSvgDelegate>(),
-                mathMethod.CreateDelegate<RenderMathDelegate>(),
-                mdMathMethod.CreateDelegate<RenderMarkdownMathDelegate>(),
-                mathSvgMethod.CreateDelegate<RenderMathSvgDelegate>());
+                Export("RenderSvgManaged").CreateDelegate<RenderSvgDelegate>(),
+                Export("RenderMathManaged").CreateDelegate<RenderMathDelegate>(),
+                Export("RenderMarkdownMathManaged").CreateDelegate<RenderMarkdownMathDelegate>(),
+                Export("RenderMathSvgManaged").CreateDelegate<RenderMathSvgDelegate>());
         }
-        catch
+        catch (Exception e)
         {
+            Console.Error.WriteLine($"Hex: Could not load the managed graphics renderer ({dllPath ?? LibraryName}). {e}");
             return null;
         }
     }
@@ -275,7 +273,7 @@ internal static unsafe partial class NotebookRender
     {
         private readonly AssemblyDependencyResolver resolver = new(pluginPath);
 
-        [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "Debug JIT fallback only; unreachable in NativeAOT.")]
+        [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "This load context resolves dependencies of the external managed development module.")]
         protected override Assembly? Load(AssemblyName assemblyName)
         {
             string? path = resolver.ResolveAssemblyToPath(assemblyName);

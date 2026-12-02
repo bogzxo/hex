@@ -237,13 +237,13 @@ public sealed class HexModulesTests : IDisposable
     }
 
     [Fact]
-    public void Disabled_notebooks_module_blocks_rendering_and_returns_null_for_export_math()
+    public void Disabled_graphics_module_blocks_rendering_and_returns_null_for_export_math()
     {
-        HexModules.SetEnabled(HexModuleId.Notebooks, false);
-        Assert.Throws<InvalidOperationException>(() => NotebookRender.Svg("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>", 1.0f));
-        Assert.Throws<InvalidOperationException>(() => NotebookRender.Math("E=mc^2", 1.0f));
-        Assert.Throws<InvalidOperationException>(() => NotebookRender.MarkdownMath("$E=mc^2$", 1.0f));
-        Assert.Null(NotebookRender.MathSvg("E=mc^2", display: false));
+        HexModules.SetEnabled(HexModuleId.Graphics, false);
+        Assert.Throws<InvalidOperationException>(() => GraphicsRender.Svg("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>", 1.0f));
+        Assert.Throws<InvalidOperationException>(() => GraphicsRender.Math("E=mc^2", 1.0f));
+        Assert.Throws<InvalidOperationException>(() => GraphicsRender.MarkdownMath("$E=mc^2$", 1.0f));
+        Assert.Null(GraphicsRender.MathSvg("E=mc^2", display: false));
     }
 
     [Fact]

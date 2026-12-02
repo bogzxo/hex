@@ -1,4 +1,8 @@
+using System.Numerics;
 using System.Text.Json.Nodes;
+
+using Hex.Core.Modules;
+using Horizon.UI.Components;
 
 namespace Hex.Dawn;
 
@@ -71,6 +75,12 @@ internal sealed partial class DawnScene
             answer is { IsCompletedSuccessfully: true } && answer.Result["result"]?["protocolVersion"]?.GetValue<string>() == "2025-03-26"
             && answer.Result["result"]?["serverInfo"]?["name"]?.GetValue<string>() == "hex" && McpClients == 1 && mcpItem.IsVisible?.Invoke() == true
             && mcpItem.Text.Contains(Hex.Shell.HexText.Get("mcp.status"), StringComparison.Ordinal));
+        test.Check("mcp: initialize tells agents which graphics syntax and tool are available", () =>
+            answer is { IsCompletedSuccessfully: true }
+            && answer.Result["result"]?["instructions"]?.GetValue<string>() is { } instructions
+            && instructions.Contains("```svg", StringComparison.Ordinal)
+            && instructions.Contains("benchmark results", StringComparison.Ordinal)
+            && instructions.Contains("hex_show_graphic", StringComparison.Ordinal));
 
         test.Run(() => answer = client?.Request("tools/list"));
         test.WaitFor(() => answer?.IsCompleted != false, 10.0f);
@@ -186,6 +196,57 @@ internal sealed partial class DawnScene
         test.WaitFor(() => answer?.IsCompleted != false, 5.0f);
         test.Check("mcp: arguments a tool doesn't take come back as its failure, with what it does take", () =>
             HexMcpTestClient.Failed(answer) && Answered().Contains("'path' is required", StringComparison.Ordinal));
+
+        // A graphic for the chat: SVG kept in Hex's own folder and linked for the call's row to draw, what isn't safe taken
+        // out and said, what isn't SVG at all refused with why
+        Ask("hex_show_graphic", new JsonObject { ["svg"] = "<svg width=\"40\" height=\"20\"><script>x()</script><rect width=\"40\" height=\"20\" fill=\"currentColor\"/></svg>", ["title"] = "Box", ["alt"] = "a box" });
+        test.Check("mcp: hex_show_graphic keeps the SVG, links it for the chat and says what it took out", () =>
+            !HexMcpTestClient.Failed(answer) && Answered().Contains("**Box**", StringComparison.Ordinal) && Answered().Contains("![a box](file:///", StringComparison.Ordinal)
+            && Answered().Contains("<script>", StringComparison.Ordinal)
+            && System.Text.RegularExpressions.Regex.Match(Answered(), @"\((file:///[^)]+\.svg)\)") is { Success: true } link
+            && File.Exists(new Uri(link.Groups[1].Value).LocalPath)
+            && !File.ReadAllText(new Uri(link.Groups[1].Value).LocalPath).Contains("<script", StringComparison.Ordinal));
+
+        UIComponent? graphicStrip = null;
+        bool graphicsEnabled = GraphicsRender.Enabled;
+        bool HasSvgTexture() => graphicStrip is { } strip && Descendants(strip).OfType<NotebookPicture>()
+            .Any(picture => picture.Texture is { IsValid: true, Width: > 0, Height: > 0 });
+        test.Run(() =>
+        {
+            if (GraphicStrip(Answered()) is { } strip)
+                graphicStrip = chrome.Root.Add(strip);
+        });
+        test.WaitFor(() => !graphicsEnabled || HasSvgTexture(), 3);
+        test.Check("mcp: the linked SVG makes a real texture when Graphics is on", () => !graphicsEnabled || HasSvgTexture());
+
+        string raster = Path.Combine(testFolder, "mcp-graphic.png");
+        test.Run(() =>
+        {
+            if (graphicStrip is { } strip)
+            {
+                chrome.Root.Remove(strip);
+                ReleaseChatSvgPictures(strip);
+            }
+            HexModules.SetEnabled(HexModuleId.Graphics, false);
+            File.WriteAllBytes(raster, Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="));
+        });
+        Ask("hex_show_graphic", new JsonObject { ["path"] = raster, ["caption"] = "A raster graphic" });
+        test.Check("mcp: a raster graphic fills narrow and wide content with Graphics off", () =>
+        {
+            if (HexMcpTestClient.Failed(answer) || GraphicStrip(Answered()) is not StackPanel strip
+                || Descendants(strip).OfType<NotebookPicture>().SingleOrDefault() is not { FullWidth: true, Texture: { IsValid: true } } picture)
+                return false;
+
+            FitWritten(strip, 220);
+            Vector2 narrow = picture.Size;
+            FitWritten(strip, 640);
+            return narrow == new Vector2(220, 220) && picture.Size == new Vector2(640, 640);
+        });
+        test.Run(() => HexModules.SetEnabled(HexModuleId.Graphics, graphicsEnabled));
+
+        Ask("hex_show_graphic", new JsonObject { ["svg"] = "<svg><rect></svg>" });
+        test.Check("mcp: hex_show_graphic refuses SVG that isn't well formed and says why", () =>
+            HexMcpTestClient.Failed(answer) && Answered().Contains("well formed", StringComparison.Ordinal));
 
         // Every tool is told which chat's agent is calling, not only the agents' own, and a client that isn't one is told none
         Task<McpToolResult>? asChat = null, asNobody = null;

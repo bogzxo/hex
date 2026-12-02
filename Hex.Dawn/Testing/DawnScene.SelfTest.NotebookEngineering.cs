@@ -154,7 +154,7 @@ internal sealed partial class DawnScene
             {
                 started.Set();
                 release.Wait(TimeSpan.FromSeconds(10));
-                return NotebookRender.Svg("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>", density);
+                return GraphicsRender.Svg("<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'/>", density);
             }, pictures, zoomed: true);
             cellViews[^1].Outputs.Add(canceled!);
         });

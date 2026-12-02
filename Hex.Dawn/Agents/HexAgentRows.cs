@@ -315,7 +315,7 @@ internal static class HexAgentRows
             return "symbol-class";
         if (tool.Equals("hex_map", StringComparison.OrdinalIgnoreCase))
             return "list-tree";
-        if (tool.Equals("hex_show_image", StringComparison.OrdinalIgnoreCase))
+        if (tool.Equals("hex_show_image", StringComparison.OrdinalIgnoreCase) || tool.Equals("hex_show_graphic", StringComparison.OrdinalIgnoreCase))
             return "file-media";
         if (tool.Equals("websearch", StringComparison.OrdinalIgnoreCase) || tool.Equals("webfetch", StringComparison.OrdinalIgnoreCase)
             || tool.Equals("web_search", StringComparison.OrdinalIgnoreCase))

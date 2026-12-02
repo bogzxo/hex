@@ -689,10 +689,10 @@ internal sealed partial class DawnScene
 
             case HexAgentEntryKind.Text:
             {
-                // A picture it links under its words, small, a click opening it full screen
+                // A picture it links fills the chat beneath its words. A click opens it full screen.
                 bool trackStream = chat.Running && ReferenceEquals(chat.Entries[^1], entry);
                 UIComponent said = AgentMarkdown(entry.Text, thinking: false, trackStream ? entry : null);
-                if (PictureStrip(PicturesIn(entry.Text, asked: false), Origin.Left) is not { } pictures)
+                if (ChatContentPictures(PicturesIn(entry.Text, asked: false)) is not { } pictures)
                     return said;
                 agentStreamState = null;
                 var both = new StackPanel { Fill = UIFill.Horizontal, Spacing = 4 };
@@ -733,9 +733,10 @@ internal sealed partial class DawnScene
             default:
             {
                 UIComponent call = Groupable(entry) ? ToolGroupRow(chat, entry, skin, index) : ToolRow(chat, entry, skin);
-                // Pictures it was asked to show, under its row the way a pasted one is under the bubble, see hex_show_image
+                // Pictures it was asked to show, under its row the way a pasted one is under the bubble, see hex_show_image,
+                // and a graphic, its SVG drawn, see hex_show_graphic
                 if (!ShowsPictures(entry) || entry.State != HexAgentToolState.Done || entry.Output is not { } shown
-                    || PictureStrip(PicturesIn(shown, asked: false), Origin.Left) is not { } pictures)
+                    || (entry.ToolName!.EndsWith("hex_show_graphic", StringComparison.Ordinal) ? GraphicStrip(shown) : ChatContentPictures(PicturesIn(shown, asked: false))) is not { } pictures)
                     return call;
                 var both = new StackPanel { Fill = UIFill.Horizontal, Spacing = 4 };
                 both.Add(call);
@@ -750,8 +751,9 @@ internal sealed partial class DawnScene
         var padding = thinking ? new UIEdges(10, 3, 10, 6) : new UIEdges(6, 8, 8, 10);
         var panel = new Panel { Fill = UIFill.Horizontal, Padding = padding };
         var written = panel.Add(new StackPanel { Fill = UIFill.Horizontal, Spacing = 4, Anchor = Origin.TopLeft, Pivot = Origin.TopLeft });
-        // Replies are documents, including their tables and code blocks, rather than one compact label.
-        if (streamingEntry is not null)
+        // Replies are documents, including their tables and code blocks, rather than one compact label. One with an SVG
+        // picture in it is written whole each time, its picture found again by what it says (DawnScene.AgentsPanel.Svg)
+        if (streamingEntry is not null && (thinking || !HexAgentSvg.MayHave(text)))
         {
             int stableEnd = HexAgentRows.StableMarkdownSplit(text);
             int stableChildren = 0;
@@ -769,7 +771,7 @@ internal sealed partial class DawnScene
         }
         else
         {
-            WriteMarkdown(written, WithPlaces(text), string.Empty);
+            WriteAgentMarkdown(written, text, thinking);
             WireAgentMarkdownChildren(written, 0, thinking);
         }
         FollowWidth(width => FitWritten(written, MathF.Max(32, width - padding.Total.X), keepWidth: true));
@@ -789,6 +791,9 @@ internal sealed partial class DawnScene
             return false;
         // Linked pictures need a PictureStrip wrapper outside the markdown panel, fall back to full rebuild
         if (!state.Thinking && text.Contains("![", StringComparison.Ordinal) && PicturesIn(text, asked: false).Count > 0)
+            return false;
+        // So does an SVG picture coming, its block is drawn as a picture once it's closed
+        if (!state.Thinking && HexAgentSvg.MayHave(text))
             return false;
 
         StackPanel written = state.Written;

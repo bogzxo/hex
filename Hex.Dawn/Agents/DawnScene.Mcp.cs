@@ -146,6 +146,8 @@ internal sealed partial class DawnScene
     {
         // Without the agents' tools there's no telling a client about starting agents of its own
         string usual = Said(!AgenticEnabled ? "mcp.instructions_plain" : "mcp.instructions");
+        if (AgenticEnabled)
+            usual += "\n\n" + HexAgentProfiles.INLINE_GRAPHICS_RULES + " " + HexAgentProfiles.GRAPHICS_TOOL_RULES;
         bool chatBound = int.TryParse(tag, out int chat);
         // A chat's own connection can write its Plan tab, so its agent is told how that tab is kept, for a system that
         // reads the server's instructions rather than being told in its prompt (Antigravity). Others aren't offered it

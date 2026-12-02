@@ -119,7 +119,8 @@ internal sealed partial class DawnScene
         agentsScroll = agentsBody.Insert(IndexIn(agentsBody, laid), new VirtualStack
         {
             Fill = laid.Fill, Anchor = laid.Anchor, Pivot = laid.Pivot, Padding = laid.Padding,
-            Spacing = laidRows.Spacing >= 0.0f ? laidRows.Spacing : 8.0f, Estimate = AGENTS_ROW_ESTIMATE, StickToEnd = true
+            Spacing = laidRows.Spacing >= 0.0f ? laidRows.Spacing : 8.0f, Estimate = AGENTS_ROW_ESTIMATE, StickToEnd = true,
+            Recycle = (_, row) => ReleaseChatSvgPictures(row)
         });
         agentsBody.Remove(laid);
         agentsRows = new HexAgentRowList(agentsScroll)

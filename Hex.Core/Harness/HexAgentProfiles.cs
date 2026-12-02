@@ -42,6 +42,14 @@ internal static class HexAgentProfiles
             + " or the workspace unless you are asked to put them there.";
     }
 
+    public const string INLINE_GRAPHICS_RULES =
+        "When the Graphics module is on, a closed ```svg block in your reply renders as a picture in the Hex chat. "
+        + "You can also put a complete <svg> element on lines of its own. Use graphics when they make benchmark results, visual before-and-after comparisons, or diagrams easier to understand.";
+
+    public const string GRAPHICS_TOOL_RULES =
+        "Use hex_show_graphic when you have an image file or want an SVG in its own tool row. Pass SVG text (svg) or an image path (path), with optional caption and alt text. "
+        + "Raster files still work when the Graphics module is off.";
+
     /// <summary>
     /// What an agent the Agents panel runs is told in its system prompt, where it weighs more than the server's
     /// instructions do. Agents left to themselves reached for the shell out of habit and read whole files to find one
@@ -70,7 +78,8 @@ internal static class HexAgentProfiles
         + "hex_agent_send steers one as it works, hex_agent_message passes what one found to the others, and those you start report to you the same way\n"
         + "When a subagent of your own does the searching, tell it to use these tools too.\n"
         + "This holds for the whole session, not only its start. Long tasks drift back to the shell, so before any grep, rg, find, ls, cat, head, tail or sed -n "
-        + "over the workspace, use the hex tool that does it instead.";
+        + "over the workspace, use the hex tool that does it instead.\n"
+        + INLINE_GRAPHICS_RULES + " " + GRAPHICS_TOOL_RULES;
 
     /// <summary>
     /// What the agent of a chat is told about its title, its Plan tab and the agents working beside it. These rules

@@ -229,7 +229,7 @@ public class NotebookHtmlExportTests
         Assert.Contains("<code class=\"math source\">a&lt;b</code>", tex);
         Assert.Contains("<div class=\"math source\">\\delta = \\frac{FL^3}{3EI}</div>", tex);
 
-        string drawn = NotebookHtmlExport.Write(With(cell), new NotebookHtmlOptions { Title = "m", Math = NotebookRender.MathSvg });
+        string drawn = NotebookHtmlExport.Write(With(cell), new NotebookHtmlOptions { Title = "m", Math = GraphicsRender.MathSvg });
         SelfContained(drawn);
         List<string> formulas = Svgs(drawn);
         Assert.Equal(3, formulas.Count);
@@ -249,7 +249,7 @@ public class NotebookHtmlExportTests
     public void Latex_output_and_formulas_CSharpMath_cant_read_fall_back_to_tex()
     {
         var notebook = With(Code("x", 1, Display(new JsonObject { ["text/latex"] = "$$\\notacommand{x}$$", ["text/plain"] = "x" })));
-        string html = NotebookHtmlExport.Write(notebook, new NotebookHtmlOptions { Math = NotebookRender.MathSvg });
+        string html = NotebookHtmlExport.Write(notebook, new NotebookHtmlOptions { Math = GraphicsRender.MathSvg });
         Assert.Contains("<div class=\"math source\">\\notacommand{x}</div>", html);
     }
 

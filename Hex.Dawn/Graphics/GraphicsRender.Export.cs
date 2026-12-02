@@ -1,20 +1,19 @@
 using System.Text;
 
-using Hex.Core.Modules;
 using Hex.Core.Notebooks;
 
 namespace Hex.Dawn;
 
-internal static unsafe partial class NotebookRender
+internal static unsafe partial class GraphicsRender
 {
     /// <summary>
     /// A formula drawn as SVG for an HTML export, its glyphs as paths so it needs no font and stays sharp at any zoom or
-    /// print size. Null when CSharpMath can't read it or when the Notebooks module is disabled/uninstalled, so the export
+    /// print size. Null when CSharpMath can't read it or when the Graphics renderer is unavailable, so the export
     /// shows its TeX instead.
     /// </summary>
     public static NotebookHtmlMath? MathSvg(string tex, bool display)
     {
-        if (!HexModules.IsEnabled(HexModuleId.Notebooks) || tex.Length > 32_000)
+        if (!Enabled || tex.Length > 32_000)
             return null;
 
         EnsureBackend();

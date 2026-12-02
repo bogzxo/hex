@@ -592,6 +592,14 @@ internal sealed partial class DawnScene
         privateAgentRoots.TryRemove(chat.Id, out _);
         ForgetAgentReview(chat);
         EvictAgentRowCache(chat.Id);
+        if (agentRowsFor.Chat == chat && chatSvgPictures.Count != 0)
+        {
+            // Detach the rows before releasing textures so a final tick cannot queue another render for this chat.
+            agentsRows.Clear();
+            ReleaseChatSvgPictures();
+            agentRowsFor = default;
+            agentsDrawn = (-1, -1);
+        }
         agentChats.Remove(chat);
         agentDrafts.Remove(chat);
         if (agentChat == chat)

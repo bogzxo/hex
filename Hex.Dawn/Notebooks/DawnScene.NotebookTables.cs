@@ -62,7 +62,7 @@ internal sealed partial class DawnScene
                 {
                     NotebookPicture? image = null;
                     if (bundle["image/svg+xml"] is { } svg)
-                        image = RenderedPicture(svg, density => NotebookRender.Svg(NotebookFile.Text(svg), density), pictures, zoomed: true);
+                        image = RenderedPicture(svg, density => GraphicsRender.Svg(NotebookFile.Text(svg), density), pictures, zoomed: true);
                     foreach (string mime in new[] { "image/png", "image/jpeg", "image/gif" })
                         if (image is null && bundle[mime] is { } data)
                             image = OutputPicture(data, NotebookFile.Text(data), null, pictures);
@@ -128,7 +128,7 @@ internal sealed partial class DawnScene
             {
                 Flush();
                 var key = System.Text.Json.Nodes.JsonValue.Create(piece.Text)!;
-                if (RenderedPicture(key, density => NotebookRender.Math(piece.Text, density, transparent: true), pictures, zoomed: true, mathInk: true) is { } rendered)
+                if (RenderedPicture(key, density => GraphicsRender.Math(piece.Text, density, transparent: true), pictures, zoomed: true, mathInk: true) is { } rendered)
                     into.Add(rendered);
                 else
                     into.Add(MarkdownLabel("$$" + piece.Text + "$$", language));
@@ -328,8 +328,11 @@ internal sealed partial class DawnScene
                     break;
                 case NotebookPicture picture:
                     picture.Reflow?.Invoke(width, zoom);
+                    if (picture.FullWidth)
+                        picture.Size = picture.Natural * (width / picture.Natural.X);
+                    else
+                        picture.Size = picture.Natural * MathF.Min(picture.Reflow is null ? zoom : 1, width / MathF.Max(1, picture.Natural.X));
                     picture.KeepDense?.Invoke();
-                    picture.Size = picture.Natural * MathF.Min(picture.Reflow is null ? zoom : 1, width / MathF.Max(1, picture.Natural.X));
                     break;
                 case NotebookTableView table:
                     if (table.TextScale != TABLE_TEXT * zoom)
