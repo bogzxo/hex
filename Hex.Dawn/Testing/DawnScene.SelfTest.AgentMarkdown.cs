@@ -288,6 +288,36 @@ internal sealed partial class DawnScene
                 agentsScroll.ScrollTo(index);
         }
 
+        bool PictureInView(HexAgentEntry? entry) =>
+            PictureOf(entry) is { Visible: true, Module: not null } picture
+            && !picture.Bounds.Intersect(agentsScroll.Bounds.Shrink(agentsScroll.Padding)).IsEmpty;
+
+        bool RevealPicture(HexAgentEntry entry)
+        {
+            if (PictureInView(entry))
+                return true;
+            ScrollTo(entry);
+            return false;
+        }
+
+        void ReportPixels(string step, HexAgentEntry entry)
+        {
+            int index = agentsRows.IndexOfThing(entry);
+            var (first, last) = agentsScroll.Realized;
+            NotebookPicture? picture = PictureOf(entry);
+            Vector2 size = picture is null ? Vector2.Zero : picture.Bounds.Size;
+            Vector2 expected = size * compositor.UIScale;
+            float messageHeight = agentsScroll.Bounds.Shrink(agentsScroll.Padding).Height;
+            Console.WriteLine(FormattableString.Invariant(
+                $"[Hex self-test]   svg {step}: scale {compositor.UIScale:0.00}, row {index} in {first}..{last}, in viewport {PictureInView(entry)}, bounds {size.X:0.##}x{size.Y:0.##}, screen {expected.X:0.##}x{expected.Y:0.##}, texture {picture?.Texture?.Width}x{picture?.Texture?.Height}, messages {messageHeight:0.##}, list {agentsListViewport.Bounds.Height:0.##}/{agentsList.Size.Y:0.##}"));
+        }
+
+        bool PixelMatched(HexAgentEntry entry, float scale) =>
+            MathF.Abs(compositor.UIScale - scale) < 0.01f && PictureInView(entry) && Drawn(entry)
+            && PictureOf(entry) is { Texture: { } texture } picture
+            && MathF.Abs(texture.Width - MathF.Round(picture.Bounds.Width * compositor.UIScale)) <= 1
+            && MathF.Abs(texture.Height - MathF.Round(picture.Bounds.Height * compositor.UIScale)) <= 1;
+
         test.WaitFor(() => graphicsEnabled ? Drawn(drawn) && Drawn(graphic) : GraphicsOff(drawn) && GraphicsOff(graphic), 3);
         test.Check("agents markdown: an SVG reply keeps the text around its picture and hides the source when drawn", () =>
             Shows(drawn, "A chart:", "That's it.")
@@ -330,15 +360,33 @@ internal sealed partial class DawnScene
                 {
                     // Normalise monitor DPI so these checks measure actual raster density.
                     compositor.Scale = stage.Scale = scale * compositor.Scale / compositor.UIScale;
-                    ScrollTo(drawn!);
                 });
-                test.WaitFor(() => MathF.Abs(PictureDensity(false) - scale) < 0.01f && Drawn(drawn), 3);
-                test.Check($"agents markdown: SVG has one texture pixel per screen pixel at {scale:P0}", () =>
-                    MathF.Abs(PictureDensity(false) - scale) < 0.01f && Drawn(drawn));
-                test.Run(() => ScrollTo(drawn!));
+                // Scale changes reflow the virtual list and can move the row out of view before rendering.
+                test.WaitFor(() => MathF.Abs(compositor.UIScale - scale) < 0.01f
+                    && !agentsScroll.Bounds.Shrink(agentsScroll.Padding).IsEmpty, 3);
                 test.Wait();
+                test.Run(() => ReportPixels("before reveal", drawn!));
+                test.WaitFor(() => RevealPicture(drawn!) && PixelMatched(drawn!, scale), 3);
+                test.Run(() => ReportPixels("after reveal", drawn!));
+                test.Check($"agents markdown: SVG has one texture pixel per screen pixel at {scale:P0}", () =>
+                    PixelMatched(drawn!, scale));
                 SemanticShot(test, $"agents-svg-{scale * 100:0}.png");
             }
+
+            float listEnd = 0;
+            test.Run(() =>
+            {
+                listEnd = agentsListViewport.MaxOffset;
+                if (agentsListViewport.Visible && listEnd > 0)
+                    agentsListViewport.ScrollToEnd();
+            });
+            test.Wait();
+            test.Check("agents markdown: chat navigation, messages and composer remain reachable at 200%", () =>
+                PixelMatched(drawn!, 2)
+                && !agentsInput.Bounds.Intersect(agentsCompose.Bounds).IsEmpty
+                && (!agentsList.Visible || agentsListViewport.Visible
+                    && (listEnd <= 0 || agentsListViewport.Offset >= listEnd - 0.5f)));
+            test.Run(() => agentsListViewport.Offset = 0);
         }
 
         if (graphicsEnabled)
@@ -369,6 +417,28 @@ internal sealed partial class DawnScene
         }
 
         string stored = Path.Combine(testFolder, "agent-svg-chat.json");
+        NotebookPicture? departingPicture = null;
+        HexAgentEntry? lastFiller = null;
+        test.WaitFor(() => !graphicsEnabled || RevealPicture(drawn!) && Drawn(drawn), 3);
+        test.Run(() =>
+        {
+            File.WriteAllText(stored, HexAgentChatStore.Write(agentChat!).ToJsonString());
+            departingPicture = PictureOf(drawn);
+            released = departingPicture?.Texture is { IsValid: true } loaded ? loaded : null;
+            for (int i = 0; i < 70; i++)
+                lastFiller = agentChat!.Say("More chat below the graphic.");
+        });
+        test.WaitFor(() => lastFiller is not null && agentsRows.IndexOfThing(lastFiller) >= 0, 3);
+        test.Run(() => agentsScroll.ScrollToEnd());
+        bool ScrolledTextureReleased() =>
+            !graphicsEnabled || departingPicture is { Module: null, Texture: null } && released is { IsValid: false };
+        test.WaitFor(ScrolledTextureReleased, 3);
+        test.Run(() =>
+        {
+            var (first, last) = agentsScroll.Realized;
+            Console.WriteLine($"[Hex self-test]   svg after scroll: row {agentsRows.IndexOfThing(drawn!)}, realized {first}..{last}, attached {departingPicture?.Module is not null}, original texture disposed {released is { IsValid: false }}");
+        });
+        test.Check("agents markdown: scrolling far past an SVG frees its texture", ScrolledTextureReleased);
         test.Run(() =>
         {
             SetInterfaceSize(oldScale, remember: false);
@@ -377,18 +447,9 @@ internal sealed partial class DawnScene
                 systems.Open = systemsWereOpen;
                 SystemsFolded(systems);
             }
-            File.WriteAllText(stored, HexAgentChatStore.Write(agentChat!).ToJsonString());
-            released = PictureOf(drawn)?.Texture;
-            for (int i = 0; i < 70; i++)
-                agentChat!.Say("More chat below the graphic.");
+            ScrollTo(drawn!);
         });
-        test.Wait();
-        test.Run(() => agentsScroll.ScrollToEnd());
-        test.WaitFor(() => !graphicsEnabled || released is { IsValid: false }, 3);
-        test.Check("agents markdown: scrolling far past an SVG frees its texture", () =>
-            !graphicsEnabled || released is { IsValid: false } && PictureOf(drawn)?.Texture is null);
-        test.Run(() => ScrollTo(drawn!));
-        test.WaitFor(() => graphicsEnabled ? Drawn(drawn) : GraphicsOff(drawn), 3);
+        test.WaitFor(() => graphicsEnabled ? RevealPicture(drawn!) && Drawn(drawn) : GraphicsOff(drawn), 3);
         test.Check("agents markdown: returning to the row draws it again", () => graphicsEnabled ? Drawn(drawn) : GraphicsOff(drawn));
         test.Run(() =>
         {

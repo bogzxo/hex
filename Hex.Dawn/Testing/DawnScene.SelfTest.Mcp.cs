@@ -208,11 +208,13 @@ internal sealed partial class DawnScene
             && !File.ReadAllText(new Uri(link.Groups[1].Value).LocalPath).Contains("<script", StringComparison.Ordinal));
 
         UIComponent? graphicStrip = null;
-        bool graphicsEnabled = GraphicsRender.Enabled;
+        bool graphicsEnabled = false;
         bool HasSvgTexture() => graphicStrip is { } strip && Descendants(strip).OfType<NotebookPicture>()
             .Any(picture => picture.Texture is { IsValid: true, Width: > 0, Height: > 0 });
         test.Run(() =>
         {
+            EnsureAgentsPanel();
+            graphicsEnabled = GraphicsRender.Enabled;
             if (GraphicStrip(Answered()) is { } strip)
                 graphicStrip = chrome.Root.Add(strip);
         });
