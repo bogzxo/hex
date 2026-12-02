@@ -228,7 +228,7 @@ internal sealed partial class DawnScene
                 quitting = true;
 
             // As a persistent process the editor is put away on its own thread, after the question if there is one
-            if (!anyUnsaved && (!PersistentProcess || quitting))
+            if (!anyUnsaved && (!PersistentProcess || quitting || Hex.Platform.HexUpdateShutdown.Closing))
                 return true;
 
             closeAsked = true;
@@ -253,6 +253,7 @@ internal sealed partial class DawnScene
     private void AbandonQuit()
     {
         quitting = false;
+        Hex.Platform.HexUpdateShutdown.CancelClose();
         AbandonRestart();
     }
 
@@ -412,7 +413,7 @@ internal sealed partial class DawnScene
         // What wasn't saved was saved or thrown away when asked, there's nothing to bring back next time
         Backups.DropAll();
 
-        if (!restarting && !quitting && PersistentProcess)
+        if (!restarting && !quitting && !Hex.Platform.HexUpdateShutdown.Closing && PersistentProcess)
         {
             Sleep();
             return;

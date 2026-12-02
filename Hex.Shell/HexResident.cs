@@ -81,6 +81,12 @@ internal sealed class HexResident : IDisposable
 
     internal void Tick(float dt)
     {
+        if (window is not null && Hex.Platform.HexUpdateShutdown.TakeRequest())
+        {
+            Quit();
+            return;
+        }
+
         while (heard.TryDequeue(out string? line))
         {
             int separator = line.IndexOf('|');

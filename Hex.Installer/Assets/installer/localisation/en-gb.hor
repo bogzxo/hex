@@ -113,6 +113,7 @@ let strings = {
             features: "Your shortcuts, your choice · Easy uninstall · No administrator required",
             uninstalled: "Your settings and personal files have been kept.",
             installed: "Hex is installed and your shortcuts are ready.",
+            restart_failed: "Hex is installed, but could not start. {reason}",
         },
         errors: {
             release_changed: "The latest release changed after your update check. Reopen Hex and check for updates again.",
@@ -145,6 +146,8 @@ let strings = {
             no_installer: "This copy of Hex has no installer. Install Hex using Hex Setup first.",
             close_windows: "Close all Hex and Dusk windows before continuing.",
             close_retry: "Close all Hex and Dusk windows before continuing, then retry.",
+            processes_still_running: "Close these processes and retry: {processes}.",
+            launch_user: "Could not find a non-administrator desktop session for the user who started the update.",
             mac_destination: "On macOS the destination must be inside Hex.app/Contents/MacOS.",
             argument_value: "Missing argument value.",
             handoff: "Invalid installer handoff arguments.",

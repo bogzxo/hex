@@ -217,7 +217,7 @@ internal sealed partial class DuskScene : Scene
 
         closeAsked = false;
         UIDialog.Show(chrome, HexText.Get("dusk_scene.close_title"), HexText.Get("dusk_scene.close_message", ("count", panel.Tabs.Count.ToString())),
-            new DialogChoice(HexText.Get("documents.close"), () => Quit(0)), new DialogChoice(HexText.Get("dusk_scene.stay")));
+            new DialogChoice(HexText.Get("documents.close"), () => Quit(0)), new DialogChoice(HexText.Get("dusk_scene.stay"), Hex.Platform.HexUpdateShutdown.CancelClose));
     }
 
     /// <summary>Says something in the status bar for a while.</summary>

@@ -114,6 +114,8 @@ public static partial class DawnProgram
         string started = Directory.GetCurrentDirectory();
         var (files, folderNamed) = HexLaunch.Parse(args, started);
         string? folder = ValueOf(args, ARGUMENT_FOLDER) is { } asked && Directory.Exists(Path.Combine(started, asked)) ? Path.GetFullPath(Path.Combine(started, asked)) : folderNamed;
+        bool resumeUpdate = args.Contains("--resume-update");
+        string? workspaceFile = resumeUpdate && ValueOf(args, "--workspace-file") is { } reopen ? Path.GetFullPath(reopen, started) : null;
         Directory.SetCurrentDirectory(Hex.Core.HexHost.ProgramFolder);
 
         if (selfTest)
@@ -193,6 +195,8 @@ public static partial class DawnProgram
             Console: ValuesOf(args, ARGUMENT_CONSOLE) is { Length: > 0 } lines ? lines : null,
             Line: files.Count > 0 ? files[^1].Line : 0,
             Folder: folder,
+            WorkspaceFile: workspaceFile,
+            ResumeUpdate: resumeUpdate,
             Fresh: args.Contains(ARGUMENT_FRESH),
             Mcp: args.Contains(ARGUMENT_MCP),
             Link: args.Contains(ARGUMENT_LINK),

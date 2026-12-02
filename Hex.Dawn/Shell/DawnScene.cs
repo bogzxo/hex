@@ -362,7 +362,7 @@ internal sealed partial class DawnScene : Scene
 
         // A fresh start or one on a folder is on the explorer, for code and for the designer, whatever the side bar was left on.
         // The self test is left where it starts, its checks expect the designer the way it always was
-        if (!options.SelfTest && (options.Fresh || options.Folder is not null))
+        if (!options.SelfTest && (options.Fresh || (options.Folder is not null && !options.ResumeUpdate)))
         {
             browsing = true;
             Side = HexSide.Explorer;

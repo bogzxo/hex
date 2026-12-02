@@ -140,6 +140,9 @@ public static class HexModes
     /// </summary>
     public static void Update(float dt)
     {
+        if (GameEngine.Instance?.WindowManager is { } window && Hex.Platform.HexUpdateShutdown.TakeRequest())
+            window.Close();
+
         if (make is not null && made.ContainsKey(Other) && background.TryGetValue(Other, out Action<float>? step))
             step(dt);
 

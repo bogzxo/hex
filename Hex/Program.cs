@@ -52,7 +52,10 @@ internal static partial class Program
         // A heavy stdio server shared through the Hex an agent runs in (McpProxy), before --help or the bridge, which the
         // server's own command line after -- may look like
         if (Hex.Core.McpProxy.IsProxyMode(args))
+        {
+            using var update = ListenForUpdate(static () => Environment.Exit(0));
             return Hex.Core.McpProxy.Run(args);
+        }
 
         // A terminal nobody picked a theme for is Solstice's own of Dusk, before any settings are read
         Horizon.UI.Components.TerminalSettings.UsualTheme = Hex.Core.HexSettings.USUAL_TERMINAL_THEME;
@@ -85,10 +88,21 @@ internal static partial class Program
         // An explicit stdio entry point, regardless of the handles a host provides during discovery or startup.
         // A GUI with its server on is --window --mcp; --mcp-connect never starts a GUI.
         if (Hex.Core.McpBridge.IsBridgeMode(args))
+        {
+            using var update = ListenForUpdate(static () => Environment.Exit(0));
             return Hex.Core.McpBridge.Run(args, Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "Hex.exe"));
+        }
+
+        using var desktopUpdate = args.Contains("--selftest", StringComparer.OrdinalIgnoreCase) ? null :
+            ListenForUpdate(static () => Horizon.Engine.GameEngine.Instance?.WindowManager?.Wake());
 
         return HexAppHost.Run(new(args, Environment.ProcessPath), DesktopFaces.Routes, InitializeLegacyFaces);
     }
+
+    private static IDisposable? ListenForUpdate(Action wake) =>
+        !OperatingSystem.IsMacOS() && File.Exists(Path.Combine(AppContext.BaseDirectory, Hex.Installation.InstallPaths.Manifest))
+            ? Hex.Platform.HexUpdateShutdown.Listen(wake)
+            : null;
 
     private static class DesktopFaces
     {

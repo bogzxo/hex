@@ -150,7 +150,7 @@ internal static unsafe partial class DawnResident
     {
         make = makeEditor;
         // A new editor starts on the workspace of last time, nothing of this start's command line
-        options = startedWith with { Open = null, Files = null, Line = 0, Folder = null, Fresh = false, Browse = false, View = null, Console = null, Face = null };
+        options = startedWith with { Open = null, Files = null, Line = 0, Folder = null, WorkspaceFile = null, ResumeUpdate = false, Fresh = false, Browse = false, View = null, Console = null, Face = null };
     }
 
     /// <summary>
@@ -181,6 +181,13 @@ internal static unsafe partial class DawnResident
     /// <summary>The empty scene's tick: whatever was asked wakes Hex with a new editor.</summary>
     internal static void Update(GameEngine engine)
     {
+        if (Hex.Platform.HexUpdateShutdown.TakeRequest())
+        {
+            engine.WindowManager.Resume();
+            engine.WindowManager.Close();
+            return;
+        }
+
         if (!asked.TryDequeue(out string? first) || make is null || options is null)
             return;
 

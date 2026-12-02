@@ -178,8 +178,7 @@ internal sealed class InstallerScene : Scene
         if (busy || options.Preview || folderPick is not null || optionsWindow.Visible) return;
         if (completed)
         {
-            try { if (!options.Uninstall) InstallerHandoff.LaunchHex(installRoot); Engine.WindowManager.Close(); }
-            catch (Exception e) { detail.Text = UIRichText.Literal(e.Message); }
+            Finish();
             return;
         }
         if (!options.Uninstall && release is null) { Check(); return; }
@@ -193,7 +192,15 @@ internal sealed class InstallerScene : Scene
         Work(async token =>
         {
             if (options.Uninstall) { Report(new(InstallText.Get("status.removing"), .4f)); InstallTransaction.Uninstall(installRoot); }
-            else await InstallTransaction.Install(release!, installRoot, Report, token, choices, options.Package);
+            else
+            {
+                if (options.Update)
+                {
+                    Report(new(InstallText.Get("status.waiting"), .02f));
+                    await InstallerHandoff.StopHexForUpdate(installRoot, token);
+                }
+                await InstallTransaction.Install(release!, installRoot, Report, token, choices, options.Package);
+            }
         }, then: () =>
         {
             completed = true;
@@ -207,7 +214,22 @@ internal sealed class InstallerScene : Scene
             primary.Enabled = true;
             cancel.Label = InstallText.Get("actions.close");
             cancel.Enabled = true;
+            if (options.AutoRelaunch) Finish();
         });
+    }
+
+    private void Finish()
+    {
+        try
+        {
+            if (!options.Uninstall) InstallerHandoff.LaunchHex(installRoot, options.Reopen);
+            Engine.WindowManager.Close();
+        }
+        catch (Exception e)
+        {
+            detail.Text = UIRichText.Literal(InstallText.Get("detail.restart_failed", ("reason", e.Message)));
+            detail.Tooltip = e.Message;
+        }
     }
 
     /// <summary>

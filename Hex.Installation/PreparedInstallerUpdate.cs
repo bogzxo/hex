@@ -12,8 +12,8 @@ public sealed class PreparedInstallerUpdate : IDisposable
     private PreparedInstallerUpdate(string executable, string package, string version, InstallChannel channel) =>
         (Executable, Package, Version, Channel) = (executable, package, version, channel);
 
-    public IReadOnlyList<string> Arguments(string root) =>
-        [.. InstallerHandoff.UpdateArguments(root, Version, Channel), "--package", Package];
+    public IReadOnlyList<string> Arguments(string root, UpdateLaunch? reopen = null) =>
+        [.. InstallerHandoff.UpdateArguments(root, Version, Channel, reopen), "--package", Package];
 
     /// <summary>Download once, validate the entire package, then copy its new installer and all runtime dependencies.</summary>
     public static async Task<PreparedInstallerUpdate> Prepare(ReleaseAsset release, Action<InstallProgress>? progress,
