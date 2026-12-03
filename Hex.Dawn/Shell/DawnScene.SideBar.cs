@@ -1,7 +1,12 @@
+using System.Numerics;
+
 using Hex.Core.Modules;
 
+using Horizon.Engine;
 using Horizon.UI;
 using Horizon.UI.Components;
+using Horizon.UI.Drawing;
+using Horizon.UI.Skinning;
 
 namespace Hex.Dawn;
 
@@ -43,6 +48,12 @@ internal sealed partial class DawnScene
 
     // What the side bar was last set up for, so it is only done again when that changes
     private (HexSide Side, bool Tools)? sideShown;
+
+    // Zero-footprint matched-geometry active dock pill tracking the selected act_* button vertically.
+    private ActivityDockPill? activityDockPill;
+
+    /// <summary>The matched-geometry active pill painter attached alongside the activity dock.</summary>
+    internal ActivityDockPill? DockPill => activityDockPill;
 
     /// <summary>The view the side bar shows, for what is on screen.</summary>
     private HexSide Side
@@ -96,19 +107,31 @@ internal sealed partial class DawnScene
 
     private void WireActivityBar()
     {
-        layout.Get<Button>("act_explorer").OnPressed = () => ShowSide(HexSide.Explorer);
-        layout.Get<Button>("act_search").OnPressed = () => ShowSide(HexSide.Search);
-        layout.Get<Button>("act_outline").OnPressed = () => ShowSide(HexSide.Outline);
-        layout.Get<Button>("act_design").OnPressed = () => ShowSide(HexSide.Design);
-        layout.Get<Button>("act_debug").OnPressed = () => ShowSide(HexSide.Debug);
-        layout.Get<Button>("act_tests").OnPressed = ToggleTestExplorer;
-        layout.Get<Button>("act_git").OnPressed = () => ShowSide(HexSide.SourceControl);
-        layout.Get<Button>("act_agents").OnPressed = () => ShowSide(HexSide.Agents);
+        void BindActivity(string name, Action action, bool opensSidebar = true)
+        {
+            Button button = layout.Get<Button>(name);
+            if (opensSidebar)
+                sidebarActivityButtons.Add(button);
+            button.OnPressed = () =>
+            {
+                PulseDockButton(button);
+                action();
+            };
+        }
+
+        BindActivity("act_explorer", () => ShowSide(HexSide.Explorer));
+        BindActivity("act_search", () => ShowSide(HexSide.Search));
+        BindActivity("act_outline", () => ShowSide(HexSide.Outline));
+        BindActivity("act_design", () => ShowSide(HexSide.Design));
+        BindActivity("act_debug", () => ShowSide(HexSide.Debug));
+        BindActivity("act_tests", ToggleTestExplorer);
+        BindActivity("act_git", () => ShowSide(HexSide.SourceControl));
+        BindActivity("act_agents", () => ShowSide(HexSide.Agents));
 
         // No robot on the activity bar with Agentic or No AI off, there's no Agents view for it to bring up
         layout.Get<Button>("act_agents").Visible = HexModules.IsEnabled(HexModuleId.Agentic);
-        layout.Get<Button>("act_settings").OnPressed = OpenSettings;
-        layout.Get<Button>("act_extensions").OnPressed = ShowExtensions;
+        BindActivity("act_settings", OpenSettings, opensSidebar: false);
+        BindActivity("act_extensions", ShowExtensions, opensSidebar: false);
 
         // VS Code's keys for its Extensions view, which is the settings' Extensions here
         commands.Add("View/sides", Said("activity.extensions_command"), ShowExtensions, "Ctrl+Shift+X", "extensions", UIKeyUse.BoundWhileTyping);
@@ -125,6 +148,9 @@ internal sealed partial class DawnScene
         // Tab from a button of the activity bar goes on to the side it shows, the next stop after the bar, VS Code's order
         foreach (string act in (string[])["act_explorer", "act_search", "act_outline", "act_design", "act_debug", "act_tests", "act_git", "act_agents", "act_settings", "act_extensions"])
             layout.Get<Button>(act).TabTo = by => by > 0 && left.Shown && sideTree.Visible ? sideTree : null;
+
+        activityDockPill ??= new ActivityDockPill(activity, sidebarActivityButtons);
+        activityDockPill.EnsureAttached();
     }
 
     // The activity button toggles; the Test menu's Show command always reveals the view.
@@ -188,7 +214,7 @@ internal sealed partial class DawnScene
             return;
         }
 
-        left.Show(true);
+        ShowLeftPanel(true);
         Side = side;
         FocusSideList();
     }
@@ -250,7 +276,7 @@ internal sealed partial class DawnScene
 
     private void ToggleSideBar()
     {
-        left.ToggleShown();
+        ShowLeftPanel(!left.Shown);
         settings.SideBarHidden = !left.Shown;
         settings.Save();
     }
@@ -290,7 +316,197 @@ internal sealed partial class DawnScene
         if (refreshButton is not null)
             refreshButton.Visible = side == HexSide.Explorer;
         treeScroll.Offset = 0;
-        if (switched)
+        if (switched && left.Shown && !left.Sliding && !leftLandingPending)
+        {
             ArriveSide();
+            PlayPanelFeedback();
+        }
+    }
+}
+
+/// <summary>
+/// Zero-footprint matched-geometry active pill painter for the vertical Activity Dock (matching
+/// <c>HexModeSwitch.ModeSwitchPill</c>). Inserted safely beside <c>activity</c> in its zero-spacing parent so
+/// <c>activity.Children</c> and <c>FitActivityGap</c> stay untouched, snaps on initial layout so it never flies in
+/// from zero, drops into newly selected <c>act_*</c> tabs via a crisp short-approach haptic spring, paints a
+/// crystal-clear hollow rim without a milky veil over icon glyphs, and composes cleanly with press detent pulses.
+/// </summary>
+internal sealed class ActivityDockPill(StackPanel activity, IReadOnlySet<Button>? sidebarButtons = null) : UIComponent
+{
+    private const float INDICATOR_WIDTH = 3.0f;
+    private const float HAPTIC_DROP_APPROACH = 8.0f;
+    private const float PILL_SPRING_RESPONSE = 0.14f;
+    private const float PILL_SPRING_DAMPING = 0.84f;
+
+    private readonly StackPanel activity = activity;
+    private UISpring pillY;
+    private UISpring pillHeight;
+    private Button? lastActiveButton;
+    private bool pillInitialized;
+    private bool useGlassPill;
+
+    /// <summary>Whether glass rim/tint styling is enabled for the pill.</summary>
+    public bool UseGlassPill
+    {
+        get => useGlassPill;
+        set => useGlassPill = value;
+    }
+
+    /// <summary>Whether the pill has completed its initial snap to the first laid-out active button.</summary>
+    internal bool IsInitialized => pillInitialized;
+
+    /// <summary>Current vertical offset relative to <c>activity.Bounds.Min.Y</c>.</summary>
+    internal float CurrentY => pillY.Value;
+
+    /// <summary>Current pill height in UI units.</summary>
+    internal float CurrentHeight => pillHeight.Value;
+
+    /// <summary>Target vertical offset relative to <c>activity.Bounds.Min.Y</c>.</summary>
+    internal float TargetY => pillY.Target;
+
+    /// <summary>Whether both vertical position and height springs are settled.</summary>
+    internal bool IsSettled => pillInitialized && pillY.IsSettled && pillHeight.IsSettled;
+
+    protected override bool HitTestVisible => false;
+
+    protected override Vector2 Measure(UISkin skin) => Vector2.Zero;
+
+    /// <summary>Inserts this zero-footprint painter immediately after <c>activity</c> in its parent container.</summary>
+    public void EnsureAttached()
+    {
+        if (Parent is not null || activity.Parent is not { } host)
+            return;
+
+        Anchor = activity.Anchor;
+        Pivot = activity.Pivot;
+        Size = Vector2.Zero;
+
+        IReadOnlyList<UIComponent> siblings = host.Children;
+        int index = -1;
+        for (int i = 0; i < siblings.Count; i++)
+        {
+            if (ReferenceEquals(siblings[i], activity))
+            {
+                index = i;
+                break;
+            }
+        }
+
+        if (index >= 0)
+            host.Insert(index + 1, this);
+        else
+            host.Add(this);
+    }
+
+    private Button? ActiveActivityButton()
+    {
+        IReadOnlyList<UIComponent> children = activity.Children;
+        for (int i = 0; i < children.Count; i++)
+        {
+            if (children[i] is Button { Visible: true, Selected: true } button)
+                return button;
+        }
+        return null;
+    }
+
+    /// <summary>Advances the matched-geometry pill springs by <paramref name="dt"/> seconds. Returns true while moving.</summary>
+    internal bool StepPill(float dt, float speedScale)
+    {
+        Button? active = ActiveActivityButton();
+        if (active is null || active.Bounds.IsEmpty || activity.Bounds.IsEmpty)
+            return false;
+
+        float targetY = active.Bounds.Min.Y - activity.Bounds.Min.Y;
+        float targetHeight = active.Bounds.Height;
+        bool animate = speedScale > 0.0f && UIDrawList.Motion;
+
+        if (!pillInitialized || !animate)
+        {
+            pillY.Snap(targetY);
+            pillHeight.Snap(targetHeight);
+            lastActiveButton = active;
+            pillInitialized = true;
+            return false;
+        }
+
+        if (!ReferenceEquals(active, lastActiveButton))
+        {
+            lastActiveButton = active;
+            float distance = MathF.Abs(targetY - pillY.Value);
+            float jumpThreshold = MathF.Max(1.0f, pillHeight.Value) * 1.25f;
+            if (distance > jumpThreshold)
+            {
+                float approachSign = MathF.Sign(pillY.Value - targetY);
+                pillY.Snap(targetY + approachSign * HAPTIC_DROP_APPROACH);
+            }
+            if (sidebarButtons?.Contains(active) != true)
+                DawnScene.PlayPanelFeedback();
+        }
+
+        pillY.SetTarget(targetY);
+        pillHeight.SetTarget(targetHeight);
+
+        bool movingY = pillY.Step(dt, response: PILL_SPRING_RESPONSE, dampingRatio: PILL_SPRING_DAMPING, speedScale: speedScale);
+        bool movingH = pillHeight.Step(dt, response: PILL_SPRING_RESPONSE, dampingRatio: PILL_SPRING_DAMPING, speedScale: speedScale);
+        return movingY || movingH;
+    }
+
+    protected override void Update(float dt)
+    {
+        base.Update(dt);
+
+        if (StepPill(dt, MotionSpeed))
+            GameEngine.Instance?.WindowManager?.RequestSmooth();
+    }
+
+    protected override void Paint(UIDrawList list)
+    {
+        if (!activity.Visible || activity.Bounds.IsEmpty || !pillInitialized || pillHeight.Value <= 1.0f)
+            return;
+
+        Button? active = ActiveActivityButton();
+        if (active is null || active.Bounds.IsEmpty)
+            return;
+
+        UISkin skin = list.Skin;
+        bool square = skin.CornerRadius <= 0.0f;
+
+        float baseMinX = active.Bounds.Min.X;
+        float baseMaxX = active.Bounds.Max.X;
+        float baseMinY = activity.Bounds.Min.Y + pillY.Value;
+        float baseMaxY = baseMinY + pillHeight.Value;
+
+        // Compose cleanly with active button VisualOffset and VisualScale (e.g., press detent pulse),
+        // weighted by arrival proximity so switching buttons settles crisply into the active button.
+        float distanceY = MathF.Abs(baseMinY - active.Bounds.Min.Y);
+        float composeWeight = Math.Clamp(1.0f - distanceY / MathF.Max(1.0f, pillHeight.Value * 1.5f), 0.0f, 1.0f);
+        Vector2 offset = active.VisualOffset * composeWeight;
+        Vector2 scale = Vector2.Lerp(Vector2.One, active.VisualScale, composeWeight);
+
+        var baseRect = new UIRect(new Vector2(baseMinX, baseMinY), new Vector2(baseMaxX, baseMaxY));
+        Vector2 scaledSize = baseRect.Size * scale;
+        UIRect pill = UIRect.FromCenter(baseRect.Center + offset, scaledSize);
+
+        // Match the button's skin.CornerRadius and paint a crisp hollow rim without a milky veil over the icon glyph.
+        float radius = square ? 0.0f : MathF.Min(pill.Height * 0.5f, skin.CornerRadius);
+        if (useGlassPill && !square)
+        {
+            Vector4 rim = Vector4.Lerp(skin.AccentColor, Vector4.One, skin.Palette.IsDark ? 0.35f : 0.15f)
+                with { W = skin.Palette.IsDark ? 0.58f : 0.68f };
+            list.RoundOutline(pill, radius, 1.5f, rim);
+        }
+        else
+        {
+            list.RoundOutline(pill, radius, 1.25f, skin.AccentColor with { W = 0.55f });
+        }
+
+        // Crisp left vertical accent indicator settling with the pill.
+        float barHeight = MathF.Max(8.0f, pill.Height * 0.56f);
+        float barX = pill.Min.X;
+        var bar = new UIRect(
+            new Vector2(barX, pill.Center.Y - barHeight * 0.5f),
+            new Vector2(barX + INDICATOR_WIDTH, pill.Center.Y + barHeight * 0.5f));
+        float barRadius = square ? 0.0f : INDICATOR_WIDTH * 0.5f;
+        list.RoundRect(bar, barRadius, skin.AccentColor with { W = 0.95f });
     }
 }

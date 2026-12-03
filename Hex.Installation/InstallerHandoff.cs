@@ -110,11 +110,15 @@ public static class InstallerHandoff
         }
     }
 
-    public static IReadOnlyList<string> UpdateArguments(string root, string version, InstallChannel channel = InstallChannel.Stable)
+    public static IReadOnlyList<string> UpdateArguments(string root, string version, InstallChannel channel = InstallChannel.Stable, UpdateLaunch? reopen = null)
     {
         using var parent = Process.GetCurrentProcess();
-        return ["--target", Path.GetFullPath(root), "--update", "--version", version, "--channel", channel.Word(), "--wait-pid", parent.Id.ToString(CultureInfo.InvariantCulture),
+        List<string> args = ["--target", Path.GetFullPath(root), "--update", "--version", version, "--channel", channel.Word(), "--wait-pid", parent.Id.ToString(CultureInfo.InvariantCulture),
             "--wait-start", parent.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture)];
+        if (reopen?.WorkspaceFile is { } workspace) args.AddRange(["--restart-workspace", workspace]);
+        if (reopen?.Folder is { } folder) args.AddRange(["--restart-folder", folder]);
+        if (OperatingSystem.IsWindows()) args.AddRange(["--restart-user", WindowsUpdateLaunch.CurrentUserSid()]);
+        return args;
     }
 
     public static async Task WaitForParent(int pid, long started, CancellationToken cancel)
@@ -125,31 +129,99 @@ public static class InstallerHandoff
             if (parent.StartTime.ToUniversalTime().Ticks != started) return;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
             timeout.CancelAfter(TimeSpan.FromMinutes(2));
-            await parent.WaitForExitAsync(timeout.Token);
+            try { await parent.WaitForExitAsync(timeout.Token); }
+            catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
+            {
+                throw ProcessesStillRunning([$"Hex (PID {pid})"]);
+            }
         }
         catch (ArgumentException) { /* Already exited. */ }
+        catch (InvalidOperationException) { /* Exited while reading the start time. */ }
+    }
+
+    public static async Task StopHexForUpdate(string root, CancellationToken cancel)
+    {
+        HashSet<(int Pid, long Started)> asked = [];
+        var elapsed = Stopwatch.StartNew();
+        while (true)
+        {
+            cancel.ThrowIfCancellationRequested();
+            var running = RunningHex(root);
+            if (running.Count == 0) return;
+            if (elapsed.Elapsed >= TimeSpan.FromSeconds(20))
+                throw ProcessesStillRunning(running.Select(process => process.Display));
+            await Task.WhenAll(running.Where(process => process.InInstallation && asked.Add((process.Pid, process.Started)))
+                .Select(process => AskToClose(process, cancel)));
+            await Task.Delay(200, cancel);
+        }
     }
 
     public static void EnsureHexStopped(string root)
     {
-        string expected = Path.Combine(root, InstallPaths.Executable);
+        var running = RunningHex(root);
+        if (running.Count > 0)
+            throw ProcessesStillRunning(running.Select(process => process.Display));
+    }
+
+    private sealed record RunningProcess(int Pid, long Started, string Name, bool InInstallation)
+    {
+        public string Display => $"{Name} (PID {Pid})";
+    }
+
+    private static List<RunningProcess> RunningHex(string root)
+    {
+        root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        List<RunningProcess> running = [];
         foreach (var process in Process.GetProcessesByName("Hex").Concat(Process.GetProcessesByName("Dusk")))
         {
             using (process)
             {
-                if (process.HasExited) continue;
-                string? executable;
-                try { executable = process.MainModule?.FileName; }
-                catch (System.ComponentModel.Win32Exception) { throw new IOException(InstallText.Get("errors.close_windows")); }
-                if (string.Equals(executable, expected, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
-                    || executable is not null && Path.GetDirectoryName(executable) == root)
-                    throw new IOException(InstallText.Get("errors.close_retry"));
+                try
+                {
+                    if (process.HasExited) continue;
+                    string name = process.ProcessName;
+                    long started = process.StartTime.ToUniversalTime().Ticks;
+                    string? executable = OperatingSystem.IsWindows() ? WindowsUpdateLaunch.ProcessImage(process.Id) : process.MainModule?.FileName;
+                    if (executable is null || string.Equals(Path.GetDirectoryName(executable), root, comparison))
+                        running.Add(new(process.Id, started, name, executable is not null));
+                }
+                catch (InvalidOperationException) { /* Exited during enumeration. */ }
+                catch (System.ComponentModel.Win32Exception) { running.Add(new(process.Id, 0, "Hex/Dusk", false)); }
             }
         }
+        return running;
     }
 
-    public static void LaunchHex(string root)
+    private static async Task AskToClose(RunningProcess candidate, CancellationToken cancel)
     {
-        Process.Start(new ProcessStartInfo(Path.Combine(root, InstallPaths.Executable)) { UseShellExecute = false, WorkingDirectory = root });
+        if (await Hex.Platform.HexUpdateShutdown.AskToQuit(candidate.Pid, candidate.Started, cancel)) return;
+        // Older releases have no update pipe. Ask their visible window to close normally.
+        try
+        {
+            using var process = Process.GetProcessById(candidate.Pid);
+            if (process.StartTime.ToUniversalTime().Ticks == candidate.Started)
+                process.CloseMainWindow();
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
+    }
+
+    private static IOException ProcessesStillRunning(IEnumerable<string> processes) =>
+        new(InstallText.Get("errors.processes_still_running", ("processes", string.Join(", ", processes))));
+
+    public static void LaunchHex(string root, UpdateLaunch? reopen = null)
+    {
+        root = Path.GetFullPath(root);
+        string executable = Path.Combine(root, InstallPaths.Executable);
+        IReadOnlyList<string> arguments = reopen?.EditorArguments() ?? [];
+        if (reopen is not null && OperatingSystem.IsWindows() && WindowsUpdateLaunch.NeedsShellToken(reopen.UserSid))
+        {
+            WindowsUpdateLaunch.StartAsShellUser(executable, root, arguments, reopen.UserSid);
+            return;
+        }
+
+        var start = new ProcessStartInfo(executable) { UseShellExecute = false, WorkingDirectory = root };
+        foreach (string argument in arguments) start.ArgumentList.Add(argument);
+        using var child = Process.Start(start) ?? throw new InvalidOperationException(InstallText.Get("errors.process_start", ("program", "Hex")));
     }
 }

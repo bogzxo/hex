@@ -32,7 +32,7 @@ internal sealed partial class DawnScene
         private readonly UIComponent icon = made.Get<UIComponent>("icon");
         private readonly Label title = made.Get<Label>("title");
         public readonly StackPanel List = made.Get<StackPanel>("recent");
-        private readonly StackPanel news = made.Get<StackPanel>("news");
+        public readonly StackPanel News = made.Get<StackPanel>("news");
         public readonly Button CommandsButton = made.Get<Button>("commands");
         public readonly Button OpenFolder = made.Get<Button>("open_folder");
         public readonly StackPanel RecentColumn = made.Get<StackPanel>("recent_column");
@@ -142,7 +142,7 @@ internal sealed partial class DawnScene
             }
 
             // What's new, each line wrapped to its column with its button under it
-            foreach (StackPanel line in news.Children.OfType<StackPanel>())
+            foreach (StackPanel line in News.Children.OfType<StackPanel>())
             {
                 foreach (UIComponent part in line.Children)
                 {
@@ -258,12 +258,6 @@ internal sealed partial class DawnScene
                 plainPage.Visible = false;
         }
 
-        // Over the code, which goes back into the panel after it whenever the editors are placed again
-        if (plain && plainPage is not null && codeScroll.Children[^1] != plainPage)
-        {
-            codeScroll.Remove(plainPage);
-            codeScroll.Add(plainPage);
-        }
         foreach (WelcomeSizing sizing in welcomeSizes)
             sizing.Fit(compositor.Skin);
 
@@ -278,8 +272,8 @@ internal sealed partial class DawnScene
         UILayout made = layout.Instantiate(WELCOME_LAYOUT, into);
         Panel page = made.Get<Panel>("welcome");
 
-        // The card's own colour, the middle of the window it sits in. Its own near black was a slab in the navy
-        if (compositor.Skin is { } skin)
+        // The canvas needs its own fill. The plain welcome takes its background from the code panel, including on acrylic.
+        if (into == canvas && compositor.Skin is { } skin)
             page.Color = skin.PanelColor with { W = 1.0f };
 
         var newLayout = made.Get<Button>("new_layout");

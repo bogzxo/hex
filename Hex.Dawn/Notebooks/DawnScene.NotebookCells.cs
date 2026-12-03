@@ -261,8 +261,8 @@ internal sealed partial class DawnScene
     {
         editor.TextScale = CODE_TEXT * settings.CodeZoom;
         editor.OnZoom = steps => ZoomCode(CodeZoomFactor(steps), smooth: MathF.Abs(steps) < 1.0f);
-        editor.OnPinch = factor => ZoomCode(factor, smooth: true);
-        editor.OnSmartZoom = SmartZoomCode;
+        editor.OnPinch = factor => PinchZoomOn(editor, factor);
+        editor.OnSmartZoom = () => SmartZoomOn(editor);
         editor.Font = codeEditing.codeFont;
         editor.Padding = new UIEdges(6.0f, 5.0f, 6.0f, 5.0f);
         editor.LineNumbers = false;

@@ -1,0 +1,31 @@
+// The light Acrylic palette. Paper-white content stands over a mist-blue foundation.
+let theme = {
+    title: "Acrylic Light",
+    background: vec(0.914, 0.937, 0.965, 1),
+    surface: vec(0.975, 0.982, 0.995, 1),
+    text_color: vec(0.086, 0.122, 0.176, 1),
+    dim_text_color: vec(0.29, 0.35, 0.44, 1),
+    accent_color: "system",
+    control_color: vec(0.89, 0.92, 0.96, 1),
+    border_color: vec(0.126, 0.22, 0.35, 0.18),
+    highlight_color: vec(0.07, 0.34, 0.64, 1),
+    hover_color: vec(0.12, 0.35, 0.63, 0.09),
+    selection_color: vec(0.22, 0.48, 0.80, 0.23),
+    error_color: vec(0.66, 0.13, 0.20, 1),
+    warning_color: vec(0.47, 0.32, 0.055, 1),
+    success_color: vec(0.08, 0.39, 0.24, 1),
+    corner_radius: 6,
+    popup_radius: 9,
+    row_height: 29,
+    syntax: {
+        name: vec(0.086, 0.122, 0.176, 1),
+        keyword: vec(0.36, 0.20, 0.62, 1),
+        property: vec(0.10, 0.35, 0.64, 1),
+        call: vec(0.10, 0.37, 0.58, 1),
+        text: vec(0.16, 0.43, 0.28, 1),
+        number: vec(0.56, 0.30, 0.12, 1),
+        comment: vec(0.30, 0.37, 0.46, 1),
+        punctuation: vec(0.24, 0.31, 0.42, 1),
+        line_number: vec(0.32, 0.39, 0.48, 1)
+    }
+};

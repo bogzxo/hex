@@ -15,6 +15,8 @@ internal sealed partial class HexDesigner
 
     // What is being dragged bigger in the canvas, null for nothing
     private UIComponent? resizing;
+    private UIRect resizeGuideBounds;
+    private bool resizeGuideX, resizeGuideY;
 
     /// <summary>
     /// Helper method to let the one thing that is selected be dragged bigger by its edges, the tabs on them are the
@@ -26,13 +28,17 @@ internal sealed partial class HexDesigner
         {
             if (pointer.Down)
             {
-                if (held.DragResize(inLayout, settings.Snap))
+                bool resized = held.DragResize(inLayout, settings.Snap);
+                if (resized)
                 {
                     // The pointer is wherever the zoom put it, the code shouldn't read 318.39996 for it
                     held.Position = Tenths(held.Position);
                     held.Size = Tenths(held.Size);
                     codeDirty = true;
                 }
+
+                // Bounds follow the layout pass, so check the guide even when the pointer has stopped moving.
+                TapOnGuideEntry(held, ref resizeGuideBounds, ref resizeGuideX, ref resizeGuideY, held.ActiveGrip);
             }
             else
             {
@@ -59,6 +65,7 @@ internal sealed partial class HexDesigner
         only!.BeginResize(on, inLayout);
         stage.HighlightLitGrips = on;
         resizing = only;
+        SeedGuides(only, out resizeGuideBounds, out resizeGuideX, out resizeGuideY, on);
         return true;
     }
 

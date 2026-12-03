@@ -119,7 +119,8 @@ internal sealed partial class DawnScene
         agentsScroll = agentsBody.Insert(IndexIn(agentsBody, laid), new VirtualStack
         {
             Fill = laid.Fill, Anchor = laid.Anchor, Pivot = laid.Pivot, Padding = laid.Padding,
-            Spacing = laidRows.Spacing >= 0.0f ? laidRows.Spacing : 8.0f, Estimate = AGENTS_ROW_ESTIMATE, StickToEnd = true
+            Spacing = laidRows.Spacing >= 0.0f ? laidRows.Spacing : 8.0f, Estimate = AGENTS_ROW_ESTIMATE, StickToEnd = true,
+            Recycle = (_, row) => ReleaseChatSvgPictures(row)
         });
         agentsBody.Remove(laid);
         agentsRows = new HexAgentRowList(agentsScroll)
@@ -219,7 +220,7 @@ internal sealed partial class DawnScene
             return;
         }
         EnsureAgentsPanel();
-        left.Show(true);
+        ShowLeftPanel(true);
         Side = HexSide.Agents;
         RebuildTree();
         treeDirty = false;
@@ -606,6 +607,9 @@ internal sealed partial class DawnScene
     private const int SCROLL_BACK_AFTER = 2;
     private int agentScrollTicks;
 
+    // How many times the chat had been scrolled by hand when it was put on screen, see ScrollPanel.Scrolls
+    private int agentScrollWantedScrolls;
+
     /// <summary>The chat on screen back where it was read to, once its rows are laid out, the end when it was there.</summary>
     private void RestoreAgentScroll()
     {
@@ -618,6 +622,14 @@ internal sealed partial class DawnScene
         if (wanted.Chat != agentChat || wanted.Chat != agentRowsFor.Chat)
         {
             agentScrollWanted = null;
+            return;
+        }
+
+        // Scrolled by hand meanwhile (the wheel or the middle button as it opened), it stays where they took it
+        if (agentsScroll.Scrolls != agentScrollWantedScrolls)
+        {
+            agentScrollWanted = null;
+            agentScrollTicks = 0;
             return;
         }
 

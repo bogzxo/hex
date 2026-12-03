@@ -44,7 +44,9 @@ public sealed class HexSpellingTests
     {
         if (!OperatingSystem.IsWindows())
             return;
-        var result = WindowsSpelling.Check("en-US", [new(12, "This is a speling mistake.")], CancellationToken.None);
+        ISpellChecker checker = new WindowsSpellChecker();
+        Assert.True(checker.IsAvailable);
+        var result = checker.Check("en-US", [new(12, "This is a speling mistake.")], CancellationToken.None);
         const int AccessDenied = unchecked((int)0x80070005);
         const int UnsupportedLanguage = unchecked((int)0x80070057);
         const int FactoryNotRegistered = unchecked((int)0x80040154);
@@ -65,5 +67,14 @@ public sealed class HexSpellingTests
         var result = WindowsSpelling.Check("x-hex-unsupported", [new(0, "recieve")], CancellationToken.None);
         Assert.Null(result.Language);
         Assert.Empty(result.Issues);
+    }
+
+    [Fact]
+    public void Mac_dictionary_without_a_mac_host_returns_no_marks_or_suggestions()
+    {
+        ISpellChecker checker = new MacSpelling();
+        Assert.False(checker.IsAvailable);
+        Assert.Empty(checker.Check("en-US", [new(1, "teh")], CancellationToken.None).Issues);
+        Assert.Empty(checker.Suggest("teh", "en-US"));
     }
 }

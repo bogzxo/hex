@@ -28,7 +28,7 @@ internal sealed partial class DawnScene
     {
         UIChoiceSearch search = SymbolSearch(withTexts: false);
         ChooseFrom(Said("go_to_all.title"), Said("go_to_all.message", ("where", DescribeRoots())), new List<UIChoice>(),
-            searched: prefix => prefix == '\0' ? search : null);
+            searched: prefix => prefix == '\0' ? search : null, inlineCalc: true);
     }
 
     /// <summary>

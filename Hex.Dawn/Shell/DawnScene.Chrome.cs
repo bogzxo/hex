@@ -41,14 +41,36 @@ internal sealed partial class DawnScene
     // Where a trackpad's zoom really is, before it's drawn to a quarter, null when the last zoom wasn't one
     private float? smoothCodeZoom;
 
+    // Last quarter-zoom detent haptic triggered during smooth zoom, NaN while between detents.
+    private float lastZoomDetent = float.NaN;
+
     // How near a quarter a smooth zoom is held on it, a share of the zoom
     private const float CODE_ZOOM_HOLD = 0.025f;
 
     /// <summary>A smooth zoom near a quarter (100%, 125%, 150%...) is that quarter, a gentle catch as it passes.</summary>
-    private static float CodeZoomHeld(float zoom)
+    private float CodeZoomHeld(float zoom, bool haptic = false)
     {
         float quarter = MathF.Round(zoom * 4.0f) / 4.0f;
-        return MathF.Abs(zoom - quarter) < CODE_ZOOM_HOLD * zoom ? quarter : zoom;
+        bool caught = MathF.Abs(zoom - quarter) < CODE_ZOOM_HOLD * zoom;
+        float snapped = caught ? quarter : zoom;
+
+        if (haptic)
+        {
+            if (caught)
+            {
+                if (lastZoomDetent != snapped)
+                {
+                    lastZoomDetent = snapped;
+                    Horizon.Platform.PlatformHaptics.Perform(Horizon.Platform.HapticPattern.LevelChange);
+                }
+            }
+            else
+            {
+                lastZoomDetent = float.NaN;
+            }
+        }
+
+        return snapped;
     }
 
     /// <summary>Makes the code bigger or smaller by a factor, in every file that is open, 0 for the size it comes at.</summary>
@@ -62,7 +84,9 @@ internal sealed partial class DawnScene
         float zoom = factor <= 0.0f ? 1.0f : Math.Clamp(from * factor, MIN_CODE_ZOOM, MAX_CODE_ZOOM);
         smoothCodeZoom = smooth && factor > 0.0f ? zoom : null;
         if (smooth)
-            zoom = CodeZoomHeld(zoom);
+            zoom = CodeZoomHeld(zoom, haptic: true);
+        else
+            lastZoomDetent = float.NaN;
 
         // Close enough to the size it comes at is that size, a few steps in and out land back on it. Not for a trackpad's
         // smooth zoom, whose steps are smaller than that and would never leave it
@@ -277,9 +301,13 @@ internal sealed partial class DawnScene
     // How much of the toolbox's width is left for its scroll bar
     private const float PALETTE_BAR = 10.0f;
 
+    // Below this center width, contextual toolbar controls wrap onto a second row beneath the file tabs
+    private const float TAB_STACK_WIDTH = 560.0f;
+
     private readonly record struct ChromeFitKey(
         Vector2 ScreenSize,
         Vector2 RootPadding,
+        Vector2 BodyPadding,
         float TopHeight,
         float StatusHeight,
         float ActivityWidth,
@@ -298,10 +326,13 @@ internal sealed partial class DawnScene
         float CurrentPanelTakes,
         bool LayoutTools,
         HexFace Face,
+        HexSide Side,
         bool LayersVisible,
         bool LayersParentVisible,
         float LayersHeight,
+        float LayersOpenness,
         float PaletteDesiredY,
+        float ToolboxOpenness,
         bool TreeVisible,
         bool SideTreeVisible,
         bool AgentsVisible,
@@ -319,6 +350,7 @@ internal sealed partial class DawnScene
         int TabCount,
         float TabsWidth,
         float AllTabsWidth,
+        float TabOverviewWidth,
         int TreeChildren,
         int LayersChildren,
         int ProblemsChildren,
@@ -330,6 +362,16 @@ internal sealed partial class DawnScene
         float ProblemsScrollWidth,
         float OutputScrollWidth,
         bool SearchPresent,
+        bool SearchVisible,
+        bool SearchReplaceVisible,
+        bool SearchScopeVisible,
+        bool SearchMessageVisible,
+        float LeftSpoken,
+        float RightSpoken,
+        float CenterSpoken,
+        float LeftBoundsHeight,
+        float RightBoundsHeight,
+        float CenterBoundsHeight,
         bool LinkTalkPanelPresent,
         bool LinkTalkOpen,
         bool RightShown,
@@ -343,19 +385,72 @@ internal sealed partial class DawnScene
     private ChromeFitKey lastChromeFit;
     private bool hasChromeFit;
 
+    // Height taken by everything in a vertical column other than its flexible child, summed directly from visible children
+    // so clamping the column itself to the body height never feeds back into the calculation.
+    private static float ColumnOtherHeight(StackPanel column, UIComponent? flexible, float defaultGap)
+    {
+        float gap = column.Spacing >= 0.0f ? column.Spacing : defaultGap;
+        float taken = column.Padding.Total.Y;
+        int visible = 0;
+        var children = column.Children;
+        for (int i = 0; i < children.Count; i++)
+        {
+            UIComponent child = children[i];
+            if (!child.Visible)
+                continue;
+            visible++;
+            if (child == flexible)
+                continue;
+            float h = child.Bounds.Height > 0.0f
+                ? child.Bounds.Height
+                : child.DesiredSize.Y > 0.0f ? child.DesiredSize.Y : child.Size.Y;
+            taken += h;
+        }
+
+        return taken + gap * Math.Max(0, visible - 1);
+    }
+
     private void FitChrome()
     {
-        UIRect screen = chrome.Root.Bounds;
-        if (screen.IsEmpty || top.Bounds.IsEmpty)
+        if (chrome.Root.Bounds.IsEmpty || top.Bounds.IsEmpty)
             return;
+        fitProbe?.Invoke();
 
+        // The compositor arranges the root when it captures this tick. Fit the editor and its
+        // surrounding panels to the incoming size so they reach the new bounds in that same capture.
+        Vector2 screen = camera.ViewSize / (chrome.Scale * chrome.UnitScale);
+        float defaultGap = compositor.Skin?.Spacing ?? 0.0f;
         UIComponent shown = LayoutTools ? canvas : notebookView.Visible ? notebookView : codeScroll;
+        UIComponent? leftFlexible = treeScroll.Visible ? treeScroll
+            : sideTree.Visible ? sideTree
+            : agentsView is { Visible: true } && Face != HexFace.Noon ? agentsView
+            : null;
+        UIComponent? rightFlexible = properties.Page.Visible ? properties.Page
+            : running.ValuesTree.Visible ? running.ValuesTree
+            : inspectorScroll.Visible ? inspectorScroll
+            : null;
+        UIComponent centerFlexible = running.Table.Visible ? running.Table
+            : extensionViews.Visible ? extensionViews
+            : notebookView.Visible ? notebookView
+            : markdownPreview.Visible ? markdownPreview
+            : imageView.Visible ? imageView
+            : !LayoutTools ? codeScroll
+            : canvas;
+
+        float leftSpoken = ColumnOtherHeight(left, leftFlexible, defaultGap);
+        float rightSpoken = ColumnOtherHeight(right, rightFlexible, defaultGap);
+        float centerSpoken = ColumnOtherHeight(center, centerFlexible, defaultGap);
+        float toolboxOpenness = paletteScroll.Parent is Collapsible { Visible: true } tb ? tb.Openness : -1.0f;
+        float layersOpenness = layersScroll.Parent is Collapsible { Visible: true } ly ? ly.Openness : -1.0f;
+        bool searchVisible = searchView is { Visible: true };
+
         float currentPanelTakes = PanelTakes();
         float toolbarWidth = WidthShowing(toolbar);
         bool linkTalkActive = linkTalkPanel is not null && body.Visible && LinkPeers.Count > 0 && linkTalkOpen && right.Shown && rightHead.IsShownInHierarchy;
         var fitKey = new ChromeFitKey(
-            screen.Size,
+            screen,
             root.Padding.Total,
+            body.Padding.Total,
             top.Bounds.Height,
             statusBar.Bounds.Height,
             activity.Bounds.Width,
@@ -374,10 +469,13 @@ internal sealed partial class DawnScene
             currentPanelTakes,
             LayoutTools,
             Face,
+            Side,
             layersScroll.Visible,
             layersScroll.Parent is { Visible: true },
             layersScroll.Size.Y,
+            layersOpenness,
             palette.DesiredSize.Y,
+            toolboxOpenness,
             treeScroll.Visible,
             sideTree.Visible,
             agentsView is { Visible: true },
@@ -395,6 +493,7 @@ internal sealed partial class DawnScene
             docTabs.Tabs.Count,
             docTabs.TabsWidth,
             allTabs.Size.X,
+            tabOverviewButton is { Visible: true } ? tabOverviewButton.Size.X : 0.0f,
             tree.Children.Count,
             layers.Children.Count,
             problems.Children.Count,
@@ -406,6 +505,16 @@ internal sealed partial class DawnScene
             problemsScroll.Bounds.Width,
             outputScroll.Bounds.Width,
             searchView is not null,
+            searchVisible,
+            searchVisible && searchReplaceRow.Visible,
+            searchVisible && searchScope.Visible,
+            searchVisible && searchMessage.Visible,
+            leftSpoken,
+            rightSpoken,
+            centerSpoken,
+            left.Bounds.Height,
+            right.Bounds.Height,
+            center.Bounds.Height,
             linkTalkPanel is not null,
             linkTalkOpen,
             right.Shown,
@@ -426,46 +535,70 @@ internal sealed partial class DawnScene
         lastChromeFit = fitKey;
 
         // Between the title bar with the menus on top and the status bar at the bottom
-        float height = screen.Height - root.Padding.Total.Y - top.Bounds.Height - statusBar.Bounds.Height;
-        var (leftWidth, centerWidth, rightWidth) = ColumnWidths(screen.Width);
+        float height = screen.Y - root.Padding.Total.Y - body.Padding.Total.Y - top.Bounds.Height - statusBar.Bounds.Height;
+        if (height <= 0.0f)
+            return;
+
+        var (leftWidth, centerWidth, rightWidth) = ColumnWidths(screen.X);
         centerWidth -= FitLinkTalk(centerWidth, height);
 
-        // What a column needs for everything in it that isn't given its height here, as it was last laid out. One part
-        // given its height a column, a params array and a sum of it made garbage every tick
-        static float Spoken(StackPanel column, UIComponent flexible) => column.Bounds.Height - flexible.Bounds.Height;
+        // Strictly constrain all body columns to the available body height and clip side panels so overflowing content
+        // (Search rows, Designer toolbox, tall inspectors) can never push the status bar off the bottom of the window.
+        left.Clip = true;
+        right.Clip = true;
+        left.Size = new Vector2(leftWidth + left.Padding.Total.X, height);
+        center.Size = center.Size with { Y = height };
+        right.Size = right.Size with { Y = height };
 
         // The activity bar runs the height of the window, the colour of it with it, and its gap pushes Settings to the bottom
         activity.Size = activity.Size with { Y = height };
         FitActivityGap(height);
 
+        // The toolbox is all of its buttons when there is room, and scrolls in no more than a share of the side bar when there isn't
+        float paletteTall = palette.DesiredSize.Y;
+        paletteScroll.Size = new Vector2(leftWidth, MathF.Min(paletteTall, MathF.Max(MIN_FLEXIBLE, height * PALETTE_SHARE)));
+        float paletteDelta = toolboxOpenness > 0.0f ? (paletteScroll.Size.Y - paletteScroll.Bounds.Height) * toolboxOpenness : 0.0f;
+
         // The layers under the list are as wide as the list, whichever way that was dragged, and only as tall as the side bar
         // has room for with the list over them at its least. Dragged taller than that they pushed the whole editor down and
         // the status bar off the window, now the drag stops there
         layersScroll.Size = layersScroll.Size with { X = leftWidth };
+        float layersDelta = 0.0f;
         if (layersScroll.Visible && layersScroll.Parent is { Visible: true })
         {
-            float spare = height - Spoken(left, treeScroll) - MIN_FLEXIBLE;
+            float spokenForLayers = ColumnOtherHeight(left, treeScroll, defaultGap) + paletteDelta;
+            float spare = height - spokenForLayers - MIN_FLEXIBLE;
             float most = Math.Clamp(layersScroll.Size.Y + spare, MIN_LAYERS, MAX_LAYERS);
             layersScroll.MaxSize = new Vector2(0.0f, most);
             if (layersScroll.Size.Y > most)
                 layersScroll.Size = layersScroll.Size with { Y = most };
+            layersDelta = layersOpenness > 0.0f ? (layersScroll.Size.Y - layersScroll.Bounds.Height) * layersOpenness : 0.0f;
         }
 
-        // The toolbox is all of its buttons when there is room, and scrolls in no more than a share of the side bar when there isn't
-        float paletteTall = palette.DesiredSize.Y;
-        paletteScroll.Size = new Vector2(leftWidth, MathF.Min(paletteTall, MathF.Max(MIN_FLEXIBLE, height * PALETTE_SHARE)));
         if (treeScroll.Visible)
-            treeScroll.Size = new Vector2(leftWidth, MathF.Max(MIN_FLEXIBLE, height - Spoken(left, treeScroll)));
+        {
+            float spokenForTree = ColumnOtherHeight(left, treeScroll, defaultGap) + paletteDelta + layersDelta;
+            float treeHeight = height - spokenForTree;
+            if (treeHeight < MIN_FLEXIBLE && toolboxOpenness > 0.0f && paletteScroll.Size.Y > MIN_FLEXIBLE)
+            {
+                float needed = (MIN_FLEXIBLE - treeHeight) / toolboxOpenness;
+                float shrunk = MathF.Max(MIN_FLEXIBLE, paletteScroll.Size.Y - needed);
+                float saved = (paletteScroll.Size.Y - shrunk) * toolboxOpenness;
+                paletteScroll.Size = new Vector2(leftWidth, shrunk);
+                treeHeight += saved;
+            }
+            treeScroll.Size = new Vector2(leftWidth, MathF.Max(MIN_FLEXIBLE, treeHeight));
+        }
         if (sideTree.Visible)
-            sideTree.Size = new Vector2(leftWidth, MathF.Max(MIN_FLEXIBLE, height - Spoken(left, sideTree)));
+            sideTree.Size = new Vector2(leftWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(left, sideTree, defaultGap)));
         if (agentsView is { Visible: true } && Face != HexFace.Noon)
-            agentsView.Size = new Vector2(leftWidth, MathF.Max(MIN_FLEXIBLE, height - Spoken(left, agentsView)));
+            agentsView.Size = new Vector2(leftWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(left, agentsView, defaultGap)));
         HoldSideWidth(leftWidth);
-        inspectorScroll.Size = new Vector2(rightWidth, MathF.Max(MIN_FLEXIBLE, height - Spoken(right, inspectorScroll)));
+        inspectorScroll.Size = new Vector2(rightWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(right, inspectorScroll, defaultGap)));
         rightHead.Size = new Vector2(rightWidth, 24.0f);
         if (running.ValuesTree.Visible)
-            running.ValuesTree.Size = new Vector2(rightWidth, MathF.Max(MIN_FLEXIBLE, height - Spoken(right, running.ValuesTree)));
-        properties.Fit(rightWidth, properties.Page.Visible ? MathF.Max(MIN_FLEXIBLE, height - Spoken(right, properties.Page)) : properties.Page.Size.Y);
+            running.ValuesTree.Size = new Vector2(rightWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(right, running.ValuesTree, defaultGap)));
+        properties.Fit(rightWidth, properties.Page.Visible ? MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(right, properties.Page, defaultGap)) : properties.Page.Size.Y);
 
         FitRows(leftWidth, rightWidth);
 
@@ -476,8 +609,8 @@ internal sealed partial class DawnScene
         float panelBefore = panelTaken;
         if (bottom.Visible && shown.Visible && shown.Bounds.Height > 0.0f)
         {
-            float others = Spoken(center, shown) - panelBefore;
-            float gap = center.Spacing >= 0.0f ? center.Spacing : compositor.Skin?.Spacing ?? 0.0f;
+            float others = ColumnOtherHeight(center, shown, defaultGap) - panelBefore;
+            float gap = center.Spacing >= 0.0f ? center.Spacing : defaultGap;
             // The compact find/replace panel lives in the editor's top padding.
             // Reserve that band as well as readable text below pinned scopes; an
             // 80-unit outer editor could otherwise have a negative text height.
@@ -504,7 +637,7 @@ internal sealed partial class DawnScene
         // The tabs, the breadcrumbs and the panel are the width of the middle, the panel as tall as it was dragged
         // Keep file navigation visible even when view and run controls fill the row.
         // Narrow windows put those contextual controls on a second row instead of squeezing tabs away.
-        bool stacked = centerWidth < 560.0f;
+        bool stacked = centerWidth < TAB_STACK_WIDTH;
         tabRow.Direction = stacked ? UIDirection.Vertical : UIDirection.Horizontal;
         if (nameBox.Visible)
         {
@@ -512,10 +645,12 @@ internal sealed partial class DawnScene
             nameBox.Size = nameBox.Size with { X = Math.Clamp(centerWidth - otherTools, 48.0f, 160.0f) };
         }
         float tabRoom = MathF.Max(MIN_FLEXIBLE, centerWidth - (stacked ? 0.0f : toolbarWidth));
-        docTabs.MaxTabWidth = MathF.Max(MIN_FLEXIBLE, MathF.Min(240.0f, tabRoom - allTabs.Size.X));
-        bool overflow = docTabs.Tabs.Count > 1 && docTabs.TabsWidth > tabRoom;
+        float overviewWidth = tabOverviewButton is { Visible: true } ? tabOverviewButton.Size.X : 0.0f;
+        float tabSpace = MathF.Max(MIN_FLEXIBLE, tabRoom - overviewWidth);
+        docTabs.MaxTabWidth = MathF.Max(MIN_FLEXIBLE, MathF.Min(240.0f, tabSpace - allTabs.Size.X));
+        bool overflow = docTabs.Tabs.Count > 1 && docTabs.TabsWidth > tabSpace;
         allTabs.Visible = overflow;
-        docTabs.Size = docTabs.Size with { X = MathF.Max(MIN_FLEXIBLE, tabRoom - (overflow ? allTabs.Size.X : 0.0f)) };
+        docTabs.Size = docTabs.Size with { X = MathF.Max(MIN_FLEXIBLE, tabSpace - (overflow ? allTabs.Size.X : 0.0f)) };
         crumbs.Size = crumbs.Size with { X = centerWidth };
         if (linkEditorNotices is not null)
             FitLinkEditorNotices(centerWidth);
@@ -528,23 +663,23 @@ internal sealed partial class DawnScene
         // much higher
         running.Table.BarInset = bottom.Visible ? bottom.GripReach : 0.0f;
         if (running.Table.Visible)
-            running.Table.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - Spoken(center, running.Table) - panelLag));
+            running.Table.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(center, running.Table, defaultGap) - panelLag));
         else if (extensionViews.Visible)
-            extensionViews.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - Spoken(center, extensionViews) - panelLag));
+            extensionViews.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(center, extensionViews, defaultGap) - panelLag));
         else if (notebookView.Visible)
-            notebookView.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - Spoken(center, notebookView) - panelLag));
+            notebookView.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(center, notebookView, defaultGap) - panelLag));
         else if (markdownPreview.Visible)
-            markdownPreview.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - Spoken(center, markdownPreview) - panelLag));
+            markdownPreview.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(center, markdownPreview, defaultGap) - panelLag));
         else if (imageView.Visible)
-            imageView.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - Spoken(center, imageView) - panelLag));
+            imageView.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(center, imageView, defaultGap) - panelLag));
         else if (!LayoutTools)
         {
-            codeScroll.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - Spoken(center, codeScroll) - panelLag));
+            codeScroll.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(center, codeScroll, defaultGap) - panelLag));
             FitSplit();
             FitMergeEditor();
         }
         else
-            canvas.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - Spoken(center, canvas) - panelLag));
+            canvas.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(center, canvas, defaultGap) - panelLag));
     }
 
     /// <summary>The right side, what the code of a file comes to, or the properties of what's selected in a layout.</summary>

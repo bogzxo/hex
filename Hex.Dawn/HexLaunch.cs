@@ -1,5 +1,7 @@
 using System.Globalization;
 
+using Hex.Core.Modules;
+
 namespace Hex.Dawn;
 
 /// <summary>A file Hex was started on, where the caret goes in it, 1 for the first line and column, 0 for wherever.</summary>
@@ -13,7 +15,7 @@ internal readonly record struct HexLaunchFile(string Path, int Line, int Column)
 internal static class HexLaunch
 {
     // The options that take the one argument after them
-    private static readonly string[] withValue = ["--open", "--workspace", "--size", "--scale", "--view", "--line", "--folder", "--goto", "-g", "--cwd", "--face", "--link-port"];
+    private static readonly string[] withValue = ["--open", "--workspace", "--size", "--scale", "--view", "--line", "--folder", "--goto", "-g", "--cwd", "--face", "--link-port", "--workspace-file"];
 
     // The options that take every argument after them up to the next option
     private static readonly string[] withValues = ["--check", "--selftest", "--console"];
@@ -39,6 +41,14 @@ internal static class HexLaunch
                 i++;
                 HexLaunchFile named = arg == "--open" ? new HexLaunchFile(FullPath(args[i], current), lineAsked, 0) : ParseFile(args[i], current);
                 files.Add(named);
+                continue;
+            }
+
+            if (arg.Equals(HexModules.DISABLE_ARGUMENT, StringComparison.OrdinalIgnoreCase)
+                || arg.Equals(HexModules.DISABLE_ARGUMENT_ALIAS, StringComparison.OrdinalIgnoreCase))
+            {
+                if (i + 1 < args.Length && !args[i + 1].StartsWith('-'))
+                    i++;
                 continue;
             }
 

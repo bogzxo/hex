@@ -1,0 +1,3 @@
+let settings = {
+  editor: { hdr_mode: "on" },
+};

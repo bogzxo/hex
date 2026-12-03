@@ -65,7 +65,7 @@ internal sealed partial class DawnScene
         test.Settle(0.3f);
 
         test.Check("settings file: Panels has no dot and the interface size none at 100%", () =>
-            SettingsPage is { } page && !page.IsModified!(INTERFACE_SIZE) && !page.SectionsChanged.Contains(PANELS));
+            SettingsPage is { } page && !page.IsModified!(INTERFACE_SIZE) && !page.SectionsChanged.Contains(EditorSettingsCatalog.TEXT_SIZE));
 
         test.Run(() => SettingsPage!.Find("keybinding"));
         test.Wait();
@@ -79,11 +79,11 @@ internal sealed partial class DawnScene
         test.Run(() =>
         {
             (skinWas, themeWas) = (settings.EditorSkin, settings.EditorTheme);
-            SettingsPage!.OnButton!("editor_skin", 0);
+            SettingsPage!.Enter("theme", new StringValue(ThemeCards.More));
         });
         test.Wait();
-        test.Check("settings file: the theme row's Preview themes opens Color Theme's list", () =>
-            textDialog is { IsOpen: true } dialog && Inside<ListBox>(dialog.Body) is { } list && list.Items.Length == EditorSkins().Count);
+        test.Check("settings file: the More card opens the additional theme list", () =>
+            textDialog is { IsOpen: true } dialog && Inside<ListBox>(dialog.Body) is { } list && list.Items.Length == ThemeCards.MoreThemes().Count);
         test.Run(() => textDialog?.Cancel());
         test.Wait();
         test.Check("settings file: and Escape out of it leaves the theme as it was", () =>

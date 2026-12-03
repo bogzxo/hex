@@ -31,8 +31,14 @@ internal sealed partial class DawnScene
         test.Run(ToggleTerminalPage);
         test.Wait();
         test.Check("terminal: F6 brings up the page with a shell in it, the keyboard in it", () =>
-            bottom.Shown && bottom.Selected == CONSOLE_PAGE && terminalPanel.Tabs.Count == 1 && compositor.Focus == terminalPanel.FocusedView
-            && terminalPanel.FocusedView?.Process is { IsRunning: true });
+        {
+            bool ok = bottom.Shown && bottom.Selected == CONSOLE_PAGE && terminalPanel.Tabs.Count == 1 && compositor.Focus == terminalPanel.FocusedView
+                && terminalPanel.FocusedView?.Process is { IsRunning: true };
+            if (!ok)
+                Console.WriteLine($"[Hex self-test]   F6: shown {bottom.Shown} open {PanelOpen} page {bottom.Selected} tabs {terminalPanel.Tabs.Count} " +
+                    $"focus {compositor.Focus?.GetType().Name ?? "none"} focused view {terminalPanel.FocusedView is not null} running {terminalPanel.FocusedView?.Process is { IsRunning: true }}");
+            return ok;
+        });
         test.WaitFor(() => terminalPanel.FocusedView?.Screen.Text().Trim().Length > 0, 10.0f);
         test.Check("terminal: the shell wrote its prompt", () => terminalPanel.FocusedView?.Screen.Text().Trim().Length > 0);
 

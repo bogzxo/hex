@@ -55,9 +55,9 @@ internal sealed partial class DawnScene
             values[HexLooks.CODE_FONT] = new StringValue(settings.CodeFont);
             values[HexLooks.CSHARP_COLORS] = new StringValue(settings.CSharpColors);
             was = new HexLook("was", values);
-            wasLook = settings.Look;
+            wasLook = settings.Preset;
             wasTheme = settings.EditorTheme;
-            wasGlass = settings.EffectGlass;
+            wasGlass = settings.Material == "glass";
 
             Directory.CreateDirectory(folder);
             File.WriteAllText(Path.Combine(folder, "selftest_visual_studio.csproj"), CSHARP_PROJECT);
@@ -66,8 +66,14 @@ internal sealed partial class DawnScene
         });
         test.Wait();
 
-        // Picked from the View menu, the way a hand picks it
-        test.Run(() => lookMenu!.Everything().First(pair => pair.Item.Label == HexLooks.VISUAL_STUDIO).Item.OnPicked?.Invoke());
+        // The scratch self-test uses in-memory settings. The normal match provider tracks the on-disk profile.
+        Func<string?>? previousMatch = null;
+        test.Run(() =>
+        {
+            previousMatch = TerminalSettings.MatchTheme;
+            TerminalSettings.MatchTheme = () => HexAppearanceState.Resolve(settings, new()).TerminalTheme;
+            lookMenu!.Everything().First(pair => pair.Item.Label == HexLooks.VISUAL_STUDIO).Item.OnPicked?.Invoke();
+        });
         test.WaitFor(() => compositor.Skin?.Theme == HexLooks.VISUAL_STUDIO_THEME, 3.0f);
         test.Settle(0.3f);
 
@@ -79,13 +85,13 @@ internal sealed partial class DawnScene
         static Vector4 Rgb(uint rgb) => new(((rgb >> 16) & 0xFF) / 255.0f, ((rgb >> 8) & 0xFF) / 255.0f, (rgb & 0xFF) / 255.0f, 1.0f);
 
         test.Check("visual studio: the look is picked and the editor is in its theme", () =>
-            HexLooks.Current(settings, terminals.Settings.Theme)?.Name == HexLooks.VISUAL_STUDIO
+            HexPresets.Current(settings, terminals.Settings.ThemeChoice, OperatingSystem.IsWindows())?.Name == HexLooks.VISUAL_STUDIO
             && settings.EditorSkin == TOOL_SKIN_NAME && settings.EditorTheme == HexLooks.VISUAL_STUDIO_THEME);
         test.Check("visual studio: nothing is round, the cards flush and square, the popups square", () =>
             compositor.Skin is { CornerRadius: 0.0f, PopupRadius: 0.0f }
             && left.Radius == 0.0f && center.Radius == 0.0f && right.Radius == 0.0f && left.Inset == 0.0f && center.Inset == 0.0f);
         test.Check("visual studio: and nothing is on glass", () =>
-            !Glassy && left.Glass is null && compositor.PopupGlass is null && settings.Effects == "none");
+            !Glassy && left.Glass is null && compositor.PopupGlass is null && !settings.DecorativeEffects);
         test.Check("visual studio: the code is on its near black, in Cascadia Mono", () =>
             Near(document.Editor.Color ?? default, Rgb(0x1E1E1E)) && settings.CodeFont == "cascadia_mono");
         test.Check("visual studio: C# has its blue keywords, pink control ones and teal types", () =>
@@ -118,7 +124,8 @@ internal sealed partial class DawnScene
         {
             HexLooks.Apply(was, settings);
             ((IHexLookOwner)this).Keep(settings, was);
-            settings.Look = wasLook;
+            settings.Preset = wasLook;
+            TerminalSettings.MatchTheme = previousMatch;
             if (document.Path is { } open && Horizon.Core.Platform.PlatformPaths.Same(open, file))
                 CloseNow();
         });

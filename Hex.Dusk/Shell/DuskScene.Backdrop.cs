@@ -34,14 +34,16 @@ internal sealed partial class DuskScene
     private readonly ConcurrentQueue<Action> later = new();
 
     /// <summary>The picture as the settings file has it now, put behind the terminals. Once there is a device to load it with.</summary>
-    private void ReadBackdrop()
+    private void ReadBackdrop() => ReadBackdrop(null);
+
+    private void ReadBackdrop(HexSettings? saved)
     {
         // Not while it's being laid out by hand, what's in the file would pull it back from under the pointer
         if (!started || backdropArrange is not null)
             return;
 
         // Read as Dawn reads them, the backdrop is the editor's section's for both modes
-        HexSettings settings = new(host.Settings.Path);
+        HexSettings settings = saved ?? ReadDuskLookSettings();
         if (!settings.BackdropTerminal)
         {
             CancelPendingBackdrop();

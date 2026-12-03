@@ -488,7 +488,7 @@ internal sealed partial class DawnScene
             UpdateLinkPresence();
         }
 
-        if (linkPairingPending is { IsDecided: true } decided)
+        if (linkPairingPending is { IsDecided: true } decided && decided != linkPairAwaitingPeer)
         {
             // One that ended on the other side stays a moment to say so, and closes itself (DawnScene.LinkPairing)
             if (!decided.Ended.IsCancellationRequested || linkPairCloseAt == 0)

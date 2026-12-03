@@ -59,6 +59,15 @@ internal sealed partial class DawnScene
             notebookButton.OnPressed = () => SwitchView(HexView.Notebook);
     }
 
+    /// <summary>Subscribes the exclusive-phase picture upload hook once for notebooks, Markdown preview, and Quick Look.</summary>
+    private void EnsureNotebookPicturesHook()
+    {
+        if (outputPicturesMade is not null)
+            return;
+
+        Engine.WindowManager.Exclusive += outputPicturesMade = _ => MakeOutputPictures();
+    }
+
     /// <summary>Builds the notebook view's child controls and hooks lazily on first notebook view open.</summary>
     private void EnsureNotebookView()
     {
@@ -66,7 +75,7 @@ internal sealed partial class DawnScene
             return;
         notebookViewBuilt = true;
 
-        Engine.WindowManager.Exclusive += outputPicturesMade = _ => MakeOutputPictures();
+        EnsureNotebookPicturesHook();
 
         // The picture behind the code, behind the cells too, first so everything is drawn over it
         notebookBackdrop = notebookView.Add(new NotebookBackdrop
@@ -118,8 +127,8 @@ internal sealed partial class DawnScene
         notebookScroll = notebookView.Add(new NotebookScrollPanel
         {
             Zoom = steps => ZoomCode(CodeZoomFactor(steps), smooth: MathF.Abs(steps) < 1.0f),
-            Pinch = factor => ZoomCode(factor, smooth: true),
-            SmartZoom = SmartZoomCode,
+            Pinch = factor => PinchZoomOn(notebookScroll, factor),
+            SmartZoom = () => SmartZoomOn(notebookScroll),
             Anchor = Origin.TopLeft,
             Pivot = Origin.TopLeft,
             Position = new Vector2(0.0f, -NOTEBOOK_BAR),

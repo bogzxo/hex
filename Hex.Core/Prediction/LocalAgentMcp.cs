@@ -208,7 +208,7 @@ internal static class LocalAgentTools
     private static readonly string[] Order =
     [
         "hex_read", "hex_search", "hex_symbols", "hex_refs", "hex_files", "hex_skim", "hex_map",
-        "hex_edit", "hex_write", "hex_terminal_run", "hex_problems", "hex_plan_update"
+        "hex_edit", "hex_write", "hex_terminal_run", "hex_problems", "hex_plan_update", "hex_show_graphic"
     ];
 
     private static readonly HashSet<string> EditTools = new(StringComparer.Ordinal)
@@ -220,13 +220,15 @@ internal static class LocalAgentTools
     {
         "hex_read", "hex_search", "hex_symbols", "hex_refs", "hex_files", "hex_skim", "hex_map",
         "hex_problems", "hex_diagnostics", "hex_plan_read", "hex_find_in_files", "hex_outline", "hex_definition",
-        "hex_references", "hex_hover", "hex_symbol_info", "hex_calls", "hex_implementations", "hex_types", "hex_changes"
+        "hex_references", "hex_hover", "hex_symbol_info", "hex_calls", "hex_implementations", "hex_types", "hex_changes",
+        "hex_show_graphic"
     };
 
     /// <summary>
     /// The tools a small model is given, of all the server has, in this order: reading and finding (hex_read,
     /// hex_search, hex_symbols, hex_refs, hex_files, hex_skim, hex_map), changing (hex_edit, hex_write), running
-    /// (hex_terminal_run), checking (hex_problems or hex_diagnostics), planning (hex_plan_update). Those the server
+    /// (hex_terminal_run), checking (hex_problems or hex_diagnostics), planning (hex_plan_update), and showing graphics.
+    /// Those the server
     /// doesn't have are left out; nothing else is added.
     /// </summary>
     public static IReadOnlyList<ToolSpec> Choose(IReadOnlyList<ToolSpec> all)

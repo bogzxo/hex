@@ -32,8 +32,11 @@ internal sealed partial class DawnScene
         test.Check("welcome: with nothing open the welcome is over the empty layout, with what to start with", () =>
             welcome is { Visible: true } page && page.Parent == canvas && Descendants(page).OfType<Button>().Any(button => button.Label == Said("welcome.new_layout")));
         test.Check("welcome: what's new lists every line of this version, each with a button that goes somewhere", () =>
-            welcome is { } page && HexWhatsNew.For(Hex.Shell.HexVersion.Number) is { Count: > 0 } items
-            && Descendants(page).OfType<Button>().Count(button => items.Any(item => button.Label == Said("whats_new." + item.Go))) == items.Count
+            welcome is { } page && HexWhatsNew.For(Hex.Shell.HexVersion.Number) is { } items
+            && welcomeSizes.FirstOrDefault(each => Descendants(page).Contains(each.OpenFolder)) is { } sizing
+            && sizing.News.Parent is { } column && column.Visible == (items.Count > 0)
+            && Descendants(sizing.News).OfType<Button>().Select(button => button.Label)
+                .SequenceEqual(items.Select(item => Said("whats_new." + item.Go)))
             && HexWhatsNew.All.All(item => !Said("whats_new." + item.Text).Contains("whats_new.", StringComparison.Ordinal)
                 && item.Place switch
                 {

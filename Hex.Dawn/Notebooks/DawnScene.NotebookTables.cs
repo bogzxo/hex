@@ -27,10 +27,11 @@ internal sealed partial class DawnScene
     private const float TABLE_ROW = 24.0f;
     private const float TABLE_TEXT = 0.13f;
 
-    // Helper method for some markdown as labels and tables, into a panel that's emptied first
-    private void WriteMarkdown(StackPanel into, string markdown, string language, List<NotebookPicture>? pictures = null, System.Text.Json.Nodes.JsonObject? attachments = null, bool tools = true)
+    // Helper method for some markdown as labels and tables, into a panel that's emptied first, or after what it has when
+    // append is set (a streamed reply written as its settled paragraphs and then its tail, the second write must not wipe the first)
+    private void WriteMarkdown(StackPanel into, string markdown, string language, List<NotebookPicture>? pictures = null, System.Text.Json.Nodes.JsonObject? attachments = null, bool tools = true, bool append = false)
     {
-        WriteMarkdownPieces(into, markdown, language, pictures, attachments);
+        WriteMarkdownPieces(into, markdown, language, pictures, attachments, append);
 
         // A table in prose (a markdown cell's) is part of the writing, its CSV strip is for the tables a cell put out, it
         // stays on the table's right click
@@ -44,11 +45,14 @@ internal sealed partial class DawnScene
         }
     }
 
-    private void WriteMarkdownPieces(StackPanel into, string markdown, string language, List<NotebookPicture>? pictures, System.Text.Json.Nodes.JsonObject? attachments)
+    private void WriteMarkdownPieces(StackPanel into, string markdown, string language, List<NotebookPicture>? pictures, System.Text.Json.Nodes.JsonObject? attachments, bool append = false)
     {
         markdown = NotebookMarkdown.Normalize(markdown);
-        foreach (UIComponent child in into.Children.ToList())
-            into.Remove(child);
+        if (!append)
+        {
+            foreach (UIComponent child in into.Children.ToList())
+                into.Remove(child);
+        }
 
         if (attachments is not null && pictures is not null)
         {
@@ -58,7 +62,7 @@ internal sealed partial class DawnScene
                 {
                     NotebookPicture? image = null;
                     if (bundle["image/svg+xml"] is { } svg)
-                        image = RenderedPicture(svg, density => NotebookRender.Svg(NotebookFile.Text(svg), density), pictures, zoomed: true);
+                        image = RenderedPicture(svg, density => GraphicsRender.Svg(NotebookFile.Text(svg), density), pictures, zoomed: true);
                     foreach (string mime in new[] { "image/png", "image/jpeg", "image/gif" })
                         if (image is null && bundle[mime] is { } data)
                             image = OutputPicture(data, NotebookFile.Text(data), null, pictures);
@@ -124,7 +128,7 @@ internal sealed partial class DawnScene
             {
                 Flush();
                 var key = System.Text.Json.Nodes.JsonValue.Create(piece.Text)!;
-                if (RenderedPicture(key, density => NotebookRender.Math(piece.Text, density, transparent: true), pictures, zoomed: true, mathInk: true) is { } rendered)
+                if (RenderedPicture(key, density => GraphicsRender.Math(piece.Text, density, transparent: true), pictures, zoomed: true, mathInk: true) is { } rendered)
                     into.Add(rendered);
                 else
                     into.Add(MarkdownLabel("$$" + piece.Text + "$$", language));
@@ -242,6 +246,16 @@ internal sealed partial class DawnScene
         rows.AddRange(table.MarkdownRows!);
         grid.Weights = Enumerable.Range(0, table.Header.Count).Select(column =>
             Math.Clamp(MathF.Sqrt(rows.Max(row => row[column].Length) + 1), 1.5f, 14)).ToArray();
+        grid.NaturalWidths = Enumerable.Range(0, table.Header.Count).Select(column =>
+        {
+            int maxChars = table.Header[column].Length;
+            for (int r = 0; r < table.Rows.Count; r++)
+            {
+                if (column < table.Rows[r].Count)
+                    maxChars = Math.Max(maxChars, table.Rows[r][column].Length);
+            }
+            return Math.Clamp(maxChars * 9.5f + 28.0f, 80.0f, 360.0f);
+        }).ToArray();
         for (int r = 0; r < rows.Count; r++)
         {
             var row = grid.Add(new StackPanel { Direction = UIDirection.Horizontal, Stretch = true, Spacing = 1, Anchor = Origin.TopLeft, Pivot = Origin.TopLeft });
@@ -314,8 +328,11 @@ internal sealed partial class DawnScene
                     break;
                 case NotebookPicture picture:
                     picture.Reflow?.Invoke(width, zoom);
+                    if (picture.FullWidth)
+                        picture.Size = picture.Natural * (width / picture.Natural.X);
+                    else
+                        picture.Size = picture.Natural * MathF.Min(picture.Reflow is null ? zoom : 1, width / MathF.Max(1, picture.Natural.X));
                     picture.KeepDense?.Invoke();
-                    picture.Size = picture.Natural * MathF.Min(picture.Reflow is null ? zoom : 1, width / MathF.Max(1, picture.Natural.X));
                     break;
                 case NotebookTableView table:
                     if (table.TextScale != TABLE_TEXT * zoom)

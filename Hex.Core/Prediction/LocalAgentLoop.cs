@@ -615,7 +615,8 @@ internal sealed partial class LocalAgentLoop
         if (profile == LocalAgentOptions.MINIMAL)
         {
             prompt.Append("You are a helpful coding assistant inside the Hex code editor, working on the folder ").Append(folder).Append(".\n");
-            prompt.Append("You have no tools here: answer from the conversation. Keep your answers short.");
+            prompt.Append("You have no tools here: answer from the conversation. Keep your answers short.\n")
+                .Append(HexAgentProfiles.INLINE_GRAPHICS_RULES);
             return prompt.ToString();
         }
         if (profile == LocalAgentOptions.READ_ONLY)
@@ -624,7 +625,8 @@ internal sealed partial class LocalAgentLoop
             prompt.Append("You can only read: use the tools to look at the code before you answer, do not guess what a file holds.\n");
             prompt.Append("You cannot edit files or run commands; if asked to change something, say what you would change and that you can't apply it in Ask mode. Never say you changed, renamed, updated or wrote anything.\n");
             prompt.Append("Paths are relative to the folder, or absolute inside it.\n");
-            prompt.Append("Make one tool call at a time. Keep your answers short.");
+            prompt.Append("Make one tool call at a time. Keep your answers short.\n")
+                .Append(HexAgentProfiles.INLINE_GRAPHICS_RULES);
             if (!nativeTools)
                 prompt.Append("\n\n").Append(ToolCallText.Describe(tools));
             return prompt.ToString();
@@ -635,7 +637,10 @@ internal sealed partial class LocalAgentLoop
         prompt.Append("Make one tool call at a time and wait for its result before the next.\n");
         prompt.Append("To change code prefer hex_edit with the exact old text and the new text.\n");
         prompt.Append("After you change code, check the problems and fix what you broke.\n");
-        prompt.Append("Keep your answers short. When you are finished, say what you did.");
+        prompt.Append("Keep your answers short. When you are finished, say what you did.\n")
+            .Append(HexAgentProfiles.INLINE_GRAPHICS_RULES);
+        if (tools.Any(tool => tool.Name == "hex_show_graphic"))
+            prompt.Append(' ').Append(HexAgentProfiles.GRAPHICS_TOOL_RULES);
         if (!nativeTools)
             prompt.Append("\n\n").Append(ToolCallText.Describe(tools));
         return prompt.ToString();

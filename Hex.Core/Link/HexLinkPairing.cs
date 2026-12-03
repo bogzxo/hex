@@ -30,6 +30,9 @@ internal sealed record HexLinkPairingTerms(HexLinkPreset Preset, HexLinkRights H
 /// <param name="Connection">The pairing's connection carrying on as a link, when it was paired and a link could be made of it.</param>
 internal sealed record HexLinkPairResult(bool Paired, string Reason, HexLinkDevice? Device, string Code, HexLinkRights Granted, HexLinkConnection? Connection)
 {
+    // Local correlation for the editor. The token never goes over Link.
+    internal CancellationToken DecisionToken { get; init; }
+
     public static HexLinkPairResult Failed(string reason, HexLinkDevice? device = null, string code = "") => new(false, reason, device, code, HexLinkRights.None, null);
 }
 

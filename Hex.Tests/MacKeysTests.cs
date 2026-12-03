@@ -1,4 +1,6 @@
-﻿using Horizon.UI;
+﻿using Hex.Shell;
+using Horizon.HIDL.Runtime;
+using Horizon.UI;
 using Horizon.UI.Components;
 
 using Key = Horizon.Input.Key;
@@ -187,5 +189,52 @@ public sealed class MacKeysTests
         document.OpenLine();
         Assert.Equal("one\ntwo", document.Text);
         Assert.Equal(new UITextPosition(0, 3), document.Caret);
+    }
+
+    private sealed class DummySettingsSource(UISetting[] settings) : ISettingsSource
+    {
+        public string Section => "terminal";
+        public IReadOnlyList<UISetting> Settings { get; } = settings;
+        public IRuntimeValue? Get(string key) => null;
+        public void Set(string key, IRuntimeValue value) { }
+        public void Reset(string key) { }
+        public bool IsModified(string key) => false;
+    }
+
+    [Fact]
+    public void Settings_source_shortcut_formatter_converts_descriptions_only_on_mac()
+    {
+        var raw = new DummySettingsSource(
+        [
+            new UISetting("text_scale", "Text size", UIFormKind.Number, "Ctrl+Shift+= and - zoom, Ctrl+Shift+0 resets.", "Terminal · Text",
+                ChoiceHelp: ["Press Ctrl+Shift+C to copy."]),
+            new UISetting("files_associations", "File associations", UIFormKind.Pairs, "Change Language Mode (Ctrl+K M) lists the IDs.", "Editor · Files")
+        ]);
+
+        ISettingsSource nonMac = SettingsPageTexts.FormatShortcuts(raw, mac: false);
+        Assert.Same(raw, nonMac);
+        Assert.Equal("Ctrl+Shift+= and - zoom, Ctrl+Shift+0 resets.", nonMac.Settings[0].Help);
+        Assert.Contains("Ctrl+K M", nonMac.Settings[1].Help, StringComparison.Ordinal);
+
+        ISettingsSource mac = SettingsPageTexts.FormatShortcuts(raw, mac: true);
+        Assert.Equal("⇧⌘= and - zoom, ⇧⌘0 resets.", mac.Settings[0].Help);
+        Assert.Equal("Press ⇧⌘C to copy.", mac.Settings[0].ChoiceHelp![0]);
+        Assert.Contains("⌘K M", mac.Settings[1].Help, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Localisation_provides_finder_reveal_keys_for_macos_and_explorer_for_other_platforms()
+    {
+        string path = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "Hex.Dawn", "Assets", "hex", "localisation", "en-gb.hor");
+        string text = File.ReadAllText(path);
+
+        Assert.Contains("reveal_tip: \"Reveal in File Explorer\"", text, StringComparison.Ordinal);
+        Assert.Contains("reveal_tip_mac: \"Reveal in Finder\"", text, StringComparison.Ordinal);
+        Assert.Contains("reveal: \"Reveal in File Explorer\"", text, StringComparison.Ordinal);
+        Assert.Contains("reveal_mac: \"Reveal in Finder\"", text, StringComparison.Ordinal);
+        Assert.Contains("file_reveal_system: \"Reveal in File Explorer\"", text, StringComparison.Ordinal);
+        Assert.Contains("file_reveal_system_mac: \"Reveal in Finder\"", text, StringComparison.Ordinal);
+        Assert.Contains("file_reveal_system: \"Reveal {name} in File Explorer\"", text, StringComparison.Ordinal);
+        Assert.Contains("file_reveal_system_mac: \"Reveal {name} in Finder\"", text, StringComparison.Ordinal);
     }
 }

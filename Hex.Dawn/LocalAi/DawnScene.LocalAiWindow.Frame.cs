@@ -88,7 +88,8 @@ internal sealed partial class DawnScene
         if (localAiRemembered is { } before)
             window.Position = before.Position;
         DressWindow(window);
-        window.Glass = null;
+        // Solid, or the in-app acrylic in the Acrylic look
+        window.Glass = frame.AcrylicPopup;
         window.BeforeEscape = () =>
         {
             // Escape lets go of a box being typed into first, and closes the window when nothing is edited
@@ -400,7 +401,7 @@ internal sealed partial class DawnScene
         if (localAiWindow is not { Visible: true } window || compositor.Focus is not { } focus || !window.Holds(focus))
             return false;
         var keyboard = Engine.Input.Keyboard;
-        if (keyboard.Primary && !keyboard.Alt && keyboard.WasPressed(Key.F))
+        if (keyboard.Primary && !keyboard.HasExtraShortcutModifier && !keyboard.Alt && keyboard.WasPressed(Key.F))
         {
             if (!LocalAiAdvanced)
                 SetLocalAiMode(LocalAiWindowState.ADVANCED);

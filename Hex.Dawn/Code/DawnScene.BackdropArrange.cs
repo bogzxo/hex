@@ -60,7 +60,7 @@ internal sealed partial class DawnScene
         overlay.DoneButton.Label = Said("backdrop_arrange.done");
         overlay.ResetButton.Label = Said("backdrop_arrange.reset");
         overlay.CancelButton.Label = Said("backdrop_arrange.cancel");
-        overlay.Bar.Glass = Glassy ? PopupGlass : null;
+        overlay.Bar.Glass = CardGlass(Glassy);
         overlay.Bar.Color = compositor.Skin?.Palette.Raised;
         overlay.Bar.Lift = 18.0f;
 

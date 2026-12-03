@@ -1,10 +1,13 @@
 # README image provenance
 
-Captured on **25 November 2026** from the same Windows x64 NativeAOT publish used for the
+The original set was captured on **25 November 2026** from the same Windows x64 NativeAOT publish used for the
 [benchmarks](../../docs/benchmarks.md), Hex 3.5.0 Dexamphetamine (`build 5541`, base `cfc771b6`). All application
 images are unedited captures of the real window (`3200 × 1800` at 2× interface scale, resized to `1600 × 900` PNGs here
 and `3200`, `1600` and `800` WebPs in `site/images/`). No generated mockups, compositing, recoloring or post-capture
 removal of UI was used.
+
+The Appearance settings and Fluid Glass images were refreshed on **30 November 2026** from a scratch Windows build
+of the appearance update. Both are 1600 × 900 captures from Hex's MCP screenshot tool using the sample `Orbit.cs`.
 
 They were taken by an agent driving Hex through its own MCP server: Hex started with `--window --fresh --mcp --size
 3200x1800 --scale 2` and a settings folder of its own (`HEX_HOME`), a small client on `Hex.exe --mcp-connect` opening
@@ -23,11 +26,12 @@ from `--selftest webshots`.
 | `notebook.png` | `notebooks/engineering.ipynb` after running on the machine's Python 3.13 kernel (numpy, matplotlib) |
 | `markdown.png` | `README.md` in its native Markdown preview |
 | `designer.png` | `Assets/hex/welcome.hor`, Hex's own welcome page, in the designer with its Open Folder button selected |
-| `settings.png` | Settings at Editor, Text |
+| `settings.png` | Appearance settings with the preset strip, theme cards and mode control |
 | `agentic.png` | Agentic with Claude Code chats on Claude Haiku 5.5, started with `hex_agent_spawn` |
 | `agentic-inbox.png` | The Inbox with pending and finished agent cards |
 | `agentic-review.png` | Changes for the turn that edited `Mixer.cs` |
-| `light.png`, `graphite.png`, `glass.png` | The same `Mixer.cs` layout in Solstice Day, Graphite and Fluid Glass |
+| `light.png`, `graphite.png` | The same `Mixer.cs` layout in Solstice Light and Graphite |
+| `glass.png` | Dawn editing the sample `Orbit.cs` with Fluid Glass |
 | `terminal.png` | Dusk, Solstice Dusk, PowerShell running a showcase script in `Tones` |
 
 The project in the pictures is a small demonstration, a mixer of sines in two C# files with notes and a notebook, in a
@@ -44,4 +48,4 @@ errors the file didn't have until Run: Restart Language Server. `git.png` and `s
 `startup.svg` is a data chart, not an application screenshot. Bars start at zero and show the measured medians;
 white whiskers show the minimum and maximum of ten runs per mode. Values come from the linked benchmark dataset.
 
-The site's pictures (`site/images/*.webp`) are these same files at 1600 and 800 pixels wide, WebP at quality 86.
+The site's WebP files are resized from these captures. The refreshed images use quality 91.

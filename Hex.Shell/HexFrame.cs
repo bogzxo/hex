@@ -1,7 +1,13 @@
+using System.Diagnostics;
 using System.Numerics;
 
 using Hex.Core;
+using Horizon.Core;
 using Horizon.Engine;
+using Horizon.Rendering.PostProcessing;
+using Horizon.Rendering.Text;
+using Horizon.Logging;
+using Horizon.Platform;
 
 using Horizon.UI;
 using Horizon.UI.Components;
@@ -44,6 +50,23 @@ internal sealed class HexFrame
     private readonly UICompositor compositor;
     private readonly HexLightEffects lightEffects = new();
     private HexHorizon? horizon;
+    private (HexSettings Settings, AppearanceChoices Choices, AppearanceFacts Facts)? appearanceInputs;
+    private static HexFrame? currentFrame;
+    private static double frameCeiling;
+    private bool appliedLowLatency;
+    private static readonly Func<double> FrameRateLimit = () => Volatile.Read(ref frameCeiling);
+    private bool backdropActive;
+    private bool? preferHdr;
+    private readonly HexGlassFade glassFade = new();
+
+    private readonly record struct AppearanceChoices(string Theme, string Mode, string Material, string Motion,
+        float Speed, float CaretGlide, bool Effects, bool Glow, bool Spotlight, bool Ripples, bool Trail, bool SaveSparks,
+        bool TypingSparks, string Hdr, bool Simulate, bool ReduceOnBattery, string FrameRate, string Smoothing);
+
+    private readonly record struct AppearanceFacts(bool? Dark, bool ReduceTransparency, bool Contrast, bool ReduceMotion,
+        DisplayColorInfo Display, bool Focused, double DisplayHz, string TerminalTheme, bool Battery, bool LowPower,
+        ThermalLevel Thermal);
+    private static WindowsBackdrop.Status reportedBackdrop;
 
     /// <summary>The module under the scene's own that the field of light is in, and the field.</summary>
     public UIModule GlowModule { get; }
@@ -77,14 +100,174 @@ internal sealed class HexFrame
     /// <summary>The size nearest one asked for that a window is drawn at.</summary>
     public static float NearestScale(float scale) => Scales.MinBy(known => MathF.Abs(known - scale));
 
-    /// <summary>Whether the lights are on at all, the effects at subtle or all.</summary>
-    public static bool EffectsOn(HexSettings settings) => settings.Effects is "subtle" or "all";
-
     /// <summary>The glass of the popups as the sliders of the settings make it.</summary>
     public static UIGlass PopupGlass(HexSettings settings) => HexGlass.Popup(settings.GlassBlur, settings.GlassClarity, settings.GlassBend);
 
     /// <summary>The quieter glass of the sides out of the same sliders.</summary>
     public static UIGlass SideGlass(HexSettings settings) => HexGlass.Side(settings.GlassBlur, settings.GlassClarity, settings.GlassBend);
+
+    public HexAppearanceState Appearance { get; private set; } = null!;
+    public bool IsCurrent => ReferenceEquals(currentFrame, this);
+    public bool LowLatencyChanged(HexSettings settings) => appliedLowLatency != settings.LowLatency;
+    public bool Glassy => Appearance?.Material == "glass";
+    public bool AcrylicLook => Appearance?.Material == "acrylic" || Appearance?.BackdropTint == true;
+    public bool HasWindowsBackdrop => backdropActive;
+
+    /// <summary>The shape the window was last dressed in (<see cref="Dress"/>), null before it was.</summary>
+    public HexFrameShape? Shape { get; private set; }
+
+    /// <summary>
+    /// How opaque the surfaces over the window's live Acrylic are while focus comes and goes, 0 their own see-through
+    /// tints, 1 the look the window has unfocused, see <see cref="HexGlassFade"/>. Only means anything with the backdrop on.
+    /// </summary>
+    public float Fallback => glassFade.Fallback;
+
+    /// <summary>
+    /// Every tick, before the appearance is resolved: the fade of the glass as the window's focus comes and goes, kept
+    /// drawing while it runs. True when <see cref="Fallback"/> moved, for the scene to dress its see-through surfaces again
+    /// (a change of whether the glass is on comes as a changed appearance).
+    /// </summary>
+    public bool UpdateGlassFade(WindowManager window, bool selfTest)
+    {
+        bool live = backdropActive && Appearance?.Material == "acrylic";
+        bool animate = !selfTest && Appearance is { ReducedMotion: false, AnimationSpeed: > 0.0f } &&
+            !window.IsMinimized && !window.Dormant;
+        float was = glassFade.Fallback;
+        glassFade.Update(Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency, window.IsFocused, live, animate);
+        if (glassFade.Running)
+            window.RequestSmooth();
+        return glassFade.Fallback != was;
+    }
+
+    /// <summary>Resolves a new snapshot only when a choice or an environment fact changes.</summary>
+    public bool ResolveAppearance(HexSettings settings, WindowManager window, bool selfTest, bool? dark,
+        bool reduceTransparency, bool contrast, bool reduceMotion, string terminalTheme)
+    {
+        var choices = new AppearanceChoices(settings.Theme, settings.ThemeMode, settings.Material, settings.Motion,
+            settings.AnimationSpeed, settings.CaretGlide, settings.DecorativeEffects, settings.EffectCaretGlow,
+            settings.EffectSpotlight, settings.EffectRipples, settings.EffectTrail, settings.EffectSparks,
+            settings.EffectTypingSparks, settings.Hdr, settings.HdrSimulate, settings.ReduceOnBattery, settings.FrameRate,
+            settings.TextSmoothing);
+
+        // A change of the look under a fade ends it where it was going, the look resolved again from there (Settle)
+        if (appearanceInputs is { } was && (was.Choices != choices || was.Facts.Dark != dark || was.Facts.Contrast != contrast
+            || was.Facts.ReduceTransparency != reduceTransparency))
+            glassFade.Settle();
+
+        // Focus as the glass's fade has it, which keeps the glass on until the surfaces over it are opaque
+        var facts = new AppearanceFacts(dark, reduceTransparency, contrast, reduceMotion, WindowManager.DisplayColor,
+            glassFade.HoldsFocus, WindowManager.DisplayTiming.RefreshHz, terminalTheme, !selfTest && PlatformPower.IsOnBattery,
+            !selfTest && PlatformPower.IsLowPowerMode, selfTest ? ThermalLevel.Nominal : PlatformPower.Thermal);
+        var inputs = (settings, choices, facts);
+        if (appearanceInputs == inputs)
+            return false;
+
+        appearanceInputs = inputs;
+        var environment = selfTest
+            ? new HexAppearanceEnvironment(TerminalTheme: terminalTheme)
+            : HexAppearanceEnvironment.Current(dark, reduceTransparency, contrast, reduceMotion, facts.Display,
+                facts.Focused, facts.DisplayHz, terminalTheme);
+        HexAppearanceState next = HexAppearanceState.Resolve(settings, environment);
+        if (next == Appearance)
+            return false;
+
+        Appearance = next;
+        return true;
+    }
+
+    internal static (WindowsBackdrop.Kind Kind, WindowsBackdrop.Status Pause) BackdropRequest(HexAppearanceState state)
+    {
+        bool native = state.ChosenMaterial == "acrylic" || state.Material is "acrylic" or "mica" || state.BackdropTint;
+        if (!native && !WindowsBackdrop.ProbeEnabled)
+            return (WindowsBackdrop.Kind.None, WindowsBackdrop.Status.Off);
+
+        var kind = state.Material == "mica" ? WindowsBackdrop.Kind.Mica
+            : native ? WindowsBackdrop.Kind.Acrylic : WindowsBackdrop.Kind.None;
+        var pause = state.MaterialReason switch
+        {
+            AppearanceReason.Unsupported => WindowsBackdrop.Status.UnsupportedSystem,
+            AppearanceReason.Contrast => WindowsBackdrop.Status.HighContrast,
+            AppearanceReason.ReduceTransparency => WindowsBackdrop.Status.TransparencyDisabled,
+            AppearanceReason.EnergySaver or AppearanceReason.LowPower => WindowsBackdrop.Status.EnergySaver,
+            AppearanceReason.ThermalCritical or AppearanceReason.ThermalSerious => WindowsBackdrop.Status.Thermal,
+            // Hex says when an unfocused window's Acrylic goes off, once its fade has made the window opaque (FocusFromApplication)
+            AppearanceReason.Inactive => WindowsBackdrop.Status.Inactive,
+            _ => WindowsBackdrop.Status.Off
+        };
+        return (kind, pause);
+    }
+
+    /// <summary>Applies the resolver's native request. The backend reports when translucent drawing is ready.</summary>
+    public bool UpdateBackdrop(bool selfTest)
+    {
+        if (selfTest || !OperatingSystem.IsWindows())
+            return false;
+
+        var (kind, pause) = BackdropRequest(Appearance);
+        WindowsBackdrop.PreferSdr = true;
+        WindowsBackdrop.FocusFromApplication = true;
+        WindowsBackdrop.Request(kind, pause);
+        WindowsBackdrop.Status state = WindowsBackdrop.State;
+        if (state != reportedBackdrop && state is not (WindowsBackdrop.Status.WaitingForSurface or WindowsBackdrop.Status.WaitingForFrame))
+        {
+            reportedBackdrop = state;
+            Log.Info($"[Hex] Windows backdrop: {state}.");
+        }
+
+        bool active = (Appearance.Material is "acrylic" or "mica") && state == WindowsBackdrop.Status.Active;
+        if (active == backdropActive)
+            return false;
+
+        backdropActive = active;
+        return true;
+    }
+
+    /// <summary>In-app blur is available while Acrylic is active.</summary>
+    public UIGlass? AcrylicPopup => AcrylicLook && HasWindowsBackdrop ? UIGlass.Acrylic : null;
+
+    public static void ApplyTextSmoothing(string smoothing) =>
+        GlyphSmoothing.Mode = smoothing switch
+        {
+            "subpixel" => TextSmoothing.Subpixel,
+            "grayscale" => TextSmoothing.Grayscale,
+            _ => TextSmoothing.Auto
+        };
+
+    public void ApplyHdr(bool selfTest)
+    {
+        bool hdr = Appearance.Hdr && !selfTest;
+        if (IsCurrent && preferHdr == hdr && PostTarget.PreferHdrTargets == hdr)
+            return;
+
+        preferHdr = hdr;
+        PostTarget.PreferHdrTargets = hdr;
+        WindowManager.PreferHdr = hdr;
+    }
+
+    /// <summary>A light premultiplied tint across the window, including the gaps between panels.</summary>
+    /// <param name="fallback">How opaque the focus fade has made the surfaces over Acrylic (<see cref="Fallback"/>), the window solid at 1.</param>
+    public static Vector4 BackdropClear(Vector4 window, bool acrylicLook, float fallback = 0.0f)
+    {
+        float opacity = HexGlassFade.Solid(HexAcrylicLook.CLEAR, fallback);
+        return acrylicLook ? (window * opacity) with { W = opacity } : Vector4.Zero;
+    }
+
+    // The window's tone and the text of the look last dressed, what a surface over Acrylic is made opaque enough for
+    // (HexAcrylicLook.SurfaceOpacity). Both faces dress the one window
+    private static Vector4 glassWindow = new(0.1f, 0.1f, 0.1f, 1.0f), glassText = Vector4.One;
+
+    /// <summary>The accent-neutral tint over the native material for a navigation or command surface.</summary>
+    /// <param name="fallback">How opaque the focus fade has made the surfaces over Acrylic (<see cref="Fallback"/>), solid at 1.</param>
+    public static Vector4 BackdropTint(Vector4 surface, bool dark, bool acrylicLook, bool sidebar = false, float fallback = 0.0f)
+    {
+        // The navigation tint separates labels from windows moving underneath, even with a bright backdrop.
+        float opacity = acrylicLook
+            ? dark ? (sidebar ? 0.70f : 0.66f) : (sidebar ? 0.63f : 0.55f)
+            : sidebar ? 0.82f : dark ? 0.72f : 0.76f;
+        if (acrylicLook)
+            opacity = HexAcrylicLook.SurfaceOpacity(opacity, glassWindow, surface, glassText, dark);
+        return surface with { W = acrylicLook ? HexGlassFade.Solid(opacity, fallback) : opacity };
+    }
 
     /// <summary>The lights and the sparks, in a module of their own made now, so over whatever the scene has made.</summary>
     public void BuildEffects()
@@ -106,31 +289,45 @@ internal sealed class HexFrame
     /// UI moves and scrolls, which of the lights are on, and nothing left flying or lit that is switched off.
     /// </summary>
     /// <param name="animationSpeed">How quickly the scene's UI moves, the settings' unless the scene has a say of its own (Dusk's terminal animations off is nothing moving).</param>
-    public void ApplyEffects(HexSettings settings, float animationSpeed)
+    public void ApplyEffects(HexSettings settings, float animationSpeed, bool selfTest)
     {
-        compositor.PopupGlass = settings.EffectGlass ? PopupGlass(settings) : null;
+        currentFrame = this;
+        compositor.PopupGlass = Glassy ? PopupGlass(settings) : AcrylicPopup;
         compositor.AnimationSpeed = animationSpeed;
+        UIDrawList.Motion = animationSpeed > 0.0f;
+        ApplyTextSmoothing(Appearance.TextSmoothing);
+        ApplyHdr(selfTest);
         compositor.ScrollSpeed = settings.ScrollSpeed;
         compositor.MiddleScrollSpeed = settings.MiddleScrollSpeed;
 
         // How soon the screen shows what a hand did is the window's, both modes are drawn in the one
         if (GameEngine.Instance?.WindowManager is { } window)
-            window.LowLatency = settings.LowLatency;
+        {
+            if (!selfTest)
+            {
+                Volatile.Write(ref frameCeiling, Appearance.FrameCeiling);
+                window.ApplicationFrameRateLimit = FrameRateLimit;
+            }
+            appliedLowLatency = settings.LowLatency;
+            window.LowLatency = LowLatencyAllowed(settings.LowLatency, WindowManager.LegacyFramePacing);
+        }
 
-        lightEffects.CaretGlow = settings.EffectCaretGlow;
-        lightEffects.Spotlight = settings.EffectSpotlight;
-        lightEffects.Ripples = settings.EffectRipples;
-        lightEffects.Trail = settings.EffectTrail;
+        lightEffects.CaretGlow = Appearance.CaretGlow;
+        lightEffects.Spotlight = Appearance.Spotlight;
+        lightEffects.Ripples = Appearance.Ripples;
+        lightEffects.Trail = Appearance.Trail;
 
         if (Sparks is null)
             return;
 
-        bool on = EffectsOn(settings);
-        if (!on || !settings.EffectSparks)
+        if (!Appearance.SaveSparks && !Appearance.TypingSparks)
             Sparks.Clear();
-        if (!on)
+        if (!Appearance.DecorativeEffects)
             Lights.Clear();
     }
+
+    // Legacy urgent frames can bypass the frame ceiling. Display-paced frames retain the ceiling and show the latest tick.
+    internal static bool LowLatencyAllowed(bool selected, bool legacyPacing) => selected && !legacyPacing;
 
     /// <summary>Every tick with the effects on, the glow under the caret (or the cursor) and whatever follows the pointer.</summary>
     /// <param name="caret">Where the caret is in the effects' module, null while nothing is being typed into.</param>
@@ -151,15 +348,40 @@ internal sealed class HexFrame
     {
         Vector4 card = skin.PanelColor with { W = 1.0f };
         bool square = skin.CornerRadius <= 0.0f;
-        bool flush = HexLooks.Flush(skin);
+        bool flush = HexLooks.Flush(skin, glassy);
         Vector4 window = square ? card : skin.FieldColor with { W = 1.0f };
 
-        Glow.Visible = true;
+        // Acrylic in the look's own tone, and the surfaces over it as opaque as their text needs (HexAcrylicLook). The
+        // system's layer was one grey for every dark theme and one off-white for every light one
+        glassWindow = window;
+        glassText = skin.TextColor with { W = 1.0f };
+        if (OperatingSystem.IsWindows())
+            WindowsBackdrop.AcrylicTint = Appearance?.ChosenMaterial == "acrylic"
+                ? HexAcrylicLook.SystemTint(window, skin.Palette.IsDark) : null;
+
+        if (OperatingSystem.IsWindows() && GameEngine.Instance?.WindowManager.Host.Window is { } platformWindow)
+            platformWindow.SetFrameAppearance(HexAppearance.FrameFor(skin.Palette.IsDark, window, skin.BorderColor, Appearance?.SystemColors == true));
+
+        bool nativeBackdrop = HasWindowsBackdrop;
+        Glow.Visible = !nativeBackdrop;
         Glow.UseSkin(skin);
         Glow.Veil = glassy ? window with { W = HexGlass.Veil(clarity) } : window;
+        if (glassy && Appearance is { GlowStrength: var strength } && strength != 1.0f)
+        {
+            for (int i = 0; i < Glow.Blooms.Count; i++)
+            {
+                GlowBloom bloom = Glow.Blooms[i];
+                Glow.Blooms[i] = bloom with { Color = bloom.Color with { W = bloom.Color.W * strength } };
+            }
+        }
+
+        if (Appearance?.BackdropTint == true)
+            window = Vector4.Lerp(window, WindowsBackdrop.InactiveTint(skin.Palette.IsDark), 0.25f);
 
         // The bars are the window and nothing of their own, and the status bar has no line between it and what's over it
-        Vector4 none = window with { W = 0.0f };
+        Vector4 none = nativeBackdrop
+            ? BackdropTint(window, skin.Palette.IsDark, AcrylicLook, fallback: Fallback)
+            : window with { W = 0.0f };
         foreach (StackPanel bar in bars)
         {
             bar.Color = none;
@@ -168,13 +390,15 @@ internal sealed class HexFrame
 
         statusBar.Color = none;
         statusBar.Glass = null;
-        statusBar.Hairline = false;
+        statusBar.Hairline = flush;
 
-        HexModeSwitch.Dress(modeToggle, skin);
-        return new HexFrameShape(square, flush, window, card);
+        HexModeSwitch.Dress(modeToggle, skin, glassy);
+        var shape = new HexFrameShape(square, flush, window, card);
+        Shape = shape;
+        return shape;
     }
 
     /// <summary>The line under the title bar set for the skin and what's going, see <see cref="HexHorizon"/>. Made over <paramref name="root"/> the first time.</summary>
-    public void UpdateHorizon(UIComponent root, UISkin skin, float under, float across, HexHorizonState state, float? progress) =>
-        (horizon ??= new HexHorizon(root)).Update(skin, under, across, state, progress);
+    public void UpdateHorizon(UIComponent root, UISkin skin, float under, float across, HexHorizonState state, float? progress, bool glassy = false) =>
+        (horizon ??= new HexHorizon(root)).Update(skin, under, across, state, progress, glassy);
 }

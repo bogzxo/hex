@@ -131,6 +131,33 @@ jobs:
         shell: pwsh
         run: |
           Copy-Item -LiteralPath publish/Hex.Setup -Destination publish/Hex/installer -Recurse
+      - name: Verify Windows ARM64 binaries
+        if: matrix.rid == 'win-arm64'
+        shell: pwsh
+        run: |
+          $root = 'publish/Hex'
+          foreach ($expected in @('Hex.exe', 'conpty.dll', 'arm64/OpenConsole.exe', 'ConPTY-LICENSE.txt', 'installer/Hex.Installer.exe')) {
+            if (!(Test-Path -LiteralPath (Join-Path $root $expected) -PathType Leaf)) { throw "Missing ARM64 file: $expected" }
+          }
+          $files = @(Get-ChildItem -LiteralPath $root -Recurse -File | Where-Object Extension -in '.dll', '.exe')
+          foreach ($file in $files) {
+            $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($file.FullName))
+            try {
+              $stream = $reader.BaseStream
+              if ($stream.Length -lt 64 -or $reader.ReadUInt16() -ne 0x5A4D) { throw "Invalid DOS header: $($file.FullName)" }
+              $stream.Position = 0x3C
+              $peOffset = $reader.ReadInt32()
+              if ($peOffset -lt 64 -or $peOffset -gt $stream.Length - 6) { throw "Invalid PE offset: $($file.FullName)" }
+              $stream.Position = $peOffset
+              if ($reader.ReadUInt32() -ne 0x00004550) { throw "Invalid PE signature: $($file.FullName)" }
+              $machine = $reader.ReadUInt16()
+              if ($machine -ne 0xAA64) { throw ('{0} has machine 0x{1:X4}, expected 0xAA64 (ARM64).' -f $file.FullName, $machine) }
+            } finally {
+              $reader.Dispose()
+            }
+          }
+          Write-Host "Verified $($files.Count) ARM64 PE files."
+
       - name: Zip
         if: runner.os == 'Windows'
         shell: pwsh

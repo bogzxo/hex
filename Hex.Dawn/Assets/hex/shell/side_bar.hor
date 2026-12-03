@@ -10,6 +10,7 @@ let left = compositor.stack({
     padding: vec(10, 10, 10, 10),
     spacing: 6,
     slide: "left",
+    slide_as_unit: true,
 });
 
 // The title of what the side bar is on, with a button at the far end that reads the files again from the disk
@@ -216,8 +217,6 @@ let side_tree = compositor.tree_view({
     parent: left,
     size: vec(280, 380),
     text_scale: 0.14,
-    // VS Code's 22 and a little, a few more rows than the skin's usual height in the same room
-    row_height: 24,
     radius: 6,
 });
 

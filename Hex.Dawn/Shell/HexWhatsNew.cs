@@ -44,7 +44,10 @@ internal sealed record HexNewsItem(string Text, string Go, string Icon, HexNewsP
 internal static class HexWhatsNew
 {
     // Built since the last release, in every build until a release takes them
-    private static readonly HexNewsItem[] unreleased = [];
+    private static readonly HexNewsItem[] unreleased =
+    [
+        new("appearance", "go_appearance", "color-mode", HexNewsPlace.Settings, EditorSettingsCatalog.LOOKS)
+    ];
 
     private static readonly Dictionary<string, HexNewsItem[]> releases = new(StringComparer.Ordinal)
     {

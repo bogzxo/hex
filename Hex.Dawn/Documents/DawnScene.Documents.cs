@@ -521,7 +521,7 @@ internal sealed partial class DawnScene
         if (document.Modified || document.CodeEdited || document.GenerateCode() != document.SavedCode)
         {
             HexDocument closing = document;
-            UIDialog.Show(chrome, Said("documents.unsaved_title"), Said("documents.unsaved_text", ("name", closing.Name)),
+            UIDialog.ShowSheet(chrome, Said("documents.unsaved_title"), Said("documents.unsaved_text", ("name", closing.Name)),
                 new DialogChoice(Said("documents.save"), () =>
                 {
                     Save();
@@ -677,6 +677,7 @@ internal sealed partial class DawnScene
         // A folder right under a file, the way they're opened one after the other, not down with the workspaces
         commands.Add("File/open", Said("welcome.open_folder"), () => explorer.AskFolder(explorer.OpenFolder), "Ctrl+Alt+O", "root-folder-opened", UIKeyUse.BoundWhileTyping);
         AddHostedCommands();
+        AddModuleContributions(ModuleCommandSlot.FileOpen);
         recentMenu = commands.AddMenu("File/open", Said("documents.open_recent"), "history");
         FillRecentMenu();
 

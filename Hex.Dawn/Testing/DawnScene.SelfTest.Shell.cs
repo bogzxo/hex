@@ -106,11 +106,11 @@ internal sealed partial class DawnScene
         test.Run(ShowExtensions);
         test.Wait();
         test.Check("shell: Extensions is lit while its window is up, the side's button isn't", () =>
-            layout.Get<Button>("act_extensions").Selected && !layout.Get<Button>("act_debug").Selected && SettingsWindow is not null);
-        test.Run(CloseSettings);
-        test.Wait();
+            extensionsWindow is not null && layout.Get<Button>("act_extensions").Selected && !layout.Get<Button>("act_debug").Selected);
+        test.Run(() => extensionsWindow?.Close());
+        test.WaitFor(() => extensionsWindow is null && !layout.Get<Button>("act_extensions").Selected, 2.0f);
         test.Check("shell: and once it's closed the side's button is lit again", () =>
-            !layout.Get<Button>("act_extensions").Selected && layout.Get<Button>("act_debug").Selected);
+            extensionsWindow is null && !layout.Get<Button>("act_extensions").Selected && layout.Get<Button>("act_debug").Selected);
 
         // The status bar's first item and the Dusk button kept off what's next to them
         test.Check("shell: the status bar's items are kept off its ends, and the title bar has room between the menus and Dusk", () =>

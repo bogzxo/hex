@@ -93,16 +93,19 @@ internal static class McpDiscovery
     /// The Hex for a folder, the one with that folder (or one it's inside) open, the nearest when there's more than one.
     /// Null when none has it open.
     /// </summary>
-    public static McpListing? For(string folder, IEnumerable<McpListing> listings)
+    public static McpListing? For(string? folder, IEnumerable<McpListing> listings)
     {
-        string wanted = Path.GetFullPath(folder).TrimEnd('\\', '/');
+        if (NormalizeFolder(folder) is not { } wanted)
+            return null;
+
         McpListing? best = null;
         int bestLength = -1;
         foreach (McpListing listing in listings)
         {
             foreach (string open in listing.Folders)
             {
-                string root = Path.GetFullPath(open).TrimEnd('\\', '/');
+                if (NormalizeFolder(open) is not { } root)
+                    continue;
                 if ((PlatformPaths.Same(root, wanted) || PlatformPaths.IsUnder(wanted, root)) && root.Length > bestLength)
                 {
                     best = listing;
@@ -112,6 +115,26 @@ internal static class McpDiscovery
         }
 
         return best;
+    }
+
+    internal static string? NormalizeFolder(string? folder)
+    {
+        if (string.IsNullOrWhiteSpace(folder))
+            return null;
+
+        try
+        {
+            string full = Path.GetFullPath(folder);
+            string trimmed = Path.TrimEndingDirectorySeparator(full);
+            // Windows can report a UNC share root without its final separator. Keep roots in canonical directory form.
+            return trimmed.Length == Path.GetPathRoot(full)?.Length && !Path.EndsInDirectorySeparator(trimmed)
+                ? trimmed + Path.DirectorySeparatorChar
+                : trimmed;
+        }
+        catch (Exception error) when (error is ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     private static McpListing? Read(string file)

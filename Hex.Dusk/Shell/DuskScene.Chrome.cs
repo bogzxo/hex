@@ -2,7 +2,6 @@ using System.Numerics;
 
 using Hex.Shell;
 
-using Horizon.Engine;
 using Horizon.UI;
 using Horizon.UI.Components;
 using Horizon.UI.Drawing;

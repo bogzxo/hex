@@ -1,4 +1,6 @@
+using Hex.Installation;
 using Horizon.Rendering;
+using Horizon.UI.Scripting;
 using Horizon.UI;
 using Horizon.UI.Components;
 using System.Numerics;
@@ -26,7 +28,7 @@ internal sealed partial class DawnScene
     /// <summary>Whether a step of Getting started is done, by the thing itself or by having been seen to from the list.</summary>
     private bool GettingDone(string step) => Marked(step) || step switch
     {
-        "look" => !string.Equals(settings.Look, HexSettings.USUAL_LOOK, StringComparison.Ordinal),
+        "look" => !string.Equals(settings.Preset, HexSettings.USUAL_LOOK, StringComparison.Ordinal),
         "size" => settings.InterfaceSize != 1.0f,
         "agents" => AgentSystems().Any(system => StateOf(system) != AgentStates.Missing),
         "vs_keys" => settings.VisualStudioKeysChosen,
@@ -34,6 +36,21 @@ internal sealed partial class DawnScene
         "servers" => ServersLeft() is (> 0, 0, false),
         _ => false
     };
+
+    partial void InitWindowsSystem()
+    {
+        if (!OperatingSystem.IsWindows() || options.SelfTest || Environment.ProcessPath is not { } exe)
+            return;
+
+        try
+        {
+            PlatformRegistration.ApplyPendingWindowsFileTypes(exe, WindowsSource.EditorFileTypes);
+        }
+        catch (Exception e)
+        {
+            Console.WriteLine($"[Hex] Open with registration couldn't be updated, {e.Message}");
+        }
+    }
 
     // Whether a step was seen to from the list, kept in the settings
     private bool Marked(string step) => settings.WelcomeDone.Split(',').Contains(step, StringComparer.Ordinal);
@@ -118,7 +135,11 @@ internal sealed partial class DawnScene
             });
         }
         if (folded)
+        {
+            if (!settings.WelcomeChecklistHidden)
+                AddDevDriveAdvice(list, width);
             return;
+        }
         list.Add(new Spacer { Size = new Vector2(width, 6) });
 
         for (int i = 0; i < steps.Length; i++)
@@ -141,6 +162,36 @@ internal sealed partial class DawnScene
                 OnLink = _ => OpenSettingAt("no_ai")
             });
         }
+        AddDevDriveAdvice(list, width);
+    }
+
+    private void AddDevDriveAdvice(StackPanel list, float width)
+    {
+        const string dismissal = "dev_drive";
+        if (Marked(dismissal) || explorer.workspace.Folders.FirstOrDefault() is not { } folder ||
+            HexDevDrive.Detect(folder) != DevDriveKind.Ntfs)
+            return;
+
+        list.Add(new Label
+        {
+            Text = Said("welcome.dev_drive"), TextScale = 0.135f, Dim = true, Wrap = true,
+            Size = new Vector2(width, 0), Align = Origin.Left, Anchor = Origin.Left, Pivot = Origin.Left
+        });
+        var actions = list.Add(new StackPanel { Direction = UIDirection.Horizontal, Spacing = 8 });
+        actions.Add(new Button
+        {
+            Label = Said("welcome.dev_drive_link"), Style = "button_flat", LabelScale = 0.135f,
+            Size = new Vector2(134, 28), OnPressed = () => OpenInBrowser("https://learn.microsoft.com/windows/dev-drive/")
+        });
+        actions.Add(new Button
+        {
+            Label = Said("welcome.dev_drive_dismiss"), Style = "button_flat", LabelScale = 0.135f,
+            Size = new Vector2(134, 28), OnPressed = () =>
+            {
+                MarkGettingDone(dismissal);
+                RefillGettingStarted();
+            }
+        });
     }
 
     // A step's row: its tick, its name over how it is now, and its switch or button at the right
@@ -148,7 +199,7 @@ internal sealed partial class DawnScene
     {
         (string? key, string said, UIComponent control) = step switch
         {
-            "look" => ("look", Said("welcome.getting_look_about", ("look", HexLooks.Current(settings, terminals.Settings.Theme)?.Name ?? settings.Look)),
+            "look" => ("look", Said("welcome.getting_look_about", ("look", HexPresets.Current(settings, terminals.Settings.ThemeChoice, OperatingSystem.IsWindows())?.Name ?? settings.Preset)),
                 GettingAction(step, done ? "change" : "pick", () => OpenSettingAt("look"))),
             "size" => ("interface_size", Said("welcome.getting_size_about", ("size", DescribeSize(compositor.Scale))),
                 GettingAction(step, "change", () => OpenSettingAt("interface_size"))),
@@ -227,23 +278,29 @@ internal sealed partial class DawnScene
     }
 
     // A step's button: the thing done and the step ticked off
-    private Button GettingAction(string step, string label, Action pressed) => new()
+    private Button GettingAction(string step, string label, Action pressed)
     {
-        Label = Said("welcome.getting_" + label),
-        Style = "button_flat",
-        LabelScale = 0.14f,
-        Size = new Vector2(84, 30),
-        Animated = false,
-        Anchor = Origin.TopLeft,
-        Pivot = Origin.TopLeft,
-        OnPressed = () =>
+        var button = WelcomeLink(Said("welcome.getting_" + label), () =>
         {
             // The servers' step is done by the servers being set up, not by a look at the window
             if (step != "servers")
                 MarkGettingDone(step);
             pressed();
             RefillGettingStarted();
-        }
+        });
+        button.LabelScale = 0.14f;
+        button.Size = new Vector2(84, 30);
+        return button;
+    }
+
+    private static Button WelcomeLink(string label, Action pressed) => new()
+    {
+        Label = label,
+        Style = "button_flat",
+        Animated = false,
+        Anchor = Origin.TopLeft,
+        Pivot = Origin.TopLeft,
+        OnPressed = pressed
     };
 
     // The agents there are to run, which are installed, in words

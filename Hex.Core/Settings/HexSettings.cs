@@ -3,6 +3,7 @@ using System.Globalization;
 using Horizon.HIDL;
 using Horizon.HIDL.Runtime;
 using Horizon.Logging;
+using Horizon.UI.Components;
 using Horizon.UI.Drawing;
 
 namespace Hex.Core;
@@ -22,9 +23,6 @@ internal sealed partial class HexSettings
 
     /// <summary>The grids there are to snap to, 0 being none.</summary>
     public static readonly float[] Grids = [0.0f, 2.0f, 4.0f, 8.0f, 16.0f];
-
-    /// <summary>Which skin the editor itself is drawn in (the flat one unless somebody fancies otherwise) and in which of its themes.</summary>
-    public string EditorSkin = USUAL_SKIN, EditorTheme = USUAL_THEME;
 
     /// <summary>
     /// What Hex comes in: the flat skin in Solstice for the editor and Solstice's own theme of Dusk for the terminal,
@@ -76,6 +74,9 @@ internal sealed partial class HexSettings
     /// <summary>Whether the editor starts with the layout that was worked on last.</summary>
     public bool ReopenLast;
 
+    /// <summary>Whether Dawn shows the release summary after an update.</summary>
+    public bool WhatsChangedOnUpdate = true;
+
     /// <summary>
     /// Persistent Process: closing the window puts the editor away and leaves Hex asleep with its graphics device and its
     /// window hidden, so starting it again makes the editor in a moment. File, Exit quits for real.
@@ -91,50 +92,28 @@ internal sealed partial class HexSettings
     /// </summary>
     public bool MacNativeMenu = true;
 
-    /// <summary>
-    /// Whether the editor follows the system's light or dark appearance (a Mac's) and its accent colour, see
-    /// HexAppearance. On by default on a Mac and off elsewhere (<see cref="ThemeFollowSystemDefault"/>), and a settings file
-    /// that was there before the key existed has it written as off once (<see cref="PinFollowSystem"/>), so what a person already
-    /// has is never changed under them. The theme picked stays <see cref="EditorTheme"/>, following only changes which one is shown.
-    /// </summary>
-    public bool ThemeFollowSystem = ThemeFollowSystemDefault(OperatingSystem.IsMacOS());
-
-    /// <summary>The default of following the system: on for a Mac, off anywhere else.</summary>
-    public static bool ThemeFollowSystemDefault(bool mac) => mac;
+    /// <summary>Whether this system follows its own appearance unless told otherwise: a Mac, and Windows 11 (build 22000 on).</summary>
+    public static bool FollowsSystemByDefault => OperatingSystem.IsMacOS() || OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22000);
 
     /// <summary>
-    /// Whether following the system has to be written as off into a settings file: on a Mac, for a file that is there, when
-    /// it was not decided before (<paramref name="decided"/>, a marker kept beside the file). A file that is not there is a new
-    /// install and keeps the default, and nothing anywhere else has a default to keep off.
+    /// Whether following the system has to be written as off into a settings file: on a system that follows by default,
+    /// for a file that is there, when it was not decided before (<paramref name="decided"/>, a marker kept beside the
+    /// file). A file that is not there is a new install and keeps the default, and nothing anywhere else has a default to
+    /// keep off.
     /// </summary>
-    public static bool ThemeFollowNeedsPin(bool mac, bool fileExists, bool decided) => mac && fileExists && !decided;
+    public static bool ThemeFollowNeedsPin(bool follows, bool fileExists, bool decided) => follows && fileExists && !decided;
 
-    /// <summary>
-    /// Once, before the settings are read: a Mac's settings file that existed before the key did gets it written as off, so
-    /// an install that was there stays as it was. Either way it is decided then, and a marker beside the file says so, since a
-    /// file that keeps only what differs from the defaults can't (a fresh install's has no key either).
-    /// </summary>
-    public static void PinFollowSystem(string path, string? old = null)
+    private static void WriteAppearanceMarker(string path)
     {
         string marker = path + ".appearance";
         try
         {
-            bool mac = OperatingSystem.IsMacOS();
-            if (!mac || File.Exists(marker))
-                return;
-
-            if (ThemeFollowNeedsPin(mac, File.Exists(path) || old is not null && File.Exists(old), File.Exists(marker)))
-            {
-                var pinned = new HexSettings(path, old) { ThemeFollowSystem = false };
-                if (pinned.Save() is not null)
-                    return;
-            }
-
-            File.WriteAllText(marker, "decided\n");
+            if (!File.Exists(marker))
+                File.WriteAllText(marker, "decided\n");
         }
         catch (Exception e)
         {
-            Log.Warning($"[Hex] couldn't keep the appearance as it was for {path}: {e.Message}");
+            Log.Warning($"[Hex] couldn't record the appearance for {path}: {e.Message}");
         }
     }
 
@@ -166,12 +145,6 @@ internal sealed partial class HexSettings
     public float WrapFlow = Horizon.UI.Components.CodeEditor.FLOW_RATE;
 
     /// <summary>
-    /// The effects, none, subtle (the lights, and a burst of sparks on a save when the sparks are on) or all (sparks as it
-    /// types too), see DawnScene.Effects. The glass and the caret's glide have switches of their own and don't wait on it.
-    /// </summary>
-    public string Effects = "none";
-
-    /// <summary>
     /// How many pixels Hex is drawn with, the engine's render scale (WindowManager.Scaling). auto lets the screen decide
     /// (a dense tablet draws fewer), native is a pixel for every pixel, manual is <see cref="RenderScalePercent"/> of
     /// them. The UI stays at the window's own pixels unless <see cref="RenderComposition"/> says whole_frame, and as Hex
@@ -188,29 +161,90 @@ internal sealed partial class HexSettings
     /// <summary>The share of each side drawn with a manual render scale, 25 to 100, and how hard CAS sharpens, 0 to 1.</summary>
     public float RenderScalePercent = 75.0f, RenderSharpness = 0.0f;
 
+    /// <summary>The least and most <see cref="HdrHeadroomCap"/> goes to.</summary>
+    public const float LEAST_HDR_HEADROOM_CAP = 1.0f, MOST_HDR_HEADROOM_CAP = 4.0f;
+
+    /// <summary>Maximum specular/accent luminance headroom multiplier above SDR white (1.0x to 4.0x).</summary>
+    public float HdrHeadroomCap = 2.5f;
+
     /// <summary>
-    /// Whether the effects that are on throw sparks, whether the caret glides, and whether the dialogs, menus, palette and
-    /// side panels sit over a blur of what is behind them. New settings start in the Flat look; saved choices are read below.
+    /// Which haptic pulses a trackpad gives: none, the snaps and detents (a split grip reaching its centre, a guide lining up),
+    /// or every one. The engine's PlatformHaptics.Policy follows it.
     /// </summary>
-    public bool EffectSparks, EffectMotion, EffectGlass;
+    public string Haptics = "snaps";
+
+    /// <summary>Allowed values for <see cref="Haptics"/>.</summary>
+    public static readonly string[] HapticsChoices = ["off", "snaps", "all"];
+
+    /// <summary>The engine's haptic policy for a <see cref="Haptics"/> value, the snaps for anything it doesn't know.</summary>
+    public static Horizon.Platform.HapticPolicy HapticPolicyOf(string value) => value switch
+    {
+        "off" => Horizon.Platform.HapticPolicy.Off,
+        "all" => Horizon.Platform.HapticPolicy.All,
+        _ => Horizon.Platform.HapticPolicy.Snaps
+    };
+
+    /// <summary>The most frames a second Hex draws: as many as the display shows, or held to 60 or 30.</summary>
+    public string FrameRate = "display";
+
+    /// <summary>Allowed values for <see cref="FrameRate"/>.</summary>
+    public static readonly string[] FrameRates = ["display", "60", "30"];
+
+    /// <summary>Whether a task or build finishing while Hex isn't the app in front posts a system notification.</summary>
+    public bool NotifyTaskFinished = true;
+
+    /// <summary>Whether an agent finishing or failing while Hex isn't the app in front posts a system notification.</summary>
+    public bool NotifyAgentFinished = true;
+
+    /// <summary>Whether the terminal under the editor comes up when an agent runs a command in it. Off, agents' commands run out of sight.</summary>
+    public bool AgentsRevealTerminal;
+
+    /// <summary>Whether approving a Link pairing that grants more than viewing asks for Touch ID or Windows Hello first, where there is one.</summary>
+    public bool LinkPairBiometrics = true;
+
+    /// <summary>On a Mac, whether a trackpad's flick keeps scrolling by the system's own momentum rather than Hex's glide.</summary>
+    public bool MacSystemMomentum = true;
+
+    /// <summary>Whether spelling is checked by the system's own spell checker where there is one, rather than Hex's word list.</summary>
+    public bool SpellingSystem = true;
+
+    /// <summary>On Windows, whether the taskbar button shows the progress of a running task or build.</summary>
+    public bool TaskbarProgress = true;
+
+    /// <summary>
+    /// Whether a key is one of the native work's settings above, which the settings window and MCP read and set through
+    /// their rows (<see cref="ValueOf"/>, <see cref="TryApply"/>) rather than a case of their own each.
+    /// </summary>
+    public static bool IsNativeKey(string key) => Array.IndexOf(NativeKeys, key) >= 0;
+
+    private static readonly string[] NativeKeys = [.. NativeRows.Select(row => row.Key)];
+
+    // The settings of the native work on a Mac and on Windows, declared here up front so the packages that read them
+    // share one file of settings (docs/macos-native-plan-2.md, docs/windows-native-plan.md)
+    private static HexSettingRow[] NativeRows =>
+    [
+        Choice("haptics", settings => settings.Haptics, (settings, value) => settings.Haptics = value, HapticsChoices),
+        Choice("frame_rate", settings => settings.FrameRate, (settings, value) => settings.FrameRate = value, FrameRates),
+        Flag("notify_task_finished", settings => settings.NotifyTaskFinished, (settings, value) => settings.NotifyTaskFinished = value),
+        Flag("notify_agent_finished", settings => settings.NotifyAgentFinished, (settings, value) => settings.NotifyAgentFinished = value),
+        Flag("agents_reveal_terminal", settings => settings.AgentsRevealTerminal, (settings, value) => settings.AgentsRevealTerminal = value),
+        Flag("link_pair_biometrics", settings => settings.LinkPairBiometrics, (settings, value) => settings.LinkPairBiometrics = value),
+        Flag(MAC_SYSTEM_MOMENTUM, settings => settings.MacSystemMomentum, (settings, value) => settings.MacSystemMomentum = value),
+        Flag("spelling_system", settings => settings.SpellingSystem, (settings, value) => settings.SpellingSystem = value),
+        Flag("taskbar_progress", settings => settings.TaskbarProgress, (settings, value) => settings.TaskbarProgress = value)
+    ];
+
+    /// <summary>Whether saving throws a shower of sparks when decorative effects are on.</summary>
+    public bool EffectSparks;
 
     /// <summary>The effects of light, a glow under the caret, a spotlight under the pointer, rings off clicks, embers behind the pointer.</summary>
     public bool EffectCaretGlow, EffectSpotlight, EffectRipples, EffectTrail;
 
-    /// <summary>The look picked last in the settings by its name (one of Hex's three or one of the user's), empty for none.</summary>
-    public string Look = USUAL_LOOK;
-
-    /// <summary>
-    /// The looks the user saved, in the order they were made, each the visual settings it sets by their keys in this section
-    /// (and terminal_theme for Dusk's). Hex.Shell's HexLooks is what reads and applies them.
-    /// </summary>
-    public readonly List<(string Name, Dictionary<string, IRuntimeValue> Values)> Looks = [];
-
     /// <summary>How thick the glass is, the popups' as they are and the sides' worked out of them (the engine's UIGlass.Clear to begin with, Hex.Shell's HexGlass draws it).</summary>
     public float GlassBlur = UIGlass.Clear.Blur, GlassClarity = UIGlass.Clear.Clarity, GlassBend = UIGlass.Clear.Bend;
 
-    /// <summary>How quickly the UI moves (UICompositor.AnimationSpeed), 0 for no motion, and how long the caret glides for.</summary>
-    public float UiAnimation = 1.0f, CaretGlide;
+    /// <summary>How long the caret glides, in seconds. Zero makes it jump immediately.</summary>
+    public float CaretGlide;
 
     /// <summary>
     /// Whether what a hand does gets to the screen as soon as it can (the engine's WindowManager.LowLatency): the newest
@@ -351,22 +385,6 @@ internal sealed partial class HexSettings
 
     /// <summary>Absolute local workspace roots that opt out of Link's default operating system file exclusions.</summary>
     public string[] LinkSystemFileFolders = [];
-
-    /// <summary>
-    /// Optional feature modules that can be switched off in Settings or omitted during installation. User-only, never
-    /// workspace-scoped. See <see cref="Hex.Core.Modules.HexModules"/>.
-    /// </summary>
-    public bool ModuleLink = true, ModuleLocalAi = true, ModuleAgentic = true, ModuleNotebooks = true, ModuleDesigner = true;
-
-    /// <summary>Syncs the optional module settings into <see cref="Hex.Core.Modules.HexModules"/>.</summary>
-    public void ApplyModules()
-    {
-        Modules.HexModules.SetEnabled(Modules.HexModuleId.Link, ModuleLink);
-        Modules.HexModules.SetEnabled(Modules.HexModuleId.LocalAi, ModuleLocalAi);
-        Modules.HexModules.SetEnabled(Modules.HexModuleId.Agentic, ModuleAgentic);
-        Modules.HexModules.SetEnabled(Modules.HexModuleId.Notebooks, ModuleNotebooks);
-        Modules.HexModules.SetEnabled(Modules.HexModuleId.Designer, ModuleDesigner);
-    }
 
     /// <summary>
     /// Whether Hex is without its agents, No AI. Agentic, the Agents panel, the chats and the extensions that are agent
@@ -569,9 +587,45 @@ internal sealed partial class HexSettings
 
     private readonly string? path;
 
+    private const string MAC_SYSTEM_MOMENTUM = "macos_system_momentum";
+    private sealed record StartupRead(string Path, string? Old, DateTime Written, DateTime OldWritten,
+        Dictionary<string, IRuntimeValue>? Sections, Dictionary<string, IRuntimeValue>? Values);
+    private static StartupRead? startupRead;
+
+    /// <summary>Reads the user setting before SDL starts and passes the parsed settings to the first settings load.</summary>
+    public static bool PrepareMacSystemMomentum()
+    {
+        string path = Horizon.UI.Components.TerminalFiles.Settings();
+        string old = Path.Combine(HexHost.ProgramFolder, FILE);
+        try
+        {
+            DateTime written = File.GetLastWriteTimeUtc(path);
+            DateTime oldWritten = File.GetLastWriteTimeUtc(old);
+            var sections = Horizon.UI.Components.SettingsSections.Read(path);
+            var values = ReadEditorSection(sections, old);
+            startupRead = new StartupRead(path, old, written, oldWritten, sections, values);
+            return values is null || Flag(values, MAC_SYSTEM_MOMENTUM, true);
+        }
+        catch (Exception e)
+        {
+            Log.Warning($"[Hex] Could not read the macOS momentum setting: {e.Message}");
+            return true;
+        }
+    }
+
+    private static Dictionary<string, IRuntimeValue>? ReadEditorSection(Dictionary<string, IRuntimeValue>? all, string? old)
+    {
+        if (all is not null && all.ContainsKey(Horizon.UI.Components.SettingsSections.EDITOR))
+            return Horizon.UI.Components.SettingsSections.Section(all, Horizon.UI.Components.SettingsSections.EDITOR);
+        return old is not null && File.Exists(old)
+            ? SettingsSections.ReadText(SettingsSections.ReadFileText(old))
+            : null;
+    }
+
     /// <param name="path">Where it is kept, null for settings that are never read or written (the editor testing itself).</param>
     /// <param name="old">The file the editor's settings were in before they were a section of Hex's one, read when the section isn't there yet.</param>
-    public HexSettings(string? path, string? old = null)
+    /// <param name="pinAppearance">Whether to preserve the mode of an existing install or record a fresh install's default.</param>
+    public HexSettings(string? path, string? old = null, bool pinAppearance = false)
     {
         this.path = path;
         if (path is null)
@@ -580,22 +634,33 @@ internal sealed partial class HexSettings
         try
         {
             // The editor's section of Hex's settings file, the extensions' beside it, or the old file of its own
-            Dictionary<string, IRuntimeValue> values;
-            Dictionary<string, IRuntimeValue>? byExtension = null;
-            var all = Horizon.UI.Components.SettingsSections.Read(path);
-            if (all is not null && all.ContainsKey(Horizon.UI.Components.SettingsSections.EDITOR))
+            Dictionary<string, IRuntimeValue>? all, values;
+            if (startupRead is { } prepared && prepared.Path == path && (old is null || prepared.Old == old) &&
+                ReferenceEquals(Interlocked.CompareExchange(ref startupRead, null, prepared), prepared) &&
+                File.GetLastWriteTimeUtc(path) == prepared.Written &&
+                (old is null || File.GetLastWriteTimeUtc(old) == prepared.OldWritten))
             {
-                values = Horizon.UI.Components.SettingsSections.Section(all, Horizon.UI.Components.SettingsSections.EDITOR);
-                byExtension = Horizon.UI.Components.SettingsSections.Section(all, Horizon.UI.Components.SettingsSections.EXTENSIONS);
-            }
-            else if (old is not null && File.Exists(old))
-            {
-                values = Horizon.UI.Components.SettingsSections.ReadText(File.ReadAllText(old));
+                all = prepared.Sections;
+                values = old is null && prepared.Old is not null ? ReadEditorSection(all, null) : prepared.Values;
             }
             else
             {
+                all = Horizon.UI.Components.SettingsSections.Read(path);
+                values = ReadEditorSection(all, old);
+            }
+            if (values is null && all is null)
+            {
+                if (pinAppearance && FollowsSystemByDefault && !File.Exists(path) && (old is null || !File.Exists(old)))
+                    WriteAppearanceMarker(path);
                 return;
             }
+
+            values ??= new Dictionary<string, IRuntimeValue>(StringComparer.Ordinal);
+            UpgradeAppearance(path, old, all, values, pinAppearance);
+
+            var byExtension = all is not null && all.ContainsKey(Horizon.UI.Components.SettingsSections.EDITOR)
+                ? Horizon.UI.Components.SettingsSections.Section(all, Horizon.UI.Components.SettingsSections.EXTENSIONS)
+                : null;
 
             userValues = new Dictionary<string, IRuntimeValue>(values, StringComparer.Ordinal);
             Apply(values);
@@ -615,6 +680,10 @@ internal sealed partial class HexSettings
         catch (Exception e)
         {
             Log.Warning($"[Hex] {path} makes no sense and is left alone, the editor comes up as it is made: {e.Message}");
+        }
+        finally
+        {
+            PublishAppearance(old);
         }
     }
 
@@ -726,43 +795,45 @@ internal sealed partial class HexSettings
     }
 
     /// <summary>Writes the settings to their file. Says what went wrong if they couldn't be, null if they could.</summary>
-    public string? Save()
-    {
-        string? text = Compose();
-        return text is null ? null : Write(text);
-    }
+    public string? Save() => path is null ? null : WriteSections(SectionsForWrite()).Problem;
 
     /// <summary>Where the settings are kept, null for settings that are never written.</summary>
     public string? FilePath => path;
 
     private static readonly object WriteLock = new();
 
-    /// <summary>
-    /// Writes what <see cref="Compose"/> made, the part of a save that waits on the disk, safe on a thread of its own (one
-    /// write at a time). Says what went wrong, null when it went well.
-    /// </summary>
-    public string? Write(string text)
+    // Merge sections and publish on one disk turn. The file text is only returned after a successful publication.
+    internal (string? Text, string? Problem) WriteSections((string Name, HIDLObject Section)[] sections)
     {
         if (path is null)
-            return null;
+            return (null, null);
 
         try
         {
             lock (WriteLock)
-                DocumentFile.Write(path, text, new System.Text.UTF8Encoding(false));
-            return null;
+            {
+                string text = SettingsSections.Write(path, sections);
+                PublishSettings(path, text);
+                return (text, null);
+            }
         }
         catch (Exception e)
         {
-            return $"couldn't keep the settings for next time: {e.Message}";
+            return (null, $"couldn't keep the settings for next time: {e.Message}");
         }
     }
 
-    /// <summary>The text of the settings file as these settings would write it now, null for settings that are never written. Reads the settings, so on the thread that changes them.</summary>
-    public string? Compose()
+    private void PublishSettings(string file, string text)
     {
-        if (path is null)
-            return null;
+        if (appearanceBackupSource is { } source)
+            BackupAppearance(file, source);
+        DocumentFile.WriteWithRetry(file, text, new System.Text.UTF8Encoding(false));
+        appearanceBackupSource = null;
+    }
+
+    // Snapshot the owned sections on the settings thread. Reading and retaining the terminal section belongs to the disk write.
+    internal (string Name, HIDLObject Section)[] SectionsForWrite()
+    {
 
         var extensions = new HIDLObject();
         foreach (string id in ExtensionSettings.Where(told => told.Value.Count > 0).Select(told => told.Key).Order(StringComparer.OrdinalIgnoreCase))
@@ -776,6 +847,8 @@ internal sealed partial class HexSettings
         // Only values that differ from their default. A setting the workspace overrides is written with the user value,
         // the workspace value never ends up in here
         var settings = new HIDLObject();
+        if (appearanceVersion is { } version)
+            settings.Add(AppearanceMigration.VersionKey, version);
         foreach (var (key, value) in EditorValues())
         {
             // The languages files were set to by hand are a folder's, never the user's
@@ -783,7 +856,7 @@ internal sealed partial class HexSettings
                 continue;
 
             IRuntimeValue? own = WorkspaceValues.ContainsKey(key) ? userValues.GetValueOrDefault(key) : value;
-            if (own is not null && !IsUsual(key, own))
+            if (own is not null && (!IsUsual(key, own) || (key == "theme_mode" && userValues.ContainsKey(key))))
                 settings.Add(key, own);
         }
 
@@ -796,16 +869,16 @@ internal sealed partial class HexSettings
                 settings.Add(key, value);
         }
 
-        // the editor's and the extensions' sections of Hex's one settings file, the terminal's kept as it is
-        return Horizon.UI.Components.SettingsSections.Write(path, (Horizon.UI.Components.SettingsSections.EDITOR, settings),
-            (Horizon.UI.Components.SettingsSections.EXTENSIONS, extensions));
+        return [(SettingsSections.EDITOR, settings), (SettingsSections.EXTENSIONS, extensions)];
     }
 
     /// <summary>Every one of the editor's settings as it is now by its key, in the order the file has them.</summary>
-    public Dictionary<string, IRuntimeValue> EditorValues()
+    public Dictionary<string, IRuntimeValue> EditorValues() => EditorValues(Rows);
+
+    private Dictionary<string, IRuntimeValue> EditorValues(HexSettingRow[] rows)
     {
         var written = new HIDLObject();
-        foreach (HexSettingRow row in Rows)
+        foreach (HexSettingRow row in rows)
             row.Write(this, written);
         return written.ToValue().Properties;
     }

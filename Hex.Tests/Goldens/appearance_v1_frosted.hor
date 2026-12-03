@@ -1,0 +1,3 @@
+let settings = {
+  editor: { look: "Frosted Glass", effect_glass: true, glass_blur: 40, glass_clarity: 0.38, glass_bend: 0 },
+};

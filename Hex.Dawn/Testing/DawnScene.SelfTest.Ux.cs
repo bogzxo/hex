@@ -11,7 +11,8 @@ internal sealed partial class DawnScene
     /// <summary>
     /// A big screen at 200% still leaves the editor wider than the widths its layout changes at (the tabs stacking, the find
     /// bar going compact), so a test that is about those drags the sides out to where the middle is narrow, as a small
-    /// window's would be, and puts them back after (on false). A room under 1000 units is narrow already.
+    /// window's would be, and puts them back after (on false). A layout whose center is already below <see cref="TAB_STACK_WIDTH"/>
+    /// is narrow already.
     /// </summary>
     /// <param name="room">The window's width in the units it is laid out in at the interface size the test is at.</param>
     private void NarrowEditor(bool on, float room)
@@ -22,17 +23,17 @@ internal sealed partial class DawnScene
                 return;
 
             sidesBeforeNarrowing = null;
-            right.Show(before.RightShown, instantly: true);
+            ShowRightPanel(before.RightShown, instantly: true);
             settings.LeftWidth = before.Left;
             settings.RightWidth = before.Right;
             return;
         }
 
-        if (room < 1000.0f || sidesBeforeNarrowing is not null)
+        if (ColumnWidths(room).Center < TAB_STACK_WIDTH || sidesBeforeNarrowing is not null)
             return;
 
         sidesBeforeNarrowing = (settings.LeftWidth, settings.RightWidth, right.Shown);
-        right.Show(true, instantly: true);
+        ShowRightPanel(true, instantly: true);
         settings.LeftWidth = MathF.Floor(room * 0.36f);
         settings.RightWidth = MAX_SIDE;
     }
@@ -40,6 +41,8 @@ internal sealed partial class DawnScene
     private void TestUx(HexPointerScript test)
     {
         OnCode(test, dataFile);
+        // The sides dragged at 150%, the one across them held still every frame (DawnScene.SelfTest.SideDrag)
+        TestSideDrag(test);
         float scale = compositor.Scale;
         float keptLeft = settings.LeftWidth;
         float keptRight = settings.RightWidth;
@@ -54,9 +57,17 @@ internal sealed partial class DawnScene
             keptLeft = settings.LeftWidth;
             keptRight = settings.RightWidth;
         }
+        test.Check("ux: native text inspection is palette-only in the Developer submenu and enabled on macOS", () =>
+        {
+            var help = menu.Menus.Single(bar => bar.Title == "Help");
+            var developer = help.Items.Single(item => item.Label == Said("menus.developer")).Submenu!;
+            var inspect = developer.Items.SingleOrDefault(item => item.Label == "Inspect Native Text Input");
+            return inspect is { PaletteOnly: true, Listed: false }
+                && commands.CanPick(inspect) == OperatingSystem.IsMacOS();
+        });
         test.Check("ux: panel navigation is aligned left", () => bottom.HeaderAlign == Origin.Left);
         test.Check("ux: mode switch sits immediately beside the window controls", () =>
-            modeToggle.Parent is { } modes && MathF.Abs(modes.Bounds.Max.X - ((TitleBar)top).ButtonBounds(0).Min.X) < 1);
+            modeToggle.Parent is { Bounds.IsEmpty: false } modes && MathF.Abs(modes.Bounds.Max.X - ((TitleBar)top).ContentRight) < 1);
         test.Run(() => { sideTree.Focus(); LetGo(); OnReturned(); });
         test.Check("ux: returning from the other mode restores the sidebar's input", () => compositor.Focus == sideTree);
         test.Run(() =>

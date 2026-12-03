@@ -182,10 +182,11 @@ internal sealed partial class DawnScene : IDocuments, IWorkspace, INotices, IWor
     void INotices.Note(string text, bool error) => Note(text, error);
     UINotification INotices.Notify(string message, bool error, params (string Label, Action Pressed)[] actions) => Notify(message, error, actions);
 
+    // What work does when it's done is done as whoever started it, an agent's tests ending in a broken build stay quiet
     WorkItem IWork.Start(string key, string title, Func<WorkContext, Task> what, Action<WorkItem>? done, bool seen, bool cancellable) =>
-        StartWork(key, title, what, done, seen, cancellable);
+        StartWork(key, title, what, HexPanelReveal.Keep(done), seen, cancellable);
     WorkItem IWork.Start(string key, string title, Action<WorkContext> what, Action<WorkItem>? done, bool seen, bool cancellable) =>
-        StartWork(key, title, what, done, seen, cancellable);
+        StartWork(key, title, what, HexPanelReveal.Keep(done), seen, cancellable);
     void IWork.Renew(WorkItem item) => RenewWork(item);
     WorkItem? IWork.Find(string key) => work.Find(key);
 
@@ -304,13 +305,22 @@ internal sealed partial class DawnScene : IDocuments, IWorkspace, INotices, IWor
         // typed next (Ctrl+G and a line) went to the shell. A list of the side does too, Run All from the Test Explorer
         // left the keyboard in the tests' terminal
         UIComponent? had = compositor.Focus;
+
+        // What it ends in is done as whoever ran it, a task an agent ran that fails doesn't bring the problems up either
+        finished = HexPanelReveal.Keep(finished);
         try
         {
             StartInTab(key, title, folder, commandLine, finished, shell);
         }
         finally
         {
-            if (had is CodeEditor { Module: not null } or TreeView { Module: not null, Visible: true })
+            // An agent's run leaves the keyboard wherever it was, whatever that is
+            if (HexPanelReveal.Quiet)
+            {
+                if (compositor.Focus != had)
+                    compositor.Focus = had;
+            }
+            else if (had is CodeEditor { Module: not null } or TreeView { Module: not null, Visible: true })
                 had.Focus();
         }
     }
@@ -321,10 +331,17 @@ internal sealed partial class DawnScene : IDocuments, IWorkspace, INotices, IWor
         string line = commandLine + "\r";
 
         TerminalTab? tab = terminalPanel.Tabs.FirstOrDefault(open => open.Tag is string was && was == key);
+        if (finished is not null && PrepareTerminalTask(tab, key, title, folder, commandLine, finished, shell))
+            return;
+
         if (tab?.Views.FirstOrDefault() is { IsRunning: true } view)
         {
-            terminalPanel.Select(tab);
-            terminalPanel.FocusPane(view);
+            // An agent's goes on in its tab behind the one that's up
+            if (!HexPanelReveal.Quiet)
+            {
+                terminalPanel.Select(tab);
+                terminalPanel.FocusPane(view);
+            }
             view.Send(line);
             WatchTask(view, finished);
             return;
@@ -332,7 +349,7 @@ internal sealed partial class DawnScene : IDocuments, IWorkspace, INotices, IWor
 
         if (tab is not null)
             terminalPanel.CloseTab(tab);
-        tab = terminalPanel.NewTab((shell is { Length: > 0 } ? terminals.ProfileCalled(shell) : null) ?? terminals.UsualProfile, folder);
+        tab = OpenTerminalTab((shell is { Length: > 0 } ? terminals.ProfileCalled(shell) : null) ?? terminals.UsualProfile, folder);
         tab.Tag = key;
         tab.Renamed = title;
         if (tab.Views.FirstOrDefault() is { } made)
@@ -364,7 +381,7 @@ internal sealed partial class DawnScene : IDocuments, IWorkspace, INotices, IWor
 
     void IPanels.ShowSide(HexSide side)
     {
-        left.Show(true);
+        ShowLeftPanel(true);
         Side = side;
 
         // Debugging shows its side as it stops at a breakpoint, the keyboard stays in the code for that

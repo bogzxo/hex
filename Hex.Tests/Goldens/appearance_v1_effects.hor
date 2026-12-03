@@ -1,0 +1,3 @@
+let settings = {
+  editor: { effects: "all", effect_sparks: true, effect_caret_glow: true, effect_spotlight: true, effect_ripples: true, effect_trail: true },
+};

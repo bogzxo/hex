@@ -35,20 +35,25 @@ internal sealed partial class DawnScene
         });
     }
 
-    private void AddNotebookCommands()
+    private sealed class NotebookModuleContribution(DawnScene scene) : IDawnModuleContribution
     {
-        commands.Add("File/new/make", Said("notebook.new"), NewNotebook, icon: "notebook");
-        commands.ShowMenuWhen("Notebook", () => NotebookShown);
-        commands.DeclareSubmenu("Notebook/kernel", "kernel", Said("notebook.pick_kernel_title"), "server-process", "run", "pick");
+        public void Register(DawnModuleUi ui) => scene.AddNotebookCommands(ui);
+    }
+
+    private void AddNotebookCommands(DawnModuleUi ui)
+    {
+        ui.Command("File/new/make", Said("notebook.new"), NewNotebook, icon: "notebook");
+        ui.ShowMenuWhen("Notebook", () => NotebookShown);
+        ui.DeclareSubmenu("Notebook/kernel", "kernel", Said("notebook.pick_kernel_title"), "server-process", "run", "pick");
 
         void Add(string where, string label, Action<HexNotebook> picked, string key = "", string icon = "", UIKeyUse use = UIKeyUse.Bound, Func<HexNotebook, bool>? can = null)
         {
-            var item = commands.Add(where, Said(label), () =>
+            ui.Command(where, Said(label), () =>
             {
                 if (HasNotebook)
                     picked(notebookShown!);
-            }, key, icon, key.Length > 0 ? use : UIKeyUse.Shown);
-            item.IsEnabled = () => HasNotebook && (can?.Invoke(notebookShown!) ?? true);
+            }, key, icon, key.Length > 0 ? use : UIKeyUse.Shown,
+                enabled: () => HasNotebook && (can?.Invoke(notebookShown!) ?? true));
         }
 
         bool Picked(HexNotebook notebook) => notebook.Cell is not null;
@@ -87,13 +92,13 @@ internal sealed partial class DawnScene
 
         // Keys out of a cell that aren't in the menu, typing into it and going up and down
         Add("Notebook/cells", "notebook.edit_cell", notebook => EditCell(notebook, notebook.Selected), "Enter", "edit", can: notebook => !notebook.Editing && Picked(notebook));
-        commands.Bind(Key.Up, () => StepCell(-1));
-        commands.Bind(Key.Down, () => StepCell(1));
-        commands.Bind(Key.K, () => StepCell(-1));
-        commands.Bind(Key.J, () => StepCell(1));
+        ui.Bind(Key.Up, () => StepCell(-1));
+        ui.Bind(Key.Down, () => StepCell(1));
+        ui.Bind(Key.K, () => StepCell(-1));
+        ui.Bind(Key.J, () => StepCell(1));
 
         // Z out of a cell undoes, a cell taken out with D D put back, Jupyter's undo of a cell's deletion
-        commands.Bind(Key.Z, () =>
+        ui.Bind(Key.Z, () =>
         {
             if (HasNotebook && !notebookShown!.Editing)
                 Undo();

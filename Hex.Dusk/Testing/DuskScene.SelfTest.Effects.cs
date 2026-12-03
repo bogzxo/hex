@@ -15,8 +15,8 @@ internal sealed partial class DuskScene
 
         test.Run(() =>
         {
-            effects = "all";
-            effectSparks = effectGlass = true;
+            shared.DecorativeEffects = shared.EffectTypingSparks = shared.EffectSparks = true;
+            shared.Material = "glass";
             ApplyEffects();
         });
         test.Check("effects: on, the popups sit on glass", () => compositor.PopupGlass is not null);
@@ -67,8 +67,8 @@ internal sealed partial class DuskScene
 
         test.Run(() =>
         {
-            effects = "none";
-            effectGlass = false;
+            shared.DecorativeEffects = shared.EffectTypingSparks = false;
+            shared.Material = "solid";
             ApplyEffects();
         });
         test.Wait();

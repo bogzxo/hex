@@ -32,6 +32,7 @@ internal sealed partial class DawnScene
     /// <summary>A task ended, the line goes red for a moment when it ended badly.</summary>
     private void NoteTaskEnded(int code)
     {
+        NoteFinishedTask(code);
         if (code != 0)
             NoteWorkFailed();
     }
@@ -79,7 +80,7 @@ internal sealed partial class DawnScene
                 horizonAgentFailedUntil = 0;
             HexHorizonState said = working ? HexHorizonState.Running
                 : System.Environment.TickCount64 < Volatile.Read(ref horizonAgentFailedUntil) ? HexHorizonState.Failed : HexHorizonState.Idle;
-            frame.UpdateHorizon(chrome.Root, skin, top.Bounds.Height, chrome.Root.Bounds.Width, said, null);
+            frame.UpdateHorizon(chrome.Root, skin, top.Bounds.Height, chrome.Root.Bounds.Width, said, null, Glassy);
             return;
         }
 
@@ -106,6 +107,6 @@ internal sealed partial class DawnScene
         // As far as whatever knows how far it is has got, a task in a terminal never does. With none that knows the line
         // is full and fainter, something is going and that's all that can be said
         float? progress = running ? work.NewestActive(measuredWork)?.Progress : null;
-        frame.UpdateHorizon(chrome.Root, skin, top.Bounds.Height, chrome.Root.Bounds.Width, state, progress);
+        frame.UpdateHorizon(chrome.Root, skin, top.Bounds.Height, chrome.Root.Bounds.Width, state, progress, Glassy);
     }
 }

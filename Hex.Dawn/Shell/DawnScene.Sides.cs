@@ -28,30 +28,72 @@ internal sealed partial class DawnScene
     // The sizes the layout gives the panels, which is what resetting them goes back to
     private float usualLeft, usualRight, usualLayers;
 
+    // How wide each side was last laid out while it wasn't being dragged, what it's kept at while the other is
+    private float heldLeft, heldRight;
+
+    // For the self test, every tick as the sides are fitted (and Agentic's columns), what the last layout came to read
+    private Action? fitProbe;
+
     private static float PreferredSide(float saved, float usual) => Math.Clamp(saved > 0 ? saved : usual, MIN_SIDE, MAX_SIDE);
 
     // Fit the sides for this frame. Their saved widths are what they go back to when the window has room again.
     private (float Left, float Center, float Right) ColumnWidths(float width)
     {
         float leftAmount = left.SlideAmount, rightAmount = right.SlideAmount;
-        float visible = leftAmount + rightAmount;
-        float available = MathF.Max(0, width - root.Padding.Total.X - activity.Bounds.Width - center.Padding.Total.X
-            - left.Padding.Total.X * leftAmount - right.Padding.Total.X * rightAmount);
+        float available = width - root.Padding.Total.X - body.Padding.Total.X - activity.Bounds.Width - center.Padding.Total.X
+            - right.Padding.Total.X * rightAmount;
+        float leftPadding = left.Padding.Total.X;
+        float preferredLeft = PreferredSide(settings.LeftWidth, usualLeft);
+        float preferredRight = PreferredSide(settings.RightWidth, usualRight);
+        bool resizeLeft = SideIsResizing(leftGrips), resizeRight = SideIsResizing(rightGrips);
 
-        // One open side leaves more room for the document. Opening the other shares that room as it slides in.
-        float oneSideCenter = Math.Clamp(available * 0.65f, MIN_CENTER, 390);
-        float targetCenter = float.Lerp(oneSideCenter, MIN_CENTER, MathF.Min(leftAmount, rightAmount));
-        float reserve = Math.Clamp(available - MIN_SIDE * visible, MIN_CENTER, targetCenter);
-        float sideBudget = MathF.Max(0, available - reserve);
-        float least = visible > 0 ? Math.Clamp(sideBudget / visible, MIN_SIDE * 0.5f, MIN_SIDE) : MIN_SIDE;
+        // Keep the drawer's content at its fully open width throughout the slide. The columns beside it share
+        // the space between their two resting widths, in step with the portion of the drawer that's visible.
+        var (leftWidth, rightOpen) = Fit(leftOpen: true);
+        float rightWidth = leftAmount >= 1.0f || rightAmount <= 0.0f
+            ? rightOpen
+            : float.Lerp(Fit(leftOpen: false).Right, rightOpen, leftAmount);
 
-        float leftWidth = PreferredSide(settings.LeftWidth, usualLeft);
-        float rightWidth = PreferredSide(settings.RightWidth, usualRight);
-        float extra = (leftWidth - least) * leftAmount + (rightWidth - least) * rightAmount;
-        float share = extra > 0 ? Math.Clamp((sideBudget - least * visible) / extra, 0, 1) : 1;
-        leftWidth = SideIsResizing(leftGrips) ? treeScroll.Size.X : MathF.Floor(float.Lerp(least, leftWidth, share));
-        rightWidth = SideIsResizing(rightGrips) ? inspectorScroll.Size.X : MathF.Floor(float.Lerp(least, rightWidth, share));
-        return (leftWidth, MathF.Max(MIN_CENTER, available - leftWidth * leftAmount - rightWidth * rightAmount), rightWidth);
+        // A side being dragged: the other keeps the width it had as the drag began, against its edge of the window, and
+        // the dragged one stops where the middle would go under its least (HexSideColumns). Shared out afresh from the
+        // dragged width every tick, the other side changed width and slid about under the drag
+        float pixels = (chrome.Scale * chrome.UnitScale).X;
+        if (resizeLeft && !resizeRight && leftAmount > 0.0f)
+        {
+            rightWidth = heldRight > 0.0f ? heldRight : rightWidth;
+            float room = (available - rightWidth * rightAmount) / leftAmount - leftPadding;
+            leftWidth = HexSideColumns.Dragged(treeScroll.Size.X, MIN_SIDE * 0.5f, MAX_SIDE, room, MIN_CENTER / leftAmount, pixels);
+        }
+        else if (resizeRight && !resizeLeft && rightAmount > 0.0f)
+        {
+            leftWidth = heldLeft > 0.0f ? heldLeft : leftWidth;
+            float room = (available - (leftWidth + leftPadding) * leftAmount) / rightAmount;
+            rightWidth = HexSideColumns.Dragged(inspectorScroll.Size.X, MIN_SIDE * 0.5f, MAX_SIDE, room, MIN_CENTER / rightAmount, pixels);
+        }
+
+        if (!resizeLeft)
+            heldLeft = leftWidth;
+        if (!resizeRight)
+            heldRight = rightWidth;
+
+        float centerWidth = available - (leftWidth + leftPadding) * leftAmount - rightWidth * rightAmount;
+        return (leftWidth, MathF.Max(MIN_CENTER, centerWidth), rightWidth);
+
+        (float Left, float Right) Fit(bool leftOpen)
+        {
+            float room = MathF.Max(0.0f, available - (leftOpen ? leftPadding : 0.0f));
+            float visible = rightAmount + (leftOpen ? 1.0f : 0.0f);
+            float oneSideCenter = Math.Clamp(room * 0.65f, MIN_CENTER, 390.0f);
+            float targetCenter = leftOpen ? float.Lerp(oneSideCenter, MIN_CENTER, rightAmount) : oneSideCenter;
+            float reserve = Math.Clamp(room - MIN_SIDE * visible, MIN_CENTER, targetCenter);
+            float sideBudget = MathF.Max(0.0f, room - reserve);
+            float least = visible > 0.0f ? Math.Clamp(sideBudget / visible, MIN_SIDE * 0.5f, MIN_SIDE) : MIN_SIDE;
+            float extra = (preferredRight - least) * rightAmount + (leftOpen ? preferredLeft - least : 0.0f);
+            float share = extra > 0.0f ? Math.Clamp((sideBudget - least * visible) / extra, 0.0f, 1.0f) : 1.0f;
+            return (
+                resizeLeft ? treeScroll.Size.X : MathF.Floor(float.Lerp(least, preferredLeft, share)),
+                resizeRight ? inspectorScroll.Size.X : MathF.Floor(float.Lerp(least, preferredRight, share)));
+        }
     }
 
     /// <summary>
@@ -76,6 +118,10 @@ internal sealed partial class DawnScene
                 running.ValuesTree.Size = running.ValuesTree.Size with { X = size.X };
                 if (size.X >= MIN_SIDE) settings.RightWidth = size.X;
             }
+
+            // The rest fitted round it now, in the tick of the drag: the side grew this tick and the middle shrank the
+            // next, the side across pushed along by the difference for a frame
+            FitChrome();
         });
         panel.OnResizeEnded = size =>
         {
@@ -116,8 +162,14 @@ internal sealed partial class DawnScene
     // How wide the strip is that the pointer takes hold of an edge in, half of it to each side of the line
     private const float GRIP_HOLD = 10.0f;
 
-    // The handles of the two sides, each the only one on its line (HexSplitter)
+    // The handles of the two sides, each the only one on its line (HexSplitter), and the 1pt seam beside the activity bar in flush looks
     private Hex.Shell.HexSplitter? leftSplitter, rightSplitter;
+    private FlushSeam? activityDivider;
+
+    private sealed class FlushSeam : Panel
+    {
+        protected override bool HitTestVisible => false;
+    }
 
     /// <summary>The handles of the sides for the tests, the left's and the right's.</summary>
     internal (Hex.Shell.HexSplitter? Left, Hex.Shell.HexSplitter? Right) Splitters => (leftSplitter, rightSplitter);
@@ -132,19 +184,38 @@ internal sealed partial class DawnScene
         // A double click on the line puts the side back to the width the layout has for it
         leftSplitter ??= chrome.Root.Add(new Hex.Shell.HexSplitter { OnReset = () => ResetSide(left: true) });
         rightSplitter ??= chrome.Root.Add(new Hex.Shell.HexSplitter { OnReset = () => ResetSide(left: false) });
+        activityDivider ??= chrome.Root.Add(new FlushSeam { Anchor = Origin.TopLeft, Pivot = Origin.TopLeft, Visible = false });
 
         UIRect window = chrome.Root.Bounds;
-        Vector4 accent = compositor.Skin?.AccentColor ?? Vector4.One;
+        UISkin? skin = compositor.Skin;
+        Vector4 accent = skin?.AccentColor ?? Vector4.One;
+        bool flush = skin is not null && Hex.Shell.HexLooks.Flush(skin, Glassy);
+        Vector4? restSeam = flush ? ApplyContrastOutline(skin!.BorderColor, skin.TextColor, OsIncreaseContrast) : null;
         // Nothing to hold while Agentic is over the body, the sides' lines aren't there, and a handle laid on where they had
         // been showed as a line down the middle of Agentic
-        bool ready = compositor.Skin is not null && !window.IsEmpty && body.Visible;
+        bool ready = skin is not null && !window.IsEmpty && body.Visible;
+
+        bool showActivitySeam = ready && restSeam is not null && activity.Visible && !activity.Bounds.IsEmpty;
+        if (activityDivider.Visible != showActivitySeam)
+            activityDivider.Visible = showActivitySeam;
+        if (showActivitySeam)
+        {
+            var pos = new Vector2(activity.Bounds.Max.X - window.Min.X, -(window.Max.Y - activity.Bounds.Max.Y));
+            var size = new Vector2(1.0f, activity.Bounds.Height);
+            if (activityDivider.Position != pos)
+                activityDivider.Position = pos;
+            if (activityDivider.Size != size)
+                activityDivider.Size = size;
+            if (activityDivider.Color != restSeam)
+                activityDivider.Color = restSeam;
+        }
 
         leftSplitter.Place(ready && left.Shown ? ShownGrip(leftGrips) : null, UIResize.Right,
-            new Vector2(left.Bounds.Max.X - window.Min.X, window.Max.Y - left.Bounds.Max.Y), GRIP_HOLD, left.Bounds.Height, accent);
+            new Vector2(left.Bounds.Max.X - window.Min.X, window.Max.Y - left.Bounds.Max.Y), GRIP_HOLD, left.Bounds.Height, accent, restSeam);
         rightSplitter.Place(ready && right.Shown ? ShownGrip(rightGrips) : null, UIResize.Left,
-            new Vector2(right.Bounds.Min.X - window.Min.X, window.Max.Y - right.Bounds.Max.Y), GRIP_HOLD, right.Bounds.Height, accent);
+            new Vector2(right.Bounds.Min.X - window.Min.X, window.Max.Y - right.Bounds.Max.Y), GRIP_HOLD, right.Bounds.Height, accent, restSeam);
         // And Agentic's, over its columns while it's up
-        PlaceNoonGrips(window, accent, compositor.Skin is not null);
+        PlaceNoonGrips(window, accent, skin is not null, restSeam);
     }
 
     /// <summary>A side back at the width the layout has for it, a double click on its line.</summary>
@@ -206,8 +277,8 @@ internal sealed partial class DawnScene
         inspectorScroll.Size = inspectorScroll.Size with { X = PreferredSide(settings.RightWidth, usualRight) };
         layersScroll.Size = layersScroll.Size with { Y = settings.LayersHeight > 0.0f ? Math.Clamp(settings.LayersHeight, MIN_LAYERS, MAX_LAYERS) : usualLayers };
 
-        left.Show(!settings.SideBarHidden, instantly);
-        right.Show(!settings.PropertiesHidden, instantly);
+        ShowLeftPanel(!settings.SideBarHidden, instantly, feedback: false);
+        ShowRightPanel(!settings.PropertiesHidden, instantly);
     }
 
     private void ResetPanels()

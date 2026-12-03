@@ -60,7 +60,7 @@ internal sealed partial class DawnScene
 
     private void ToggleProperties()
     {
-        right.ToggleShown();
+        ShowRightPanel(!right.Shown);
         settings.PropertiesHidden = !right.Shown;
         if (!right.Shown && properties is not null)
             properties.Pinned = false;
@@ -187,6 +187,7 @@ internal sealed partial class DawnScene
         // Keyboard Shortcuts went to File, beside Settings, the way VS Code has them
         AddKeysCommands();
         commands.Add("Help/help", Said("commands.reference"), ShowLanguageHelp, icon: "book");
+        commands.Add("Help/help", Said("commands.whats_changed"), () => ShowWhatsChanged(), icon: "history");
         commands.Add("Help/help", Said("commands.release_notes"), ShowChangelog, icon: "history");
         ReadInstallerStrings();
         commands.Add("Help/help", Hex.Installation.InstallText.Get("updates.command"), CheckForHexUpdates, icon: "cloud-download");

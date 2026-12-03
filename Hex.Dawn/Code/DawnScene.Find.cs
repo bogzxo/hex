@@ -171,7 +171,7 @@ internal sealed partial class DawnScene
             ? Said("find_menu.go_to_line_prompt", ("lines", HexText.Count("line", code.Document.LineCount)), ("file", document.Path is { } shownPath ? Path.GetFileName(shownPath) : document.Name))
             : Said("find_menu.open_file_prompt", ("count", HexText.Count("file", names.Length)), ("where", where));
         ChooseFrom(Said(typed.StartsWith(':') ? "find_menu.go_to_line_title" : "find_menu.open_file_title"), prompt,
-            choices, shortestFirst: names.Length > 0, prefixed: QuickOpenPrefix, recent: RecentOpened, typed: typed, searched: QuickOpenSearch());
+            choices, shortestFirst: names.Length > 0, prefixed: QuickOpenPrefix, recent: RecentOpened, typed: typed, searched: QuickOpenSearch(), inlineCalc: true);
     }
 
     /// <summary>
@@ -330,7 +330,7 @@ internal sealed partial class DawnScene
             searchQuery.Text = string.Empty;
         ShowSearchMessage();
 
-        left.Show(true);
+        ShowLeftPanel(true);
         Side = HexSide.Search;
         treeScroll.Offset = 0;
     }

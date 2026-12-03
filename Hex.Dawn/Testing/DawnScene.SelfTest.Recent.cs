@@ -156,8 +156,9 @@ internal sealed partial class DawnScene
         {
             settings.GlassBlur = 8.0f;
             settings.GlassBend = 14.0f;
-            settings.Effects = "subtle";
-            settings.EffectGlass = true;
+            settings.DecorativeEffects = true;
+            settings.EffectTypingSparks = false;
+            settings.Material = "glass";
             ApplyEffects();
         });
         test.Check("recent: the glass is as thick as its sliders, the sides worked out of them", () =>
@@ -167,7 +168,7 @@ internal sealed partial class DawnScene
         {
             settings.GlassBlur = HexGlass.BLUR;
             settings.GlassBend = HexGlass.BEND;
-            settings.Effects = "none";
+            settings.DecorativeEffects = false;
             settings.TrimWhitespace = trims;
             settings.FinalNewline = ends;
             ApplyEffects();

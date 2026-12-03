@@ -167,6 +167,7 @@ internal sealed partial class DawnScene
         commitWell.Color = skin.FieldColor;
         commitWell.Outline = commitMessage.IsFocused ? skin.Palette.Highlight : skin.BorderColor;
         commitMessage.Color = skin.FieldColor;
+        commitPlaceholder.Color = skin.DimTextColor;
         int lines = Math.Clamp(commitMessage.RowCount, BOX_LEAST_LINES, BOX_MOST_LINES);
         float tall = MathF.Ceiling(lines * (commitMessage.Font ?? skin.Font).LineHeight * CODE_TEXT + 12.0f);
         if (commitWell.Size.Y != tall)

@@ -1,5 +1,9 @@
 using System.Runtime.InteropServices;
 
+using Hex.Platform;
+
+using Horizon.Logging;
+
 namespace Hex.Shell;
 
 /// <summary>Which of Hex's two modes a process is, Dawn the editor or Dusk the terminal.</summary>
@@ -47,23 +51,83 @@ public static partial class HexIdentity
         HexVersion.Dev ? "Dev" : string.Empty;
 #endif
 
+    private static HexAppIdentity IdentityOf(HexMode mode) =>
+        mode == HexMode.Dusk ? HexAppIdentity.Dusk : HexAppIdentity.Dawn;
+
     /// <summary>The id Windows knows a mode by, a Debug or nightly build's its own.</summary>
-    public static string AppIdOf(HexMode mode) =>
-        (mode == HexMode.Dusk ? "bogzxo.Hex.Dusk" : "bogzxo.Hex.Dawn") + (BuildSuffix.Length > 0 ? "." + BuildSuffix : string.Empty);
+    public static string AppIdOf(HexMode mode) => AppIdOf(IdentityOf(mode));
+
+    public static string AppIdOf(HexAppIdentity identity) => identity.AppIdFor(BuildSuffix);
 
     /// <summary>
     /// The id a mode's windows go by on Linux, X11's WM_CLASS and Wayland's app id (hex-dawn, hex-dusk), the desktop
     /// entry's StartupWMClass. A Debug or nightly build's has its own ending, so it isn't grouped with the installed Hex.
     /// </summary>
-    public static string WindowIdOf(HexMode mode) =>
-        (mode == HexMode.Dusk ? "hex-dusk" : "hex-dawn") + (BuildSuffix.Length > 0 ? "-" + BuildSuffix.ToLowerInvariant() : string.Empty);
+    public static string WindowIdOf(HexMode mode) => WindowIdOf(IdentityOf(mode));
+
+    public static string WindowIdOf(HexAppIdentity identity) => identity.WindowIdFor(BuildSuffix);
+
+    /// <summary>The id Windows knows Hex Photos by, a program of its own on the taskbar beside Dawn and Dusk.</summary>
+    public static string PhotosAppId => AppIdOf(HexAppIdentity.Photos);
+
+    /// <summary>Hex Photos' window id on Linux, hex-photos with the build's ending.</summary>
+    public static string PhotosWindowId => WindowIdOf(HexAppIdentity.Photos);
+
+    /// <summary>Says to Windows that this process is Hex Photos, its own taskbar button and pin. Before the window is made.</summary>
+    public static void ClaimPhotos() => Claim(HexAppIdentity.Photos, ICON);
 
     /// <summary>Says which mode this is, to the program and to Windows. Before the window is made.</summary>
-    public static void Claim(HexMode mode)
+    public static void Claim(HexMode mode) => Claim(IdentityOf(mode), ICON, mode);
+
+    public static void Claim(HexAppIdentity identity, string icon, HexMode? mode = null)
     {
-        Mode = mode;
+        if (mode is { } legacyMode)
+            Mode = legacyMode;
+
         if (OperatingSystem.IsWindows())
-            SetCurrentProcessExplicitAppUserModelID(AppIdOf(mode));
+            ClaimWindows(AppIdOf(identity), identity.ShellName, icon);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void ClaimWindows(string appId, string caption, string icon)
+    {
+        bool isolated = false;
+#if DEBUG
+        if (TryGetWindowsShellTestId(out string testId))
+        {
+            appId = testId;
+            caption = "Hex Windows Shell Test";
+            isolated = true;
+        }
+#endif
+        int hr = SetCurrentProcessExplicitAppUserModelID(appId);
+        if (hr < 0)
+        {
+            Log.Warning($"[Windows] Could not claim the Hex app identity (0x{hr:X8}).");
+            return;
+        }
+
+        bool selfTest = Environment.GetCommandLineArgs().Contains("--selftest", StringComparer.Ordinal);
+        if (Environment.GetEnvironmentVariable("HORIZON_WIN_SHELL") != "off" && (!selfTest || isolated))
+            HexAppRegistration.Register(appId, caption, Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, icon)));
+    }
+
+    internal static bool TryGetWindowsShellTestId(out string appId)
+    {
+        appId = string.Empty;
+#if DEBUG
+        const string prefix = "bogzxo.Hex.W3Test.";
+        string? requested = Environment.GetEnvironmentVariable("HEX_WIN_SHELL_TEST_ID");
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("HEX_HOME"))
+            && requested is { Length: <= 128 } && requested.Length > prefix.Length
+            && requested.StartsWith(prefix, StringComparison.Ordinal)
+            && requested.All(ch => char.IsAsciiLetterOrDigit(ch) || ch == '.'))
+        {
+            appId = requested;
+            return true;
+        }
+#endif
+        return false;
     }
 
     /// <summary>The mode the command line asks for, Dusk for --dusk or an exe called dusk, Dawn otherwise.</summary>

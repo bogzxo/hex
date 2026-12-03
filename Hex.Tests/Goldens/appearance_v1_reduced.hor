@@ -1,0 +1,3 @@
+let settings = {
+  editor: { ui_animation: 0, effect_motion: true, caret_glide: 0.08 },
+};

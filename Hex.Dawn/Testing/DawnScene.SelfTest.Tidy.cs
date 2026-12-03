@@ -71,7 +71,7 @@ internal sealed partial class DawnScene
 
         settings.LeftWidth = start.LeftWidth;
         settings.RightWidth = start.RightWidth;
-        if (left.Shown != start.Left) left.Show(start.Left, instantly: true);
+        ShowLeftPanel(start.Left, instantly: true);
         if (right.Shown != start.Right) right.Show(start.Right, instantly: true);
         foreach (string folder in explorer.workspace.Folders.ToArray())
         {
@@ -101,6 +101,13 @@ internal sealed partial class DawnScene
     /// <summary>Helper method to tell whether two settings differ in any value of their own, a number, a word or a switch.</summary>
     private static bool SettingsDiffer(Hex.Core.HexSettings a, Hex.Core.HexSettings b)
     {
+        foreach (var module in Hex.Core.Modules.HexModuleCatalog.Definitions)
+            if (a.ModuleEnabled(module.Id) != b.ModuleEnabled(module.Id))
+                return true;
+
+        if (a.DeclaredModuleValuesDiffer(b))
+            return true;
+
         const System.Reflection.BindingFlags FIELDS = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
         foreach (System.Reflection.FieldInfo field in typeof(Hex.Core.HexSettings).GetFields(FIELDS))
         {

@@ -199,16 +199,20 @@ Designer) have switches of their own too.
 
 ## Make it look how you want
 
-| Solstice Day | Graphite |
+| Solstice in Light mode | Graphite |
 | --- | --- |
-| [![The same C# file in Solstice Day, Hex's light look](site/images/light-800.webp)](site/images/light-3200.webp) | [![The same C# file in Graphite, a neutral dark grey](site/images/graphite-800.webp)](site/images/graphite-3200.webp) |
+| [![A C# file in Solstice Light](site/images/light-800.webp)](site/images/light-3200.webp) | [![A C# file in Graphite, a neutral dark grey](site/images/graphite-800.webp)](site/images/graphite-3200.webp) |
 | **Fluid Glass** | **Visual Studio** |
-| [![The same C# file in Fluid Glass](site/images/glass-800.webp)](site/images/glass-3200.webp) | [![The same C# file in the Visual Studio look](site/images/visual-studio-800.webp)](site/images/visual-studio-3200.webp) |
+| [![The editor in Fluid Glass](site/images/glass-800.webp)](images/readme/glass.png) | [![A C# file in the Visual Studio preset](site/images/visual-studio-800.webp)](site/images/visual-studio-3200.webp) |
 
-Hex comes in Solstice: flush panes and an accent for each face, orange for Dawn, violet for Dusk, teal for Agentic.
-Go light with Solstice Day, back to quiet Graphite, float the panels in glass, or make it feel like Visual Studio. In
-every look, links, dim text and accent text meet 4.5:1 contrast. Keep it calm, make it loud, or switch the effects
-off, UI animation at 0 means nothing moves. It's your screen.
+In **Settings → Appearance**, choose a theme and set its mode to System, Light or Dark. Material is independent.
+Solid is the default. Glass offers Fluid and Frosted styles, and Windows 11 22H2 or later also offers Acrylic.
+Dusk matches the editor unless you choose a separate terminal theme.
+
+Apply or save a preset to change several choices together. Use **Motion** to follow the system or reduce animation.
+When accessibility or power settings override a choice, the page keeps the original choice and explains the result.
+
+[![Presets and theme cards on the Appearance page](site/images/settings-800.webp)](images/readme/settings.png)
 
 ## What it doesn't do
 

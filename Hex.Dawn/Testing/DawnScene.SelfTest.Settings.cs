@@ -1,6 +1,7 @@
 using System.Numerics;
 
 using Horizon.HIDL.Runtime;
+using Horizon.Platform;
 using Horizon.UI;
 using Horizon.UI.Components;
 using Horizon.UI.Skinning;
@@ -56,12 +57,12 @@ internal sealed partial class DawnScene
             && extensions.Min.Y >= view.Min.Y - 1.0f && extensions.Max.Y <= view.Max.Y + 1.0f);
         test.Check("settings: the file menu opens the one window of them, how Hex looks, the editor's, the terminal's and the extensions'", () =>
             SettingsWindow is { Visible: true } window && window.Parent == chrome.Root && SettingsPage is { } page
-            && page.Settings.Any(setting => setting.Key == "editor_skin") && page.Settings.Any(setting => setting.Key == "scrollback")
+            && page.Settings.Any(setting => setting.Key == "theme") && page.Settings.Any(setting => setting.Key == "scrollback")
             && page.Settings.Any(setting => setting.Key == "backdrop_image") && page.Settings.Any(setting => setting.Key == "layout_skin")
-            && Value("editor_skin") is StringValue { Value: "Solstice" });
+            && Value("theme") is StringValue { Value: "solstice" });
         test.Check("settings: in order, how Hex looks first with both modes' themes in it, then the editor, the terminal and the extensions", () =>
             SettingsPage!.Settings.Select(setting => setting.Group.Split(" · ")[0]).Distinct().SequenceEqual(Hex.Shell.EditorSettingsCatalog.Parts)
-            && SettingsPage.Settings.Where(setting => setting.Group == Hex.Shell.EditorSettingsCatalog.THEME).Select(setting => setting.Key).SequenceEqual(["editor_skin", "theme"]));
+            && SettingsPage.Settings.Where(setting => setting.Group == Hex.Shell.EditorSettingsCatalog.THEME).Select(setting => setting.Key).SequenceEqual(["theme", "theme_mode", "terminal_theme"]));
         // The pointer down the sections a few pixels at a time, a picture at each, for whoever's looking at how they light
         Label[] links = [];
         test.Run(() => links = [.. Descendants(SettingsWindow!).OfType<Label>().Where(label => label.GetType().Name == "SectionLink").Take(6)]);
@@ -72,16 +73,16 @@ internal sealed partial class DawnScene
             test.Run(() => Shot($"nav-hover-{at:00}"));
         }
 
-        // A look saved in the settings is in View, Look beside Hex's, and gone from it once it's deleted
-        test.Check("settings: a look saved is in View, Look as well, and deleted it's gone", () =>
+        // A saved preset appears in View, Appearance, Presets until deleted
+        test.Check("settings: a saved preset appears in View, Appearance, Presets until deleted", () =>
         {
-            const string NAME = "Selftest look";
+            const string NAME = "Self-test preset";
             bool Listed() => lookMenu?.Everything().Any(pair => pair.Item.Label == NAME) == true;
-            HexLooks.Save(settings, NAME, terminals.Settings.Theme);
-            ((IHexLookOwner)this).Keep(settings, null);
+            HexPresets.Save(settings, NAME, terminals.Settings.ThemeChoice);
+            ((IHexLookOwner)this).Keep(settings, null, apply: false);
             bool saved = Listed();
             HexLooks.Delete(settings, NAME);
-            ((IHexLookOwner)this).Keep(settings, null);
+            ((IHexLookOwner)this).Keep(settings, null, apply: false);
             return saved && !Listed() && lookMenu!.Everything().Any(pair => pair.Item.Label == HexLooks.Fluid.Name);
         });
 
@@ -104,8 +105,9 @@ internal sealed partial class DawnScene
         test.Check("settings: the sections down the left narrow to what the search left", () =>
             SettingsPage!.SectionsShown is { Count: > 0 } shown && shown.Contains(SettingsPage.Settings.First(setting => setting.Key == "snap").Group)
             && shown.Count < SettingsPage.Settings.Select(setting => setting.Group).Distinct().Count() / 2);
-        test.Check("settings: Escape with a search typed clears it and leaves the window up", () =>
-            SettingsPage!.Escape() && SettingsPage.Search.Text.Length == 0 && SettingsPage.RowsShown > 1 && SettingsPage.FoundText.Length == 0 && SettingsWindow is { Visible: true });
+        test.Run(() => SettingsPage!.Find(string.Empty));
+        test.Check("settings: clearing the search restores all rows and leaves the window up", () =>
+            SettingsPage!.Search.Text.Length == 0 && SettingsPage.RowsShown > 1 && SettingsPage.FoundText.Length == 0 && SettingsWindow is { Visible: true });
 
         // What a search found lit in the accent in a row's name the way VS Code does, and let go once it's emptied
         test.Run(() => SettingsPage!.Find("wrap"));
@@ -119,7 +121,7 @@ internal sealed partial class DawnScene
         test.Check("search: and the light goes once the search is emptied", () =>
             SettingsPage!.TitleShown("wrap_code") is { } plain && !plain.Contains("[color:accent]", StringComparison.Ordinal));
         test.Run(() => SettingsPage!.Find("subtle"));
-        test.Check("search: a choice's value finds its row, subtle the effects", () => SettingsPage!.IsRowShown("effects"));
+        test.Check("search: a legacy keyword finds decorative effects", () => SettingsPage!.IsRowShown("decorative_effects"));
         test.Run(() => SettingsPage!.Find("fast-forward"));
         test.Check("search: a choice's label finds its row, fast-forward how to pull", () => SettingsPage!.IsRowShown("git_pull_mode"));
 
@@ -130,7 +132,7 @@ internal sealed partial class DawnScene
         string? ffHelp = null;
         test.Check("choices: a choice says its value in words, Fast-forward only and not Ff only, with a line of what it does under it", () =>
             SettingsPage!.ChoiceShown("git_pull_mode") is ("Fast-forward only", { Length: > 0 } help) && (ffHelp = help) is not null
-            && SettingsPage.ChoiceShown("git_smart_commit").Label == "Ask each time" && SettingsPage.ChoiceShown("effects").Label == "None");
+            && SettingsPage.ChoiceShown("git_smart_commit").Label == "Ask each time" && SettingsPage.ChoiceShown("material").Label == "Solid");
         test.Run(() => SettingsPage!.Reveal("git_pull_mode"));
         test.Settle(1.0f);
         test.Run(() => Shot("settings-choice-help"));
@@ -292,18 +294,20 @@ internal sealed partial class DawnScene
         test.Check("settings: a click on a label of it over the canvas is its own, the layout under it keeps its selection", () =>
             overCanvas is not null && keptSelected is not null && document.Selected == keptSelected && SettingsWindow is { Visible: true });
 
-        // The editor's theme, any theme of any skin there is
-        string? next = null;
+        // Theme cards choose a family without changing the selected mode.
+        string? modeBefore = null;
         test.Run(() =>
         {
-            next = EditorSkins().First(choice => choice.Skin.Name == TOOL_SKIN_NAME && choice.Theme is not null and not "horizon").Text;
-            SettingsPage!.Enter("editor_skin", new StringValue(next));
+            modeBefore = settings.ThemeMode;
+            SettingsPage!.Enter("theme", new StringValue("graphite"));
         });
-        test.Settle(0.3f);
-        test.Check("settings: the editor goes into another theme of its skin there and then", () =>
-            settings.EditorTheme != "horizon" && settings.EditorSkin == "flat" && compositor.Skin?.Theme == settings.EditorTheme && next!.Replace(' ', '_').EndsWith(settings.EditorTheme, StringComparison.OrdinalIgnoreCase));
-        test.Check("settings: the editor can wear any skin there is, the row has every one of them", () =>
-            SettingsPage!.Settings.First(setting => setting.Key == "editor_skin").Choices is { } listed && listed.Length > UISkins.Available.Count && listed.Any(text => text.Contains("Dead Revolver")));
+        test.WaitFor(() => compositor.Skin?.Theme == "graphite", 3.0f);
+        test.Wait();
+        test.Check("settings: the editor takes the selected theme family and keeps its mode", () =>
+            settings.Theme == "graphite" && settings.ThemeMode == modeBefore && compositor.Skin?.Theme == "graphite");
+        test.Check("settings: the theme row offers the other families and skins through More", () =>
+            SettingsPage!.Settings.First(setting => setting.Key == "theme").Choices?.Contains(ThemeCards.More) == true
+            && ThemeCards.MoreThemes().Any(choice => choice.Key.Contains(':')));
         // Lists sit on the panel, and the document has the quieter field tone. Square skins stay flush.
         test.Check("settings: boxes, background and all", () =>
             compositor.Skin is { } worn && treeScroll.Color is { } box && box with { W = 1.0f } == worn.PanelColor with { W = 1.0f }
@@ -319,7 +323,11 @@ internal sealed partial class DawnScene
         // The picture behind the code, off as it comes (it took from the contrast of the code) and switched on here. The
         // girl unless told otherwise, moved, sized and made fainter by its sliders
         test.Check("settings: the picture behind the code is off as it comes", () => !settings.BackdropOn && code.Backdrop is null);
-        test.Run(() => SettingsPage!.GoTo(Hex.Shell.EditorSettingsCatalog.BACKDROP));
+        test.Run(() =>
+        {
+            SettingsPage!.GoTo(Hex.Shell.EditorSettingsCatalog.BACKDROP);
+            SettingsPage.ToggleAdvanced(Hex.Shell.EditorSettingsCatalog.BACKDROP);
+        });
         Enter("backdrop", Values.Bool(true));
         test.Wait();
         test.Check("settings: a section for the picture behind the code, the one Hex comes with in every editor, set with sliders", () =>
@@ -483,35 +491,87 @@ internal sealed partial class DawnScene
         test.Wait();
     }
 
-    // The side bar slides away and back, the middle widening and narrowing with it, rather than popping
+    // Exercise the command's toggle with a provider even on machines that have no haptic hardware.
     private void TestSlidingSides(HexPointerScript test)
     {
-        float wide = 0.0f, during = 0.0f, after = 0.0f, time = left.SlideTime, animation = settings.UiAnimation;
+        float openWidth = 0.0f, closedWidth = 0.0f, closingWidth = 0.0f, openingWidth = 0.0f;
+        float contentWidth = 0.0f, contentX = 0.0f;
+        float time = left.SlideTime, animation = settings.UiAnimation;
+        string motion = settings.Motion, haptics = settings.Haptics;
+        bool sidebarHidden = settings.SideBarHidden, wasShown = left.Shown;
+        IPlatformHaptics? previous = null;
+        long baseline = 0;
+
         test.Run(() =>
         {
-            // The self test starts with the UI holding still, which has nothing slide at all
+            previous = PlatformHaptics.Current;
+            PlatformHaptics.Current = new GestureTestHaptics();
+            settings.Haptics = "snaps";
+            FollowHapticsSetting();
+            baseline = PlatformHaptics.PerformedTotal;
+            settings.Motion = "full";
             settings.UiAnimation = 1.0f;
             ApplyEffects();
             left.SlideTime = UIComponent.DEFAULT_SLIDE_TIME;
-            wide = center.Bounds.Width;
+            Side = HexSide.Explorer;
+            ShowLeftPanel(true, instantly: true);
+        });
+        test.Wait();
+        test.Check("slide: restoring the open side bar is instant and silent", () =>
+            left.Shown && !left.Sliding && PlatformHaptics.PerformedTotal == baseline);
+        test.Run(() =>
+        {
+            openWidth = center.Bounds.Width;
+            contentWidth = treeTitle.Parent!.Bounds.Width;
+            contentX = treeTitle.Bounds.Min.X;
             ToggleSideBar();
         });
-        test.Settle(UIComponent.DEFAULT_SLIDE_TIME * 0.4f);
-        test.Run(() => during = center.Bounds.Width);
-        test.Check("slide: the side bar goes out sliding, there on screen still and the middle on its way wider", () =>
-            !left.Shown && left.Visible && left.Sliding && during > wide);
-
-        test.Settle(UIComponent.DEFAULT_SLIDE_TIME * 1.5f);
-        test.Run(() => after = center.Bounds.Width);
-        test.Check("slide: and is gone once it's out, the middle all the wider", () => !left.Visible && !left.Sliding && after > during);
+        test.Settle(0.025f);
+        test.Run(() => closingWidth = center.Bounds.Width);
+        test.Check("slide: closing moves the whole side bar left while the middle grows", () =>
+            !left.Shown && left.Visible && left.Sliding && closingWidth > openWidth
+            && Near(treeTitle.Parent!.Bounds.Width, contentWidth, 0.5f) && treeTitle.Bounds.Min.X < contentX);
+        test.Settle(0.30f);
+        test.Run(() => closedWidth = center.Bounds.Width);
+        test.Check("slide: the side bar leaves fully and silently", () =>
+            !left.Visible && !left.Sliding && closingWidth < closedWidth && PlatformHaptics.PerformedTotal == baseline);
 
         test.Run(ToggleSideBar);
-        test.Settle(UIComponent.DEFAULT_SLIDE_TIME * 1.5f);
-        test.Check("slide: and comes back the way it went", () => left.Visible && left.Shown && !left.Sliding && Near(center.Bounds.Width, wide, 2));
+        test.Settle(0.025f);
+        test.Run(() => openingWidth = center.Bounds.Width);
+        test.Check("slide: opening moves full-width contents in before the thump", () =>
+            left.Shown && left.Sliding && openingWidth < closedWidth && openingWidth > openWidth
+            && Near(treeTitle.Parent!.Bounds.Width, contentWidth, 0.5f) && treeTitle.Bounds.Min.X < contentX
+            && PlatformHaptics.PerformedTotal == baseline);
+        test.Settle(0.30f);
+        test.Check("slide: the open side bar lands once and the middle returns to its resting width", () =>
+            left.Shown && !left.Sliding && Near(center.Bounds.Width, openWidth, 0.5f)
+            && Near(treeTitle.Bounds.Min.X, contentX, 0.5f) && PlatformHaptics.PerformedTotal == baseline + 1);
+
+        test.Run(() =>
+        {
+            settings.Motion = "reduced";
+            ApplyEffects();
+            ToggleSideBar();
+        });
+        test.Check("slide: reduced motion closes instantly and silently", () =>
+            !left.Visible && !left.Sliding && PlatformHaptics.PerformedTotal == baseline + 1);
+        test.Run(ToggleSideBar);
+        test.Check("slide: reduced motion opens instantly", () => left.Visible && !left.Sliding);
+        test.Settle(0.12f);
+        test.Check("slide: the instant open also lands once", () =>
+            Near(center.Bounds.Width, openWidth, 0.5f) && PlatformHaptics.PerformedTotal == baseline + 2);
+
         test.Run(() =>
         {
             left.SlideTime = time;
+            settings.SideBarHidden = sidebarHidden;
+            ShowLeftPanel(wasShown, instantly: true);
+            settings.Motion = motion;
             settings.UiAnimation = animation;
+            settings.Haptics = haptics;
+            PlatformHaptics.Current = previous;
+            FollowHapticsSetting();
             ApplyEffects();
         });
     }

@@ -23,10 +23,12 @@
     <InternalsVisibleTo Include="Hex.Shell" />
     <InternalsVisibleTo Include="Hex.Dawn" />
     <InternalsVisibleTo Include="Hex.Dusk" />
+    <InternalsVisibleTo Include="Hex.Photos" />
     <InternalsVisibleTo Include="Hex.Tests" />
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Hex.Platform\Hex.Platform.csproj" />
     <ProjectReference Include="$(HorizonRoot)Horizon\Horizon.csproj" />
     <ProjectReference Include="$(HorizonRoot)Horizon.Tooling\Horizon.Tooling.csproj" />
     <ProjectReference Include="$(HorizonRoot)Horizon.UI\Horizon.UI.csproj" />

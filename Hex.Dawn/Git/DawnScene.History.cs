@@ -69,6 +69,7 @@ internal sealed partial class DawnScene
         var choices = kept.Select(version => UIChoice.Of(
             $"{HexGit.Ago(version.When)}: {version.When:yyyy-MM-dd HH:mm:ss.fff}   {Math.Max(1, version.Bytes / 1024)} KB",
             () => PickedVersion(of, path, version)) with { Icon = "history" }).ToList();
+        choices.Insert(0, new UIChoice("Time Machine Visual Scrubber...", ShowTimeMachine) { Icon = "history", Keys = "Ctrl+Alt+H" });
         ChooseFrom(Said("history.local_title", ("name", Path.GetFileName(path))), Said("history.local_text"), choices);
     }
 

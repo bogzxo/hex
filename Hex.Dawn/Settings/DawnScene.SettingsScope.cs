@@ -1,5 +1,7 @@
 using System.Numerics;
 
+using Hex.Core.Modules;
+
 using Horizon.HIDL.Runtime;
 using Horizon.UI;
 using Horizon.UI.Components;
@@ -118,7 +120,7 @@ internal sealed partial class DawnScene
     /// <summary>The top-bar Restart Hex button while the Settings window is open. For the self test.</summary>
     internal Button? ModuleRestartButton => restartModulesButton;
 
-    /// <summary>The Editor · Modules restart banner panel while the Settings window is open. For the self test.</summary>
+    /// <summary>The Hex · Modules restart banner panel while the Settings window is open. For the self test.</summary>
     internal Hex.Shell.ModulesRestartPanel? ModulesRestartPanel => modulesRestartPanel;
 
     private void RefreshModuleRestartUi()
@@ -141,16 +143,6 @@ internal sealed partial class DawnScene
         });
     }
 
-    private bool ModuleKeyPendingRestart(string key) => key switch
-    {
-        "module_link" => Hex.Core.Modules.HexModules.IsConfiguredDifferent(Hex.Core.Modules.HexModuleId.Link, settings.ModuleLink),
-        "module_local_ai" => Hex.Core.Modules.HexModules.IsConfiguredDifferent(Hex.Core.Modules.HexModuleId.LocalAi, settings.ModuleLocalAi),
-        "module_agentic" => Hex.Core.Modules.HexModules.IsConfiguredDifferent(Hex.Core.Modules.HexModuleId.Agentic, settings.ModuleAgentic),
-        "module_notebooks" => Hex.Core.Modules.HexModules.IsConfiguredDifferent(Hex.Core.Modules.HexModuleId.Notebooks, settings.ModuleNotebooks),
-        "module_designer" => Hex.Core.Modules.HexModules.IsConfiguredDifferent(Hex.Core.Modules.HexModuleId.Designer, settings.ModuleDesigner),
-        _ => false
-    };
-
     /// <summary>
     /// What a row says after its key about the other scope or a pending restart. On User a setting the workspace overrides
     /// says so, the value in effect isn't the one shown. On Workspace a setting the folder leaves alone that the user has
@@ -158,8 +150,6 @@ internal sealed partial class DawnScene
     /// </summary>
     private string? ScopeNote(string key)
     {
-        if (ModuleKeyPendingRestart(key))
-            return Said("settings_page.restart_required");
         if (!HexSettings.IsWorkspaceKey(key) || settings.WorkspacePath is null)
             return null;
         if (!InWorkspaceScope)
@@ -170,8 +160,6 @@ internal sealed partial class DawnScene
     // What the note says when the pointer rests on it, the value the other scope has or why a restart is needed
     private string? ScopeNoteTip(string key)
     {
-        if (ModuleKeyPendingRestart(key))
-            return Said("settings_page.restart_required_tip");
         if (ScopeNote(key) is null)
             return null;
         if (!InWorkspaceScope)
@@ -270,12 +258,12 @@ internal sealed partial class DawnScene
     /// and applied with <paramref name="apply"/>. On User, a setting the workspace overrides is saved to the user
     /// settings and the workspace value stays in effect, which is said. False leaves it to the source as usual.
     /// </summary>
-    private bool SetInScope(string key, IRuntimeValue value, Action<string, IRuntimeValue> apply)
+    private bool SetInScope(string key, IRuntimeValue value, Action<string, IRuntimeValue> apply, bool? workspace = null)
     {
         if (!HexSettings.IsWorkspaceKey(key))
             return false;
 
-        if (InWorkspaceScope)
+        if (workspace ?? InWorkspaceScope)
         {
             if (settings.SetWorkspace(key, value) is { } problem)
                 Say(problem, error: true);

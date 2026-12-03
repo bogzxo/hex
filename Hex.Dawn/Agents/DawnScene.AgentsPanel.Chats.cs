@@ -16,6 +16,7 @@ internal sealed partial class DawnScene
     // A row's height, the most rows shown before the list scrolls, the head's height and how far in a step goes
     private const float CHAT_ROWS_MOST = 4.0f, CHATS_HEAD = 22.0f, CHAT_STEP = 14.0f;
 
+    private ScrollPanel agentsListViewport = null!;
     private Panel agentsList = null!;
     private Button agentsListHead = null!;
     private ScrollPanel agentsListScroll = null!;
@@ -34,7 +35,11 @@ internal sealed partial class DawnScene
 
     private void BuildAgentsList()
     {
-        agentsList = agentsView.Add(new Panel { Anchor = Origin.Top, Pivot = Origin.Top, Fill = UIFill.Horizontal, Size = new Vector2(0, 0), Visible = false, Padding = new UIEdges(4, 0, 4, 0) });
+        agentsListViewport = agentsView.Add(new ScrollPanel
+        {
+            Anchor = Origin.Top, Pivot = Origin.Top, Fill = UIFill.Horizontal, Visible = false, Fade = 0
+        });
+        agentsList = agentsListViewport.Add(new Panel { Visible = false, Padding = new UIEdges(4, 0, 4, 0) });
         agentsListHead = agentsList.Add(new Button
         {
             Style = "button_flat",
@@ -368,7 +373,10 @@ internal sealed partial class DawnScene
     {
         float tall = systems ? systemsTall : 0.0f;
         if (MathF.Abs(tall - agentsSystemsPlaced) < 0.5f && agentsSystemsHolder.Visible == systems)
+        {
+            PlaceAgentsList();
             return;
+        }
         agentsSystemsPlaced = tall;
         float height = agentsCardsHeight;
         agentsSystemsHolder.Visible = systems;
@@ -391,9 +399,17 @@ internal sealed partial class DawnScene
     /// <summary>The list under the head and the chat under the list.</summary>
     private void PlaceAgentsList()
     {
-        agentsList.Position = new Vector2(0, -(agentsHeadHeight - 2.0f));
-        // The card sits on the bottom, the harness's line that was under it being in the head now
-        agentsBody.Padding = new UIEdges(4, agentsHeadHeight + agentsListHeight, 4, agentsComposeTall + 12.0f + AgentsWaitStripTall + LinkBannerTall);
+        const float messageRoom = 96.0f;
+        float bottom = agentsComposeTall + 12.0f + AgentsWaitStripTall + LinkBannerTall;
+        float room = MathF.Max(0, agentsView.Size.Y - agentsHeadHeight - bottom - agentsScroll.Padding.Total.Y);
+
+        // When height is tight, share the available space between the message log and the scrollable chat and systems list.
+        float reserved = MathF.Min(messageRoom, room * 2.0f / 3.0f);
+        float listHeight = MathF.Min(agentsListHeight, room - reserved);
+        agentsListViewport.Visible = agentsList.Visible && listHeight > 0;
+        agentsListViewport.Position = new Vector2(0, -(agentsHeadHeight - 2.0f));
+        agentsListViewport.Size = new Vector2(0, listHeight);
+        agentsBody.Padding = new UIEdges(0, agentsHeadHeight + listHeight, 4, bottom);
         if (agentsWaitStrip is not null)
             agentsWaitStrip.Position = new Vector2(0, agentsComposeTall + 6.0f + LinkBannerTall);
         if (linkBanner is not null)
@@ -592,6 +608,14 @@ internal sealed partial class DawnScene
         privateAgentRoots.TryRemove(chat.Id, out _);
         ForgetAgentReview(chat);
         EvictAgentRowCache(chat.Id);
+        if (agentRowsFor.Chat == chat && chatSvgPictures.Count != 0)
+        {
+            // Detach the rows before releasing textures so a final tick cannot queue another render for this chat.
+            agentsRows.Clear();
+            ReleaseChatSvgPictures();
+            agentRowsFor = default;
+            agentsDrawn = (-1, -1);
+        }
         agentChats.Remove(chat);
         agentDrafts.Remove(chat);
         if (agentChat == chat)

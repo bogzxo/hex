@@ -9,36 +9,37 @@ All projects are `net11.0`, NativeAOT-friendly; `IsAotCompatible` and `IL2026/IL
 | Project | Role |
 | --- | --- |
 | `Hex.Core` | Window-free model and services. References the engine (`Horizon`, `Horizon.Tooling`, `Horizon.UI`, `Horizon.Terminal`, `Horizon.HIDL`). Nearly everything `internal`; `InternalsVisibleTo` Hex, Hex.Shell, Hex.Dawn, Hex.Dusk, Hex.Tests. About 163 .cs files. Public exceptions: `HexHost` (`HexHost.cs:10`), `DSemantics`. |
-| `Hex.Shell` | Chrome shared by Dawn and Dusk, see section 3. |
+| `Hex.Platform` | Engine-free module metadata, app identity and Windows file associations shared with the installer. |
+| `Hex.Shell` | Desktop face hosting, residency, appearance and shell actions. See section 3. |
 | `Hex.Dawn` | The editor. One giant `internal sealed partial class DawnScene` over many files. See `dawn-app.md`. All MCP *tools* live here (they drive the editor). |
 | `Hex.Dusk` | Terminal mode (`DuskProgram`, `DuskScene`, plugin API in `Plugins/`). |
 | `Hex.Android` | Tablet head: same Dawn/Core/Shell, no desktop project. Sets `HexHost` flags. Not in `Hex.sln`. |
-| `Hex` | The exe: `Hex/Program.cs` only (270 lines). References Shell, Dawn, Dusk. |
+| `Hex.Photos` | Standalone picture viewer (`PhotoProgram`, `PhotoScene`). |
+| `Hex` | Desktop executable and ordered face routes in `Hex/Program.cs`. References Shell, Dawn, Dusk and Photos. |
 | `Hex.Tests`, `Hex.Installer*`, `Hex.Installation` | Tests and installer, see `testing-and-shipping.md`. |
 
-Dependency direction: Hex -> {Dawn, Dusk, Shell} -> Core. Core has the model and protocol pieces (MCP framing, harness index, git, notebook kernel, project evaluation, settings, search). Dawn wires Core to UI and is the only owner of documents, terminals, debugger, explorer.
+The desktop executable depends on the faces and Shell. The faces use Shell and Core. Core and Installation use the engine-free `Hex.Platform` assembly. Core has the model and protocol pieces (MCP framing, harness index, git, notebook kernel, project evaluation, settings, search). Dawn wires Core to UI and is the only owner of documents, terminals, debugger, explorer.
 
 `Hex.Core/HexHost.cs:10` static capability flags set by the head before the editor exists: `ProgramFolder` (exe folder; Assets, shaders, built-in extensions), `Name`, `Processes`, `RunsDownloads`, `Pipes`, `NativeDialogs`, `PickFile/PickFolder` (callbacks, Android), `Report`. Helpers `NoProcesses(what)` (:57) and `NoDownloads(what)` (:61) return a "why not" string or null: `if (HexHost.NoProcesses("git") is { } why) { say(why); return; }`. Always check before spawning a process or opening a pipe. `StartMcp` refuses when `!HexHost.Pipes`.
 
 ## 2. Startup path and every CLI mode
 
-### 2.1 `Hex/Program.cs` `Main` (line 17)
-1. `PlatformPaths.BesideProgram = true` (:24): settings, backups, shader caches, driver pipeline cache live next to the exe (`<exe>/settings`, `data`, `cache`).
-2. `TerminalSettings.UsualTheme = HexSettings.USUAL_TERMINAL_THEME` (:27), `DesktopPlatform.Install()` (~:30), `HexSelfBuild.CleanUpSoon()` (~:33; deletes `*.old` binaries from a build of Hex over itself, `Hex.Core/Projects/HexSelfBuild.cs:99`).
-3. **`--help` / `-h` / `-?` / `/?` / `/h`** (:35): attaches to the parent console (`ToTheParentConsole`, a Release Hex has no console), prints `HELP` (const at file end), returns 0.
-4. **`--lsp`** (:46, plain `args.Contains`): `Hex.Core.HidlServer.Serve()` (`Hex.Core/Hidl/HidlServer.cs:66`), HIDL's language server over stdio, no window, no logger.
-5. **`--mcp-connect`, or `--mcp` without `--window`/`--selftest`** (:51): `McpBridge.IsBridgeMode(args)` (`Hex.Core/Mcp/McpBridge.cs:20`) -> `McpBridge.Run(args, exePath)` (:25): stdio<->pipe bridge, no window, no HexLog (the bridge never initializes the logger so it does not hold `debug.log`).
-6. `HexLog.Initialize(AppContext.BaseDirectory)` (:54), `StartupTrace.Mark("main")`. Debug builds with env `HEX_CONSOLE=on` allocate a console (`ConsoleForTheLog` ~:195, skipped for `--mcp`, `--lsp`, `-Embedding`).
-7. `ProcessEnvironment.ImportLoginShell()` (login-shell PATH, off thread), `TerminalKinds.Register()` (terminal components known to layouts for both modes).
-8. `HexIdentity.ModeOf(args, exe)` (:71, `Hex.Shell/HexIdentity.cs`) -> Dawn unless `--dusk` (case-insensitive, `HexIdentity.cs:38`) or exe named dusk. `HexIdentity.Claim(mode)` sets the AppUserModelID (separate taskbar buttons).
-9. `--dusk` is stripped; `Dropped(rest, mode, out more)` (:104) turns bare paths (before the first `-` option) into `--open file` / `--folder dir` (Dawn reads its own bare paths via `HexLaunch`, so for Dawn it returns args untouched) or `--cwd dir` (Dusk). Extra dropped files are handed to a running Dawn by `HandOver` (:156) through `HexInstance.Tell(DawnScene.RemotePipe, "open|file|0")` for up to 20 s.
-10. `DawnProgram.Other = DuskProgram.Scene`, `DuskProgram.Other = DawnProgram.Scene`, `DawnProgram.NativeWindow` (Win32 handle for the native self test): the mode swap wiring (`HexModes`, Ctrl+Alt+Shift+D). Then `DuskProgram.Run(rest)` (:86) or `DawnProgram.Run(rest)` (:93).
+### 2.1 Desktop entry
 
-### 2.2 Dawn flags (`Hex.Dawn/DawnProgram.cs`; consts at :11-28, `Run` :63, `Start` :81; full table in `dawn-app.md` section 2)
+1. `Hex/Program.cs` handles the early macOS login forward, debug guard, version, harness hook, MCP proxy and local-agent stdio. It sets `PlatformPaths.BesideProgram` outside macOS bundles, installs the desktop platform and schedules cleanup of old binaries.
+2. Help, the HIDL language server and the MCP stdio bridge return before any app face opens a logger or makes a window.
+3. `HexAppHost` tries Photos, Dusk and Dawn in that order. An explicit `--photo` or a set of existing pictures while Photos is enabled takes the viewer route. `--dusk` (case-insensitive) or an exe called `dusk` takes the terminal route. Dawn accepts the remaining command line.
+4. Photos tries its running viewer before initializing `photos.log`. Dawn and Dusk initialize `debug.log` before their existing handoff paths. Each route selects its logger before writing `StartupTrace` markers.
+5. For Dawn and Dusk, `Program.InitializeLegacyFaces` imports the login-shell path off thread, registers terminal components, applies command-line module overrides and supplies the two scene factories to `HexModes`. The factories keep the in-window switch and native self-test wiring. Dusk converts a dropped folder before the first option to `--cwd`. Dawn parses its paths with `HexLaunch`.
+6. `HexAppHost.RunWindow` configures the engine and window, uses the chosen face's identity, and installs and runs its scene. Each face supplies launch options, startup preparation, scene construction and cleanup. See [Write a Hex module](module-platform.md#give-a-module-its-own-window).
+
+For startup tracing, set `HORIZON_LOG_STARTUP=1`. The engine logs the first scene frame. Photos also logs each picture shown, including a warm request to a sleeping viewer.
+
+### 2.2 Dawn flags (`Hex.Dawn/DawnProgram.cs`, full table in `dawn-app.md` section 2)
 `--open`, `--line`, `--goto/-g file:line:col` (HexLaunch), `--folder`, `--workspace` (layout dir), `--window` (never hand over to a running Dawn), `--view design|code|table`, `--scale`, `--size WxH`, `--check files...` (headless layout round trip), `--exercise` (WRITES files), `--selftest [suites]`, `--exit`, `--wheel`, `--watch`, `--browse`, `--console lines...`, `--fresh` (no restore), `--mcp`. `HexOptions.Mcp = args.Contains("--mcp")` (~DawnProgram.cs:140); `DawnScene.McpWanted` (`Hex.Dawn/Agents/DawnScene.Mcp.cs:54`) = `(settings.McpServer && !SelfTest || options.Mcp) && Check.Length == 0`. So `--window --mcp` = GUI with server on.
 
 ### 2.3 Dusk flags (`Hex.Dusk/DuskProgram.cs:13-25`)
-`--cwd`, `--profile` (shell), `--size`, `--scale`, `--selftest`, `--exit`, `--watch`, `--app`, `--realkeys`, `--toggle` (tells a running Dusk to toggle, :83), `--window` (own window rather than a tab of the running Dusk), `--run cmd`, `-e cmd`. Without `--window`/`--selftest` a new Dusk tells the running one `tab|folder|profile|run` over `HexInstance` and exits (:89).
+`--cwd`, `--profile` (shell), `--size`, `--scale`, `--selftest`, `--exit`, `--watch`, `--app`, `--realkeys`, `--toggle` (tells a running Dusk to toggle, :83), `--window` (own window rather than a tab of the running Dusk), `--run cmd`, `-e cmd`. Without `--window`/`--selftest` a new Dusk tells the running one `tab|folder|profile|run` over `HexInstance` and exits. Tests can isolate the Dusk listener and sender with `HEX_DUSK_PIPE`.
 
 ### 2.4 MCP-related modes at a glance
 | Invocation | What it does |
@@ -54,10 +55,10 @@ Dependency direction: Hex -> {Dawn, Dusk, Shell} -> Core. Core has the model and
 `Hex.Core/Mcp/McpBridge.cs`: `FolderOf` (:~100), `Resolve`/`Select` (:~75; explicit folder never falls back to another workspace; with no explicit folder and exactly one running Hex, that one is reused), `UnderLaunchLock` (~:80; named mutex `hex-mcp-start-<sha256 of discovery folder>`, waits 90 s + 5 s; rechecks discovery after taking the lock so simultaneous chats attach to the first editor), `StartHex` (:~125, waits for the discovery file). `START_WAIT_MS = 90_000`, `CONNECT_MS = 5_000`. Stdout is protocol only; diagnostics go to stderr as `[Hex --mcp] ...` (`Say`). `McpBridge.Launch.cs` holds the process start and the byte `Pump`.
 
 ## 3. Hex.Shell (`Hex.Shell/`)
-Chrome and platform glue shared by both modes, so Dawn and Dusk look and behave as one program. References Hex.Core only; public types so Dusk/Dawn/Exe can see them.
-- Identity and instances: `HexIdentity` (:17; `HexMode { Dawn, Dusk }` at :6, `ModeOf`, `Claim`), `HexInstance` (:13; one instance per mode: first Dawn/Dusk listens on a pipe `PipeOf(mode)`, later starts send a line such as `open|file|line` or `tab|folder|profile|run` and exit; `Tell`, `TryTake` on the program thread), `HexModes` (:14; Dawn and Dusk in one window, scenes made on first need and kept `Persistent`, `Host` creates scenes; swap = Ctrl+Alt+Shift+D), `HexModeSwitch` (shared title-bar mode selector).
-- Look and feel: `HexFrame` (:31; window frame/shape, field of light, effects), `HexGlass` (glass sliders `glass_blur/clarity/rim/bend`, shared by both modes), `HexLightEffects` (caret glow, pointer spotlight, click rings, embers), `HexMotion`, `HexHorizon` (the status line under the title bar), `HexSplitter` (:21; drag strip over a boundary), `HexTerminalStatus`.
-- Support: `HexLog` (single `debug.log` beside Hex, truncated on each GUI launch), `HexVersion` (reads `Version`/`VersionName` from `Directory.Build.props`), `HexText` (localisation lookups `HexText.Get(key, (name, value)...)` for text shared by both modes), `HexFiles` (where Hex keeps its own files: the settings folder next to the exe).
+Desktop application hosting and shared chrome. Shell uses Core for settings and Platform for engine-free app identities and registration specs.
+- `HexAppHost` runs the app specs and `HexIdentity` claims their desktop identities. `HexInstance` carries the existing one-way line protocols. Photos uses `HexResident` for dispatch and sleep. Dusk uses it for dispatch. Dawn's `DawnScene.Remote` keeps its process-wide receiver. The pipe defaults are `horizon-hex-photos-<user>`, `hex-dusk-<user>` and `horizon-hex-<user>`. Tests can override them with `HEX_PHOTOS_PIPE`, `HEX_DUSK_PIPE` or `HEX_REMOTE_PIPE`. `HexModes` switches between the Dawn and Dusk scenes with Ctrl+Alt+Shift+D.
+- `HexSceneLook` runs shared appearance for Photos and Dusk over `HexFrame`. Scenes supply their own surfaces. `HexFrame`, `HexGlass`, `HexLightEffects`, `HexMotion` and `HexHorizon` provide the frame, glass, lights, animation and status line.
+- Support: `HexLog` (single-file logger with `debug.log` for Dawn and Dusk and `photos.log` for Photos), `HexVersion` (reads `Version`/`VersionName` from `Directory.Build.props`), `HexText` (localisation lookups `HexText.Get(key, (name, value)...)` for text shared by both modes), `HexFiles` (where Hex keeps its own files: the settings folder next to the exe).
 - `Settings/`: `HexLooks` (:30; named looks/themes, `.VisualStudio` imports VS themes), `HexLookPicker`, `EditorSettingsCatalog` (:18; the settings window's catalogue of editor settings, text in `SettingsPageTexts`), `GlassPreview`, `WindowsSource`, `DefaultTerminalSource` (settings sources for the settings window).
 - `Platform/`: `HexDialogs` (native dialogs), `HexDefaultTerminal` (:28; registers Hex as Windows' default terminal; started with `-Embedding`), `HexCom` (COM interop), `HexExplorerMenu` (Explorer context-menu entries), `HexUserPath`.
 - `Testing/RealKeys.cs`: posts real keys to the desktop window for the native self test.
@@ -416,3 +417,7 @@ Function bodies use `Natives.Action/Function` over `args.Text/Number/Bool/Object
 - **Chat**: one conversation of the Agents panel (`HexAgentChat`); its numeric id is the tag a per-chat bridge presents at the pipe door.
 - **Settings folder / UserFolder**: `TerminalFiles.UserFolder`, next to the exe for Hex; holds settings, keys, `mcp/`, `harness/`, plugins, sessions.
 - **Self build**: building Hex over the exe that is running; locked files are renamed `*.old` and cleaned next start.
+
+### Trackpad diagnostics
+
+`hex_haptics {}` reads the per-process Generic, Alignment and LevelChange counts. `hex_drag` takes `points`, an array of window-pixel `{x, y}` pairs, and holds the synthetic left button through that path. Snap feedback is the default. Use `hex_settings_set` with the `haptics` key to switch policies during a session. The `macos_system_momentum` setting is read when the process starts. Precise two-finger scrolling pans the Design canvas. Authored controls in Design view are selectable layout objects. Test slider detents in a running layout or in Settings.

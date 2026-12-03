@@ -8,7 +8,7 @@ most one update every 15 seconds.
 
 ## Turn it on
 
-Settings > Editor > Discord > **Discord presence** (`discord_presence`, off by default). Only you can switch it on: a
+Settings > Hex > Discord > **Discord presence** (`discord_presence`, off by default). Only you can switch it on: a
 folder's `.hex/settings.hor` can't, and agents can't set it through `hex_settings_set`.
 
 ## What is shared

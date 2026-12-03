@@ -1,6 +1,7 @@
 using System.Numerics;
 
 using Hex.Core.Modules;
+using Hex.Shell;
 
 using Horizon.Engine;
 using Horizon.HIDL.Runtime;
@@ -19,6 +20,21 @@ namespace Hex.Dawn;
 // somebody wants them is Keys.
 internal sealed partial class DawnScene
 {
+    private void AddInterfaceSoundsCommand()
+    {
+        MenuItem sounds = commands.Add("View/appearance", "Toggle Interface Sounds", ToggleInterfaceSounds, icon: "unmute");
+        sounds.PaletteOnly = true;
+        sounds.IsChecked = () => HexAcoustics.Enabled;
+    }
+
+    private void ToggleInterfaceSounds()
+    {
+        HexAcoustics.Enabled = !HexAcoustics.Enabled;
+        if (HexAcoustics.Enabled)
+            HexAcoustics.Play(HexAcousticKind.Detent);
+        Say(HexAcoustics.Enabled ? "Interface sounds enabled." : "Interface sounds muted.");
+    }
+
     private void WireToolbar()
     {
         layout.Get<Button>("play_button").OnPressed = RunOrPlay;
@@ -165,6 +181,7 @@ internal sealed partial class DawnScene
         if (HexModules.IsEnabled(HexModuleId.Agentic))
             commands.DeclareSubmenu("Agents/data", "agent_data", Said("agent_data.title"), "database", "folder", "usage", "clean");
         commands.DeclareSubmenu("Help/developer", "developer", Said("menus.developer"), "tools");
+        AddFramePacingCommand();
     }
 
     /// <summary>
@@ -182,8 +199,8 @@ internal sealed partial class DawnScene
         commands.Add("View/sides", Said("menus.debug"), () => ShowSide(HexSide.Debug), icon: "debug-alt");
         commands.Add("View/sides", Said("menus.outline"), explorer.ShowOutline, "Ctrl+Shift+O", "list-tree", UIKeyUse.BoundWhileTyping).IsVisible = () => !LayoutTools;
         commands.Add("View/sides", Said("menus.toolbox"), explorer.ShowOutline, "Ctrl+Shift+O", "layout").IsVisible = () => LayoutTools;
-        commands.Add("View/panels", Said("menus.problems"), () => ShowPanel(PROBLEMS_PAGE), icon: "error");
-        commands.Add("View/panels", Said("menus.output"), () => ShowPanel(OUTPUT_PAGE), icon: "output");
+        commands.Add("View/panels", Said("menus.problems"), () => ShowPanelAsked(PROBLEMS_PAGE), icon: "error");
+        commands.Add("View/panels", Said("menus.output"), () => ShowPanelAsked(OUTPUT_PAGE), icon: "output");
 
         // Ctrl+` is bound on its own with the terminal's keys (BuildTerminal), the menu only says it
         commands.Add("View/panels", Said("menus.terminal"), ToggleTerminalFocus, "Ctrl+`", "terminal");
@@ -192,7 +209,9 @@ internal sealed partial class DawnScene
         // F11 still goes quiet when nothing is being debugged, see BuildQuiet
         commands.Add("View/appearance/look:screen", Said("menus.zen_mode"), ToggleQuiet, "Ctrl+K Z", "screen-full", UIKeyUse.BoundWhileTyping).IsChecked = () => Quiet;
         commands.Add("View/appearance/look:parts", Said("menus.side_bar"), ToggleSideBar, "Ctrl+B", "layout-sidebar-left", UIKeyUse.BoundWhileTyping).IsChecked = () => left.Shown;
-        commands.Add("View/appearance/look:parts", Said("menus.panel"), TogglePanel, "Ctrl+J", "layout-panel", UIKeyUse.BoundWhileTyping).IsChecked = () => PanelOpen;
+        MenuItem panelToggle = commands.Add("View/appearance/look:parts", Said(HexWhatsChanged.PanelCommand), TogglePanel, "Ctrl+J", "layout-panel", UIKeyUse.BoundWhileTyping);
+        panelToggle.IsChecked = () => PanelOpen;
+        releaseCommands.Add(HexWhatsChanged.PanelCommand, panelToggle);
         // Not in Agentic, which covers the body and has Ctrl+Alt+B for its fleet: the two share the key, each in its face
         MenuItem properties = commands.Add("View/appearance/look:parts", Said("menus.properties"), ToggleProperties, "Ctrl+Alt+B", "layout-sidebar-right", UIKeyUse.BoundWhileTyping);
         properties.IsChecked = () => right.Shown;

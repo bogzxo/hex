@@ -429,6 +429,46 @@ public sealed class HexAgentSystemsTests : IDisposable
     }
 
     [Fact]
+    public void Claude_codes_long_replies_between_tools_and_at_a_turns_end_are_kept_whole_and_in_order()
+    {
+        // The shape of an orchestrator's turn that lost its explanations on screen: a long reply in Markdown, a wait that
+        // blocks for minutes and comes back with what the person typed, another long reply, the turn's result, and an
+        // agent's message starting the next turn at once
+        const string first = "**What the study found, plain:**\n\n**How it works today**\n1. Every component is updated.\n2. The tree is laid out.\n\n| Step | Cost |\n| --- | --- |\n| Layout | small |\n\nNothing is being built from this yet.";
+        const string second = "Yes, a display bug.\n\n## What the study found\n\n- **Idle is cheap.**\n- **Small changes are not.**\n\n## Where the other work stands\n- Running: #6, #7.";
+        var (runtime, hex, _, _) = Load("claude_code");
+        ObjectValue run = (ObjectValue)Agents(runtime, hex);
+        var chat = new HexAgentChat(1, "claude_code");
+        chat.Ask("go");
+        ObjectValue said = HexAgentChatApi.Of(chat, folder);
+        void Hear(string line) => runtime.Invoke(run.Properties["on_event"], said, HexJson.Parse(line)!);
+        string Text(string text) => JsonValue.Create(text).ToJsonString();
+
+        Hear($$$"""{"type":"assistant","message":{"content":[{"type":"text","text":{{{Text(first)}}}}]}}""");
+        Hear("""{"type":"assistant","message":{"content":[{"type":"tool_use","id":"w1","name":"mcp__hex__hex_agent_wait","input":{"mode":"any","timeout":600}}]}}""");
+        chat.SayAsPerson("please explain to me what the study found");
+        Hear("""{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"w1","content":"Messages for you:\n\n[instruction from the person watching] please explain to me what the study found"}]}}""");
+        Hear($$$"""{"type":"assistant","message":{"content":[{"type":"text","text":{{{Text(second)}}}}]}}""");
+        Hear($$$"""{"type":"result","subtype":"success","session_id":"s","result":{{{Text(second)}}},"usage":{"input_tokens":2}}""");
+        chat.Ask("[finding from #7] the screenshots passed");
+        Hear("""{"type":"assistant","message":{"content":[{"type":"text","text":"Noted."}]}}""");
+
+        // Each reply a row of its own, whole, in the order said, the result not said again over the last one
+        Assert.Equal([first, second, "Noted."], chat.Entries.Where(entry => entry.Kind == HexAgentEntryKind.Text).Select(entry => entry.Text));
+        int person = chat.Entries.ToList().FindIndex(entry => entry.Kind == HexAgentEntryKind.User && entry.Text.StartsWith("please explain", StringComparison.Ordinal));
+        Assert.InRange(person, 0, chat.Entries.ToList().FindIndex(entry => entry.Text == second));
+
+        // Drawn while it's the last row of a running chat, a reply is written as its settled paragraphs and then its tail
+        // into one panel (DawnScene.AgentMarkdown): both are there, the tail write must add to the first and not replace it
+        foreach (string reply in new[] { first, second })
+        {
+            int split = Hex.Dawn.HexAgentRows.StableMarkdownSplit(reply);
+            Assert.InRange(split, 1, reply.Length - 1);
+            Assert.Equal(reply, reply[..split] + reply[split..]);
+        }
+    }
+
+    [Fact]
     public void Codex_says_its_limits_compactions_and_retries_as_its_app_server_tells_them()
     {
         var (runtime, hex, _, _) = Load("codex");

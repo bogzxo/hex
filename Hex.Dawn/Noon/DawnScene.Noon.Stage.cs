@@ -74,7 +74,7 @@ internal sealed partial class DawnScene
                 count.Position = new Vector2(button.Padding.Left + words + TAB_COUNT_GAP, 0);
                 label += badge + TAB_COUNT_GAP;
             }
-            float hint = TAB_GAP + skin.Font.Measure(STAGE_KEYS[i], noonTabKeys[i].TextScale).X + 8.0f;
+            float hint = TAB_GAP + skin.Font.Measure(UIShortcutText.Shown(STAGE_KEYS[i]), noonTabKeys[i].TextScale).X + 8.0f;
             compact[i] = MathF.Max(TAB_MIN, MathF.Ceiling(label));
             expanded[i] = MathF.Max(TAB_MIN, MathF.Ceiling(label + hint));
             withKeys += expanded[i];
@@ -98,8 +98,8 @@ internal sealed partial class DawnScene
     // What the stage on screen was drawn from, and what the tabs say
     private long noonStageDrawn = NOT_DRAWN;
 
-    // Which chat and tab the stage was last drawn for and when, and how often at the most it's drawn again for the same
-    private int noonStageShown = -1;
+    // Which chat, tab and skin palette the stage was last drawn for and when, and how often at the most it's drawn again for the same
+    private int noonStageShown = -1, noonStageSkin;
     private long noonStageAt;
     private const long STAGE_REDRAW_MS = 400;
     private (int Inbox, int Changes, int Done, int All) noonTabsSaid = (-1, -1, -1, -1);
@@ -134,11 +134,12 @@ internal sealed partial class DawnScene
         noonFleetBack = noonTabs.Add(new Button
         {
             Icon = "layout-sidebar-left", Style = "button_flat", Size = new Vector2(30, 26), Animated = false, Visible = false,
-            Tooltip = Said("noon.fleet_show", ("key", FLEET_KEY)), OnPressed = () => ShowFleet(true)
+            Tooltip = Said("noon.fleet_show", ("key", UIShortcutText.Shown(FLEET_KEY))), OnPressed = () => ShowFleet(true)
         });
         foreach (NoonStage stage in Enum.GetValues<NoonStage>())
         {
             NoonStage shown = stage;
+            string shownKey = UIShortcutText.Shown(STAGE_KEYS[(int)stage]);
             // The key dim at the tab's right, over the button so a press still lands on it, the keys were only in tooltips
             var tab = noonTabs.Add(new Panel { Size = new Vector2(TAB_MIN, 26), Color = Vector4.Zero });
             noonTabPanels[(int)stage] = tab;
@@ -146,13 +147,13 @@ internal sealed partial class DawnScene
             {
                 Icon = StageIcon(stage), Label = TabLabel(stage), Style = "button_flat", Fill = UIFill.Both, Align = Origin.Left,
                 LabelScale = 0.13f, Animated = false, Padding = new UIEdges(8, 0, 8, 0),
-                Tooltip = Said("noon.stage_tip", ("name", Said($"noon.stage_{stage.ToString().ToLowerInvariant()}")), ("key", STAGE_KEYS[(int)stage])),
+                Tooltip = Said("noon.stage_tip", ("name", Said($"noon.stage_{stage.ToString().ToLowerInvariant()}")), ("key", shownKey)),
                 OnPressed = () => ShowStage(shown)
             });
             noonTabCounts[(int)stage] = tab.Add(new Badge { Anchor = Origin.Left, Pivot = Origin.Left, TextScale = TAB_COUNT_SCALE, Visible = false });
             noonTabKeys[(int)stage] = tab.Add(new Label
             {
-                Text = UIRichText.Literal(STAGE_KEYS[(int)stage]), TextScale = 0.11f, Dim = true, Anchor = Origin.Right, Pivot = Origin.Right, Position = new Vector2(-8, 0)
+                Text = UIRichText.Literal(shownKey), TextScale = 0.11f, Dim = true, Anchor = Origin.Right, Pivot = Origin.Right, Position = new Vector2(-8, 0)
             });
             // The selected tab's mark, an accent line under it besides its fill
             noonTabLines[(int)stage] = tab.Add(new Panel { Anchor = Origin.Bottom, Pivot = Origin.Bottom, Size = new Vector2(TAB_MIN, 2), Radius = 1, Visible = false });
@@ -197,7 +198,7 @@ internal sealed partial class DawnScene
     // A stage's scroll and the rows in it, over the middle in the chat's place
     private (ScrollPanel, StackPanel) StagePanel()
     {
-        var scroll = noonCenter.Add(new ScrollPanel { Fill = UIFill.Horizontal, Visible = false, Padding = new UIEdges(2, 4, 6, 8) });
+        var scroll = noonCenter.Add(new ScrollPanel { Fill = UIFill.Horizontal, Visible = false, Padding = new UIEdges(0, 4, 6, 8) });
         var rows = scroll.Add(new StackPanel { Fill = UIFill.Horizontal, Spacing = 8 });
         return (scroll, rows);
     }
@@ -244,18 +245,20 @@ internal sealed partial class DawnScene
     {
         // What the person changed of a working agent's plan, told it once they've stopped for a moment
         TellPlansQuietly();
-        // The middle's width in it too, a stage's titles are fitted to it
-        long key = ((hub.Version * 31 + (agentChat?.Id ?? -1)) * 31 + (int)noonStage) * 31 + (int)(noonCenter.Bounds.Width / 24);
+        // The middle's width and skin palette in it too, a stage's titles are fitted to width and cards carry theme colours
+        int skinHash = SkinColourKey(Skin);
+        long key = (((hub.Version * 31 + (agentChat?.Id ?? -1)) * 31 + (int)noonStage) * 31 + (int)(noonCenter.Bounds.Width / 24)) * 31 + skinHash;
         if (key == noonStageDrawn)
             return;
-        // Another chat or tab is drawn at once. The agents only having gone on (one streaming moves it every word) waits a
+        // Another chat, tab or theme is drawn at once. The agents only having gone on (one streaming moves it every word) waits a
         // little, and for a held button to be let go, an Allow made again under the press was lost
         long now = System.Environment.TickCount64;
         int shown = (agentChat?.Id ?? -1) * 8 + (int)noonStage;
-        if (shown == noonStageShown && noonStageDrawn != NOT_DRAWN && (now - noonStageAt < STAGE_REDRAW_MS || Engine.Input.Mouse.IsDown(Horizon.Input.MouseButton.Left)))
+        if (shown == noonStageShown && skinHash == noonStageSkin && noonStageDrawn != NOT_DRAWN && (now - noonStageAt < STAGE_REDRAW_MS || Engine.Input.Mouse.IsDown(Horizon.Input.MouseButton.Left)))
             return;
         noonStageDrawn = key;
         noonStageShown = shown;
+        noonStageSkin = skinHash;
         noonStageAt = now;
 
         // Counted again only as the agents move, going through every turn's tool calls each tick allocated while nothing did
@@ -335,19 +338,42 @@ internal sealed partial class DawnScene
             StageEmpty(noonInboxRows, "inbox", Said("noon.inbox_empty"));
     }
 
+    /// <summary>Measures a stage button's width using the active skin's font and button padding instead of character-count estimates.</summary>
+    private float MeasureStageButtonWidth(string icon, string label, float labelScale, float minWidth = 76.0f)
+    {
+        if (Skin is not { } skin)
+            return MathF.Max(minWidth, MathF.Ceiling(label.Length * 7.0f) + 40.0f);
+
+        string text = icon.Length > 0 ? $"$({icon}) {UIRichText.Literal(label)}" : UIRichText.Literal(label);
+        float measured = skin.Font.Measure(text, labelScale).X;
+        float padding = skin.ButtonPadding.Total.X;
+        return MathF.Max(minWidth, MathF.Ceiling(measured + padding + 8.0f));
+    }
+
     /// <summary>
     /// A tab with nothing in it, what comes there and what can be done next. A dim line alone left the person wondering
     /// what to do, so the chat is always a key away and Plan can ask the agent for one.
     /// </summary>
     private void StageEmpty(StackPanel rows, string icon, string text, (string Label, string Icon, Action Then)? also = null)
     {
-        rows.Add(new Label { Text = $"$({icon})", TextScale = 0.3f, Dim = true, Align = Origin.Left, Size = new Vector2(0, 34) });
+        const float buttonScale = 0.125f;
+        rows.Add(new Label
+        {
+            Text = $"$({icon})", TextScale = 0.3f, Dim = true,
+            Align = Origin.Left, Anchor = Origin.Left, Pivot = Origin.Left, Fill = UIFill.Horizontal,
+            Size = new Vector2(0, 34)
+        });
         rows.Add(ContextText(text, dim: true));
-        var buttons = rows.Add(new StackPanel { Direction = UIDirection.Horizontal, Spacing = 6, Size = new Vector2(0, 28) });
+        var buttons = rows.Add(new StackPanel
+        {
+            Direction = UIDirection.Horizontal, Spacing = 6,
+            Anchor = Origin.Left, Pivot = Origin.Left,
+            Size = new Vector2(0, 28)
+        });
         if (also is var (label, mark, then))
-            buttons.Add(new Button { Label = label, Icon = mark, Primary = true, Size = new Vector2(MathF.Ceiling(label.Length * 6.6f) + 40, 26), LabelScale = 0.125f, Animated = false, OnPressed = then });
-        string back = $"{Said("noon.stage_back")} ({STAGE_KEYS[(int)NoonStage.Chat]})";
-        buttons.Add(new Button { Label = back, Icon = "comment-discussion", Size = new Vector2(MathF.Ceiling(back.Length * 6.6f) + 40, 26), LabelScale = 0.125f, Animated = false, OnPressed = () => ShowStage(NoonStage.Chat) });
+            buttons.Add(new Button { Label = label, Icon = mark, Primary = true, Size = new Vector2(MeasureStageButtonWidth(mark, label, buttonScale), 26), LabelScale = buttonScale, Animated = false, OnPressed = then });
+        string back = $"{Said("noon.stage_back")} ({UIShortcutText.Shown(STAGE_KEYS[(int)NoonStage.Chat])})";
+        buttons.Add(new Button { Label = back, Icon = "comment-discussion", Size = new Vector2(MeasureStageButtonWidth("comment-discussion", back, buttonScale), 26), LabelScale = buttonScale, Animated = false, OnPressed = () => ShowStage(NoonStage.Chat) });
     }
 
     // What asking an agent for a plan puts in its box, left there to be changed before it's sent
@@ -456,6 +482,6 @@ internal sealed partial class DawnScene
 
     // Allow and Deny for a request, saying their keys when they're the ones the keys answer
     private (string Allow, string Deny) DecideLabels(HexAgentEntry request) => KeyedRequest()?.Request == request
-        ? (Said("noon.allow_key", ("key", ALLOW_KEY)), Said("noon.deny_key", ("key", DENY_KEY)))
+        ? (Said("noon.allow_key", ("key", UIShortcutText.Shown(ALLOW_KEY))), Said("noon.deny_key", ("key", UIShortcutText.Shown(DENY_KEY))))
         : (Said("agents_panel.allow"), Said("agents_panel.deny"));
 }

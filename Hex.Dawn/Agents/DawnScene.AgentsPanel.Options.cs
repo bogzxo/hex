@@ -160,8 +160,13 @@ internal sealed partial class DawnScene
         return key;
     }
 
-    private string AgentOptionValue(HexExtension extension, string key) =>
-        agentChat?.Options.GetValueOrDefault(key) ?? Values.Text(extensions.SettingOf(extension, key));
+    private string AgentOptionValue(HexExtension extension, string key)
+    {
+        if (agentChat?.Options.TryGetValue(key, out string? picked) == true)
+            return picked ?? string.Empty;
+        IRuntimeValue? stored = extensions.SettingOf(extension, key);
+        return stored is null or NullValue ? string.Empty : Values.Text(stored);
+    }
 
     private void SetAgentOption(HexExtension extension, string key, string value)
     {
@@ -243,8 +248,11 @@ internal sealed partial class DawnScene
                 : models.Choices.FirstOrDefault(choice => choice.Value == value).Label ?? value;
             float wide = MathF.Ceiling((Skin?.Font.Measure(current, 0.135f).X ?? current.Length * 7.0f) + 44.0f);
             float room = MathF.Max(32, MathF.Min(MathF.Min(wide, 180), agentsCompose.Bounds.Width - context.Size.X - settings.Size.X - 150));
+            string modelTip = value.Length == 0
+                ? Said("agents_panel.model_tip_default")
+                : Said("agents_panel.model_tip", ("model", current));
             Button modelButton = agentsOptions.Add(Picker(room >= 80 ? current : string.Empty, "sparkle", false,
-                Said("agents_panel.model_tip", ("model", current)), () => { }));
+                modelTip, () => { }));
             modelButton.Size = new System.Numerics.Vector2(room, 32);
             taken = room;
             modelButton.OnPressed = () =>

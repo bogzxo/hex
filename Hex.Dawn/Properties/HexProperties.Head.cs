@@ -29,6 +29,7 @@ internal sealed partial class HexProperties
     // The name and the place as they were worked out, cut to the room the head has when it's laid out
     private string headNameWhole = string.Empty, headWhereWhole = string.Empty;
     private float headFittedFor = -1.0f;
+    private UISkin? headSkin;
 
     // How tall the head is, its icon and two lines, then its buttons
     private const float HEAD_HEIGHT = 74.0f, HEAD_ICON = 30.0f, HEAD_GAP = 10.0f, ACTION_SIZE = 28.0f;
@@ -83,7 +84,7 @@ internal sealed partial class HexProperties
         openButton = Action("go-to-file", "open_tip", () => Each(path => context.Documents.Open(path), files: true));
         copyButton = Action("link", "copy_path_tip", () => Copy(relative: false));
         copyRelativeButton = Action("file-symlink-file", "copy_relative_tip", () => Copy(relative: true));
-        revealButton = Action("link-external", "reveal_tip", () => Each(path => Reveal?.Invoke(path), files: false));
+        revealButton = Action("link-external", OperatingSystem.IsMacOS() ? "reveal_tip_mac" : "reveal_tip", () => Each(path => Reveal?.Invoke(path), files: false));
         systemButton = Action("window", "open_with_tip", () => Each(path => OpenWithSystem?.Invoke(path), files: true));
         var actions = new StackPanel { Direction = UIDirection.Horizontal, Spacing = 2.0f, Anchor = Origin.Left, Pivot = Origin.Left };
         foreach (Button button in (Button[])[openButton, copyButton, copyRelativeButton, revealButton, systemButton])
@@ -153,11 +154,12 @@ internal sealed partial class HexProperties
         string first = shown.Count > 0 ? shown[0] : document.Path ?? document.Name;
         bool folder = shown.Count == 1 && folders == 1;
 
-        (string icon, Vector4? color) = shown.Count > 1 ? ("files", null)
+        (string icon, _) = shown.Count > 1 ? ("files", null)
             : folder ? ("folder-opened", null)
             : IconOf?.Invoke(first) ?? ("file", null);
         headIcon.Icon = icon;
-        headIcon.Color = color;
+        // Tint with the theme's DimText so the large inspector glyph stays legible on light themes like Solstice Day
+        headIcon.Color = page.Module?.Compositor.Skin?.Palette.DimText;
 
         if (shown.Count > 1)
         {
@@ -232,7 +234,15 @@ internal sealed partial class HexProperties
     // The name and the place cut to the room the head has, once a width
     private void FitHead(float width)
     {
-        if (!head.Visible || page.Module?.Compositor.Skin is not { } skin || width == headFittedFor)
+        if (!head.Visible || page.Module?.Compositor.Skin is not { } skin)
+            return;
+
+        if (!ReferenceEquals(skin, headSkin))
+        {
+            headSkin = skin;
+            headIcon.Color = skin.Palette.DimText;
+        }
+        if (width == headFittedFor)
             return;
 
         headFittedFor = width;
@@ -250,15 +260,20 @@ internal static class HexFit
 {
     private const string CUT = "...";
 
-    /// <summary>As much of some text as fits in so much room with dots after it, the text itself when it all fits.</summary>
+    /// <summary>As much text as fits with dots, the whole text if it fits, or nothing if there is no room for dots.</summary>
     internal static string Cut(UISkin skin, string text, float scale, bool bold, float room)
     {
         float Width(ReadOnlySpan<char> part) => skin.Font.MeasureLine(part, scale, bold ? UITextStyle.Bold : UITextStyle.None, default, markup: false);
 
-        if (room <= 0.0f || Width(text) <= room)
+        if (room <= 0.0f)
+            return string.Empty;
+        if (Width(text) <= room)
             return text;
 
         float dots = Width(CUT);
+        if (dots > room)
+            return string.Empty;
+
         int low = 0, high = text.Length;
         while (low < high)
         {

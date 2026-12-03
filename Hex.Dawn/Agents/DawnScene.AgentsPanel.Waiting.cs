@@ -16,8 +16,8 @@ internal sealed partial class DawnScene
     private const float WAITING_TALL = 36.0f;
     private Panel? agentsWaitStrip;
 
-    // What the strip was drawn from, the chat, what of it waits and how many others wait
-    private (int Chat, HexAgentEntry? Entry, int Others, int Width) agentsWaitStripDrawn = (-1, null, -1, -1);
+    // What the strip was drawn from, the chat, what of it waits, how many others wait, width and skin palette
+    private (int Chat, HexAgentEntry? Entry, int Others, int Width, int SkinHash) agentsWaitStripDrawn = (-1, null, -1, -1, 0);
 
     // The room the strip takes over the box while it's up
     private float AgentsWaitStripTall => agentsWaitStrip is { Visible: true } ? WAITING_TALL + 6.0f : 0.0f;
@@ -34,7 +34,7 @@ internal sealed partial class DawnScene
         for (int i = 0; i < agentChats.Count; i++)
             if (agentChats[i] != chat && agentChats[i].HasPending)
                 others++;
-        var now = (chat?.Id ?? -1, waiting, others, (int)agentsView.Size.X);
+        var now = (chat?.Id ?? -1, waiting, others, (int)agentsView.Size.X, SkinColourKey(Skin));
         if (now == agentsWaitStripDrawn)
             return;
         agentsWaitStripDrawn = now;

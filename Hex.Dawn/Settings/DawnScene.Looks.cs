@@ -1,92 +1,116 @@
 using Hex.Core;
 using Hex.Shell;
 
+using Horizon.Core;
 using Horizon.HIDL.Runtime;
 using Horizon.UI.Components;
 
 namespace Hex.Dawn;
 
-// The profiles of how Hex looks in Dawn's settings, Hex.Shell's picker of them over Dawn's own settings. A look picked
-// is put in force there and then, its themes and all, and kept in the file for Dusk to take in.
 internal sealed partial class DawnScene : IHexLookOwner
 {
-    // The picker while the settings are up
     private HexLookPicker? lookPicker;
-
-    HexSettings IHexLookOwner.ReadSettings() => settings;
-
-    string IHexLookOwner.TerminalTheme => terminals.Settings.Theme;
-
-    void IHexLookOwner.Keep(HexSettings kept, HexLook? picked)
-    {
-        if (picked is not null)
-        {
-            if (HexLooks.HasEditorTheme(picked))
-                UseEditorSkin(settings.EditorSkin, settings.EditorTheme, save: false);
-            if (HexLooks.TerminalTheme(picked) is { } theme && theme != terminals.Settings.Theme)
-                new TerminalSettingsSource(terminals).Set("theme", new StringValue(theme));
-
-            // Visual Studio's has the code in its font and C# in its colours as well
-            if (HexLooks.HasCodeLook(picked))
-            {
-                codeEditing.ApplyCodeFont();
-                languages.ApplyCSharpColors();
-            }
-        }
-
-        // Visual Studio's has its keys too, nothing happens to them when they're as they were
-        ApplyKeyLayer();
-        ApplyEffects();
-        SaveSettings();
-        settingsView?.Refresh();
-
-        // A look saved or deleted is one more or one less in the menu
-        FillLooks();
-    }
-
-    // The menu of the looks, filled again as they're saved and deleted
     private Menu? lookMenu;
 
-    /// <summary>
-    /// The looks in a menu of View, Hex's and then the ones saved in the settings, ticked while the settings are in one,
-    /// so a look is a key or two away in the palette as well (View, Look, Frosted Glass). Only Hex's three were in it,
-    /// a look of your own was only in the settings.
-    /// </summary>
-    private void AddLooks(Menu menu)
+    HexSettings IHexLookOwner.ReadSettings() => settings;
+    string IHexLookOwner.TerminalTheme => terminals.Settings.ThemeChoice;
+    HexAppearanceEnvironment IHexLookOwner.AppearanceEnvironment => ReadAppearanceEnvironment();
+
+    private HexAppearanceEnvironment ReadAppearanceEnvironment() => HexAppearanceEnvironment.Current(
+        ThemeAppearance?.IsDark, OsReduceTransparency, OsIncreaseContrast, OsReduceMotion, WindowManager.DisplayColor,
+        Engine.WindowManager.IsFocused, WindowManager.DisplayTiming.RefreshHz, terminals.Settings.ThemeChoice);
+
+    void IHexLookOwner.Keep(HexSettings kept, string? terminalTheme, bool apply)
     {
-        lookMenu = menu;
-        FillLooks();
+        if (apply)
+        {
+            if (terminalTheme is not null && terminalTheme != terminals.Settings.ThemeChoice)
+                new TerminalSettingsSource(terminals).Set("theme", new StringValue(terminalTheme));
+
+            codeEditing.ApplyCodeFont();
+            languages.ApplyCSharpColors();
+            ApplyKeyLayer();
+            compositor.ScrollSpeed = settings.ScrollSpeed;
+            compositor.MiddleScrollSpeed = settings.MiddleScrollSpeed;
+            hdrHeadroomSettled = false;
+            AppearanceSettingChanged();
+            Engine.WindowManager?.RequestSmooth();
+        }
+
+        SaveSettings();
+        RefreshAppearanceSettings();
+        FillPresets();
     }
 
-    private void FillLooks()
+    void IHexLookOwner.PresetApplied(string name, Action undo) =>
+        Notify(Said("settings_appearance.preset_applied", ("name", name)), actions: (Said("settings_appearance.undo"), undo));
+
+    private void AddAppearanceCommands()
+    {
+        const string appearance = "View/appearance/look:screen";
+        lookMenu = commands.AddMenu(appearance, Said("settings_appearance.appearance_presets_title"), "color-mode");
+        FillPresets();
+
+        Menu modes = commands.AddMenu(appearance, Said("settings_appearance.theme_mode_title"));
+        foreach (string mode in EditorSettingsCatalog.ThemeModes)
+            modes.Add(Said("settings_appearance.theme_mode_" + mode), () => SetAppearanceChoice("theme_mode", mode))
+                .IsChecked = () => settings.ThemeMode == mode;
+
+        Menu materials = commands.AddMenu(appearance, Said("settings_appearance.material_title"));
+        foreach (string material in MaterialCards.Choices(OperatingSystem.IsWindows()))
+        {
+            MenuItem item = materials.Add(Said("settings_appearance.material_" + material), () => SetAppearanceChoice("material", material));
+            item.IsChecked = () => settings.Material == material;
+            item.IsEnabled = () => material != "acrylic" || SettingsPageTexts.CanUseAcrylic(ReadAppearanceEnvironment());
+        }
+
+        commands.Add(appearance, Said("settings_appearance.open"), () => OpenSettings(EditorSettingsCatalog.LOOKS), icon: "settings-gear");
+        commands.Add("View/appearance", Said("settings_appearance.command_preset"), ChoosePreset, icon: "color-mode").PaletteOnly = true;
+        commands.Add("View/appearance", Said("settings_appearance.command_mode"), () =>
+            SetAppearanceChoice("theme_mode", SettingsPageTexts.WantsLight(settings, ReadAppearanceEnvironment()) ? "dark" : "light")).PaletteOnly = true;
+        commands.Add("View/appearance", Said("settings_appearance.command_material"), ChooseMaterial).PaletteOnly = true;
+    }
+
+    private void SetAppearanceChoice(string key, string choice)
+    {
+        new EditorSource(this).Set(key, new StringValue(choice));
+        lookPicker?.Refresh();
+    }
+
+    private void FillPresets()
     {
         if (lookMenu is not { } menu)
             return;
 
         menu.Clear();
-        List<HexLook> all = HexLooks.All(settings);
-        for (int i = 0; i < all.Count; i++)
+        foreach (HexLook preset in HexLookPicker.Available(this))
         {
-            // A line between Hex's and the user's own
-            if (i == HexLooks.BuiltIn.Length)
-                menu.AddSeparator();
-
-            HexLook picked = all[i];
-            MenuItem item = menu.Add(picked.Name, () => PickLook(picked));
-            item.IsChecked = () => HexLooks.Current(settings, terminals.Settings.Theme)?.Name == picked.Name;
+            MenuItem item = menu.Add(preset.Name, () => PickLook(preset));
+            item.IsChecked = () => HexPresets.Current(settings, terminals.Settings.ThemeChoice, OperatingSystem.IsWindows())?.Name == preset.Name;
+            item.IsEnabled = () => !HexLookPicker.IsUnavailable(preset, this);
         }
-
-        menu.AddSeparator();
-        menu.Add(Said("looks.all"), () => OpenSettings(EditorSettingsCatalog.LOOKS), icon: "settings-gear");
     }
 
-    /// <summary>A look put on from outside the settings, the palette or the menu, the same as a click on its card.</summary>
+    private void ChoosePreset()
+    {
+        var choices = HexLookPicker.Available(this).Where(preset => !HexLookPicker.IsUnavailable(preset, this))
+            .Select(preset => UIChoice.Of(preset.Name, () => PickLook(preset))).ToList();
+        ChooseFrom(Said("settings_appearance.command_preset"), Said("settings_appearance.preset_hint"), choices);
+    }
+
+    private void ChooseMaterial()
+    {
+        var choices = MaterialCards.Choices(OperatingSystem.IsWindows())
+            .Where(material => material != "acrylic" || SettingsPageTexts.CanUseAcrylic(ReadAppearanceEnvironment()))
+            .Select(material => UIChoice.Of(Said("settings_appearance.material_" + material), () => SetAppearanceChoice("material", material))).ToList();
+        ChooseFrom(Said("settings_appearance.command_material"), Said("settings_appearance.material_help"), choices);
+    }
+
     private void PickLook(HexLook look)
     {
-        HexLookPicker.Pick(this, look, lookPicker);
-        Say(Said("looks.picked", ("name", look.Name)));
+        HexLook preset = HexLookPicker.Available(this).FirstOrDefault(item => item.Name == look.Name) ?? look;
+        HexLookPicker.Pick(this, preset, lookPicker);
     }
 
-    /// <summary>The picker put in the settings' window, told when a row of it changes the settings under it.</summary>
     private void AddLookPicker(SettingsWindow view) => lookPicker = HexLookPicker.AddTo(view, this);
 }

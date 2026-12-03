@@ -572,3 +572,28 @@ Following Pass 7, five additional optimization passes (`horizon` through `de1e3f
 - [Startup markers, including separately labeled discarded warmups](benchmarks/2026-11-04/startup-markers.txt)
 - [Measurement script](../scripts/measure-readme.ps1)
 - [Screenshot provenance](../images/readme/README.md)
+
+## Appearance pacing on Windows, 30 November 2026
+
+The integration baseline was Hex `c136cc1e` and Horizon `4ddfdc7`. The merged appearance build used
+Hex `ccf8c178` and Horizon `784f766`. Both used the RTX 3060, Solid, MAILBOX, the same
+25,000-line file and a 1280 × 800 scratch window. The scrolling workload sent native wheel
+messages to that window at 45 ms intervals.
+
+| Check | Integration | Appearance |
+| --- | ---: | ---: |
+| Settled idle cadence, 165 Hz | 1.89 fps | 1.89 fps |
+| Idle motion holders, each of ten seconds | 0 | 0 |
+| Scroll p95, 60 Hz | 17.05 ms | 17.04 ms median of three, 17.03–17.06 ms |
+| Scroll p95, 165 Hz | 6.51 ms | 6.51 ms |
+
+The idle figures use the median interval of frames classified Idle. The paired traces both
+measured 530.60 ms, matching the editor's 530 ms caret blink interval. There were no motion
+holders in any one-second bucket. The ten-second totals included five Streaming frames from
+the MCP command. Depending on the phase of the caret, the candidate's raw count was 25 or 26,
+versus 25 on integration. The candidate also recorded 25 on the quiet repeat.
+
+Package C's 2.70 fps counted eight Streaming frames and 19 Idle frames. The earlier 2.50 fps
+baseline counted six Streaming frames and 19 Idle frames. A scratch keyboard shortcut confirmed
+that the input used to start the trace also contributes its own Interactive frames. Compare the
+settled Idle intervals when measuring the editor's resting cadence.

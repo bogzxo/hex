@@ -25,6 +25,7 @@ internal sealed partial class DawnScene
             File.WriteAllText(file, "Agent layout fixture\n");
             Open(file);
             ShowAgentsPanel();
+            NewAgentChat();
         });
         test.Settle(0.3f);
         test.Run(() =>
@@ -199,8 +200,12 @@ internal sealed partial class DawnScene
         // Calls one after another are one row folded, its words said, and opened it stays where it was on screen
         float groupTop = 0;
         Button? groupHead = null;
+        Button? ToolGroupHead() => Descendants(agentsScroll).OfType<Button>()
+            .LastOrDefault(button => button.Label.Contains("2 tool calls", StringComparison.Ordinal));
         test.Run(() =>
         {
+            // New calls can arrive while someone is reading earlier rows. Reveal the tail before clicking its group.
+            agentsScroll.Offset = 0;
             agentChat!.Ask("Two calls in a row");
             agentChat.Tool("g1", "mcp__hex__hex_read", """{"path":"a.cs"}""");
             agentChat.ToolDone("g1", true, "a");
@@ -209,19 +214,27 @@ internal sealed partial class DawnScene
             agentChat.Say("Done with both.");
             agentChat.Done();
         });
-        test.Settle(0.4f);
+        test.Wait();
+        test.Run(() => agentsScroll.ScrollToEnd());
+        test.WaitFor(() => ToolGroupHead() is { Bounds.IsEmpty: false }, 4.0f);
         test.Run(() =>
         {
-            groupHead = Descendants(agentsScroll).OfType<Button>().LastOrDefault(button => button.Label.Contains("2 tool calls", StringComparison.Ordinal));
+            groupHead = ToolGroupHead();
             groupTop = groupHead?.Bounds.Max.Y ?? 0;
             groupHead?.OnPressed!();
         });
-        test.Settle(0.3f);
+        test.WaitFor(() => agentsStickHeld is null, 4.0f);
         test.Check("agents layout: calls one after another are one folded row with its words, and open where they are", () =>
-            groupHead is not null && toolGroupsOpen.Count > 0
-            && !Descendants(agentsScroll).OfType<Button>().Any(button => button.Label.Contains("@agents_panel", StringComparison.Ordinal))
-            && Descendants(agentsScroll).OfType<Button>().LastOrDefault(button => button.Label.Contains("2 tool calls", StringComparison.Ordinal)) is { } after
-            && MathF.Abs(after.Bounds.Max.Y - groupTop) < 2.0f);
+        {
+            Button? now = ToolGroupHead();
+            string? unsaid = Descendants(agentsScroll).OfType<Button>().FirstOrDefault(button => button.Label.Contains("@agents_panel", StringComparison.Ordinal))?.Label;
+            if (groupHead is not null && toolGroupsOpen.Count > 0 && unsaid is null && now is not null && MathF.Abs(now.Bounds.Max.Y - groupTop) < 2.0f)
+                return true;
+
+            Console.WriteLine(FormattableString.Invariant(
+                $"[Hex self-test]   group: head {groupHead is not null}, open {toolGroupsOpen.Count}, unsaid '{unsaid}', top {groupTop:F1} -> {now?.Bounds.Max.Y:F1}, offset {agentsScroll.Offset:F1}/{agentsScroll.MaxOffset:F1}"));
+            return false;
+        });
 
         // Each chat keeps where it was read to. Scrolled up in the long one, away to another and back, it's where it was
         HexAgentChat? longChat = null, other = null;
@@ -452,16 +465,103 @@ internal sealed partial class DawnScene
         test.Settle(0.2f);
         test.Check("agents layout: a long chat keeps its latest rows, the rest read back from its file when asked", () =>
             longest!.Dropped > 0 && longest.Entries.Count <= HexAgentChat.MOST_ENTRIES + HexAgentChat.SPILL_BATCH
-            && earlierBefore == 1 && agentsEarlierShown > 0 && agentsEarlier!.Children.Count > earlierBefore
-            && Descendants(agentsEarlier).OfType<Label>().Any(label => label.Text.Contains("Line 1 of a long chat.", StringComparison.Ordinal)));
+            && earlierBefore == 1 && agentsEarlierShown > 0 && agentsEarlierEntries.Count == agentsEarlierShown
+            && agentsRows.Children.Count > agentsEarlierEntries.Count
+            && agentsEarlierEntries.Any(entry => entry.Text.Contains("Line 1 of a long chat.", StringComparison.Ordinal)));
         // Back at its latest for a minute, what was read back goes back to its file, the button for it there again
         test.Run(() => agentsScroll.ScrollToEnd());
         test.Settle(0.2f);
         test.Run(() => agentsEarlierAtEnd = System.Environment.TickCount64 - EARLIER_KEPT_MS - 1);
         test.Settle(0.2f);
         test.Check("agents layout: rows read back from the file go back to it after a minute at the chat's latest", () =>
-            agentsEarlierShown == 0 && agentsEarlier!.Children.Count == 1);
+            agentsEarlierShown == 0 && agentsEarlierEntries.Count == 0 && agentsEarlier!.Children.Count == 1);
         test.Run(() => CloseAgentChat(longest!));
+
+        // Scrolled up by the middle button or the wheel as its earlier rows come back from its file, the row in sight moves
+        // only as far and as the way it was scrolled: it never runs up to the top, the chat reading back a hundred rows at a
+        // time rather than every one to its start. Opened with nothing touched it's at its newest
+        HexAgentChat? deep = null;
+        float rowWas = 0.0f, worstStep = 0.0f;
+        bool inSight = true, oneWay = true;
+        int shownFrom = 0, earlierFrom = 0;
+        Vector2 middleAt = default;
+        // The row under the button when the scroll began, further down the list by the rows read back over it since
+        UIComponent? Tracked() => agentsEarlier is null ? null
+            : agentsScroll.ComponentOf(agentsRows.IndexOf(agentsEarlier) + 1 + agentsEarlierEntries.Count - earlierFrom);
+        void Begin()
+        {
+            shownFrom = agentsEarlierShown;
+            earlierFrom = agentsEarlierEntries.Count;
+            rowWas = Tracked()?.Bounds.Max.Y ?? 0.0f;
+            worstStep = 0.0f;
+            inSight = Tracked() is not null;
+            oneWay = true;
+        }
+        void Sample()
+        {
+            UIRect view = agentsScroll.Bounds;
+            if (Tracked() is not { } row || row.Bounds.Max.Y < view.Min.Y || row.Bounds.Min.Y > view.Max.Y)
+            {
+                inSight = false;
+                return;
+            }
+            // Scrolled up, what's in sight goes down the screen, never back up
+            float step = row.Bounds.Max.Y - rowWas;
+            oneWay &= step <= 0.5f;
+            worstStep = MathF.Max(worstStep, MathF.Abs(step));
+            rowWas = row.Bounds.Max.Y;
+        }
+        test.Run(() =>
+        {
+            deep = new HexAgentChat(++agentChatsMade, "layout_agent");
+            agentChats.Add(deep);
+            deep.Ask("A deep one");
+            for (int i = 1; i <= 600; i++)
+                deep.Say($"Deep line {i} of a long chat.");
+            deep.Done();
+            OpenAgentChat(deep);
+        });
+        test.Settle(0.4f);
+        test.Check("agents layout: a long chat opened with nothing touched is at its newest, nothing read back", () =>
+            deep!.Dropped > EARLIER_STEP * 2 && agentsScroll.MaxOffset > 0 && agentsScroll.Offset >= agentsScroll.MaxOffset - 1.0f
+            && agentsEarlierShown == 0);
+
+        // Middle-clicked and held above where it was clicked, near the top, so earlier rows come in under the scroll
+        test.Run(() =>
+        {
+            agentsScroll.Offset = 30.0f;
+            middleAt = chrome.ToWorld(agentsScroll.Bounds.Center);
+        });
+        test.Settle(0.15f);
+        test.Run(Begin);
+        test.MiddleClick(() => middleAt);
+        test.Hover(() => middleAt + new Vector2(0, 50));
+        for (int i = 0; i < 12; i++)
+        {
+            test.Settle(0.05f);
+            test.Run(Sample);
+        }
+        test.MiddleClick(() => middleAt);
+        test.Run(() => Console.WriteLine(FormattableString.Invariant(
+            $"[Hex self-test]   middle: in sight {inSight}, one way {oneWay}, worst step {worstStep:F1}, read back {shownFrom} -> {agentsEarlierShown} of {deep!.Dropped}")));
+        test.Check("agents layout: middle-scrolled up as earlier rows come back from the file, what's in sight moves only with the scroll", () =>
+            inSight && oneWay && worstStep < 200.0f && agentsEarlierShown > shownFrom && agentsEarlierShown < deep!.Dropped);
+
+        // The wheel the same, easing up into the top as the next rows come in over it
+        test.Run(() => agentsScroll.Offset = 30.0f);
+        test.Settle(0.15f);
+        test.Run(Begin);
+        test.Run(() => agentsScroll.Wheel(2.0f));
+        for (int i = 0; i < 12; i++)
+        {
+            test.Settle(0.05f);
+            test.Run(Sample);
+        }
+        test.Run(() => Console.WriteLine(FormattableString.Invariant(
+            $"[Hex self-test]   wheel: in sight {inSight}, one way {oneWay}, worst step {worstStep:F1}, read back {shownFrom} -> {agentsEarlierShown} of {deep!.Dropped}")));
+        test.Check("agents layout: wheeled up as earlier rows come back from the file, what's in sight moves only with the wheel", () =>
+            inSight && oneWay && worstStep < 200.0f && agentsEarlierShown > shownFrom && agentsEarlierShown <= shownFrom + EARLIER_STEP);
+        test.Run(() => CloseAgentChat(deep!));
 
         // The box's words are in the UI's font, whose narrow letters take less room than a digit. A line of them half
         // again as wide as the box wraps once, not three times as it did when it was counted in digits
@@ -536,8 +636,8 @@ internal sealed partial class DawnScene
 
         test.Run(() =>
         {
-            agentChats.Remove(other!);
-            ClearAgentChat();
+            CloseAgentChat(other!);
+            CloseAgentChat(longChat!);
             settings.UiAnimation = animation;
             extensions.ForgetAgents(provider!);
             extensions.Remove(provider!);
@@ -568,25 +668,36 @@ internal sealed partial class DawnScene
                 dragFromWidth = agentsView.Bounds.Width;
                 agentsView.BeginResize(UIResize.Right, start);
             });
-            test.WaitFor(() =>
+            // Sample once per layout update. A slow frame leaves the remaining widths queued.
+            const int samples = 111;
+            for (int sample = 0; sample < samples; sample++)
             {
-                // Sample every layout, including the first measure after the sidebar updates its rows.
-                Label hint = agentsRows.Children.OfType<Label>().Skip(1).First();
-                float below = agentsRows.Children[0].Bounds.Max.Y - agentsRows.Children.OfType<Button>().First().Bounds.Max.Y;
-                if (step > 1)
-                    reversal = Math.Max(reversal, narrowing ? previous - below : below - previous);
-                previous = below;
-                minLines = Math.Min(minLines, hint.LineCount);
-                maxLines = Math.Max(maxLines, hint.LineCount);
-                float width = narrowing ? 400 - step * 2 : MIN_SIDE + step * 2;
-                agentsView.DragResize(start + new Vector2(width - dragFromWidth, 0));
-                return ++step > 110;
-            }, 10);
-            test.Run(agentsView.EndResize);
+                float width = narrowing ? 400 - sample * 2 : MIN_SIDE + sample * 2;
+                test.Run(() =>
+                {
+                    if (agentsRows.Children.OfType<Label>().Skip(1).FirstOrDefault() is { } hint
+                        && agentsRows.Children.OfType<Button>().FirstOrDefault() is { } firstButton)
+                    {
+                        float below = agentsRows.Children[0].Bounds.Max.Y - firstButton.Bounds.Max.Y;
+                        if (step > 1)
+                            reversal = Math.Max(reversal, narrowing ? previous - below : below - previous);
+                        previous = below;
+                        minLines = Math.Min(minLines, hint.LineCount);
+                        maxLines = Math.Max(maxLines, hint.LineCount);
+                        step++;
+                    }
+                    agentsView.DragResize(start + new Vector2(width - dragFromWidth, 0));
+                });
+            }
+            test.Run(() => agentsView.EndResize());
             test.Check($"agents layout: wrapped helper text reflows monotonically while {(narrowing ? "narrowing" : "widening")}", () =>
             {
-                if (reversal > 1) Console.WriteLine($"[Hex self-test] helper crossed back by {reversal:0.0} px");
-                return step == 111 && minLines < maxLines && reversal <= 1;
+                if (step == samples && minLines < maxLines && reversal <= 1)
+                    return true;
+
+                Console.WriteLine(FormattableString.Invariant(
+                    $"[Hex self-test]   helper {(narrowing ? "narrowing" : "widening")}: {step} steps, {minLines}-{maxLines} lines, reversal {reversal:0.0} px"));
+                return false;
             });
         }
     }

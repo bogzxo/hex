@@ -29,8 +29,11 @@ internal enum HexHorizonState
 /// </summary>
 internal sealed class HexHorizon
 {
-    /// <summary>How thick the line is.</summary>
-    public const float HEIGHT = 2.0f;
+    /// <summary>How thick the line is while idle.</summary>
+    public const float HEIGHT = 1.0f;
+
+    /// <summary>How thick the line is while work is running or failed.</summary>
+    public const float ACTIVE_HEIGHT = 2.0f;
 
     // How much of the accent a run that can't say how far it got is drawn in, against the full accent of one that can
     private const float UNKNOWN = 0.55f;
@@ -62,9 +65,9 @@ internal sealed class HexHorizon
     /// the title bar ends, <paramref name="across"/> how wide the window is, <paramref name="progress"/> how far a run got
     /// from 0 to 1, null when it can't say.
     /// </summary>
-    public void Update(UISkin skin, float under, float across, HexHorizonState state, float? progress)
+    public void Update(UISkin skin, float under, float across, HexHorizonState state, float? progress, bool glassy = false)
     {
-        bool wanted = HexLooks.Flush(skin) && under > 0.0f && across > 0.0f;
+        bool wanted = HexLooks.Flush(skin, glassy) && under > 0.0f && across > 0.0f;
         if (wanted != shown)
         {
             shown = wanted;
@@ -110,7 +113,7 @@ internal sealed class HexHorizon
         {
             share = filled;
             fill.Visible = filled > 0.0f;
-            fill.Size = new Vector2(across * filled, HEIGHT);
+            fill.Size = new Vector2(across * filled, ACTIVE_HEIGHT);
         }
 
         if (filled > 0.0f && colour != fillColour)

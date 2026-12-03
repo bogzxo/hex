@@ -2,6 +2,11 @@ using System.Numerics;
 
 using Hex.Core.Git;
 
+using Horizon.UI;
+using Horizon.UI.Components;
+using Horizon.UI.Drawing;
+using Horizon.UI.Skinning;
+
 namespace Hex.Dawn;
 
 // Diffs, a file's changes in a tab of their own, the whole of it as it is now with what was taken out put back in
@@ -106,7 +111,7 @@ internal sealed partial class DawnScene
         HexDocument? shown = documents.Find(open => open.DiffOf is { } of && PlatformPaths.Same(of, path) && open.DiffKind == kind);
         if (shown is null)
         {
-            shown = new HexDocument(title, stage.CreateModule())
+            shown = new HexDocument(title, stage.CreateModule(), new HexDiffCodeEditor { Fill = UIFill.Both })
             {
                 IsText = true,
                 DiffOf = path,
@@ -171,5 +176,54 @@ internal sealed partial class DawnScene
             code.GoTo(line, 0);
         else
             Say(Said(direction > 0 ? "diff.last_change" : "diff.first_change"));
+    }
+}
+
+/// <summary>
+/// Diff-tab code editor that paints subtle <c>+</c>/<c>-</c> glyphs in the left gutter column beside added and removed
+/// lines so diffs remain distinguishable without relying on green/red colour alone.
+/// </summary>
+internal sealed class HexDiffCodeEditor : CodeEditor
+{
+    protected override void Paint(UIDrawList list)
+    {
+        base.Paint(list);
+        if (!LineNumbers || LineChanges.Count == 0 || Document.LineCount == 0)
+            return;
+
+        UISkin skin = list.Skin;
+        float codeScale = TextScale > 0.0f ? TextScale : skin.TextScale;
+        float gutterScale = MostGutterScale > 0.0f ? MathF.Min(codeScale, MostGutterScale) : codeScale;
+        UIFont font = Font ?? skin.Font;
+        float lineHeight = font.LineHeight * gutterScale;
+        UIRect content = Bounds.Shrink(Padding);
+        float glyphX = content.Min.X + 1.0f;
+        float glyphSide = MathF.Round(lineHeight * 0.65f);
+        Vector4 addedColor = skin.Palette.Success with { W = 0.9f };
+        Vector4 removedColor = skin.ErrorColor with { W = 0.9f };
+        float plusWidth = font.Measure("+", gutterScale, markup: false).X;
+        float minusWidth = font.Measure("-", gutterScale, markup: false).X;
+
+        list.PushClip(content);
+        list.PushFont(font);
+        foreach (UICodeLineChange change in LineChanges)
+        {
+            if (change.Kind is not (UILineChangeKind.Added or UILineChangeKind.Removed))
+                continue;
+            bool added = change.Kind == UILineChangeKind.Added;
+            string mark = added ? "+" : "-";
+            Vector4 color = added ? addedColor : removedColor;
+            float markX = MathF.Round(glyphX + (glyphSide - (added ? plusWidth : minusWidth)) * 0.5f);
+            int end = Math.Min(Document.LineCount, change.Line + change.Count);
+            for (int line = Math.Max(0, change.Line); line < end; line++)
+            {
+                float middleY = PlaceOf(new UITextPosition(line, 0)).Y;
+                if (middleY + lineHeight < content.Min.Y || middleY - lineHeight > content.Max.Y)
+                    continue;
+                list.Text(mark, new Vector2(markX, middleY + lineHeight * 0.5f), gutterScale, color, markup: false);
+            }
+        }
+        list.PopFont();
+        list.PopClip();
     }
 }

@@ -1,5 +1,6 @@
 using System.Numerics;
 
+using Horizon.Platform;
 using Horizon.Rendering;
 using Horizon.UI;
 using Horizon.UI.Components;
@@ -19,6 +20,12 @@ public sealed class HexDropOverlay : UIComponent
     // The hairline, its corners and how far in from the edge of the place, the wash and the pill, in the UI's units
     private const float INSET = 6.0f, WINDOW_INSET = 3.0f, RADIUS = 8.0f, LINE = 1.5f, WASH = 0.06f, PILL_GAP = 14.0f, PILL_PAD = 14.0f, ICON = 16.0f;
 
+    // Distinguishes internal drags (document proxy icon, tab tear-off) from OS file drags so idle external polling
+    // does not clear an active internal drop preview.
+    private bool internalActive;
+    private readonly HashSet<string> visitedFolders = new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private long? externalSession;
+
     /// <summary>What letting go would do, in a few words.</summary>
     public string Text { get; private set; } = string.Empty;
 
@@ -26,7 +33,7 @@ public sealed class HexDropOverlay : UIComponent
     public string Icon { get; private set; } = "files";
 
     /// <summary>Where the files would land, in the module's units, null for the whole of it.</summary>
-    public UIRect? Place { get; private set; }
+    public new UIRect? Place { get; private set; }
 
     public HexDropOverlay()
     {
@@ -34,18 +41,59 @@ public sealed class HexDropOverlay : UIComponent
         Visible = false;
     }
 
-    /// <summary>Says what letting go would do and where, shown from now on.</summary>
-    public void Show(string text, string icon, UIRect? place)
+    /// <summary>Says what letting go would do and where, shown from now on (for external OS file drags).</summary>
+    public void Show(string text, string icon, UIRect? place, string? targetId = null, long? sessionId = null)
     {
+        if (externalSession != sessionId)
+        {
+            visitedFolders.Clear();
+            externalSession = sessionId;
+        }
+
+        SetPreview(text, icon, place, internalDrag: false);
+        if (Visible && targetId is not null && visitedFolders.Add(targetId))
+            PlatformHaptics.Perform(HapticPattern.Generic);
+    }
+
+    /// <summary>Nothing held any more (external OS file drag ended; leaves active internal drag previews alone).</summary>
+    public void Hide(bool dropped = false)
+    {
+        if (dropped || externalSession is null)
+        {
+            visitedFolders.Clear();
+            externalSession = null;
+        }
+
+        if (internalActive)
+            return;
+
+        Visible = false;
+        Text = string.Empty;
+        Place = null;
+    }
+
+    /// <summary>Shows a drop preview for an internal drag (document proxy icon or torn-off tab).</summary>
+    public void ShowInternal(string text, string icon, UIRect? place)
+    {
+        bool entered = text.Length > 0 && (!Visible || !internalActive || Text != text || Icon != icon || Place != place);
+        SetPreview(text, icon, place, internalDrag: true);
+        if (entered)
+            PlatformHaptics.Perform(HapticPattern.Generic);
+    }
+
+    private void SetPreview(string text, string icon, UIRect? place, bool internalDrag)
+    {
+        internalActive = text.Length > 0 && internalDrag;
         Text = text;
         Icon = icon;
         Place = place;
         Visible = text.Length > 0;
     }
 
-    /// <summary>Nothing held any more.</summary>
-    public void Hide()
+    /// <summary>Hides an active internal drag preview.</summary>
+    public void HideInternal()
     {
+        internalActive = false;
         Visible = false;
         Text = string.Empty;
         Place = null;
@@ -64,9 +112,16 @@ public sealed class HexDropOverlay : UIComponent
         if (place.IsEmpty)
             return;
 
-        // The place they'd land, a hairline round it and the accent barely there inside
+        bool square = skin.CornerRadius <= 0.0f;
+
+        // The place they'd land, concentric with its outer container when rounded, square on square themes
         Vector4 accent = skin.AccentColor;
-        float radius = MathF.Min(RADIUS, MathF.Min(place.Width, place.Height) * 0.5f);
+        float concentric = square
+            ? 0.0f
+            : Place is null
+                ? UICorners.Concentric(MathF.Max(RADIUS, skin.PopupRadius), WINDOW_INSET)
+                : UICorners.Concentric(MathF.Max(RADIUS, skin.CornerRadius), 2.0f);
+        float radius = MathF.Min(concentric, MathF.Min(place.Width, place.Height) * 0.5f);
         list.RoundRect(place, radius, accent with { W = accent.W * WASH });
         list.RoundOutline(place, radius, LINE, accent with { W = accent.W * 0.8f });
 
@@ -93,8 +148,9 @@ public sealed class HexDropOverlay : UIComponent
         y = Math.Clamp(y, whole.Min.Y + INSET, MathF.Max(whole.Min.Y + INSET, whole.Max.Y - INSET - height));
         var pill = new UIRect(new Vector2(x, y), new Vector2(x + width, y + height));
 
-        list.RoundRect(pill, height * 0.5f, skin.PanelColor with { W = 1.0f });
-        list.RoundOutline(pill, height * 0.5f, 1.0f, skin.BorderColor);
+        float pillRadius = square ? 0.0f : height * 0.5f;
+        list.RoundRect(pill, pillRadius, skin.PanelColor with { W = 1.0f });
+        list.RoundOutline(pill, pillRadius, 1.0f, skin.BorderColor);
         var icon = new UIRect(new Vector2(pill.Min.X + PILL_PAD, pill.Center.Y - ICON * 0.5f), new Vector2(pill.Min.X + PILL_PAD + ICON, pill.Center.Y + ICON * 0.5f));
         list.Symbol(Icon, icon, accent);
         var words = new UIRect(new Vector2(icon.Max.X + PILL_PAD * 0.5f, pill.Min.Y), new Vector2(pill.Max.X - PILL_PAD, pill.Max.Y));

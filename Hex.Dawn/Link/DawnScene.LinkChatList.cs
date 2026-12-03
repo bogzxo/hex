@@ -215,7 +215,7 @@ internal sealed partial class DawnScene
         float tall = 0.0f;
         bool side = rows == agentsListRows;
         ScrollPanel scroll = side ? agentsListScroll : noonFleetScroll;
-        float trim = scroll.Padding.Total.X + scroll.BarWidth + scroll.BarGap + (side ? agentsList.Padding.Total.X : -6.0f);
+        float trim = scroll.Padding.Total.X + (side ? agentsList.Padding.Total.X : 0.0f);
         Dictionary<string, LinkChatGroupView> groups = side ? agentsLinkChatGroups : noonLinkChatGroups;
         List<LinkChatDevice> devices = LinkChatDevices();
         if (groups.Count > 0)

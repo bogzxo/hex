@@ -99,7 +99,7 @@ internal sealed partial class DawnScene
             return;
         }
         Notebook now = NotebookSnapshot(notebook.Model);
-        var options = new NotebookHtmlOptions { Title = work.Title, Math = NotebookRender.MathSvg };
+        var options = new NotebookHtmlOptions { Title = work.Title, Math = GraphicsRender.MathSvg };
         string target = htmlExportTarget;
         htmlExecution = null;
         Say(Said("notebook.html_exporting", ("name", Path.GetFileName(target))));
@@ -179,7 +179,7 @@ internal sealed partial class DawnScene
     private void ShowExported(string target)
     {
         explorer.OpenUpTo(target);
-        left.Show(true);
+        ShowLeftPanel(true);
         Side = HexSide.Explorer;
     }
 

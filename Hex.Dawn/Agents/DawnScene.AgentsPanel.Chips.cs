@@ -111,7 +111,7 @@ internal sealed partial class DawnScene
 
     private void BrowseAgentExtensions() => OpenSettings(HexExtensions.AVAILABLE);
 
-    private readonly Dictionary<string, (long Checked, string Program, bool Missing)> agentPrograms = [];
+    private readonly Dictionary<string, (long Checked, string Program, bool Missing, bool Found)> agentPrograms = [];
     private readonly Dictionary<string, int> agentMisses = [];
     private const long AGENT_PROGRAM_EVERY = 15_000;
 
@@ -132,8 +132,10 @@ internal sealed partial class DawnScene
         if (!agentPrograms.TryGetValue(agent.Id, out var cached) || cached.Program != program
             || refresh || now - cached.Checked > AGENT_PROGRAM_EVERY)
         {
-            bool missing = cached.Program == program && cached.Missing;
-            agentPrograms[agent.Id] = cached = (now, program, missing);
+            bool sameProgram = cached.Program == program;
+            bool missing = sameProgram && cached.Missing;
+            bool found = sameProgram && cached.Found;
+            agentPrograms[agent.Id] = cached = (now, program, missing, found);
             RefreshAgentProgram(agent.Id, program, now);
         }
         return cached.Missing ? AgentStates.Missing : AgentStates.Ready;
@@ -149,16 +151,19 @@ internal sealed partial class DawnScene
             && (HexExtensions.Text(run.Run, "program") ?? string.Empty) == program
             && (!agentPrograms.TryGetValue(id, out var cached) || cached.Checked <= checkedAt))
         {
-            // A program that was there and isn't found once (a busy disk, the server working, a lookup that raced) isn't gone: it
-            // has to be missing twice running, or the list flickered "Not installed" while a local run went on
+            // A program that was previously confirmed present and isn't found once (a busy disk, the server working, a lookup
+            // that raced) isn't gone: it has to be missing twice running, or the list flickered "Not installed" while a local
+            // run went on. An initial lookup that has never found the program marks it missing on the first miss.
             bool hadBefore = agentPrograms.TryGetValue(id, out var before);
-            bool wasThere = hadBefore && before.Program == program && !before.Missing;
-            int misses = missing ? agentMisses.GetValueOrDefault(id) + 1 : 0;
+            bool sameProgram = hadBefore && before.Program == program;
+            bool wasThere = sameProgram && before.Found;
+            int misses = missing ? (sameProgram ? agentMisses.GetValueOrDefault(id) : 0) + 1 : 0;
             agentMisses[id] = misses;
             if (missing && wasThere && misses < 2)
                 missing = false;
-            bool changed = !hadBefore || before.Program != program || before.Missing != missing;
-            agentPrograms[id] = (checkedAt, program, missing);
+            bool nowFound = !missing;
+            bool changed = !hadBefore || before.Program != program || before.Missing != missing || before.Found != nowFound;
+            agentPrograms[id] = (checkedAt, program, missing, nowFound);
             if (changed && (Face == Hex.Shell.HexFace.Noon || agentsView is { Visible: true }))
                 Engine.WindowManager.NoteChange();
         }

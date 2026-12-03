@@ -19,6 +19,12 @@ internal sealed partial class DawnScene
         string folder = Path.Combine(testFolder, "editor-look");
         string main = Path.Combine(folder, "Program.cs"), layoutFile = Path.Combine(folder, "look.hor"), notes = Path.Combine(folder, "notes.md");
         string written = EditorLookCSharp();
+        const int typoLine = EDITOR_LOOK_MIDDLE + 2;
+        int typoColumn = written.Split('\n')[typoLine].IndexOf("totel", StringComparison.Ordinal);
+
+        bool HasErrorCard() =>
+            code.TooltipMarkdown && code.Tooltip.StartsWith("[color:error][b]" + Said("code.diagnostic_error") + "[/b][/color]", StringComparison.Ordinal)
+            && code.Tooltip.Contains("CS0103", StringComparison.Ordinal) && code.Tooltip.Contains("\nThe name 'totel'", StringComparison.Ordinal);
 
         void Shot(string name)
         {
@@ -83,8 +89,8 @@ internal sealed partial class DawnScene
                     code.GoTo(EDITOR_LOOK_MIDDLE, 8);
                     code.Diagnostics =
                     [
-                        new(EDITOR_LOOK_MIDDLE + 2, 12, 5, "CS0103: The name 'totel' does not exist in the current context"),
-                        new(EDITOR_LOOK_MIDDLE + 3, 12, 5, "CS0168: The variable 'spare' is declared but never used", Warning: true),
+                        new(typoLine, typoColumn, 5, "CS0103: The name 'totel' does not exist in the current context"),
+                        new(EDITOR_LOOK_MIDDLE + 3, 16, 5, "CS0168: The variable 'spare' is declared but never used", Warning: true),
                         new(EDITOR_LOOK_MIDDLE + 4, 12, 4, "IDE0059: Unnecessary assignment of a value", Warning: true, Hint: true),
                     ];
                     code.Breakpoints = new HashSet<int> { EDITOR_LOOK_MIDDLE - 1 };
@@ -101,12 +107,19 @@ internal sealed partial class DawnScene
                     docTabs.Tabs[0].Pinned && documents[0].Pinned && !docTabs.Tabs[1].Pinned && docTabs.Tabs[0].Title == "notes.md");
 
                 // The hover of the mistake, the pointer resting on it
-                test.Hover(() => code.Module is { } module ? module.ToWorld(code.PlaceOf(new(EDITOR_LOOK_MIDDLE + 2, 14))) : default);
-                test.Settle(1.2f);
-                ShotNow(tag + "-hover");
+                test.Hover(() => code.Module is { } module ? module.ToWorld(code.PlaceOf(new(typoLine, typoColumn + 2))) : default);
+                test.Settle(1.55f);
                 test.Check($"editor look: {tag} the hover of a mistake is a card, how bad it is in its colour, its code apart from what it says", () =>
-                    code.TooltipMarkdown && code.Tooltip.StartsWith("[color:error][b]" + Said("code.diagnostic_error") + "[/b][/color]", StringComparison.Ordinal)
-                    && code.Tooltip.Contains("CS0103", StringComparison.Ordinal) && code.Tooltip.Contains("\nThe name 'totel'", StringComparison.Ordinal));
+                {
+                    if (HasErrorCard())
+                        return true;
+
+                    UITextPosition? at = code.Module is { } module ? code.PositionAt(module.ToLocal(compositor.Pointer.Position)) : null;
+                    Console.WriteLine($"[Hex self-test]   {tag} hover at {at}, lenses={code.LensesAbove.Count}, markup={code.TooltipMarkdown}, text={code.Tooltip.Replace("\n", "\\n", StringComparison.Ordinal)}");
+                    return false;
+                });
+                test.Run(() => Shot(tag + "-hover"));
+                test.Settle(0.5f);
                 test.Hover(() => chrome.ToWorld(chrome.Frame.Max - new Vector2(4, 4)));
 
                 // The hover of a name, what a server says of it, at the caret

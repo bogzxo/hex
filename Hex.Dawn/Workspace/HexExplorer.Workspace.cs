@@ -50,7 +50,9 @@ internal sealed partial class HexExplorer
         var last = new HexWorkspace();
         try
         {
-            if (settings.LastWorkspace.Length > 0 && File.Exists(settings.LastWorkspace))
+            if (options.WorkspaceFile is { } reopen && File.Exists(reopen))
+                last = HexWorkspace.Load(reopen);
+            else if (settings.LastWorkspace.Length > 0 && File.Exists(settings.LastWorkspace))
                 last = HexWorkspace.Load(settings.LastWorkspace);
             else if (UntitledWorkspacePath is { } untitled && File.Exists(untitled))
                 last.Read(File.ReadAllText(untitled), Hex.Core.HexHost.ProgramFolder);
@@ -61,7 +63,9 @@ internal sealed partial class HexExplorer
             last = new HexWorkspace();
         }
 
-        Restore(last, options.Folder);
+        if (options.ResumeUpdate && options.Folder is { } folder && !last.Folders.Any(saved => PlatformPaths.Same(saved, folder)))
+            last = new HexWorkspace();
+        Restore(last, options.ResumeUpdate ? null : options.Folder);
     }
 
     /// <summary>

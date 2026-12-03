@@ -1,0 +1,50 @@
+// The summary shown in Dawn. Text keys live in localisation/en-gb.hor.
+// Use a Dawn command ID for shortcut chips and a command ID or settings section for actions.
+let releases = [
+    {
+        version: "3.7.0",
+        codename: "Dexamphetamine",
+        date: "2026-12-01",
+        headline: "whats_changed.v370.headline",
+        highlights: [
+            {
+                icon: "file-media",
+                title: "whats_changed.v370.photos_title",
+                detail: "whats_changed.v370.photos_detail",
+                action: { label: "whats_changed.v370.photos_action", kind: "settings", target: "Hex · Photos" }
+            },
+            {
+                icon: "settings-gear",
+                title: "whats_changed.v370.settings_title",
+                detail: "whats_changed.v370.settings_detail",
+                action: { label: "whats_changed.v370.settings_action", kind: "settings", target: "Hex · Startup" }
+            },
+            {
+                icon: "color-mode",
+                title: "whats_changed.v370.acrylic_title",
+                detail: "whats_changed.v370.acrylic_detail",
+                platforms: ["windows"],
+                action: { label: "whats_changed.v370.acrylic_action", kind: "acrylic" },
+                secondary: { label: "whats_changed.v370.acrylic_settings", kind: "settings", target: "Appearance · Material" }
+            },
+            {
+                icon: "layout-panel",
+                title: "whats_changed.v370.panel_title",
+                detail: "whats_changed.v370.panel_detail",
+                shortcut: "menus.panel",
+                action: { label: "whats_changed.v370.panel_action", kind: "command", target: "menus.panel" }
+            },
+            {
+                icon: "editor-layout",
+                title: "whats_changed.v370.overview_title",
+                detail: "whats_changed.v370.overview_detail",
+                shortcut: "menus.tab_overview",
+                action: { label: "whats_changed.v370.overview_action", kind: "command", target: "menus.tab_overview" }
+            }
+        ],
+        also: [
+            { title: "whats_changed.v370.modules" },
+            { title: "whats_changed.v370.webp" }
+        ]
+    }
+];

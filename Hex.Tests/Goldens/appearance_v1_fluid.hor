@@ -1,0 +1,3 @@
+let settings = {
+  editor: { look: "Fluid Glass", effect_glass: true, effect_motion: true, effect_caret_glow: true },
+};

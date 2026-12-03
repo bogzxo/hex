@@ -32,6 +32,14 @@ The release workflow builds x64 and ARM64 packages on native runners for each OS
 
 There is one registered installation per user. `--target <path>` is available for controlled deployments; on macOS it must end in `.app/Contents/MacOS`. Choose an empty directory for a new installation. Portable directories are intentionally not adopted: move personal settings into the installed copy yourself if wanted.
 
+## Windows integration
+
+Choose **Add Open in Hex to Explorer** in Setup to add the classic menu entry for files, folders, and folder backgrounds. On Windows 11, use **Show more options** to find it. Choose **Show Hex in Open with** to add Hex for the file types it knows when Dawn next opens. Windows keeps the file defaults you picked. Both integrations can also be changed in Hex under Settings → Hex · Windows.
+
+Windows shortcuts created by Setup carry the app identity for the installed channel and for Dawn or Dusk. The stable install also handles `hex:` links. Uninstall removes registrations that point to that installation.
+
+Windows x64 and ARM64 packages include Microsoft's MIT-licensed [ConPTY](https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/1.25.261109001) for Dusk and include its notice in `ConPTY-LICENSE.txt`. Set `HORIZON_WIN_CONPTY=inbox` before starting Hex to use the Windows copy.
+
 ## Updates and uninstall
 
 In Dawn, choose **Help → Check for Updates** (also in the command palette). Checks are explicit; no background polling is added. When a newer stable version exists, **Install** downloads and verifies its complete package while Hex stays open. It validates the archive and relocates that release's own installer and dependencies to a private temporary directory, then uses Hex's normal close prompt. Cancelling the download or close prompt discards the prepared copy. A failed process start keeps Hex open. The new installer waits for that exact parent process to exit and re-verifies a private snapshot of the cached package before installing it; there is no second package download. Other running Hex or Dusk windows must be closed. **Launch Hex** opens the installed version after completion; the editor restores its normal saved session.

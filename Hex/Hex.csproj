@@ -82,9 +82,21 @@
     <ProjectReference Include="..\Hex.Shell\Hex.Shell.csproj" />
     <ProjectReference Include="..\Hex.Dawn\Hex.Dawn.csproj" />
     <ProjectReference Include="..\Hex.Dusk\Hex.Dusk.csproj" />
+    <ProjectReference Include="..\Hex.Photos\Hex.Photos.csproj" />
     <ProjectReference Include="$(HorizonRoot)Horizon\Horizon.csproj" />
     <ProjectReference Include="$(HorizonRoot)Horizon.Platform.Desktop\Horizon.Platform.Desktop.csproj" />
     <ProjectReference Include="$(HorizonRoot)Horizon.HIDL\Horizon.HIDL.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <ConPtyArchitecture Condition="'$(RuntimeIdentifier)' == 'win-x64'">x64</ConPtyArchitecture>
+    <ConPtyArchitecture Condition="'$(RuntimeIdentifier)' == 'win-arm64'">arm64</ConPtyArchitecture>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(ConPtyArchitecture)' != ''">
+    <None Update="ConPTY-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <PackageReference Include="Microsoft.Windows.Console.ConPTY" Version="1.25.261109001" ExcludeAssets="build" GeneratePathProperty="true" />
+    <None Include="$(PkgMicrosoft_Windows_Console_ConPTY)\build\native\runtimes\$(ConPtyArchitecture)\OpenConsole.exe"
+          Link="$(ConPtyArchitecture)\OpenConsole.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <!-- The build number in the title bar, one more every build, see HexBuildNumber.targets -->

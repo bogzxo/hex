@@ -1,0 +1,4 @@
+let settings = {
+  editor: { look: "Acrylic Light", editor_theme: "acrylic_light", theme_follow_system: true, effect_glass: true, ui_animation: 0.75 },
+  terminal: { theme: "acrylic_light" },
+};

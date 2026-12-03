@@ -68,7 +68,9 @@ internal sealed partial class DuskScene : Scene
 
         // The theme is wanted before there is a host to read it, so the file is read for it on its own first
         string beside = Hex.Core.HexHost.ProgramFolder;
-        var early = new TerminalSettings(TerminalFiles.Settings(options.SelfTest ? null : beside));
+        string settingsPath = TerminalFiles.Settings(options.SelfTest ? null : beside);
+        shared = new Hex.Core.HexSettings(settingsPath, Path.Combine(beside, Hex.Core.HexSettings.FILE));
+        var early = new TerminalSettings(settingsPath);
         compositor = AddComponent(new UICompositor(camera, SKIN_DIRECTORY, SKIN_FILE, ThemeOrUsual(early.Theme)));
 
         // The field of light the bars' glass sits over, under everything of Dusk's, see DuskScene.Materials
@@ -121,9 +123,11 @@ internal sealed partial class DuskScene : Scene
         host.Blocked = () => chrome.Dialog is not null;
         host.Start();
         host.Watch();
+        InitializeModuleSettings();
         BuildMenus();
         BuildModes();
         BuildEffects();
+        StartFollowingEditorSettings();
 
         Hex.Shell.HexModes.OnClose(Hex.Shell.HexMode.Dusk, () => closeConfirmed || panel.Tabs.Count <= 1 || AskToClose());
 
@@ -176,13 +180,6 @@ internal sealed partial class DuskScene : Scene
         host.Raise("on_start");
     }
 
-    private void StartInstance()
-    {
-        // the self test leaves the pipe to the Dusk somebody has open
-        if (!options.SelfTest)
-            instance = new Hex.Shell.HexInstance(Hex.Shell.HexMode.Dusk, Engine.WindowManager.Wake);
-    }
-
     // The skin the terminals' colours were last taken from, the compositor swaps its skin a tick after it is asked to
     private Horizon.UI.Skinning.UISkin? themedFor;
 
@@ -200,8 +197,6 @@ internal sealed partial class DuskScene : Scene
     {
         if (settings.Scale != compositor.Scale)
             SetInterfaceSize(settings.Scale);
-        if (ThemeOrUsual(settings.Theme) != compositor.Skin?.Theme)
-            compositor.SetSkin(SKIN_DIRECTORY, SKIN_FILE, ThemeOrUsual(settings.Theme));
         UpdateQuakeKey();
         ReadEffects();
         ReadBackdrop();
@@ -223,7 +218,7 @@ internal sealed partial class DuskScene : Scene
 
         closeAsked = false;
         UIDialog.Show(chrome, HexText.Get("dusk_scene.close_title"), HexText.Get("dusk_scene.close_message", ("count", panel.Tabs.Count.ToString())),
-            new DialogChoice(HexText.Get("documents.close"), () => Quit(0)), new DialogChoice(HexText.Get("dusk_scene.stay")));
+            new DialogChoice(HexText.Get("documents.close"), () => Quit(0)), new DialogChoice(HexText.Get("dusk_scene.stay"), Hex.Platform.HexUpdateShutdown.CancelClose));
     }
 
     /// <summary>Says something in the status bar for a while.</summary>
@@ -272,8 +267,11 @@ internal sealed partial class DuskScene : Scene
 
         // The horizon under the title bar in a flush look, Dawn's runs with its tasks and Dusk's is the line alone
         if (!Engine.WindowManager.IsMinimized && compositor.Skin is { } worn && !top.Bounds.IsEmpty)
-            frame.UpdateHorizon(chrome.Root, worn, top.Bounds.Height, chrome.Root.Bounds.Width, Hex.Shell.HexHorizonState.Idle, null);
+            frame.UpdateHorizon(chrome.Root, worn, top.Bounds.Height, chrome.Root.Bounds.Width, Hex.Shell.HexHorizonState.Idle, null, Glassy);
         host.Update(dt);
+        if (!UpdateDuskLookSave())
+            editorSettingsFollow?.Tick();
+        UpdateWorkActivity();
         UpdateSession(dt);
 
         base.UpdateState(dt);
@@ -293,6 +291,9 @@ internal sealed partial class DuskScene : Scene
 
     protected override void DisposeOther()
     {
+        DisposeWorkActivity();
+        editorSettingsFollow?.Dispose();
+        DisposeAppearance();
         instance?.Dispose();
         host.Dispose();
         panel.Dispose();

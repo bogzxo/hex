@@ -218,9 +218,16 @@ internal sealed partial class HexCodeEditing
             return;
 
         if (!code.FindNext(forward))
+        {
             context.Notices.Say(code.FindError is { } bad
                 ? context.Strings.Said("code_findbar.bad_regex", ("query", lastFind), ("error", bad.ToString()))
                 : context.Strings.Said("code_findbar.not_found", ("query", lastFind), ("file", document.Name)), error: true);
+        }
+        else if (code.Document.HasSelection && code.Document.SelectionStart.Line == code.Document.SelectionEnd.Line)
+        {
+            code.TriggerMatchPulse(code.Document.SelectionStart.Line, code.Document.SelectionStart.Column, code.Document.SelectionEnd.Column);
+        }
+
         findStart = code.Document.SelectionStart;
         UpdateFindCount();
     }

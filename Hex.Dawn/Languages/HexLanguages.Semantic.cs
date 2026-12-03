@@ -68,7 +68,10 @@ internal sealed partial class HexLanguages
                     CodeLanguages.ForgetColors(scope);
                     break;
                 default:
-                    CodeLanguages.SetColors(scope, UISyntaxColors.ReSharperDark(), UISyntaxColors.ReSharperLight());
+                    UISyntaxColors light = UISyntaxColors.ReSharperLight();
+                    // Deepen light-theme comment green so faded inline git blame stays >= 4.5:1 against light surfaces
+                    light.Comment = new System.Numerics.Vector4(0.0f, 0.35f, 0.0f, 1.0f);
+                    CodeLanguages.SetColors(scope, UISyntaxColors.ReSharperDark(), light);
                     break;
             }
         }

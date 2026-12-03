@@ -1,0 +1,4 @@
+let settings = {
+  editor: { look: "Graphite", editor_theme: "graphite", theme_follow_system: true },
+  terminal: { theme: "graphite" },
+};

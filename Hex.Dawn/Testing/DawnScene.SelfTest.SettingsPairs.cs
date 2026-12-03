@@ -1,6 +1,9 @@
 using System.Numerics;
 
+using Hex.Shell;
+
 using Horizon.HIDL.Runtime;
+using Horizon.Input;
 using Horizon.UI;
 using Horizon.UI.Components;
 
@@ -32,9 +35,10 @@ internal sealed partial class DawnScene
             page.Reveal(ASSOCIATIONS);
         });
         test.Settle(0.4f);
+        string shortcut = HexText.FormatShortcuts("Ctrl+K M", Keyboard.PrimaryIsCommand);
         test.Check("settings pairs: Editor, Files has Files associations as a list of pairs with Add Item, empty as it comes", () =>
             page.Settings.FirstOrDefault(setting => setting.Key == ASSOCIATIONS) is { Kind: UIFormKind.Pairs, Group: EditorSettingsCatalog.FILES } row
-            && row.KeyPlaceholder == "*.orig" && row.ValuePlaceholder == "csharp" && row.Help.Contains("Ctrl+K M", StringComparison.Ordinal)
+            && row.KeyPlaceholder == "*.orig" && row.ValuePlaceholder == "csharp" && row.Help.Contains(shortcut, StringComparison.Ordinal)
             && page.PairBounds(ASSOCIATIONS) is { AddItem.IsEmpty: false } && Shown().Count == 0 && !page.IsModified!(ASSOCIATIONS));
 
         // Add Item with the pointer, two boxes with what goes in them, Enter puts the pair in

@@ -17,8 +17,12 @@ namespace Hex;
 /// </summary>
 internal static partial class Program
 {
+    [STAThread]
     public static int Main(string[] args)
     {
+        if (OperatingSystem.IsMacOS() && DawnResident.TryForwardMacLogin(args, out int loginExitCode))
+            return loginExitCode;
+
         // The roles with no window (HexRoles) touch no AppKit and no SDL video on the way, which is what keeps them off a Mac's
         // Dock: a bare executable that registers with the window server is an app with an icon that comes up and goes again.
         // Not even [NSApp setActivationPolicy:] is called for them, [NSApplication sharedApplication] registers the process itself
@@ -48,7 +52,10 @@ internal static partial class Program
         // A heavy stdio server shared through the Hex an agent runs in (McpProxy), before --help or the bridge, which the
         // server's own command line after -- may look like
         if (Hex.Core.McpProxy.IsProxyMode(args))
+        {
+            using var update = ListenForUpdate(static () => Environment.Exit(0));
             return Hex.Core.McpProxy.Run(args);
+        }
 
         // A terminal nobody picked a theme for is Solstice's own of Dusk, before any settings are read
         Horizon.UI.Components.TerminalSettings.UsualTheme = Hex.Core.HexSettings.USUAL_TERMINAL_THEME;
@@ -81,13 +88,39 @@ internal static partial class Program
         // An explicit stdio entry point, regardless of the handles a host provides during discovery or startup.
         // A GUI with its server on is --window --mcp; --mcp-connect never starts a GUI.
         if (Hex.Core.McpBridge.IsBridgeMode(args))
+        {
+            using var update = ListenForUpdate(static () => Environment.Exit(0));
             return Hex.Core.McpBridge.Run(args, Environment.ProcessPath ?? Path.Combine(AppContext.BaseDirectory, "Hex.exe"));
+        }
 
-        HexLog.Initialize(Hex.Core.HexBundle.Inside ? Hex.Core.HexBundle.LogFolder : AppContext.BaseDirectory);
-        // Trace only after selecting Hex's logger. Tracing earlier creates the default logger,
-        // which holds debug.log open and prevents Hex's single-file logger from writing it.
-        Horizon.Core.Diagnostics.StartupTrace.Mark("main");
+        using var desktopUpdate = args.Contains("--selftest", StringComparer.OrdinalIgnoreCase) ? null :
+            ListenForUpdate(static () => Horizon.Engine.GameEngine.Instance?.WindowManager?.Wake());
 
+        return HexAppHost.Run(new(args, Environment.ProcessPath), DesktopFaces.Routes, InitializeLegacyFaces);
+    }
+
+    private static IDisposable? ListenForUpdate(Action wake) =>
+        !OperatingSystem.IsMacOS() && File.Exists(Path.Combine(AppContext.BaseDirectory, Hex.Installation.InstallPaths.Manifest))
+            ? Hex.Platform.HexUpdateShutdown.Listen(wake)
+            : null;
+
+    private static class DesktopFaces
+    {
+        internal static readonly Func<HexAppSpec>[] Routes =
+            [static () => Hex.Photos.PhotoProgram.App, static () => DuskProgram.App, static () => DawnProgram.App];
+
+        internal static IEnumerable<HexChildSelfTestSuite> SelfTests()
+        {
+            foreach (Func<HexAppSpec> route in Routes)
+                if (route().ChildSelfTest is { } suite)
+                    yield return suite;
+        }
+    }
+
+    // The editor and terminal share terminal registration and the in-window mode switch.
+    private static void InitializeLegacyFaces(HexAppArgs launch)
+    {
+        string[] args = launch.Arguments;
 #if DEBUG
         // A debug console is opt-in, ordinary launches only open the editor or terminal window
         if (OperatingSystem.IsWindows() && Environment.GetEnvironmentVariable("HEX_CONSOLE") == "on")
@@ -99,6 +132,7 @@ internal static partial class Program
 
         // The terminal's components known to layouts before the first module is made, both modes have them
         Horizon.UI.Components.TerminalKinds.Register();
+        if (OperatingSystem.IsMacOS()) Horizon.Platform.Desktop.DesktopWindow.MacSystemMomentum = Hex.Core.HexSettings.PrepareMacSystemMomentum();
 
         // No AI for this run, said before either mode is made so Dusk's selector has no Agentic on it either
         if (args.Contains(Hex.Core.HexAi.ARGUMENT, StringComparer.OrdinalIgnoreCase))
@@ -107,64 +141,13 @@ internal static partial class Program
         // Optional modules forced off for this run (--no-module link,notebooks) before either mode starts
         Hex.Core.Modules.HexModules.ApplyArguments(args);
 
-        HexMode mode = HexIdentity.ModeOf(args, Environment.ProcessPath);
-        HexIdentity.Claim(mode);
-
-        string[] rest = [.. args.Where(arg => !arg.Equals("--dusk", StringComparison.OrdinalIgnoreCase))];
-        rest = Dropped(rest, mode);
-
         // Either mode can swap to the other in its own window (Ctrl+Alt+Shift+D), each made the first time it's wanted
         DawnProgram.Other = DuskProgram.Scene;
+        DawnProgram.ModuleSelfTests = DesktopFaces.SelfTests;
 
         // The native self test posts keys to the desktop's own window, which only Hex.exe knows the platform of
         DawnProgram.NativeWindow = engine => engine.WindowManager.Host is Horizon.Platform.Desktop.DesktopHost desktop ? desktop.Window.Win32Handle : 0;
         DuskProgram.Other = DawnProgram.Scene;
-
-        if (mode == HexMode.Dusk)
-        {
-            DuskProgram.Run(rest);
-        }
-        else
-        {
-            DawnProgram.Run(rest);
-        }
-
-        return Environment.ExitCode;
-    }
-
-    /// <summary>
-    /// The paths on their own made into what Dusk takes, a folder <c>--cwd</c>. A path is what comes before the first
-    /// option, so never an option's value (<c>--size 1600x900</c>). Dawn reads its own paths, anywhere in the line and
-    /// with a line and column after them (see HexLaunch), so for it the arguments are left as they are.
-    /// </summary>
-    private static string[] Dropped(string[] args, HexMode mode)
-    {
-        if (mode == HexMode.Dawn)
-            return args;
-
-        int first = Array.FindIndex(args, arg => arg.StartsWith('-'));
-        if (first < 0)
-            first = args.Length;
-
-        string? folder = null;
-        foreach (string path in args[..first])
-        {
-            string full;
-            try
-            {
-                full = Path.GetFullPath(path.Trim('"'));
-            }
-            catch (Exception)
-            {
-                continue;
-            }
-
-            if (Directory.Exists(full))
-                folder ??= full;
-        }
-
-        string[] kept = args[first..];
-        return folder is not null && !kept.Contains("--cwd") ? [.. kept, "--cwd", folder] : kept;
     }
 
     /// <summary>
@@ -237,13 +220,14 @@ internal static partial class Program
           --line <n>               the line to put the caret on in it
           --folder <folder>        a folder to open as the workspace (what a folder on its own is)
           --window                 a window of its own rather than the Dawn that's running
+          --editor                 pictures open in the editor's tabs, not Hex Photos
           --mcp-connect            MCP stdio bridge to an existing editor only; never opens a window
           --harness-hook           Claude Code's PreToolUse hook, turns a shell search of the workspace back to Hex's tools
           --mcp                    MCP stdio bridge, starts one editor if needed; --window --mcp opens the editor with its server
           --view <design|code|table>  which view a file comes up in
           --face <dawn|noon>       start in the editor or in Agentic, the agents' face (the one the workspace was left in otherwise)
           --no-ai                  this run without any of the agents, No AI whatever the settings say
-          --no-module <id[,...]>   disable optional modules for this run (link, local_ai, agentic, notebooks, designer)
+          --no-module <id[,...]>   disable optional modules and their dependents for this run (alias: --disable-module)
           --link                   Hex Link on for this run whatever the settings say, this Hex linked to the ones it paired with
           --link-port <n>          the port Link listens on for this run, the link_port setting's otherwise
           --workspace <folder>     where layouts go when nobody says otherwise
@@ -251,6 +235,11 @@ internal static partial class Program
           --size <w>x<h>           the window's size, maximised otherwise
           --check <file...>        check that layouts load and come back out the same, say so, and leave
           --selftest [part...]     click through the editor and say what works, --exit to leave after
+
+        Hex Photos
+          --photo <picture>        the picture in Hex Photos, the picture viewer (what a picture on its own is while
+                                   its module is on); a Hex Photos that's running shows it
+          --window                 a window of its own rather than the Hex Photos that's running
 
         Dusk
           --dusk                   Dusk rather than Dawn (an exe called dusk.exe is Dusk too)

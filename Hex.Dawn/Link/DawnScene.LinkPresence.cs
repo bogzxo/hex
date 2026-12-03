@@ -331,11 +331,9 @@ internal sealed partial class DawnScene
         }
 
         bool redraw = false;
-        foreach (var (path, isFolder, row) in explorer.explorerRows)
+        foreach (var (path, _, row) in explorer.explorerRows)
         {
-            if (isFolder)
-                continue;
-            List<Vector4>? dots = linkExplorerPresence?.GetValueOrDefault(path);
+            IReadOnlyList<Vector4>? dots = ExplorerStatusDots(path);
             if (dots is null && previous?.ContainsKey(path) != true && row.StatusDots is null)
                 continue;
             row.StatusDots = dots;

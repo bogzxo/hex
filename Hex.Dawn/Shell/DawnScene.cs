@@ -181,6 +181,7 @@ internal sealed partial class DawnScene : Scene
         left = layout.Get<StackPanel>("left");
         center = layout.Get<StackPanel>("center");
         right = layout.Get<StackPanel>("right");
+        right.Slide = UISlide.None;
         codeScroll = layout.Get<Panel>("code_scroll");
         menu = layout.Get<MenuBar>("menu");
         layers = layout.Get<StackPanel>("layers");
@@ -213,7 +214,7 @@ internal sealed partial class DawnScene : Scene
         DeclareMenus();
         codeEditing = new HexCodeEditing(Context);
         WireDeclarations();
-        explorer = new HexExplorer(Context);
+        explorer = new HexExplorer(Context) { ModuleExplorerItems = AddModuleExplorerItems };
         git = new HexGit(Context);
 
         BuildGit();
@@ -299,19 +300,28 @@ internal sealed partial class DawnScene : Scene
         BuildImageView();
         BuildNotebookView();
         BuildMarkdownPreview();
-        if (HexModules.IsEnabled(HexModuleId.Notebooks))
-            AddNotebookCommands();
+        AddModuleContributions(ModuleCommandSlot.Notebooks);
         BuildDiffs();
         BuildHistory();
         BuildConflicts();
         BuildMergeEditor();
         BuildPeek();
+        AddInterfaceSoundsCommand();
+        BuildQuickLook();
+        BuildTimeMachine();
+        BuildFinderTags();
+        BuildTabOverview();
+        BuildFocusMode();
+        BuildQuickNote();
+        BuildLookUp();
+        BuildHdrCommands();
         AddLanguageModeCommands();
         if (HexModules.IsEnabled(HexModuleId.LocalAi))
         {
             AddPredictionCommands();
             AddPickerCommands();
         }
+        AddAdditionalModuleContributions();
         commands.Build(menu);
         LoadKeys();
         WireViews();
@@ -352,7 +362,7 @@ internal sealed partial class DawnScene : Scene
 
         // A fresh start or one on a folder is on the explorer, for code and for the designer, whatever the side bar was left on.
         // The self test is left where it starts, its checks expect the designer the way it always was
-        if (!options.SelfTest && (options.Fresh || options.Folder is not null))
+        if (!options.SelfTest && (options.Fresh || (options.Folder is not null && !options.ResumeUpdate)))
         {
             browsing = true;
             Side = HexSide.Explorer;
@@ -395,6 +405,7 @@ internal sealed partial class DawnScene : Scene
         {
             AfterStart(extensions.WatchFolders);
             AfterStart(extensions.StartCatalog);
+            AfterStart(MaybeShowWhatsChanged);
         }
 
         // The file open by now was opened before any extension said what views it has, so it's asked again
@@ -422,6 +433,12 @@ internal sealed partial class DawnScene : Scene
 
         // A Mac's menu bar along the top of the screen, mirrored from the menus that are made by now (DawnScene.MacMenu)
         BuildMacMenu();
+
+        // Native macOS ecosystem services (hex:// deep links, status bar item, notifications, Services, Continuity Camera)
+        InitMacNative();
+
+        // The Windows counterpart: the taskbar, toasts and the system (DawnScene.WindowsNative)
+        InitWindowsNative();
 
         if (options.SelfTest)
             StartSelfTest();
@@ -537,14 +554,11 @@ internal sealed partial class DawnScene : Scene
         Profile.Mark("collection");
 
         UpdateZoomSettings(dt);
-
-        // A three finger swipe of a trackpad goes through the open files, left to the next one and right to the one before
-        if (Engine.Input.Mouse.Swipe is var swiped and not 0 && !options.SelfTest)
-            CycleDocuments(swiped > 0 ? 1 : -1);
         UpdateShortcutHints();
         UpdateWindow(dt);
         UpdateMacMenu();
         UpdateAppearance();
+        UpdateWhatsChanged();
         Profile.Mark("window");
         Weigh(0);
         UpdateDesigner(dt);
@@ -573,10 +587,19 @@ internal sealed partial class DawnScene : Scene
         Profile.Mark("components");
         Weigh(5);
 
+        // These polling gestures use the hit from the compositor's input pass above.
+        UpdatePlaces();
+        UpdateSwipePlaces(dt);
+        UpdateLookUp(dt);
+        if (LayoutTools && DocumentGestureSurfaceVisible(canvas))
+            designer.UpdateCanvasGestures();
+        Profile.Mark("pointer_gestures");
+
         // The editor fitted round the canvas last, after the components moved along, a side sliding in or out has taken
         // its step by now and the middle is sized to what it will be laid out as. Fitted first, it was a step behind and
         // the right side shook a few pixels to and fro for as long as the slide took
         FitChrome();
+        FinishLeftPanelSlide();
         Profile.Mark("fit");
         Weigh(6);
         Profile.End();
@@ -590,6 +613,7 @@ internal sealed partial class DawnScene : Scene
         UpdateDialog();
         UpdateClosing();
         UpdateOpening();
+        UpdateMotion(dt);
         UpdateHosted();
         UpdateFileDrops();
         UpdateRenderScale();
@@ -720,13 +744,14 @@ internal sealed partial class DawnScene : Scene
             .Add("welcome", UpdateWelcome)
             .Add("disk", UpdateDiskChanges)
             .Add("settings_file", UpdateSettingsFile)
+            .Add("module_hosts", HexModules.TickActiveHosts)
             .Add("backups", UpdateBackups)
             .Add("find_bar", codeEditing.UpdateFindBar)
-            .Add("places", UpdatePlaces)
             .Add("backdrop", UpdateBackdrop)
             .Add("split", UpdateSplit)
             .Add("running_item", UpdateRunningItem)
             .Add("folders", TakeFolderChanges)
+            .Add("spring_load", UpdateSpringLoad)
             .Add("values", running.UpdateValues)
             .Add(properties)
             .Add("peek", UpdatePeek)
@@ -738,6 +763,16 @@ internal sealed partial class DawnScene : Scene
             .Add("visual_studio_offer", UpdateVisualStudioOffer);
 
         lateTicks = new HexTicks("late", Profile)
+            .Add("quick_look", UpdateQuickLook)
+            .Add("time_machine", UpdateTimeMachine)
+            .Add("tab_overview", UpdateTabOverview)
+            .Add("focus_mode", UpdateFocusMode)
+            .Add("dock_magnify", UpdateDockMagnify)
+            .Add("quick_note", UpdateQuickNote)
+            .Add("handoff", UpdateHandoff)
+            .Add("mac_native", UpdateMacNative)
+            .Add("windows_native", UpdateWindowsNative)
+            .Add("hdr", UpdateHdr)
             .Add("extension_ui", UpdateExtensionUI)
             .Add("effects", UpdateEffects)
             .Add("auto_save", UpdateAutoSave)

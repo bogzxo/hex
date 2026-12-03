@@ -35,12 +35,14 @@ internal sealed partial class DawnScene
             return;
         markdownPreviewBuilt = true;
 
+        EnsureNotebookPicturesHook();
+
         markdownScroll = markdownPreview.Add(new NotebookScrollPanel
         {
             Anchor = Origin.TopLeft, Pivot = Origin.TopLeft,
             Zoom = steps => ZoomCode(CodeZoomFactor(steps), smooth: MathF.Abs(steps) < 1.0f),
-            Pinch = factor => ZoomCode(factor, smooth: true),
-            SmartZoom = SmartZoomCode
+            Pinch = factor => PinchZoomOn(markdownScroll, factor),
+            SmartZoom = () => SmartZoomOn(markdownScroll)
         });
         markdownWritten = markdownScroll.Add(new MarkdownPagePanel
         {
@@ -101,7 +103,7 @@ internal sealed partial class DawnScene
         markdownPreview.Color = compositor.Skin?.PanelColor;
         markdownWritten.Color = compositor.Skin?.FieldColor;
         markdownScroll.Size = markdownPreview.Size;
-        float room = MathF.Max(120, markdownPreview.Size.X - markdownScroll.BarWidth - markdownScroll.BarGap);
+        float room = MathF.Max(120, markdownPreview.Size.X);
         float page = MathF.Min(PAGE_WIDTH * settings.CodeZoom, MathF.Max(120, room - PAGE_MARGIN * 2));
         float margin = MathF.Max(0, (room - page) / 2);
         float inner = MathF.Min(PAGE_INNER, page * 0.08f);

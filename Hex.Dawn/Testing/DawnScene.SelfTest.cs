@@ -201,7 +201,10 @@ internal sealed partial class DawnScene
     [
         ("native-shortcuts", "Windows key messages through the native keyboard and application shortcut dispatcher", TestNativeShortcuts),
         ("titlebar-targets", "locate a rendered caption gap and source-text control in native window points", TestTitlebarTargets),
+        ("window-bounds", "maximised and fullscreen, the window and what DWM draws of it inside the screen it's on, none of it on the next one (Windows)", TestWindowBounds),
+        ("fullscreen-menu", "show the in-window menu on macOS fullscreen enter and hide it on exit", TestFullscreenMenu),
         ("ux", "mode focus, panel alignment, editor tab overflow and narrow layouts", TestUx),
+        .. ModuleSelfTestSuites(),
         ("accessibility", "every look's colours measured against their grounds, Tab round the main window with every stop ringed, named and big enough, Ctrl+M out of the code, and nothing moving with the motion at 0", TestAccessibility),
         ("interactions", "palette dismissal, single-click results, empty queries, focus and confirmation boundaries", TestInteractions),
         ("agent-commands", "Slash command scrolling, descriptions, keyboard navigation and local dispatch", TestAgentCommands),
@@ -224,6 +227,7 @@ internal sealed partial class DawnScene
         ("noon-looks", "Agentic in every look Hex comes with at 100, 150 and 200%, its Noon theme on where the look has one and gone after", TestNoonLooks),
         ("gestures", "a trackpad's pixel scrolling, pinch and smart zoom reaching the code editor through the compositor", TestGestures),
         ("scrollbars", "default scrollbar track clicks and thumb dragging without activating rows", TestScrollbars),
+        ("sidebar-slide", "the side bar's slide, reduced motion and haptic landing", TestSlidingSides),
         ("file-icons", "file-type font glyphs, extension matching and unknown-file fallbacks", TestFileIcons),
         ("tree-looks", "the explorer and a file's Properties in every look Hex comes with at 100, 150 and 200%, several picked, a folder and no workspace", TestTreeLooks),
         ("problems", "search, severity groups, colours and navigation in the problems panel", TestProblems),
@@ -256,7 +260,6 @@ internal sealed partial class DawnScene
             TestTabs(test);
             TestClosingWithChanges(test);
             TestDraggingEdges(test);
-            TestSlidingSides(test);
             TestLayoutTexts(test);
         }),
         ("settings", "the settings window, its search and sections, Color Theme, the Visual Studio look, and the settings file kept in step with it both ways", test =>
@@ -339,7 +342,7 @@ internal sealed partial class DawnScene
         ("solstice", "the Solstice looks, flush panes on the window's tone, Dawn's orange accent, and the welcome page with what's new", TestSolstice),
         ("settings-look", "the settings in every look at 100, 150 and 200%: the window, a search, a changed setting, the looks, the keyboard shortcuts and a language server's settings", TestSettingsLook),
         (DawnProgram.NO_AI_SUITE, "No AI, a run without the agents: no Agentic, Agents view, menu, commands, agent systems, agents' ticks or MCP tools about agents. Only when named, the run is without them", TestNoAi),
-        ("modules", "optional modules in Editor · Modules toggled live, lazy stage/notebook/noon activation, and clean restore", TestModules),
+        ("modules", "optional modules in Hex · Modules toggled live, lazy stage/notebook/noon activation, and clean restore", TestModules),
         ("ticks", "what the editor does every tick as a list of named steps, the parts among them, in the order that matters", TestTicks),
         ("triple-click", "two presses on a word in the code pick the word and a third picks its line", TestTripleClick),
         ("window-click", "a press on a window of the editor leaves it where it is", TestWindowClick),
@@ -442,6 +445,7 @@ internal sealed partial class DawnScene
         ("shell", "the shell round the editor, the side bar one width whatever is in it, empty notes, the title over the welcome, long tabs, Extensions lit, the explorer's buttons", TestShellLayout),
         ("work", "the work going in the background, its cards and their bars, one at a time a key, stopping it, a failure, an install pressed twice", TestWork),
         ("csharp", "C# through csharp-ls, what's wrong underlined and completion after a dot, when csharp-ls is on this machine", TestCSharp),
+        ("whats-changed", "the release sheet from Help, live keys, Acrylic apply and undo, one-time startup, every look and scale", TestWhatsChanged),
         ("welcome-looks", "the welcome page in every look at 100, 150 and 200%, the first time and with history, everything inside it, pictures with HEX_SELFTEST_SHOTS", TestWelcomeLooks),
         ("getting-started", "the welcome page's Getting started, a link each to the settings nobody finds by looking, as wide as Start's, each opening its setting", TestGettingStarted),
         ("servers-clicks", "the Language Servers window takes each click on its list and its tabs the first time, the keyboard elsewhere before and what it shows changing under the press", TestServersClicks),
@@ -466,6 +470,12 @@ internal sealed partial class DawnScene
         ("properties", "the Properties panel, a file of a C# project given Copy if newer and a Build Action, several files, a folder, a picture, a component", TestProperties),
         ("menus", "every menu twenty rows at most and no two rules in a row, every list a menu opens inside the window, a menu taller than the window scrolling", TestMenus),
         ("effects", "the effects, the caret gliding, a burst on a save and sparks off the caret as it types", TestEffects),
+        (APPEARANCE_STRESS_SUITE, "exercise Windows contrast, material and theme transitions while Settings is drawing", TestAppearanceStress),
+        ("apple-isms", "Quick Look, Time Machine, sheets, proxy menu, swipe peek and Handoff", TestAppleIsms),
+        ("win-shell", "the Windows taskbar button's progress, its badge, a toast with two actions and a jump list", TestWindowsShell),
+        ("win-text", "IME compositions on Windows shown underlined in the editor and committed once", TestWindowsText),
+        ("mac-text", "Native Cocoa text client ranges, an inline composition and a correction", TestMacText),
+        ("win-pointer", "wheel messages on Windows, whole and part notches both ways, and what the editor scrolled by", TestWindowsPointer),
         ("debug", "C# debugged, a breakpoint, F5 to it, the stack and the variables, a step and on to the end", TestDebug),
         ("breakpoint-history", "Breakpoint positions and settings follow paste, deletion, undo and redo", TestBreakpointHistory),
         ("debug-cancel", "Stop cancels a real delayed build without a later launch, then debugging can restart", TestDebugCancel),
@@ -597,7 +607,7 @@ internal sealed partial class DawnScene
     {
         // OS input tests take the foreground briefly, so they only run when explicitly named, and so does dusk-noon, the
         // window having Dusk in it only when it's named
-        asked = options.Suites is { Length: > 0 } named ? new(named, StringComparer.OrdinalIgnoreCase) : [.. SelfTestSuites.Where(suite => suite.Name is not ("pyright" or "npminstall" or "native-shortcuts" or "titlebar-targets" or "repository" or "dusk-noon" or "face-switch" or "webshots" or "link" or "link-files" or "link-hold" or "link-worktree" or "link-claims" or "link-provision" or "link-missing-repository" or "link-documents" or "link-editor-notices" or "link-peer" or "link-cross" or "link-nearby" or "link-ui" or "link-chats" or "link-public-invites" or DawnProgram.NO_AI_SUITE)).Select(suite => suite.Name)];
+        asked = options.Suites is { Length: > 0 } named ? new(named, StringComparer.OrdinalIgnoreCase) : [.. SelfTestSuites.Where(suite => suite.Name is not ("pyright" or "npminstall" or "native-shortcuts" or "titlebar-targets" or "window-bounds" or "fullscreen-menu" or "repository" or "dusk-noon" or "face-switch" or "webshots" or "link" or "link-files" or "link-hold" or "link-worktree" or "link-claims" or "link-provision" or "link-missing-repository" or "link-documents" or "link-editor-notices" or "link-peer" or "link-cross" or "link-nearby" or "link-ui" or "link-chats" or "link-public-invites" or APPEARANCE_STRESS_SUITE or DawnProgram.NO_AI_SUITE)).Select(suite => suite.Name)];
         string[] unknown = [.. asked.Where(name => !SelfTestSuites.Any(suite => suite.Name.Equals(name, StringComparison.OrdinalIgnoreCase)))];
         if (unknown.Length == 0)
             return true;
@@ -710,21 +720,25 @@ internal sealed partial class DawnScene
     private Func<Vector2> Option(string editor, int row) => () => chrome.ToWorld(((Dropdown)designer.editors[editor]).RowBounds(row).Center);
     private Func<Vector2> In(Func<UIRect> area, float x, float y) => () => chrome.ToWorld(area().Min + area().Size * new Vector2(x, y));
 
-    // Whether the columns of the editor are as tall as each other and reach the edges of the window, the activity
-    // bar on the left edge, the properties on the right, all of it standing on the status bar
+    // Whether the columns of the editor are as tall as each other and reach the edges of the body inside its
+    // padding, the activity bar on the left edge, the properties on the right, all of it standing on the status bar
     private bool Fits()
     {
         UIRect screen = chrome.Root.Bounds;
         float floor = screen.Min.Y + statusBar.Bounds.Height;
+        UIEdges padding = body is not null ? body.Padding : default;
+        float leftEdge = screen.Min.X + padding.Left;
+        float rightEdge = screen.Max.X - padding.Right;
 
-        bool fits = Near(left.Bounds.Height, center.Bounds.Height, 2) && Near(center.Bounds.Height, right.Bounds.Height, 2)
+        bool fits = body is not null
+            && Near(left.Bounds.Height, center.Bounds.Height, 2) && Near(center.Bounds.Height, right.Bounds.Height, 2)
             && Near(body.Bounds.Min.Y, floor, 3) && Near(statusBar.Bounds.Min.Y, screen.Min.Y, 2)
-            && Near(activity.Bounds.Min.X, screen.Min.X, 3)
-            && (Near(right.Bounds.Max.X, screen.Max.X, 3) || Near(canvas.Bounds.Width, MIN_CENTER, 1));
+            && Near(activity.Bounds.Min.X, leftEdge, 3)
+            && (Near(right.Bounds.Max.X, rightEdge, 3) || Near(canvas.Bounds.Width, MIN_CENTER, 1));
 
         // What doesn't fit, for whoever reads why the check failed
         if (!fits)
-            Console.WriteLine($"[Hex self-test]   heights {left.Bounds.Height:0} {center.Bounds.Height:0} {right.Bounds.Height:0} {activity.Bounds.Height:0}, body from {body.Bounds.Min.Y:0} (floor {floor:0}), status {statusBar.Bounds.Min.Y:0} of {screen.Min.Y:0}, right {right.Bounds.Max.X:0} of {screen.Max.X:0}, canvas {canvas.Bounds.Width:0}");
+            Console.WriteLine($"[Hex self-test]   heights {left.Bounds.Height:0} {center.Bounds.Height:0} {right.Bounds.Height:0} {activity.Bounds.Height:0}, body from {body?.Bounds.Min.Y ?? 0:0} (floor {floor:0}), status {statusBar.Bounds.Min.Y:0} of {screen.Min.Y:0}, left {activity.Bounds.Min.X:0} of {leftEdge:0}, right {right.Bounds.Max.X:0} of {rightEdge:0}, canvas {canvas.Bounds.Width:0}");
 
         return fits;
     }

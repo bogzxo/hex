@@ -38,7 +38,7 @@ internal sealed partial class DawnScene
         {
             DropPlan plan = PlanFileDrop(held.Paths, held.HasPosition ? held.Position : null);
             dropOverlay ??= chrome.AddComponent(new HexDropOverlay());
-            dropOverlay.Show(plan.Text, plan.Icon, plan.Place);
+            dropOverlay.Show(plan.Text, plan.Icon, plan.Place, plan.Into, held.SessionId);
         }
         else if (dropOverlay is { Visible: true })
         {
@@ -52,8 +52,9 @@ internal sealed partial class DawnScene
     /// </summary>
     internal void TakeFileDrop(IReadOnlyList<string> paths, Vector2? at)
     {
-        dropOverlay?.Hide();
+        dropOverlay?.Hide(dropped: true);
         DropPlan plan = PlanFileDrop(paths, at);
+        springLastDropFolder = plan.Into;
         if (plan.Into is { } folder)
         {
             explorer.TransferAsync([.. paths.Where(path => File.Exists(path) || Directory.Exists(path))], folder, cut: false);

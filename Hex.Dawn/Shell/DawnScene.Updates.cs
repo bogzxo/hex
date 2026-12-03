@@ -105,7 +105,8 @@ internal sealed partial class DawnScene
                 Note(InstallText.Get("updates.prepare_failed", ("reason", result.Error ?? "")), error: true);
                 return;
             }
-            RestartInto(installer.Executable, installer.Arguments(root), installer.Dispose, installer.HandedOff);
+            var reopen = new UpdateLaunch(explorer.workspace.FilePath, explorer.workspace.Folders.FirstOrDefault());
+            RestartInto(installer.Executable, installer.Arguments(root, reopen), installer.Dispose, installer.HandedOff);
         }, seen: false, cancellable: true);
     }
 

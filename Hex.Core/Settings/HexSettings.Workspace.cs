@@ -1,3 +1,5 @@
+using Hex.Core.Modules;
+
 using Horizon.HIDL;
 using Horizon.HIDL.Runtime;
 using Horizon.UI.Components;
@@ -112,9 +114,6 @@ internal sealed partial class HexSettings
     // A setting the folder sets is written to the user's file from here, and goes back to this when the folder lets go
     private Dictionary<string, IRuntimeValue> userValues = new(StringComparer.Ordinal);
 
-    // Every default value, made the first time it's asked for
-    private static Dictionary<string, IRuntimeValue>? usual;
-
     private readonly Dictionary<string, IRuntimeValue> workspaceValues = new(StringComparer.Ordinal);
 
     /// <summary>The workspace settings file, null while no folder is open. It needn't exist.</summary>
@@ -124,7 +123,16 @@ internal sealed partial class HexSettings
     public IReadOnlyDictionary<string, IRuntimeValue> WorkspaceValues => workspaceValues;
 
     /// <summary>Whether a key has workspace scope.</summary>
-    public static bool IsWorkspaceKey(string key) => WorkspaceKeys.Contains(key);
+    public static bool IsWorkspaceKey(string key) => WorkspaceKeys.Contains(key) || AppearanceWorkspaceKeys.Contains(key)
+        || HexModuleCatalog.FindSetting(key).Setting is { Scope: ModuleSettingScope.Workspace } and not ModuleSettingLink;
+
+    private static readonly HashSet<string> AppearanceWorkspaceKeys = new(StringComparer.Ordinal)
+    {
+        "theme", "theme_mode", "material", "motion", "decorative_effects", "effect_typing_sparks",
+        "ui_animation", "caret_glide", "glass_blur", "glass_clarity", "glass_bend", "hdr", "hdr_simulate",
+        "hdr_headroom_cap", "frame_rate", "reduce_on_battery", "text_smoothing", "scroll_speed",
+        "middle_scroll_speed", "haptics", "macos_system_momentum", "interface_size"
+    };
 
     /// <summary>Where a folder keeps its workspace settings.</summary>
     public static string WorkspacePathOf(string folder) => Path.Combine(folder, WORKSPACE_FOLDER, WORKSPACE_FILE);
@@ -133,7 +141,7 @@ internal sealed partial class HexSettings
     public bool IsOverridden(string key) => workspaceValues.ContainsKey(key);
 
     /// <summary>Every setting's default value, by key.</summary>
-    public static IReadOnlyDictionary<string, IRuntimeValue> Usual => usual ??= new HexSettings(null).EditorValues();
+    public static IReadOnlyDictionary<string, IRuntimeValue> Usual => RowCatalog.Usual.Value;
 
     // Whether a value is a setting's default value, by how it's written
     private static bool IsUsual(string key, IRuntimeValue value)
@@ -176,8 +184,13 @@ internal sealed partial class HexSettings
         string? at = folder is null ? null : WorkspacePathOf(folder);
         Dictionary<string, IRuntimeValue>? read = null;
         string? error = null;
-        if (at is not null && SettingsSections.TryRead(at, out error) is { } all)
-            read = SettingsSections.Section(all, SettingsSections.EDITOR);
+        if (at is not null)
+        {
+            if (workspaceWritesPending?.GetValueOrDefault(at) is { } pending)
+                read = pending.ToValue().Properties;
+            else if (SettingsSections.TryRead(at, out error) is { } all)
+                read = SettingsSections.Section(all, SettingsSections.EDITOR);
+        }
 
         bool same = at is not null && WorkspacePath is not null && PlatformPaths.Same(at, WorkspacePath);
         if (error is not null && same)
@@ -198,6 +211,7 @@ internal sealed partial class HexSettings
             return error;
 
         // What the user has for each of them kept before the folder's go over it
+        AppearanceMigration.MapWorkspace(read, this);
         Dictionary<string, IRuntimeValue> now = EditorValues();
         foreach (var (key, value) in read)
         {
@@ -252,16 +266,80 @@ internal sealed partial class HexSettings
 
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(at)!);
-            DocumentFile.Write(at, SettingsSections.Write(at, (SettingsSections.EDITOR, editor)), new System.Text.UTF8Encoding(false));
+            WriteWorkspaceFile(at, editor);
+            ForgetWorkspaceWrite(at);
             return null;
         }
         catch (Exception e)
         {
-            return $"couldn't keep the folder's settings: {e.Message}";
+            bool alreadyPending = WorkspaceWritePending(at);
+            RememberWorkspaceWrite(at, editor);
+            return alreadyPending ? null : $"couldn't keep the folder's settings: {e.Message}";
         }
     }
 
+    private Dictionary<string, HIDLObject>? workspaceWritesPending;
+    private long workspaceRetryAt;
+
+    private void RememberWorkspaceWrite(string path, HIDLObject editor)
+    {
+        (workspaceWritesPending ??= new(PlatformPaths.Comparer))[path] = editor;
+        workspaceRetryAt = System.Environment.TickCount64 + 1000;
+    }
+
+    private static void WriteWorkspaceFile(string path, HIDLObject editor)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        string text = SettingsSections.Write(path, (SettingsSections.EDITOR, editor));
+        DocumentFile.WriteWithRetry(path, text, new System.Text.UTF8Encoding(false));
+    }
+
+    internal bool WorkspaceWritePending(string path) => workspaceWritesPending?.ContainsKey(path) == true;
+
+    internal void ForgetWorkspaceWrite(string path) => workspaceWritesPending?.Remove(path);
+
+    internal void KeepWorkspaceWritesFrom(HexSettings previous)
+    {
+        workspaceWritesPending = previous.workspaceWritesPending;
+        workspaceRetryAt = previous.workspaceRetryAt;
+    }
+
+    internal (bool CurrentSaved, double? RetryIn) RetryWorkspaceWrites(bool force = false)
+    {
+        if (workspaceWritesPending is not { Count: > 0 } pending)
+            return (false, null);
+
+        long remaining = workspaceRetryAt - System.Environment.TickCount64;
+        if (!force && remaining > 0)
+            return (false, remaining / 1000.0);
+
+        bool currentSaved = false;
+        foreach (var (path, editor) in pending.ToArray())
+        {
+            try
+            {
+                WriteWorkspaceFile(path, editor);
+                pending.Remove(path);
+                currentSaved |= WorkspacePath is { } current && PlatformPaths.Same(path, current);
+            }
+            catch (Exception)
+            {
+                // The caller already reported the first failure. Keep the latest values for this path.
+            }
+        }
+
+        workspaceRetryAt = System.Environment.TickCount64 + 1000;
+        return (currentSaved, pending.Count > 0 ? 1.0 : null);
+    }
+
     /// <summary>A copy of the settings as they are now, to tell what changed once a folder's are read.</summary>
-    public HexSettings Snapshot() => (HexSettings)MemberwiseClone();
+    public HexSettings Snapshot()
+    {
+        var copy = (HexSettings)MemberwiseClone();
+        if (moduleFlags is not null)
+            copy.moduleFlags = new(moduleFlags, StringComparer.OrdinalIgnoreCase);
+        if (moduleValues is not null)
+            copy.moduleValues = new(moduleValues, StringComparer.Ordinal);
+        return copy;
+    }
 }

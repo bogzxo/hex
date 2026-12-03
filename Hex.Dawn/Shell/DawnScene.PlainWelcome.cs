@@ -18,6 +18,7 @@ internal sealed partial class DawnScene
 
     // The welcome over the code panel, the plain one, made the first time it is wanted
     private Panel? plainPage;
+    private CodeEditor? plainEditor;
 
     // How many folders under the top of one are looked in for a layout, a folder of thousands isn't gone through
     private const int LAYOUT_LOOK_FOLDERS = 64;
@@ -106,6 +107,21 @@ internal sealed partial class DawnScene
     /// </summary>
     private void ShowPlainChrome(bool plain)
     {
+        // The welcome shares the code panel's surface. Keep the empty editor out of painting and input while it is up.
+        CodeEditor? covered = plain ? code : null;
+        if (plainEditor != covered)
+        {
+            if (plainEditor is not null)
+                plainEditor.Visible = true;
+
+            plainEditor = covered;
+            if (covered is not null)
+            {
+                covered.Unfocus();
+                covered.Visible = false;
+            }
+        }
+
         // Kept so every tick, the toolbar is put up again by nothing else but this
         if (plain && toolbar.Visible)
             toolbar.Visible = false;
@@ -126,12 +142,10 @@ internal sealed partial class DawnScene
         treeDirty |= Side == HexSide.Outline;
         if (plain)
         {
-            // Nothing typed goes into the layout's code under the welcome
-            code.Unfocus();
             // An empty outline has no work to do on Welcome. Restore it when a document arrives.
             if (Side == HexSide.Outline && left.Shown)
             {
-                left.Show(false);
+                ShowLeftPanel(false);
                 outlineFoldedForWelcome = true;
             }
 
@@ -152,7 +166,7 @@ internal sealed partial class DawnScene
             // Whatever the side shows now: the welcome folded it and the welcome going unfolds it. Only for the outline,
             // F7 on the welcome (the designer's side by then) left the side bar away with nothing saying it was
             if (!settings.SideBarHidden)
-                left.Show(true);
+                ShowLeftPanel(true, feedback: false);
         }
         FoldValuesFor(document);
     }

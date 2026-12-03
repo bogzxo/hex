@@ -182,3 +182,23 @@ internal static unsafe partial class WindowsSpelling
     [LibraryImport("kernel32.dll")]
     private static partial int GetUserDefaultLocaleName(char* name, int capacity);
 }
+
+/// <summary>
+/// <see cref="WindowsSpelling"/> as an <see cref="ISpellChecker"/>, unchanged: the same check, the suggestions it gives
+/// with each word, and Hex's own personal dictionary for the words learnt and ignored.
+/// </summary>
+[SupportedOSPlatform("windows")]
+internal sealed class WindowsSpellChecker : ISpellChecker
+{
+    public bool IsAvailable => OperatingSystem.IsWindows();
+
+    public SpellingResult Check(string language, IReadOnlyList<SpellingLine> lines, CancellationToken cancel) =>
+        WindowsSpelling.Check(language, lines, cancel);
+
+    public IReadOnlyList<string> Suggest(string word, string language) =>
+        string.IsNullOrWhiteSpace(word) ? [] : WindowsSpelling.Check(language, [new SpellingLine(0, word)], CancellationToken.None).Issues is [{ } issue, ..] ? issue.Suggestions : [];
+
+    public void Learn(string word) { }
+
+    public void Ignore(string word) { }
+}

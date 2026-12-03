@@ -28,12 +28,7 @@ internal sealed partial class DawnScene
     internal void ApplyRenderScale()
     {
         // ClearType's way, grey or as the system and the screen say (see GlyphSmoothing), the next paint on
-        Horizon.Rendering.Text.GlyphSmoothing.Mode = settings.TextSmoothing switch
-        {
-            "subpixel" => Horizon.Rendering.Text.TextSmoothing.Subpixel,
-            "grayscale" => Horizon.Rendering.Text.TextSmoothing.Grayscale,
-            _ => Horizon.Rendering.Text.TextSmoothing.Auto
-        };
+        ApplyTextSmoothing();
 
         RenderScaleSettings wanted = RenderScaleOf(settings, Engine.WindowManager.Features);
 
@@ -44,6 +39,12 @@ internal sealed partial class DawnScene
 
         Engine.WindowManager.Scaling.Settings = wanted;
         renderPlanChanged = true;
+    }
+
+    private void ApplyTextSmoothing()
+    {
+        RefreshAppearance();
+        Hex.Shell.HexFrame.ApplyTextSmoothing(Appearance.TextSmoothing);
     }
 
     /// <summary>What the settings' rows make of the engine's render scale on a platform.</summary>

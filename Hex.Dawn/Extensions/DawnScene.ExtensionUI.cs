@@ -243,7 +243,7 @@ internal sealed partial class DawnScene : IExtensionScreens
             return;
 
         sidesFor = shown;
-        left.Show(!settings.SideBarHidden && (shown?.Left ?? true));
+        ShowLeftPanel(!settings.SideBarHidden && (shown?.Left ?? true), feedback: false);
         right.Show(!settings.PropertiesHidden && (shown?.Right ?? true));
     }
 

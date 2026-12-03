@@ -1,3 +1,5 @@
+using Hex.Core.Modules;
+
 using Horizon.HIDL.Runtime;
 using Horizon.UI.Components;
 
@@ -11,7 +13,8 @@ namespace Hex.Shell;
 /// <para>
 /// They're in the order the settings window shows them, by what they're about rather than which mode has them. The
 /// editor first, since it's what a developer opens the settings for (its text, tabs and indentation at the very top,
-/// then its code, files, git, running and debugging and its designer), then the terminal's own, then how Hex looks (the
+/// then its code, files, git, running and debugging and its designer), then the program's own (its modules, how it
+/// starts, Windows and Discord), then the terminal's own, then how Hex looks (the
 /// profiles, the themes, the glass, the effects, the picture behind the code and the terminals), then the extensions.
 /// </para>
 /// </summary>
@@ -21,11 +24,20 @@ public static class EditorSettingsCatalog
     /// The sections, the part of the window before the dot and the section after it. Git and running a file have sections
     /// of their own under the editor, they were rows at the end of its code and the zoom and the debugger sat together.
     /// </summary>
-    public const string LOOKS = "Appearance · Looks", THEME = "Appearance · Theme", INTERFACE = "Appearance · Interface", GLASS = "Appearance · Glass",
-        EFFECTS = "Appearance · Effects", BACKDROP = "Appearance · Backdrop", BACKDROP_CODE = "Appearance · Backdrop code",
-        BACKDROP_TERMINALS = "Appearance · Backdrop terminals", RENDERING = "Appearance · Rendering",
+    public const string LOOKS = "Appearance · Presets", THEME = "Appearance · Theme", MATERIAL = "Appearance · Material",
+        MOTION = "Appearance · Motion and effects", DISPLAY = "Appearance · Display", TEXT_SIZE = "Appearance · Text and size",
+        SCROLLING = "Appearance · Scrolling and haptics", WINDOW = "Appearance · Window",
+        BACKDROP = "Appearance · Background picture", RENDERING = "Performance · Rendering", POWER = "Performance · Power",
+        INTERFACE = WINDOW, GLASS = MATERIAL, EFFECTS = MOTION, BACKDROP_CODE = BACKDROP, BACKDROP_TERMINALS = BACKDROP,
         TEXT = "Editor · Text", CARET = "Editor · Caret", CODE = "Editor · Code", SAVE = "Editor · Save and format", FILES = "Editor · Files",
-        GIT = "Editor · Git", RUN = "Editor · Run and debug", KEYS = "Editor · Keys", DESIGNER = "Editor · Designer", STARTUP = "Editor · Startup";
+        GIT = "Editor · Git", RUN = "Editor · Run and debug", KEYS = "Editor · Keys", DESIGNER = "Editor · Designer";
+
+    /// <summary>
+    /// The Hex part, what's about the program itself rather than the text being edited: which of its modules are on, how
+    /// it starts and stays, how it sits in Windows (<see cref="WindowsSource.GROUP"/>) and what Discord is told. Startup,
+    /// Modules and Discord were sections of the editor's part, their rows are still found by "editor" (<see cref="formerly"/>).
+    /// </summary>
+    public const string STARTUP = "Hex · Startup";
 
     /// <summary>
     /// The AI part: the agents (the MCP server, the switch that turns every AI off, what finished chats do) and Local AI,
@@ -59,11 +71,14 @@ public static class EditorSettingsCatalog
     /// <summary>The row of the Performance part that says what its switches cost a battery, which keeps nothing of its own.</summary>
     public const string PERFORMANCE_NOTE = "performance_battery_note";
 
-    /// <summary>The Discord section of the editor: what Rich Presence shows of what is being edited (docs/discord.md).</summary>
-    public const string DISCORD = "Editor · Discord";
+    /// <summary>The Discord section of Hex: what Rich Presence shows of what is being edited (docs/discord.md).</summary>
+    public const string DISCORD = "Hex · Discord";
 
-    /// <summary>The Modules section of the editor: optional feature modules that can be switched on or off.</summary>
-    public const string MODULES = "Editor · Modules";
+    /// <summary>The Modules section of Hex: optional feature modules that can be switched on or off.</summary>
+    public const string MODULES = "Hex · Modules";
+
+    /// <summary>The Photos section of Hex, the Photos module's own rows (Hex Photos, the picture viewer), hidden while the module is off.</summary>
+    public const string PHOTOS = "Hex · Photos";
 
     /// <summary>
     /// The Link part. Connection is this machine's own side (on or off, its name, port and whether it's found), Sync what
@@ -75,24 +90,39 @@ public static class EditorSettingsCatalog
     /// <summary>The key of the folders Link's synced files leave out the operating system's own files for.</summary>
     public const string LINK_SYSTEM_FILE_FOLDERS = "link_system_file_folders";
 
+    /// <summary>
+    /// The row that says whether the system lets Hex post notifications (PlatformNotifications.Permission), with a button
+    /// to the system's own settings for them. It keeps nothing of its own.
+    /// </summary>
+    public const string NOTIFY_PERMISSION = "notify_permission";
+
     public const string GIT_ENABLED = "git_enabled";
 
     public static bool RequiresGit(string key) => key != GIT_ENABLED && key.StartsWith("git_", StringComparison.Ordinal);
 
     /// <summary>
-    /// The sections in the order they're shown inside their parts, the editor's text first and the looks first of how
-    /// Hex looks, they're the whole of the rest of it in one go.
+    /// The sections in the order they're shown inside their parts, the editor's text first, Hex's modules first of the
+    /// program's own and the looks first of how Hex looks, they're the whole of the rest of it in one go.
     /// </summary>
-    public static readonly string[] Sections = [TEXT, CARET, CODE, SAVE, FILES, GIT, RUN, KEYS, DESIGNER, STARTUP, MODULES, DISCORD, WindowsSource.GROUP,
-        LOOKS, THEME, INTERFACE, GLASS, EFFECTS, BACKDROP, BACKDROP_CODE, BACKDROP_TERMINALS, RENDERING,
-        LATENCY,
+    public static string[] Sections => ModuleCatalog.Sections;
+
+    private static readonly string[] BuiltInSections = [TEXT, CARET, CODE, SAVE, FILES, GIT, RUN, KEYS, DESIGNER,
+        MODULES, PHOTOS, STARTUP, WindowsSource.GROUP, DISCORD,
+        LOOKS, THEME, MATERIAL, MOTION, DISPLAY, TEXT_SIZE, SCROLLING, WINDOW, BACKDROP,
+        LATENCY, RENDERING, POWER,
         AGENTS, AI, LINK, LINK_SYNC, LINK_AGENTS, LINK_PUBLISH];
 
     /// <summary>
     /// The parts of the settings window in the order they're shown, whichever mode a setting is (Dusk's theme is the
-    /// terminal's and goes with Dawn's under how Hex looks). The editor comes first, the window opens on it.
+    /// terminal's and goes with Dawn's under how Hex looks). The editor comes first, the window opens on it, and Hex, the
+    /// program's own, right after it.
     /// </summary>
-    public static readonly string[] Parts = ["Editor", "Terminal", "Appearance", "Performance", "AI", "Link", "Extensions"];
+    public static string[] Parts => ModuleCatalog.Parts;
+
+    private static readonly string[] BuiltInParts = ["Editor", HEX_PART, "Terminal", "Appearance", "Performance", "AI", "Link", "Extensions"];
+
+    /// <summary>The part of the program itself, its modules, startup, Windows and Discord.</summary>
+    public const string HEX_PART = "Hex";
 
     /// <summary>
     /// The section words a row was found by before the sections were drawn again, by its key, added to the words it's
@@ -100,11 +130,14 @@ public static class EditorSettingsCatalog
     /// </summary>
     private static readonly Dictionary<string, string> formerly = new(StringComparer.Ordinal)
     {
-        ["effect_motion"] = "motion", ["caret_glide"] = "motion", ["ui_animation"] = "motion", ["scroll_speed"] = "motion", ["middle_scroll_speed"] = "motion",
+        ["caret_glide"] = "motion", ["ui_animation"] = "motion", ["scroll_speed"] = "motion", ["middle_scroll_speed"] = "motion",
         ["mcp_server"] = "run and debug", ["no_ai"] = "run and debug", ["agents_resume_after_limit"] = "run and debug", ["agents_auto_settle_seconds"] = "run and debug",
         ["link"] = "run and debug", ["link_port"] = "run and debug", ["link_name"] = "run and debug", ["link_discoverable"] = "run and debug", ["link_talk_open_on_message"] = "run and debug",
         ["format_on_type"] = "text", ["format_on_save"] = "files", ["trim_whitespace"] = "files", ["final_newline"] = "files", ["auto_save"] = "files", ["auto_save_delay"] = "files",
-        ["reopen_last"] = "files", ["persistent_process"] = "files", ["persistent_at_login"] = "files",
+        ["reopen_last"] = "files editor", ["whats_changed_on_update"] = "startup release notes", ["persistent_process"] = "files editor", ["persistent_at_login"] = "files editor",
+        ["module_link"] = "editor", ["module_local_ai"] = "editor", ["module_agentic"] = "editor", ["module_notebooks"] = "editor", ["module_designer"] = "editor",
+        ["discord_presence"] = "editor", ["discord_show_file"] = "editor", ["discord_show_workspace"] = "editor", ["discord_show_language_icon"] = "editor",
+        ["discord_idle_minutes"] = "editor", ["discord_hide_globs"] = "editor",
         ["files_exclude"] = "search", ["search_exclude"] = "search", ["search_use_ignore_files"] = "search",
         ["visual_studio_keys"] = "code", ["code_zoom"] = "code", ["code_font"] = "code", ["wrap_code"] = "code", ["minimap"] = "code",
         ["cursor_style"] = "text", ["caret_fast_after"] = "text", ["caret_fast_rate"] = "text",
@@ -209,53 +242,76 @@ public static class EditorSettingsCatalog
     /// <summary>How long the caret takes to glide about two thirds of the way to where it went, as it comes.</summary>
     public const float CARET_GLIDE = 0.045f;
 
-    public static readonly UISetting[] Settings = Linked(
-    [
-        new("effect_glass", HexText.Get("settings_catalog.effect_glass_title"), UIFormKind.Flag, HexText.Get("settings_catalog.effect_glass_help"), GLASS),
-        new("glass_blur", HexText.Get("settings_catalog.glass_blur_title"), UIFormKind.Number, HexText.Get("settings_catalog.glass_blur_help"), GLASS, Least: 0.0f, Most: 48.0f, Step: 1.0f, Slider: true, Unit: "px"),
-        new("glass_clarity", HexText.Get("settings_catalog.glass_clarity_title"), UIFormKind.Number, HexText.Get("settings_catalog.glass_clarity_help"), GLASS, Least: 0.0f, Most: 1.0f, Step: 0.01f, Slider: true),
-        new("glass_bend", HexText.Get("settings_catalog.glass_bend_title"), UIFormKind.Number, HexText.Get("settings_catalog.glass_bend_help"), GLASS, Least: 0.0f, Most: 24.0f, Step: 0.5f, Slider: true, Unit: "px"),
+    internal static string[] ThemeModes => OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+        ? ["system", "light", "dark"] : ["light", "dark"];
 
-        Choice("effects", EFFECTS, ["none", "subtle", "all"]),
-        new("effect_sparks", HexText.Get("settings_catalog.effect_sparks_title"), UIFormKind.Flag, HexText.Get("settings_catalog.effect_sparks_help"), EFFECTS),
-        new("effect_caret_glow", HexText.Get("settings_catalog.effect_caret_glow_title"), UIFormKind.Flag, HexText.Get("settings_catalog.effect_caret_glow_help"), EFFECTS),
-        new("effect_spotlight", HexText.Get("settings_catalog.effect_spotlight_title"), UIFormKind.Flag, HexText.Get("settings_catalog.effect_spotlight_help"), EFFECTS),
-        new("effect_ripples", HexText.Get("settings_catalog.effect_ripples_title"), UIFormKind.Flag, HexText.Get("settings_catalog.effect_ripples_help"), EFFECTS),
-        new("effect_trail", HexText.Get("settings_catalog.effect_trail_title"), UIFormKind.Flag, HexText.Get("settings_catalog.effect_trail_help"), EFFECTS),
+    internal static readonly UISetting InterfaceSize = AppearanceRow("interface_size", TEXT_SIZE, UIFormKind.Choice) with
+    {
+        Choices = [.. HexFrame.Scales.Select(scale => $"{scale * 100:0}%")]
+    };
+
+    private static readonly UISetting[] BuiltInSettings = Linked(
+    [
+        AppearanceRow("appearance_presets", LOOKS, UIFormKind.Text) with { ButtonsOnly = true },
+        ThemeCards.Row(),
+        AppearanceChoice("theme_mode", THEME, ThemeModes),
+        MaterialCards.Row(),
+        AppearanceChoice("glass_style", MATERIAL, ["fluid", "frosted", "custom"]) with { Advanced = true },
+        new("glass_blur", HexText.Get("settings_catalog.glass_blur_title"), UIFormKind.Number, HexText.Get("settings_catalog.glass_blur_help"), MATERIAL, Least: 0.0f, Most: 64.0f, Step: 1.0f, Advanced: true, Slider: true, Unit: "px"),
+        new("glass_clarity", HexText.Get("settings_catalog.glass_clarity_title"), UIFormKind.Number, HexText.Get("settings_catalog.glass_clarity_help"), MATERIAL, Least: 0.0f, Most: 1.0f, Step: 0.01f, Advanced: true, Slider: true),
+        new("glass_bend", HexText.Get("settings_catalog.glass_bend_title"), UIFormKind.Number, HexText.Get("settings_catalog.glass_bend_help"), MATERIAL, Least: 0.0f, Most: 24.0f, Step: 0.5f, Advanced: true, Slider: true, Unit: "px"),
+
+        AppearanceChoice("motion", MOTION, ["system", "reduced"]),
+        AppearanceRow("decorative_effects", MOTION, UIFormKind.Flag),
+        new("effect_sparks", HexText.Get("settings_catalog.effect_sparks_title"), UIFormKind.Flag, HexText.Get("settings_catalog.effect_sparks_help"), MOTION),
+        new("effect_caret_glow", HexText.Get("settings_catalog.effect_caret_glow_title"), UIFormKind.Flag, HexText.Get("settings_catalog.effect_caret_glow_help"), MOTION),
+        new("effect_spotlight", HexText.Get("settings_catalog.effect_spotlight_title"), UIFormKind.Flag, HexText.Get("settings_catalog.effect_spotlight_help"), MOTION),
+        new("effect_ripples", HexText.Get("settings_catalog.effect_ripples_title"), UIFormKind.Flag, HexText.Get("settings_catalog.effect_ripples_help"), MOTION),
+        new("effect_trail", HexText.Get("settings_catalog.effect_trail_title"), UIFormKind.Flag, HexText.Get("settings_catalog.effect_trail_help"), MOTION),
+        AppearanceRow("effect_typing_sparks", MOTION, UIFormKind.Flag),
 
         Choice("render_scale", RENDERING, ["auto", "native", "manual"]),
         new("render_scale_percent", HexText.Get("settings_catalog.render_scale_percent_title"), UIFormKind.Number, HexText.Get("settings_catalog.render_scale_percent_help"), RENDERING, Least: 25.0f, Most: 100.0f, Step: 5.0f, Slider: true, Unit: "%"),
         Choice("render_composition", RENDERING, ["native_ui", "whole_frame"]),
         Choice("render_upscaler", RENDERING, ["cas", "fsr1", "gsr1", "bilinear", "nearest"]),
         new("render_sharpness", HexText.Get("settings_catalog.render_sharpness_title"), UIFormKind.Number, HexText.Get("settings_catalog.render_sharpness_help"), RENDERING, Least: 0.0f, Most: 1.0f, Step: 0.05f, Slider: true),
-        Choice("text_smoothing", RENDERING, ["auto", "subpixel", "grayscale"]),
-
+        InterfaceSize,
+        Choice("text_smoothing", TEXT_SIZE, ["auto", "subpixel", "grayscale"]),
+        AppearanceChoice("hdr", DISPLAY, ["auto", "off"]),
+        Choice("frame_rate", DISPLAY, Hex.Core.HexSettings.FrameRates),
+        AppearanceRow("hdr_headroom_cap", DISPLAY, UIFormKind.Number) with
+            { Least = Hex.Core.HexSettings.LEAST_HDR_HEADROOM_CAP, Most = Hex.Core.HexSettings.MOST_HDR_HEADROOM_CAP, Step = 0.1f, Slider = true, Unit = "?", Advanced = true },
         new("low_latency", HexText.Get("settings_catalog.low_latency_title"), UIFormKind.Flag, HexText.Get("settings_catalog.low_latency_help"), LATENCY),
-        // A note and nothing else: a row with no control and no buttons, its name and its sentence. It keeps nothing of its own
-        new(PERFORMANCE_NOTE, HexText.Get("settings_catalog.performance_battery_note_title"), UIFormKind.Text, HexText.Get("settings_catalog.performance_battery_note_help"), LATENCY, ButtonsOnly: true),
+        AppearanceRow("reduce_on_battery", POWER, UIFormKind.Flag),
+        new(PERFORMANCE_NOTE, HexText.Get("settings_catalog.performance_battery_note_title"), UIFormKind.Text, HexText.Get("settings_catalog.performance_battery_note_help"), POWER, ButtonsOnly: true),
 
-        new("effect_motion", HexText.Get("settings_catalog.effect_motion_title"), UIFormKind.Flag, HexText.Get("settings_catalog.effect_motion_help"), CARET),
-        new("ui_animation", HexText.Get("settings_catalog.ui_animation_title"), UIFormKind.Number, HexText.Get("settings_catalog.ui_animation_help"), INTERFACE, Least: 0.0f, Most: 3.0f, Step: 0.1f, Slider: true, Unit: "×"),
-        new("scroll_speed", HexText.Get("settings_catalog.scroll_speed_title"), UIFormKind.Number, HexText.Get("settings_catalog.scroll_speed_help"), INTERFACE, Least: 0.25f, Most: 5.0f, Step: 0.25f, Slider: true, Unit: "×"),
-        new("middle_scroll_speed", HexText.Get("settings_catalog.middle_scroll_speed_title"), UIFormKind.Number, HexText.Get("settings_catalog.middle_scroll_speed_help"), INTERFACE, Least: 0.25f, Most: 5.0f, Step: 0.25f, Slider: true, Unit: "×"),
+        new("ui_animation", HexText.Get("settings_catalog.ui_animation_title"), UIFormKind.Number, HexText.Get("settings_catalog.ui_animation_help"), MOTION, Least: 0.25f, Most: 3.0f, Step: 0.05f, Slider: true, Unit: "×", Advanced: true),
+        new("scroll_speed", HexText.Get("settings_catalog.scroll_speed_title"), UIFormKind.Number, HexText.Get("settings_catalog.scroll_speed_help"), SCROLLING, Least: 0.25f, Most: 5.0f, Step: 0.25f, Slider: true, Unit: "×"),
+        Choice("haptics", SCROLLING, Hex.Core.HexSettings.HapticsChoices),
+        new("middle_scroll_speed", HexText.Get("settings_catalog.middle_scroll_speed_title"), UIFormKind.Number, HexText.Get("settings_catalog.middle_scroll_speed_help"), SCROLLING, Least: 0.25f, Most: 5.0f, Step: 0.25f, Slider: true, Unit: "×", Advanced: true),
+        new("macos_system_momentum", HexText.Get("settings_catalog.macos_system_momentum_title"), UIFormKind.Flag, HexText.Get("settings_catalog.macos_system_momentum_help"), SCROLLING, Advanced: true),
         new("caret_glide", HexText.Get("settings_catalog.caret_glide_title"), UIFormKind.Number, HexText.Get("settings_catalog.caret_glide_help"), CARET, Least: 0.0f, Most: 0.3f, Step: 0.005f, Slider: true, Unit: "s"),
+        AppearanceRow("appearance_code_text", TEXT_SIZE, UIFormKind.Text) with
+            { ButtonsOnly = true, Buttons = [SettingsPageTexts.Appearance("code_font"), SettingsPageTexts.Appearance("code_zoom")] },
+        new("panels", HexText.Get("settings_page.put_back"), UIFormKind.Text, HexText.Get("settings_page.panels_help"), WINDOW,
+            Buttons: [HexText.Get("settings_page.put_back")], ButtonsOnly: true),
 
         new("backdrop", HexText.Get("settings_catalog.backdrop_title"), UIFormKind.Flag, HexText.Get("settings_catalog.backdrop_help"), BACKDROP),
         new("backdrop_terminal", HexText.Get("settings_catalog.backdrop_terminal_title"), UIFormKind.Flag, HexText.Get("settings_catalog.backdrop_terminal_help"), BACKDROP),
         new("backdrop_image", HexText.Get("settings_catalog.backdrop_image_title"), UIFormKind.Text, HexText.Get("settings_catalog.backdrop_image_help"), BACKDROP, Buttons: [HexText.Get("settings_catalog.backdrop_image_button_0"), HexText.Get("settings_catalog.backdrop_image_button_1")], Placeholder: HexText.Get("settings_catalog.backdrop_image_placeholder")),
         new(ARRANGE_BACKDROP, HexText.Get("settings_catalog.backdrop_arrange_title"), UIFormKind.Text, HexText.Get("settings_catalog.backdrop_arrange_help"), BACKDROP, Buttons: [HexText.Get("settings_catalog.backdrop_arrange_button")], ButtonsOnly: true),
-        new("backdrop_opacity", HexText.Get("settings_catalog.backdrop_opacity_title"), UIFormKind.Number, HexText.Get("settings_catalog.backdrop_opacity_help"), BACKDROP, Least: 0.05f, Most: 1.0f, Step: 0.01f, Slider: true),
-        new("backdrop_scale", HexText.Get("settings_catalog.backdrop_scale_title"), UIFormKind.Number, HexText.Get("settings_catalog.backdrop_scale_help"), BACKDROP_CODE, Least: 0.05f, Most: 1.5f, Step: 0.01f, Slider: true),
-        new("backdrop_across", HexText.Get("settings_catalog.backdrop_across_title"), UIFormKind.Number, HexText.Get("settings_catalog.backdrop_across_help"), BACKDROP_CODE, Least: -0.5f, Most: 1.0f, Step: 0.01f, Slider: true),
-        new("backdrop_up", HexText.Get("settings_catalog.backdrop_up_title"), UIFormKind.Number, HexText.Get("settings_catalog.backdrop_up_help"), BACKDROP_CODE, Least: -0.5f, Most: 1.0f, Step: 0.01f, Slider: true),
-        new("backdrop_stretch", HexText.Get("settings_catalog.backdrop_stretch_title"), UIFormKind.Number, HexText.Get("settings_catalog.backdrop_stretch_help"), BACKDROP_CODE, Least: Hex.Core.HexSettings.LEAST_STRETCH, Most: Hex.Core.HexSettings.MOST_STRETCH, Step: 0.01f, Slider: true, Unit: "×"),
-        new("terminal_backdrop_scale", HexText.Get("settings_catalog.terminal_backdrop_scale_title"), UIFormKind.Number, HexText.Get("settings_catalog.terminal_backdrop_scale_help"), BACKDROP_TERMINALS, Least: 0.05f, Most: 1.5f, Step: 0.01f, Slider: true),
-        new("terminal_backdrop_across", HexText.Get("settings_catalog.terminal_backdrop_across_title"), UIFormKind.Number, HexText.Get("settings_catalog.terminal_backdrop_across_help"), BACKDROP_TERMINALS, Least: -0.5f, Most: 1.0f, Step: 0.01f, Slider: true),
-        new("terminal_backdrop_up", HexText.Get("settings_catalog.terminal_backdrop_up_title"), UIFormKind.Number, HexText.Get("settings_catalog.terminal_backdrop_up_help"), BACKDROP_TERMINALS, Least: -0.5f, Most: 1.0f, Step: 0.01f, Slider: true),
-        new("terminal_backdrop_stretch", HexText.Get("settings_catalog.terminal_backdrop_stretch_title"), UIFormKind.Number, HexText.Get("settings_catalog.terminal_backdrop_stretch_help"), BACKDROP_TERMINALS, Least: Hex.Core.HexSettings.LEAST_STRETCH, Most: Hex.Core.HexSettings.MOST_STRETCH, Step: 0.01f, Slider: true, Unit: "×"),
-        new("backdrop_wrap", HexText.Get("settings_catalog.backdrop_wrap_title"), UIFormKind.Flag, HexText.Get("settings_catalog.backdrop_wrap_help"), BACKDROP),
-        new("backdrop_wrap_margin", HexText.Get("settings_catalog.backdrop_wrap_margin_title"), UIFormKind.Number, HexText.Get("settings_catalog.backdrop_wrap_margin_help"), BACKDROP, Least: 0.0f, Most: 60.0f, Slider: true, Unit: "px"),
-        new("wrap_flow", HexText.Get("settings_catalog.wrap_flow_title"), UIFormKind.Number, HexText.Get("settings_catalog.wrap_flow_help"), BACKDROP, Least: 0.0f, Most: 40.0f, Slider: true, Unit: "px"),
+        new("backdrop_opacity", HexText.Get("settings_catalog.backdrop_opacity_title"), UIFormKind.Number, HexText.Get("settings_catalog.backdrop_opacity_help"), BACKDROP, Least: 0.0f, Most: 1.0f, Step: 0.01f, Slider: true),
+        new("backdrop_scale", HexText.Get("settings_catalog.backdrop_scale_title"), UIFormKind.Number, HexText.Get("settings_catalog.backdrop_scale_help"), BACKDROP_CODE, Least: 0.05f, Most: 1.5f, Step: 0.01f, Advanced: true, Slider: true),
+        new("backdrop_across", HexText.Get("settings_catalog.backdrop_across_title"), UIFormKind.Number, HexText.Get("settings_catalog.backdrop_across_help"), BACKDROP_CODE, Least: -0.5f, Most: 1.0f, Step: 0.01f, Advanced: true, Slider: true),
+        new("backdrop_up", HexText.Get("settings_catalog.backdrop_up_title"), UIFormKind.Number, HexText.Get("settings_catalog.backdrop_up_help"), BACKDROP_CODE, Least: -0.5f, Most: 1.0f, Step: 0.01f, Advanced: true, Slider: true),
+        new("backdrop_stretch", HexText.Get("settings_catalog.backdrop_stretch_title"), UIFormKind.Number, HexText.Get("settings_catalog.backdrop_stretch_help"), BACKDROP_CODE, Least: Hex.Core.HexSettings.LEAST_STRETCH, Most: Hex.Core.HexSettings.MOST_STRETCH, Step: 0.01f, Advanced: true, Slider: true, Unit: "×"),
+        new("terminal_backdrop_scale", HexText.Get("settings_catalog.terminal_backdrop_scale_title"), UIFormKind.Number, HexText.Get("settings_catalog.terminal_backdrop_scale_help"), BACKDROP_TERMINALS, Least: 0.05f, Most: 1.5f, Step: 0.01f, Advanced: true, Slider: true),
+        new("terminal_backdrop_across", HexText.Get("settings_catalog.terminal_backdrop_across_title"), UIFormKind.Number, HexText.Get("settings_catalog.terminal_backdrop_across_help"), BACKDROP_TERMINALS, Least: -0.5f, Most: 1.0f, Step: 0.01f, Advanced: true, Slider: true),
+        new("terminal_backdrop_up", HexText.Get("settings_catalog.terminal_backdrop_up_title"), UIFormKind.Number, HexText.Get("settings_catalog.terminal_backdrop_up_help"), BACKDROP_TERMINALS, Least: -0.5f, Most: 1.0f, Step: 0.01f, Advanced: true, Slider: true),
+        new("terminal_backdrop_stretch", HexText.Get("settings_catalog.terminal_backdrop_stretch_title"), UIFormKind.Number, HexText.Get("settings_catalog.terminal_backdrop_stretch_help"), BACKDROP_TERMINALS, Least: Hex.Core.HexSettings.LEAST_STRETCH, Most: Hex.Core.HexSettings.MOST_STRETCH, Step: 0.01f, Advanced: true, Slider: true, Unit: "×"),
+        new("backdrop_wrap", HexText.Get("settings_catalog.backdrop_wrap_title"), UIFormKind.Flag, HexText.Get("settings_catalog.backdrop_wrap_help"), BACKDROP, Advanced: true),
+        new("backdrop_wrap_margin", HexText.Get("settings_catalog.backdrop_wrap_margin_title"), UIFormKind.Number, HexText.Get("settings_catalog.backdrop_wrap_margin_help"), BACKDROP, Least: 0.0f, Most: 80.0f, Advanced: true, Slider: true, Unit: "px"),
+        new("wrap_flow", HexText.Get("settings_catalog.wrap_flow_title"), UIFormKind.Number, HexText.Get("settings_catalog.wrap_flow_help"), BACKDROP, Least: 0.0f, Most: 40.0f, Advanced: true, Slider: true, Unit: "px"),
 
         new("code_zoom", HexText.Get("settings_catalog.code_zoom_title"), UIFormKind.Number, HexText.Get("settings_catalog.code_zoom_help"), TEXT, Least: 0.5f, Most: 3.0f, Step: 0.05f, Slider: true, Unit: "×"),
         new("code_font", HexText.Get("settings_catalog.code_font_title"), UIFormKind.Choice, HexText.Get("settings_catalog.code_font_help"), TEXT, CodeFonts()),
@@ -263,6 +319,7 @@ public static class EditorSettingsCatalog
         new("minimap", HexText.Get("settings_catalog.minimap_title"), UIFormKind.Flag, HexText.Get("settings_catalog.minimap_help"), TEXT),
         new("spell_check", HexText.Get("spelling.title"), UIFormKind.Flag, HexText.Get("spelling.help"), CODE),
         new("spell_check_language", HexText.Get("spelling.language"), UIFormKind.Text, HexText.Get("spelling.language_help"), CODE, Placeholder: HexText.Get("spelling.language_placeholder")),
+        new("spelling_system", HexText.Get("settings_catalog.spelling_system_title"), UIFormKind.Flag, HexText.Get("settings_catalog.spelling_system_help"), CODE),
         new("inlay_hints", HexText.Get("settings_catalog.inlay_hints_title"), UIFormKind.Flag, HexText.Get("settings_catalog.inlay_hints_help"), CODE),
         new("code_lens_references", HexText.Get("settings_catalog.code_lens_references_title"), UIFormKind.Flag, HexText.Get("settings_catalog.code_lens_references_help"), CODE),
         new("semantic_highlighting", HexText.Get("settings_catalog.semantic_highlighting_title"), UIFormKind.Flag, HexText.Get("settings_catalog.semantic_highlighting_help"), CODE),
@@ -270,8 +327,8 @@ public static class EditorSettingsCatalog
         new("visual_studio_keys", HexText.Get("settings_catalog.visual_studio_keys_title"), UIFormKind.Flag, HexText.Get("settings_catalog.visual_studio_keys_help"), KEYS),
 
         new("reopen_last", HexText.Get("settings_catalog.reopen_last_title"), UIFormKind.Flag, HexText.Get("settings_catalog.reopen_last_help"), STARTUP),
-        new("macos_native_menu", HexText.Get("settings_catalog.macos_native_menu_title"), UIFormKind.Flag, HexText.Get("settings_catalog.macos_native_menu_help"), INTERFACE),
-        new("theme_follow_system", HexText.Get("settings_catalog.theme_follow_system_title"), UIFormKind.Flag, HexText.Get("settings_catalog.theme_follow_system_help"), INTERFACE),
+        new("whats_changed_on_update", HexText.Get("settings_catalog.whats_changed_on_update_title"), UIFormKind.Flag, HexText.Get("settings_catalog.whats_changed_on_update_help"), STARTUP),
+        new("macos_native_menu", HexText.Get("settings_catalog.macos_native_menu_title"), UIFormKind.Flag, HexText.Get("settings_catalog.macos_native_menu_help"), WINDOW),
         new("persistent_process", HexText.Get("settings_catalog.persistent_process_title"), UIFormKind.Flag, HexText.Get("settings_catalog.persistent_process_help"), STARTUP),
         new("persistent_at_login", HexText.Get("settings_catalog.persistent_at_login_title"), UIFormKind.Flag, HexText.Get("settings_catalog.persistent_at_login_help"), STARTUP),
         new("trim_whitespace", HexText.Get("settings_catalog.trim_whitespace_title"), UIFormKind.Flag, HexText.Get("settings_catalog.trim_whitespace_help"), SAVE),
@@ -359,16 +416,23 @@ public static class EditorSettingsCatalog
 
         new("debugger_path", HexText.Get("settings_catalog.debugger_path_title"), UIFormKind.Text, HexText.Get("settings_catalog.debugger_path_help"), RUN, Placeholder: HexText.Get("settings_catalog.debugger_path_placeholder")),
         new("run_to_terminal", HexText.Get("settings_catalog.run_to_terminal_title"), UIFormKind.Flag, HexText.Get("settings_catalog.run_to_terminal_help"), RUN),
+        new("taskbar_progress", HexText.Get("settings_catalog.taskbar_progress_title"), UIFormKind.Flag, HexText.Get("settings_catalog.taskbar_progress_help"), RUN),
+        new("notify_task_finished", HexText.Get("settings_catalog.notify_task_finished_title"), UIFormKind.Flag, HexText.Get("settings_catalog.notify_task_finished_help"), RUN),
+        new(NOTIFY_PERMISSION, HexText.Get("settings_catalog.notify_permission_title"), UIFormKind.Text, HexText.Get("settings_catalog.notify_permission_help"), RUN,
+            Buttons: [HexText.Get("settings_catalog.notify_permission_button")], ButtonsOnly: true),
         new("mcp_server", HexText.Get("settings_catalog.mcp_server_title"), UIFormKind.Flag, HexText.Get("settings_catalog.mcp_server_help"), AGENTS),
         new("no_ai", HexText.Get("settings_catalog.no_ai_title"), UIFormKind.Flag, HexText.Get("settings_catalog.no_ai_help"), AGENTS),
         new("agents_resume_after_limit", HexText.Get("settings_catalog.agents_resume_after_limit_title"), UIFormKind.Flag, HexText.Get("settings_catalog.agents_resume_after_limit_help"), AGENTS),
         new("agents_auto_settle_seconds", HexText.Get("settings_catalog.agents_auto_settle_seconds_title"), UIFormKind.Whole, HexText.Get("settings_catalog.agents_auto_settle_seconds_help"), AGENTS, Least: 0.0f, Most: 3600.0f),
+        new("notify_agent_finished", HexText.Get("settings_catalog.notify_agent_finished_title"), UIFormKind.Flag, HexText.Get("settings_catalog.notify_agent_finished_help"), AGENTS),
+        new("agents_reveal_terminal", HexText.Get("settings_catalog.agents_reveal_terminal_title"), UIFormKind.Flag, HexText.Get("settings_catalog.agents_reveal_terminal_help"), AGENTS),
         new("agent_data_folder", HexText.Get("settings_catalog.agent_data_folder_title"), UIFormKind.Text, HexText.Get("settings_catalog.agent_data_folder_help"), AGENTS, Placeholder: HexText.Get("settings_catalog.agent_data_folder_placeholder")),
         new("link", HexText.Get("settings_catalog.link_title"), UIFormKind.Flag, HexText.Get("settings_catalog.link_help"), LINK),
         new("link_port", HexText.Get("settings_catalog.link_port_title"), UIFormKind.Whole, HexText.Get("settings_catalog.link_port_help"), LINK, Least: 1024.0f, Most: 65535.0f),
         new("link_name", HexText.Get("settings_catalog.link_name_title"), UIFormKind.Text, HexText.Get("settings_catalog.link_name_help"), LINK, Placeholder: HexText.Get("settings_catalog.link_name_placeholder")),
         new("link_discoverable", HexText.Get("settings_catalog.link_discoverable_title"), UIFormKind.Flag, HexText.Get("settings_catalog.link_discoverable_help"), LINK),
         new("link_talk_open_on_message", HexText.Get("settings_catalog.link_talk_open_on_message_title"), UIFormKind.Flag, HexText.Get("settings_catalog.link_talk_open_on_message_help"), LINK),
+        new("link_pair_biometrics", HexText.Get("settings_catalog.link_pair_biometrics_title"), UIFormKind.Flag, HexText.Get("settings_catalog.link_pair_biometrics_help"), LINK),
         Choice("link_invite_rights", LINK, ["work_together", "use_agents"]),
 
         new(LINK_SYSTEM_FILE_FOLDERS, HexText.Get("settings_catalog.link_system_file_folders_title"), UIFormKind.List, HexText.Get("settings_catalog.link_system_file_folders_help"), LINK_SYNC,
@@ -377,17 +441,124 @@ public static class EditorSettingsCatalog
         new("snap", HexText.Get("settings_catalog.snap_title"), UIFormKind.Whole, HexText.Get("settings_catalog.snap_help"), DESIGNER, Least: 0.0f, Most: 16.0f),
         new("canvas_handles", HexText.Get("settings_catalog.canvas_handles_title"), UIFormKind.Flag, HexText.Get("settings_catalog.canvas_handles_help"), DESIGNER),
 
-        new("module_link", HexText.Get("settings_catalog.module_link_title"), UIFormKind.Flag, ModuleHelp(Hex.Core.Modules.HexModuleId.Link, "settings_catalog.module_link_help"), MODULES),
-        new("module_local_ai", HexText.Get("settings_catalog.module_local_ai_title"), UIFormKind.Flag, ModuleHelp(Hex.Core.Modules.HexModuleId.LocalAi, "settings_catalog.module_local_ai_help"), MODULES),
-        new("module_agentic", HexText.Get("settings_catalog.module_agentic_title"), UIFormKind.Flag, ModuleHelp(Hex.Core.Modules.HexModuleId.Agentic, "settings_catalog.module_agentic_help"), MODULES),
-        new("module_notebooks", HexText.Get("settings_catalog.module_notebooks_title"), UIFormKind.Flag, ModuleHelp(Hex.Core.Modules.HexModuleId.Notebooks, "settings_catalog.module_notebooks_help"), MODULES),
-        new("module_designer", HexText.Get("settings_catalog.module_designer_title"), UIFormKind.Flag, ModuleHelp(Hex.Core.Modules.HexModuleId.Designer, "settings_catalog.module_designer_help"), MODULES)
+        .. HexModuleCatalog.BuiltIns.Select(ModuleToggleRow),
+
+        .. HexModuleCatalog.BuiltIns.SelectMany(ModuleContentRows)
     ]);
 
-    private static string ModuleHelp(string moduleId, string helpKey)
+    /// <summary>
+    /// The first row of Hex · Photos, which keeps nothing of its own: Hex Photos stays ready for the next picture while the
+    /// persistent process is on, and its button goes to that row of Hex · Startup.
+    /// </summary>
+    public const string PHOTOS_PERSISTENT = PhotosModule.PersistentKey;
+
+    /// <summary>
+    /// The second row of Hex · Photos, on Windows only, which keeps nothing of its own: whether Hex Photos is registered
+    /// with Windows as a picture viewer (HexPhotoTypes), and the buttons that register it, open Default apps on it or take
+    /// it back. What it says and its buttons follow the registry, see <see cref="PhotosDefaultRow"/> and PhotosDefaultApp.
+    /// </summary>
+    public const string PHOTOS_DEFAULT = "photos_default_app";
+
+    /// <summary>The buttons of <see cref="PHOTOS_DEFAULT"/>: Make Hex the photo viewer while it isn't registered, Default apps and Remove while it is.</summary>
+    public const int PHOTOS_MAKE_DEFAULT = 0, PHOTOS_DEFAULT_APPS = 0, PHOTOS_UNREGISTER = 1;
+
+    /// <summary>The default photo viewer's row as it is while Hex Photos is registered with Windows or isn't.</summary>
+    public static UISetting PhotosDefaultRow(bool registered) =>
+        new(PHOTOS_DEFAULT, HexText.Get("settings_catalog.photos_default_app_title"), UIFormKind.Text,
+            HexText.Get(registered ? "settings_catalog.photos_default_app_help_registered" : "settings_catalog.photos_default_app_help"), PHOTOS,
+            Buttons: registered
+                ? [HexText.Get("settings_catalog.photos_default_app_apps"), HexText.Get("settings_catalog.photos_default_app_remove")]
+                : [HexText.Get("settings_catalog.photos_default_app_make")],
+            ButtonsOnly: true, Keywords: KeywordsOf(PHOTOS_DEFAULT));
+
+    /// <summary>Whether a default photo viewer's row is the one for Hex Photos registered, by its buttons.</summary>
+    public static bool ShowsRegistered(UISetting row) => row.Buttons is { Length: 2 };
+
+    /// <summary>
+    /// The rows with the default photo viewer's swapped for the one <paramref name="registered"/> says, in its place.
+    /// Null when there's nothing to swap: no such row, or it says so already.
+    /// </summary>
+    public static UISetting[]? PhotosDefaultSwapped(IReadOnlyList<UISetting> rows, bool registered)
     {
-        string help = HexText.Get(helpKey);
-        if (!Hex.Core.Modules.HexModules.IsInstalled(moduleId))
+        int at = -1;
+        for (int i = 0; i < rows.Count; i++)
+        {
+            if (rows[i].Key == PHOTOS_DEFAULT)
+            {
+                at = i;
+                break;
+            }
+        }
+        if (at < 0 || ShowsRegistered(rows[at]) == registered)
+            return null;
+
+        UISetting[] swapped = [.. rows];
+        swapped[at] = PhotosDefaultRow(registered);
+        return swapped;
+    }
+
+    /// <summary>Whether a setting is one of Hex Photos' rows, which the window shows only while module_photos is on.</summary>
+    public static bool IsPhotosRow(string key) => key == PHOTOS_DEFAULT || HexModuleCatalog.FindSetting(key).Module?.Id == HexModuleId.Photos;
+
+    internal static string? HideWithModule(string key)
+    {
+        if (key == PHOTOS_DEFAULT)
+            return HexModuleId.Photos;
+
+        var (module, setting) = HexModuleCatalog.FindSetting(key);
+        return setting is { HideWithModule: true } ? module?.Id : null;
+    }
+
+    public static string? ModuleLinkTarget(string key) => (HexModuleCatalog.FindSetting(key).Setting as ModuleSettingLink)?.TargetKey;
+
+    private static IEnumerable<UISetting> ModuleContentRows(HexModule module)
+    {
+        foreach (ModuleSetting setting in module.Settings)
+        {
+            yield return ModuleContentRow(setting);
+            if (setting == PhotosModule.Persistent && OperatingSystem.IsWindows())
+                yield return PhotosDefaultRow(registered: false);
+        }
+    }
+
+    private static UISetting ModuleContentRow(ModuleSetting setting)
+    {
+        string key = setting.Key;
+        string title = HexText.Get(setting.Text?.TitleKey ?? $"settings_catalog.{key}_title");
+        string help = HexText.Get(setting.Text?.HelpKey ?? $"settings_catalog.{key}_help");
+        string section = setting.Section;
+
+        return setting switch
+        {
+            ModuleFlag => new(key, title, UIFormKind.Flag, help, section),
+            ModuleChoice choice => new(key, title, UIFormKind.Choice,
+                setting.Text?.HelpKey is null ? GetModuleText($"settings_choices.{key}_row", $"settings_catalog.{key}_help") : help,
+                section, Choices: [.. choice.Choices],
+                ChoiceLabels: [.. choice.Choices.Select(value => HexText.Strings.GetValueOrDefault($"settings_choices.{key}_{value}", string.Empty))],
+                ChoiceHelp: [.. choice.Choices.Select(value => HexText.Strings.GetValueOrDefault($"settings_choices.{key}_{value}_help", string.Empty))]),
+            ModuleNumber number => new(key, title, UIFormKind.Number, help, section, Least: number.Least, Most: number.Most,
+                Step: number.Step, Slider: number.Slider, Unit: number.Unit),
+            ModuleText => new(key, title, UIFormKind.Text, help, section),
+            ModuleSettingLink link => new(key, title, UIFormKind.Text, help, section,
+                Buttons: [HexText.Get(link.ButtonTextKey)], ButtonsOnly: true),
+            _ => throw new ArgumentException($"Unsupported module setting kind for '{key}'.", nameof(setting))
+        };
+    }
+
+    private static UISetting ModuleToggleRow(HexModule module)
+    {
+        string key = $"settings_catalog.{module.SettingKey}";
+        return new(module.SettingKey, GetModuleText($"{key}_title", module.TitleKey), UIFormKind.Flag,
+            ModuleHelp(module, $"{key}_help"), MODULES);
+    }
+
+    private static string GetModuleText(string key, string fallback) =>
+        HexText.Strings.TryGetValue(key, out string? text) ? text : HexText.Get(fallback);
+
+    private static string ModuleHelp(HexModule module, string helpKey)
+    {
+        string help = GetModuleText(helpKey, module.HelpKey);
+        if (HexModuleCatalog.Graph.IsActive(module.Id, static _ => true) && !HexModules.IsInstalled(module.Id))
             help = $"{help} {HexText.Get("settings_catalog.module_not_installed_hint")}";
         return help;
     }
@@ -396,7 +567,43 @@ public static class EditorSettingsCatalog
     /// The rows of <see cref="Settings"/> the settings window shows, in both modes: all but the Local AI window's, which
     /// are the one row that opens it, where the first of them was.
     /// </summary>
-    public static readonly UISetting[] Shown = ShownOf(Settings);
+    public static UISetting[] Shown => ModuleCatalog.Shown;
+
+    public static UISetting[] Settings => ModuleCatalog.Settings;
+
+    private static readonly UISetting[] BuiltInShown = ShownOf(BuiltInSettings);
+
+    private static readonly string[] BuiltInModuleSections =
+        [.. BuiltInSections.Union(HexModuleCatalog.BuiltIns.SelectMany(module => module.Settings.Select(setting => setting.Section)))];
+    private static volatile ModuleCatalogRows? cachedModuleCatalog;
+
+    private static ModuleCatalogRows ModuleCatalog
+    {
+        get
+        {
+            IReadOnlyList<HexModule> definitions = HexModuleCatalog.Definitions;
+            if (cachedModuleCatalog is { } cached && ReferenceEquals(cached.Definitions, definitions))
+                return cached;
+
+            HexModule[] additions = [.. definitions.Skip(HexModuleCatalog.BuiltIns.Count)];
+            if (additions.Length == 0)
+                return cachedModuleCatalog = new(definitions, BuiltInSettings, BuiltInShown, BuiltInUsual,
+                    BuiltInModuleSections, [.. BuiltInParts.Union(BuiltInModuleSections.Select(SettingsPage.PartOf))]);
+
+            UISetting[] added = Linked([.. additions.SelectMany(module => ModuleContentRows(module).Prepend(ModuleToggleRow(module)))]);
+            UISetting[] rows = [.. BuiltInSettings, .. added];
+            var usual = new Dictionary<string, IRuntimeValue>(BuiltInUsual, StringComparer.Ordinal);
+            foreach (HexModule module in additions)
+                AddModuleDefaults(usual, module);
+
+            string[] sections = [.. BuiltInModuleSections.Union(added.Select(row => row.Group))];
+            string[] parts = [.. BuiltInParts.Union(sections.Select(SettingsPage.PartOf))];
+            return cachedModuleCatalog = new(definitions, rows, ShownOf(rows), usual, sections, parts);
+        }
+    }
+
+    private sealed record ModuleCatalogRows(IReadOnlyList<HexModule> Definitions, UISetting[] Settings, UISetting[] Shown,
+        Dictionary<string, IRuntimeValue> Usual, string[] Sections, string[] Parts);
 
     private static UISetting[] ShownOf(UISetting[] rows)
     {
@@ -411,7 +618,11 @@ public static class EditorSettingsCatalog
     /// wrap_code), and the switch it hangs off when it's one of the rows that only mean something while that's on.
     /// </summary>
     private static UISetting[] Linked(UISetting[] rows) =>
-        [.. rows.Select(row => row with { Keywords = KeywordsOf(row.Key), DependsOn = ParentOf(row.Key) })];
+        [.. rows.Select(row =>
+        {
+            string keywords = KeywordsOf(row.Key);
+            return row with { Keywords = keywords.Length > 0 ? keywords : row.Keywords, DependsOn = ParentOf(row.Key) };
+        })];
 
     // The words a row is found by besides its own, nothing for a row with none, and the section it used to be in. HexText.Get
     // gives a missing key back with an @ in front, which the search would have found
@@ -427,12 +638,13 @@ public static class EditorSettingsCatalog
     private static string ParentOf(string key) => key switch
     {
         "auto_save_delay" => "auto_save",
+        "spelling_system" => "spell_check",
         "git_autofetch_interval" => "git_autofetch",
         "backdrop_wrap_margin" or "wrap_flow" => "backdrop_wrap",
         "discord_show_file" or "discord_show_workspace" or "discord_show_language_icon" or "discord_idle_minutes" or "discord_hide_globs" => "discord_presence",
         "backdrop_opacity" or "backdrop_scale" or "backdrop_across" or "backdrop_up" or "backdrop_stretch" or "backdrop_wrap" => "backdrop",
         _ when key.StartsWith("terminal_backdrop_", StringComparison.Ordinal) => "backdrop_terminal",
-        _ when key.StartsWith("glass_", StringComparison.Ordinal) => "effect_glass",
+        "effect_sparks" or "effect_typing_sparks" or "effect_caret_glow" or "effect_spotlight" or "effect_ripples" or "effect_trail" => "decorative_effects",
         _ when key.StartsWith("edit_predictions_", StringComparison.Ordinal) => "edit_predictions",
         _ => string.Empty
     };
@@ -442,6 +654,16 @@ public static class EditorSettingsCatalog
     /// descriptions of a setting's values. Its sentence, every choice's label and every choice's line are in
     /// settings_choices by its key, effects_row, effects_subtle and effects_subtle_help. Its name is the catalog's.
     /// </summary>
+    internal static UISetting AppearanceRow(string key, string group, UIFormKind kind) =>
+        new(key, SettingsPageTexts.Appearance(key + "_title"), kind, SettingsPageTexts.Appearance(key + "_help"), group);
+
+    internal static UISetting AppearanceChoice(string key, string group, string[] choices, UIFormKind kind = UIFormKind.Choice) =>
+        AppearanceRow(key, group, kind) with
+        {
+            Choices = choices,
+            ChoiceLabels = [.. choices.Select(choice => SettingsPageTexts.Appearance(key + "_" + choice))]
+        };
+
     private static UISetting Choice(string key, string group, string[] choices) =>
         new(key, HexText.Get($"settings_catalog.{key}_title"), UIFormKind.Choice, HexText.Get($"settings_choices.{key}_row"), group, choices,
             ChoiceLabels: [.. choices.Select(choice => HexText.Get($"settings_choices.{key}_{choice}"))],
@@ -475,18 +697,27 @@ public static class EditorSettingsCatalog
     public static float UsualNumber(string key) => Usual.GetValueOrDefault(key) is NumberValue number ? number.Value : 0.0f;
 
     /// <summary>New-install and reset values. Flat surfaces and no decorative motion, the interface moving at its usual speed.</summary>
-    public static readonly IReadOnlyDictionary<string, IRuntimeValue> Usual = new Dictionary<string, IRuntimeValue>(StringComparer.Ordinal)
+    public static IReadOnlyDictionary<string, IRuntimeValue> Usual => ModuleCatalog.Usual;
+
+    private static readonly Dictionary<string, IRuntimeValue> BuiltInUsual = new(StringComparer.Ordinal)
     {
+        ["theme"] = new StringValue(Hex.Core.HexSettings.USUAL_THEME),
+        ["theme_mode"] = new StringValue(Hex.Core.HexSettings.FollowsSystemByDefault ? "system" : "dark"),
+        ["material"] = new StringValue("solid"),
+        ["motion"] = new StringValue("system"),
+        ["hdr"] = new StringValue("auto"),
+        ["decorative_effects"] = Values.Bool(false),
+        ["effect_typing_sparks"] = Values.Bool(false),
+        ["reduce_on_battery"] = Values.Bool(true),
+        ["glass_style"] = new StringValue("fluid"),
         ["render_scale"] = new StringValue("auto"),
         ["render_scale_percent"] = new NumberValue(75.0f),
         ["render_composition"] = new StringValue("native_ui"),
         ["render_upscaler"] = new StringValue("cas"),
         ["render_sharpness"] = new NumberValue(0.0f),
         ["text_smoothing"] = new StringValue("auto"),
-        ["effects"] = new StringValue("none"),
-        ["effect_glass"] = Values.Bool(false),
+        ["hdr_headroom_cap"] = new NumberValue(2.5f),
         ["effect_sparks"] = Values.Bool(false),
-        ["effect_motion"] = Values.Bool(false),
         ["effect_caret_glow"] = Values.Bool(false),
         ["effect_spotlight"] = Values.Bool(false),
         ["effect_ripples"] = Values.Bool(false),
@@ -499,6 +730,9 @@ public static class EditorSettingsCatalog
         ["middle_scroll_speed"] = new NumberValue(1.0f),
         ["caret_glide"] = new NumberValue(0.0f),
         ["low_latency"] = Values.Bool(false),
+        ["frame_rate"] = new StringValue("display"),
+        ["haptics"] = new StringValue("snaps"),
+        ["macos_system_momentum"] = Values.Bool(true),
         ["backdrop"] = Values.Bool(false),
         ["backdrop_terminal"] = Values.Bool(false),
         ["backdrop_image"] = new StringValue(string.Empty),
@@ -536,6 +770,7 @@ public static class EditorSettingsCatalog
         ["minimap"] = Values.Bool(true),
         ["spell_check"] = Values.Bool(false),
         ["spell_check_language"] = new StringValue(string.Empty),
+        ["spelling_system"] = Values.Bool(true),
         ["inlay_hints"] = Values.Bool(true),
         ["code_lens_references"] = Values.Bool(true),
         ["semantic_highlighting"] = Values.Bool(true),
@@ -551,6 +786,9 @@ public static class EditorSettingsCatalog
         ["git_line_length"] = new NumberValue(72.0f),
         ["debugger_path"] = new StringValue(string.Empty),
         ["run_to_terminal"] = Values.Bool(false),
+        ["notify_task_finished"] = Values.Bool(true),
+        ["notify_agent_finished"] = Values.Bool(true),
+        ["agents_reveal_terminal"] = Values.Bool(false),
         ["mcp_server"] = Values.Bool(true),
         ["no_ai"] = Values.Bool(false),
         ["agents_resume_after_limit"] = Values.Bool(true),
@@ -561,10 +799,12 @@ public static class EditorSettingsCatalog
         ["link_name"] = new StringValue(string.Empty),
         ["link_discoverable"] = Values.Bool(true),
         ["link_talk_open_on_message"] = Values.Bool(true),
+        ["link_pair_biometrics"] = Values.Bool(true),
         ["link_invite_rights"] = new StringValue("work_together"),
         ["reopen_last"] = Values.Bool(false),
+        ["whats_changed_on_update"] = Values.Bool(true),
         ["macos_native_menu"] = Values.Bool(true),
-        ["theme_follow_system"] = Values.Bool(Hex.Core.HexSettings.ThemeFollowSystemDefault(OperatingSystem.IsMacOS())),
+        ["taskbar_progress"] = Values.Bool(true),
         ["persistent_process"] = Values.Bool(false),
         ["persistent_at_login"] = Values.Bool(false),
         ["trim_whitespace"] = Values.Bool(true),
@@ -637,11 +877,29 @@ public static class EditorSettingsCatalog
         ["edit_predictions_notice_done"] = Values.Bool(false),
 
         ["snap"] = new NumberValue(0.0f),
-        ["canvas_handles"] = Values.Bool(true),
-        ["module_link"] = Values.Bool(true),
-        ["module_local_ai"] = Values.Bool(true),
-        ["module_agentic"] = Values.Bool(true),
-        ["module_notebooks"] = Values.Bool(true),
-        ["module_designer"] = Values.Bool(true)
+        ["canvas_handles"] = Values.Bool(true)
     };
+
+    static EditorSettingsCatalog()
+    {
+        foreach (HexModule module in HexModuleCatalog.BuiltIns)
+            AddModuleDefaults(BuiltInUsual, module);
+    }
+
+    private static void AddModuleDefaults(Dictionary<string, IRuntimeValue> usual, HexModule module)
+    {
+        usual.Add(module.SettingKey, Values.Bool(module.DefaultEnabled));
+        foreach (ModuleSetting setting in module.Settings)
+        {
+            IRuntimeValue? value = setting switch
+            {
+                ModuleSetting<bool> flag => Values.Bool(flag.Default),
+                ModuleSetting<float> number => new NumberValue(number.Default),
+                ModuleSetting<string> text => new StringValue(text.Default),
+                _ => null
+            };
+            if (value is not null)
+                usual.Add(setting.Key, value);
+        }
+    }
 }

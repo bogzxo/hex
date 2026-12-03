@@ -77,14 +77,15 @@ internal sealed partial class DawnScene
 
     /// <summary>
     /// Starts a piece of work known by a key, or hands back the one of that key already going. <paramref name="seen"/>
-    /// puts a card up for it while it goes. <paramref name="done"/> on the editor's thread once it's over.
+    /// puts a card up for it while it goes. <paramref name="done"/>
+    /// on the editor's thread once it's over.
     /// </summary>
-    private WorkItem StartWork(string key, string title, Func<WorkContext, Task> what, Action<WorkItem>? done = null, bool seen = true, bool cancellable = true) =>
-        workCards.Start(key, title, what, done, seen, cancellable);
+    private WorkItem StartWork(string key, string title, Func<WorkContext, Task> what, Action<WorkItem>? done = null, bool seen = true, bool cancellable = true)
+        => workCards.Start(key, title, what, done, seen, cancellable);
 
     /// <summary>The work of a blocking call, on a thread of the pool from start to end.</summary>
-    private WorkItem StartWork(string key, string title, Action<WorkContext> what, Action<WorkItem>? done = null, bool seen = true, bool cancellable = true) =>
-        workCards.Start(key, title, what, done, seen, cancellable);
+    private WorkItem StartWork(string key, string title, Action<WorkContext> what, Action<WorkItem>? done = null, bool seen = true, bool cancellable = true)
+        => workCards.Start(key, title, what, done, seen, cancellable);
 
     /// <summary>A piece of work that's going brought to notice again, its card back up (or put up, if it had none or was closed).</summary>
     private void RenewWork(WorkItem item) => workCards.Renew(item);
@@ -95,7 +96,7 @@ internal sealed partial class DawnScene
         work.Woken = Engine.WindowManager.Wake;
 
         // Work that went wrong turns the line under the title bar red, whether it had a card or not (a check for updates
-        // has none). Said from whichever thread it ended on, so only a time is written
+        // has none).
         work.Ended += item =>
         {
             if (item.State == WorkState.Failed && seenWork(item))

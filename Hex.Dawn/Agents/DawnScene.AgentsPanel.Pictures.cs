@@ -38,8 +38,9 @@ internal sealed partial class DawnScene
         foreach (Match match in (asked ? PastedPicture() : LinkedPicture()).Matches(text))
         {
             string path = match.Groups["path"].Value.Trim();
-            if (path.StartsWith("file:///", StringComparison.OrdinalIgnoreCase))
-                path = Uri.UnescapeDataString(path[8..]);
+            if (path.StartsWith("file:", StringComparison.OrdinalIgnoreCase)
+                && Uri.TryCreate(path, UriKind.Absolute, out Uri? uri) && uri.IsFile)
+                path = uri.LocalPath;
             if (IsPicture(path) && Path.IsPathRooted(path) && (found is null || !found.Contains(path)))
                 (found ??= []).Add(path);
         }
@@ -107,13 +108,67 @@ internal sealed partial class DawnScene
         return strip.Children.Count == 0 ? null : strip;
     }
 
+    // Agent replies and tool output fill the chat's content width. Pasted pictures keep their thumbnail layout.
+    private NotebookPicture? ChatContentPicture(string path, string? alt = null)
+    {
+        if (ChatPicture(path) is not { } texture)
+            return null;
+
+        string tooltip = string.IsNullOrWhiteSpace(alt) ? Said("agents_panel.picture_open") : alt;
+        var picture = new NotebookPicture(texture.Size)
+        {
+            Texture = texture, Anchor = Origin.TopLeft, Pivot = Origin.TopLeft, FullWidth = true, Tooltip = tooltip
+        };
+        picture.Add(new Button
+        {
+            Style = "button_flat", Fill = UIFill.Both, Label = string.Empty, Animated = false,
+            Tooltip = tooltip, OnPressed = () => ShowPictureFull(path)
+        });
+        return picture;
+    }
+
+    private UIComponent? ChatContentPictures(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0)
+            return null;
+
+        var strip = new StackPanel
+        {
+            Fill = UIFill.Horizontal, Spacing = 4, Padding = new UIEdges(6, 4, 8, 4),
+            Anchor = Origin.TopLeft, Pivot = Origin.TopLeft
+        };
+        foreach (string path in paths)
+            if (ChatContentPicture(path) is { } picture)
+                strip.Add(picture);
+
+        if (strip.Children.Count == 0)
+            return null;
+        FollowWidth(width => FitWritten(strip, MathF.Max(32, width - strip.Padding.Total.X), keepWidth: true));
+        return strip;
+    }
+
     // The picture full screen, while it's up, and its line of how far it's zoomed
     private Panel? pictureFull;
+    private Texture? fullRenderedTexture;
+
+    private void ClosePictureFull()
+    {
+        pictureFull?.Parent?.Remove(pictureFull);
+        pictureFull = null;
+        if (fullRenderedTexture is { } texture)
+        {
+            fullRenderedTexture = null;
+            FreeOutputPicture(texture);
+        }
+    }
+
+    /// <summary>How far down the full picture's bar sits, clear of a title bar that tall by the same gap as before (12).</summary>
+    internal static float PictureBarTop(float titleBarHeight) => MathF.Max(0.0f, titleBarHeight) + 12.0f;
 
     /// <summary>A picture over the whole window to zoom and drag, Escape or its cross putting it away.</summary>
     internal void ShowPictureFull(string path)
     {
-        pictureFull?.Parent?.Remove(pictureFull);
+        ClosePictureFull();
         if (Engine.WindowManager.Graphics is null)
             return;
         // The chat's own texture of it, kept and let go of by the chat. Loaded again here it was the same texture the small
@@ -124,24 +179,46 @@ internal sealed partial class DawnScene
             return;
         }
 
+        ShowPictureFull(picture, Path.GetFileName(path), path);
+    }
+
+    /// <summary>
+    /// A picture already drawn over the whole window, one with no file of its own (an agent's SVG) as well, named by
+    /// <paramref name="title"/>. The overlay holds a rendered SVG texture until it closes. A file can open in a tab too.
+    /// </summary>
+    internal void ShowPictureFull(Texture picture, string title, string? path)
+    {
+        if (!ReferenceEquals(fullRenderedTexture, picture))
+            ClosePictureFull();
+        else
+            pictureFull?.Parent?.Remove(pictureFull);
+        if (Engine.WindowManager.Graphics is null)
+            return;
+
         var overlay = chrome.Root.Add(new Panel { Fill = UIFill.Both, Color = new Vector4(0.02f, 0.02f, 0.03f, 0.92f) });
         pictureFull = overlay;
-        var view = overlay.Add(new HexPictureView { Fill = UIFill.Both, Picture = picture, Padding = new UIEdges(24, 56, 24, 24) });
+        if (path is null)
+            fullRenderedTexture = picture;
+
+        // Its bar under the window's title bar, the way Tab Overview's is (ComputeTabOverviewTopMargin). In the title bar's
+        // strip the window's caption took the pointer, its buttons couldn't be pressed, and the window can still be
+        // dragged by the strip over it
+        float barTop = PictureBarTop(top.Visible ? top.Bounds.Height : 0.0f);
+        var view = overlay.Add(new HexPictureView { Fill = UIFill.Both, Picture = picture, Padding = new UIEdges(24, barTop + 44, 24, 24) });
         var bar = overlay.Add(new StackPanel
         {
-            Direction = UIDirection.Horizontal, Spacing = 6, Anchor = Origin.Top, Pivot = Origin.Top, Position = new Vector2(0, -12), Size = new Vector2(0, 30),
+            Direction = UIDirection.Horizontal, Spacing = 6, Anchor = Origin.Top, Pivot = Origin.Top, Position = new Vector2(0, -barTop), Size = new Vector2(0, 30),
             Padding = new UIEdges(10, 3, 10, 3), Radius = 8, Color = Skin?.Palette.Raised ?? new Vector4(0.15f, 0.15f, 0.18f, 1.0f)
         });
-        var name = bar.Add(new Label { Text = UIRichText.Literal($"{Path.GetFileName(path)}  ·  {picture.Width} × {picture.Height}"), TextScale = 0.13f, Anchor = Origin.Left, Pivot = Origin.Left });
+        var name = bar.Add(new Label { Text = UIRichText.Literal($"{title}  ·  {picture.Width} × {picture.Height}"), TextScale = 0.13f, Anchor = Origin.Left, Pivot = Origin.Left });
         var zoom = bar.Add(new Label { TextScale = 0.13f, Dim = true, Anchor = Origin.Left, Pivot = Origin.Left, Size = new Vector2(58, 0), Align = Origin.Center });
         void SayZoom() => zoom.Text = $"{view.Shown * 100:0}%";
         view.OnZoomed = SayZoom;
 
         void Close()
         {
-            overlay.Parent?.Remove(overlay);
             if (ReferenceEquals(pictureFull, overlay))
-                pictureFull = null;
+                ClosePictureFull();
         }
 
         Button Tool(string icon, string tip, Action pressed) =>
@@ -150,16 +227,19 @@ internal sealed partial class DawnScene
         Tool("zoom-in", Said("agents_panel.picture_zoom_in"), () => view.ZoomBy(1.25f));
         Tool("screen-normal", Said("agents_panel.picture_fit"), view.Fit);
         Tool("screen-full", Said("agents_panel.picture_actual"), view.Actual);
-        Tool("go-to-file", Said("agents_panel.picture_tab"), () =>
+        if (path is not null)
         {
-            Close();
-            ShowFace(Hex.Shell.HexFace.Dawn);
-            Open(path);
-        });
+            Tool("go-to-file", Said("agents_panel.picture_tab"), () =>
+            {
+                Close();
+                ShowFace(Hex.Shell.HexFace.Dawn);
+                Open(path);
+            });
+        }
         Tool("close", Said("agents_panel.picture_close"), Close);
         view.OnClose = Close;
         name.Size = new Vector2(MathF.Min(420, (Skin?.Font.Measure(name.Text, name.TextScale).X ?? 300) + 8), 0);
-        bar.Size = new Vector2(name.Size.X + 58 + 6 * 34 + 40, 30);
+        bar.Size = new Vector2(name.Size.X + 58 + (path is null ? 5 : 6) * 34 + 40, 30);
         view.Focus();
         // The zoom said once it's laid out and its fitted size is known
         view.OnZoomed?.Invoke();

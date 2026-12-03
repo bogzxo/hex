@@ -61,13 +61,16 @@ internal sealed partial class HexRunning
         if (!context.Panels.TerminalsShown)
             context.Panels.ShowTerminals();
 
+        // An agent's run (hex_run_command) leaves the panel's tab and the keyboard where they were
+        bool quiet = HexPanelReveal.Quiet;
         if (ConsoleView() is { } view && consoleRepl is { IsRunning: true } running)
         {
-            context.Terminals.Host.Panel.FocusPane(view);
+            if (!quiet)
+                context.Terminals.Host.Panel.FocusPane(view);
             return running;
         }
 
-        context.Terminals.Host.Panel.NewTab(context.Terminals.Host.ProfileCalled(CONSOLE_PROFILE));
+        context.Terminals.Host.Panel.NewTab(context.Terminals.Host.ProfileCalled(CONSOLE_PROFILE), background: quiet);
         return consoleRepl!;
     }
 

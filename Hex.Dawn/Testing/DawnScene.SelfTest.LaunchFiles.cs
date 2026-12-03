@@ -80,14 +80,20 @@ internal sealed partial class DawnScene
         });
         test.Settle(0.3f);
         test.Check("launch: started on code the welcome is up in code view, with no Design, Code and Play over it and no Properties", () =>
-            plainPage is { Visible: true } page && page.Parent == codeScroll && codeScroll.Children[^1] == page && welcome is not { Visible: true }
+            plainPage is { Visible: true } page && page.Parent == codeScroll && welcome is not { Visible: true }
             && document == startedWith && document.View == HexView.Code && !LayoutTools
             && !toolbar.Visible && codeScroll.Visible && !canvas.Visible && !right.Shown);
+        test.Check("launch: the empty layout's editor cannot paint while the plain welcome is up", () =>
+            plainPage is { VisibleInHierarchy: true, Bounds.Width: > 0, Bounds.Height: > 0 } && !code.VisibleInHierarchy);
         test.Run(() => Shot("plain-welcome"));
         test.Settle(0.3f);
+        test.Run(() => welcomeWanted = false);
+        test.Settle(0.3f);
+        test.Check("launch: the same editor is visible when the plain welcome goes away in code view", () =>
+            document == startedWith && document.View == HexView.Code && code.VisibleInHierarchy);
         test.Run(() =>
         {
-            welcomeWanted = plainWelcome = false;
+            plainWelcome = false;
             document.View = HexView.Design;
             ApplyView();
         });
@@ -134,7 +140,7 @@ internal sealed partial class DawnScene
         test.Settle(0.3f);
         test.Check("launch: opening main.go leaves the one tab, the empty layout closed and not hidden", () =>
             documents.Count == 1 && document.Path is { } open && PlatformPaths.Same(open, goFile) && docTabs.Tabs.Count == 1
-            && !PlainStart && languageItem.IsVisible?.Invoke() == true);
+            && !PlainStart && code.VisibleInHierarchy && languageItem.IsVisible?.Invoke() == true);
 
         // Back to the designer's welcome the way every other test has it
         test.Run(() =>

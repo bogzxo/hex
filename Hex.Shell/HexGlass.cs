@@ -14,6 +14,16 @@ public static class HexGlass
     /// <summary>What the sliders come as, clear liquid glass with a strong meniscus lens.</summary>
     public static readonly float BLUR = UIGlass.Clear.Blur, CLARITY = UIGlass.Clear.Clarity, BEND = UIGlass.Clear.Bend;
 
+    public const float FROSTED_BLUR = 40.0f, FROSTED_CLARITY = 0.38f, FROSTED_BEND = 0.0f;
+
+    public static string Style(float blur, float clarity, float bend) =>
+        Is(blur, clarity, bend, BLUR, CLARITY, BEND) ? "fluid" :
+        Is(blur, clarity, bend, FROSTED_BLUR, FROSTED_CLARITY, FROSTED_BEND) ? "frosted" : "custom";
+
+    private static bool Is(float blur, float clarity, float bend, float styleBlur, float styleClarity, float styleBend) =>
+        MathF.Abs(blur - styleBlur) <= 0.002f && MathF.Abs(clarity - styleClarity) <= 0.002f &&
+        MathF.Abs(bend - styleBend) <= 0.002f;
+
     /// <summary>The glass of the dialogs, menus, dropdowns, tooltips and the palette, the sliders as they are.</summary>
     public static UIGlass Popup(float blur, float clarity, float bend) => UIGlass.Lens(blur, clarity, bend);
 
@@ -39,7 +49,11 @@ public static class HexGlass
 
     public static UIGlass Side(float blur, float clarity, float bend = 0.0f) => Broad(Popup(blur, clarity, bend));
 
-    public static float Veil(float clarity) => Math.Clamp(0.95f - clarity * 0.85f, 0.1f, 0.7f);
+    /// <summary>Translucent liquid glass for broad editor islands, blurring the glow behind while keeping code crisp.</summary>
+    public static UIGlass Island(float blur, float clarity, float bend) =>
+        new(Blur: MathF.Max(blur, 14.0f), Clarity: Math.Clamp(clarity * 0.52f, 0.18f, 0.46f), Bend: MathF.Min(bend * 0.45f, 6.0f));
+
+    public static float Veil(float clarity) => Math.Clamp(0.76f - clarity * 0.72f, 0.05f, 0.54f);
 
     /// <summary>The popups' glass as the editor's section of the settings has it, for Dusk, which reads the file.</summary>
     public static UIGlass Popup(IReadOnlyDictionary<string, IRuntimeValue> editor) =>

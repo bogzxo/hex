@@ -24,5 +24,8 @@ namespace Hex.Dawn;
 /// <param name="Face">The face to start in, dawn or noon (agentic), null for the one the workspace was left in.</param>
 /// <param name="NoAi">Whether this run is without the agents whatever the settings say, see HexAi.</param>
 /// <param name="Link">Whether Hex Link is on for this run whatever the settings say, see DawnScene.Link.</param>
+/// <param name="WorkspaceFile">The named workspace to reopen after an update.</param>
+/// <param name="ResumeUpdate">Whether to restore the workspace's tabs and sidebar when resuming after an update.</param>
+/// <param name="SuppressWhatsChanged">Whether automation suppresses the startup release summary.</param>
 /// <param name="LinkPort">The port Link listens on for this run, null for the link_port setting's.</param>
-internal sealed record HexOptions(string? Open, string Workspace, bool SelfTest, bool Wheel, string[] Check, bool Exit, bool Exercise = false, float? Scale = null, bool Browse = false, bool Watch = false, string? View = null, string[]? Console = null, string[]? Suites = null, int Line = 0, string? Folder = null, bool Fresh = false, HexLaunchFile[]? Files = null, bool Mcp = false, string? Face = null, bool NoAi = false, bool Link = false, int? LinkPort = null);
+internal sealed record HexOptions(string? Open, string Workspace, bool SelfTest, bool Wheel, string[] Check, bool Exit, bool Exercise = false, float? Scale = null, bool Browse = false, bool Watch = false, string? View = null, string[]? Console = null, string[]? Suites = null, int Line = 0, string? Folder = null, bool Fresh = false, HexLaunchFile[]? Files = null, bool Mcp = false, string? Face = null, bool NoAi = false, bool Link = false, int? LinkPort = null, string? WorkspaceFile = null, bool ResumeUpdate = false, bool SuppressWhatsChanged = false);

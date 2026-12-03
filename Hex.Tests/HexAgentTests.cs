@@ -6,11 +6,16 @@ namespace Hex.Tests;
 public sealed class HexAgentTests
 {
     [Theory]
+    // Explicit attach runs a client. --mcp alone may start a window. Server launches stay in the application.
     [InlineData("--mcp", true)]
     [InlineData("--mcp-connect", true)]
     [InlineData("--mcp-connect --window", true)]
+    [InlineData("--mcp-connect --background --mcp", true)]
     [InlineData("--mcp --window", false)]
     [InlineData("--mcp --selftest", false)]
+    [InlineData("--background", false)]
+    [InlineData("--background --mcp", false)]
+    [InlineData("--mcp --background", false)]
     public void Bridge_mode_is_explicit_and_does_not_depend_on_stdin(string command, bool expected) =>
         Assert.Equal(expected, McpBridge.IsBridgeMode(command.Split(' ')));
 
@@ -43,6 +48,50 @@ public sealed class HexAgentTests
         Assert.Null(McpBridge.Select(other, [parent], true));
         Assert.Equal(parent, McpBridge.Select(other, [parent], false));
         Assert.Null(McpBridge.Select(other, [parent, child], false));
+    }
+
+    [Fact]
+    public void Empty_working_directory_and_empty_folder_argument_are_implicit()
+    {
+        Assert.Equal((null, false), McpBridge.FolderOf(["--mcp"], ""));
+        Assert.Equal((null, false), McpBridge.FolderOf(["--mcp", "--folder", ""], ""));
+        Assert.Equal((null, false), McpBridge.FolderOf(["--mcp", "--folder"], null));
+        string missing = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Assert.Equal((null, false), McpBridge.FolderOf(["--mcp", "--folder", missing], missing));
+        string temp = Path.TrimEndingDirectorySeparator(Path.GetTempPath());
+        Assert.Equal((temp, false), McpBridge.FolderOf(["--mcp", "--folder", ""], temp));
+        Assert.Equal((temp, true), McpBridge.FolderOf(["--mcp", "--folder", temp], null));
+
+        var editor = new McpListing(1, "pipe", "token", [""]);
+        Assert.Same(editor, McpBridge.Select(null, [editor], explicitFolder: false));
+    }
+
+    [Theory]
+    [InlineData("/", false)]
+    [InlineData(@"C:\", true)]
+    [InlineData(@"\\server\share\", true)]
+    public void Discovery_keeps_filesystem_roots(string root, bool windows)
+    {
+        if (OperatingSystem.IsWindows() != windows)
+            return;
+
+        var editor = new McpListing(1, "pipe", "token", [root]);
+        Assert.Equal(root, McpDiscovery.NormalizeFolder(root));
+        Assert.Same(editor, McpDiscovery.For(root, [editor]));
+        Assert.Same(editor, McpDiscovery.For(Path.Combine(root, "workspace"), [editor]));
+    }
+
+    [Fact]
+    public void Discovery_skips_invalid_paths_and_accepts_a_trailing_separator()
+    {
+        string folder = Path.GetFullPath("agent-workspace");
+        string withSeparator = folder + Path.DirectorySeparatorChar;
+        var editor = new McpListing(1, "pipe", "token", ["", "\0", withSeparator]);
+
+        Assert.Null(McpDiscovery.NormalizeFolder(""));
+        Assert.Equal(folder, McpDiscovery.NormalizeFolder(withSeparator));
+        Assert.Null(McpDiscovery.For("", [editor]));
+        Assert.Same(editor, McpDiscovery.For(Path.Combine(folder, "src"), [editor]));
     }
 
     [Fact]

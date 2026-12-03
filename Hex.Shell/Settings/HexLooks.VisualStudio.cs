@@ -1,3 +1,5 @@
+using Hex.Core;
+
 using Horizon.HIDL.Runtime;
 
 namespace Hex.Shell;
@@ -20,19 +22,20 @@ internal static partial class HexLooks
     // The look itself, made by a method so it's there before BuiltIn lists it whatever order the two files are read in
     private static HexLook MakeVisualStudio() => new(VISUAL_STUDIO, new Dictionary<string, IRuntimeValue>(StringComparer.Ordinal)
     {
-        ["effect_glass"] = Values.Bool(false),
-        ["effects"] = new StringValue("none"),
+        ["material"] = new StringValue("solid"),
+        ["decorative_effects"] = Values.Bool(false),
+        ["effect_typing_sparks"] = Values.Bool(false),
         ["effect_sparks"] = Values.Bool(false),
         ["effect_caret_glow"] = Values.Bool(false),
         ["effect_spotlight"] = Values.Bool(false),
         ["effect_ripples"] = Values.Bool(false),
         ["effect_trail"] = Values.Bool(false),
-        ["effect_motion"] = Values.Bool(false),
+        ["motion"] = new StringValue("system"),
         ["ui_animation"] = new NumberValue(1.0f),
         ["caret_glide"] = new NumberValue(0.0f),
-        [EDITOR_SKIN] = new StringValue("flat"),
-        [EDITOR_THEME] = new StringValue(VISUAL_STUDIO_THEME),
-        [TERMINAL_THEME] = new StringValue(VISUAL_STUDIO_THEME),
+        ["theme"] = new StringValue(VISUAL_STUDIO_THEME),
+        ["theme_mode"] = new StringValue("dark"),
+        [TERMINAL_THEME] = new StringValue(AppearanceMigration.Match),
         [CODE_FONT] = new StringValue("cascadia_mono"),
         [CSHARP_COLORS] = new StringValue("skin"),
         [VISUAL_STUDIO_KEYS] = Values.Bool(true)

@@ -522,5 +522,12 @@ public sealed class LocalAgentLoopTests : IDisposable
         Assert.Contains("C:\\work", native);
         Assert.Contains("hex_edit", native);
         Assert.NotEqual(native, LocalAgentLoop.SystemPrompt("C:\\work", tools, false));
+        Assert.Contains("benchmark results", native, StringComparison.Ordinal);
+        Assert.DoesNotContain("hex_show_graphic", native, StringComparison.Ordinal);
+
+        var graphics = LocalAgentTools.Choose([new ToolSpec("hex_show_graphic", "Show a graphic", "{}")]);
+        Assert.Contains("hex_show_graphic", LocalAgentLoop.SystemPrompt("C:\\work", graphics, true), StringComparison.Ordinal);
+        Assert.DoesNotContain("hex_show_graphic",
+            LocalAgentLoop.SystemPrompt("C:\\work", [], true, LocalAgentOptions.MINIMAL), StringComparison.Ordinal);
     }
 }

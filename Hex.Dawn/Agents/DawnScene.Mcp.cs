@@ -146,6 +146,8 @@ internal sealed partial class DawnScene
     {
         // Without the agents' tools there's no telling a client about starting agents of its own
         string usual = Said(!AgenticEnabled ? "mcp.instructions_plain" : "mcp.instructions");
+        if (AgenticEnabled)
+            usual += "\n\n" + HexAgentProfiles.INLINE_GRAPHICS_RULES + " " + HexAgentProfiles.GRAPHICS_TOOL_RULES;
         bool chatBound = int.TryParse(tag, out int chat);
         // A chat's own connection can write its Plan tab, so its agent is told how that tab is kept, for a system that
         // reads the server's instructions rather than being told in its prompt (Antigravity). Others aren't offered it
@@ -351,6 +353,10 @@ internal sealed class HexMcpCall(string name, IEnumerator<McpToolResult?> run, f
         // The editor's thread runs every client's calls, so who's calling is said for this step and taken back after it
         McpServer.CallingChat.Value = chat;
         started = true;
+
+        // What the step does is the agent's, the panel under the editor isn't brought up for it, unless it drives the
+        // screen the way a person does (HexPanelReveal)
+        using HexPanelReveal.Scope asking = HexPanelReveal.DrivesScreen(name) ? default : HexPanelReveal.AsAgent();
         try
         {
             if (!run.MoveNext())

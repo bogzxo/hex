@@ -1,3 +1,4 @@
+using Hex.Core.Modules;
 using Hex.Shell;
 
 using Horizon.HIDL.Library;
@@ -23,12 +24,13 @@ internal sealed partial class DawnScene
     private const float PANEL_PROSE = 640.0f;
 
     // What the editor's panels and its interface size are in
-    private const string PANELS = EditorSettingsCatalog.INTERFACE;
+    private const string PANELS = EditorSettingsCatalog.WINDOW;
 
     // The row of the interface size, the key it's kept under in the settings file too
     private const string INTERFACE_SIZE = "interface_size";
 
     private SettingsWindow? settingsView;
+    private Action? stopWatchingSettingsAppearance;
     private OllamaModelPicker? ollamaModels;
     private ModulesRestartPanel? modulesRestartPanel;
 
@@ -66,34 +68,41 @@ internal sealed partial class DawnScene
 
         // The text rows come before the editor's own in a section they share, tab size is what most open the settings for
         var sources = new List<ISettingsSource>(settingSources.Select(added => added.Source())) { new EditorSource(this) };
-        sources.Add(new TerminalSettingsSource(terminals, EditorSettingsCatalog.THEME));
+        sources.Add(new SettingsPageTexts.AppearanceTerminalSource(terminals));
         sources.Add(new WindowsSource());
         sources.Add(new DefaultTerminalSource(said => Notify(said, error: true)));
         sources.Add(new ExtensionSettingsSource(this));
         if (!HexAi.Off)
             ollamaModels = new();
-        settingsView = new SettingsWindow(sources, CloseSettings, EditorSettingsCatalog.Parts, sections: EditorSettingsCatalog.Sections, texts: SettingsPageTexts.Make());
+        settingsView = new SettingsWindow(SettingsPageTexts.FormatShortcuts(sources), CloseSettings, EditorSettingsCatalog.Parts, sections: EditorSettingsCatalog.Sections, texts: SettingsPageTexts.Make());
 
         // Dawn's window is the editor's, the other parts fold away the first time it opens and a search puts the
         // editor's rows a little over the rest. Reset all settings asks first
         settingsView.Page.HomePart = EDITOR_PART;
         settingsView.Page.Common = CommonSettings;
+
+        // The default photo viewer's row says what the registry has now, swapped before the page is built
+        PhotosDefaultApp.Sync(settingsView.Page);
         // The row to the Local AI window goes with it while AI is off for this run, the window doesn't open then
-        settingsView.Page.HiddenOf = key => key == EditorSettingsCatalog.LOCAL_AI_WINDOW && HexAi.Off;
+        SettingsPageTexts.ConfigureAppearance(settingsView.Page, () => settings, ReadAppearanceEnvironment);
+        var hiddenAppearance = settingsView.Page.HiddenOf;
+        settingsView.Page.HiddenOf = key => key == EditorSettingsCatalog.LOCAL_AI_WINDOW && HexAi.Off || hiddenAppearance?.Invoke(key) == true;
+        var disabledAppearance = settingsView.Page.DisabledReasonOf;
         settingsView.Page.DisabledReasonOf = key => !settings.GitEnabled && EditorSettingsCatalog.RequiresGit(key)
             ? Said("settings_catalog.git_required")
             : key == "edit_predictions_api_url" && settings.EditPredictionsProvider is HexSettings.LLAMACPP or "link"
-                ? Said("settings_catalog.edit_predictions_api_url_only") : null;
+                ? Said("settings_catalog.edit_predictions_api_url_only") : disabledAppearance?.Invoke(key);
 
         // The page is drawn at the interface size like everything else. It zoomed itself back up when a size under the one
         // the window's height suggested was picked, so the setting that made every word smaller made these bigger
         settingsView.Page.OnResetAllAsked = AskResetAllSettings;
         settingsView.Window.Color = compositor.Skin?.Palette.Raised;
-        settingsView.Window.Glass = Glassy ? HexGlass.Window(PopupGlass) : null;
+        settingsView.Window.Glass = Glassy ? HexGlass.Window(PopupGlass) : frame.AcrylicPopup;
         settingsView.AddTitleAction("json", Said("settings_window.open_file"), OpenSettingsFileFromWindow);
         settingsView.AddTitleAction("keyboard", Said("settings_window.keyboard"), OpenKeysWindow);
         settingsPanels.Clear();
         AddScopeBar(settingsView);
+        moduleSettings.Configure(settingsView.Page, () => settings);
         chrome.Root.Add(settingsView.Window);
         foreach (var added in settingSources)
         {
@@ -102,9 +111,6 @@ internal sealed partial class DawnScene
         }
 
         AddExtensionSections(settingsView);
-
-        // The glass under its sliders, as they make it while they're dragged
-        SetSettingsPanel(settingsView, EditorSettingsCatalog.GLASS, new GlassPreview(PANEL_PROSE * settingsView.Page.Zoom) { Look = () => (PopupGlass, SideGlass, Glassy) });
 
         // The keys aren't rows of these, they've a window of their own, but whoever searches here for them finds the way
         SetSettingsPanel(settingsView, KEYS_SECTION, KeysPanel());
@@ -118,6 +124,11 @@ internal sealed partial class DawnScene
         AddLookPicker(settingsView);
         if (lookPicker is not null)
             settingsPanels[EditorSettingsCatalog.LOOKS] = lookPicker;
+        stopWatchingSettingsAppearance = SettingsPageTexts.WatchAppearance(() =>
+        {
+            RefreshAppearanceSettings();
+            lookPicker?.Refresh();
+        });
         foreach (var added in settingSources)
             added.Opened?.Invoke();
 
@@ -143,7 +154,7 @@ internal sealed partial class DawnScene
     private static readonly string[] CommonSettings =
     [
         "tab_size", "insert_spaces", "code_font", "code_zoom", "wrap_code", "auto_save", "format_on_save", "render_whitespace", "rulers", "minimap",
-        "editor_skin", "files_associations", "font", "text_scale", "profile"
+        "theme", "theme_mode", "files_associations", "font", "text_scale", "profile"
     ];
 
     // The part of the settings that's the editor's, what Dawn's window is for
@@ -179,6 +190,8 @@ internal sealed partial class DawnScene
         }
         ollamaModels?.Update(null);
         ollamaModels = null;
+        stopWatchingSettingsAppearance?.Invoke();
+        stopWatchingSettingsAppearance = null;
         settingsView = null;
         lookPicker = null;
         modulesRestartPanel = null;
@@ -289,12 +302,9 @@ internal sealed partial class DawnScene
 
         public IReadOnlyList<UISetting> Settings { get; } =
         [
-            new("editor_skin", Said("settings_page.dawn_theme"), UIFormKind.Choice, Said("settings_page.dawn_theme_help"), EditorSettingsCatalog.THEME,
-                [.. EditorSkins().Select(choice => choice.Text)], Buttons: [Said("settings_window.preview_themes")]),
-            .. all ? EditorSettingsCatalog.Settings : EditorSettingsCatalog.Shown,
+            .. (all ? EditorSettingsCatalog.Settings : EditorSettingsCatalog.Shown)
+                .Select(row => row.Key == "theme" ? ThemeCards.Row(hex.settings.Theme) : row),
             EditorSettingsCatalog.RenderNow,
-            new(INTERFACE_SIZE, Said("settings_page.interface_size"), UIFormKind.Choice, Said("settings_page.interface_size_help"), PANELS, [.. Scales.Select(DescribeSize)]),
-            new("panels", Said("settings.editor.panels"), UIFormKind.Text, Said("settings_page.panels_help"), PANELS, Buttons: [Said("settings_page.put_back")], ButtonsOnly: true),
             new("layout_skin", Said("settings_page.layout_skin"), UIFormKind.Choice, Said("settings_page.layout_skin_help"), EditorSettingsCatalog.DESIGNER,
                 [.. LayoutSkins().Select(choice => choice.Text)], ChoiceLabels: [.. LayoutSkins().Select(LayoutSkinLabel)]),
             new("disabled_extensions", Said("settings_page.switched_off"), UIFormKind.Flags, Said("settings_page.switched_off_help"), EXTENSIONS,
@@ -302,18 +312,23 @@ internal sealed partial class DawnScene
         ];
 
         /// <summary>A setting's default value, for the row to show.</summary>
-        public IRuntimeValue? Default(string key) => EditorSettingsCatalog.Usual.GetValueOrDefault(key);
+        public IRuntimeValue? Default(string key) => key == INTERFACE_SIZE ? new StringValue(DescribeSize(1)) : EditorSettingsCatalog.Usual.GetValueOrDefault(key);
 
         // What a row shows, the workspace or user value by the window's switch (DawnScene.SettingsScope)
-        public IRuntimeValue? Get(string key) => hex.ScopedValue(key, InForce(key));
+        public IRuntimeValue? Get(string key)
+        {
+            IRuntimeValue? value = hex.ScopedValue(key, InForce(key));
+            return key == INTERFACE_SIZE && value is NumberValue size ? new StringValue(DescribeSize(size.Value)) : value;
+        }
 
-        private readonly List<(UISkinChoice Skin, string? Theme, string Text)> editorSkins = EditorSkins();
         private readonly List<(UISkinChoice Skin, string? Theme, string Text)> layoutSkins = LayoutSkins();
 
         // A setting's effective value, the workspace value over the user value
         private IRuntimeValue? InForce(string key) => key switch
         {
-            "editor_skin" => new StringValue(editorSkins.Find(choice => choice.Skin.Name == hex.settings.EditorSkin && (choice.Theme ?? string.Empty) == hex.settings.EditorTheme).Text ?? string.Empty),
+            "glass_style" => new StringValue(MaterialCards.GlassStyle(hex.settings)),
+            "theme" or "theme_mode" or "material" or "motion" or "decorative_effects" or "effect_typing_sparks"
+                or "hdr" or "frame_rate" or "reduce_on_battery" => hex.settings.ValueOf(key),
             INTERFACE_SIZE => new StringValue(DescribeSize(hex.compositor.Scale)),
             "layout_skin" => new StringValue(layoutSkins.Find(choice => choice.Skin.Name == UISkins.Current.Name && choice.Theme == (UISkins.Theme ?? UISkins.Current.UsualTheme)).Text ?? UISkins.Current.Title),
             "code_zoom" => new NumberValue(hex.settings.CodeZoom),
@@ -346,11 +361,7 @@ internal sealed partial class DawnScene
         "link_talk_open_on_message" => Values.Bool(hex.settings.LinkTalkOpenOnMessage),
             "link_invite_rights" => new StringValue(hex.settings.LinkInviteRights),
             "no_ai" => Values.Bool(hex.settings.NoAi),
-            "module_link" => Values.Bool(hex.settings.ModuleLink),
-            "module_local_ai" => Values.Bool(hex.settings.ModuleLocalAi),
-            "module_agentic" => Values.Bool(hex.settings.ModuleAgentic),
-            "module_notebooks" => Values.Bool(hex.settings.ModuleNotebooks),
-            "module_designer" => Values.Bool(hex.settings.ModuleDesigner),
+            _ when HexModuleCatalog.FindSettingKey(key) is { } module => Values.Bool(hex.settings.ModuleEnabled(module.Id)),
             "agents_resume_after_limit" => Values.Bool(hex.settings.AgentsResumeAfterLimit),
             "agents_auto_settle_seconds" => new NumberValue(hex.settings.AgentsAutoSettleSeconds),
             "debugger_path" => new StringValue(hex.settings.DebuggerPath),
@@ -371,14 +382,11 @@ internal sealed partial class DawnScene
             "backdrop_wrap_margin" => new NumberValue(hex.settings.BackdropWrapMargin),
             "wrap_flow" => new NumberValue(hex.settings.WrapFlow),
             "reopen_last" => Values.Bool(hex.settings.ReopenLast),
+            "whats_changed_on_update" => Values.Bool(hex.settings.WhatsChangedOnUpdate),
             "macos_native_menu" => Values.Bool(hex.settings.MacNativeMenu),
-            "theme_follow_system" => Values.Bool(hex.settings.ThemeFollowSystem),
             "persistent_process" => Values.Bool(hex.settings.PersistentProcess),
             "persistent_at_login" => Values.Bool(hex.settings.PersistentAtLogin),
-            "effects" => new StringValue(hex.settings.Effects),
             "effect_sparks" => Values.Bool(hex.settings.EffectSparks),
-            "effect_motion" => Values.Bool(hex.settings.EffectMotion),
-            "effect_glass" => Values.Bool(hex.settings.EffectGlass),
             "effect_caret_glow" => Values.Bool(hex.settings.EffectCaretGlow),
             "effect_spotlight" => Values.Bool(hex.settings.EffectSpotlight),
             "effect_ripples" => Values.Bool(hex.settings.EffectRipples),
@@ -391,9 +399,10 @@ internal sealed partial class DawnScene
             "text_smoothing" => new StringValue(hex.settings.TextSmoothing),
             "render_composition" => new StringValue(hex.settings.RenderComposition),
             "render_scale_now" => new StringValue(hex.DescribeRenderScale()),
+            "hdr_headroom_cap" => new NumberValue(hex.settings.HdrHeadroomCap),
             "glass_clarity" => new NumberValue(hex.settings.GlassClarity),
             "glass_bend" => new NumberValue(hex.settings.GlassBend),
-            "ui_animation" => new NumberValue(hex.settings.UiAnimation),
+            "ui_animation" => new NumberValue(hex.settings.AnimationSpeed),
             "scroll_speed" => new NumberValue(hex.settings.ScrollSpeed),
             "middle_scroll_speed" => new NumberValue(hex.settings.MiddleScrollSpeed),
             "caret_glide" => new NumberValue(hex.settings.CaretGlide),
@@ -461,22 +470,48 @@ internal sealed partial class DawnScene
             EditorSettingsCatalog.LINK_SYSTEM_FILE_FOLDERS => Natives.List(hex.settings.LinkSystemFileFolders),
             "files_associations" => UIFormPairs.Value(hex.settings.FileAssociations.Select(pair => (pair.Key, pair.Value))),
             "disabled_extensions" => Natives.List(hex.ExtensionNames().Where((_, at) => !hex.extensions.All[at].Enabled)),
+            EditorSettingsCatalog.NOTIFY_PERMISSION => new StringValue(NotificationPermissionText()),
+            _ when HexSettings.IsNativeKey(key) || HexSettings.IsDeclaredModuleKey(key) => hex.settings.ValueOf(key),
             _ => null
         };
 
         public bool IsModified(string key) => hex.ScopedModified(key) ?? key switch
         {
-            "editor_skin" => hex.settings.EditorSkin != HexSettings.USUAL_SKIN || hex.settings.EditorTheme != HexSettings.USUAL_THEME,
             INTERFACE_SIZE => hex.compositor.Scale != 1.0f,
-            "panels" or "layout_skin" or EditorSettingsCatalog.ARRANGE_BACKDROP or EditorSettingsCatalog.LLAMACPP_SETUP or EditorSettingsCatalog.LOCAL_AI_WINDOW or EditorSettingsCatalog.PERFORMANCE_NOTE or "render_scale_now" => false,
+            "panels" or "glass_style" or "appearance_presets" or "appearance_code_text" or "layout_skin" or EditorSettingsCatalog.ARRANGE_BACKDROP or EditorSettingsCatalog.LLAMACPP_SETUP or EditorSettingsCatalog.LOCAL_AI_WINDOW or EditorSettingsCatalog.PERFORMANCE_NOTE or EditorSettingsCatalog.NOTIFY_PERMISSION or EditorSettingsCatalog.PHOTOS_DEFAULT or "render_scale_now" => false,
             "disabled_extensions" => hex.extensions.All.Any(extension => !extension.Enabled),
             _ => !SettingValues.Same(Get(key), EditorSettingsCatalog.Usual.GetValueOrDefault(key))
         };
 
         public void Set(string key, IRuntimeValue value)
         {
+            if (key == "glass_style" && value is StringValue { Value: "fluid" or "frosted" } style)
+            {
+                HexSettings styleSettings = new(null);
+                MaterialCards.SetGlassStyle(styleSettings, style.Value);
+                Set("glass_blur", new NumberValue(styleSettings.GlassBlur));
+                Set("glass_clarity", new NumberValue(styleSettings.GlassClarity));
+                Set("glass_bend", new NumberValue(styleSettings.GlassBend));
+                return;
+            }
+
+            if (key == INTERFACE_SIZE && value is StringValue size)
+            {
+                int index = Array.FindIndex(Scales, scale => DescribeSize(scale) == size.Value);
+                if (index < 0)
+                    return;
+                value = new NumberValue(Scales[index]);
+            }
+
             if (!hex.SetInScope(key, value, Apply))
                 Apply(key, value);
+        }
+
+        internal void SetEffectiveMaterial(string material)
+        {
+            var value = new StringValue(material);
+            if (!hex.SetInScope("material", value, Apply, workspace: hex.settings.IsOverridden("material")))
+                Apply("material", value);
         }
 
         // A setting applied and saved, the way changing its row does
@@ -485,16 +520,30 @@ internal sealed partial class DawnScene
             HexSettings settings = hex.settings;
             switch (key, value)
             {
-                case ("editor_skin", StringValue chosen):
-                    var skins = EditorSkins();
-                    int index = skins.FindIndex(choice => choice.Text == chosen.Value);
-                    if (index >= 0)
-                        hex.UseEditorSkin(skins[index].Skin.Name, skins[index].Theme, save: true);
+                case ("theme", StringValue { Value: ThemeCards.More }):
+                    hex.ChooseColorTheme();
                     return;
-                case (INTERFACE_SIZE, StringValue sized):
-                    int at = Array.FindIndex(Scales, size => DescribeSize(size) == sized.Value);
-                    if (at >= 0)
-                        hex.SetInterfaceSize(Scales[at], remember: true);
+                case ("theme" or "theme_mode", StringValue):
+                    if (!settings.TryApply(key, value))
+                        return;
+                    hex.AppearanceSettingChanged();
+                    hex.RefreshAppearanceSettings();
+                    break;
+                case ("material" or "motion" or "decorative_effects" or "effect_typing_sparks" or "ui_animation" or "frame_rate", _):
+                    if (!settings.TryApply(key, value))
+                        return;
+                    hex.ApplyEffects();
+                    hex.RefreshAppearanceSettings();
+                    break;
+                case ("hdr" or "reduce_on_battery", _):
+                    if (!settings.TryApply(key, value))
+                        return;
+                    hex.hdrHeadroomSettled = false;
+                    Engine.WindowManager?.RequestSmooth();
+                    hex.RefreshAppearanceSettings();
+                    break;
+                case (INTERFACE_SIZE, NumberValue size):
+                    hex.SetInterfaceSize(size.Value, remember: true);
                     return;
                 case ("layout_skin", StringValue shownIn):
                     var layoutSkins = LayoutSkins();
@@ -617,26 +666,10 @@ internal sealed partial class DawnScene
                     settings.NoAi = noAi.Value;
                     hex.NoAiChanged();
                     break;
-                case ("module_link", BooleanValue moduleLink):
-                    settings.ModuleLink = moduleLink.Value;
-                    hex.RefreshModuleRestartUi();
-                    break;
-                case ("module_local_ai", BooleanValue moduleLocalAi):
-                    settings.ModuleLocalAi = moduleLocalAi.Value;
-                    hex.RefreshModuleRestartUi();
-                    break;
-                case ("module_agentic", BooleanValue moduleAgentic):
-                    settings.ModuleAgentic = moduleAgentic.Value;
-                    hex.RefreshModuleRestartUi();
-                    break;
-                case ("module_notebooks", BooleanValue moduleNotebooks):
-                    settings.ModuleNotebooks = moduleNotebooks.Value;
-                    hex.RefreshModuleRestartUi();
-                    break;
-                case ("module_designer", BooleanValue moduleDesigner):
-                    settings.ModuleDesigner = moduleDesigner.Value;
-                    hex.RefreshModuleRestartUi();
-                    break;
+                case (_, BooleanValue moduleFlag) when HexModuleCatalog.FindSettingKey(key) is { } module:
+                    hex.moduleSettings.Change(hex.chrome, module, moduleFlag.Value, () => hex.settings,
+                        hex.ApplyModuleSettings, hex.RefreshModuleRestartUi);
+                    return;
                 case ("backdrop", BooleanValue on):
                     settings.BackdropOn = on.Value;
                     hex.ApplyBackdrop();
@@ -692,20 +725,8 @@ internal sealed partial class DawnScene
                     settings.WrapFlow = Math.Clamp(flow.Value, 0.0f, 60.0f);
                     hex.ShowBackdropEverywhere();
                     break;
-                case ("effects", StringValue { Value: "none" or "subtle" or "all" } effects):
-                    settings.Effects = effects.Value;
-                    hex.ApplyEffects();
-                    break;
                 case ("effect_sparks", BooleanValue sparked):
                     settings.EffectSparks = sparked.Value;
-                    hex.ApplyEffects();
-                    break;
-                case ("effect_motion", BooleanValue moved):
-                    settings.EffectMotion = moved.Value;
-                    hex.ApplyEffects();
-                    break;
-                case ("effect_glass", BooleanValue glassy):
-                    settings.EffectGlass = glassy.Value;
                     hex.ApplyEffects();
                     break;
                 case ("effect_caret_glow", BooleanValue effectcaretglow):
@@ -748,21 +769,25 @@ internal sealed partial class DawnScene
                     settings.RenderComposition = composition.Value;
                     hex.ApplyRenderScale();
                     break;
+                case ("hdr_headroom_cap", NumberValue hdrCap):
+                    settings.HdrHeadroomCap = Math.Clamp(hdrCap.Value, HexSettings.LEAST_HDR_HEADROOM_CAP, HexSettings.MOST_HDR_HEADROOM_CAP);
+                    hex.hdrHeadroomSettled = false;
+                    Engine.WindowManager?.RequestSmooth();
+                    break;
                 case ("glass_blur", NumberValue blur):
                     settings.GlassBlur = Math.Clamp(blur.Value, 0.0f, 64.0f);
                     hex.ApplyEffects();
+                    hex.SettingsPage?.Refresh("glass_style");
                     break;
                 case ("glass_clarity", NumberValue clarity):
                     settings.GlassClarity = Math.Clamp(clarity.Value, 0.0f, 1.0f);
                     hex.ApplyEffects();
+                    hex.SettingsPage?.Refresh("glass_style");
                     break;
                 case ("glass_bend", NumberValue bend):
                     settings.GlassBend = Math.Clamp(bend.Value, 0.0f, 24.0f);
                     hex.ApplyEffects();
-                    break;
-                case ("ui_animation", NumberValue speed):
-                    settings.UiAnimation = Math.Clamp(speed.Value, 0.0f, 3.0f);
-                    hex.ApplyEffects();
+                    hex.SettingsPage?.Refresh("glass_style");
                     break;
                 case ("scroll_speed", NumberValue scroll):
                     settings.ScrollSpeed = HexSettings.ScrollSpeedOf(scroll.Value);
@@ -799,16 +824,15 @@ internal sealed partial class DawnScene
                 case ("debugger_path", StringValue debuggerPath):
                     settings.DebuggerPath = debuggerPath.Value.Trim().Trim('"');
                     break;
+                case ("whats_changed_on_update", BooleanValue showChanges):
+                    settings.WhatsChangedOnUpdate = showChanges.Value;
+                    break;
                 case ("reopen_last", BooleanValue reopen):
                     settings.ReopenLast = reopen.Value;
                     break;
                 case ("macos_native_menu", BooleanValue nativeMenu):
                     settings.MacNativeMenu = nativeMenu.Value;
                     hex.MacMenuSettingChanged();
-                    break;
-                case ("theme_follow_system", BooleanValue follow):
-                    settings.ThemeFollowSystem = follow.Value;
-                    hex.AppearanceSettingChanged();
                     break;
                 case ("persistent_process", BooleanValue persistent):
                     settings.PersistentProcess = persistent.Value;
@@ -1019,7 +1043,11 @@ internal sealed partial class DawnScene
                     hex.RebuildExtensionSections();
                     return;
                 default:
-                    return;
+                    // The native work's settings are read where they're used (DawnScene.MacNative), and Hex Photos' by Hex
+                    // Photos out of the file, so their rows set them
+                    if (!HexSettings.IsNativeKey(key) && !HexSettings.IsDeclaredModuleKey(key) || !settings.TryApply(key, value))
+                        return;
+                    break;
             }
 
             hex.SaveSettings();
@@ -1032,9 +1060,6 @@ internal sealed partial class DawnScene
 
             switch (key)
             {
-                case "editor_skin":
-                    hex.UseEditorSkin(HexSettings.USUAL_SKIN, HexSettings.USUAL_THEME, save: true);
-                    return;
                 case "disabled_extensions":
                     Set(key, new ListValue([]));
                     return;
@@ -1051,10 +1076,8 @@ internal sealed partial class DawnScene
         {
             switch (key, which)
             {
-                case ("editor_skin", _):
-                    // Color Theme's list, each theme shown as it's gone past and the old one back on Escape, so both
-                    // ways to a theme behave the same
-                    hex.ChooseColorTheme();
+                case ("appearance_code_text", _):
+                    hex.settingsView?.Reveal(which == 0 ? "code_font" : "code_zoom");
                     break;
                 case ("panels", _):
                     hex.ResetPanels();
@@ -1067,6 +1090,16 @@ internal sealed partial class DawnScene
                     break;
                 case (EditorSettingsCatalog.LOCAL_AI_WINDOW, _):
                     hex.OpenLocalAiWindow();
+                    break;
+                case (EditorSettingsCatalog.NOTIFY_PERMISSION, _):
+                    hex.OpenSystemNotificationSettings();
+                    break;
+                case (_, 0) when EditorSettingsCatalog.ModuleLinkTarget(key) is { } target:
+                    hex.settingsView?.Reveal(target);
+                    break;
+                case (EditorSettingsCatalog.PHOTOS_DEFAULT, _):
+                    if (hex.settingsView is { } photosView)
+                        PhotosDefaultApp.Press(photosView.Page, which, said => hex.Notify(said, error: true));
                     break;
                 case ("local_ai_predict_model", EditorSettingsCatalog.MODEL_CHANGE):
                     hex.PickModelFor(LocalAiRole.Predict);

@@ -20,7 +20,7 @@ let act_explorer = compositor.button({
     icon: "files",
     lbl_scale: 0.2,
     style: "button_flat",
-    indicator: "left",
+    indicator: "none",
     animated: false,
 });
 
@@ -34,7 +34,7 @@ let act_search = compositor.button({
     icon: "search",
     lbl_scale: 0.2,
     style: "button_flat",
-    indicator: "left",
+    indicator: "none",
     animated: false,
 });
 
@@ -48,7 +48,7 @@ let act_git = compositor.button({
     icon: "source-control",
     lbl_scale: 0.2,
     style: "button_flat",
-    indicator: "left",
+    indicator: "none",
     animated: false,
 });
 
@@ -62,7 +62,7 @@ let act_agents = compositor.button({
     icon: "robot",
     lbl_scale: 0.2,
     style: "button_flat",
-    indicator: "left",
+    indicator: "none",
     animated: false,
 });
 
@@ -76,7 +76,7 @@ let act_outline = compositor.button({
     icon: "list-tree",
     lbl_scale: 0.2,
     style: "button_flat",
-    indicator: "left",
+    indicator: "none",
     animated: false,
 });
 
@@ -90,7 +90,7 @@ let act_design = compositor.button({
     icon: "layout",
     lbl_scale: 0.2,
     style: "button_flat",
-    indicator: "left",
+    indicator: "none",
     animated: false,
 });
 
@@ -104,7 +104,7 @@ let act_debug = compositor.button({
     icon: "debug-alt",
     lbl_scale: 0.2,
     style: "button_flat",
-    indicator: "left",
+    indicator: "none",
     animated: false,
 });
 
@@ -118,7 +118,7 @@ let act_tests = compositor.button({
     icon: "beaker",
     lbl_scale: 0.2,
     style: "button_flat",
-    indicator: "left",
+    indicator: "none",
     animated: false,
 });
 
@@ -132,7 +132,7 @@ let act_extensions = compositor.button({
     icon: "extensions",
     lbl_scale: 0.2,
     style: "button_flat",
-    indicator: "left",
+    indicator: "none",
     animated: false,
 });
 
@@ -149,6 +149,6 @@ let act_settings = compositor.button({
     icon: "settings-gear",
     lbl_scale: 0.2,
     style: "button_flat",
-    indicator: "left",
+    indicator: "none",
     animated: false,
 });

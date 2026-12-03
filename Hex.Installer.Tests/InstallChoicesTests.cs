@@ -1,5 +1,7 @@
 using System.IO.Compression;
 using System.Text.Json.Nodes;
+
+using Hex.Core.Modules;
 using Hex.Installation;
 
 namespace Hex.Installer.Tests;
@@ -71,29 +73,53 @@ public sealed class InstallChoicesTests : IDisposable
     }
 
     [Fact]
-    public void ModuleChoicesRoundTripAndDefaultMissingModulesToEnabled()
+    public void ModuleChoicesRoundTripAndUseCatalogDefaults()
     {
         var defaults = new InstallChoices();
-        foreach (string id in InstallChoices.KnownModules)
-            Assert.True(defaults.IsModuleEnabled(id));
+        foreach (HexModule module in HexModuleCatalog.BuiltIns)
+            Assert.Equal(module.DefaultEnabled, defaults.IsModuleEnabled(module.Id));
+        Assert.Equal(HexModuleCatalog.BuiltIns.Where(module => module.InstallerVisible).Select(module => module.Id),
+            InstallChoices.KnownModules);
 
         var custom = new InstallChoices(Modules: new Dictionary<string, bool>
         {
             ["notebooks"] = false,
-            ["designer"] = false
+            ["designer"] = false,
+            ["photos"] = false
         });
         InstallChoices parsed = InstallChoices.FromJson(JsonNode.Parse(custom.ToJson().ToJsonString()));
         Assert.Equal(custom, parsed);
         Assert.False(parsed.IsModuleEnabled("notebooks"));
         Assert.False(parsed.IsModuleEnabled("designer"));
-        Assert.True(parsed.IsModuleEnabled("link"));
-        Assert.True(parsed.IsModuleEnabled("local_ai"));
-        Assert.True(parsed.IsModuleEnabled("agentic"));
+        Assert.False(parsed.IsModuleEnabled("photos"));
+        foreach (HexModule module in HexModuleCatalog.BuiltIns.Where(module => !custom.Modules!.ContainsKey(module.Id)))
+            Assert.Equal(module.DefaultEnabled, parsed.IsModuleEnabled(module.Id));
 
-        // Legacy manifest without "modules" defaults every module to enabled
+        // A legacy manifest without "modules" uses the catalog defaults.
         InstallChoices legacy = InstallChoices.FromJson(JsonNode.Parse("{\"desktop_hex\":true}"));
         Assert.Equal(new InstallChoices(), legacy);
         Assert.Throws<InvalidOperationException>(() => InstallChoices.FromJson(JsonNode.Parse("{\"modules\":{\"notebooks\":\"nope\"}}")));
+    }
+
+    [Fact]
+    public void GraphicsAndNotebooksCheckboxesCascadeAndKeepSharedFiles()
+    {
+        const string renderer = "modules/Hex.Notebooks.Render.dll";
+        var defaults = new InstallChoices();
+        InstallChoices withoutNotebooks = defaults.WithModule(HexModuleId.Notebooks, false, out _);
+        Assert.True(withoutNotebooks.IsModuleEnabled(HexModuleId.Graphics));
+        Assert.False(InstallTransaction.ShouldSkipModuleFile(renderer, withoutNotebooks));
+
+        InstallChoices off = defaults.WithModule(HexModuleId.Graphics, false, out var disabled);
+        Assert.Equal([HexModuleId.Notebooks, HexModuleId.Graphics], disabled.Select(change => change.Module.Id));
+        Assert.False(off.IsModuleEnabled(HexModuleId.Notebooks));
+        Assert.True(InstallTransaction.ShouldSkipModuleFile(renderer, off));
+
+        InstallChoices on = off.WithModule(HexModuleId.Notebooks, true, out var enabled);
+        Assert.Equal([HexModuleId.Graphics, HexModuleId.Notebooks], enabled.Select(change => change.Module.Id));
+        Assert.True(on.IsModuleEnabled(HexModuleId.Graphics));
+        Assert.True(on.IsModuleEnabled(HexModuleId.Notebooks));
+        Assert.False(InstallTransaction.ShouldSkipModuleFile("modules/Hex.Notebooks.Render/ExCSS.dll", on));
     }
 
     [Fact]
@@ -116,12 +142,12 @@ public sealed class InstallChoicesTests : IDisposable
             }
         }
 
-        var withoutNotebooks = new InstallChoices(Modules: new Dictionary<string, bool>
+        var withoutGraphics = new InstallChoices(Modules: new Dictionary<string, bool>
         {
-            ["notebooks"] = false,
+            ["graphics"] = false,
             ["link"] = false
         });
-        InstallTransaction.Prepare(zip, stage, root, "2.9.0", choices: withoutNotebooks);
+        InstallTransaction.Prepare(zip, stage, root, "2.9.0", choices: withoutGraphics);
         InstallTransaction.Commit(stage, root, () => { });
 
         Assert.True(File.Exists(Path.Combine(root, "Assets", "core.dat")));
@@ -132,12 +158,13 @@ public sealed class InstallChoicesTests : IDisposable
         Assert.True(File.Exists(settingsFile));
         string settingsText = File.ReadAllText(settingsFile);
         Assert.Contains("module_notebooks: false", settingsText);
+        Assert.Contains("module_graphics: false", settingsText);
         Assert.Contains("module_link: false", settingsText);
         Assert.DoesNotContain("module_designer", settingsText);
 
         // Existing user settings.hor must never be overwritten on update
         File.WriteAllText(settingsFile, "// user custom settings");
-        InstallTransaction.Prepare(zip, stage, root, "2.9.1", choices: withoutNotebooks);
+        InstallTransaction.Prepare(zip, stage, root, "2.9.1", choices: withoutGraphics);
         InstallTransaction.Commit(stage, root, () => { });
         Assert.Equal("// user custom settings", File.ReadAllText(settingsFile));
     }

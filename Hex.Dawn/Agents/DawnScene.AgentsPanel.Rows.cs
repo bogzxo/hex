@@ -237,7 +237,8 @@ internal sealed partial class DawnScene
             int spilled = key.Item2 - agentRowsFor.Dropped;
             if (spilled > 0 && spilled <= agentRowsShown.Count)
             {
-                int prefixStart = agentsEarlier is not null ? 1 : 0;
+                // Past the button and the rows read back under it
+                int prefixStart = agentsEarlier is not null ? 1 + agentsEarlierEntries.Count : 0;
                 for (int i = 0; i < spilled; i++)
                 {
                     var dropped = agentRowsShown[i];
@@ -253,6 +254,9 @@ internal sealed partial class DawnScene
                 // If the new first entry was a hidden member of a spilled tool group, force it to rebuild as group head
                 if (agentRowsShown.Count > 0 && agentRowsShown[0].Row is Panel { Visible: false, Children.Count: 0 })
                     agentRowsShown[0] = agentRowsShown[0] with { Version = int.MinValue, Seen = -1 };
+                // The rows read back are that many further from the file's end now, the next read goes on from them
+                if (agentsEarlierShown > 0)
+                    agentsEarlierShown = Math.Min(chat.Dropped, agentsEarlierShown + spilled);
                 UpdateAgentEarlierCount(chat);
                 agentRowsFor = key;
                 fresh = false;
@@ -281,6 +285,7 @@ internal sealed partial class DawnScene
                         SaveChatRowsToCache(leaving, agentRowsFor.Narrow, agentRowsFor.Skin, agentRowsFor.Motion);
                 }
                 agentScrollWanted = chat is null ? null : (chat, agentScrolls.GetValueOrDefault(chat.Id));
+                agentScrollWantedScrolls = agentsScroll.Scrolls;
                 agentsScroll.ScrollToEnd();
             }
 
@@ -415,7 +420,8 @@ internal sealed partial class DawnScene
                 if (member)
                     continue;
                 if (!fresh && !still)
-                    SlideRowIn(row, 0.0f, entry.Kind == HexAgentEntryKind.User ? 16.0f : 0.0f);
+                    SlideRowIn(row, fromX: entry.Kind == HexAgentEntryKind.User ? 16.0f : 0.0f,
+                        decorative: entry.Kind != HexAgentEntryKind.User);
             }
         }
         finally
@@ -547,7 +553,7 @@ internal sealed partial class DawnScene
             agentsTyping = agentsRows.Add(MakeTypingDots());
             BounceDots(agentsTyping);
             if (!still)
-                SlideRowIn(agentsTyping);
+                SlideRowIn(agentsTyping, decorative: true);
         }
         else if (!chat.Running && agentsTyping is not null)
         {
@@ -567,7 +573,7 @@ internal sealed partial class DawnScene
         {
             agentsWaitingRow = agentsRows.Add(MakeWaitingRow(chat));
             if (!still)
-                SlideRowIn(agentsWaitingRow);
+                SlideRowIn(agentsWaitingRow, decorative: true);
         }
         else if (!chat.RunGoing && agentsWaitingRow is not null)
         {
@@ -683,10 +689,10 @@ internal sealed partial class DawnScene
 
             case HexAgentEntryKind.Text:
             {
-                // A picture it links under its words, small, a click opening it full screen
+                // A picture it links fills the chat beneath its words. A click opens it full screen.
                 bool trackStream = chat.Running && ReferenceEquals(chat.Entries[^1], entry);
                 UIComponent said = AgentMarkdown(entry.Text, thinking: false, trackStream ? entry : null);
-                if (PictureStrip(PicturesIn(entry.Text, asked: false), Origin.Left) is not { } pictures)
+                if (ChatContentPictures(PicturesIn(entry.Text, asked: false)) is not { } pictures)
                     return said;
                 agentStreamState = null;
                 var both = new StackPanel { Fill = UIFill.Horizontal, Spacing = 4 };
@@ -727,9 +733,10 @@ internal sealed partial class DawnScene
             default:
             {
                 UIComponent call = Groupable(entry) ? ToolGroupRow(chat, entry, skin, index) : ToolRow(chat, entry, skin);
-                // Pictures it was asked to show, under its row the way a pasted one is under the bubble, see hex_show_image
+                // Pictures it was asked to show, under its row the way a pasted one is under the bubble, see hex_show_image,
+                // and a graphic, its SVG drawn, see hex_show_graphic
                 if (!ShowsPictures(entry) || entry.State != HexAgentToolState.Done || entry.Output is not { } shown
-                    || PictureStrip(PicturesIn(shown, asked: false), Origin.Left) is not { } pictures)
+                    || (entry.ToolName!.EndsWith("hex_show_graphic", StringComparison.Ordinal) ? GraphicStrip(shown) : ChatContentPictures(PicturesIn(shown, asked: false))) is not { } pictures)
                     return call;
                 var both = new StackPanel { Fill = UIFill.Horizontal, Spacing = 4 };
                 both.Add(call);
@@ -744,8 +751,9 @@ internal sealed partial class DawnScene
         var padding = thinking ? new UIEdges(10, 3, 10, 6) : new UIEdges(6, 8, 8, 10);
         var panel = new Panel { Fill = UIFill.Horizontal, Padding = padding };
         var written = panel.Add(new StackPanel { Fill = UIFill.Horizontal, Spacing = 4, Anchor = Origin.TopLeft, Pivot = Origin.TopLeft });
-        // Replies are documents, including their tables and code blocks, rather than one compact label.
-        if (streamingEntry is not null)
+        // Replies are documents, including their tables and code blocks, rather than one compact label. One with an SVG
+        // picture in it is written whole each time, its picture found again by what it says (DawnScene.AgentsPanel.Svg)
+        if (streamingEntry is not null && (thinking || !HexAgentSvg.MayHave(text)))
         {
             int stableEnd = HexAgentRows.StableMarkdownSplit(text);
             int stableChildren = 0;
@@ -754,14 +762,16 @@ internal sealed partial class DawnScene
                 WriteMarkdown(written, WithPlaces(text[..stableEnd]), string.Empty);
                 stableChildren = written.Children.Count;
             }
+            // After the settled paragraphs, not in their place: a plain write empties the panel first, which left a long reply
+            // showing only what came after its last blank line for as long as its row stood
             if (stableEnd < text.Length)
-                WriteMarkdown(written, WithPlaces(text[stableEnd..]), string.Empty);
+                WriteMarkdown(written, WithPlaces(text[stableEnd..]), string.Empty, append: true);
             WireAgentMarkdownChildren(written, 0, thinking);
             agentStreamState = (streamingEntry, panel, written, stableEnd, stableChildren, thinking, padding);
         }
         else
         {
-            WriteMarkdown(written, WithPlaces(text), string.Empty);
+            WriteAgentMarkdown(written, text, thinking);
             WireAgentMarkdownChildren(written, 0, thinking);
         }
         FollowWidth(width => FitWritten(written, MathF.Max(32, width - padding.Total.X), keepWidth: true));
@@ -782,6 +792,9 @@ internal sealed partial class DawnScene
         // Linked pictures need a PictureStrip wrapper outside the markdown panel, fall back to full rebuild
         if (!state.Thinking && text.Contains("![", StringComparison.Ordinal) && PicturesIn(text, asked: false).Count > 0)
             return false;
+        // So does an SVG picture coming, its block is drawn as a picture once it's closed
+        if (!state.Thinking && HexAgentSvg.MayHave(text))
+            return false;
 
         StackPanel written = state.Written;
         int fromChild = Math.Min(state.StableChildren, written.Children.Count);
@@ -795,11 +808,11 @@ internal sealed partial class DawnScene
         int newStableChildren = fromChild;
         if (newStableEnd > state.StableEnd)
         {
-            WriteMarkdown(written, WithPlaces(text[state.StableEnd..newStableEnd]), string.Empty);
+            WriteMarkdown(written, WithPlaces(text[state.StableEnd..newStableEnd]), string.Empty, append: true);
             newStableChildren = written.Children.Count;
         }
         if (newStableEnd < text.Length)
-            WriteMarkdown(written, WithPlaces(text[newStableEnd..]), string.Empty);
+            WriteMarkdown(written, WithPlaces(text[newStableEnd..]), string.Empty, append: true);
 
         WireAgentMarkdownChildren(written, fromChild, state.Thinking);
         FitWritten(written, MathF.Max(32, AgentsWidth() - state.Padding.Total.X), keepWidth: true);

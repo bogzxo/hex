@@ -1,3 +1,5 @@
+using System.Numerics;
+
 using Hex.Core.Modules;
 
 using Horizon.UI;
@@ -13,6 +15,47 @@ internal sealed partial class DawnScene
 {
     /// <summary>Whether the tools of a layout are out, which is the designer of a layout.</summary>
     private bool LayoutTools => HexModules.IsEnabled(HexModuleId.Designer) && document.InDesigner;
+
+    // The compositor routes pinch and smart zoom to the control it hit. Polling consumers also need to check the hit.
+    private bool DocumentGestureSurfaceVisible(UIComponent surface) =>
+        !InAgentic() && body.VisualOffset == Vector2.Zero
+        && surface.VisibleInHierarchy && surface.EnabledInHierarchy && !surface.IsHiddenByLayer
+        && chrome.Popup is null && chrome.Dialog is null && !UIFileBrowser.AnyOpen
+        && !tabOverviewOpen && !tabOverviewClosing && !timeMachineOpen && !timeMachineClosing;
+
+    private bool CodeSurfaceInteractive()
+    {
+        if (!document.IsText || plainShown || !DocumentGestureSurfaceVisible(code))
+            return false;
+
+        return GesturePointerOver(code);
+    }
+
+    private bool PictureSurfaceInteractive() =>
+        (document.Picture is not null || document.HdrImage is not null)
+        && DocumentGestureSurfaceVisible(imagePicture) && GesturePointerOver(imagePicture);
+
+    private bool GesturePointerOver(UIComponent surface)
+    {
+        for (UIComponent? hit = compositor.HoveredComponent; hit is not null; hit = hit.Parent)
+        {
+            if (hit == surface)
+                return true;
+        }
+        return false;
+    }
+
+    private void PinchZoomOn(UIComponent surface, float factor)
+    {
+        if (DocumentGestureSurfaceVisible(surface))
+            ZoomCode(factor, smooth: true);
+    }
+
+    private void SmartZoomOn(UIComponent surface)
+    {
+        if (DocumentGestureSurfaceVisible(surface))
+            SmartZoomCode();
+    }
 
     // The window was asked to close with something unsaved, and the question is to be asked on the next tick
     private volatile bool closeAsked;
@@ -44,7 +87,7 @@ internal sealed partial class DawnScene
         // A view an extension made for the file goes where the code is, see DawnScene.UIScriptedLayout
         ApplyExtensionViews();
         bool extension = document.View == HexView.Extension;
-        bool picture = document.Picture is not null;
+        bool picture = document.Picture is not null || document.HdrImage is not null;
         if (document.View == HexView.Notebook && !IsNotebook(document))
             document.View = HexView.Code;
         bool notebook = document.View == HexView.Notebook && IsNotebook(document);
@@ -53,6 +96,7 @@ internal sealed partial class DawnScene
         bool markdown = MarkdownShown;
 
         canvas.Visible = tools;
+        UpdateCenterGlass();
         codeScroll.Visible = !tools && !table && !extension && !picture && !notebook && !markdown;
         imageView.Visible = picture;
 
@@ -101,7 +145,7 @@ internal sealed partial class DawnScene
         if (HexDebugging.IsDebuggerSourcePath(shown.Path)) return debugger.DebugStopped;
         if (!shown.IsText || debugger.DebugStopped)
             return true;
-        if (shown.Picture is not null || shown.Path is not { } path)
+        if (shown.Picture is not null || shown.HdrImage is not null || shown.Path is not { } path)
             return false;
 
         return IsHidl(path) || runnableExtensions.Contains(Path.GetExtension(path).ToLowerInvariant()) || tasks.RunTaskFor(path) is not null;
@@ -184,7 +228,7 @@ internal sealed partial class DawnScene
                 quitting = true;
 
             // As a persistent process the editor is put away on its own thread, after the question if there is one
-            if (!anyUnsaved && (!PersistentProcess || quitting))
+            if (!anyUnsaved && (!PersistentProcess || quitting || Hex.Platform.HexUpdateShutdown.Closing))
                 return true;
 
             closeAsked = true;
@@ -199,7 +243,7 @@ internal sealed partial class DawnScene
     /// (it has the pipe) and never a self test. File, Exit quits for real.
     /// </summary>
     private bool PersistentProcess => DawnResident.Possible && Remote.Owned && !options.SelfTest &&
-        (settings.PersistentProcess || System.Environment.GetEnvironmentVariable("HEX_PERSISTENT") == "1");
+        HexResident.WantsToStay(settings.PersistentProcess, System.Environment.GetEnvironmentVariable("HEX_PERSISTENT"));
 
     // File, Exit asked, Hex quits for real whatever PersistentProcess says
     private volatile bool quitting;
@@ -209,6 +253,7 @@ internal sealed partial class DawnScene
     private void AbandonQuit()
     {
         quitting = false;
+        Hex.Platform.HexUpdateShutdown.CancelClose();
         AbandonRestart();
     }
 
@@ -291,8 +336,14 @@ internal sealed partial class DawnScene
         if (!documents.Contains(closing))
             return;
 
+        // Closing a tab that isn't the one up leaves the one up where it is. Shown to be closed, the tab next to it came up
+        // after, Tab Overview's cross on another card switched the editor to a third file
+        HexDocument shown = document;
         Show(closing);
         Close();
+        // Not while it's asking about unsaved changes, the tab asked about stays up for that
+        if (!ReferenceEquals(shown, closing) && !documents.Contains(closing) && documents.Contains(shown) && !ReferenceEquals(document, shown))
+            Show(shown);
     }
 
     /// <summary>
@@ -362,7 +413,7 @@ internal sealed partial class DawnScene
         // What wasn't saved was saved or thrown away when asked, there's nothing to bring back next time
         Backups.DropAll();
 
-        if (!restarting && !quitting && PersistentProcess)
+        if (!restarting && !quitting && !Hex.Platform.HexUpdateShutdown.Closing && PersistentProcess)
         {
             Sleep();
             return;

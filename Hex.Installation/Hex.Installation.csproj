@@ -3,8 +3,13 @@
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsAotCompatible>true</IsAotCompatible>
     <WarningsAsErrors>$(WarningsAsErrors);IL2026;IL3050</WarningsAsErrors>
   </PropertyGroup>
-  <ItemGroup><InternalsVisibleTo Include="Hex.Installer.Tests" /></ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Hex.Installer.Tests" />
+    <ProjectReference Include="..\Hex.Platform\Hex.Platform.csproj" />
+    <Compile Include="..\Hex.Shell\Platform\HexExplorerMenu.cs" Link="HexExplorerMenu.cs" />
+  </ItemGroup>
 </Project>

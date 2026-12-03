@@ -277,6 +277,9 @@ internal sealed partial class DawnScene
     // How a pairing ended, said, the device's redials started over when it paired
     private void LinkPairEnded(HexLinkPairResult result)
     {
+        if (linkPairAwaitingPeer is { } waiting && linkPairingPending == waiting)
+            CloseLinkPairingAfterPeerDecision(linkPairingDialog, waiting, result);
+
         linkDirty = true;
         if (result.Device?.Id is { } id && linkShareAfterPairing == id)
         {
@@ -289,7 +292,7 @@ internal sealed partial class DawnScene
         if (result.Paired)
         {
             linkRedial.Soon(result.Device!.Id);
-            Say(Said("link.paired", ("device", device), ("granted", LinkRightsSaid(result.Granted))));
+            Say(LinkPairResultNotice(result, device));
             return;
         }
 
@@ -299,7 +302,7 @@ internal sealed partial class DawnScene
         // The dialog still saying the pairing ended says why as well
         if (linkPairEnded is { Visible: true } ended)
             ended.Text = $"[color:{HexColour(LinkWarning)}]$(warning) {Horizon.UI.Drawing.UIRichText.Literal(Said("link.pair_ended_why", ("why", why)))}[/color]";
-        Say(Said("link.pair_failed", ("device", device), ("why", why)), error: true);
+        Say(LinkPairResultNotice(result, device), error: true);
     }
 }
 

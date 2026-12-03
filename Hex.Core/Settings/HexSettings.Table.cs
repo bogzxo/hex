@@ -1,3 +1,5 @@
+using Hex.Core.Modules;
+
 using Horizon.HIDL;
 using Horizon.HIDL.Runtime;
 
@@ -37,10 +39,9 @@ internal sealed partial class HexSettings
     /// Every setting of the editor's section, in the order the file has them. Most are a kind there are many of (a flag,
     /// a number between two ends, one of a few words), the rest say how they are read and written themselves.
     /// </summary>
-    internal static readonly HexSettingRow[] Rows =
+    private static readonly HexSettingRow[] BuiltInRows =
     [
-        Text("editor_skin", settings => settings.EditorSkin, (settings, value) => settings.EditorSkin = value),
-        Text("editor_theme", settings => settings.EditorTheme, (settings, value) => settings.EditorTheme = value),
+        .. AppearanceRows,
         Free("left_width", settings => settings.LeftWidth, (settings, value) => settings.LeftWidth = value),
         Free("right_width", settings => settings.RightWidth, (settings, value) => settings.RightWidth = value),
         Free("layers_height", settings => settings.LayersHeight, (settings, value) => settings.LayersHeight = value),
@@ -58,10 +59,10 @@ internal sealed partial class HexSettings
         Speed("middle_scroll_speed", settings => settings.MiddleScrollSpeed, (settings, value) => settings.MiddleScrollSpeed = value),
         Flag("canvas_handles", settings => settings.CanvasHandles, (settings, value) => settings.CanvasHandles = value),
         Flag("reopen_last", settings => settings.ReopenLast, (settings, value) => settings.ReopenLast = value),
+        Flag("whats_changed_on_update", settings => settings.WhatsChangedOnUpdate, (settings, value) => settings.WhatsChangedOnUpdate = value),
         Flag("persistent_process", settings => settings.PersistentProcess, (settings, value) => settings.PersistentProcess = value),
         Flag("persistent_at_login", settings => settings.PersistentAtLogin, (settings, value) => settings.PersistentAtLogin = value),
         Flag("macos_native_menu", settings => settings.MacNativeMenu, (settings, value) => settings.MacNativeMenu = value),
-        Flag("theme_follow_system", settings => settings.ThemeFollowSystem, (settings, value) => settings.ThemeFollowSystem = value),
         Flag("backdrop", settings => settings.BackdropOn, (settings, value) => settings.BackdropOn = value),
         Flag("backdrop_wrap", settings => settings.BackdropWrap, (settings, value) => settings.BackdropWrap = value),
         Flag("backdrop_terminal", settings => settings.BackdropTerminal, (settings, value) => settings.BackdropTerminal = value),
@@ -82,9 +83,7 @@ internal sealed partial class HexSettings
         Special("visual_studio_keys",
             (settings, values) =>
             {
-                // A file from before there were Visual Studio's keys, in the Visual Studio look, has them as the look has now
-                bool lookOfVisualStudio = values.TryGetValue("look", out var lookNamed) && lookNamed is StringValue { Value: "Visual Studio" };
-                settings.VisualStudioKeys = Flag(values, "visual_studio_keys", settings.VisualStudioKeys || lookOfVisualStudio);
+                settings.VisualStudioKeys = Flag(values, "visual_studio_keys", settings.VisualStudioKeys);
             },
             (settings, written) => written.Add("visual_studio_keys", settings.VisualStudioKeys)),
         Flag("visual_studio_keys_chosen", settings => settings.VisualStudioKeysChosen, (settings, value) => settings.VisualStudioKeysChosen = value),
@@ -94,11 +93,7 @@ internal sealed partial class HexSettings
         Choice("csharp_colors", settings => settings.CSharpColors, (settings, value) => settings.CSharpColors = value, "resharper", "visual_studio", "skin"),
         Flag("mcp_server", settings => settings.McpServer, (settings, value) => settings.McpServer = value),
         Flag("no_ai", settings => settings.NoAi, (settings, value) => settings.NoAi = value),
-        Flag("module_link", settings => settings.ModuleLink, (settings, value) => settings.ModuleLink = value),
-        Flag("module_local_ai", settings => settings.ModuleLocalAi, (settings, value) => settings.ModuleLocalAi = value),
-        Flag("module_agentic", settings => settings.ModuleAgentic, (settings, value) => settings.ModuleAgentic = value),
-        Flag("module_notebooks", settings => settings.ModuleNotebooks, (settings, value) => settings.ModuleNotebooks = value),
-        Flag("module_designer", settings => settings.ModuleDesigner, (settings, value) => settings.ModuleDesigner = value),
+        .. HexModuleCatalog.BuiltIns.Select(ModuleFlagRow),
         Flag("agents_resume_after_limit", settings => settings.AgentsResumeAfterLimit, (settings, value) => settings.AgentsResumeAfterLimit = value),
         Whole("agents_auto_settle_seconds", settings => settings.AgentsAutoSettleSeconds, (settings, value) => settings.AgentsAutoSettleSeconds = value, 0.0f, 3600.0f),
         OnDisk("agent_data_folder", settings => settings.AgentDataFolder, (settings, value) => settings.AgentDataFolder = value.Trim().Trim('"')),
@@ -139,10 +134,9 @@ internal sealed partial class HexSettings
         Number("render_sharpness", settings => settings.RenderSharpness, (settings, value) => settings.RenderSharpness = value, 0.0f, 1.0f),
         Choice("text_smoothing", settings => settings.TextSmoothing, (settings, value) => settings.TextSmoothing = value, "auto", "subpixel", "grayscale"),
         Choice("render_composition", settings => settings.RenderComposition, (settings, value) => settings.RenderComposition = value, "native_ui", "whole_frame"),
-        Choice("effects", settings => settings.Effects, (settings, value) => settings.Effects = value, "none", "subtle", "all"),
+        Number("hdr_headroom_cap", settings => settings.HdrHeadroomCap, (settings, value) => settings.HdrHeadroomCap = value, LEAST_HDR_HEADROOM_CAP, MOST_HDR_HEADROOM_CAP),
+        .. NativeRows,
         Flag("effect_sparks", settings => settings.EffectSparks, (settings, value) => settings.EffectSparks = value),
-        Flag("effect_motion", settings => settings.EffectMotion, (settings, value) => settings.EffectMotion = value),
-        Flag("effect_glass", settings => settings.EffectGlass, (settings, value) => settings.EffectGlass = value),
         Flag("effect_caret_glow", settings => settings.EffectCaretGlow, (settings, value) => settings.EffectCaretGlow = value),
         Flag("effect_spotlight", settings => settings.EffectSpotlight, (settings, value) => settings.EffectSpotlight = value),
         Flag("effect_ripples", settings => settings.EffectRipples, (settings, value) => settings.EffectRipples = value),
@@ -150,36 +144,9 @@ internal sealed partial class HexSettings
         Number("glass_blur", settings => settings.GlassBlur, (settings, value) => settings.GlassBlur = value, 0.0f, 64.0f),
         Number("glass_clarity", settings => settings.GlassClarity, (settings, value) => settings.GlassClarity = value, 0.0f, 1.0f),
         Number("glass_bend", settings => settings.GlassBend, (settings, value) => settings.GlassBend = value, 0.0f, 24.0f),
-        Number("ui_animation", settings => settings.UiAnimation, (settings, value) => settings.UiAnimation = value, 0.0f, 3.0f),
+        Number("ui_animation", settings => settings.AnimationSpeed, (settings, value) => settings.AnimationSpeed = value, 0.25f, 3.0f),
         Number("caret_glide", settings => settings.CaretGlide, (settings, value) => settings.CaretGlide = value, 0.0f, 0.3f),
         Flag("low_latency", settings => settings.LowLatency, (settings, value) => settings.LowLatency = value),
-        Text("look", settings => settings.Look, (settings, value) => settings.Look = value),
-        Special("looks",
-            (settings, values) =>
-            {
-                if (values.TryGetValue("looks", out var looks) && looks is ObjectValue saved)
-                {
-                    foreach (var (name, its) in saved.Properties)
-                    {
-                        if (its is ObjectValue set)
-                            settings.Looks.Add((name, new Dictionary<string, IRuntimeValue>(set.Properties, StringComparer.Ordinal)));
-                    }
-                }
-            },
-            (settings, written) =>
-            {
-                // the user's looks in the order they were made, each the values it sets
-                var looks = new HIDLObject();
-                foreach (var (name, values) in settings.Looks)
-                {
-                    var its = new HIDLObject();
-                    foreach (var (key, value) in values)
-                        its.Add(key, value);
-                    looks.Add(name, its);
-                }
-
-                written.Add("looks", looks);
-            }),
         Whole("tab_size", settings => settings.TabSize, (settings, value) => settings.TabSize = value, 1.0f, 16.0f),
         Flag("insert_spaces", settings => settings.InsertSpaces, (settings, value) => settings.InsertSpaces = value),
         Flag("detect_indentation", settings => settings.DetectIndentation, (settings, value) => settings.DetectIndentation = value),
@@ -237,6 +204,7 @@ internal sealed partial class HexSettings
         .. LocalAiRows,
         .. AiEditRows,
         .. DiscordRows,
+        .. HexModuleCatalog.BuiltIns.SelectMany(ModuleValueRows),
         Special("files_associations",
             (settings, values) =>
             {
@@ -323,25 +291,76 @@ internal sealed partial class HexSettings
             (settings, written) => written.Add("catalog_extensions", Horizon.HIDL.Library.Natives.List(settings.CatalogExtensions.Order(StringComparer.OrdinalIgnoreCase))))
     ];
 
-    private static Dictionary<string, HexSettingRow>? rowsByKey;
-    private static Dictionary<string, (float Least, float Most)>? ranges;
+    private static volatile SettingsRowCatalog? cachedRowCatalog;
+
+    private static SettingsRowCatalog RowCatalog
+    {
+        get
+        {
+            IReadOnlyList<HexModule> definitions = HexModuleCatalog.Definitions;
+            if (cachedRowCatalog is { } cached && ReferenceEquals(cached.Definitions, definitions))
+                return cached;
+
+            HexSettingRow[] rows = definitions.Count == HexModuleCatalog.BuiltIns.Count ? BuiltInRows
+                : [.. BuiltInRows, .. definitions.Skip(HexModuleCatalog.BuiltIns.Count).SelectMany(AllModuleRows)];
+            return cachedRowCatalog = new(definitions, rows);
+        }
+    }
+
+    private sealed class SettingsRowCatalog(IReadOnlyList<HexModule> definitions, HexSettingRow[] rows)
+    {
+        public IReadOnlyList<HexModule> Definitions { get; } = definitions;
+        public HexSettingRow[] Rows { get; } = rows;
+        public Dictionary<string, HexSettingRow> ByKey { get; } = rows.ToDictionary(row => row.Key, StringComparer.Ordinal);
+        public Lazy<Dictionary<string, (float Least, float Most)>> Ranges { get; } = new(() =>
+            rows.Where(row => row.Ranged).ToDictionary(row => row.Key, row => (row.Least, row.Most), StringComparer.Ordinal));
+        public Lazy<Dictionary<string, IRuntimeValue>> Usual { get; } = new(() => new HexSettings(null).EditorValues(rows));
+    }
+
+    internal static HexSettingRow[] Rows => RowCatalog.Rows;
 
     /// <summary>The row of a key, null for a key that is no setting of the editor's.</summary>
-    internal static HexSettingRow? RowOf(string key) =>
-        (rowsByKey ??= Rows.ToDictionary(row => row.Key, StringComparer.Ordinal)).GetValueOrDefault(key);
+    internal static HexSettingRow? RowOf(string key) => RowCatalog.ByKey.GetValueOrDefault(key);
 
     /// <summary>
     /// The ends of every number that has them, by key: what a file's value is held to as it's read. A slider of the
     /// settings window offers no more than this and often less, the file is for whoever writes it by hand.
     /// </summary>
     public static IReadOnlyDictionary<string, (float Least, float Most)> Ranges =>
-        ranges ??= Rows.Where(row => row.Ranged).ToDictionary(row => row.Key, row => (row.Least, row.Most), StringComparer.Ordinal);
+        RowCatalog.Ranges.Value;
 
     // Keys a file may have that are no row: where the extensions' settings were before they had a section of their own
     private static readonly string[] onceKeys = ["extension_settings"];
 
+    /// <summary>
+    /// A setting's value now, by its row, for a reader with no case of its own for the key (the settings window, MCP's
+    /// hex_settings_get). Null for a key that is no row.
+    /// </summary>
+    public IRuntimeValue? ValueOf(string key)
+    {
+        if (RowOf(key) is not { } row)
+            return null;
+
+        var written = new HIDLObject();
+        row.Write(this, written);
+        return written.ToValue().Properties.GetValueOrDefault(key);
+    }
+
+    /// <summary>
+    /// Sets a setting by its row, read as a file's value would be (a choice it doesn't know, or a value of the wrong kind,
+    /// is left as it was). False for a key that is no row. Saving is the caller's.
+    /// </summary>
+    public bool TryApply(string key, IRuntimeValue value)
+    {
+        if (RowOf(key) is not { } row)
+            return false;
+
+        row.Read(this, new Dictionary<string, IRuntimeValue>(StringComparer.Ordinal) { [key] = value });
+        return true;
+    }
+
     /// <summary>Whether a key of the editor's section is one Hex reads, now or once. Anything else in a file is somebody else's and is kept.</summary>
-    internal static bool IsKnown(string key) => RowOf(key) is not null || Array.IndexOf(onceKeys, key) >= 0;
+    internal static bool IsKnown(string key) => RowOf(key) is not null || key == AppearanceMigration.VersionKey || AppearanceMigration.RenamedTo(key) is not null || Array.IndexOf(onceKeys, key) >= 0;
 
     /* The kinds of row there are many of */
 

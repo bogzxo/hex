@@ -61,7 +61,7 @@ internal sealed partial class DuskScene
         overlay.DoneButton.Label = HexText.Get("backdrop_arrange.done");
         overlay.ResetButton.Label = HexText.Get("backdrop_arrange.reset");
         overlay.CancelButton.Label = HexText.Get("backdrop_arrange.cancel");
-        overlay.Bar.Glass = effectGlass ? popupGlass : null;
+        overlay.Bar.Glass = compositor.PopupGlass;
         overlay.Bar.Color = compositor.Skin?.Palette.Raised;
         overlay.Bar.Lift = 18.0f;
 
@@ -134,7 +134,10 @@ internal sealed partial class DuskScene
 
         if (keep)
         {
-            var editor = new FileSectionSource(host.Settings.Path, SettingsSections.EDITOR, EditorSettingsCatalog.Settings, EditorSettingsCatalog.Usual);
+            var editor = new FileSectionSource(host.Settings.Path, SettingsSections.EDITOR, EditorSettingsCatalog.Settings, EditorSettingsCatalog.Usual)
+        {
+            SaveFailed = problem => Notify(problem, error: true)
+        };
             editor.Set("backdrop_terminal", Values.Bool(true));
             Keep(editor, "terminal_backdrop_scale", panel.BackdropScale);
             Keep(editor, "terminal_backdrop_across", panel.BackdropOffset.X);

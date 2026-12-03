@@ -1,5 +1,6 @@
 using System.Numerics;
 
+using Horizon.Platform;
 using Horizon.UI;
 using Horizon.UI.Components;
 
@@ -9,10 +10,17 @@ namespace Hex.Dawn;
 // is in the status bar. The edges of what's selected are Handles, zooming and panning Canvas, a double click Texts.
 internal sealed partial class HexDesigner
 {
+    // Give an entry a visible tolerance even when the canvas is zoomed far out. A larger exit tolerance
+    // filters pointer jitter at the edge of an existing alignment.
+    private float AlignmentTolerance(bool held) =>
+        (held ? 3.0f : 1.5f) / MathF.Max(0.01f, document.Module.Scale.X * document.Module.UnitScale);
+
     // Dragging a component around the canvas
     private bool pointerWasDown;
     internal bool dragging, dragMoved;
     private Vector2 dragLast;
+    private UIRect dragGuideBounds;
+    private bool wasSnappedX, wasSnappedY;
 
     // Something that was selected already and pressed on, it's all that's selected if it isn't dragged
     private UIComponent? clickedSelected;
@@ -30,6 +38,7 @@ internal sealed partial class HexDesigner
         {
             pointerWasDown = pointer.Down;
             dragging = false;
+            wasSnappedX = wasSnappedY = false;
             ShowCoords(false, default);
             return;
         }
@@ -57,9 +66,10 @@ internal sealed partial class HexDesigner
         // The hover of what is pointed at, so it can be seen while it is set up. Not while it is being dragged about
         HoldHover(overCanvas && !dragging ? document.Module.FindAt(pointer.Position) : null);
 
-        if (UpdateCanvasView(inChrome, overCanvas, pressed))
+        if (UpdateCanvasPan(inChrome, overCanvas, pressed))
         {
             dragging = false;
+            wasSnappedX = wasSnappedY = false;
             return;
         }
 
@@ -91,6 +101,9 @@ internal sealed partial class HexDesigner
             dragging = document.Selection.Count > 0 && (hit is null || document.IsSelected(hit));
             dragMoved = false;
             dragLast = inLayout;
+            // Pressing an already-aligned element starts inside the guide.
+            if (document.Selected is { } selected)
+                SeedGuides(selected, out dragGuideBounds, out wasSnappedX, out wasSnappedY);
         }
         else if (dragging && pointer.Down)
         {
@@ -98,18 +111,22 @@ internal sealed partial class HexDesigner
             Vector2 moved = Snapped(inLayout - dragLast);
             if (moved != Vector2.Zero)
             {
-                foreach (var selected in document.TopSelection())
-                    selected.Position += moved;
+                foreach (var moving in document.TopSelection())
+                    moving.Position += moved;
 
                 dragLast += moved;
                 dragMoved = true;
                 codeDirty = true;
             }
+
+            if (document.Selected is { } selected)
+                TapOnGuideEntry(selected, ref dragGuideBounds, ref wasSnappedX, ref wasSnappedY);
         }
 
         if (released && dragging)
         {
             dragging = false;
+            wasSnappedX = wasSnappedY = false;
 
             if (!dragMoved && clickedSelected is { } only)
                 Select(only);
@@ -118,6 +135,86 @@ internal sealed partial class HexDesigner
             // The numbers in the inspector are from before the drag
             inspectorDirty = true;
         }
+    }
+
+    private void SeedGuides(UIComponent component, out UIRect bounds, out bool alignedX, out bool alignedY, UIResize edge = UIResize.None)
+    {
+        bounds = component.Bounds;
+        float tolerance = AlignmentTolerance(false);
+        alignedX = IsAlignedToGuide(component, bounds, true, tolerance, edge);
+        alignedY = IsAlignedToGuide(component, bounds, false, tolerance, edge);
+    }
+
+    private void TapOnGuideEntry(UIComponent component, ref UIRect previous, ref bool alignedX, ref bool alignedY, UIResize edge = UIResize.None)
+    {
+        bool enteredX = EnteredGuide(component, previous, true, ref alignedX, edge);
+        bool enteredY = EnteredGuide(component, previous, false, ref alignedY, edge);
+        if (enteredX || enteredY)
+            PlatformHaptics.Perform(HapticPattern.Alignment);
+
+        previous = component.Bounds;
+    }
+
+    private bool EnteredGuide(UIComponent component, UIRect previous, bool horizontal, ref bool aligned, UIResize edge)
+    {
+        UIRect current = component.Bounds;
+        bool wasAligned = aligned;
+        float tolerance = AlignmentTolerance(wasAligned);
+        aligned = IsAlignedToGuide(component, current, horizontal, tolerance, edge);
+
+        // A whole sample can skip across a guide. Sweep the painted bounds to catch it, and only keep
+        // the guide latched if the element actually ended the sample inside it.
+        return !wasAligned && (aligned || previous != current && IsAlignedToGuide(component, previous, horizontal, 0.0f, edge));
+    }
+
+    private bool IsAlignedToGuide(UIComponent component, UIRect previous, bool horizontal, float tolerance, UIResize edge)
+    {
+        UIRect bounds = component.Bounds;
+        float min = horizontal ? bounds.Min.X : bounds.Min.Y;
+        float center = horizontal ? bounds.Center.X : bounds.Center.Y;
+        float max = horizontal ? bounds.Max.X : bounds.Max.Y;
+        float previousMin = horizontal ? previous.Min.X : previous.Min.Y;
+        float previousCenter = horizontal ? previous.Center.X : previous.Center.Y;
+        float previousMax = horizontal ? previous.Max.X : previous.Max.Y;
+
+        bool Touches(float from, float to, float guide) =>
+            guide >= MathF.Min(from, to) - tolerance && guide <= MathF.Max(from, to) + tolerance;
+
+        bool checkMin = edge == UIResize.None || (edge & (horizontal ? UIResize.Left : UIResize.Bottom)) != 0;
+        bool checkMax = edge == UIResize.None || (edge & (horizontal ? UIResize.Right : UIResize.Top)) != 0;
+
+        if (edge == UIResize.None && Touches(previousCenter, center, 0.0f))
+            return true;
+
+        if (component.Parent is not { } parent)
+            return false;
+
+        UIRect parentBounds = parent.Bounds;
+        float parentCenter = horizontal ? parentBounds.Center.X : parentBounds.Center.Y;
+        if (edge == UIResize.None && Touches(previousCenter, center, parentCenter))
+            return true;
+
+        var siblings = parent.Children;
+        for (int i = 0; i < siblings.Count; i++)
+        {
+            UIComponent sibling = siblings[i];
+            if (ReferenceEquals(sibling, component) || !sibling.Visible || edge == UIResize.None && document.IsSelected(sibling))
+                continue;
+
+            UIRect other = sibling.Bounds;
+            float otherMin = horizontal ? other.Min.X : other.Min.Y;
+            float otherCenter = horizontal ? other.Center.X : other.Center.Y;
+            float otherMax = horizontal ? other.Max.X : other.Max.Y;
+
+            if (checkMin && (Touches(previousMin, min, otherMin) || Touches(previousMin, min, otherMax))
+                || checkMax && (Touches(previousMax, max, otherMax) || Touches(previousMax, max, otherMin))
+                || edge == UIResize.None && Touches(previousCenter, center, otherCenter))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // Where the pointer was last said to be, in whole units of the layout, null for off the canvas

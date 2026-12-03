@@ -4,7 +4,7 @@
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleExecutable</key><string>Hex</string>
-    <key>CFBundleIconFile</key><string>Hex</string>
+    <key>CFBundleIconFile</key><string>Hex.icns</string>
     <key>CFBundleIdentifier</key><string>@BUNDLE_ID@</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key><string>Hex</string>
@@ -31,6 +31,58 @@
     <key>NSDesktopFolderUsageDescription</key><string>Hex opens and edits the files of the projects you keep on the Desktop.</string>
     <key>NSDocumentsFolderUsageDescription</key><string>Hex opens and edits the files of the projects you keep in Documents.</string>
     <key>NSDownloadsFolderUsageDescription</key><string>Hex opens and edits the files you keep in Downloads.</string>
+    <key>NSCameraUsageDescription</key><string>Hex uses Continuity Camera to capture reference images and diagrams from your iPhone or iPad into your workspace.</string>
+
+    <!-- hex:// deep link URL scheme (open, workspace, note, agent) -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>CFBundleURLName</key><string>@BUNDLE_ID@.url</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>hex</string>
+            </array>
+        </dict>
+    </array>
+
+    <!-- Continuity Handoff & CoreSpotlight user activity types -->
+    <key>NSUserActivityTypes</key>
+    <array>
+        <string>com.bogzxo.hex.editing</string>
+        <string>com.bogzxo.hex.agent</string>
+    </array>
+
+    <!-- macOS Services menu integration -->
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <key>NSMenuItem</key>
+            <dict>
+                <key>default</key><string>Ask Hex Agent</string>
+            </dict>
+            <key>NSMessage</key><string>askHexAgent</string>
+            <key>NSPortName</key><string>Hex</string>
+            <key>NSSendTypes</key>
+            <array>
+                <string>NSStringPboardType</string>
+                <string>public.utf8-plain-text</string>
+            </array>
+        </dict>
+        <dict>
+            <key>NSMenuItem</key>
+            <dict>
+                <key>default</key><string>Open in Hex</string>
+            </dict>
+            <key>NSMessage</key><string>openInHex</string>
+            <key>NSPortName</key><string>Hex</string>
+            <key>NSSendTypes</key>
+            <array>
+                <string>NSFilenamesPboardType</string>
+                <string>public.file-url</string>
+            </array>
+        </dict>
+    </array>
 
     <!-- Files and folders opened with Hex from the Finder, the Dock, or open -a Hex -->
     <key>CFBundleDocumentTypes</key>
@@ -54,13 +106,20 @@
                 <string>public.data</string>
             </array>
         </dict>
-        <!-- Hex's own files, the one kind it is the owner of -->
+        <!-- Hex's own files, the ones it is the owner of -->
         <dict>
             <key>CFBundleTypeName</key><string>Hex HOR file</string>
             <key>CFBundleTypeRole</key><string>Editor</string>
             <key>LSHandlerRank</key><string>Owner</string>
             <key>LSItemContentTypes</key>
             <array><string>@BUNDLE_ID@.hor</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>Hex Workspace</string>
+            <key>CFBundleTypeRole</key><string>Editor</string>
+            <key>LSHandlerRank</key><string>Owner</string>
+            <key>LSItemContentTypes</key>
+            <array><string>com.bogzxo.hex.workspace</string></array>
         </dict>
         <dict>
             <key>CFBundleTypeName</key><string>C# and F#</string>
@@ -140,6 +199,27 @@
             <key>LSHandlerRank</key><string>Alternate</string>
             <key>LSItemContentTypes</key>
             <array><string>@BUNDLE_ID@.go-source</string><string>@BUNDLE_ID@.rust-source</string></array>
+        </dict>
+    </array>
+
+    <!-- Uniform Type Identifiers owned and exported by Hex -->
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key><string>com.bogzxo.hex.workspace</string>
+            <key>UTTypeDescription</key><string>Hex Workspace</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.plain-text</string>
+                <string>public.data</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>hex-workspace</string>
+                </array>
+            </dict>
         </dict>
     </array>
 

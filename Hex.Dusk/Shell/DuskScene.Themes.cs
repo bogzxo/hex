@@ -1,5 +1,6 @@
 using System.Numerics;
 
+using Hex.Core;
 using Hex.Shell;
 
 using Horizon.UI.Components;
@@ -50,9 +51,9 @@ internal sealed partial class DuskScene
     /// <summary>Draws the window and the terminals in another theme, and keeps it.</summary>
     private void UseTheme(string theme)
     {
-        theme = ThemeOrUsual(theme);
+        theme = theme == AppearanceMigration.Match ? theme : ThemeOrUsual(theme);
         settings.Theme = theme;
-        compositor.SetSkin(SKIN_DIRECTORY, SKIN_FILE, theme);
+        ApplyEffects();
         host.SaveSettings();
         Say($"{TitleOfTheme(theme)}");
         host.Raise("on_theme", new Horizon.HIDL.Runtime.StringValue(theme));
@@ -65,7 +66,7 @@ internal sealed partial class DuskScene
         if (themes.Count == 0)
             return;
 
-        int index = themes.FindIndex(theme => theme.Name == settings.Theme);
+        int index = themes.FindIndex(theme => theme.Name == Appearance.TerminalTheme);
         UseTheme(themes[(index + 1) % themes.Count].Name);
     }
 

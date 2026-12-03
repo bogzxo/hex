@@ -5,8 +5,8 @@ using Horizon.UI.Components;
 
 namespace Hex.Dawn;
 
-// On a Mac the menus are in the menu bar along the top of the screen, as in every Mac program, and not in the window's title
-// bar. The bar is the system's (the engine's IPlatformMenuBar, which only a Mac's desktop host has) and a mirror of the
+// On a Mac the menus can be in the menu bar along the top of the screen. In fullscreen the window's menu strip is shown too.
+// The bar is the system's (the engine's IPlatformMenuBar, which only a Mac's desktop host has) and a mirror of the
 // menus the commands put together: it shows their items, their keys and their state as a menu opens, and a click with the
 // mouse is queued here to be done on the editor's own thread. The keys stay Hex's own (UICommands.Keys), the menu only
 // shows them and never answers one, so chords, the user's own keys and keys that mean something else while typing go on
@@ -25,7 +25,7 @@ internal sealed partial class DawnScene
     // Which of the menus were on the bar as it was last told, a bit for each
     private ulong nativeMenusShown;
 
-    /// <summary>Whether the menus are in the system's menu bar, and so left out of the window.</summary>
+    /// <summary>Whether the system's menu bar includes the editor's menus.</summary>
     private bool MacMenuIsNative => nativeMenuBar is not null && settings.MacNativeMenu;
 
     /// <summary>Puts the menus in the system's menu bar. Once the editor's menus are made.</summary>
@@ -60,10 +60,8 @@ internal sealed partial class DawnScene
         if (nativeMenuBar is not { } bar)
             return;
 
-        // Off, the bar is only the application's menu and the Window menu, the window has its own menus
+        // With native menus off, the system bar only has the application's own menu and the Window menu.
         bool native = settings.MacNativeMenu;
-        menu.Visible = !native;
-
         nativeMenus = MacMenus(native);
         nativeMenusShown = ~0ul;
         bar.SetMenus(nativeMenus);
@@ -109,7 +107,7 @@ internal sealed partial class DawnScene
     /// Whether File, Exit is in the menus. A Mac with its menus in the system's bar has Hex, Quit Hex (Cmd+Q) for that and no
     /// Alt+F4, anywhere else Exit is File's last item.
     /// </summary>
-    internal static bool ExitShown(bool mac, bool nativeMenu) => !(mac && nativeMenu);
+    internal static bool ExitShown(bool mac, bool nativeMenu) => Hex.Shell.HexMacMenu.ShowExitItem(mac, nativeMenu);
 
     /// <summary>The key the menu says Redo has: Shift+Cmd+Z on a Mac, where Cmd+Y goes on working without being said, Ctrl+Y elsewhere.</summary>
     internal static string RedoShortcut(bool mac) => mac ? "Ctrl+Shift+Z" : "Ctrl+Y";
@@ -138,16 +136,32 @@ internal sealed partial class DawnScene
         return new PlatformMenu("Hex", items);
     }
 
-    // The system lists the windows in it
+    // The system lists the windows in it, with a Sequoia-style Move & Resize submenu.
     private PlatformMenu MacWindowMenu() => new(Said("mac_menu.window"),
     [
         new() { Label = Said("mac_menu.minimize"), Role = PlatformMenuRole.Minimize },
         new() { Label = Said("mac_menu.zoom"), Role = PlatformMenuRole.Zoom },
         PlatformMenuItem.Separator(),
+        new() { Label = "Move & Resize", Submenu = BuildMoveAndResizeMenu(TileCurrentWindow) },
+        PlatformMenuItem.Separator(),
         new() { Label = Said("mac_menu.full_screen"), Role = PlatformMenuRole.FullScreen },
         PlatformMenuItem.Separator(),
         new() { Label = Said("mac_menu.bring_all"), Role = PlatformMenuRole.BringAllToFront },
     ], PlatformMenuRole.WindowList);
+
+    /// <summary>Builds the macOS Sequoia-style "Move &amp; Resize" tiling submenu.</summary>
+    internal static PlatformMenu BuildMoveAndResizeMenu(Action<WindowTileKind> tile) => new("Move & Resize",
+    [
+        new() { Label = "Left", Picked = () => tile(WindowTileKind.LeftHalf) },
+        new() { Label = "Right", Picked = () => tile(WindowTileKind.RightHalf) },
+        new() { Label = "Top", Picked = () => tile(WindowTileKind.TopHalf) },
+        new() { Label = "Bottom", Picked = () => tile(WindowTileKind.BottomHalf) },
+        PlatformMenuItem.Separator(),
+        new() { Label = "Center", Picked = () => tile(WindowTileKind.CenterStage) },
+        new() { Label = "Fill", Picked = () => tile(WindowTileKind.Fill) },
+    ]);
+
+    private void TileCurrentWindow(WindowTileKind kind) => Engine.WindowManager.Host.Window?.TileWindow(kind);
 
     /// <summary>Every tick: what was picked in the system's menu bar is done, and a menu that came or went (the Layout menu) is told to the bar.</summary>
     private void UpdateMacMenu()
@@ -158,6 +172,13 @@ internal sealed partial class DawnScene
         // first tick that has it (a property read a tick until then, nothing after)
         if (nativeMenuBar is null && OperatingSystem.IsMacOS() && !options.SelfTest && Engine.WindowManager.Host.MenuBar is not null)
             BuildMacMenu();
+
+        if (nativeMenuBar is not null || testNativeMenuVisibility)
+        {
+            bool fullScreen = Engine.WindowManager.Host.Window?.IsFullscreen == true;
+            menu.Visible = Hex.Shell.HexMacMenu.ShowInWindowMenu(
+                isMac: true, settings.MacNativeMenu, fullScreen, selfTest: options.SelfTest && !testNativeMenuVisibility);
+        }
 
         if (nativeMenuBar is not { } bar)
             return;

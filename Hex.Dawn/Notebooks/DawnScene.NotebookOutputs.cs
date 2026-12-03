@@ -133,7 +133,7 @@ internal sealed partial class DawnScene
     // Helper method for the best of the forms a result came in, a picture, a table, markdown, then text
     private UIComponent? OutputData(HexNotebook notebook, JsonObject data, JsonObject? metadata, List<NotebookPicture> pictures)
     {
-        if (data["image/svg+xml"] is { } svg && RenderedPicture(svg, density => NotebookRender.Svg(NotebookFile.Text(svg), density), pictures, zoomed: true, NotebookFile.Text(data["text/plain"])) is { } vector)
+        if (data["image/svg+xml"] is { } svg && RenderedPicture(svg, density => GraphicsRender.Svg(NotebookFile.Text(svg), density), pictures, zoomed: true, NotebookFile.Text(data["text/plain"])) is { } vector)
         {
             OfferSaveImage(vector, "image/svg+xml", svg);
             return vector;
@@ -152,7 +152,7 @@ internal sealed partial class DawnScene
         if (data["text/html"] is { } html && OutputHtmlTable(NotebookFile.Text(html)) is { } table)
             return table;
 
-        if (data["text/latex"] is { } formula && RenderedPicture(formula, density => NotebookRender.Math(NotebookFile.Text(formula), density, transparent: true), pictures, zoomed: true, NotebookFile.Text(data["text/plain"]), mathInk: true) is { } math)
+        if (data["text/latex"] is { } formula && RenderedPicture(formula, density => GraphicsRender.Math(NotebookFile.Text(formula), density, transparent: true), pictures, zoomed: true, NotebookFile.Text(data["text/plain"]), mathInk: true) is { } math)
             return math;
 
         if (data["text/markdown"] is { } markdown)
@@ -285,6 +285,8 @@ internal sealed partial class DawnScene
         var strip = new NotebookOutputStrip
         {
             Error = true,
+            // Match OutputText's left text inset (Padding.Left 6 + CodeEditor TEXT_PAD 4) so error header aligns with traceback lines
+            Padding = new UIEdges(10.0f, 0.0f, 6.0f, 0.0f),
             Said = new Label
             {
                 Text = UIRichText.Literal(value.Length > 0 ? $"{name}: {value}" : name),
@@ -479,6 +481,8 @@ internal sealed partial class DawnScene
         if (markdownPictures.Values.Any(shown => shown.Exists(output => ReferenceEquals(output.Texture, picture))))
             return;
         if (previewPictures.Any(output => ReferenceEquals(output.Texture, picture))) return;
+        // An agent's SVG still in its chat (DawnScene.AgentsPanel.Svg)
+        if (ReferenceEquals(fullRenderedTexture, picture) || chatSvgPictures.Exists(output => ReferenceEquals(output.Texture, picture))) return;
 
         foreach (var (data, kept) in outputPictures.ToList())
         {
@@ -525,7 +529,7 @@ internal sealed class NotebookOutputStrip : StackPanel
             buttons += child.Size.X + Spacing;
         }
 
-        Said.Size = Said.Size with { X = MathF.Max(80.0f, width - buttons - 4.0f) };
+        Said.Size = Said.Size with { X = MathF.Max(80.0f, width - Padding.Total.X - buttons - 4.0f) };
         Size = Size with { X = width };
     }
 }
@@ -547,11 +551,26 @@ internal sealed class NotebookPicture(Vector2 natural) : Image
     public Action<float, float>? Reflow { get; set; }
     public JsonNode? RenderKey { get; set; }
 
+    /// <summary>Whether the picture fills the available chat content width while preserving its aspect ratio.</summary>
+    public bool FullWidth { get; init; }
+
+    /// <summary>Said once its pixels came, or it failed, for what it's in to fit it again at the size it came at.</summary>
+    public Action? Rendered { get; set; }
+
     /// <summary>The pixels a unit of the layout it's rendered at, or on its way to being rendered at.</summary>
     public float Density { get; set; }
 
     /// <summary>Renders it again when the screen it's on wants it at another density (a zoom, another monitor), see DawnScene.PictureDensity.</summary>
     public Action? KeepDense { get; set; }
+    public bool RenderWhenVisible { get; init; }
+    public long RenderBy { get; set; }
+
+    protected override void Update(float dt)
+    {
+        base.Update(dt);
+        if (RenderWhenVisible && Visible)
+            KeepDense?.Invoke();
+    }
 
     protected override void Paint(Horizon.UI.Drawing.UIDrawList list)
     {

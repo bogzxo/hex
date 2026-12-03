@@ -27,9 +27,8 @@ internal sealed partial class DawnScene
         // the files by hand is underlined in them and listed in Problems (SettingsDiagnostics)
         SettingsSections.Missing = Said("settings_problems.no_settings", ("skeleton", Said("settings_problems.skeleton")));
         diagnosticSources.Add(SettingsDiagnosticsOf);
-        if (kept)
-            HexSettings.PinFollowSystem(Horizon.UI.Components.TerminalFiles.Settings(), Path.Combine(Hex.Core.HexHost.ProgramFolder, HexSettings.FILE));
-        settings = new HexSettings(kept ? Horizon.UI.Components.TerminalFiles.Settings() : null, Path.Combine(Hex.Core.HexHost.ProgramFolder, HexSettings.FILE));
+        settings = new HexSettings(kept ? Horizon.UI.Components.TerminalFiles.Settings() : null,
+            Path.Combine(Hex.Core.HexHost.ProgramFolder, HexSettings.FILE), pinAppearance: kept);
         if (kept)
             Hex.Core.HexData.UseAgentFolder(settings.AgentDataFolder);
 
@@ -79,7 +78,7 @@ internal sealed partial class DawnScene
         // From the code too, Ctrl+, types nothing, and with the editor having the keyboard it did nothing at all
         commands.Add("File/workspace/prefs:main", Said("settings_window.open"), OpenSettings, "Ctrl+,", "settings-gear", UIKeyUse.BoundWhileTyping);
         commands.Add("File/workspace/prefs:main", Said("settings_looks.color_theme"), ChooseColorTheme, icon: "symbol-color");
-        AddLooks(commands.AddMenu("File/workspace/prefs:main", Said("looks.menu"), "color-mode"));
+        AddAppearanceCommands();
         commands.Add("File/workspace/prefs:files", Said("settings_looks.open_file"), OpenSettingsFile, icon: "file-code");
         commands.Add("File/workspace/prefs:files", Said("settings_scope.open_workspace_file"), OpenWorkspaceSettingsFile, icon: "root-folder");
     }

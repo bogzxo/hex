@@ -103,6 +103,7 @@ internal sealed partial class DawnScene
     private void BuildPanel()
     {
         bottom = layout.Get<TabPanel>("bottom");
+        bottom.Slide = UISlide.None;
         problems = layout.Get<StackPanel>("problems");
         output = layout.Get<StackPanel>("output");
         problemsScroll = layout.Get<ScrollPanel>("problems_scroll");
@@ -131,7 +132,7 @@ internal sealed partial class DawnScene
             settings.PanelCollapsed = true;
         }
 
-        bottom.Show(true, instantly: true);
+        ShowBottomPanel(true, instantly: true);
         bottom.FoldOnSelectedTab = true;
         if (settings.PanelHeight >= MIN_KEPT_PANEL)
             bottom.Size = bottom.Size with { Y = Math.Clamp(settings.PanelHeight, MIN_PANEL, MAX_PANEL) };
@@ -160,6 +161,26 @@ internal sealed partial class DawnScene
 
         settings.PanelCollapsed = fold;
         SaveSettings();
+
+        // And the workspace keeps it, it opens that way the next time it's opened (OpenAtStart)
+        explorer.workspace.Panel = !fold;
+        explorer.KeepWorkspace();
+    }
+
+    // The workspace the panel was last opened or shut for, see FollowWorkspacePanel
+    private object? panelWorkspace;
+
+    /// <summary>
+    /// Every tick, the panel as the workspace on screen left it when that's another workspace now (one opened, a folder, the
+    /// last one brought back as Hex starts), shut for one that never said. Not saved, it's the workspace's.
+    /// </summary>
+    private void FollowWorkspacePanel()
+    {
+        if (ReferenceEquals(panelWorkspace, explorer.workspace) || options.SelfTest || options.Check.Length > 0)
+            return;
+
+        panelWorkspace = explorer.workspace;
+        settings.PanelCollapsed = !HexPanelReveal.OpenAtStart(explorer.workspace.Panel);
     }
 
     /// <summary>
@@ -201,7 +222,7 @@ internal sealed partial class DawnScene
         // Out of Zen Mode's way first, and open: somebody asking for the panel wants to see it
         if (!bottom.Shown)
         {
-            bottom.Show(true);
+            ShowBottomPanel(true);
             CollapsePanel(false);
             return;
         }
@@ -209,15 +230,36 @@ internal sealed partial class DawnScene
         CollapsePanel(!settings.PanelCollapsed);
     }
 
-    /// <summary>Brings the panel up on one of its pages.</summary>
+    /// <summary>
+    /// Brings the panel up on one of its pages, for the person. For an agent nothing, the panel stays as it is, shut or on
+    /// its page (HexPanelReveal), the terminal only with agents_reveal_terminal on.
+    /// </summary>
     private void ShowPanel(int page)
     {
+        if (!HexPanelReveal.Reveals(HexPanelReveal.Current, page == CONSOLE_PAGE, settings.AgentsRevealTerminal))
+            return;
+
         if (!bottom.Shown)
-            bottom.Show(true);
+            ShowBottomPanel(true);
 
         // Asked for by name (a task's output, the problems, the terminal), it's opened as well as turned to the page
         CollapsePanel(false);
+
+        // Open now rather than at the next tick's UpdatePanel: the keyboard put in the page straight after (F6, Ctrl+`)
+        // was taken back as the page was still folded away, and nothing had it
+        if (panelFolded || !panelFoldSettled)
+            FoldPanel(false);
         bottom.Select(page);
+    }
+
+    /// <summary>
+    /// A command whose whole point is the panel on a page (View: Problems, Ctrl+`), which brings it up whoever ran it, an
+    /// agent's hex_run_command of it as well.
+    /// </summary>
+    private void ShowPanelAsked(int page)
+    {
+        using HexPanelReveal.Scope asked = HexPanelReveal.AsPerson();
+        ShowPanel(page);
     }
 
     /// <summary>Notes something Hex said in the output, the status bar shows the last of it.</summary>
@@ -258,6 +300,7 @@ internal sealed partial class DawnScene
         // asking for one of its pages. It used to fold itself as well, whenever a file came up with nothing wrong, and
         // open again for a file with something: the code jumped up and down as tabs were switched, and a panel somebody
         // had just opened was gone again a file later
+        FollowWorkspacePanel();
         bool fold = settings.PanelCollapsed;
         if (fold != panelFolded || !panelFoldSettled)
             FoldPanel(fold);
