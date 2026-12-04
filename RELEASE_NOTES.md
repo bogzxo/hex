@@ -1,4 +1,4 @@
-# Hex 3.7.5 Dexamphetamine
+# Hex 3.7.6 Dexamphetamine
 
 Hex made to feel native on Windows 11 and macOS + a new Appearance page.
 
