@@ -1,3 +1,27 @@
+# Hex 4.0.0 Adderall
+
+Hex in modules, a Horizon game running inside the editor, and one look across all of it.
+
+## Modules
+
+- The Horizon Engine tools, the UI Designer, Notebooks, Graphics, Hex Photos, Agentic, Local AI and Hex Link are modules now, each switched on or off in Settings. They live in their own repository, `hex-modules`.
+
+## Game Preview
+
+- A Horizon game plays in a tab of the editor: Play, pause, step a frame, time scale, aspect and gizmos along the top.
+- Hierarchy, Inspector, Profiler & Tools and Assets beside it, live from the running game. Pick an entity to see and change its values.
+- C# hot reload on save, and the debugger attaches to the game from the same Play button.
+- A game built with a Horizon engine from before the preview is stopped with the reason said, rather than left starting for ever in a window of its own.
+
+## Docking
+
+- The preview's panes dock to any side, stack as tabs, float as windows of their own and go into Hex's side bars and bottom drawer. The layout is kept between runs.
+
+## One look
+
+- Panes, tabs, toolbars, chips, notices and splitters are drawn from the same skin in every module, in Solid, Glass and Acrylic, light and dark, and square in the Visual Studio theme.
+- A layout has the same toolbar in its designer and in its code, and Play in either plays the layout.
+
 # Hex 3.7.6 Dexamphetamine
 
 Hex made to feel native on Windows 11 and macOS + a new Appearance page.
