@@ -30,7 +30,8 @@ internal sealed record GgufInfo(
     bool HasFimTokens,
     bool IsZeta,
     bool TemplateTools = false,
-    bool TemplateThinking = false);
+    bool TemplateThinking = false,
+    bool HasVision = false);
 
 internal sealed record LocalModel(
     string Id,
@@ -47,7 +48,8 @@ internal sealed record LocalModel(
     string? Architecture = null,
     int? Layers = null,
     int? KvHeads = null,
-    string? Device = null)
+    string? Device = null,
+    string? MmprojPath = null)
 {
     public bool IsDownloaded => Source != LocalModelSource.Catalog;
 }
@@ -76,10 +78,19 @@ internal sealed record LlamaCppModel(
     string Quant = "",
     int Layers = 0,
     int KvHeads = 0,
-    string SizeLabel = "")
+    string SizeLabel = "",
+    string MmprojFile = "",
+    long MmprojSize = 0,
+    string MmprojSha256 = "",
+    string MmprojLocalFile = "",
+    string MmprojRepository = "",
+    string OllamaName = "")
 {
     public bool MixtureOfExperts => BillionActive < BillionParameters;
     public string Url => $"https://huggingface.co/{Repository}/resolve/main/{File}";
+    public bool HasMmproj => MmprojFile.Length > 0;
+    public string MmprojLocalName => MmprojLocalFile.Length > 0 ? MmprojLocalFile : MmprojFile;
+    public string MmprojUrl => $"https://huggingface.co/{(MmprojRepository.Length > 0 ? MmprojRepository : Repository)}/resolve/main/{MmprojFile}";
 }
 
 internal sealed record LlamaCppServerConfig(
@@ -93,10 +104,14 @@ internal sealed record LlamaCppServerConfig(
     string? EditModel = null,
     string? EditAlias = null,
     IReadOnlyList<(string Alias, string Path)>? Others = null,
-    IReadOnlyDictionary<string, LocalModelPreset>? ModelPresets = null)
+    IReadOnlyDictionary<string, LocalModelPreset>? ModelPresets = null,
+    IReadOnlyDictionary<string, string>? ModelMmprojs = null)
 {
     public LocalModelPreset? PresetOf(string alias) =>
         ModelPresets is not null && ModelPresets.TryGetValue(alias, out LocalModelPreset? preset) ? preset : null;
+
+    public string? MmprojOf(string alias) =>
+        ModelMmprojs is not null && ModelMmprojs.TryGetValue(alias, out string? path) && !string.IsNullOrEmpty(path) ? path : null;
 
     public IReadOnlyList<(string Alias, string Path)> Extras
     {
@@ -156,9 +171,10 @@ internal sealed record LlamaCppServerConfig(
     private void RebuildKeys()
     {
         string others = Others is null ? "" : string.Join('\n', Others.Select(other => other.Alias + "=" + other.Path));
-        string key = string.Join('\n', Server, Model, Alias, Port, Context, Offload, Extra, EditModel, EditAlias, others,
+        string mmprojs = ModelMmprojs is null ? "" : string.Join('\n', ModelMmprojs.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.Key + "=" + pair.Value));
+        string key = string.Join('\n', Server, Model, Alias, Port, Context, Offload, Extra, EditModel, EditAlias, others, mmprojs,
             ModelPresets is null ? "" : string.Join('\n', ModelPresets.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.Key + "=" + pair.Value)));
-        string serverKey = string.Join('\n', Server, Model, Alias, Port, Context, Offload, Extra, EditModel, EditAlias, others,
+        string serverKey = string.Join('\n', Server, Model, Alias, Port, Context, Offload, Extra, EditModel, EditAlias, others, mmprojs,
             ModelPresets is null ? "" : string.Join('\n', ModelPresets.Where(pair => pair.Key == Alias || pair.Key == EditAlias)
                 .OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.Key + "=" + pair.Value.Context + "|" + pair.Value.Offload + "|" + pair.Value.Extra.Trim())));
         cachedKey = key;

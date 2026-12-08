@@ -1,3 +1,23 @@
+# Hex 4.0.1 Adderall
+
+Multimodal vision for Local AI models, a Hugging Face URL model installer, Ollama pull, and moving llama.cpp and models to custom folders.
+
+## Local AI Vision
+
+- Pasted and attached images in the Agents panel now flow end-to-end into Local agent models: OpenAI/llama.cpp `image_url` content blocks and Ollama `images` payloads, with compact path-backed session persistence and clear errors when a model lacks a vision projector.
+- Automatic `mmproj*.gguf` vision projector discovery, collision-free naming, GGUF vision metadata detection, and `--mmproj` / `mmproj = ...` wiring for both single-model and routed `--models-preset` `llama-server` runs.
+- Qwen3.5 9B now includes its vision projector (`mmproj-Qwen3.5-9B-F16.gguf`) with a one-click projector download for existing installs.
+
+## Hugging Face Installer & Models
+
+- Paste any Hugging Face model URL, `owner/repo`, or `ollama run` command in **Local AI → Models** to inspect available GGUF quantizations, paired vision projectors, and Ollama tags and install or pull them directly with live progress.
+- Native Ollama `/api/pull` streaming with progress inside Hex's Work panel.
+- Added native catalog and preset support for **Qwen3.5 9B Abliterated** (text & vision, GGUF + Ollama), **Qwythos 9B Claude Mythos 5 (1M)** (vision + 1M context, GGUF + Ollama), and **Mellum2.1 12B-A2.5B Instruct** alongside Mellum2.1 Thinking.
+
+## Custom Folders for llama.cpp & Models
+
+- Move your `llama.cpp` install folder, your entire models folder, or an individual GGUF model (along with its split parts and vision projector) to any custom folder or drive from **Local AI → Engine** and **Local AI → Models**, pausing and resuming `llama-server` and rewriting settings, roles, and presets automatically.
+
 # Hex 4.0.0 Adderall
 
 Hex in modules, a Horizon game running inside the editor, and one look across all of it.

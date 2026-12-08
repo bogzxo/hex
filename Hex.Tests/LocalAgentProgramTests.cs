@@ -89,8 +89,8 @@ public sealed class LocalAgentProgramTests
 
         Assert.True(router.Stopped.IsCancellationRequested);
         var messages = new List<string>();
-        await foreach (string message in router.Messages.ReadAllAsync())
-            messages.Add(message);
+        await foreach (LocalAgentInput.Message message in router.Messages.ReadAllAsync())
+            messages.Add(message.Text);
         Assert.Equal(["first", "second"], messages);
 
         // The approval came before anyone waited for it, and is there when they do
@@ -121,8 +121,8 @@ public sealed class LocalAgentProgramTests
         await router.ReadAsync(new StringReader("""{"type":"message","text":"hi"}""" + "\n"));
 
         Assert.True(router.Stopped.IsCancellationRequested);
-        Assert.True(router.Messages.TryRead(out string? message));
-        Assert.Equal("hi", message);
+        Assert.True(router.Messages.TryRead(out LocalAgentInput.Message? message));
+        Assert.Equal("hi", message!.Text);
         Assert.False(router.Messages.TryRead(out _));
     }
 
