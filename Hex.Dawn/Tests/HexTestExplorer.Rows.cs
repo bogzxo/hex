@@ -251,10 +251,13 @@ internal sealed partial class HexTestExplorer
         return row;
     }
 
+    internal static string CaseDisplayName(string method, string fullName) =>
+        fullName.IndexOf('(') is int paren && paren >= 0 ? method + fullName[paren..] : method;
+
     // A theory's case, the method with its arguments, how it came out, its own Run and Debug, and what failed in it under it
     private UITreeItem CaseRow(string project, DotnetTest test, DotnetTestResult result, bool testWaits)
     {
-        string name = test.Method + result.FullName[result.FullName.IndexOf('(')..];
+        string name = CaseDisplayName(test.Method, result.FullName);
         var target = new TestTarget(project, [result.FullName], name, result.FullName, () => GoTo(test, result), result.Framework.Length > 0 ? result.Framework : null);
         string id = "case|" + project + "|" + result.Framework + "|" + result.FullName;
         targets[id] = target;

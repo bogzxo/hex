@@ -178,8 +178,8 @@ internal sealed partial class DawnScene
         {
             if (LayoutTools)
             {
-                if (inward) designer.ZoomCanvasIn();
-                else designer.ZoomCanvasOut();
+                if (inward) designer?.ZoomCanvasIn();
+                else designer?.ZoomCanvasOut();
             }
             else
             {

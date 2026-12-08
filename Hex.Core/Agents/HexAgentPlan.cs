@@ -255,6 +255,117 @@ internal sealed record HexAgentPlan(string? Title, IReadOnlyList<HexPlanItem> It
     /// <summary>A path the way two claims on it are compared, forward slashes, no leading ./, case as Windows has it.</summary>
     public static string FileKey(string path) => path.Trim().Replace('\\', '/').TrimStart('.', '/').ToLowerInvariant();
 
+    /// <summary>
+    /// Whether a concrete workspace-relative <paramref name="path"/> matches a claim <paramref name="pattern"/>
+    /// (exact path, directory prefix ending in <c>/</c> or <c>/**</c>, or <c>*</c>/<c>?</c> glob).
+    /// </summary>
+    public static bool MatchesClaim(string path, string pattern)
+    {
+        string p = FileKey(path);
+        string pat = FileKey(pattern);
+        if (p.Length == 0 || pat.Length == 0)
+            return false;
+        if (p == pat)
+            return true;
+
+        if (pat.EndsWith("/**", StringComparison.Ordinal))
+        {
+            string dir = pat[..^3].TrimEnd('/');
+            return dir.Length == 0 || p == dir || p.StartsWith(dir + "/", StringComparison.Ordinal);
+        }
+
+        if (pat.EndsWith('/'))
+        {
+            string dir = pat.TrimEnd('/');
+            return dir.Length == 0 || p == dir || p.StartsWith(dir + "/", StringComparison.Ordinal);
+        }
+
+        if (pat.Contains('*') || pat.Contains('?'))
+            return GlobMatch(p, pat);
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether two file/directory/glob claims can intersect (e.g. <c>Hex.Core/Link/**</c> and <c>Hex.Core/Link/Foo.cs</c>,
+    /// or two nested directory globs).
+    /// </summary>
+    public static bool ClaimsOverlap(string a, string b)
+    {
+        string ka = FileKey(a);
+        string kb = FileKey(b);
+        if (ka.Length == 0 || kb.Length == 0)
+            return false;
+        if (ka == kb || MatchesClaim(ka, kb) || MatchesClaim(kb, ka))
+            return true;
+
+        string? dirA = DirectoryPrefixOf(ka);
+        string? dirB = DirectoryPrefixOf(kb);
+        if (dirA is not null && dirB is not null)
+        {
+            return dirA.Length == 0 || dirB.Length == 0
+                || dirA == dirB
+                || dirA.StartsWith(dirB + "/", StringComparison.Ordinal)
+                || dirB.StartsWith(dirA + "/", StringComparison.Ordinal);
+        }
+        return false;
+    }
+
+    private static string? DirectoryPrefixOf(string normalized)
+    {
+        if (normalized.EndsWith("/**", StringComparison.Ordinal))
+            return normalized[..^3].TrimEnd('/');
+        if (normalized.EndsWith('/'))
+            return normalized.TrimEnd('/');
+        return null;
+    }
+
+    private static bool GlobMatch(string text, string pattern)
+    {
+        int ti = 0, pi = 0, starPi = -1, starTi = -1;
+        while (ti < text.Length)
+        {
+            if (pi + 1 < pattern.Length && pattern[pi] == '*' && pattern[pi + 1] == '*')
+            {
+                // ** matches across path separators
+                while (pi < pattern.Length && pattern[pi] == '*')
+                    pi++;
+                if (pi < pattern.Length && pattern[pi] == '/')
+                    pi++;
+                if (pi == pattern.Length)
+                    return true;
+                for (int next = ti; next <= text.Length; next++)
+                {
+                    if ((next == ti || text[next - 1] == '/') && GlobMatch(text[next..], pattern[pi..]))
+                        return true;
+                }
+                return false;
+            }
+            if (pi < pattern.Length && (pattern[pi] == '?' || pattern[pi] == text[ti]))
+            {
+                ti++;
+                pi++;
+            }
+            else if (pi < pattern.Length && pattern[pi] == '*')
+            {
+                starPi = pi++;
+                starTi = ti;
+            }
+            else if (starPi >= 0 && text[starTi] != '/')
+            {
+                pi = starPi + 1;
+                ti = ++starTi;
+            }
+            else
+            {
+                return false;
+            }
+        }
+        while (pi < pattern.Length && pattern[pi] == '*')
+            pi++;
+        return pi == pattern.Length;
+    }
+
     /// <summary>An ID none of the items has, s1, s2 and on, for a row written without one.</summary>
     public static string NewId(IEnumerable<HexPlanItem> items)
     {

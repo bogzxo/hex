@@ -151,7 +151,11 @@ internal static partial class DotnetTests
         for (int i = at; i < text.Length; i++)
         {
             char c = text[i];
-            if (c == '{')
+            if (c == '/' && i + 1 < text.Length && text[i + 1] == '/')
+                i = (text.IndexOf('\n', i) is var line and >= 0 ? line : text.Length) - 1;
+            else if (c == '/' && i + 1 < text.Length && text[i + 1] == '*')
+                i = (text.IndexOf("*/", i + 2, StringComparison.Ordinal) is var close and >= 0 ? close + 2 : text.Length) - 1;
+            else if (c == '{')
                 depth++;
             else if (c == '}' && --depth == 0)
                 return i + 1;

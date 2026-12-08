@@ -6,7 +6,7 @@
 let extension = {
     name: "Local",
     description: "Your local model (llama.cpp or Ollama) as an agent in the Agents panel, working in the folder through Hex's tools, offline.",
-    version: "1.0.0",
+    version: "1.1.0",
     author: "bogz"
 };
 
@@ -100,6 +100,8 @@ func say_who(hex) {
             message: (text, chat) => message_of(text),
             // Stop ends its turn; Hex --local-agent leaves, the conversation kept to go on from when asked again
             stop: chat => stop_of(chat),
+            compact: "/compact",
+            commands: [{ name: "compact", about: "Summarize this conversation to free context." }],
             on_event: (chat, event) => heard(chat, event)
         }
     });
@@ -123,16 +125,21 @@ func option(chat, id, fallback) {
 // What Hex is run with for a run of turns: the folder, the chat, the file with the chat's picks (written afresh each run)
 // and the session to go on from
 func arguments_for(hex, chat) {
-    let folders = hex.workspace();
+    let folders = hex.workspace == null ? [] : (hex.workspace() ?? []);
     let file = hex.temp + "/local-agent-" + chat.id + ".json";
     hex.json_set(file, ["model"], option(chat, "model", ""));
     hex.json_set(file, ["approvals"], option(chat, "approvals", "edits"));
     hex.json_set(file, ["think"], option(chat, "think", "model"));
     hex.json_set(file, ["profile"], option(chat, "profile", "write"));
     let arguments = ["--local-agent"];
-    if (len(folders) > 0) {
+    if (chat.private_worktree == true && chat.folder != null) {
         arguments.push("--folder");
-        arguments.push(folders[0]);
+        arguments.push(chat.folder);
+    } else {
+        for (folder in folders) {
+            arguments.push("--folder");
+            arguments.push(folder);
+        }
     }
     arguments.push("--agent-chat");
     arguments.push("" + chat.id);
@@ -159,6 +166,7 @@ func heard(chat, event) {
     else if (kind == "note") chat.note(event.text ?? "");
     else if (kind == "compacted") chat.text(event.text ?? "Context compacted", false);
     else if (kind == "error") chat.error(event.text ?? "");
+    else if (kind == "plan") { if (chat.plan != null) chat.plan(event); }
     else if (kind == "done") chat.done();
     else if (kind == "approval") asked_leave(chat, event);
 }

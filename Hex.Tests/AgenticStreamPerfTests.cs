@@ -1,5 +1,6 @@
 using Hex.Core;
 using Hex.Dawn;
+using Hex.Module.Agentic;
 using Horizon.UI.Components;
 
 namespace Hex.Tests;
@@ -96,10 +97,10 @@ public sealed class AgenticStreamPerfTests
     [Fact]
     public void HasColonDigit_fast_path_filters_plain_markdown()
     {
-        Assert.False(DawnScene.HasColonDigit("Looking at **the loader** with `code` and a note: nothing here."));
-        Assert.False(DawnScene.HasColonDigit("https://example.com/path"));
-        Assert.True(DawnScene.HasColonDigit("See Hex.Core/Agents/HexAgentChat.cs:42 for details"));
-        Assert.True(DawnScene.HasColonDigit("`File.cs:1`"));
+        Assert.False(AgenticController.HasColonDigit("Looking at **the loader** with `code` and a note: nothing here."));
+        Assert.False(AgenticController.HasColonDigit("https://example.com/path"));
+        Assert.True(AgenticController.HasColonDigit("See Hex.Core/Agents/HexAgentChat.cs:42 for details"));
+        Assert.True(AgenticController.HasColonDigit("`File.cs:1`"));
     }
 
     [Fact]

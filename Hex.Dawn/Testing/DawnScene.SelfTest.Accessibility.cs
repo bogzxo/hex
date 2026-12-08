@@ -33,7 +33,7 @@ internal sealed partial class DawnScene
     }
 
     /// <summary>A colour as the eye gets it, laid over what's under it by its alpha.</summary>
-    private static Vector4 Over(Vector4 color, Vector4 under) => Vector4.Lerp(under, color with { W = 1.0f }, color.W) with { W = 1.0f };
+    internal static Vector4 Over(Vector4 color, Vector4 under) => Vector4.Lerp(under, color with { W = 1.0f }, color.W) with { W = 1.0f };
 
     private void TestLooksContrast(HexPointerScript test)
     {

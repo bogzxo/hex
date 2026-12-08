@@ -177,8 +177,22 @@ internal static class McpSchema
             foreach (JsonNode? name in required)
             {
                 string wanted = name?.GetValue<string>() ?? string.Empty;
-                if (arguments[wanted] is null)
+                if (!arguments.TryGetPropertyValue(wanted, out JsonNode? requiredValue))
                     return $"'{wanted}' is required. {Takes(schema)}";
+
+                if (requiredValue is null)
+                {
+                    // Explicit JSON null is valid only when the property accepts null (untyped Any or type includes "null").
+                    bool allowsNull = properties[wanted] is JsonObject propObj && propObj["type"] switch
+                    {
+                        null => true,
+                        JsonValue one when one.GetValueKind() == JsonValueKind.String => one.GetValue<string>() == "null",
+                        JsonArray several => several.OfType<JsonValue>().Any(each => each.GetValueKind() == JsonValueKind.String && each.GetValue<string>() == "null"),
+                        _ => false
+                    };
+                    if (!allowsNull)
+                        return $"'{wanted}' is required. {Takes(schema)}";
+                }
             }
         }
 

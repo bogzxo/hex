@@ -1,5 +1,6 @@
 ﻿using System.Numerics;
 
+using Hex.Core.Modules;
 using Hex.Core.Projects;
 
 using Horizon.UI;
@@ -84,9 +85,6 @@ internal sealed partial class DawnScene
         explorer.SelectedPaths = SelectedWith;
         explorer.FoldersChanged += folders.Forget;
         explorer.PastedPaths = paths => pendingExplorerSelection = paths.ToArray();
-        commands.Keys.Add(Horizon.Input.Key.V,
-            () => compositor.Focus == sideTree && Side == HexSide.Explorer && ExplorerFileKey(UIKeyboard.PASTE),
-            control: true, whileTyping: true, shift: false, first: true);
 
         // As wide as the components' list whichever of the two is showing, dragged by its edge the same way
         SideGrip(sideTree, UIResize.Right, left: true);
@@ -480,7 +478,7 @@ internal sealed partial class DawnScene
 
         // Opening a row only shows what is in it, it doesn't go there, the way an outline does
         sideTree.Items = items;
-        designer.RebuildLayers();
+        designer?.RebuildLayers();
     }
 
     /// <summary>The colour of an icon of the outline, the same as the values give the same kind of thing.</summary>
@@ -504,7 +502,7 @@ internal sealed partial class DawnScene
     /// <summary>The list in the side bar, whatever its view is.</summary>
     private void RebuildTree()
     {
-        designer.treeRows.Clear();
+        designer?.TreeRows.Clear();
         fileRows.Clear();
         sideTree.DropAt = null;
         sideTree.OnDrop = null;
@@ -513,7 +511,7 @@ internal sealed partial class DawnScene
         ShowExplorerHead(Side);
         PlaceSearchView(Side == HexSide.Search);
         PlaceCommitBox(Side == HexSide.SourceControl);
-        if (!HexAi.Off)
+        if (HexModules.IsEnabled(HexModuleId.Agentic))
             PlaceAgentsView(Side == HexSide.Agents);
         PlaceSideHeads();
 
@@ -526,7 +524,7 @@ internal sealed partial class DawnScene
                 RebuildResults();
                 break;
             case HexSide.Design:
-                designer.RebuildComponentTree();
+                designer?.RebuildComponentTree();
                 break;
             case HexSide.Agents:
                 break;

@@ -188,7 +188,8 @@ public class AppearanceStateTests
     {
         var settings = new HexSettings(null);
         var presets = HexPresets.All(settings, windows: true);
-        Assert.Equal(["Solstice", "Fluid Glass", "Frosted Glass", "Windows Acrylic", "Visual Studio"], presets.Select(preset => preset.Name));
+        Assert.Contains(presets, preset => preset.Name == "Windows Aero" && preset.BuiltIn);
+        Assert.Contains(HexPresets.All(settings, windows: false), preset => preset.Name == "Windows Aero" && preset.BuiltIn);
         Assert.DoesNotContain(HexPresets.All(settings, windows: false), preset => preset.Name == HexPresets.WindowsAcrylic);
         Assert.Contains(HexAppearance.Families, family => family is { Key: "fluent", Title: "Fluent" });
 

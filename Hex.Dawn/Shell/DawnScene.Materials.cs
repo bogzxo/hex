@@ -23,7 +23,7 @@ internal sealed partial class DawnScene
     private GlowField glow => frame.Glow;
 
     // How far in from its column a card is drawn (twice that is the gap between two), and how round it is
-    private const float CARD_INSET = 5.0f, CARD_RADIUS = 14.0f;
+    internal const float CARD_INSET = 5.0f, CARD_RADIUS = 14.0f;
 
     // How round the dark well the layouts are shown in is, and the panes of the terminal, inside the middle card
     private const float WELL_RADIUS = 8.0f, TERMINAL_RADIUS = 8.0f;
@@ -36,7 +36,7 @@ internal sealed partial class DawnScene
     /// editor's is, the cards flush against each other with no gaps and no round, and the window their own tone, the
     /// hairlines round them all that tells them apart.
     /// </summary>
-    internal static bool Square(Horizon.UI.Skinning.UISkin skin) => skin.CornerRadius <= 0.0f;
+    internal static bool Square(Horizon.UI.Skinning.UISkin skin) => skin.Tokens.IsSquare;
 
     /// <summary>The field of light, a module of the editor's compositor under the editor's own, with a hole where the canvas is.</summary>
     private void BuildGlow() => frame = new HexFrame(compositor, CanvasHole);
@@ -47,10 +47,11 @@ internal sealed partial class DawnScene
     /// </summary>
     private UIRect? CanvasHole(UIModule into)
     {
-        if (!canvas.Visible || canvas.Bounds.IsEmpty)
+        if (!body.Visible || !canvas.Visible || canvas.Bounds.IsEmpty)
             return null;
 
-        Vector2 min = into.ToLocal(chrome.ToWorld(canvas.Bounds.Min)), max = into.ToLocal(chrome.ToWorld(canvas.Bounds.Max));
+        Vector2 offset = body.VisualOffset;
+        Vector2 min = into.ToLocal(chrome.ToWorld(canvas.Bounds.Min + offset)), max = into.ToLocal(chrome.ToWorld(canvas.Bounds.Max + offset));
         return new UIRect(Vector2.Min(min, max), Vector2.Max(min, max));
     }
 
@@ -65,22 +66,29 @@ internal sealed partial class DawnScene
 
         // The window and the bars along its edges, the same as Dusk's: its tone, the field of light under a veil of it on
         // glass, the title bar, the activity bar and the status bar the one surface. And what shape the skin makes it
-        bool glassy = Glassy;
-        HexFrameShape shape = frame.Dress(skin, glassy, settings.GlassClarity, statusBar, modeToggle, top, activity);
+        bool decorated = frame.DecoratedFrame;
+        bool glassy = Glassy && !decorated;
+        frame.SetDecorationRoot(root, menu);
+        HexFrameShape shape = frame.Dress(skin, Glassy, settings.GlassClarity, statusBar, modeToggle, top, activity);
         bool nativeBackdrop = HasWindowsBackdrop;
         Vector4 card = shape.Card;
         bool square = shape.Square;
 
         // A flush look (Solstice) has the cards against each other like a square one, on the window's own darker tone;
         // what floats (Find bar, Debug bar) still keeps concentric rounded corners whenever the skin is rounded
+        var tokens = skin.Tokens;
+        var metrics = tokens.Metrics;
         bool flush = shape.Flush;
-        float inset = flush ? 0.0f : CARD_INSET, radius = flush ? 0.0f : AcrylicLook ? 8.0f : CARD_RADIUS;
-        float innerRadius = flush || square ? 0.0f : UICorners.Concentric(radius, CARD_INSET);
+        float tokenInset = metrics.CardInset > 0.0f ? metrics.CardInset : CARD_INSET;
+        float tokenRadius = metrics.RadiusCard > 0.0f ? metrics.RadiusCard : CARD_RADIUS;
+        float inset = flush ? 0.0f : tokenInset;
+        float radius = flush || square ? 0.0f : (AcrylicLook && skin.CardRadius < 0.0f ? 8.0f : tokenRadius);
+        float innerRadius = flush || square ? 0.0f : UICorners.Concentric(radius, tokenInset);
         float floatingRadius = square ? 0.0f : UICorners.Concentric(skin.PopupRadius, 2.0f);
         Vector4 none = card with { W = 0.0f };
 
-        // Outer body padding adds one CARD_INSET around carded layouts so outer window-to-card gutters (10pt) match inner card-to-card gutters (10pt)
-        body.Padding = flush ? default : new UIEdges(CARD_INSET);
+        // Outer body padding adds one card inset around carded layouts so outer window-to-card gutters match inner card-to-card gutters
+        body.Padding = flush ? default : new UIEdges(tokenInset);
 
         if (docTabs is not null)
             docTabs.Glassy = glassy && !square;
@@ -88,14 +96,8 @@ internal sealed partial class DawnScene
         // The cards. The sides and activity dock on glass over the window, or solid, the middle as a translucent
         // liquid glass island when viewing code/documents (and unblurred over the designer canvas hole).
         bool highContrast = OsIncreaseContrast;
-        Vector4 glassEdge = ApplyContrastOutline(
-            skin.Palette.IsDark ? new Vector4(1.0f, 1.0f, 1.0f, 0.16f) : new Vector4(1.0f, 1.0f, 1.0f, 0.55f),
-            skin.TextColor,
-            highContrast);
-        Vector4 popupEdge = ApplyContrastOutline(
-            skin.Palette.IsDark ? new Vector4(1.0f, 1.0f, 1.0f, 0.22f) : new Vector4(1.0f, 1.0f, 1.0f, 0.68f),
-            skin.TextColor,
-            highContrast);
+        Vector4 glassEdge = ApplyContrastOutline(tokens.GlassEdge, skin.TextColor, highContrast);
+        Vector4 popupEdge = ApplyContrastOutline(tokens.PopupGlassEdge, skin.TextColor, highContrast);
         Vector4 borderEdge = ApplyContrastOutline(skin.BorderColor, skin.TextColor, highContrast);
 
         if (activityDockPill is not null)
@@ -121,7 +123,9 @@ internal sealed partial class DawnScene
             activity.Inset = 0.0f;
             activity.Padding = new UIEdges(4.0f);
             activity.Radius = 0.0f;
-            if (!nativeBackdrop)
+            if (decorated)
+                activity.Color = card;
+            else if (!nativeBackdrop)
                 activity.Color = none;
             activity.Glass = null;
             activity.Outline = !flush && highContrast ? borderEdge : null;
@@ -134,37 +138,36 @@ internal sealed partial class DawnScene
         UIEdges sidePadding = new(10.0f + inset);
         foreach (Panel side in (ReadOnlySpan<Panel>)[left, right])
         {
+            side.SurfaceRole = flush ? Horizon.UI.Skinning.UISurfaceRole.Panel : Horizon.UI.Skinning.UISurfaceRole.Card;
             side.Inset = inset;
             side.Padding = sidePadding;
-            side.Radius = AcrylicLook ? 6.0f : radius;
-            side.Color = nativeBackdrop ? HexFrame.BackdropTint(card, skin.Palette.IsDark, AcrylicLook, sidebar: true) : card;
+            side.Radius = AcrylicLook && !decorated ? MathF.Min(radius, 6.0f) : radius;
+            side.Color = nativeBackdrop && !decorated ? HexFrame.BackdropTint(card, skin.Palette.IsDark, AcrylicLook, sidebar: true) : card;
             side.Glass = glassy ? sideGlass : null;
-            side.Outline = flush || AcrylicLook ? null : (glassy && !square ? glassEdge : borderEdge);
+            side.Outline = flush || AcrylicLook ? Vector4.Zero : (glassy && !square ? glassEdge : borderEdge);
             side.Lift = glassy && !flush ? 10.0f : 0.0f;
         }
 
+        center.SurfaceRole = flush ? Horizon.UI.Skinning.UISurfaceRole.Panel : Horizon.UI.Skinning.UISurfaceRole.Card;
         center.Inset = inset;
         center.Padding = new UIEdges(10.0f + inset, 10.0f + inset, 10.0f + inset, 8.0f + inset);
         center.Radius = radius;
-        bool acrylic = nativeBackdrop && AcrylicLook;
+        bool acrylic = nativeBackdrop && AcrylicLook && !decorated;
         center.Color = acrylic ? card with { W = 0.92f } : card;
         center.Hole = () => CanvasHole(chrome);
-        center.Outline = flush ? null : (glassy && !square ? ApplyContrastOutline(glassEdge with { W = glassEdge.W * 0.8f }, skin.TextColor, highContrast) : borderEdge);
+        center.Outline = flush ? Vector4.Zero : (glassy && !square ? ApplyContrastOutline(glassEdge with { W = glassEdge.W * 0.8f }, skin.TextColor, highContrast) : borderEdge);
         center.Lift = glassy && !flush ? 10.0f : 0.0f;
         center.Glass = glassy && !flush && !canvas.Visible
             ? HexGlass.Island(settings.GlassBlur, settings.GlassClarity, settings.GlassBend)
             : null;
         bottom.Glass = null;
         DressNoon(skin, card, inset, radius, glassy);
-        if (AcrylicLook && noonView is not null && !OsIncreaseContrast)
+        if (AcrylicLook && !decorated && !OsIncreaseContrast)
         {
             Vector4 navigation = nativeBackdrop
                 ? HexFrame.BackdropTint(card, skin.Palette.IsDark, acrylicLook: true, sidebar: true)
                 : card;
-            noonFleet.Color = noonContext.Color = navigation;
-            noonFleet.Outline = noonContext.Outline = null;
-            if (acrylic)
-                noonCenter.Color = card with { W = 0.94f };
+            DressNoonAcrylic(card, navigation, acrylic);
         }
 
         // What's inside the cards is the card, the lists have no boxes of their own and the code sits over the glass island
@@ -204,7 +207,7 @@ internal sealed partial class DawnScene
 
         // What shows round the canvas's well where its corners are round is the card, and the well is the skin's field, the
         // same hue a shade under it
-        Engine.Graphics.ClearColor = nativeBackdrop ? HexFrame.BackdropClear(shape.Window, AcrylicLook)
+        Engine.Graphics.ClearColor = nativeBackdrop ? frame.WindowClear(shape.Window)
             : Appearance.BackdropTint ? shape.Window : card;
         if (backdrop.Root.Children.FirstOrDefault() is Panel well)
         {
@@ -294,23 +297,26 @@ internal sealed partial class DawnScene
         if (compositor.Skin is not { } skin || frame?.Shape is not { } shape || statusBar is null || !HasWindowsBackdrop || !AcrylicLook)
             return;
 
+        if (frame.DecoratedFrame)
+        {
+            Engine.Graphics.ClearColor = frame.WindowClear(shape.Window);
+            return;
+        }
+
         float fallback = frame.Fallback;
         bool dark = skin.Palette.IsDark;
         Vector4 card = shape.Card;
 
         // The bars are the window, and the window under everything goes solid with them
         top.Color = activity.Color = statusBar.Color = HexFrame.BackdropTint(shape.Window, dark, acrylicLook: true, fallback: fallback);
-        Engine.Graphics.ClearColor = HexFrame.BackdropClear(shape.Window, acrylicLook: true, fallback);
+        Engine.Graphics.ClearColor = frame.WindowClear(shape.Window);
 
         // The cards: the sides' navigation tint, the middle nearly solid already
         Vector4 side = HexFrame.BackdropTint(card, dark, acrylicLook: true, sidebar: true, fallback: fallback);
         left.Color = right.Color = side;
         center.Color = card with { W = HexGlassFade.Solid(0.92f, fallback) };
-        if (noonView is not null && !OsIncreaseContrast)
-        {
-            noonFleet.Color = noonContext.Color = side;
-            noonCenter.Color = card with { W = HexGlassFade.Solid(0.94f, fallback) };
-        }
+        if (!OsIncreaseContrast)
+            DressNoonBackdrop(side, card, fallback);
 
         // The ground of the code (the editors on it are clear) and of a picture, the card's own in a square look
         if (!shape.Square)

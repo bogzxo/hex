@@ -45,7 +45,7 @@ internal sealed class HexFrame
 
     // How much of a button's bump under the pointer and its squeeze when pressed Hex keeps. The engine's own are for a
     // game's few big buttons, on a window of hundreds of small ones every pass of the pointer set a row of them bobbing
-    private const float BUTTON_GIVE = 0.35f;
+    private const float BUTTON_GIVE = 0.15f;
 
     private readonly UICompositor compositor;
     private readonly HexLightEffects lightEffects = new();
@@ -58,10 +58,21 @@ internal sealed class HexFrame
     private bool backdropActive;
     private bool? preferHdr;
     private readonly HexGlassFade glassFade = new();
+    private HexFrameDecoration? frameDecoration;
+    private TitleBar? decoratedTitle;
+    private StackPanel? decorationRoot;
+    private Panel? commandStrip;
+    private MenuBar? commandMenu;
+    private int menuIndex;
+    private UIEdges undecoratedPadding;
+    private static readonly UITitleBarLook GlassCaption = new(HexFrameDecoration.Rail, new(27, 26, 46), 20.0f, 0.0f,
+        "caption_button", "caption_close", new(0.063f, 0.094f, 0.125f, 1.0f), 8.0f);
+    private static readonly UITitleBarLook SolidCaption = GlassCaption with { Halo = 0.0f };
 
     private readonly record struct AppearanceChoices(string Theme, string Mode, string Material, string Motion,
         float Speed, float CaretGlide, bool Effects, bool Glow, bool Spotlight, bool Ripples, bool Trail, bool SaveSparks,
-        bool TypingSparks, string Hdr, bool Simulate, bool ReduceOnBattery, string FrameRate, string Smoothing);
+        bool TypingSparks, string Hdr, bool Simulate, bool ReduceOnBattery, string FrameRate, string Smoothing,
+        string AeroColor, float AeroIntensity, bool AeroTransparency);
 
     private readonly record struct AppearanceFacts(bool? Dark, bool ReduceTransparency, bool Contrast, bool ReduceMotion,
         DisplayColorInfo Display, bool Focused, double DisplayHz, string TerminalTheme, bool Battery, bool LowPower,
@@ -112,6 +123,107 @@ internal sealed class HexFrame
     public bool Glassy => Appearance?.Material == "glass";
     public bool AcrylicLook => Appearance?.Material == "acrylic" || Appearance?.BackdropTint == true;
     public bool HasWindowsBackdrop => backdropActive;
+    public bool DecoratedFrame => Appearance?.BackdropLook.HasValue == true;
+
+    /// <summary>Registers the client root so the frame can reserve its restored border inside the native window.</summary>
+    public void SetDecorationRoot(StackPanel root, MenuBar? menu = null)
+    {
+        if (ReferenceEquals(decorationRoot, root))
+            return;
+
+        decorationRoot = root;
+        commandMenu = menu;
+        undecoratedPadding = root.Padding;
+    }
+
+    /// <summary>The room the separate command strip takes above the workspace.</summary>
+    public float CommandStripHeight => commandStrip is { Visible: true } strip ? strip.Bounds.Height : 0.0f;
+
+    private static int ChildIndex(UIComponent parent, UIComponent child)
+    {
+        for (int i = 0; i < parent.Children.Count; i++)
+            if (ReferenceEquals(parent.Children[i], child))
+                return i;
+
+        return parent.Children.Count;
+    }
+
+    private void DressCommandStrip(TitleBar title, bool decorated)
+    {
+        if (commandMenu is not { } menu || decorationRoot is not { } root)
+            return;
+
+        if (!decorated)
+        {
+            if (commandStrip is not null && ReferenceEquals(menu.Parent, commandStrip))
+            {
+                commandStrip.Remove(menu);
+                menu.Fill = UIFill.None;
+                menu.Room = 0.0f;
+                title.Insert(menuIndex, menu);
+                commandStrip.Visible = false;
+            }
+            return;
+        }
+
+        if (commandStrip is null)
+        {
+            commandStrip = root.Insert(ChildIndex(root, title) + 1, new Panel
+            {
+                Fill = UIFill.Horizontal,
+                SurfaceStyle = "command_strip",
+                Size = new Vector2(0.0f, 26.0f),
+                Padding = new UIEdges(4.0f, 0.0f, 4.0f, 0.0f)
+            });
+        }
+        if (ReferenceEquals(menu.Parent, title))
+        {
+            menuIndex = ChildIndex(title, menu);
+            title.Remove(menu);
+            menu.Room = 0.0f;
+            menu.Fill = UIFill.Horizontal;
+            commandStrip.Add(menu);
+        }
+        commandStrip.Visible = menu.Visible;
+    }
+
+    private void DressFrameDecoration()
+    {
+        if (Appearance?.BackdropLook is not { } look)
+        {
+            if (frameDecoration is null || !frameDecoration.Visible)
+                return;
+
+            frameDecoration.Visible = false;
+            if (decoratedTitle is { } previous)
+            {
+                previous.CaptionLook = null;
+                DressCommandStrip(previous, decorated: false);
+            }
+            if (decorationRoot is { } plain)
+                plain.Padding = undecoratedPadding;
+            return;
+        }
+
+        frameDecoration ??= GlowModule.Root.Add(new HexFrameDecoration { Fill = UIFill.Both });
+        bool maximized = GameEngine.Instance?.WindowManager.IsMaximized == true;
+        frameDecoration.Visible = true;
+        frameDecoration.Maximized = maximized;
+        frameDecoration.NativeGlass = HasWindowsBackdrop && AcrylicLook;
+        frameDecoration.InAppGlass = Glassy;
+        frameDecoration.Inactive = Fallback;
+        frameDecoration.Look = look;
+        if (decoratedTitle is { } title)
+        {
+            title.CaptionLook = frameDecoration.NativeGlass || frameDecoration.InAppGlass ? GlassCaption : SolidCaption;
+            title.CaptionInactive = Fallback >= 0.5f;
+            title.Color = Vector4.Zero;
+            DressCommandStrip(title, decorated: true);
+        }
+        if (decorationRoot is { } root)
+            root.Padding = maximized ? undecoratedPadding : new UIEdges(undecoratedPadding.Left + HexFrameDecoration.Reveal,
+                undecoratedPadding.Top, undecoratedPadding.Right + HexFrameDecoration.Reveal, undecoratedPadding.Bottom + HexFrameDecoration.Reveal);
+    }
 
     /// <summary>The shape the window was last dressed in (<see cref="Dress"/>), null before it was.</summary>
     public HexFrameShape? Shape { get; private set; }
@@ -133,7 +245,10 @@ internal sealed class HexFrame
         bool animate = !selfTest && Appearance is { ReducedMotion: false, AnimationSpeed: > 0.0f } &&
             !window.IsMinimized && !window.Dormant;
         float was = glassFade.Fallback;
-        glassFade.Update(Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency, window.IsFocused, live, animate);
+        glassFade.Update(Stopwatch.GetTimestamp() / (double)Stopwatch.Frequency, window.IsFocused, live, animate,
+            keepGlassWhenInactive: Appearance?.BackdropLook?.KeepWhenInactive == true);
+        if (frameDecoration is not null)
+            DressFrameDecoration();
         if (glassFade.Running)
             window.RequestSmooth();
         return glassFade.Fallback != was;
@@ -147,7 +262,7 @@ internal sealed class HexFrame
             settings.AnimationSpeed, settings.CaretGlide, settings.DecorativeEffects, settings.EffectCaretGlow,
             settings.EffectSpotlight, settings.EffectRipples, settings.EffectTrail, settings.EffectSparks,
             settings.EffectTypingSparks, settings.Hdr, settings.HdrSimulate, settings.ReduceOnBattery, settings.FrameRate,
-            settings.TextSmoothing);
+            settings.TextSmoothing, settings.AeroColor, settings.AeroIntensity, settings.AeroTransparency);
 
         // A change of the look under a fade ends it where it was going, the look resolved again from there (Settle)
         if (appearanceInputs is { } was && (was.Choices != choices || was.Facts.Dark != dark || was.Facts.Contrast != contrast
@@ -187,8 +302,8 @@ internal sealed class HexFrame
         {
             AppearanceReason.Unsupported => WindowsBackdrop.Status.UnsupportedSystem,
             AppearanceReason.Contrast => WindowsBackdrop.Status.HighContrast,
-            AppearanceReason.ReduceTransparency => WindowsBackdrop.Status.TransparencyDisabled,
-            AppearanceReason.EnergySaver or AppearanceReason.LowPower => WindowsBackdrop.Status.EnergySaver,
+            AppearanceReason.ReduceTransparency or AppearanceReason.UserTransparency => WindowsBackdrop.Status.TransparencyDisabled,
+            AppearanceReason.EnergySaver or AppearanceReason.LowPower or AppearanceReason.Battery => WindowsBackdrop.Status.EnergySaver,
             AppearanceReason.ThermalCritical or AppearanceReason.ThermalSerious => WindowsBackdrop.Status.Thermal,
             // Hex says when an unfocused window's Acrylic goes off, once its fade has made the window opaque (FocusFromApplication)
             AppearanceReason.Inactive => WindowsBackdrop.Status.Inactive,
@@ -206,6 +321,7 @@ internal sealed class HexFrame
         var (kind, pause) = BackdropRequest(Appearance);
         WindowsBackdrop.PreferSdr = true;
         WindowsBackdrop.FocusFromApplication = true;
+        WindowsBackdrop.CleanAcrylic = kind == WindowsBackdrop.Kind.Acrylic && DecoratedFrame;
         WindowsBackdrop.Request(kind, pause);
         WindowsBackdrop.Status state = WindowsBackdrop.State;
         if (state != reportedBackdrop && state is not (WindowsBackdrop.Status.WaitingForSurface or WindowsBackdrop.Status.WaitingForFrame))
@@ -223,7 +339,7 @@ internal sealed class HexFrame
     }
 
     /// <summary>In-app blur is available while Acrylic is active.</summary>
-    public UIGlass? AcrylicPopup => AcrylicLook && HasWindowsBackdrop ? UIGlass.Acrylic : null;
+    public UIGlass? AcrylicPopup => !DecoratedFrame && AcrylicLook && HasWindowsBackdrop ? UIGlass.Acrylic : null;
 
     public static void ApplyTextSmoothing(string smoothing) =>
         GlyphSmoothing.Mode = smoothing switch
@@ -252,6 +368,10 @@ internal sealed class HexFrame
         return acrylicLook ? (window * opacity) with { W = opacity } : Vector4.Zero;
     }
 
+    /// <summary>The premultiplied clear for the live material under this window.</summary>
+    public Vector4 WindowClear(Vector4 window) => AcrylicLook && Appearance?.BackdropLook is { } look
+        ? look.Clear(Fallback) : BackdropClear(window, AcrylicLook, Fallback);
+
     // The window's tone and the text of the look last dressed, what a surface over Acrylic is made opaque enough for
     // (HexAcrylicLook.SurfaceOpacity). Both faces dress the one window
     private static Vector4 glassWindow = new(0.1f, 0.1f, 0.1f, 1.0f), glassText = Vector4.One;
@@ -260,7 +380,8 @@ internal sealed class HexFrame
     /// <param name="fallback">How opaque the focus fade has made the surfaces over Acrylic (<see cref="Fallback"/>), solid at 1.</param>
     public static Vector4 BackdropTint(Vector4 surface, bool dark, bool acrylicLook, bool sidebar = false, float fallback = 0.0f)
     {
-        // The navigation tint separates labels from windows moving underneath, even with a bright backdrop.
+        // The navigation tint separates labels from windows moving underneath, even with a bright backdrop, and over
+        // Acrylic it's never so clear its text goes under 4.5:1 on a white or a black desktop
         float opacity = acrylicLook
             ? dark ? (sidebar ? 0.70f : 0.66f) : (sidebar ? 0.63f : 0.55f)
             : sidebar ? 0.82f : dark ? 0.72f : 0.76f;
@@ -292,7 +413,7 @@ internal sealed class HexFrame
     public void ApplyEffects(HexSettings settings, float animationSpeed, bool selfTest)
     {
         currentFrame = this;
-        compositor.PopupGlass = Glassy ? PopupGlass(settings) : AcrylicPopup;
+        compositor.PopupGlass = Glassy && !DecoratedFrame ? PopupGlass(settings) : AcrylicPopup;
         compositor.AnimationSpeed = animationSpeed;
         UIDrawList.Motion = animationSpeed > 0.0f;
         ApplyTextSmoothing(Appearance.TextSmoothing);
@@ -348,7 +469,7 @@ internal sealed class HexFrame
     {
         Vector4 card = skin.PanelColor with { W = 1.0f };
         bool square = skin.CornerRadius <= 0.0f;
-        bool flush = HexLooks.Flush(skin, glassy);
+        bool flush = DecoratedFrame || HexLooks.Flush(skin, glassy);
         Vector4 window = square ? card : skin.FieldColor with { W = 1.0f };
 
         // Acrylic in the look's own tone, and the surfaces over it as opaque as their text needs (HexAcrylicLook). The
@@ -357,7 +478,7 @@ internal sealed class HexFrame
         glassText = skin.TextColor with { W = 1.0f };
         if (OperatingSystem.IsWindows())
             WindowsBackdrop.AcrylicTint = Appearance?.ChosenMaterial == "acrylic"
-                ? HexAcrylicLook.SystemTint(window, skin.Palette.IsDark) : null;
+                ? Appearance.BackdropLook?.SystemTint ?? HexAcrylicLook.SystemTint(window, skin.Palette.IsDark) : null;
 
         if (OperatingSystem.IsWindows() && GameEngine.Instance?.WindowManager.Host.Window is { } platformWindow)
             platformWindow.SetFrameAppearance(HexAppearance.FrameFor(skin.Palette.IsDark, window, skin.BorderColor, Appearance?.SystemColors == true));
@@ -386,13 +507,18 @@ internal sealed class HexFrame
         {
             bar.Color = none;
             bar.Glass = null;
+            if ((DecoratedFrame || frameDecoration is not null) && bar is TitleBar title)
+                decoratedTitle = title;
         }
 
-        statusBar.Color = none;
+        DressFrameDecoration();
+        statusBar.Color = DecoratedFrame ? card : none;
         statusBar.Glass = null;
         statusBar.Hairline = flush;
 
         HexModeSwitch.Dress(modeToggle, skin, glassy);
+        if (modeToggle?.Parent is StackPanel modes)
+            modes.SurfaceStyle = DecoratedFrame ? "caption_controls" : string.Empty;
         var shape = new HexFrameShape(square, flush, window, card);
         Shape = shape;
         return shape;

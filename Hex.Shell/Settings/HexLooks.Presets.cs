@@ -14,6 +14,7 @@ internal static class HexPresets
         HexLooks.Solstice,
         HexLooks.Fluid,
         HexLooks.Frosted,
+        HexLooks.WindowsAero,
         new(WindowsAcrylic, new Dictionary<string, IRuntimeValue>(HexLooks.Acrylic.Values, StringComparer.Ordinal)
         {
             ["theme_mode"] = new StringValue("system"),
@@ -25,13 +26,15 @@ internal static class HexPresets
     private static readonly string[] Keys =
     [
         "theme", "theme_mode", "material", "glass_blur", "glass_clarity", "glass_bend",
+        HexAeroColors.ColorKey, HexAeroColors.IntensityKey, HexAeroColors.TransparencyKey,
         "motion", "ui_animation", "caret_glide", "decorative_effects", "effect_sparks", "effect_typing_sparks",
         "effect_caret_glow", "effect_spotlight", "effect_ripples", "effect_trail",
         "hdr", "hdr_headroom_cap", "frame_rate", "haptics", "scroll_speed", "middle_scroll_speed", "macos_system_momentum"
     ];
 
     public static List<HexLook> All(HexSettings settings, bool windows) =>
-        [.. BuiltIn.Where(preset => windows || preset.Name != WindowsAcrylic),
+        [.. BuiltIn.Where(preset => windows || preset.Name != WindowsAcrylic)
+            .Select(preset => preset.Name == HexAeroColors.Name ? HexLooks.AeroFor(windows) : preset),
             .. settings.Presets.Select(saved => new HexLook(saved.Name, saved.Values))];
 
     public static HexLook? Current(HexSettings settings, string terminalTheme, bool windows)

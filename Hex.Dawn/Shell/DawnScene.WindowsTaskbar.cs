@@ -44,7 +44,7 @@ internal sealed partial class DawnScene
             return;
 
         int approvals = 0, questions = 0;
-        IReadOnlyList<HexAgentSession> sessions = hub.Sessions;
+        IReadOnlyList<HexAgentSession> sessions = agentic?.Sessions ?? [];
         for (int i = 0; i < sessions.Count; i++)
         {
             HexAgentChat chat = sessions[i].Chat;

@@ -56,12 +56,17 @@ internal sealed partial class HexCodeIndex
     };
 
     /// <summary>The symbols that fit, best first, with their scores.</summary>
-    public static List<(HexIndexedFile File, HexSymbol Symbol, int Score)> FindSymbols(HexIndexSnapshot index, string query, string? kind = null, string? under = null)
+    public static List<(HexIndexedFile File, HexSymbol Symbol, int Score)> FindSymbols(HexIndexSnapshot index, string query, string? kind = null, string? under = null) =>
+        FindSymbols(index, query, kind, under, exactOnly: false);
+
+    internal static List<(HexIndexedFile File, HexSymbol Symbol, int Score)> FindSymbols(HexIndexSnapshot index, string query, string? kind, string? under, bool exactOnly, HexIndexedFile? onlyFile = null)
     {
         string asked = query.Trim();
         (string? container, asked) = SplitContainer(asked);
-
         var found = new List<(HexIndexedFile, HexSymbol, int)>();
+        if (asked.Length == 0)
+            return found;
+
         void Consider(HexIndexedFile file, HexSymbol symbol)
         {
             if (under is not null && !file.Relative.StartsWith(under, StringComparison.OrdinalIgnoreCase))
@@ -72,25 +77,38 @@ internal sealed partial class HexCodeIndex
                 return;
 
             int score = NameScore(symbol.Name, asked);
-            if (score > 0)
+            if (score > 0 && (!exactOnly || score >= 90))
                 found.Add((file, symbol, score + KindScore(symbol.Kind)));
         }
 
-        // The ones of exactly that name straight out of the table, then every other symbol, plain loops over what's there
-        bool byName = false;
-        if (asked.Length > 0 && index.ByName.TryGetValue(asked, out var exact))
+        if (onlyFile is not null)
         {
-            byName = true;
-            foreach (var (file, symbol) in exact)
-                Consider(file, symbol);
+            foreach (HexSymbol symbol in onlyFile.Symbols)
+                Consider(onlyFile, symbol);
         }
-        foreach (HexIndexedFile file in index.Files)
+        else
         {
-            foreach (HexSymbol symbol in file.Symbols)
+            // Exact/case-insensitive name matches live in ByName; when exactOnly is set, no full-index scan is needed.
+            bool byName = index.ByName.TryGetValue(asked, out var exact);
+            if (byName)
             {
-                if (byName && symbol.Name.Equals(asked, StringComparison.OrdinalIgnoreCase))
-                    continue;
-                Consider(file, symbol);
+                foreach (var (file, symbol) in exact!)
+                    Consider(file, symbol);
+            }
+
+            if (!exactOnly)
+            {
+                foreach (HexIndexedFile file in index.Files)
+                {
+                    if (under is not null && !file.Relative.StartsWith(under, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    foreach (HexSymbol symbol in file.Symbols)
+                    {
+                        if (byName && symbol.Name.Equals(asked, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        Consider(file, symbol);
+                    }
+                }
             }
         }
 

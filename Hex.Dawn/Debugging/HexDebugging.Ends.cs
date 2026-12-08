@@ -21,7 +21,9 @@ internal sealed partial class HexDebugging
     /// <summary>What it ended with said in the output and along the bottom, the exit code always.</summary>
     private void SayEnded(DebugEvent happened)
     {
-        if (debugging?.TerminatesDebuggeeOnStop == false && stoppingByHand && happened.Text.Length == 0)
+        if (detachedByHotReload)
+            return;
+        if (debugging?.TerminatesDebuggeeOnStop == false && ownedDebugProcess is null && stoppingByHand && happened.Text.Length == 0)
         {
             context.Notices.Say(context.Strings.Said("debugging.detached", ("process", debuggedProject)));
             return;

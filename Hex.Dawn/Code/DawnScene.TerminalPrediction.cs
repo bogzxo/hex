@@ -18,6 +18,7 @@ internal sealed partial class DawnScene
     private string[]? terminalPredictionLines;
     private PredictionOptions? terminalPredictionOptions;
     private HexSettings? terminalPredictionOptionsOf;
+    private string? terminalPredictionKeyOf;
 
     /// <summary>Every tick: the engine asked for the line at the prompt, a finished prediction put after it, all of it put away when it's off.</summary>
     private void UpdateTerminalPredictions()
@@ -85,19 +86,27 @@ internal sealed partial class DawnScene
         terminalPredictionLines = null;
         terminalPredictionOptions = null;
         terminalPredictionOptionsOf = null;
+        terminalPredictionKeyOf = null;
     }
 
-    private PredictionOptions? TerminalPredictionOptions()
+    private PredictionOptions? TerminalPredictionOptions() =>
+        ResolveTerminalPredictionOptions(settings, ref terminalPredictionOptions, ref terminalPredictionOptionsOf, ref terminalPredictionKeyOf);
+
+    internal static PredictionOptions? ResolveTerminalPredictionOptions(HexSettings now, ref PredictionOptions? cached, ref HexSettings? cachedOf, ref string? cachedKey)
     {
-        HexSettings now = settings;
         if (!HexTerminalPredictionGlue.On(now) || !PredictionSettings.Configured(now))
             return null;
-        if (terminalPredictionOptions is null || !ReferenceEquals(terminalPredictionOptionsOf, now))
+        if (cached is not { } made || !ReferenceEquals(cachedOf, now) || !ReferenceEquals(cachedKey, now.EditPredictionsApiKey)
+            || made.Provider != now.EditPredictionsProvider || made.ApiUrl != PredictionSettings.ApiUrl(now) || made.Model != PredictionSettings.Model(now)
+            || made.Format != now.EditPredictionsPromptFormat || made.Kind != now.EditPredictionsKind || made.MaxTokens != now.EditPredictionsMaxTokens
+            || made.DebounceMs != now.EditPredictionsDebounce || made.Far != now.EditPredictionsFar
+            || made.Tuning != now.TuningFor(LocalAiRole.Predict) || made.SystemPrompt != now.EditPredictionsSystemPrompt)
         {
-            terminalPredictionOptions = MakePredictionOptions(now);
-            terminalPredictionOptionsOf = now;
+            cached = MakePredictionOptions(now);
+            cachedOf = now;
+            cachedKey = now.EditPredictionsApiKey;
         }
-        return terminalPredictionOptions;
+        return cached;
     }
 
     // The commands run and the line, on the editor's thread when the typing has paused. Null when the gate has shut since

@@ -77,7 +77,7 @@ internal sealed partial class HexRunning
     /// <summary>Every tick while the table is up, made again when the values it shows were.</summary>
     internal void UpdateTable()
     {
-        if (!dataTable.Visible || values is not { } shown || valuesOf != document || ReferenceEquals(shown, tabledFrom))
+        if (evaluation.Answering || !dataTable.Visible || values is not { } shown || valuesOf != document || ReferenceEquals(shown, tabledFrom))
             return;
 
         tabledFrom = shown;

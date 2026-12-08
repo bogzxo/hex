@@ -127,8 +127,15 @@ internal sealed partial class DawnScene
             }
         }
 
+        bool aeroCodeChanged = (drawnAppearance?.Theme == Hex.Core.HexAeroColors.Theme)
+            != (Appearance.EditorTheme == Hex.Core.HexAeroColors.Theme);
         if (paletteChanged || drawnAppearance != (Appearance.Skin, Appearance.EditorTheme))
             DrawEditorSkin();
+        if (aeroCodeChanged)
+        {
+            codeEditing.ApplyCodeFont();
+            languages.ApplyCSharpColors();
+        }
         ApplyEffects();
     }
 

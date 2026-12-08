@@ -26,7 +26,7 @@ internal sealed partial class DawnScene
             taskFailureWaiting = taskFailureNeedsFlash = false;
 
         bool post = FinishedNotifications.ShouldPost(PlatformNotifications.IsSupported, focused, settings.NotifyAgentFinished);
-        IReadOnlyList<HexAgentSession> sessions = hub.Sessions;
+        IReadOnlyList<HexAgentSession> sessions = agentic?.Sessions ?? [];
         for (int i = 0; i < sessions.Count; i++)
         {
             HexAgentChat chat = sessions[i].Chat;

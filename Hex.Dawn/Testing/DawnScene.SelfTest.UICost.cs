@@ -64,11 +64,11 @@ internal sealed partial class DawnScene
 
         test.Run(() => Open(notebook));
         test.Settle(1.0f);
-        test.WaitFor(() => notebookRenders.Count == 0, 30.0f);
+        test.WaitFor(() => (notebooksTests?.PendingRenderCount ?? 0) == 0, 30.0f);
         test.Settle(0.5f);
         Measure(test, "notebook", () =>
         {
-            test.Hover(() => chrome.ToWorld(notebookScroll.Bounds.Center));
+            test.Hover(() => chrome.ToWorld(notebooksTests!.NotebookScroll!.Bounds.Center));
             for (int notch = 0; notch < 30; notch++)
             {
                 float down = notch < 15 ? -1.0f : 1.0f;

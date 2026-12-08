@@ -233,7 +233,7 @@ internal sealed partial class DawnScene
 
     /// <summary>Returns the status dots for an Explorer row (Finder tags merged with live Link presence) with zero allocations when idle.</summary>
     internal IReadOnlyList<Vector4>? ExplorerStatusDots(string path) =>
-        HexFinderTags.MergeExplorerDots(linkExplorerPresence?.GetValueOrDefault(path), GetFinderTags(path));
+        HexFinderTags.MergeExplorerDots(LinkExplorerPresenceColors(path), GetFinderTags(path));
 
     /// <summary>Whether an Explorer file or folder should remain visible under the active Finder tag filter.</summary>
     private bool MatchesExplorerTagFilter(string path, bool isFolder)

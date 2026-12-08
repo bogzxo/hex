@@ -1,5 +1,7 @@
+using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using System.Text;
 
 namespace Hex.Core.Photos;
 
@@ -61,6 +63,8 @@ internal static unsafe partial class PhotoWic
 
         uint width, height;
         Check(((delegate* unmanaged[Stdcall]<nint, uint*, uint*, int>)Slot(frame, SOURCE_SIZE))(frame, &width, &height), "reading its size");
+        if (width == 0 || height == 0 || width > int.MaxValue || height > int.MaxValue)
+            throw new IOException("It's too big to hold in memory at once.");
         var facts = Facts(path, frame, (int)width, (int)height, (int)frames);
 
         // What it's decoded at, as stored (the turn comes last)
@@ -196,9 +200,17 @@ internal static unsafe partial class PhotoWic
             return null;
 
         token.ThrowIfCancellationRequested();
-        uint stride = (width * (uint)bytesPerPixel + 3) & ~3u;
-        uint size = stride * height;
-        byte[] pixels = GC.AllocateUninitializedArray<byte>((int)size);
+        if (width == 0 || height == 0)
+            return null;
+        long strideLong = ((long)width * bytesPerPixel + 3) & ~3L;
+        if (strideLong > uint.MaxValue || height > long.MaxValue / strideLong)
+            return null;
+        long sizeLong = strideLong * height;
+        if (sizeLong <= 0 || sizeLong > PhotoPixels.MAX_PIXEL_BYTES || sizeLong > uint.MaxValue)
+            return null;
+        uint stride = (uint)strideLong;
+        uint size = (uint)sizeLong;
+        byte[] pixels = GC.AllocateUninitializedArray<byte>((int)sizeLong);
         nint bitmap;
         fixed (byte* buffer = pixels)
         {
@@ -241,8 +253,33 @@ internal static unsafe partial class PhotoWic
             if (((delegate* unmanaged[Stdcall]<nint, uint, nint*, uint*, int>)Slot(frame, FRAME_COLOR_CONTEXTS))(frame, count, list, &count) < 0 || count == 0)
                 return source;
 
-        nint profile = contexts[0];
-        if (IsSrgb(profile))
+        nint profile = 0;
+        nint exifFallback = 0;
+        for (int i = 0; i < count; i++)
+        {
+            nint context = contexts[i];
+            int type;
+            if (((delegate* unmanaged[Stdcall]<nint, int*, int>)Slot(context, CONTEXT_TYPE))(context, &type) < 0)
+                continue;
+            if (type == COLOR_CONTEXT_PROFILE)
+            {
+                if (HasProfileBytes(context))
+                {
+                    profile = context;
+                    break;
+                }
+            }
+            else if (type == COLOR_CONTEXT_EXIF && exifFallback == 0)
+            {
+                uint space;
+                if (((delegate* unmanaged[Stdcall]<nint, uint*, int>)Slot(context, CONTEXT_EXIF))(context, &space) >= 0 && space == 2)
+                    exifFallback = context;
+            }
+        }
+
+        if (profile == 0)
+            profile = exifFallback;
+        if (profile == 0 || IsSrgb(profile))
             return source;
 
         nint srgb;
@@ -280,6 +317,13 @@ internal static unsafe partial class PhotoWic
             : transform;
     }
 
+    private static bool HasProfileBytes(nint context)
+    {
+        uint size;
+        return ((delegate* unmanaged[Stdcall]<nint, uint, byte*, uint*, int>)Slot(context, CONTEXT_PROFILE_BYTES))(context, 0, null, &size) >= 0
+            && size > 0 && size <= 4 * 1024 * 1024;
+    }
+
     /// <summary>Whether a colour context is sRGB already: EXIF's colour space 1, or an ICC profile that says so in its description.</summary>
     private static bool IsSrgb(nint context)
     {
@@ -306,9 +350,124 @@ internal static unsafe partial class PhotoWic
         return SaysSrgb(bytes);
     }
 
-    /// <summary>Whether an ICC profile's bytes name sRGB, in a v2 profile's ASCII description or a v4 one's UTF-16.</summary>
-    internal static bool SaysSrgb(ReadOnlySpan<byte> profile) =>
-        profile.IndexOf("sRGB"u8) >= 0 || profile.IndexOf("\0s\0R\0G\0B"u8) >= 0;
+    /// <summary>Whether an ICC profile's bytes name sRGB, in a v2 profile's ASCII description or a v4 one's UTF-16, excluding wide-gamut or linear variants.</summary>
+    internal static bool SaysSrgb(ReadOnlySpan<byte> profile)
+    {
+        // Full ICC profile: verify RGB color space and inspect only its actual 'desc' tag.
+        if (profile.Length >= 132 && profile[36..40].SequenceEqual("acsp"u8))
+        {
+            if (!profile[16..20].SequenceEqual("RGB "u8))
+                return false;
+            return TryReadIccDescription(profile, out string? desc) && IsSrgbDescription(desc);
+        }
+
+        // Raw description span (e.g. unit tests or standalone 'desc' chunks).
+        if (profile.IndexOf("\0s\0R\0G\0B"u8) is int utf16At && utf16At >= 0)
+        {
+            int start = utf16At & 1;
+            int byteLen = (profile.Length - start) & ~1;
+            if (byteLen > 0)
+            {
+                string decoded = Encoding.BigEndianUnicode.GetString(profile.Slice(start, byteLen));
+                if (IsSrgbDescription(decoded))
+                    return true;
+            }
+        }
+
+        if (profile.IndexOf("sRGB"u8) >= 0)
+            return IsSrgbDescription(Encoding.ASCII.GetString(profile));
+
+        return false;
+    }
+
+    private static bool TryReadIccDescription(ReadOnlySpan<byte> profile, out string description)
+    {
+        description = string.Empty;
+        uint tagCount = BinaryPrimitives.ReadUInt32BigEndian(profile[128..132]);
+        uint maxTags = (uint)((profile.Length - 132) / 12);
+        if (tagCount > maxTags)
+            tagCount = maxTags;
+
+        for (int i = 0; i < (int)tagCount; i++)
+        {
+            int entry = 132 + i * 12;
+            if (!profile.Slice(entry, 4).SequenceEqual("desc"u8))
+                continue;
+
+            uint offset = BinaryPrimitives.ReadUInt32BigEndian(profile.Slice(entry + 4, 4));
+            uint size = BinaryPrimitives.ReadUInt32BigEndian(profile.Slice(entry + 8, 4));
+            if (size < 12 || (long)offset + size > profile.Length)
+                return false;
+
+            ReadOnlySpan<byte> tag = profile.Slice((int)offset, (int)size);
+            if (tag[..4].SequenceEqual("desc"u8))
+            {
+                uint asciiLen = BinaryPrimitives.ReadUInt32BigEndian(tag[8..12]);
+                if (asciiLen == 0 || 12L + asciiLen > tag.Length)
+                    return false;
+                description = Encoding.ASCII.GetString(tag.Slice(12, (int)asciiLen)).TrimEnd('\0', ' ');
+                return description.Length > 0;
+            }
+
+            if (tag[..4].SequenceEqual("mluc"u8) && tag.Length >= 28)
+            {
+                uint recordCount = BinaryPrimitives.ReadUInt32BigEndian(tag[8..12]);
+                uint recordSize = BinaryPrimitives.ReadUInt32BigEndian(tag[12..16]);
+                if (recordCount < 1 || recordSize < 12 || 16L + recordSize > tag.Length)
+                    return false;
+                uint strLen = BinaryPrimitives.ReadUInt32BigEndian(tag[20..24]);
+                uint strOffset = BinaryPrimitives.ReadUInt32BigEndian(tag[24..28]);
+                if (strLen == 0 || (long)strOffset + strLen > tag.Length)
+                    return false;
+                description = Encoding.BigEndianUnicode.GetString(tag.Slice((int)strOffset, (int)strLen)).TrimEnd('\0', ' ');
+                return description.Length > 0;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsSrgbDescription(string description)
+    {
+        if (string.IsNullOrWhiteSpace(description))
+            return false;
+
+        int at = description.IndexOf("sRGB", StringComparison.OrdinalIgnoreCase);
+        if (at < 0)
+            return false;
+        if (at > 0 && char.IsLetter(description[at - 1]))
+            return false;
+
+        foreach (string disqualifier in (ReadOnlySpan<string>)
+        [
+            "display p3", "dci-p3", "dci p3", "adobe", "prophoto", "rec2020", "rec.2020",
+            "bt2020", "bt.2020", "rec709", "rec.709", "bt709", "bt.709", "wide", "romm",
+            "aces", "cmyk", "linear", "g10", "gamma 1", "gamma=1", "gamma1",
+            "pq", "hlg", "st2084", "2084", "scrgb", "extended", "not srgb", "non-srgb",
+            "from srgb", "to srgb"
+        ])
+        {
+            if (description.Contains(disqualifier, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+
+        return !ContainsWord(description, "p3");
+    }
+
+    private static bool ContainsWord(string text, string word)
+    {
+        int index = 0;
+        while ((index = text.IndexOf(word, index, StringComparison.OrdinalIgnoreCase)) >= 0)
+        {
+            bool leftOk = index == 0 || !char.IsLetterOrDigit(text[index - 1]);
+            int after = index + word.Length;
+            bool rightOk = after >= text.Length || !char.IsLetterOrDigit(text[after]);
+            if (leftOk && rightOk)
+                return true;
+            index = after;
+        }
+        return false;
+    }
 
     private static nint Convert(nint source, Guid format, Chain chain)
     {
@@ -336,13 +495,15 @@ internal static unsafe partial class PhotoWic
 
     private static PhotoPixels Copy(nint source, uint width, uint height)
     {
-        long bytes = (long)width * height * 4;
-        if (bytes > int.MaxValue)
+        if (width == 0 || height == 0 || width > int.MaxValue || height > int.MaxValue
+            || !PhotoPixels.TryCheckedByteSize((int)width, (int)height, 4, PhotoPixels.MAX_PIXEL_BYTES, out long stride, out long bytes)
+            || stride > uint.MaxValue || bytes > uint.MaxValue)
             throw new IOException("It's too big to hold in memory at once.");
+
         byte[] pixels = GC.AllocateUninitializedArray<byte>((int)bytes);
         fixed (byte* buffer = pixels)
             Check(((delegate* unmanaged[Stdcall]<nint, void*, uint, uint, byte*, int>)Slot(source, SOURCE_COPY_PIXELS))(
-                source, null, width * 4, (uint)bytes, buffer), "decoding it");
+                source, null, (uint)stride, (uint)bytes, buffer), "decoding it");
         return new PhotoPixels((int)width, (int)height, pixels);
     }
 

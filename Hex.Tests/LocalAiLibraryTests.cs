@@ -89,7 +89,10 @@ public sealed class LocalAiLibraryTests : IDisposable
         library.RefreshNow();
         string id = LocalModelLibrary.FileId(path);
         Assert.StartsWith("file:", id);
-        Assert.Equal(id, id.ToLowerInvariant());
+        if (Horizon.Core.Platform.PlatformPaths.Comparison == StringComparison.OrdinalIgnoreCase)
+            Assert.Equal(id, id.ToLowerInvariant());
+        else
+            Assert.Equal("file:" + Path.GetFullPath(path), id);
         Assert.NotNull(library.Find(id));
         Assert.NotNull(library.Find(id.ToUpperInvariant().Replace("FILE:", "file:")));
         Assert.Null(library.Find("file:nothing"));

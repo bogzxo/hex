@@ -3,6 +3,7 @@ using System.Threading.Channels;
 
 using Hex.Core;
 using Hex.Dawn;
+using Hex.Module.Link;
 
 using Horizon.Engine;
 using Horizon.Platform;
@@ -163,9 +164,9 @@ public sealed class LinkPairingBiometricsTests
             Assert.True(hosted.Paired, hosted.Reason);
             Assert.Equal(peerAsk.Ended, joined.DecisionToken);
             Assert.Equal(fixture.Ask.Ended, hosted.DecisionToken);
-            Assert.True(DawnScene.CloseLinkPairingAfterPeerDecision(fixture.Dialog, fixture.Ask, hosted));
+            Assert.True(LinkController.CloseLinkPairingAfterPeerDecision(fixture.Dialog, fixture.Ask, hosted));
             Assert.False(fixture.Dialog.IsOpen);
-            Assert.StartsWith("Paired with Peer", DawnScene.LinkPairResultNotice(hosted, "Peer"));
+            Assert.StartsWith("Paired with Peer", LinkController.LinkPairResultNotice(hosted, "Peer"));
 
             using HexLinkConnection connection = Assert.IsType<HexLinkConnection>(joined.Connection);
             HexLinkConnection accepted = await host.Accepted.Task.WaitAsync(limit.Token);
@@ -194,15 +195,15 @@ public sealed class LinkPairingBiometricsTests
 
         var result = HexLinkPairResult.Failed(reason, fixture.Ask.Other, fixture.Ask.Code);
         previous.Cancel();
-        Assert.False(DawnScene.CloseLinkPairingAfterPeerDecision(fixture.Dialog, fixture.Ask,
+        Assert.False(LinkController.CloseLinkPairingAfterPeerDecision(fixture.Dialog, fixture.Ask,
             result with { DecisionToken = previous.Token }));
         Assert.True(fixture.Dialog.IsOpen);
 
         ended.Cancel();
-        Assert.True(DawnScene.CloseLinkPairingAfterPeerDecision(fixture.Dialog, fixture.Ask,
+        Assert.True(LinkController.CloseLinkPairingAfterPeerDecision(fixture.Dialog, fixture.Ask,
             result with { DecisionToken = ended.Token }));
         Assert.False(fixture.Dialog.IsOpen);
-        Assert.Contains(message, DawnScene.LinkPairResultNotice(result, "Peer"));
+        Assert.Contains(message, LinkController.LinkPairResultNotice(result, "Peer"));
     }
 
     private sealed class Pairing
@@ -215,7 +216,7 @@ public sealed class LinkPairingBiometricsTests
             var compositor = new UICompositor(new Camera2D(new Vector2(800, 600)));
             Dialog = UIDialog.Show(compositor.CreateModule(), "Pair", "", new DialogChoice("Pair"), new DialogChoice("Cancel"));
             Waiting = Dialog.Body.Add(new Label { Visible = false });
-            DawnScene.WireLinkPairingApproval(Dialog, Waiting, Ask, () => Rights, () => enabled, Biometrics,
+            LinkController.WireLinkPairingApproval(Dialog, Waiting, Ask, () => Rights, () => enabled, Biometrics,
                 action => posted.Writer.TryWrite(action), (granted, _) => Granted = granted);
         }
 

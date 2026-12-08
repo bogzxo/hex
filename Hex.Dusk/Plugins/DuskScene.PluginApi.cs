@@ -65,13 +65,11 @@ internal sealed partial class DuskScene : ITerminalHostUi
 
     void ITerminalHostUi.AskText(string title, string message, string initial, Action<string> answered)
     {
-        UIDialog dialog = UIDialog.Show(chrome, title, message, new DialogChoice(HexText.Get("dusk_plugins.ok")), new DialogChoice(HexText.Get("keys.leave_it")));
-        var box = dialog.Body.Add(new TextBox { Text = initial, Size = new Vector2(360, 30), TextScale = 0.14f });
-        dialog.Buttons[0].OnPressed = () =>
-        {
-            dialog.Close();
-            answered(box.Text);
-        };
+        TextBox box = null!;
+        UIDialog dialog = UIDialog.Show(chrome, title, message,
+            new DialogChoice(HexText.Get("dusk_plugins.ok"), () => answered(box.Text)),
+            new DialogChoice(HexText.Get("keys.leave_it")));
+        box = dialog.Body.Add(new TextBox { Text = initial, Size = new Vector2(360, 30), TextScale = 0.14f });
         box.OnSubmitted = text =>
         {
             dialog.Close();

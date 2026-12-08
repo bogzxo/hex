@@ -43,7 +43,7 @@ internal sealed partial class HexSettings
     public const string LANGUAGE_OVERRIDES = "language_overrides";
 
     /// <summary>The language each file was set to by hand, by its full path, the folder's.</summary>
-    public readonly Dictionary<string, string> LanguageOverrides = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> LanguageOverrides = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>How many times <see cref="LanguageOverrides"/> changed, for whoever applies them to know to look again.</summary>
     public int LanguageOverridesChanged { get; private set; }
@@ -114,7 +114,7 @@ internal sealed partial class HexSettings
     // A setting the folder sets is written to the user's file from here, and goes back to this when the folder lets go
     private Dictionary<string, IRuntimeValue> userValues = new(StringComparer.Ordinal);
 
-    private readonly Dictionary<string, IRuntimeValue> workspaceValues = new(StringComparer.Ordinal);
+    private Dictionary<string, IRuntimeValue> workspaceValues = new(StringComparer.Ordinal);
 
     /// <summary>The workspace settings file, null while no folder is open. It needn't exist.</summary>
     public string? WorkspacePath { get; private set; }
@@ -160,7 +160,7 @@ internal sealed partial class HexSettings
 
     /// <summary>A setting's user value, whatever the workspace says, the default value when the user never changed it.</summary>
     public IRuntimeValue? UserValue(string key) =>
-        IsOverridden(key) ? userValues.GetValueOrDefault(key) ?? Usual.GetValueOrDefault(key) : EditorValues().GetValueOrDefault(key);
+        IsOverridden(key) ? userValues.GetValueOrDefault(key) ?? Usual.GetValueOrDefault(key) : ValueOf(key);
 
     /// <summary>
     /// The user value of a setting the workspace overrides, kept for the user settings while the workspace value stays in
@@ -280,10 +280,14 @@ internal sealed partial class HexSettings
 
     private Dictionary<string, HIDLObject>? workspaceWritesPending;
     private long workspaceRetryAt;
+    private int workspaceRetryFailures;
+    private const int MAX_WORKSPACE_RETRIES = 8;
+    private const int MAX_RETRY_BACKOFF_SECONDS = 60;
 
     private void RememberWorkspaceWrite(string path, HIDLObject editor)
     {
         (workspaceWritesPending ??= new(PlatformPaths.Comparer))[path] = editor;
+        workspaceRetryFailures = 0;
         workspaceRetryAt = System.Environment.TickCount64 + 1000;
     }
 
@@ -296,12 +300,20 @@ internal sealed partial class HexSettings
 
     internal bool WorkspaceWritePending(string path) => workspaceWritesPending?.ContainsKey(path) == true;
 
-    internal void ForgetWorkspaceWrite(string path) => workspaceWritesPending?.Remove(path);
+    internal void ForgetWorkspaceWrite(string path)
+    {
+        if (workspaceWritesPending?.Remove(path) == true && workspaceWritesPending.Count == 0)
+        {
+            workspaceRetryFailures = 0;
+            workspaceRetryAt = 0;
+        }
+    }
 
     internal void KeepWorkspaceWritesFrom(HexSettings previous)
     {
         workspaceWritesPending = previous.workspaceWritesPending;
         workspaceRetryAt = previous.workspaceRetryAt;
+        workspaceRetryFailures = previous.workspaceRetryFailures;
     }
 
     internal (bool CurrentSaved, double? RetryIn) RetryWorkspaceWrites(bool force = false)
@@ -328,8 +340,24 @@ internal sealed partial class HexSettings
             }
         }
 
-        workspaceRetryAt = System.Environment.TickCount64 + 1000;
-        return (currentSaved, pending.Count > 0 ? 1.0 : null);
+        if (pending.Count == 0)
+        {
+            workspaceRetryFailures = 0;
+            workspaceRetryAt = 0;
+            return (currentSaved, null);
+        }
+
+        workspaceRetryFailures++;
+        if (workspaceRetryFailures >= MAX_WORKSPACE_RETRIES)
+        {
+            pending.Clear();
+            workspaceRetryAt = 0;
+            return (currentSaved, null);
+        }
+
+        int delaySeconds = Math.Min(MAX_RETRY_BACKOFF_SECONDS, 1 << Math.Min(workspaceRetryFailures - 1, 6));
+        workspaceRetryAt = System.Environment.TickCount64 + delaySeconds * 1000L;
+        return (currentSaved, (double)delaySeconds);
     }
 
     /// <summary>A copy of the settings as they are now, to tell what changed once a folder's are read.</summary>
@@ -340,6 +368,26 @@ internal sealed partial class HexSettings
             copy.moduleFlags = new(moduleFlags, StringComparer.OrdinalIgnoreCase);
         if (moduleValues is not null)
             copy.moduleValues = new(moduleValues, StringComparer.Ordinal);
+        copy.workspaceValues = new(workspaceValues, StringComparer.Ordinal);
+        copy.userValues = new(userValues, StringComparer.Ordinal);
+        copy.LanguageOverrides = new(LanguageOverrides, StringComparer.OrdinalIgnoreCase);
+        copy.ExceptionBreakpoints = new(ExceptionBreakpoints, StringComparer.Ordinal);
+        copy.ServerSettings = new(ServerSettings.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, json) in ServerSettings)
+            copy.ServerSettings[name] = (System.Text.Json.Nodes.JsonObject)json.DeepClone();
+        copy.FileAssociations = new(FileAssociations, StringComparer.OrdinalIgnoreCase);
+        copy.AddedServers = [.. AddedServers];
+        copy.DisabledExtensions = new(DisabledExtensions, StringComparer.OrdinalIgnoreCase);
+        copy.ExtensionSources = [.. ExtensionSources];
+        copy.CatalogExtensions = new(CatalogExtensions, StringComparer.OrdinalIgnoreCase);
+        copy.ServerPaths = new(ServerPaths, StringComparer.OrdinalIgnoreCase);
+        copy.ServerLatest = new(ServerLatest, StringComparer.OrdinalIgnoreCase);
+        copy.ServerSkipped = new(ServerSkipped, StringComparer.OrdinalIgnoreCase);
+        copy.ExtensionSettings = new(ExtensionSettings.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (id, inner) in ExtensionSettings)
+            copy.ExtensionSettings[id] = new(inner, StringComparer.OrdinalIgnoreCase);
+        copy.workspaceWritesPending = null;
+        copy.excludeCache = null;
         return copy;
     }
 }

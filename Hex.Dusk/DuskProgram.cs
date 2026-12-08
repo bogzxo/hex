@@ -73,60 +73,73 @@ public static class DuskProgram
         if (OperatingSystem.IsWindows() && !selfTest)
             ListenForConsoles(handoff);
 
-        // A folder that was named is meant from where Dusk was started, the rest (its skin, fonts, plugins) is next to it
-        string startIn = ValueOf(args, ARGUMENT_CWD) is { } named ? Path.GetFullPath(named) : Directory.GetCurrentDirectory();
-        Directory.SetCurrentDirectory(Hex.Core.HexHost.ProgramFolder);
-
-        // The self test keeps a home of its own, made new every run, so it never reads or writes whoever's settings,
-        // keys, plugins, history or tabs, and can write those files itself to see them taken in
-        if (selfTest)
+        try
         {
-            string home = Path.Combine(Path.GetTempPath(), "dusk-selftest-home");
-            if (Directory.Exists(home))
-                Directory.Delete(home, recursive: true);
-            Directory.CreateDirectory(home);
-            Environment.SetEnvironmentVariable("DUSK_HOME", home);
-            Environment.SetEnvironmentVariable("DUSK_HEX", "none");
+            // A folder that was named is meant from where Dusk was started, the rest (its skin, fonts, plugins) is next to it
+            string startIn = ValueOf(args, ARGUMENT_CWD) is { } named ? Path.GetFullPath(named) : Directory.GetCurrentDirectory();
+            Directory.SetCurrentDirectory(Hex.Core.HexHost.ProgramFolder);
+
+            // The self test keeps a home of its own, made new every run, so it never reads or writes whoever's settings,
+            // keys, plugins, history or tabs, and can write those files itself to see them taken in
+            if (selfTest)
+            {
+                string home = Path.Combine(Path.GetTempPath(), "dusk-selftest-home");
+                if (Directory.Exists(home))
+                    Directory.Delete(home, recursive: true);
+                Directory.CreateDirectory(home);
+                Environment.SetEnvironmentVariable("DUSK_HOME", home);
+                Environment.SetEnvironmentVariable("DUSK_HEX", "none");
+            }
+
+            // The drop down, for a key of the desktop's, said to the Dusk that's running
+            if (!selfTest && args.Contains(ARGUMENT_TOGGLE) && Hex.Shell.HexInstance.Tell(Hex.Shell.HexMode.Dusk, "toggle"))
+                return;
+
+            // A Dusk running already takes it as a tab of its own, and this one leaves
+            // The command line last, it's the one part that can have a bar in it
+            string? run = ValueOf(args, ARGUMENT_RUN) ?? command;
+            if (!selfTest && !handoff && !args.Contains(ARGUMENT_WINDOW)
+                && Hex.Shell.HexInstance.Tell(Hex.Shell.HexMode.Dusk, $"tab|{startIn}|{ValueOf(args, ARGUMENT_PROFILE) ?? string.Empty}|{run ?? string.Empty}"))
+                return;
+
+            var options = new DuskOptions(
+                SelfTest: selfTest,
+                Exit: args.Contains(ARGUMENT_EXIT),
+                Watch: args.Contains(ARGUMENT_WATCH),
+                Profile: ValueOf(args, ARGUMENT_PROFILE),
+                StartIn: startIn,
+                Scale: float.TryParse(ValueOf(args, ARGUMENT_SCALE), CultureInfo.InvariantCulture, out float scale) ? scale : null,
+                Suites: ValuesOf(args, ARGUMENT_SELF_TEST),
+                App: args.Contains(ARGUMENT_APP),
+                RealKeys: args.Contains(ARGUMENT_REAL_KEYS),
+                Run: run,
+                Handoff: handoff);
+
+            Vector2? size = ParseSize(ValueOf(args, ARGUMENT_SIZE));
+
+            bool fast = selfTest && !options.Watch;
+            var window = new HexAppWindow(selfTest, selfTest && !options.App ? RunMode.Game : RunMode.Application,
+                size, FastFrames: fast, FastUpdates: fast);
+            HexAppHost.RunWindow(App, window, () =>
+            {
+                var scene = new DuskScene(options);
+                // The editor in the same window, Ctrl+Alt+Shift+D, when Hex.exe says how to make it, never in a self test.
+                if (!selfTest && Other is { } other)
+                    HexModes.Host(HexMode.Dusk, scene, (mode, folder) => mode == HexMode.Dusk ? scene : other(folder));
+                return scene;
+            }, configure: _ => Horizon.UI.Components.TerminalSettings.MatchThemeByDefault = !selfTest,
+                stopped: () =>
+                {
+                    HexModes.Shutdown();
+                    if (OperatingSystem.IsWindows() && !selfTest)
+                        StopListeningForConsoles();
+                });
         }
-
-        // The drop down, for a key of the desktop's, said to the Dusk that's running
-        if (!selfTest && args.Contains(ARGUMENT_TOGGLE) && Hex.Shell.HexInstance.Tell(Hex.Shell.HexMode.Dusk, "toggle"))
-            return;
-
-        // A Dusk running already takes it as a tab of its own, and this one leaves
-        // The command line last, it's the one part that can have a bar in it
-        string? run = ValueOf(args, ARGUMENT_RUN) ?? command;
-        if (!selfTest && !handoff && !args.Contains(ARGUMENT_WINDOW)
-            && Hex.Shell.HexInstance.Tell(Hex.Shell.HexMode.Dusk, $"tab|{startIn}|{ValueOf(args, ARGUMENT_PROFILE) ?? string.Empty}|{run ?? string.Empty}"))
-            return;
-
-        var options = new DuskOptions(
-            SelfTest: selfTest,
-            Exit: args.Contains(ARGUMENT_EXIT),
-            Watch: args.Contains(ARGUMENT_WATCH),
-            Profile: ValueOf(args, ARGUMENT_PROFILE),
-            StartIn: startIn,
-            Scale: float.TryParse(ValueOf(args, ARGUMENT_SCALE), CultureInfo.InvariantCulture, out float scale) ? scale : null,
-            Suites: ValuesOf(args, ARGUMENT_SELF_TEST),
-            App: args.Contains(ARGUMENT_APP),
-            RealKeys: args.Contains(ARGUMENT_REAL_KEYS),
-            Run: run,
-            Handoff: handoff);
-
-        Vector2? size = ParseSize(ValueOf(args, ARGUMENT_SIZE));
-
-        bool fast = selfTest && !options.Watch;
-        var window = new HexAppWindow(selfTest, selfTest && !options.App ? RunMode.Game : RunMode.Application,
-            size, FastFrames: fast, FastUpdates: fast);
-        HexAppHost.RunWindow(App, window, () =>
+        finally
         {
-            var scene = new DuskScene(options);
-            // The editor in the same window, Ctrl+Alt+Shift+D, when Hex.exe says how to make it, never in a self test.
-            if (!selfTest && Other is { } other)
-                HexModes.Host(HexMode.Dusk, scene, (mode, folder) => mode == HexMode.Dusk ? scene : other(folder));
-            return scene;
-        }, configure: _ => Horizon.UI.Components.TerminalSettings.MatchThemeByDefault = !selfTest,
-            stopped: HexModes.Shutdown);
+            if (OperatingSystem.IsWindows() && !selfTest)
+                StopListeningForConsoles();
+        }
     }
 
     // Paths before the first option are file drops. Dusk uses the first folder as its working directory.
@@ -169,6 +182,8 @@ public static class DuskProgram
             StartIn: folder is not null && Directory.Exists(folder) ? Path.GetFullPath(folder) : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
             Scale: null));
 
+    private static Action<bool>? defaultTerminalSwitched;
+
     /// <summary>
     /// Takes the consoles Windows passes on (DuskHandoff), when Dusk is the default terminal or Windows started this Dusk
     /// for one, and starts or stops taking them as the settings switch it.
@@ -179,13 +194,27 @@ public static class DuskProgram
         if (handoff || HexDefaultTerminal.Installed)
             DuskHandoff.Listen();
 
-        DefaultTerminalSource.Switched += on =>
+        defaultTerminalSwitched ??= on =>
         {
             if (on)
                 DuskHandoff.Listen();
             else
                 DuskHandoff.Stop();
         };
+        DefaultTerminalSource.Switched -= defaultTerminalSwitched;
+        DefaultTerminalSource.Switched += defaultTerminalSwitched;
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void StopListeningForConsoles()
+    {
+        if (defaultTerminalSwitched is not null)
+        {
+            DefaultTerminalSource.Switched -= defaultTerminalSwitched;
+            defaultTerminalSwitched = null;
+        }
+        DuskHandoff.Stop();
+        DuskHandoff.Drain();
     }
 
     // A word of a command put back together, quoted when it has a space in it

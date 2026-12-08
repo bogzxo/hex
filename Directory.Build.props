@@ -6,9 +6,12 @@
     and keeps its own version, hence going by the project's name.
   -->
   <PropertyGroup Condition="$(MSBuildProjectName.StartsWith('Hex'))">
-    <Version>3.7.6</Version>
+    <Version>4.0.0</Version>
     <!-- What this release is called, said after the number wherever a person reads it (2.8.0 thickboy), empty for none -->
-    <VersionName>Dexamphetamine</VersionName>
+    <VersionName>Adderall</VersionName>
+  </PropertyGroup>
+  <PropertyGroup>
+    <HexModulesRoot Condition="'$(HexModulesRoot)' == ''">$(MSBuildThisFileDirectory)Hex.Modules\</HexModulesRoot>
   </PropertyGroup>
   <ItemGroup Condition="$(MSBuildProjectName.StartsWith('Hex')) and '$(VersionName)' != ''">
     <AssemblyMetadata Include="VersionName" Value="$(VersionName)" />

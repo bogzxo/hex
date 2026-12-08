@@ -18,6 +18,7 @@ internal sealed partial class HexDebugging
             external.Dispose();
             debugging = null;
         }
+        CleanupOwnedDebugProcess(terminate: true);
     }
 
     private void AttachToProcess()
@@ -27,10 +28,11 @@ internal sealed partial class HexDebugging
         int generation = debugBuildGeneration;
         object workspace = context.Workspace.WatchExpressions;
         bool Current() => choice == attachChoice && generation == debugBuildGeneration && !Debugging && ReferenceEquals(workspace, context.Workspace.WatchExpressions);
+        IReadOnlyList<string> roots = context.Workspace.Roots;
         _ = Task.Run(() =>
         {
             IReadOnlyList<HexDebugProcess> processes;
-            try { processes = HexDebugProcess.List(); }
+            try { processes = HexDebugProcess.List(roots); }
             catch (Exception) { processes = []; }
             debugWork.Enqueue(() =>
             {
@@ -44,7 +46,7 @@ internal sealed partial class HexDebugging
                             context.Strings.Said("debugging.attach_action"), string.Empty, text =>
                             {
                                 if (!Current()) return;
-                                if (int.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int id) && HexDebugProcess.Find(id) is {} process)
+                                if (int.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int id) && HexDebugProcess.Find(id, roots) is {} process)
                                     AttachProcess(process);
                                 else context.Notices.Say(context.Strings.Said("debugging.attach_gone"), error: true);
                             });
@@ -57,31 +59,82 @@ internal sealed partial class HexDebugging
         });
     }
 
-    private void AttachProcess(HexDebugProcess process)
+    /// <summary>
+    /// Thread-safe entry point that marshals <see cref="AttachToProcessId"/> onto the debugger UI work queue
+    /// and wakes the UI loop so background callers (such as Horizon preview launches) can attach safely.
+    /// </summary>
+    internal void RequestAttachToProcessId(int processId, string label, bool terminateOnStop = false, Action<bool>? onDone = null)
     {
-        if (Debugging) return;
+        debugWork.Enqueue(() => AttachToProcessId(processId, label, terminateOnStop, onDone));
+        context.Wake();
+    }
+
+    /// <summary>
+    /// Programmatically attaches the .NET debugger (<c>netcoredbg</c>) to an already-running process ID, such as an
+    /// embedded Horizon game preview, with <paramref name="terminateOnStop"/> controlling detach vs kill behavior.
+    /// </summary>
+    internal void AttachToProcessId(int processId, string label, bool terminateOnStop = false, Action<bool>? onDone = null)
+    {
+        if (Debugging)
+        {
+            context.Notices.Say(context.Strings.Said("debugging.already_running"));
+            onDone?.Invoke(false);
+            return;
+        }
+        if (HexDebugProcess.Find(processId, context.Workspace.Roots) is not { } process)
+        {
+            context.Notices.Say(context.Strings.Said("debugging.attach_gone"), error: true);
+            onDone?.Invoke(false);
+            return;
+        }
+        string displayLabel = string.IsNullOrWhiteSpace(label) ? process.Label : label;
+        AttachProcessCore(process, displayLabel, terminateOnStop, onDone, () => AttachToProcessId(processId, label, terminateOnStop, onDone));
+    }
+
+    private void AttachProcess(HexDebugProcess process) =>
+        AttachProcessCore(process, process.Label, terminateOnStop: false, onDone: null, () => AttachProcess(process));
+
+    private void AttachProcessCore(HexDebugProcess process, string displayLabel, bool terminateOnStop, Action<bool>? onDone, Action retryAfterInstall)
+    {
+        if (Debugging)
+        {
+            onDone?.Invoke(false);
+            return;
+        }
         if (!process.IsCurrent())
         {
             context.Notices.Say(context.Strings.Said("debugging.attach_gone"), error: true);
+            onDone?.Invoke(false);
             return;
         }
         if (Netcoredbg() is not {} adapter)
         {
-            if (!InstallingFirst(() => AttachProcess(process))) context.Notices.Say(NoDebugger, error: true);
+            if (!InstallingFirst(retryAfterInstall))
+            {
+                context.Notices.Say(NoDebugger, error: true);
+                onDone?.Invoke(false);
+            }
             return;
         }
         attachChoice++;
         CancelDebugBuild();
+        ResetHotReloadDetachState();
         var attempt = new CancellationTokenSource();
         debugBuild = attempt;
         attachingProcess = true;
         building = true;
         restart = null;
-        debuggedProject = process.Label;
+        debuggedProject = displayLabel;
         conditionFailures.Clear();
         var breakpointsNow = BreakpointsNow();
-        context.Notices.Say(context.Strings.Said("debugging.attaching", ("process", process.Label)));
-        context.Panels.ShowSide(HexSide.Debug);
+        context.Notices.Say(context.Strings.Said("debugging.attaching", ("process", displayLabel)));
+        context.Panels.RefreshSide(HexSide.Debug);
+        int notified = 0;
+        Action<bool>? notifyOnce = onDone is null ? null : ok =>
+        {
+            if (Interlocked.Exchange(ref notified, 1) == 0)
+                onDone(ok);
+        };
         _ = Task.Run(async () =>
         {
             DebugSession? session = null;
@@ -89,17 +142,26 @@ internal sealed partial class HexDebugging
             {
                 attempt.Token.ThrowIfCancellationRequested();
                 if (!process.IsCurrent()) throw new InvalidOperationException(context.Strings.Said("debugging.attach_gone"));
-                session = DebugSession.Start(adapter, ["--interpreter=vscode"], terminateDebuggeeOnStop: false);
-                await StartUnder(session, process.Label, DebugSession.CORECLR,
-                    started => started.Attach(process.Id, breakpointsNow, expectedStartTime: process.Started), attempt.Token).WaitAsync(attempt.Token);
+                session = DebugSession.Start(adapter, ["--interpreter=vscode"], terminateDebuggeeOnStop: terminateOnStop);
+                await StartUnder(session, displayLabel, DebugSession.CORECLR,
+                    started => started.Attach(process.Id, breakpointsNow, expectedStartTime: process.Started), attempt.Token, notifyOnce).WaitAsync(attempt.Token);
             }
-            catch (OperationCanceledException) when (attempt.IsCancellationRequested) { }
+            catch (OperationCanceledException) when (attempt.IsCancellationRequested)
+            {
+                if (notifyOnce is not null)
+                    debugWork.Enqueue(() => notifyOnce(false));
+            }
             catch (Exception error)
             {
                 PostBuild(attempt.Token, () =>
                 {
                     building = false;
-                    context.Notices.Say(context.Strings.Said("debugging.attach_failed", ("why", error.Message)), error: true);
+                    attachingProcess = false;
+                    if (IsCoreClrPostApplyAttachBlocked(error.Message))
+                        context.Notices.Say("Cannot attach debugger after C# hot reload (CoreCLR 0x80131c69) — restart in Debug mode to re-enable breakpoints", error: true);
+                    else
+                        context.Notices.Say(context.Strings.Said("debugging.attach_failed", ("why", error.Message)), error: true);
+                    notifyOnce?.Invoke(false);
                 });
             }
             finally

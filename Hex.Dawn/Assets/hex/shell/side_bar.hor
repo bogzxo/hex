@@ -132,8 +132,8 @@ let move_up = compositor.button({
     lbl_scale: 0.14,
     animated: false,
     hover: "grow",
-    hover_amount: 0.1,
-    hover_time: 0.08,
+    hover_amount: 0.03,
+    hover_time: 0.12,
 });
 
 let move_down = compositor.button({
@@ -144,8 +144,8 @@ let move_down = compositor.button({
     lbl_scale: 0.14,
     animated: false,
     hover: "grow",
-    hover_amount: 0.1,
-    hover_time: 0.08,
+    hover_amount: 0.03,
+    hover_time: 0.12,
 });
 
 let move_out = compositor.button({
@@ -156,8 +156,8 @@ let move_out = compositor.button({
     lbl_scale: 0.14,
     animated: false,
     hover: "grow",
-    hover_amount: 0.1,
-    hover_time: 0.08,
+    hover_amount: 0.03,
+    hover_time: 0.12,
 });
 
 let move_in = compositor.button({
@@ -168,8 +168,8 @@ let move_in = compositor.button({
     lbl_scale: 0.14,
     animated: false,
     hover: "grow",
-    hover_amount: 0.1,
-    hover_time: 0.08,
+    hover_amount: 0.03,
+    hover_time: 0.12,
 });
 
 let duplicate = compositor.button({
@@ -180,8 +180,8 @@ let duplicate = compositor.button({
     lbl_scale: 0.14,
     animated: false,
     hover: "grow",
-    hover_amount: 0.1,
-    hover_time: 0.08,
+    hover_amount: 0.03,
+    hover_time: 0.12,
 });
 
 let remove = compositor.button({
@@ -192,8 +192,8 @@ let remove = compositor.button({
     lbl_scale: 0.14,
     animated: false,
     hover: "grow",
-    hover_amount: 0.1,
-    hover_time: 0.08,
+    hover_amount: 0.03,
+    hover_time: 0.12,
 });
 
 let tree_scroll = compositor.scroll({

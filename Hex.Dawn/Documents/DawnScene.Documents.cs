@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text;
 
 using Horizon.Engine;
 using Horizon.HIDL.Runtime;
@@ -32,8 +33,8 @@ internal sealed partial class DawnScene
         PrepareEditor(created);
 
         // Laid out as if the canvas were the screen it is made for, and kept inside of it
-        created.Module.Viewport = HexDesigner.DesignScreen;
-        created.Module.Clip = HexDesigner.DesignScreen;
+        created.Module.Viewport = HexDesignerDefaults.DesignScreen;
+        created.Module.Clip = HexDesignerDefaults.DesignScreen;
 
         // An empty layout that nobody has touched has nothing to save
         created.SavedCode = created.GenerateCode();
@@ -45,10 +46,14 @@ internal sealed partial class DawnScene
 
     private void Show(HexDocument shown)
     {
+        // Selecting or opening any document tab switches back to the editor while keeping the Horizon preview running in the background.
+        horizonPreview?.ShowPreview(false);
+
         // Whatever was being done to the layout that is put away is a step back in it, not in the next one
-        if (designer.recordPending && document is not null)
+        if (designer is { RecordPending: true } && document is not null)
             document.Record();
-        designer.recordPending = false;
+        if (designer is not null)
+            designer.RecordPending = false;
 
         HexDocument? was = document;
         document = shown;
@@ -78,7 +83,7 @@ internal sealed partial class DawnScene
             other.Module.Enabled = other == shown;
 
         nameBox.Text = shown.Name;
-        designer.MarkSelection();
+        designer?.MarkSelection();
         // The explorer of a workspace stays up the way it does in VS Code, the folder of files opened from goes
         // and only that, setting it false on any other view put the outline up over Source Control at every tab clicked
         if (browsing && explorer.workspace.IsEmpty)
@@ -147,9 +152,10 @@ internal sealed partial class DawnScene
         // One with nothing in it but bytes is asked about first, opened anyway it's what it says as text, its nothings
         // shown as the sign for one, and saved that way
         string source;
+        Encoding encoding;
         try
         {
-            source = File.ReadAllText(path);
+            (source, encoding) = ReadTextAndEncoding(path);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -162,7 +168,7 @@ internal sealed partial class DawnScene
             string name = Path.GetFileName(path);
             // Opening it is the one that can do harm, Enter and Escape both leave it
             UIDialog.Show(chrome, Said("documents.binary_title", ("name", name)), Said("documents.binary_body"),
-                new DialogChoice(Said("documents.open_anyway"), () => OpenText(path, source.Replace('\0', NOTHING_SHOWN)), Risky: true),
+                new DialogChoice(Said("documents.open_anyway"), () => OpenTextWithEncoding(path, source.Replace('\0', NOTHING_SHOWN), encoding), Risky: true),
                 new DialogChoice(Said("documents.leave_it"), left));
             return false;
         }
@@ -171,7 +177,16 @@ internal sealed partial class DawnScene
         if (FileKindFor(path, source) is { } kind)
             return kind.Open(path, source);
 
-        return OpenText(path, source);
+        return OpenTextWithEncoding(path, source, encoding);
+    }
+
+    private bool OpenTextWithEncoding(string path, string text, Encoding encoding)
+    {
+        if (!OpenText(path, text))
+            return false;
+        if (document.Path is not null && PlatformPaths.Same(document.Path, path))
+            document.DiskEncoding = encoding;
+        return true;
     }
 
     /// <summary>Opens a layout in the designer, the designer's way of opening its files (HexDesignerKind).</summary>
@@ -201,7 +216,7 @@ internal sealed partial class DawnScene
             documents.Remove(target);
 
             // It's open, but not as the layout it says it is, which is what whoever asked (the checks) is told
-            OpenText(path, source);
+            OpenTextWithEncoding(path, source, ReadEncodingOf(path));
             if (!documents.Contains(document))
                 Show(documents.Count > 0 ? documents[^1] : NewDocument());
             Say(Said("documents.layout_not_built", ("name", Path.GetFileName(path)), ("message", message)), error: true);
@@ -211,7 +226,7 @@ internal sealed partial class DawnScene
         Remember(path);
         extensions.Raise("on_open", new StringValue(Path.GetFullPath(path)));
         target.DiskText = source;
-        target.DiskEncoding = Hex.Core.DocumentFile.EncodingOf(path);
+        target.DiskEncoding = ReadEncodingOf(path);
         target.SavedCode = target.GenerateCode();
         target.CodeEdited = false;
         SetCode(target, target.SavedCode, fresh: true);
@@ -300,269 +315,6 @@ internal sealed partial class DawnScene
         });
     }
 
-    private void Save()
-    {
-        if (document.Merge is not null)
-        {
-            // A Link conflict is saved by saving it, any other merge by its own button
-            if (document.Merge.Session.LinkDevice is not null)
-                CompleteMergeEditor(document);
-            else
-                Say("Use Save merged file to write the result.");
-            return;
-        }
-        // A picture or a diff is looked at, there's nothing of Hex's in it to write
-        if (document.Picture is not null || document.DiffOf is not null || document.Editor.ReadOnly)
-            return;
-
-        // A file of code that has had #define layout typed into it is a layout the next time it is opened, which it is
-        // told before it is saved that way
-        if (document.IsText && document.Path is { } typed && !layoutWarned.Contains(typed)
-            && Horizon.HIDL.Preprocessing.HIDLPreprocessor.IsLayout(document.Editor.Text)
-            && !Horizon.HIDL.Preprocessing.HIDLPreprocessor.IsLayout(document.SavedCode))
-        {
-            HexDocument warned = document;
-            UIDialog.Show(chrome, Said("documents.layout_title"), LayoutWarning(Path.GetFileName(typed)),
-                new DialogChoice(Said("documents.save_it"), () =>
-                {
-                    layoutWarned.Add(typed);
-                    if (documents.Contains(warned))
-                    {
-                        Show(warned);
-                        Save();
-                    }
-                }),
-                new DialogChoice(Said("keys.leave_it")));
-            return;
-        }
-
-        // Back to where it came from, unless it has been given another name since. That is saving a copy
-        if (document.Path is { } known && Path.GetFileNameWithoutExtension(known) == document.Name)
-            SaveTo(known);
-        else if (document.Path is null && !options.SelfTest)
-            SaveAs();
-        else
-            SaveTo(Path.Combine(document.Path is { } copyOf ? Path.GetDirectoryName(Path.GetFullPath(copyOf))! : browseDirectory, document.Name + ".hor"));
-    }
-
-    /// <summary>
-    /// Ctrl+S, the file on screen formatted by its server first when format on save is on and it has one that formats,
-    /// then saved, VS Code's editor.formatOnSave. A file with no such server is saved straight away. The rest of saving
-    /// (Save All, closing, quitting) has to be done there and then and saves as it is.
-    /// </summary>
-    private void SaveFormatted()
-    {
-        HexDocument saving = document;
-        if (saving.Editor.ReadOnly) return;
-        if (!settings.FormatOnSave || !saving.IsText || saving.Path is null)
-        {
-            Save();
-            return;
-        }
-
-        bool asked = languages.FormatThen(saving, () =>
-        {
-            // The answer took a moment, by now another file may be on screen or this one closed
-            if (!documents.Contains(saving))
-                return;
-
-            HexDocument was = document;
-            if (was != saving)
-                Show(saving);
-            Save();
-            if (was != saving && documents.Contains(was))
-                Show(was);
-        });
-        if (!asked)
-            Save();
-    }
-
-    private void SaveAs()
-    {
-        if (document.Editor.ReadOnly) return;
-        // A file of code keeps its own name and kind, a layout is a .hor. A D file was offered as app.hor and saved so
-        HexDocument saved = document;
-        string? kind = saved.IsText && saved.Path is { } own && Path.GetExtension(own) is { Length: > 0 } extension ? extension : null;
-        string fileName = kind is not null ? Path.GetFileName(saved.Path!) : saved.Name + ".hor";
-        if (options.SelfTest)
-        {
-            SaveTo(Path.Combine(browseDirectory, fileName));
-            return;
-        }
-
-        string directory = saved.Path is { } known ? Path.GetDirectoryName(Path.GetFullPath(known))! : browseDirectory;
-        Task<string?> asked = kind is not null
-            ? HexDialogs.SaveFile(directory, fileName, [(Said("dialogs.files_of_kind", ("kind", kind)), "*" + kind)], DialogHost)
-            : HexDialogs.Save(directory, fileName, DialogHost);
-
-        Ask(asked, path =>
-        {
-            // The dialog was open for a while, the layout it was about may not be the one on screen any more
-            if (!documents.Contains(saved))
-                return;
-
-            Show(saved);
-
-            // A layout goes by the name of its file
-            saved.Name = Path.GetFileNameWithoutExtension(path);
-            nameBox.Text = saved.Name;
-            browseDirectory = Path.GetDirectoryName(Path.GetFullPath(path)) ?? browseDirectory;
-
-            SaveTo(path);
-        });
-    }
-
-    /// <summary>Helper to show a dialog of Windows and do something with the file that is picked in it, one at a time.</summary>
-    private void Ask(Task<string?> asked, Action<string> picked)
-    {
-        if (dialog is not null)
-        {
-            Say(Said("documents.dialog_open"), error: true);
-            return;
-        }
-
-        dialog = asked;
-        dialogPicked = picked;
-    }
-
-    private void UpdateDialog()
-    {
-        if (dialog is not { IsCompleted: true } answered)
-            return;
-
-        Action<string>? picked = dialogPicked;
-        dialog = null;
-        dialogPicked = null;
-
-        if (answered.IsFaulted)
-            Say(Said("documents.dialog_failed", ("message", answered.Exception?.InnerException?.Message ?? "")), error: true);
-        // A dialog that was cancelled picked nothing, its Result would throw
-        else if (answered.IsCompletedSuccessfully && answered.Result is { } path)
-            picked?.Invoke(path);
-    }
-
-    private void SaveTo(string path)
-    {
-        if (document.Editor.ReadOnly) return;
-        if (LinkLiveTrySave(document, path)) return;
-        // Saving the editor over itself with something broken would be the end of it, that is only ever saved as a copy
-        if (SameDirectory(path, EDITOR_LAYOUT))
-            path = Path.Combine(Path.GetFullPath(options.Workspace), document.Name + "_edited.hor");
-
-        // Something else wrote the file since Hex read it, that isn't written over without asking
-        if (!SafeToSave(path))
-            return;
-
-        try
-        {
-            // The code typed into a layout by hand goes into it first, what is saved is the layout. Code that doesn't
-            // build is saved as it was typed, what somebody typed never goes for a save
-            if (document.CodeEdited)
-                ApplyCode();
-
-            // A file of code tidied first, one step to undo, the auto save leaves it be (see DawnScene.Conveniences)
-            // A notebook's cells written into its JSON first, and the JSON left as Jupyter would write it
-            FlushNotebook(document);
-            if (document.IsText && !savingQuietly && !IsNotebook(document) && Tidied(document.Editor.Text) is { } tidy)
-                document.Editor.Document.Replace(tidy);
-
-            string written = document.CodeEdited ? document.Editor.Text : document.GenerateCode();
-            SayTurnedDown(document);
-
-            // Nothing changed since the file was read is the file as it is, the same bytes and not the text written out again
-            // (a mark at the start, line endings that are a mix of both)
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-            string onDisk = Hex.Core.DocumentFile.WithLineEndings(written, document.DiskText, document.CrLf, document.SavedCrLf);
-            if (Untouched(document, path, written))
-                onDisk = document.DiskText!;
-            else if (!Hex.Core.DocumentFile.Write(path, onDisk, document.DiskEncoding, () => SafeToSave(path)))
-                return;
-            UILayout.Forget(path);
-
-            document.Path = path;
-            document.DiskText = onDisk;
-            document.SavedCode = written;
-            document.SavedCrLf = document.CrLf;
-            codeEditing.ForgetVocabulary();
-            document.Modified = false;
-
-            // Its templates are looked for next to it, which may be somewhere else now
-            document.RefreshPreviews();
-            tabsDirty = treeDirty = true;
-            Remember(path);
-            WatchOpenFiles();
-            documentSaved?.Invoke(document);
-            DropSavedBackup(document);
-            extensions.Raise("on_save", new StringValue(Path.GetFullPath(path)));
-
-            Console.WriteLine($"[Hex] Saved '{path}'.");
-            if (!savingQuietly)
-                Say(Said("documents.saved", ("path", path)));
-            SavedEffects();
-        }
-        catch (Exception e)
-        {
-            Notify(Said("documents.save_failed", ("path", path), ("error", e.Message)), error: true, (Said("documents.save_as_button"), SaveAs));
-        }
-    }
-
-    private void Close()
-    {
-        if (document.Merge is not null)
-        {
-            CancelMergeEditor(document);
-            return;
-        }
-        // A scratchpad is saved or thrown out without asking
-        if (ClosedScratchpad())
-            return;
-
-        // The code on screen is the newest word on whether there is anything to lose
-        if (document.Modified || document.CodeEdited || document.GenerateCode() != document.SavedCode)
-        {
-            HexDocument closing = document;
-            UIDialog.ShowSheet(chrome, Said("documents.unsaved_title"), Said("documents.unsaved_text", ("name", closing.Name)),
-                new DialogChoice(Said("documents.save"), () =>
-                {
-                    Save();
-
-                    // Saved on the spot it can go. Waiting on a dialog of Windows it stays until that is answered
-                    if (document == closing && !document.Modified && document.GenerateCode() == document.SavedCode) CloseNow();
-                }),
-                new DialogChoice(Said("documents.dont_save"), () => { if (document == closing) CloseNow(); }, Risky: true),
-                new DialogChoice(Said("keys.leave_it")));
-            return;
-        }
-
-        CloseNow();
-    }
-
-    private void CloseNow()
-    {
-        RememberClosed(document);
-        stage.Highlighted = null;
-        stage.Highlights = [];
-
-        stage.RemoveModule(document.Module);
-        documents.Remove(document);
-        documentClosed?.Invoke(document);
-        ForgetExtensionViews(document);
-        DropBackup(document);
-        designer.recordPending = false;
-        ForgetClosed(document);
-
-        if (documents.Count > 0)
-        {
-            Show(documents[^1]);
-            return;
-        }
-
-        // The last tab gone is the welcome again, the same as Hex starting with nothing open, not a blank layout in the
-        // designer. Hex is a code editor before it's anything else
-        Show(NewDocument());
-        startedWith = document;
-    }
-
     /// <summary>
     /// Helper method to let go of a closed document everywhere it was remembered as the last one something was worked
     /// out for, then collect what it had once things settle. Any one of them kept the whole editor, its text, rows and
@@ -595,7 +347,9 @@ internal sealed partial class DawnScene
             definesOf = (null, new Dictionary<string, string>());
         lensFiles.Remove(gone);
         localisationFound.Remove(gone);
-        agentHintVersions.Remove(gone);
+        ForgetAgentHint(gone);
+        if (diskChangeCards.Remove(gone, out UINotification? diskCard) && !diskCard.Closed)
+            diskCard.Close();
 
         // Give the runtime a chance to reclaim closed documents without forcing compaction during the next edit.
         settleIn = 2.0f;
@@ -708,23 +462,26 @@ internal sealed partial class DawnScene
             copy.PaletteOnly = true;
         }
 
-        commands.Add("Edit/history", Said("documents.undo"), Undo, "Ctrl+Z", "discard", UIKeyUse.BoundWhileTyping).IsEnabled = () => !LayoutTools || document.CanUndo || designer.recordPending || designer.CanUndoText;
+        commands.Add("Edit/history", Said("documents.undo"), Undo, "Ctrl+Z", "discard", UIKeyUse.BoundWhileTyping).IsEnabled = () => InDawn && (!InDawnDesigner || document.CanUndo || designer is { RecordPending: true } || designer is { CanUndoText: true });
         MenuItem redo = commands.Add("Edit/history", Said("documents.redo"), Redo, RedoShortcut(OperatingSystem.IsMacOS()), "redo", UIKeyUse.BoundWhileTyping);
-        redo.IsEnabled = () => !LayoutTools || document.CanRedo || designer.CanRedoText;
+        redo.IsEnabled = () => InDawn && (!InDawnDesigner || document.CanRedo || designer is { CanRedoText: true });
 
         // The Mac's own key for it is shown and bound (Shift+Cmd+Z), Cmd+Y goes on working for those who have it in their fingers
         if (OperatingSystem.IsMacOS())
             commands.Bind(Key.Y, () => { if (commands.CanPick(redo)) Redo(); }, control: true, whileTyping: true);
 
-        // Ctrl+Tab goes through the files that are open, the way every editor does, with shift the other way
-        commands.Bind(Key.Tab, () => CycleDocuments(1), control: true, whileTyping: true, shift: false);
-        commands.Bind(Key.Tab, () => CycleDocuments(-1), control: true, whileTyping: true, shift: true);
+        // Ctrl+Tab goes through the files that are open in Dawn (not while in Agentic/Noon)
+        commands.Bind(Key.Tab, () => { if (InDawn) CycleDocuments(1); }, control: true, whileTyping: true, shift: false);
+        commands.Bind(Key.Tab, () => { if (InDawn) CycleDocuments(-1); }, control: true, whileTyping: true, shift: true);
     }
 
     /* Undoing, the view of an extension's own, the code's, or the layout's */
 
     private void Undo()
     {
+        if (!InDawn)
+            return;
+
         // The view of an extension undoes its own changes, if it takes the key
         if (ExtensionKey("undo"))
             return;
@@ -732,40 +489,43 @@ internal sealed partial class DawnScene
         // The editor of code undoes its own typing (it is handed the key as well), a file of code has no layout to undo
         if (compositor.Focus is CodeEditor)
             return;
-        if (!LayoutTools)
+        if (!InDawnDesigner)
         {
             code.Document.Undo();
             return;
         }
 
         // A text of the game's language written from the canvas is a step of its own, in its place among the layout's
-        if (designer.UndoText())
+        if (designer?.UndoText() == true)
             return;
 
         if (document.Undo())
-            designer.Restored("undone");
+            designer?.Restored("undone");
         else
             Say(Said("documents.nothing_to_undo"));
     }
 
     private void Redo()
     {
+        if (!InDawn)
+            return;
+
         if (ExtensionKey("redo"))
             return;
 
         if (compositor.Focus is CodeEditor)
             return;
-        if (!LayoutTools)
+        if (!InDawnDesigner)
         {
             code.Document.Redo();
             return;
         }
 
-        if (designer.RedoText())
+        if (designer?.RedoText() == true)
             return;
 
         if (document.Redo())
-            designer.Restored("redone");
+            designer?.Restored("redone");
         else
             Say(Said("documents.nothing_to_redo"));
     }

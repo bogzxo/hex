@@ -68,12 +68,31 @@ internal sealed partial class HexDebugging
                 settings.Remove(gone);
         }
 
+        RefreshFileBreakpointMarks(full);
+        debugging?.SetBreakpoints(full, DebugBreakpointsOf(full));
+        KeepBreakpoints();
+        context.Panels.RefreshSide(HexSide.Debug);
+    }
+
+    private void RefreshAllFileBreakpointMarks()
+    {
+        foreach (string file in breakpoints.Keys)
+            RefreshFileBreakpointMarks(file);
+    }
+
+    private void RefreshFileBreakpointMarks(string full)
+    {
         Dictionary<int, CodeBreakpointMark> marks = MarksOf(full);
         marks.Clear();
-        if (settings is not null)
+        DebugSession? session = debugging is { State: not DebugState.Ended } active ? active : null;
+        foreach (int line in BreakpointsOf(full))
         {
-            foreach (var (line, setting) in settings)
-                marks[line] = setting.Mark;
+            HexBreakpoint settings = SettingsOf(full, line);
+            CodeBreakpointMark mark = settings.Mark;
+            if (settings.Enabled && session?.BreakpointStatus(full, line) is { Verified: false })
+                mark |= CodeBreakpointMark.Disabled;
+            if (mark != CodeBreakpointMark.Plain)
+                marks[line] = mark;
         }
 
         foreach (HexDocument open in context.Documents.All)
@@ -81,10 +100,6 @@ internal sealed partial class HexDebugging
             if (open.Path is { } path && PlatformPaths.Same(path, full))
                 open.Editor.BreakpointMarksVersion++;
         }
-
-        debugging?.SetBreakpoints(full, DebugBreakpointsOf(full));
-        KeepBreakpoints();
-        context.Panels.RefreshSide(HexSide.Debug);
     }
 
     private Dictionary<int, CodeBreakpointMark> MarksOf(string full)
@@ -361,18 +376,36 @@ internal sealed partial class HexDebugging
                 string at = file;
                 int on = line;
                 HexBreakpoint settings = SettingsOf(file, line);
+                DebugFileBreakpointStatus? status = settings.Enabled && debugging is { State: not DebugState.Ended } session
+                    ? session.BreakpointStatus(file, line)
+                    : null;
+                bool unverified = status is { Verified: false };
 
                 // A condition that won't evaluate says why on its row in the error colour, Visual Studio's breakpoint
                 // window has a warning on it
                 string? problem = ConditionProblemOf(file, line);
                 string detail = DetailOf(settings);
-                points.Children.Add(new UITreeItem($"{Path.GetFileName(file)}:{line + 1}", problem is null ? IconOf(settings) : "warning")
+                string? statusDetail = status switch
                 {
-                    IconColor = problem is not null ? context.Panels.Error : settings.Enabled ? context.Panels.Error : context.Panels.Dim,
+                    { Verified: false } => !string.IsNullOrWhiteSpace(status.Message)
+                        ? status.Message
+                        : context.Strings.Said("debugging.breakpoint_unverified"),
+                    { Verified: true } when status.BoundLine != line =>
+                        context.Strings.Said("debugging.breakpoint_bound", ("line", (status.BoundLine + 1).ToString(CultureInfo.InvariantCulture))),
+                    _ => null
+                };
+                string combinedDetail = statusDetail is null ? detail : detail.Length > 0 ? $"{detail} · {statusDetail}" : statusDetail;
+                CodeBreakpointMark visualMark = unverified ? settings.Mark | CodeBreakpointMark.Disabled : settings.Mark;
+                points.Children.Add(new UITreeItem($"{Path.GetFileName(file)}:{line + 1}", problem is null ? IconOf(visualMark) : "warning")
+                {
+                    IconColor = problem is not null ? context.Panels.Error : settings.Enabled && !unverified ? context.Panels.Error : context.Panels.Dim,
                     Color = settings.Enabled ? null : context.Panels.Dim,
-                    Detail = problem is not null ? context.Strings.Said("debugging.condition_problem", ("why", problem)) : detail.Length > 0 ? detail : context.Workspace.Relative(file),
+                    Detail = problem is not null ? context.Strings.Said("debugging.condition_problem", ("why", problem))
+                        : combinedDetail.Length > 0 ? combinedDetail : context.Workspace.Relative(file),
                     DetailColor = problem is not null ? context.Panels.Error : null,
-                    Tooltip = context.Workspace.Relative(file) + (detail.Length > 0 ? "\n" + detail : string.Empty) + (problem is not null ? "\n" + problem : string.Empty),
+                    Tooltip = context.Workspace.Relative(file)
+                        + (combinedDetail.Length > 0 ? "\n" + combinedDetail : string.Empty)
+                        + (problem is not null ? "\n" + problem : string.Empty),
                     Tag = new SideTag(Pressed: () => context.Documents.OpenAt(at, on, 0), Menu: _ => BreakpointMenu(at, on))
                 });
             }
@@ -387,10 +420,10 @@ internal sealed partial class HexDebugging
         return points;
     }
 
-    private static string IconOf(HexBreakpoint settings) => settings.Mark switch
+    private static string IconOf(CodeBreakpointMark mark) => mark switch
     {
-        var mark when (mark & CodeBreakpointMark.Log) != 0 => (mark & CodeBreakpointMark.Disabled) != 0 ? "debug-breakpoint-log-unverified" : "debug-breakpoint-log",
-        var mark when (mark & CodeBreakpointMark.Conditional) != 0 => (mark & CodeBreakpointMark.Disabled) != 0 ? "debug-breakpoint-conditional-unverified" : "debug-breakpoint-conditional",
+        var kind when (kind & CodeBreakpointMark.Log) != 0 => (kind & CodeBreakpointMark.Disabled) != 0 ? "debug-breakpoint-log-unverified" : "debug-breakpoint-log",
+        var kind when (kind & CodeBreakpointMark.Conditional) != 0 => (kind & CodeBreakpointMark.Disabled) != 0 ? "debug-breakpoint-conditional-unverified" : "debug-breakpoint-conditional",
         CodeBreakpointMark.Disabled => "circle",
         _ => "debug-breakpoint"
     };

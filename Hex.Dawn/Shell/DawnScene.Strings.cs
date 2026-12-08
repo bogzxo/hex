@@ -27,5 +27,5 @@ internal sealed partial class DawnScene
     }
 
     /// <summary>What Hex says by a key of its texts, the names in braces filled in, see <see cref="HexText.Get"/>.</summary>
-    private static string Said(string key, params (string Name, string Value)[] filled) => HexText.Get(key, filled);
+    internal static string Said(string key, params (string Name, string Value)[] filled) => HexText.Get(key, filled);
 }

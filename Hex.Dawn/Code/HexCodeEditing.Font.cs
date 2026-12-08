@@ -1,3 +1,5 @@
+using Hex.Core;
+
 using Horizon.UI.Drawing;
 
 namespace Hex.Dawn;
@@ -17,8 +19,16 @@ internal sealed partial class HexCodeEditing
     /// <summary>The font the settings say made (the first time) and handed to every editor of code, null for the skin's.</summary>
     internal void ApplyCodeFont()
     {
+        string configured = settings.CodeFont;
+        if (settings.EditorTheme == HexAeroColors.Theme && configured is "" or HACK && OperatingSystem.IsWindows())
+        {
+            string installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), "consola.ttf");
+            if (File.Exists(installed))
+                configured = installed;
+        }
+
         UIFont? resolved = ResolveConfiguredCodeFont(
-            settings.CodeFont,
+            configured,
             ResolveCodeFontPath,
             static path => UIFont.Shared(Path.GetDirectoryName(path)!, Path.GetFileName(path), CODE_FONT_EM),
             missingName => context.Notices.Say(context.Strings.Said("code.no_font", ("name", missingName)), true));

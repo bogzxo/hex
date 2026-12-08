@@ -51,7 +51,8 @@ internal static partial class HexOutline
         System.Collections.Frozen.FrozenSet.ToFrozenSet(["public", "private", "protected", "internal", "static", "sealed", "abstract", "partial", "readonly", "unsafe", "file", "ref", "new",
             "override", "virtual", "async", "extern", "required", "class", "struct", "record", "interface", "enum"], StringComparer.Ordinal).GetAlternateLookup<ReadOnlySpan<char>>();
 
-    private static readonly HashSet<string> NotNames = ["if", "for", "foreach", "while", "switch", "return", "new", "catch", "using", "lock", "fixed", "nameof", "typeof", "sizeof", "base", "this", "throw", "await", "get", "set", "init", "value", "else"];
+    private static readonly System.Collections.Frozen.FrozenSet<string>.AlternateLookup<ReadOnlySpan<char>> NotNames =
+        System.Collections.Frozen.FrozenSet.ToFrozenSet(["if", "for", "foreach", "while", "switch", "return", "new", "catch", "using", "lock", "fixed", "nameof", "typeof", "sizeof", "base", "this", "throw", "await", "get", "set", "init", "value", "else"], StringComparer.Ordinal).GetAlternateLookup<ReadOnlySpan<char>>();
 
     /// <summary>The outline of a file of another language, by its extension, empty for one it doesn't know.</summary>
     private static List<OutlineEntry> OutlineOfOther(string text, string extension)
@@ -80,18 +81,22 @@ internal static partial class HexOutline
                 {
                     if (!CsStarts.Contains(FirstWord(span)))
                         break;
+                    bool isType = CsType().IsMatch(span);
+                    bool isMember = !isType && CsMember().IsMatch(span);
+                    if (!isType && !isMember)
+                        break;
                     string row = span.ToString();
-                    if (CsType().Match(row) is { Success: true } type)
-                        entries.Add(new OutlineEntry(type.Groups[3].Value, line, type.Groups[3].Index, Depth(type.Groups[1].Value, 4), type.Groups[2].Value.Split(' ', StringSplitOptions.RemoveEmptyEntries)[^1] switch
+                    if (isType && CsType().Match(row) is { Success: true } type)
+                        entries.Add(new OutlineEntry(type.Groups[3].Value, line, type.Groups[3].Index, Depth(type.Groups[1].ValueSpan, 4), LastWord(type.Groups[2].ValueSpan) switch
                         {
                             "interface" => "symbol-interface",
                             "enum" => "symbol-enum",
                             "struct" => "symbol-struct",
                             _ => "symbol-class"
                         }));
-                    else if (CsMember().Match(row) is { Success: true } member && !NotNames.Contains(member.Groups[2].Value))
-                        entries.Add(new OutlineEntry(member.Groups[2].Value, line, member.Groups[2].Index, Depth(member.Groups[1].Value, 4),
-                            member.Groups[3].Value == "(" ? "symbol-method" : member.Groups[3].Value is "{" or "=>" ? "symbol-property" : "symbol-field"));
+                    else if (isMember && CsMember().Match(row) is { Success: true } member && !NotNames.Contains(member.Groups[2].ValueSpan))
+                        entries.Add(new OutlineEntry(member.Groups[2].Value, line, member.Groups[2].Index, Depth(member.Groups[1].ValueSpan, 4),
+                            member.Groups[3].ValueSpan is "(" ? "symbol-method" : member.Groups[3].ValueSpan is "{" or "=>" ? "symbol-property" : "symbol-field"));
                     break;
                 }
 
@@ -99,11 +104,16 @@ internal static partial class HexOutline
                 {
                     if (span.Trim().IsEmpty)
                         break;
+                    bool isType = DType().IsMatch(span);
+                    bool isFn = !isType && DFunction().IsMatch(span);
+                    bool isField = !isType && !isFn && typeDepth >= 0 && DField().IsMatch(span);
+                    if (!isType && !isFn && !isField)
+                        break;
                     string row = span.ToString();
-                    if (DType().Match(row) is { Success: true } dType)
+                    if (isType && DType().Match(row) is { Success: true } dType)
                     {
-                        typeDepth = Depth(dType.Groups[1].Value, 4);
-                        entries.Add(new OutlineEntry(dType.Groups[3].Value, line, dType.Groups[3].Index, typeDepth, dType.Groups[2].Value switch
+                        typeDepth = Depth(dType.Groups[1].ValueSpan, 4);
+                        entries.Add(new OutlineEntry(dType.Groups[3].Value, line, dType.Groups[3].Index, typeDepth, dType.Groups[2].ValueSpan switch
                         {
                             "interface" => "symbol-interface",
                             "enum" => "symbol-enum",
@@ -112,14 +122,14 @@ internal static partial class HexOutline
                             _ => "symbol-namespace"
                         }));
                     }
-                    else if (DFunction().Match(row) is { Success: true } dFunction && !NotNames.Contains(dFunction.Groups[2].Value) && !NotNames.Contains(dFunction.Groups[3].Value))
+                    else if (isFn && DFunction().Match(row) is { Success: true } dFunction && !NotNames.Contains(dFunction.Groups[2].ValueSpan) && !NotNames.Contains(dFunction.Groups[3].ValueSpan))
                     {
-                        int depth = Depth(dFunction.Groups[1].Value, 4);
+                        int depth = Depth(dFunction.Groups[1].ValueSpan, 4);
                         if (depth <= typeDepth)
                             typeDepth = -1;
                         entries.Add(new OutlineEntry(dFunction.Groups[3].Value, line, dFunction.Groups[3].Index, depth, "symbol-method"));
                     }
-                    else if (typeDepth >= 0 && DField().Match(row) is { Success: true } dField && Depth(dField.Groups[1].Value, 4) == typeDepth + 1)
+                    else if (isField && DField().Match(row) is { Success: true } dField && Depth(dField.Groups[1].ValueSpan, 4) == typeDepth + 1)
                     {
                         // A field of the type the line is in, every name of int width, height; a field of its own
                         foreach (Match named in DFieldName().Matches(dField.Groups[2].Value))
@@ -134,15 +144,15 @@ internal static partial class HexOutline
 
                 case ".slang" or ".hlsl":
                 {
-                    if (span.Trim().IsEmpty)
+                    if (span.Trim().IsEmpty || !ShaderFunction().IsMatch(span))
                         break;
                     string row = span.ToString();
                     if (ShaderFunction().Match(row) is { Success: true } shader)
                     {
                         bool isStruct = shader.Groups[2].Success;
                         System.Text.RegularExpressions.Group name = isStruct ? shader.Groups[3] : shader.Groups[5];
-                        if (!NotNames.Contains(name.Value))
-                            entries.Add(new OutlineEntry(name.Value, line, name.Index, Depth(isStruct ? shader.Groups[1].Value : shader.Groups[4].Value, 4), isStruct ? "symbol-struct" : "symbol-method"));
+                        if (!NotNames.Contains(name.ValueSpan))
+                            entries.Add(new OutlineEntry(name.Value, line, name.Index, Depth(isStruct ? shader.Groups[1].ValueSpan : shader.Groups[4].ValueSpan, 4), isStruct ? "symbol-struct" : "symbol-method"));
                     }
                     break;
                 }
@@ -150,26 +160,26 @@ internal static partial class HexOutline
                 case ".py":
                 {
                     ReadOnlySpan<char> first = FirstWord(span);
-                    if (first is not ("def" or "class" or "async"))
+                    if (first is not ("def" or "class" or "async") || !Python().IsMatch(span))
                         break;
                     string row = span.ToString();
                     if (Python().Match(row) is { Success: true } python)
-                        entries.Add(new OutlineEntry(python.Groups[3].Value, line, python.Groups[3].Index, Depth(python.Groups[1].Value, 4), python.Groups[2].Value == "class" ? "symbol-class" : "symbol-method"));
+                        entries.Add(new OutlineEntry(python.Groups[3].Value, line, python.Groups[3].Index, Depth(python.Groups[1].ValueSpan, 4), python.Groups[2].ValueSpan is "class" ? "symbol-class" : "symbol-method"));
                     break;
                 }
 
                 case ".js" or ".ts" or ".mjs" or ".jsx" or ".tsx":
                 {
                     ReadOnlySpan<char> first = FirstWord(span);
-                    if (first is not ("export" or "default" or "async" or "function" or "class" or "interface" or "type" or "enum" or "const" or "let"))
+                    if (first is not ("export" or "default" or "async" or "function" or "class" or "interface" or "type" or "enum" or "const" or "let") || !Script().IsMatch(span))
                         break;
                     string row = span.ToString();
                     if (Script().Match(row) is { Success: true } script)
                     {
                         bool declared = script.Groups[3].Success;
                         System.Text.RegularExpressions.Group name = declared ? script.Groups[3] : script.Groups[5];
-                        string kind = declared ? script.Groups[2].Value : "function";
-                        entries.Add(new OutlineEntry(name.Value, line, name.Index, Depth(declared ? script.Groups[1].Value : script.Groups[4].Value, 2),
+                        ReadOnlySpan<char> kind = declared ? script.Groups[2].ValueSpan : "function";
+                        entries.Add(new OutlineEntry(name.Value, line, name.Index, Depth(declared ? script.Groups[1].ValueSpan : script.Groups[4].ValueSpan, 2),
                             kind switch { "class" => "symbol-class", "interface" or "type" => "symbol-interface", "enum" => "symbol-enum", _ => "symbol-method" }));
                     }
                     break;
@@ -178,18 +188,18 @@ internal static partial class HexOutline
                 case ".md" or ".markdown":
                     if (span.TrimStart().StartsWith("```", StringComparison.Ordinal))
                         fenced = !fenced;
-                    else if (!fenced && span.Length > 0 && span[0] == '#' && Heading().Match(span.ToString()) is { Success: true } heading)
+                    else if (!fenced && span.Length > 0 && span[0] == '#' && Heading().IsMatch(span) && Heading().Match(span.ToString()) is { Success: true } heading)
                         entries.Add(new OutlineEntry(heading.Groups[2].Value, line, heading.Groups[2].Index, heading.Groups[1].Length - 1, "symbol-string"));
                     break;
 
                 case ".json":
-                    if (span.IndexOf(':') >= 0 && span.IndexOf('"') >= 0 && JsonKey().Match(span.ToString()) is { Success: true } key && Depth(key.Groups[1].Value, 2) <= 3)
-                        entries.Add(new OutlineEntry(key.Groups[2].Value, line, key.Groups[2].Index, Math.Max(0, Depth(key.Groups[1].Value, 2) - 1), "symbol-key"));
+                    if (span.IndexOf(':') >= 0 && span.TrimStart() is ['"', ..] && Depth(LeadingWhitespace(span), 2) <= 3 && JsonKey().IsMatch(span) && JsonKey().Match(span.ToString()) is { Success: true } key)
+                        entries.Add(new OutlineEntry(key.Groups[2].Value, line, key.Groups[2].Index, Math.Max(0, Depth(key.Groups[1].ValueSpan, 2) - 1), "symbol-key"));
                     break;
 
                 case ".yaml" or ".yml":
-                    if (span.IndexOf(':') >= 0 && span.TrimStart() is not ['#', ..] && YamlKey().Match(span.ToString()) is { Success: true } yaml && Depth(yaml.Groups[1].Value, 2) <= 3)
-                        entries.Add(new OutlineEntry(yaml.Groups[2].Value.Trim('"', '\''), line, yaml.Groups[2].Index, Depth(yaml.Groups[1].Value, 2), "symbol-key"));
+                    if (span.IndexOf(':') >= 0 && span.TrimStart() is not ['#', ..] && Depth(LeadingWhitespace(span), 2) <= 3 && YamlKey().IsMatch(span) && YamlKey().Match(span.ToString()) is { Success: true } yaml)
+                        entries.Add(new OutlineEntry(yaml.Groups[2].Value.Trim('"', '\''), line, yaml.Groups[2].Index, Depth(yaml.Groups[1].ValueSpan, 2), "symbol-key"));
                     break;
             }
 
@@ -213,8 +223,26 @@ internal static partial class HexOutline
         return line[..end];
     }
 
+    // The last whitespace-separated word of a span, empty when there isn't one
+    private static ReadOnlySpan<char> LastWord(ReadOnlySpan<char> value)
+    {
+        ReadOnlySpan<char> trimmed = value.TrimEnd();
+        int end = trimmed.Length - 1;
+        while (end >= 0 && !char.IsWhiteSpace(trimmed[end]))
+            end--;
+        return trimmed[(end + 1)..];
+    }
+
+    private static ReadOnlySpan<char> LeadingWhitespace(ReadOnlySpan<char> row)
+    {
+        int i = 0;
+        while (i < row.Length && char.IsWhiteSpace(row[i]))
+            i++;
+        return row[..i];
+    }
+
     // how deep a line is by how far in it is, a tab as wide as so many spaces
-    private static int Depth(string indent, int width)
+    private static int Depth(ReadOnlySpan<char> indent, int width)
     {
         int columns = 0;
         foreach (char c in indent)

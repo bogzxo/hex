@@ -45,7 +45,7 @@ internal sealed partial class DawnScene
             LayoutTools && document.Module.Position.X > beforePan.X && document.Module.Position.Y > beforePan.Y);
         test.Run(() =>
         {
-            designer.ZoomToFit();
+            designer!.ZoomToFit();
             before = PlatformHaptics.Current;
             PlatformHaptics.Current = taps;
         });
@@ -57,7 +57,7 @@ internal sealed partial class DawnScene
                 return;
 
             box = children[1];
-            designer.Select(box);
+            designer!.Select(box);
             Vector2 at = box.Bounds.Center;
             float dy = children[0].Bounds.Max.Y - box.Bounds.Max.Y;
             start = document.Module.ToWorld(at);

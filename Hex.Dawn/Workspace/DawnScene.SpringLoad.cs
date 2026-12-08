@@ -348,7 +348,7 @@ internal sealed partial class DawnScene
         if (docTabs.Visible && docTabs.Bounds.Contains(local))
         {
             int index = docTabs.TabAt(local);
-            if (index >= 0 && index < documents.Count && index != docTabs.Selected)
+            if (index >= 0 && index < docTabs.Tabs.Count && index != docTabs.Selected)
             {
                 bounds = docTabs.TabBounds(index);
                 return new SpringTarget(SpringTargetKind.Tab, index, null);
@@ -422,9 +422,17 @@ internal sealed partial class DawnScene
                 break;
 
             case SpringTargetKind.Tab:
-                if (target.Index >= 0 && target.Index < documents.Count)
-                    Show(documents[target.Index]);
+            {
+                var (isPreview, docIndex) = ResolveTabTarget(target.Index, documents.Count, HorizonTabSlot);
+                if (isPreview && horizonPreview is not null)
+                    horizonPreview.OpenPreviewTab(activate: true);
+                else if (docIndex >= 0)
+                {
+                    horizonPreview?.ShowPreview(false);
+                    Show(documents[docIndex]);
+                }
                 break;
+            }
 
             case SpringTargetKind.Activity:
                 var buttons = EnsureSpringActivityButtons();

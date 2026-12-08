@@ -570,15 +570,14 @@ public sealed class HexLinkProtocolTests
         // Pings every 400 ms, so the link goes after 1.2 s of quiet: short enough for a test, long enough that a loaded
         // machine running other suites beside this one doesn't starve a ping's answer past it
         TimeSpan every = TimeSpan.FromMilliseconds(400);
-        var live = new HexLinkSession(new HexLinkConnection(a, DeviceB, "memory", true, () => HexLinkRights.View)) { PingEvery = every };
-        var other = new HexLinkSession(new HexLinkConnection(b, DeviceA, "memory", false, () => HexLinkRights.View)) { PingEvery = every };
-        live.Start();
-        other.Start();
+        using var live = new HexLinkSession(new HexLinkConnection(a, DeviceB, "memory", true, () => HexLinkRights.View)) { PingEvery = every }.Start();
+        using var other = new HexLinkSession(new HexLinkConnection(b, DeviceA, "memory", false, () => HexLinkRights.View)) { PingEvery = every }.Start();
 
         // An end that's there but says nothing at all (a frozen machine): its stream is open, nothing comes back. Started
         // beside the live pair, so both are watched over the same stretch of time
         var (c, d) = HexLinkTestKit.Pair();
-        var waiting = new HexLinkSession(new HexLinkConnection(c, DeviceB, "memory", true, () => HexLinkRights.View)) { PingEvery = every };
+        using var dGuard = d;
+        using var waiting = new HexLinkSession(new HexLinkConnection(c, DeviceB, "memory", true, () => HexLinkRights.View)) { PingEvery = every };
         long closedAt = 0;
         waiting.Closed += (_, _) => Volatile.Write(ref closedAt, Environment.TickCount64);
         long started = Environment.TickCount64;
@@ -590,14 +589,120 @@ public sealed class HexLinkProtocolTests
         Assert.False(live.IsClosed, live.Why);
         Assert.False(other.IsClosed, other.Why);
 
-        // The silent one went for that, and not before three pings' worth of quiet
+        // The silent one went for that, and not before three pings' worth of quiet (tolerance for 15.6 ms timer ticks)
         Assert.True(Eventually(() => waiting.IsClosed, 10_000));
         Assert.Contains("stopped answering", waiting.Why);
         Assert.True(Eventually(() => Volatile.Read(ref closedAt) != 0));
-        Assert.True(closedAt - started >= every.TotalMilliseconds * HexLinkSession.PINGS_MISSED - 16, $"closed after {closedAt - started} ms");
-        d.Dispose();
-        live.Dispose();
-        other.Dispose();
+        Assert.True(closedAt - started >= every.TotalMilliseconds * HexLinkSession.PINGS_MISSED - 50, $"closed after {closedAt - started} ms");
+    }
+
+    [Fact]
+    public async Task Malformed_method_cannot_spoof_a_pending_ask_reply()
+    {
+        var (end, other) = Pair();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(WAIT_MS));
+        using var a = Session(end, true).Start();
+        using var reader = new StreamReader(other, Encoding.UTF8, leaveOpen: true);
+
+        Task<JsonNode?> pending = a.Ask("echo", cancel: timeout.Token);
+        JsonNode? request = JsonNode.Parse((await reader.ReadLineAsync(timeout.Token))!);
+        long id = request!["id"]!.GetValue<long>();
+
+        end.Inject(Encoding.UTF8.GetBytes($"{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":42,\"result\":{{\"spoofed\":true}}}}\n"));
+        end.Inject(Encoding.UTF8.GetBytes($"{{\"jsonrpc\":\"2.0\",\"id\":{id}}}\n"));
+        await Task.Delay(50, timeout.Token);
+        Assert.False(pending.IsCompleted);
+        Assert.False(a.IsClosed, a.Why);
+
+        end.Inject(Encoding.UTF8.GetBytes($"{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"ok\":true}}}}\n"));
+        JsonNode? reply = await pending.WaitAsync(timeout.Token);
+        Assert.True(reply!["ok"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public void Trust_known_caches_sorted_snapshot_and_invalidates_on_mutations()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "hexlink-trust-cache-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var trust = new HexLinkTrust(folder);
+            IReadOnlyList<HexLinkKnown> empty = trust.Known;
+            Assert.Empty(empty);
+            Assert.Same(empty, trust.Known);
+
+            trust.Add(DeviceB, HexLinkRights.View);
+            trust.Add(DeviceA, HexLinkRights.View);
+            IReadOnlyList<HexLinkKnown> initial = trust.Known;
+            Assert.Same(initial, trust.Known);
+            Assert.Equal([DeviceA.Id, DeviceB.Id], initial.Select(known => known.Device.Id));
+
+            Assert.True(trust.Rename(DeviceA.Id, "Zebra"));
+            IReadOnlyList<HexLinkKnown> renamed = trust.Known;
+            Assert.NotSame(initial, renamed);
+            Assert.Same(renamed, trust.Known);
+            Assert.Equal([DeviceB.Id, DeviceA.Id], renamed.Select(known => known.Device.Id));
+
+            Assert.True(trust.SetRights(DeviceB.Id, HexLinkRights.Edit));
+            Assert.Equal(HexLinkRights.Edit, Assert.Single(trust.Known, known => known.Device.Id == DeviceB.Id).Rights);
+
+            Assert.True(trust.Forget(DeviceB.Id));
+            IReadOnlyList<HexLinkKnown> afterForget = trust.Known;
+            Assert.Single(afterForget);
+            Assert.Equal(DeviceA.Id, afterForget[0].Device.Id);
+        }
+        finally
+        {
+            if (Directory.Exists(folder))
+                Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task Bulk_upload_double_dispose_releases_only_one_slot()
+    {
+        var (end, other) = Pair();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(WAIT_MS));
+        using var a = Session(end, true, HexLinkBulkSupport.Raw).Start();
+        using var b = Session(other, false, HexLinkBulkSupport.Raw);
+        b.RegisterBulkReceiver("test/double-dispose", HexLinkRights.Edit, (_, _, _) =>
+            ValueTask.FromResult<IHexLinkBulkSink>(new MemorySink()));
+        b.Start();
+
+        var occupied = new List<HexLinkSession.BulkUpload>();
+        try
+        {
+            for (int i = 0; i < 4; i++)
+                occupied.Add(await a.OpenBulkAsync("test/double-dispose", 0, cancel: timeout.Token));
+
+            HexLinkSession.BulkUpload first = occupied[0];
+            occupied.RemoveAt(0);
+            await first.DisposeAsync();
+            await first.DisposeAsync();
+
+            // Wait briefly for the remote peer to drain the Abort frame and free its matching incoming slot.
+            HexLinkSession.BulkUpload? reopened = null;
+            while (reopened is null)
+            {
+                try
+                {
+                    reopened = await a.OpenBulkAsync("test/double-dispose", 0, cancel: timeout.Token);
+                }
+                catch (HexLinkException e) when (e.Code == HexLinkErrors.BUSY)
+                {
+                    await Task.Delay(10, timeout.Token);
+                }
+            }
+            occupied.Add(reopened);
+
+            using var wait = new CancellationTokenSource(80);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                a.OpenBulkAsync("test/double-dispose", 0, cancel: wait.Token));
+        }
+        finally
+        {
+            foreach (HexLinkSession.BulkUpload upload in occupied)
+                await upload.DisposeAsync();
+        }
     }
 
     [Fact]

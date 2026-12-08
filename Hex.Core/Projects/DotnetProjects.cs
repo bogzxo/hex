@@ -72,7 +72,7 @@ internal sealed partial class DotnetProjects : IDisposable
         {
             string text = File.ReadAllText(project);
             return ProjectXml.Read(text) is { Name: "Project" } root
-                && (root.Attribute("Sdk") is not null || root.Child("Sdk") is not null || text.Contains("Sdk=\"", StringComparison.Ordinal));
+                && (root.Attribute("Sdk") is not null || root.Child("Sdk") is not null || HasSdkImport(root));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -80,12 +80,34 @@ internal sealed partial class DotnetProjects : IDisposable
         }
     }
 
+    private static bool HasSdkImport(ProjectXmlElement root)
+    {
+        foreach (ProjectXmlElement child in root.Children)
+        {
+            if (child.Name.Equals("Import", StringComparison.OrdinalIgnoreCase) && child.Attribute("Sdk") is not null)
+                return true;
+        }
+        return false;
+    }
+
     /// <summary>What a project evaluated to the last time, when nothing it depends on has changed since, null otherwise.</summary>
     public DotnetEvaluation? Known(string project)
     {
-        if (!kept.TryGetValue(Path.GetFullPath(project), out Kept? known) || known.Evaluation is null)
+        string full = Path.GetFullPath(project);
+        if (!kept.TryGetValue(full, out Kept? known))
             return null;
-        return known.EvaluatedAt == known.Generation && known.Stamp == StampOf(project) ? known.Evaluation : null;
+
+        DotnetEvaluation? evaluation;
+        string stamp;
+        lock (known)
+        {
+            if (known.Evaluation is null || known.EvaluatedAt != known.Generation)
+                return null;
+            evaluation = known.Evaluation;
+            stamp = known.Stamp;
+        }
+
+        return stamp == StampOf(full) ? evaluation : null;
     }
 
     /// <summary>
@@ -94,33 +116,45 @@ internal sealed partial class DotnetProjects : IDisposable
     /// </summary>
     public Task<DotnetEvaluation> Evaluate(string project, CancellationToken cancel = default)
     {
+        if (cancel.IsCancellationRequested)
+            return Task.FromCanceled<DotnetEvaluation>(cancel);
+
         string full = Path.GetFullPath(project);
         if (Known(full) is { } known)
             return Task.FromResult(known);
 
         Kept entry = kept.GetOrAdd(full, _ => new Kept());
+        Task<DotnetEvaluation> going;
         lock (entry)
         {
-            if (entry.Going is { IsCompleted: false } going)
-                return going;
+            if (entry.Evaluation is not null && entry.EvaluatedAt == entry.Generation && entry.Stamp == StampOf(full))
+                return Task.FromResult(entry.Evaluation);
 
-            Watch(full, entry);
-            int generation = entry.Generation;
-            string stamp = StampOf(full);
-            return entry.Going = Task.Run(async () =>
+            if (entry.Going is not { IsCompleted: false } current)
             {
-                DotnetEvaluation evaluation = await RunEvaluation(full, cancel);
-                lock (entry)
+                Watch(full, entry);
+                int generation = entry.Generation;
+                string stamp = StampOf(full);
+                current = entry.Going = Task.Run(async () =>
                 {
-                    entry.Evaluation = evaluation;
-                    entry.Stamp = stamp;
-                    entry.EvaluatedAt = generation;
-                }
+                    DotnetEvaluation evaluation = await RunEvaluation(full, CancellationToken.None);
+                    lock (entry)
+                    {
+                        entry.Evaluation = evaluation;
+                        entry.Stamp = stamp;
+                        entry.EvaluatedAt = generation;
+                    }
 
-                Changed?.Invoke(full);
-                return evaluation;
-            }, cancel);
+                    Changed?.Invoke(full);
+                    return evaluation;
+                });
+                _ = current.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            }
+            going = current;
         }
+
+        return cancel.CanBeCanceled ? going.WaitAsync(cancel) : going;
     }
 
     /// <summary>What was known of a project forgotten, the next ask evaluates it again (after Hex wrote to it).</summary>
@@ -270,10 +304,18 @@ internal static class DotnetCli
             {
                 process.Kill(entireProcessTree: true);
             }
-            catch (InvalidOperationException)
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
             {
             }
 
+            try
+            {
+                await reading.WaitAsync(TimeSpan.FromSeconds(1));
+            }
+            catch
+            {
+            }
+            ObserveFault(reading);
             throw;
         }
 
@@ -285,10 +327,28 @@ internal static class DotnetCli
         catch (TimeoutException)
         {
         }
+        catch (OperationCanceledException)
+        {
+            ObserveFault(reading);
+            throw;
+        }
+        ObserveFault(reading);
 
         lock (output)
         lock (errors)
             return (process.ExitCode, output.ToString() + errors);
+    }
+
+    private static void ObserveFault(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            _ = task.Exception;
+            return;
+        }
+
+        _ = task.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
     // A stream read as it comes, so what was written is kept even when the end never comes

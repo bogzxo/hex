@@ -70,7 +70,7 @@ publish_release() {
     local pub="$OUT_DIR/publish-linux-x64"
     rm -rf "$pub"
     dotnet publish "$ROOT/hex/Hex/Hex.csproj" -c Release -r linux-x64 -o "$pub/Hex" --nologo
-    dotnet publish "$ROOT/hex/Hex.Notebooks.Render/Hex.Notebooks.Render.csproj" -c Release -r linux-x64 -o "$pub/Hex/modules" --nologo
+    dotnet publish "$ROOT/hex/Hex.Modules/Hex.Notebooks.Render/Hex.Notebooks.Render.csproj" -c Release -r linux-x64 -o "$pub/Hex/modules" --nologo
     ls -lh "$pub/Hex/Hex"
 }
 

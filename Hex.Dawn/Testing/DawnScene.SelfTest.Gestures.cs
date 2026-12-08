@@ -15,15 +15,6 @@ internal sealed partial class DawnScene
         string file = Path.Combine(testFolder, "gestures_long.txt");
         float before = 0.0f;
         Vector2 editorPoint = default;
-        bool peekCancelledAtSwitch = false;
-
-        void PostSwipe(ScrollPhase phase) => Engine.Input.Post(new InputEvent
-        {
-            Kind = InputEventKind.Scroll,
-            ScrollX = phase == ScrollPhase.Touching ? 20.0f : 0.0f,
-            ScrollPrecise = true,
-            ScrollPhase = phase
-        });
 
         test.Run(() =>
         {
@@ -98,41 +89,18 @@ internal sealed partial class DawnScene
         test.Run(() =>
         {
             editorPoint = compositor.Pointer.Position;
-            Remember(placesBack, new HexPlace(file, 30, 0));
-            PostSwipe(ScrollPhase.Touching);
-        });
-        test.Wait();
-        test.Check("gestures: a horizontal swipe opens the places peek over the editor", () => swipePeekOverlay is { Visible: true });
-        test.Run(() =>
-        {
             before = settings.CodeZoom;
-            bool animateBefore = facesMoveInTest;
-            facesMoveInTest = true;
             SwitchFace(HexFace.Noon);
-            facesMoveInTest = animateBefore;
-            peekCancelledAtSwitch = InAgentic() && swipePeekOverlay is not { Visible: true } && !swipeTracking && !swipeAnimating;
         });
-        test.Check("gestures: opening Agentic immediately cancels the places peek", () => peekCancelledAtSwitch);
         test.Hover(() => editorPoint);
-        test.Run(() =>
-        {
-            PostSwipe(ScrollPhase.Touching);
-            Engine.Input.Post(new InputEvent { Kind = InputEventKind.Magnify, Magnification = 0.2f });
-        });
+        test.Run(() => Engine.Input.Post(new InputEvent { Kind = InputEventKind.Magnify, Magnification = 0.2f }));
         test.Wait();
-        test.Check("gestures: a swipe and pinch over Agentic leave the places peek hidden and editor zoom unchanged", () =>
-            InAgentic() && swipePeekOverlay is not { Visible: true } && settings.CodeZoom == before);
-        test.Run(() => PostSwipe(ScrollPhase.Released));
+        test.Check("gestures: a pinch over Agentic leaves editor zoom unchanged", () =>
+            Face == HexFace.Noon && settings.CodeZoom == before);
         test.Run(() => SwitchFace(HexFace.Dawn));
         test.Settle(0.3f);
-        test.Hover(() => code.Module is { } module ? module.ToWorld(code.Bounds.Center) : Vector2.Zero);
-        test.Run(() => PostSwipe(ScrollPhase.Touching));
-        test.Wait();
-        test.Check("gestures: a horizontal swipe opens the places peek again after leaving Agentic", () =>
-            Face == HexFace.Dawn && swipePeekOverlay is { Visible: true });
 
         int lookupLine = -1;
-        test.Run(CancelSwipePlace);
         test.Hover(() =>
         {
             lookupLine = code.PositionAt(code.CodeBounds.Center).Line;
@@ -154,7 +122,6 @@ internal sealed partial class DawnScene
         string picture = Path.Combine(testFolder, "gestures_picture.png");
         test.Run(() =>
         {
-            CancelSwipePlace();
             File.WriteAllBytes(picture, Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="));
             Open(picture);
         });
@@ -166,18 +133,6 @@ internal sealed partial class DawnScene
             document.Path == picture && MathF.Abs(imagePicture.RotationRadians - MathF.PI / 6) < 0.001f);
         test.Run(() =>
         {
-            Remember(placesBack, new HexPlace(file, 0, 0));
-            PostSwipe(ScrollPhase.Touching);
-        });
-        test.Wait();
-        test.Check("gestures: the places peek opens over a picture", () =>
-            document.Path == picture && swipePeekOverlay is { Visible: true } && swipeArmed);
-        test.Run(() => PostSwipe(ScrollPhase.Released));
-        test.Wait();
-        test.Check("gestures: swiping back from a picture returns to the file", () =>
-            document.Path == file && placesForward.Count > 0 && placesForward[^1] == new HexPlace(picture, -1, 0));
-        test.Run(() =>
-        {
             Open(picture);
             if (document.Path == picture)
                 CloseNow();
@@ -187,7 +142,6 @@ internal sealed partial class DawnScene
 
         test.Run(() =>
         {
-            CancelSwipePlace();
             ZoomCode(0.0f);
             if (document.Path is { } open && PlatformPaths.Same(open, file))
                 CloseNow();

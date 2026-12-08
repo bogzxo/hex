@@ -31,7 +31,12 @@ internal sealed class HexBackups
     public static string KeyOf(string? path, string name)
     {
         if (path is null)
-            return "untitled-" + string.Concat(name.Where(char.IsLetterOrDigit));
+        {
+            string stem = string.Concat(name.Where(char.IsLetterOrDigit));
+            byte[] nameHash = SHA1.HashData(Encoding.UTF8.GetBytes(name));
+            string tag = Convert.ToHexString(nameHash, 0, 4).ToLowerInvariant();
+            return string.IsNullOrEmpty(stem) ? $"untitled-{tag}" : $"untitled-{stem}-{tag}";
+        }
 
         byte[] hash = SHA1.HashData(Encoding.UTF8.GetBytes(System.IO.Path.GetFullPath(path).ToLowerInvariant()));
         return Convert.ToHexString(hash, 0, 8).ToLowerInvariant();

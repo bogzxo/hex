@@ -10,7 +10,7 @@ namespace Hex.Dawn;
 
 // Live visual self-test and screenshot showcase for Apple-isms interactions in the Fluid Glass look:
 // 01_handoff, 02_quick_look_glass, 03_time_machine_scrubber, 04_macos_sheet,
-// 05_split_proxy_and_swipe_peek, 06_safari_tab_overview, 07_spotlight_inline_calc,
+// 05_split_proxy, 06_safari_tab_overview, 07_spotlight_inline_calc,
 // 08_quick_note_hot_corner, 09_lookup_popover, and 10_hdr_edr_inspector_and_split.
 // Leaves the editor cleanly restored to its starting look, workspace, tags, and open document
 // so subsequent suites (garbage, texts, dialogs, accessibility) see a pristine state.
@@ -435,7 +435,7 @@ float4 SampleLiquidGlass(Texture2D backdrop, SamplerState linearClamp, float2 uv
         test.Run(() => sheet?.Close());
         test.WaitFor(() => chrome.Dialog is null, 2.0f);
 
-        // 5. Split View + TitleBar Proxy Ancestor Menu + Safari Swipe History Edge Peek
+        // 5. Split View + TitleBar Proxy Ancestor Menu
         test.Run(() =>
         {
             Open(csPath);
@@ -449,9 +449,6 @@ float4 SampleLiquidGlass(Texture2D backdrop, SamplerState linearClamp, float2 uv
                 Show(csDoc);
             }
 
-            Remember(placesBack, new HexPlace(horPath, 8, 0));
-            PreviewSwipePlace(back: true, pullUnits: 64.0f);
-
             if (top is TitleBar bar)
             {
                 Vector2 menuPoint = !bar.ProxyBounds.IsEmpty
@@ -461,14 +458,12 @@ float4 SampleLiquidGlass(Texture2D backdrop, SamplerState linearClamp, float2 uv
             }
         });
         test.Settle(0.45f);
-        test.Check("apple-isms: split view and Safari swipe peek card render cleanly", () =>
-            Split && swipePeekOverlay is { Visible: true });
-        test.Run(() => Shot("05_split_proxy_and_swipe_peek"));
+        test.Check("apple-isms: split view and proxy menu render cleanly", () => Split);
+        test.Run(() => Shot("05_split_proxy"));
         test.Settle(0.35f);
 
         test.Run(() =>
         {
-            PreviewSwipePlace(back: true, pullUnits: 0.0f);
             (chrome.Popup as ContextMenu)?.Close();
             Unsplit();
         });
@@ -580,7 +575,7 @@ float4 SampleLiquidGlass(Texture2D backdrop, SamplerState linearClamp, float2 uv
         HexDocument? clickedFor = null;
         TabOverviewCardPanel? OtherCard() => tabOverviewCards.FirstOrDefault(card => card.Document is { } doc && !ReferenceEquals(doc, document));
         Label? TitleOf(TabOverviewCardPanel? card) => card is null ? null : Descendants(card).OfType<Label>().FirstOrDefault();
-        UIComponent? BodyOf(TabOverviewCardPanel? card) => card is null ? null : Descendants(card).OfType<TabCardSurface>().LastOrDefault();
+        UIComponent? BodyOf(TabOverviewCardPanel? card) => card is null ? null : Descendants(card).OfType<Panel>().LastOrDefault(p => p.IsHitTestVisible == false);
 
         test.Run(ShowTabOverview);
         test.Settle(0.45f);
@@ -764,7 +759,6 @@ float4 SampleLiquidGlass(Texture2D backdrop, SamplerState linearClamp, float2 uv
         test.Run(() =>
         {
             SetHdrSplitPreview(false);
-            PreviewSwipePlace(back: true, pullUnits: 0.0f);
             (chrome.Popup as ContextMenu)?.Close();
             chrome.Dialog?.Close();
             CloseQuickLook();

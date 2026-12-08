@@ -12,10 +12,10 @@ internal sealed partial class DawnScene
         Notebooks
     }
 
-    private static readonly (ModuleCommandSlot Slot, HexModule Module, Func<DawnScene, IDawnModuleContribution> Create)[] BuiltInContributions =
+    private static readonly (ModuleCommandSlot Slot, HexModule Module, Func<DawnScene, IDawnModuleContribution?> Create)[] BuiltInContributions =
     [
         (ModuleCommandSlot.FileOpen, PhotosModule.Definition, static _ => new PhotosModuleContribution()),
-        (ModuleCommandSlot.Notebooks, NotebooksModule.Definition, static scene => new NotebookModuleContribution(scene))
+        (ModuleCommandSlot.Notebooks, NotebooksModule.Definition, static scene => scene.notebooks?.CreateModuleContribution())
     ];
 
     private readonly List<DawnModuleUi> moduleContributions = [];
@@ -34,14 +34,16 @@ internal sealed partial class DawnScene
                 AddModuleContribution(module, _ => create());
     }
 
-    private void AddModuleContribution(HexModuleDescriptor module, Func<DawnScene, IDawnModuleContribution> create)
+    private void AddModuleContribution(HexModuleDescriptor module, Func<DawnScene, IDawnModuleContribution?> create)
     {
         if (module.RestartRequired && !HexModules.IsEnabled(module.Id))
+            return;
+        if (create(this) is not { } contribution)
             return;
 
         var ui = new DawnModuleUi(module, commands, () => document.Path, message => Say(message, error: true), options.SelfTest);
         moduleContributions.Add(ui);
-        create(this).Register(ui);
+        contribution.Register(ui);
     }
 
     private void AddModuleExplorerItems(Menu menu, ExplorerEntry entry)

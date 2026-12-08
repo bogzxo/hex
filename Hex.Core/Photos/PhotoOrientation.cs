@@ -35,10 +35,14 @@ internal static class PhotoOrientation
             return stored;
 
         int width = stored.Width, height = stored.Height;
+        if (!PhotoPixels.TryCheckedByteSize(width, height, 4, Array.MaxLength, out _, out long byteCount)
+            || stored.Rgba.LongLength < byteCount)
+            throw new ArgumentOutOfRangeException(nameof(stored), $"Pixel dimensions {width}x{height} exceed valid buffer bounds.");
+
         var (uprightWidth, uprightHeight) = Upright(width, height, orientation);
-        byte[] turned = GC.AllocateUninitializedArray<byte>(stored.Rgba.Length);
-        ReadOnlySpan<uint> from = MemoryMarshal.Cast<byte, uint>(stored.Rgba.AsSpan(0, width * height * 4));
-        Span<uint> to = MemoryMarshal.Cast<byte, uint>(turned.AsSpan(0, width * height * 4));
+        byte[] turned = GC.AllocateUninitializedArray<byte>((int)byteCount);
+        ReadOnlySpan<uint> from = MemoryMarshal.Cast<byte, uint>(stored.Rgba.AsSpan(0, (int)byteCount));
+        Span<uint> to = MemoryMarshal.Cast<byte, uint>(turned.AsSpan(0, (int)byteCount));
 
         // Where the stored pixel (x, y) goes the right way up, (ux, uy) = (ax + bx x + cx y, ay + by x + cy y), as one
         // index that moves by a step for each x and another for each y
@@ -52,14 +56,14 @@ internal static class PhotoOrientation
             7 => (height - 1, 0, -1, width - 1, -1, 0),
             _ => (0, 0, 1, width - 1, -1, 0)
         };
-        int stepX = by * uprightWidth + bx, stepY = cy * uprightWidth + cx;
-        int rowStart = ay * uprightWidth + ax;
+        long stepX = (long)by * uprightWidth + bx, stepY = (long)cy * uprightWidth + cx;
+        long rowStart = (long)ay * uprightWidth + ax;
         for (int y = 0; y < height; y++, rowStart += stepY)
         {
-            ReadOnlySpan<uint> row = from.Slice(y * width, width);
-            int at = rowStart;
+            ReadOnlySpan<uint> row = from.Slice((int)((long)y * width), width);
+            long at = rowStart;
             for (int x = 0; x < width; x++, at += stepX)
-                to[at] = row[x];
+                to[(int)at] = row[x];
         }
 
         return new PhotoPixels(uprightWidth, uprightHeight, turned);

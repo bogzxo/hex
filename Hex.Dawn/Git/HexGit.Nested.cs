@@ -32,8 +32,12 @@ internal sealed partial class HexGit
 
     private void StopLookingDown()
     {
-        repositoryScan?.Cancel();
-        repositoryScan = null;
+        if (repositoryScan is { } scan)
+        {
+            repositoryScan = null;
+            scan.Cancel();
+            scan.Dispose();
+        }
         lookingDown = false;
         lookDownIn = 0;
         lookDownAll = deletedSince = false;
@@ -134,35 +138,6 @@ internal sealed partial class HexGit
             lookDownIn = LOOK_DOWN_AFTER;
     }
 
-    /// <summary>
-    /// Every second, the folders made lately looked at for a .git turning up, a stat each. A git init in a folder that was
-    /// made a while before says nothing the workspace's watching passes on, git's own folder being left out of it.
-    /// </summary>
-    private bool LookAtNewFolders()
-    {
-        long now = Environment.TickCount64;
-        bool changed = false;
-        for (int i = newFolders.Count - 1; i >= 0; i--)
-        {
-            var (folder, until) = newFolders[i];
-            if (now > until)
-            {
-                newFolders.RemoveAt(i);
-                continue;
-            }
-
-            if (!Path.Exists(Path.Combine(folder, ".git")))
-                continue;
-
-            newFolders.RemoveAt(i);
-            changed |= Adopt(folder);
-        }
-
-        if (changed)
-            Adopted();
-        return changed;
-    }
-
     /// <summary>The workspace's folders looked down for repositories, when they changed since the last look or when asked again.</summary>
     private void LookDown(bool again = false)
     {
@@ -198,21 +173,29 @@ internal sealed partial class HexGit
     {
         var scan = repositoryScan = new CancellationTokenSource();
         CancellationToken cancel = scan.Token;
-        context.Work.InBackground("git repositories", () => made is null ? (FindDown(folders, cancel), new List<string>()) : FindDownFrom(folders, made, cancel), result =>
+        string[]? trackedRoots = repositories.Count == 0 ? null : [.. repositories.Keys];
+        context.Work.InBackground("git repositories", () =>
         {
-            scan.Dispose();
+            var (found, newOnes) = made is null ? (FindDown(folders, cancel), new List<string>()) : FindDownFrom(folders, made, cancel);
+            List<string>? gone = FindGoneRoots(trackedRoots, cancel);
+            return (Found: found, NewOnes: newOnes, Gone: gone);
+        }, result =>
+        {
             if (repositoryScan != scan)
+            {
+                scan.Dispose();
                 return;
+            }
             repositoryScan = null;
+            scan.Dispose();
             lookingDown = false;
-            var (found, newOnes) = result;
             bool changed = moved;
-            foreach (string folder in found)
+            foreach (string folder in result.Found)
                 changed |= Adopt(folder);
-            changed |= LetGoOfGone();
+            changed |= LetGoOfGone(result.Gone);
 
             long until = Environment.TickCount64 + (long)(NEW_FOLDER_WATCHED * 1000);
-            foreach (string folder in newOnes)
+            foreach (string folder in result.NewOnes)
             {
                 if (newFolders.Count < MOST_NEW_FOLDERS && !repositories.ContainsKey(folder))
                     newFolders.Add((folder, until));
@@ -221,6 +204,21 @@ internal sealed partial class HexGit
             if (changed)
                 Adopted();
         }, quiet: true);
+    }
+
+    private static List<string>? FindGoneRoots(string[]? trackedRoots, CancellationToken cancel)
+    {
+        if (trackedRoots is null)
+            return null;
+
+        List<string>? gone = null;
+        for (int i = 0; i < trackedRoots.Length && !cancel.IsCancellationRequested; i++)
+        {
+            string root = trackedRoots[i];
+            if (!Path.Exists(Path.Join(root, ".git")))
+                (gone ??= []).Add(root);
+        }
+        return gone;
     }
 
     // Helper method to put the side together again after a repository came or went
@@ -249,12 +247,16 @@ internal sealed partial class HexGit
     }
 
     // Helper method to let go of the repositories whose .git is gone (a folder deleted), and what was said of paths in them
-    private bool LetGoOfGone()
+    private bool LetGoOfGone(List<string>? goneRoots)
     {
+        if (goneRoots is not { Count: > 0 })
+            return false;
+
         bool any = false;
-        foreach (Repository repository in repositories.Values)
+        for (int i = 0; i < goneRoots.Count; i++)
         {
-            if (!Path.Exists(Path.Combine(repository.Git.Root, ".git")))
+            string root = goneRoots[i];
+            if (repositories.Remove(root, out Repository? repository))
             {
                 repository.Gone = true;
                 any = true;
@@ -263,12 +265,6 @@ internal sealed partial class HexGit
 
         if (!any)
             return false;
-
-        foreach (var (root, repository) in repositories)
-            if (repository.Gone) forgetting.Add(root);
-        foreach (string root in forgetting)
-            repositories.Remove(root);
-        forgetting.Clear();
 
         Forget(foundFor, (_, repository) => repository is { Gone: true });
         Forget(foundForPath, (_, repository) => repository is { Gone: true });
@@ -354,6 +350,7 @@ internal sealed partial class HexGit
     // How far down a workspace folder a folder is, null when it's in none of them or in a folder the look leaves out
     private static int? DepthUnder(string[] roots, string folder)
     {
+        var skipped = HexSearch.SkippedFolders.GetAlternateLookup<ReadOnlySpan<char>>();
         foreach (string root in roots)
         {
             if (PlatformPaths.Same(folder, root))
@@ -362,11 +359,25 @@ internal sealed partial class HexGit
                 continue;
 
             int depth = 0;
-            foreach (string name in Path.GetRelativePath(root, folder).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+            ReadOnlySpan<char> remaining = Path.GetRelativePath(root, folder).AsSpan();
+            while (!remaining.IsEmpty)
             {
-                if (name.Length == 0)
+                int sep = remaining.IndexOfAny(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                ReadOnlySpan<char> name;
+                if (sep < 0)
+                {
+                    name = remaining;
+                    remaining = default;
+                }
+                else
+                {
+                    name = remaining[..sep];
+                    remaining = remaining[(sep + 1)..];
+                }
+
+                if (name.IsEmpty)
                     continue;
-                if (name.StartsWith('.') || HexSearch.SkippedFolders.Contains(name))
+                if (name[0] == '.' || skipped.Contains(name))
                     return null;
                 depth++;
             }
@@ -380,25 +391,28 @@ internal sealed partial class HexGit
     // Helper method to look down from the folders waiting, every one with a .git in it found
     private static void FindDown(Stack<(string Folder, int Depth)> pending, List<string> found, CancellationToken cancel)
     {
+        var skipped = HexSearch.SkippedFolders.GetAlternateLookup<ReadOnlySpan<char>>();
         while (pending.Count > 0 && !cancel.IsCancellationRequested)
         {
             var (folder, depth) = pending.Pop();
-            string[] inside;
-            try { inside = Directory.GetDirectories(folder); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { continue; }
-
-            foreach (string child in inside)
+            try
             {
-                string name = Path.GetFileName(child);
-                if (name.StartsWith('.') || HexSearch.SkippedFolders.Contains(name))
-                    continue;
+                foreach (string child in Directory.EnumerateDirectories(folder))
+                {
+                    if (cancel.IsCancellationRequested)
+                        break;
 
-                string dot = Path.Combine(child, ".git");
-                if (Path.Exists(dot))
-                    found.Add(child);
-                if (depth + 1 < NESTED_DEPTH)
-                    pending.Push((child, depth + 1));
+                    ReadOnlySpan<char> name = Path.GetFileName(child.AsSpan());
+                    if (name.IsEmpty || name[0] == '.' || skipped.Contains(name))
+                        continue;
+
+                    if (Path.Exists(Path.Join(child, ".git")))
+                        found.Add(child);
+                    if (depth + 1 < NESTED_DEPTH)
+                        pending.Push((child, depth + 1));
+                }
             }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         }
     }
 }

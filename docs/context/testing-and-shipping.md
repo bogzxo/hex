@@ -7,19 +7,18 @@ absolute. Claims were checked against the code; "unclear" marks what was not est
 
 | Layer | Where | Framework | Needs a window/GPU? | Run by CI? |
 | --- | --- | --- | --- | --- |
-| Unit tests | `Hex.Tests/` (about 640 `[Fact]`/`[Theory]`) | xUnit 2.9.3, Microsoft.NET.Test.Sdk 18.10.1, net11.0 | No | Yes (`ci.yml`, Win/Linux/macOS) |
-| Installer tests | `Hex.Installer.Tests/` (about 36) | xUnit, same versions | No | Yes (`ci.yml`) |
-| In-app self-tests (Dawn) | `Hex.Dawn/Testing/` (217 files, about 187 registered suites) | Home-grown scripted pointer (`HexPointerScript`), run inside the live editor | Yes (window plus Vulkan) | No ("want a window and a Vulkan device", comment in `.github/workflows/ci.yml`) |
-| In-app self-tests (Dusk) | `Hex.Dusk/Testing/` (about 33 suites) | Home-grown `DuskScript` (copy of the same idea) | Yes | No |
+| Unit tests | `Hex.Tests/` (`353` `.cs` files, `2,657` `[Fact]`/`[Theory]` declarations; [native-integration.md](../native-integration.md) records an earlier run of 3,615 passed, 2 skipped) | xUnit 2.9.3, Microsoft.NET.Test.Sdk 18.10.1, net11.0 | No | Yes (`ci.yml`, Win/Linux/macOS) |
+| Installer tests | `Hex.Installer.Tests/` (`52` tests across `11` `.cs` files) | xUnit, same versions | No | Yes (`ci.yml`) |
+| In-app self-tests (Dawn) | `Hex.Dawn/Testing/` (`306` `.cs` files, `259` explicit suites in `DawnScene.SelfTest.cs` plus `HexAppSpec.ChildSelfTest` suites such as `photos`) | Home-grown scripted pointer (`HexPointerScript`), run inside the live editor | Yes (window plus Vulkan) | No ("want a window and a Vulkan device", comment in `.github/workflows/ci.yml`) |
+| In-app self-tests (Dusk) | `Hex.Dusk/Testing/` (`37` registered suites across `31` `.cs` files, including `Core.cs` and `Keys.cs`) | Home-grown `DuskScript` (copy of the same idea) | Yes | No |
 | Layout check | `--check` / `--exercise` flags, `Hex.Dawn/Testing/DawnScene.Checks.cs` | in-app | Yes | No |
 | Benchmarks | `docs/benchmarks.md`, `scripts/measure-*.ps1` | PowerShell, measures a published build | Yes, Windows only | No |
 | Android device run | `Hex.Android` plus `HORIZON_HEX_SELFTEST` | same self-test, on the tablet | Device | No |
 
 `Hex.Dawn/Tests/` is NOT a test suite. It is the product feature "Test Explorer" (Visual Studio style): `HexTestExplorer.*.cs`
-(Dotnet, DotnetParallel, CTest, Python, Problems, Rows, Search). Its own self-tests live in `Hex.Dawn/Testing/HexTestExplorer.*SelfTest.cs`.
+(CTest, Dotnet, DotnetParallel, Problems, Python, Results, Rows, Search). `HexTestExplorer.Results.cs:144` enforces `ReleaseRun(scope)` before generation/configuration early-returns in `Finished` so cancelled or superseded runs never leak `runs` / `waiting` state. Its own self-tests live in `Hex.Dawn/Testing/HexTestExplorer.*SelfTest.cs`.
 
-There is no screenshot-comparison (visual diff) test. Screenshots are opt-in debugging aids (see 4.6). The only golden
-files are `Hex.Tests/Goldens/settings_{changed,high,low}.txt`.
+There is no screenshot-comparison (visual diff) test. Screenshots are opt-in debugging aids (see 4.6). Golden files under `Hex.Tests/Goldens/` are `appearance_v1_*.{hor,expected}` (18 files, including `appearance_v1_hdr.hdr-120.expected`), `settings_{changed,high,low}.txt`, and `Prediction/zeta2.{prompt,output}`.
 
 ## 2. Unit tests (`Hex.Tests`)
 
@@ -72,14 +71,11 @@ Many tests do `if (Environment.GetEnvironmentVariable("X") != "1") return;`, so 
 4. Timing assertions: add `[Collection(Timed.NAME)]`.
 5. Needs a toolchain: gate on an env var like the table above and `return` early (documented convention).
 6. Internal API access works with no extra setup (InternalsVisibleTo). Avoid `System.Text.Json` reflection.
-Representative areas of the ~190 files: Git (GitTests, GitStash, GitCommits), debugging (HexDebug*Tests), notebooks (Notebook*), agents/MCP
-(HexAgent*, McpTests, HexAutomationTests), settings (HexSettings*, goldens), HIDL language (Hidl*Tests), project/dotnet/CMake/Python tests, installer-adjacent `InstallCommandTests`.
+7. Allocation tests (`HexPerfBudgetTests`, `HexAgentChatPerfTests`, `GitPerfTests`, `StreamAllocationTests`, `HexLinkMemoryProbeTests`): never place `Assert.*` calls inside the measured delegate/scope (`PerStep`, `MeasurePerStep`, `MeasureAllocatedBytes`); keep assertions outside so xUnit formatting/boxing cannot contaminate thread allocation measurements.
+Representative areas of the `353` `.cs` files: Git (GitTests, GitStash, GitCommits), debugging (HexDebug*Tests), notebooks (Notebook*), agents/MCP (HexAgent*, McpTests, HexAutomationTests), settings (HexSettings*, goldens), HIDL language (Hidl*Tests), project/dotnet/CMake/Python tests, installer-adjacent `InstallCommandTests`.
 
 ### 2.5 Installer tests (`Hex.Installer.Tests`)
-xUnit; compiles in `Hex.Installer/{InstallerLayout,InstallerDestination,SetupOptions}.cs` by link and copies the installer `.hor` assets and
-sources to the output. References `Hex.Installation`. Files: InstallationTests, InstallChoicesTests, InstallerDestinationTests,
-InstallerLayoutTests, InstallerLocalisationTests, InstallerUpdateTests, SetupOptionsTests, WindowsSetupBundleTests. They fake the GitHub release JSON
-(`ReleaseClient.Parse`), zips, SHA-256 digests; they must not touch real launchers or the registry (per `docs/installer.md`).
+xUnit (`52` tests across `11` `.cs` files); compiles in `Hex.Installer/{InstallerLayout,InstallerDestination,SetupOptions}.cs` by link and copies the installer `.hor` assets and sources to the output. References `Hex.Installation`. Files: `InstallChannelTests.cs`, `InstallChoicesTests.cs`, `InstallationTests.cs`, `InstallerDestinationTests.cs`, `InstallerLayoutTests.cs`, `InstallerLocalisationTests.cs`, `InstallerUpdateTests.cs`, `SetupOptionsTests.cs`, `UpdateLaunchTests.cs`, `WindowsRegistrationTests.cs`, `WindowsSetupBundleTests.cs`. They fake the GitHub release JSON (`ReleaseClient.Parse`), zips, SHA-256 digests; they must not touch real launchers or the registry (per `docs/installer.md`).
 
 ## 3. In-app self-tests (Dawn)
 
@@ -96,6 +92,8 @@ InstallerLayoutTests, InstallerLocalisationTests, InstallerUpdateTests, SetupOpt
 ### 3.2 Definition and registration
 - Registry: `DawnScene.SelfTestSuites` in `Hex.Dawn/Testing/DawnScene.SelfTest.cs`, an array of `(string Name, string About, Action<HexPointerScript> Run)`.
   Order in the array = run order. A suite may chain several `TestXxx(test)` methods in a lambda (e.g. `layout`, `code`, `settings`, `workspace`, `extensions`).
+- **Route-discovered face suites (`HexAppSpec.ChildSelfTest`)**: desktop faces can attach a `HexChildSelfTestSuite` (`Hex.Shell/HexAppSpec.cs`, `Hex.Shell/Testing/HexChildSelfTestSuite.cs`) specifying the suite name, child CLI arguments, output prefix, timeout, and optional pipe env var (for example, `Hex.Photos/PhotoProgram.cs` declares `photos` with `HEX_PHOTOS_PIPE`). `Program.DesktopFaces.SelfTests()` yields them into `DawnProgram.ModuleSelfTests`, and `DawnScene.SelfTest.AppFaces.cs` (`ModuleSelfTestSuites()`) appends them to `SelfTestSuites`.
+- **Tick-ordering invariant (`ticks` suite)**: `DawnScene.SelfTest.Ticks.cs` verifies `TickNames` uniqueness, `work.finished == 0`, `work.folders < work.languages < work.git < work.tasks`, `late.debugger < late.debug_bar`, `panel.terminal < panel.panel`, and **`At("panel.panel") == names.Length - 1`** (`panel` must remain the final step in `panelTicks`).
 - A suite method is `private void TestXxx(HexPointerScript test)` in a `DawnScene` partial file `Hex.Dawn/Testing/DawnScene.SelfTest.<Name>.cs`.
   It does NOT run steps; it QUEUES them on the script: `test.Run(() => ...)`, `test.Click(() => point)`, `test.Hover/Drag/RightClick/MiddleClick`,
   `test.Settle(seconds)` (wall clock), `test.Wait()` (3 updates), `test.WaitFor(() => cond, timeoutSeconds)`, `test.Check("name", () => bool)`, `test.Press/Release`.
@@ -112,10 +110,10 @@ InstallerLayoutTests, InstallerLocalisationTests, InstallerUpdateTests, SetupOpt
   `HexLanguages.*Races.cs`/`HexTestExplorer.*SelfTest.cs` (suites that take the language/test-explorer object, e.g. `languages.TestHoverRaces(test, folder)`).
 
 ### 3.3 Default set and unknown names
-- No suite named = all except `pyright`, `npminstall`, `native-shortcuts`, `repository` (`AskedSuites`). Those four must be named explicitly (the first takes the foreground / needs global tools / real network / needs `HEX_TEST_SOLUTION`).
+- No suite named = all except explicit-only suites filtered out in `AskedSuites` (`DawnScene.SelfTest.cs:610`, including `pyright`, `npminstall`, `native-shortcuts`, `titlebar-targets`, `window-bounds`, `fullscreen-menu`, `repository`, `dusk-noon`, `face-switch`, `webshots`, the multi-process/network `link*` suites, `appearance-stress`, and `no-ai`).
 - Unknown name = prints `[Hex self-test] there is no X, the parts are` then every `name  about` line, and fails (check "self-test: the parts asked for are parts of it").
   `hex_selftest` with `suites="list"` exploits this to list names.
-- `docs/hacking.md` claims "a hundred seconds, all of it" and lists 5 parts; that is stale (187 suites, several minutes plus the 30-minute `document-memory`).
+- Full-suite timing: `259` explicit suites (plus `photos`), taking several minutes overall plus the 30-minute `document-memory` suite unless `HEX_MEMORY_SESSION_SECONDS` is set.
 
 ### 3.4 Running
 ```sh
@@ -132,7 +130,7 @@ Build output also has `Assets/`, `shaders`, `extensions`, `extension_catalog` ne
 The run opens a window; the machine needs a Vulkan device and the window should not be obscured by user input (`native-shortcuts` takes the foreground and posts real keys).
 
 ### 3.5 MCP: `hex_selftest`
-Defined in `Hex.Dawn/Agents/DawnScene.McpWorkbench.cs:78` (impl `SelfTestRun`, ~379). Args: `suites` (space/comma separated, or `list`), `timeout` seconds
+Defined in `Hex.Dawn/Agents/DawnScene.McpWorkbench.cs:88` (impl `SelfTestRun` in `Hex.Dawn/Agents/DawnScene.McpWorkbench.Settings.cs:333`). Args: `suites` (space/comma separated, or `list`), `timeout` seconds
 (default 600, clamped 10..3600). It spawns a SEPARATE Hex (`Environment.ProcessPath`) with `--selftest <suites> --exit`, `HORIZON_AUDIO=off`, hidden window, collects
 stdout/stderr, keeps only `[Hex self-test]` lines and returns: `<suites>: <last "checks passed" tally>, exit code N` plus `took` lines plus a `N failed` list
 (lines beginning `FAIL` or `step threw`). Error result when exit code != 0 or on timeout (process tree killed). Because it launches the running exe, it is only as good as
@@ -255,9 +253,10 @@ The MCP `hex_screenshot` and Android `HORIZON_SCREENSHOT=shot.png@5` are separat
 - Dusk is Hex's terminal emulator mode, a LIBRARY (`OutputType Library`) inside the same executable: `Hex/Program.cs` starts it with `--dusk`, or when the exe is named `dusk`
   (`HexIdentity.ModeOf`). Dawn = editor mode, Dusk = terminal mode, both lazily constructed and switchable in one window (Ctrl+Alt+Shift+D). Not a separate product or variant of the editor.
   It was formerly the standalone `bogzxo/dusk` repository, copied in (comment in `Hex.Dusk/Hex.Dusk.csproj`). Entry `Hex.Dusk/DuskProgram.cs` (`Run`), scene `Shell/DuskScene*.cs`, plugins API `Plugins/`, assets `Assets/dusk`.
+- Background pump and teardown: `Hex.Dusk/Shell/DuskScene.WorkActivity.cs` registers `HexModes.InBackground(HexMode.Dusk, _ => UpdateBackground())` to pump `UpdateInstance()`, `UpdateHandoffs()`, and `SampleWorkActivity(offscreen: true)` while Dawn is active. On close, `DuskScene.cs:DisposeOther()` saves the session and runs `DisposeWorkActivity()`, `DisposeModes()`, `UnregisterQuakeHotKey()`, `CancelPendingBackdrop()`, `ClearInlineEvaluator()`, `DisposeEditorSettings()`, `DisposeAppearance()`, and `instance`/`host`/`panel` disposal, while `DuskProgram.cs` calls `StopListeningForConsoles()` (`DuskHandoff.Stop()` and `DuskHandoff.Drain()`).
 - Built as part of `Hex/Hex.csproj` (`ProjectReference ..\Hex.Dusk`). Run: `Hex.exe --dusk [--profile cmd] [--cwd dir] [--run "cmd"] [--size WxH] [--toggle] [--window]`.
-- Self-test: `Hex.exe --dusk --selftest [suite ...] --exit` (`DuskScene.SelfTest.cs`, registry about 33 suites: graphite, solstice, bell, interactions, ux, symbols, start, plugins, tabs, splits, mouse, palette,
-  themes, closing, shell, keys, history, files, sessions, repl, line, output, scroll, panes, tui, blocks, dawn, effects, path, micro, tuikeys, claude, backdrop). `--app` runs as an Application (sleeps between frames) instead of Game.
+- Self-test: `Hex.exe --dusk --selftest [suite ...] --exit` (`DuskScene.SelfTest.cs`, `37` registered suites across `31` files in `Hex.Dusk/Testing/` including `Core.cs` and `Keys.cs`: graphite, solstice, bell, interactions, ux, symbols, start, plugins, tabs, splits, mouse, palette,
+  themes, closing, shell, keys, history, files, sessions, repl, line, output, scroll, panes, tui, blocks, dawn, effects, path, micro, tuikeys, claude, backdrop, etc.). `--app` runs as an Application (sleeps between frames) instead of Game.
   Suites that press REAL keys (keys, history, repl) send them only while Dusk is foreground and only run when named or with `--realkeys`. Home is `%TEMP%/dusk-selftest-home` (`DUSK_HOME`), `DUSK_HEX=none`.
   Script class `Hex.Dusk/Testing/DuskScript.cs` mirrors `HexPointerScript`. Dusk's suites micro/claude depend on `micro` / Claude Code being installed (unclear what happens when absent).
 - Dawn also has a Dusk-related suite (`DuskFiles`, part of `terminal`). Unit tests reach Dusk internals via `InternalsVisibleTo Hex.Tests` (e.g. DefaultTerminalTests, COM class through its function table).
@@ -320,7 +319,7 @@ Workspace-level `../tasks.hor` has Pull all / Push all (refuses commits with Cla
 ## 8. Docs that double as evidence
 `docs/benchmarks.md` + `docs/benchmarks/2026-11-04/` (raw samples; numbers in README: 492 ms Dawn / 474 ms Dusk first frame, 45.0 MiB zip), `docs/agent-harness-validation.md` (harness vs grep token savings, 691 files indexed),
 `docs/pyright-validation.md`, `docs/ux-revamp-validation.md` (+ `ux-startup-samples.json`), `docs/notebook-support-validation.md`, `docs/notebook-explorer-integration-validation.md` (+ `notebook-startup-samples.json`).
-They record manual validation runs (e.g. "481/481 tests passed" in pyright doc; stale versus today's about 640), not automated gates. `docs/hacking.md` links `performance.md`, which does not exist.
+They record manual validation runs (e.g. "481/481 tests passed" in pyright doc), not automated gates.
 
 ## 9. Gotchas
 - Run self-tests from `hex/Hex/bin/<Config>/net11.0/`, never from a copy; `hex-extensions` is found by walking up. Hence also `hex_selftest` uses the running exe, so a scratch-workspace Hex misses it.
@@ -332,7 +331,7 @@ They record manual validation runs (e.g. "481/481 tests passed" in pyright doc; 
 - Each build of `Hex.csproj` bumps `.hex-build`; building Hex while a Hex runs from the same folder is handled by `HexSelfBuild` (old files moved aside).
 - Test `.csproj` reference Dusk/Dawn directly, so unit test builds compile the whole editor (slow first build). Engine must be at `../horizon/` or `-p:HorizonRoot=`.
 - `JsonSerializerIsReflectionEnabledByDefault=false` in tests: reflection-based JSON works in the app only via source generators; tests will catch violations.
-- `docs/hacking.md` self-test numbers are stale (see 3.3). README says Hex benchmark is one machine only.
+- README says Hex benchmark is one machine only.
 - Windows-only validation: Linux/macOS packaging and installer behavior are "must be validated on those systems" (`docs/installer.md`); CI only builds them.
 - Unclear: whether CI has ever run the self-tests (no workflow does); whether `Hex.Dusk` self-tests are part of any routine run.
 
@@ -342,7 +341,7 @@ They record manual validation runs (e.g. "481/481 tests passed" in pyright doc; 
 | A suite's name/description/order | `Hex.Dawn/Testing/DawnScene.SelfTest.cs` (`SelfTestSuites`), or `hex_selftest suites=list` |
 | Scripted pointer API | `Hex.Dawn/Testing/HexPointerScript.cs` |
 | Self-test CLI parsing | `Hex.Dawn/DawnProgram.cs`, `Hex.Dawn/HexLaunch.cs`, `Hex.Dawn/HexOptions.cs` |
-| Self-test MCP tool | `Hex.Dawn/Agents/DawnScene.McpWorkbench.cs` (`SelfTestRun`) |
+| Self-test MCP tool | `Hex.Dawn/Agents/DawnScene.McpWorkbench.cs:88`, `DawnScene.McpWorkbench.Settings.cs:333` (`SelfTestRun`) |
 | Layout `--check/--exercise` | `Hex.Dawn/Testing/DawnScene.Checks.cs` |
 | Per-suite state cleanup | `Hex.Dawn/Testing/DawnScene.SelfTest.Tidy.cs` |
 | Why extensions are found in tests | `Hex.Dawn/Extensions/HexExtensions.cs` (`Find`, `CATALOG_SUBMODULE`), `Hex.Tests/Catalog.cs` |

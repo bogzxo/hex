@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using Hex.Core;
 using Hex.Dawn;
+using Hex.Module.Link;
 
 using static Hex.Tests.HexLinkTestKit;
 

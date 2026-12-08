@@ -77,11 +77,16 @@ internal sealed partial class DawnScene
 
         if (settingsCards.Count == 0)
             extensions.ListChanged += MarkExtensionsDirty;
+        window.DetachOnClose = true;
+        window.OnResized = size =>
+        {
+            extensionsWidth = size.X;
+            MarkExtensionsDirty();
+        };
         window.OnClosed = () =>
         {
             if (settingsCards.Count == 0)
                 extensions.ListChanged -= MarkExtensionsDirty;
-            window.Parent?.Remove(window);
             extensionsWindow = null;
             extensionsList = null;
             extensionsSaid = null;
@@ -98,15 +103,9 @@ internal sealed partial class DawnScene
     // in the middle of whatever pressed the button
     private void MarkExtensionsDirty() => extensionsDirty = true;
 
-    /// <summary>Every tick, the cards made again when something changed or the window was made wider or narrower.</summary>
+    /// <summary>Every tick, the cards made again when something changed or the settings page width changed.</summary>
     private void FollowExtensionsWindow()
     {
-        if (extensionsWindow is { } window && MathF.Abs(window.Size.X - extensionsWidth) > 1.0f)
-        {
-            extensionsWidth = window.Size.X;
-            extensionsDirty = true;
-        }
-
         // The settings pages' cards go the width of the rows above them, which follows the settings window's
         if (settingsCards.Count > 0 && MathF.Abs(SettingsCardsWidth() - settingsCardsWidth) > 1.0f)
             extensionsDirty = true;
@@ -203,7 +202,7 @@ internal sealed partial class DawnScene
             toggle.OnPressed = () => extensions.Toggle(of, toggle.State);
             actions.Add(toggle);
 
-            string state = of.Failed is { } failed ? $"[color:{HexColour(compositor.Skin?.Palette.Error ?? new Vector4(1, 0.35f, 0.35f, 1))}]{UIRichText.MarkdownLiteral(Said("extensions_window.failed", ("why", failed)))}[/color]"
+            string state = of.Failed is { } failed ? $"[color:{HexColour(compositor.Skin?.Tokens.ResolveInk(UIInkRole.Danger) ?? compositor.Skin?.ErrorColor ?? new Vector4(1, 0.35f, 0.35f, 1))}]{UIRichText.MarkdownLiteral(Said("extensions_window.failed", ("why", failed)))}[/color]"
                 : of.BuiltIn ? Said("extensions_window.comes_with_hex_line")
                 : update && entry is not null ? Said("extensions_window.update_line", ("version", UIRichText.MarkdownLiteral(entry.Version)))
                 : !of.Enabled ? Said("extensions_window.switched_off_line")
@@ -283,7 +282,7 @@ internal sealed partial class DawnScene
                 tooltip: removable ? null : Said("extensions_window.last_source")));
 
             string state = extensions.ProblemOf(of) is { } why
-                ? $"[color:{HexColour(compositor.Skin?.Palette.Error ?? new Vector4(1, 0.35f, 0.35f, 1))}]{UIRichText.MarkdownLiteral(Said("extensions_window.source_failed", ("why", why)))}[/color]"
+                ? $"[color:{HexColour(compositor.Skin?.Tokens.ResolveInk(UIInkRole.Danger) ?? compositor.Skin?.ErrorColor ?? new Vector4(1, 0.35f, 0.35f, 1))}]{UIRichText.MarkdownLiteral(Said("extensions_window.source_failed", ("why", why)))}[/color]"
                 : listed < count ? Said("extensions_window.source_count_shadowed", ("count", Count(count)), ("above", Count(count - listed)))
                 : Said("extensions_window.source_count", ("count", Count(count)));
             if (extensions.IsMainSource(of))
@@ -310,18 +309,18 @@ internal sealed partial class DawnScene
         var card = new Panel
         {
             Fill = UIFill.Horizontal,
-            Color = (compositor.Skin?.Palette.Accent ?? new Vector4(0.4f, 0.6f, 1, 1)) with { W = 0.08f },
+            SurfaceRole = UISurfaceRole.AccentTint,
             Radius = 10,
             Padding = new UIEdges(14, 12, 14, 12)
         };
         var column = card.Add(new StackPanel { Fill = UIFill.Horizontal, Spacing = 8, Anchor = Origin.TopLeft, Pivot = Origin.TopLeft });
-        column.Add(new Label { Text = $"**{UIRichText.MarkdownLiteral(Said("extensions_window.add_source"))}**", Markdown = true, TextScale = 0.145f, Anchor = Origin.Left, Align = Origin.Left });
+        column.Add(new Label { Text = $"**{UIRichText.MarkdownLiteral(Said("extensions_window.add_source"))}**", Markdown = true, InkRole = UIInkRole.Primary, TextScale = 0.145f, Anchor = Origin.Left, Align = Origin.Left });
         column.Add(new Label
         {
             Text = Said("extensions_window.add_source_help"),
             Markdown = true,
             Wrap = true,
-            Dim = true,
+            InkRole = UIInkRole.Secondary,
             TextScale = 0.12f,
             Size = new Vector2(TextWidth(0), 0),
             Anchor = Origin.Left,
@@ -369,11 +368,10 @@ internal sealed partial class DawnScene
     /// </summary>
     private UIComponent Card(string name, string version, string author, string description, string state, bool lit, List<UIComponent> actions, string? icon = null)
     {
-        Vector4 accent = compositor.Skin?.Palette.Accent ?? new Vector4(0.4f, 0.6f, 1, 1);
         var card = new Panel
         {
             Fill = UIFill.Horizontal,
-            Color = compositor.Skin?.Palette.Raised ?? new Vector4(1, 1, 1, 0.04f),
+            SurfaceRole = UISurfaceRole.Card,
             Radius = 10,
             Padding = new UIEdges(14, 12, 14, 12)
         };
@@ -383,14 +381,14 @@ internal sealed partial class DawnScene
         {
             Size = new Vector2(CARD_BADGE, CARD_BADGE),
             Radius = 10,
-            Color = accent with { W = lit ? 0.22f : 0.08f },
+            SurfaceRole = lit ? UISurfaceRole.AccentTint : UISurfaceRole.Control,
             Anchor = Origin.TopLeft,
             Pivot = Origin.TopLeft
         });
         if (icon is not null)
-            badge.Add(new Label { Text = $"$({icon})", TextScale = 0.22f, Anchor = Origin.Center, Pivot = Origin.Center, Align = Origin.Center });
+            badge.Add(new Label { Text = $"$({icon})", TextScale = 0.22f, InkRole = lit ? UIInkRole.Accent : UIInkRole.Secondary, Anchor = Origin.Center, Pivot = Origin.Center, Align = Origin.Center });
         else
-            badge.Add(new Label { Text = name.Length > 0 ? char.ToUpperInvariant(name[0]).ToString() : "?", TextScale = 0.2f, Anchor = Origin.Center, Pivot = Origin.Center, Align = Origin.Center });
+            badge.Add(new Label { Text = name.Length > 0 ? char.ToUpperInvariant(name[0]).ToString() : "?", TextScale = 0.2f, InkRole = lit ? UIInkRole.Accent : UIInkRole.Secondary, Anchor = Origin.Center, Pivot = Origin.Center, Align = Origin.Center });
 
         float actionsWidth = actions.Sum(action => action.Size.X) + MathF.Max(0, actions.Count - 1) * 6;
         float width = TextWidth(actionsWidth);
@@ -398,10 +396,10 @@ internal sealed partial class DawnScene
 
         string by = author.Length > 0 ? "  " + Said("extensions.by", ("author", UIRichText.MarkdownLiteral(author))) : string.Empty;
         string head = $"**{UIRichText.MarkdownLiteral(name)}**" + (version.Length > 0 || by.Length > 0 ? $"  [color:dim]{UIRichText.MarkdownLiteral(version)}{by}[/color]" : string.Empty);
-        words.Add(new Label { Text = head, Markdown = true, TextScale = 0.145f, Wrap = true, Size = new Vector2(width, 0), Anchor = Origin.Left, Align = Origin.TopLeft });
+        words.Add(new Label { Text = head, Markdown = true, InkRole = UIInkRole.Primary, TextScale = 0.145f, Wrap = true, Size = new Vector2(width, 0), Anchor = Origin.Left, Align = Origin.TopLeft });
         if (description.Length > 0)
-            words.Add(new Label { Text = UIRichText.MarkdownLiteral(description), Markdown = true, TextScale = 0.125f, Wrap = true, Size = new Vector2(width, 0), Anchor = Origin.Left, Align = Origin.TopLeft });
-        words.Add(new Label { Text = state, Markdown = true, Dim = true, TextScale = 0.115f, Wrap = true, Size = new Vector2(width, 0), Anchor = Origin.Left, Align = Origin.TopLeft });
+            words.Add(new Label { Text = UIRichText.MarkdownLiteral(description), Markdown = true, InkRole = UIInkRole.Secondary, TextScale = 0.125f, Wrap = true, Size = new Vector2(width, 0), Anchor = Origin.Left, Align = Origin.TopLeft });
+        words.Add(new Label { Text = state, Markdown = true, InkRole = UIInkRole.Muted, TextScale = 0.115f, Wrap = true, Size = new Vector2(width, 0), Anchor = Origin.Left, Align = Origin.TopLeft });
 
         var buttons = row.Add(new StackPanel { Direction = UIDirection.Horizontal, Spacing = 6, Anchor = Origin.TopLeft, Pivot = Origin.TopLeft });
         foreach (UIComponent action in actions)
@@ -414,7 +412,7 @@ internal sealed partial class DawnScene
     {
         Fill = UIFill.Horizontal,
         Padding = new UIEdges(14, 24, 14, 24)
-    }.With(new Label { Text = text, Markdown = true, Dim = true, TextScale = 0.13f, Anchor = Origin.Center, Pivot = Origin.Center, Align = Origin.Center });
+    }.With(new Label { Text = text, Markdown = true, InkRole = UIInkRole.Muted, TextScale = 0.13f, Anchor = Origin.Center, Pivot = Origin.Center, Align = Origin.Center });
 
     private static Button ActionButton(string label, string icon, Action pressed, bool primary = false, bool danger = false, bool enabled = true, string? tooltip = null)
     {
@@ -425,9 +423,9 @@ internal sealed partial class DawnScene
             Icon = icon,
             Size = new Vector2(width, CARD_ACTION_HEIGHT),
             Primary = primary,
-            Danger = danger,
+            Tone = danger ? UITone.Danger : primary ? UITone.Accent : UITone.Neutral,
             Enabled = enabled,
-            Style = primary || danger ? "button" : "button_flat",
+            Style = primary ? "button" : "button_flat",
             Tooltip = tooltip ?? string.Empty,
             OnPressed = pressed
         };
@@ -493,7 +491,7 @@ internal sealed partial class DawnScene
             });
         }
 
-        var said = panel.Add(new Label { Markdown = true, Dim = true, TextScale = 0.12f, Wrap = true, Size = new Vector2(width, 0), Anchor = Origin.TopLeft, Pivot = Origin.TopLeft, Align = Origin.TopLeft });
+        var said = panel.Add(new Label { Markdown = true, InkRole = UIInkRole.Secondary, TextScale = 0.12f, Wrap = true, Size = new Vector2(width, 0), Anchor = Origin.TopLeft, Pivot = Origin.TopLeft, Align = Origin.TopLeft });
         var list = panel.Add(new StackPanel { Spacing = 10.0f, Anchor = Origin.TopLeft, Pivot = Origin.TopLeft, Size = new Vector2(width, 0) });
 
         var cards = new SettingsCards(tab, list, said, search);

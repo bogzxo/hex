@@ -1,5 +1,6 @@
 using Hex.Core;
 using Hex.Dawn;
+using Hex.Module.Link;
 
 namespace Hex.Tests;
 
@@ -12,12 +13,12 @@ public sealed class HexLinkSyncOwnerTests
         string follower = HexLinkTestKit.DeviceB.Id;
         var pin = new HexLinkAuthority(owner, 2);
 
-        Assert.Null(DawnScene.LinkBoundSyncOwner(owner, null, null));
-        Assert.True(DawnScene.LinkBoundSyncOwner(owner, pin, pin));
-        Assert.False(DawnScene.LinkBoundSyncOwner(follower, pin, pin));
-        Assert.False(DawnScene.LinkBoundSyncOwner(owner, pin, pin with { Epoch = 1 }));
-        Assert.False(DawnScene.LinkBoundSyncOwner(owner, pin, pin with { DeviceId = follower }));
-        Assert.False(DawnScene.LinkBoundSyncOwner(owner, null, pin));
-        Assert.False(DawnScene.LinkBoundSyncOwner(owner, pin, null));
+        Assert.Null(LinkController.LinkBoundSyncOwner(owner, null, null));
+        Assert.True(LinkController.LinkBoundSyncOwner(owner, pin, pin));
+        Assert.False(LinkController.LinkBoundSyncOwner(follower, pin, pin));
+        Assert.False(LinkController.LinkBoundSyncOwner(owner, pin, pin with { Epoch = 1 }));
+        Assert.False(LinkController.LinkBoundSyncOwner(owner, pin, pin with { DeviceId = follower }));
+        Assert.False(LinkController.LinkBoundSyncOwner(owner, null, pin));
+        Assert.False(LinkController.LinkBoundSyncOwner(owner, pin, null));
     }
 }

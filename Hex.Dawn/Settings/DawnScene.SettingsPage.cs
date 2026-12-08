@@ -328,7 +328,8 @@ internal sealed partial class DawnScene
         {
             "glass_style" => new StringValue(MaterialCards.GlassStyle(hex.settings)),
             "theme" or "theme_mode" or "material" or "motion" or "decorative_effects" or "effect_typing_sparks"
-                or "hdr" or "frame_rate" or "reduce_on_battery" => hex.settings.ValueOf(key),
+                or "hdr" or "frame_rate" or "reduce_on_battery"
+                or HexAeroColors.ColorKey or HexAeroColors.IntensityKey or HexAeroColors.TransparencyKey => hex.settings.ValueOf(key),
             INTERFACE_SIZE => new StringValue(DescribeSize(hex.compositor.Scale)),
             "layout_skin" => new StringValue(layoutSkins.Find(choice => choice.Skin.Name == UISkins.Current.Name && choice.Theme == (UISkins.Theme ?? UISkins.Current.UsualTheme)).Text ?? UISkins.Current.Title),
             "code_zoom" => new NumberValue(hex.settings.CodeZoom),
@@ -460,7 +461,7 @@ internal sealed partial class DawnScene
             "ai_edit_model" => new StringValue(hex.settings.AiEditModel),
             "ai_edit_thinking" => Values.Bool(hex.settings.AiEditThinking),
             "ai_edit_max_tokens" => new NumberValue(hex.settings.AiEditMaxTokens),
-            EditorSettingsCatalog.LLAMACPP_SETUP => new StringValue(hex.llamaServer is { } server ? hex.LlamaServerStateText(server) : Said("llamacpp.state_stopped")),
+            EditorSettingsCatalog.LLAMACPP_SETUP => new StringValue(hex.localAi?.ServerStateText ?? Said("llamacpp.state_stopped")),
             HexSettings.DISCORD_PRESENCE => Values.Bool(hex.settings.DiscordPresence),
             "discord_show_file" => Values.Bool(hex.settings.DiscordShowFile),
             "discord_show_workspace" => Values.Bool(hex.settings.DiscordShowWorkspace),
@@ -528,6 +529,13 @@ internal sealed partial class DawnScene
                         return;
                     hex.AppearanceSettingChanged();
                     hex.RefreshAppearanceSettings();
+                    break;
+                case (HexAeroColors.ColorKey or HexAeroColors.IntensityKey or HexAeroColors.TransparencyKey, _):
+                    if (!settings.TryApply(key, value))
+                        return;
+                    hex.AppearanceSettingChanged();
+                    if (key != HexAeroColors.IntensityKey)
+                        hex.RefreshAppearanceSettings();
                     break;
                 case ("material" or "motion" or "decorative_effects" or "effect_typing_sparks" or "ui_animation" or "frame_rate", _):
                     if (!settings.TryApply(key, value))
@@ -963,24 +971,24 @@ internal sealed partial class DawnScene
                 case ("llamacpp_context", NumberValue llamaContext):
                     settings.LlamaCppContext = (int)Math.Clamp(MathF.Round(llamaContext.Value), 2048.0f, 262144.0f);
                     break;
-                case ("llamacpp_offload", StringValue offload) when Array.IndexOf(LlamaCppServerArgs.Offloads, offload.Value) >= 0:
+                case ("llamacpp_offload", StringValue offload) when Array.IndexOf(LlamaCppDefaults.Offloads, offload.Value) >= 0:
                     settings.LlamaCppOffload = offload.Value;
                     break;
                 case ("llamacpp_extra_args", StringValue llamaExtra):
                     settings.LlamaCppExtraArgs = llamaExtra.Value.Trim();
                     break;
                 case ("local_ai_predict_model", StringValue localPredict):
-            LocalAiRoles.Set(settings, LocalAiRole.Predict, localPredict.Value);
+            hex.localAi?.SetRole(LocalAiRole.Predict, localPredict.Value);
             break;
         case ("local_ai_chat_model", StringValue localChat):
-            LocalAiRoles.Set(settings, LocalAiRole.Chat, localChat.Value);
+            hex.localAi?.SetRole(LocalAiRole.Chat, localChat.Value);
             break;
         case ("local_ai_engine", StringValue localEngine) when Array.IndexOf(HexSettings.LocalAiEngines, localEngine.Value) >= 0:
             settings.LocalAiEngine = localEngine.Value;
             break;
         case ("local_ai_model_folders", StringValue localFolders):
             settings.LocalAiModelFolders = localFolders.Value.Trim();
-            _ = LocalModelLibrary.Shared.Refresh();
+            hex.localAi?.RefreshLibrary();
             break;
         case ("local_ai_presets", StringValue localPresets):
             settings.LocalAiPresets = localPresets.Value.Trim();
@@ -1047,6 +1055,8 @@ internal sealed partial class DawnScene
                     // Photos out of the file, so their rows set them
                     if (!HexSettings.IsNativeKey(key) && !HexSettings.IsDeclaredModuleKey(key) || !settings.TryApply(key, value))
                         return;
+                    if (key == HorizonModule.ShowGizmos.Key)
+                        hex.horizonPreview?.SyncShowGizmosSetting();
                     break;
             }
 

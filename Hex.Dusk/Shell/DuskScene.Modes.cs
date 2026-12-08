@@ -18,6 +18,7 @@ internal sealed partial class DuskScene
     // How far the terminal slides in from as it comes back, Dawn's faces' distance
     private const float ARRIVE_SHIFT = 16.0f;
     private UIComponent? focusBeforeMode;
+    private Action<HexMode>? leavingMode;
 
     private void BuildModes()
     {
@@ -30,14 +31,26 @@ internal sealed partial class DuskScene
         // What Dusk's frames are painted as, for a test watching them (Horizon's FrameTrace)
         compositor.TraceTag = HexFace.Dusk;
 
-        HexModes.Leaving += mode =>
+        DisposeModes();
+        leavingMode = mode =>
         {
             if (mode == HexMode.Dusk)
             {
+                HexModes.FaceLeft = HexFace.Dusk;
                 focusBeforeMode = compositor.Focus;
                 compositor.Focus = null;
             }
         };
+        HexModes.Leaving += leavingMode;
+    }
+
+    private void DisposeModes()
+    {
+        if (leavingMode is not null)
+        {
+            HexModes.Leaving -= leavingMode;
+            leavingMode = null;
+        }
     }
 
     /// <summary>To Dawn, on the folder the focused shell is in.</summary>
@@ -55,17 +68,33 @@ internal sealed partial class DuskScene
         ReadEffects();
         ReadBackdrop();
 
+        // The editor was made bigger or smaller meanwhile, the terminal follows so the swap doesn't jump
+        if (Hex.Shell.HexModes.InterfaceSize is { } shared && shared != compositor.Scale)
+            SetInterfaceSize(shared);
+        Engine.WindowManager.RequestFrames();
+    }
+
+    /// <summary>On screen from Dawn or Agentic (first visit or returning): glide the mode-switch pill and terminal in smoothly.</summary>
+    protected override void OnShown()
+    {
+        base.OnShown();
+        if (HexModes.FaceLeft is not { } from)
+            return;
+
+        HexModes.FaceLeft = null;
+        HexModeSwitch.AnimateFrom(modeToggle, from);
+
         // Under the cover of the editor's last frame, the terminal slides the last few pixels in from the right, where its
         // button is on the switch
         if (Hex.Shell.HexModes.ArriveTime > 0.0f)
         {
             panel.VisualOffset = new System.Numerics.Vector2(ARRIVE_SHIFT, 0.0f);
             panel.TweenOffset(System.Numerics.Vector2.Zero, Hex.Shell.HexModes.ArriveTime).SetEasing(Horizon.Core.Tweening.Easing.OutCubic);
+            Engine.WindowManager.RequestSmooth(Hex.Shell.HexModes.ArriveTime);
         }
-
-        // The editor was made bigger or smaller meanwhile, the terminal follows so the swap doesn't jump
-        if (Hex.Shell.HexModes.InterfaceSize is { } shared && shared != compositor.Scale)
-            SetInterfaceSize(shared);
-        Engine.WindowManager.RequestFrames();
+        else
+        {
+            Engine.WindowManager.RequestFrames();
+        }
     }
 }

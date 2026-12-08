@@ -51,6 +51,13 @@ public static partial class HexIdentity
         HexVersion.Dev ? "Dev" : string.Empty;
 #endif
 
+    /// <summary>
+    /// Suffix appended to single-instance named pipes so Debug and nightly Dev builds run alongside an installed
+    /// Release Hex without forwarding their launch to it (empty for stable Release).
+    /// </summary>
+    public static string PipeSuffix { get; } =
+        BuildSuffix.Length == 0 ? string.Empty : "-" + BuildSuffix.ToLowerInvariant();
+
     private static HexAppIdentity IdentityOf(HexMode mode) =>
         mode == HexMode.Dusk ? HexAppIdentity.Dusk : HexAppIdentity.Dawn;
 

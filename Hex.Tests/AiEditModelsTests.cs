@@ -33,7 +33,7 @@ public sealed class AiEditModelsTests : IDisposable
         Assert.NotNull(model);
         Assert.Null(problem);
         Assert.False(model.Swaps);
-        Assert.Equal("openai", model.Provider);
+        Assert.Equal(PredictionProviders.LLAMACPP, model.Provider);
         Assert.Equal("local", model.Model);
         Assert.Null(AiEditModels.LlamaCppEditFile(LlamaCpp(qwen)));
     }
@@ -133,7 +133,7 @@ public sealed class AiEditModelsTests : IDisposable
         Assert.Equal(["local", "mellum2.1"], models.Select(model => model.Model));
         Assert.False(models[0].Swaps);
         Assert.True(models[1].Swaps);
-        Assert.Equal("openai", models[0].Provider);
+        Assert.Equal(PredictionProviders.LLAMACPP, models[0].Provider);
 
         LlamaCppServerConfig config = settings.LlamaCppConfig!;
         Assert.Equal("mellum2.1", Assert.Single(config.Others!).Alias);

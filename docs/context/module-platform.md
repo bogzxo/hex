@@ -17,7 +17,7 @@ public static class ExamplesModule
 }
 ```
 
-The catalog adds a user-only `module_examples` switch to Hex · Modules. The definition controls its default and whether it waits for a restart. The installer offers built-in modules marked `InstallerVisible` in catalog order. If a module ships a separate native library, its definition names the library and the archive patterns that belong to it. The installer preserves the user's existing settings file on an update.
+`HexModuleCatalog` ships seven built-in modules in order: `link`, `local_ai`, `agentic`, `notebooks`, `designer`, `photos`, and `graphics` (`NotebooksModule` declares `requires: [GraphicsModule.Id]`). The catalog adds a user-only `module_<id>` switch to Hex · Modules (`module_examples` for `examples`). The definition controls its default and whether it waits for a restart (`PhotosModule` applies live with `restartRequired: false`; the other six require a restart). The installer offers built-in modules marked `InstallerVisible` in catalog order. If a module ships a separate native library, its definition names the library and the archive patterns that belong to it (`GraphicsModule` owns `Hex.Notebooks.Render` and its Skia/Svg/CSharpMath files). The installer preserves the user's existing settings file on an update.
 
 ## Settings
 
@@ -39,11 +39,13 @@ Settings enable requirements automatically. Turning a requirement off asks you t
 
 ## Runtime
 
-Attach behavior where its dependencies live, using `HexModules.OnEnabled` and `OnDisabled` on the simulation thread. The returned registration is disposable. Effective transitions run enable hooks in dependency order and disable hooks in reverse order. Pass `runForCurrentState: true` if a hook needs the active state at registration. Restart-required modules use the state loaded at startup. Runtime checks respect `--no-module` and the existing `--no-ai` policy.
+`HexModules` (`Hex.Core/Modules/`) uses a bitmask / frozen snapshot (`EnabledSnapshot`) so `HexModules.IsEnabled(id)` executes in O(1) with zero allocations on hot paths. Feature code must gate on `HexModules.IsEnabled(id)` rather than checking raw `HexAi.Off` directly; `--no-ai` disables `HexModuleId.Agentic` and `HexModuleId.LocalAi` inside `HexModules`, and `--no-module` overrides configured state and dependents.
 
-Call `HexModules.RegisterHost(id, factory)` to make a host available. The feature calls `ActivateHost(id)` when first needed, and the factory runs only if the module is enabled. Dawn ticks active hosts on the simulation thread. A live disable releases the host through its lifecycle contract.
+Attach behavior where its dependencies live, using `HexModules.OnEnabled` and `OnDisabled` on the simulation thread. The returned registration is disposable. Effective transitions run enable hooks in dependency order and disable hooks in reverse order. Pass `runForCurrentState: true` if a hook needs the active state at registration. Restart-required modules use the state loaded at startup.
 
-See [Dawn module contributions](dawn-app.md#module-contributions) for commands, menus and live hooks in Dawn.
+Call `HexModules.RegisterHost(id, factory)` to make a host available. The feature calls `ActivateHost(id)` when first needed, and the factory runs only if the module is enabled. Dawn ticks active hosts on the simulation thread (`workTicks` -> `module_hosts`). A live disable releases the host through its lifecycle contract.
+
+In Dawn, `DawnModuleContributions.Snapshot()` provides a zero-alloc cached snapshot once constructed, and `HasAgentHub` keeps `HexAgentHub` lazy until Agentic is actually used. See [Dawn module contributions](dawn-app.md#module-contributions) for commands, menus and live hooks in Dawn.
 
 A face that follows another process's settings creates a Core `HexSettingsFollower` with its reader and initial settings. `Tick` reads a settled burst once after 200 ms and raises `Changed` with the previous and current settings and changed keys, on the caller's thread. Pass typed probes to follow a subset. `Reload` applies an in-app write immediately. Dispose the follower when the face ends.
 

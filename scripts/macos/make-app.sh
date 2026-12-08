@@ -152,7 +152,7 @@ publish() {
     dotnet publish "$project" -c Release -r "osx-$rid" ${props[@]+"${props[@]}"} ${extra[@]+"${extra[@]}"} -o "$dest" \
         -nr:false -p:DebugType=none -p:DebugSymbols=false
 
-    local notebooks_proj="$repo/Hex.Notebooks.Render/Hex.Notebooks.Render.csproj"
+    local notebooks_proj="$repo/Hex.Modules/Hex.Notebooks.Render/Hex.Notebooks.Render.csproj"
     if [ -f "$notebooks_proj" ]; then
         echo "== dotnet publish Hex.Notebooks.Render $rid"
         dotnet publish "$notebooks_proj" -c Release -r "osx-$rid" ${props[@]+"${props[@]}"} -o "$dest/modules" \

@@ -96,32 +96,35 @@ internal sealed partial class HexGit
                 return;
             known.Diffing = false;
             known.Hunks = hunks;
-            document.Editor.LineChanges = [.. hunks.SelectMany(LineChangesOf)];
+            var lineChanges = new List<UICodeLineChange>(hunks.Count);
+            for (int i = 0; i < hunks.Count; i++)
+                AddLineChanges(hunks[i], lineChanges);
+            document.Editor.LineChanges = lineChanges;
             context.Redraw();
         }, quiet: true);
     }
 
     // A hunk as the gutter draws it, lines taken out marked where they were in the new text. One line changed into three is
     // a changed line and two added ones, three into one a changed line and a wedge for the two that went
-    private static IEnumerable<UICodeLineChange> LineChangesOf(GitHunk hunk)
+    private static void AddLineChanges(GitHunk hunk, List<UICodeLineChange> into)
     {
         if (hunk.IsDeleted)
         {
-            yield return new UICodeLineChange(hunk.NewStart, 0, UILineChangeKind.Deleted);
-            yield break;
+            into.Add(new UICodeLineChange(hunk.NewStart, 0, UILineChangeKind.Deleted));
+            return;
         }
 
         if (hunk.IsAdded)
         {
-            yield return new UICodeLineChange(hunk.NewStart, hunk.NewCount, UILineChangeKind.Added);
-            yield break;
+            into.Add(new UICodeLineChange(hunk.NewStart, hunk.NewCount, UILineChangeKind.Added));
+            return;
         }
 
         int changed = Math.Min(hunk.OldCount, hunk.NewCount);
-        yield return new UICodeLineChange(hunk.NewStart, changed, UILineChangeKind.Modified);
+        into.Add(new UICodeLineChange(hunk.NewStart, changed, UILineChangeKind.Modified));
         if (hunk.NewCount > changed)
-            yield return new UICodeLineChange(hunk.NewStart + changed, hunk.NewCount - changed, UILineChangeKind.Added);
+            into.Add(new UICodeLineChange(hunk.NewStart + changed, hunk.NewCount - changed, UILineChangeKind.Added));
         else if (hunk.OldCount > changed)
-            yield return new UICodeLineChange(hunk.NewStart + changed, 0, UILineChangeKind.Deleted);
+            into.Add(new UICodeLineChange(hunk.NewStart + changed, 0, UILineChangeKind.Deleted));
     }
 }

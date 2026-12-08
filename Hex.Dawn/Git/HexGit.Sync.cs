@@ -12,6 +12,7 @@ internal sealed partial class HexGit
 {
     private float fetchIn;
     private bool syncing;
+    private readonly HashSet<string> fetching = new(PlatformPaths.Comparer);
 
     // How often the workspace's repositories are fetched in the background, in seconds, while the setting says so
     private float FetchEvery => context.Settings.Values.GitAutoFetchInterval * 60.0f;
@@ -19,13 +20,14 @@ internal sealed partial class HexGit
     private void BuildSync()
     {
         fetchIn = FetchEvery;
-        context.Commands.Add("Git/menus/remote:sync", context.Strings.Said("git.fetch"), () => Remote(ActiveRepository(), RemoteWork.Fetch), icon: "cloud-download");
-        context.Commands.Add("Git/menus/remote:sync", context.Strings.Said("git.pull"), () => Remote(ActiveRepository(), RemoteWork.Pull), icon: "arrow-down");
-        context.Commands.Add("Git/menus/remote:sync", context.Strings.Said("git.pull_rebase"), () => Remote(ActiveRepository(), RemoteWork.Pull, pullMode: "rebase"), icon: "arrow-down");
-        context.Commands.Add("Git/menus/remote:sync", context.Strings.Said("git.push"), () => Remote(ActiveRepository(), RemoteWork.Push), icon: "arrow-up");
-        context.Commands.Add("Git/menus/remote:sync", context.Strings.Said("git.sync"), () => AskSync(ActiveRepository()), icon: "sync");
-        context.Commands.Add("Git/menus/remote:publish", context.Strings.Said("git.publish"), () => Remote(ActiveRepository(), RemoteWork.Push), icon: "cloud-upload").IsEnabled =
-            () => ActiveRepository() is { HasRemote: true, Status: { Branch: not null, Upstream: null } };
+        context.Commands.Add("Git/menus/remote:sync", context.Strings.Said("git.fetch"), () => Remote(ActiveRepository(), RemoteWork.Fetch), icon: "cloud-download").Tone = UITone.Info;
+        context.Commands.Add("Git/menus/remote:sync", context.Strings.Said("git.pull"), () => Remote(ActiveRepository(), RemoteWork.Pull), icon: "arrow-down").Tone = UITone.Info;
+        context.Commands.Add("Git/menus/remote:sync", context.Strings.Said("git.pull_rebase"), () => Remote(ActiveRepository(), RemoteWork.Pull, pullMode: "rebase"), icon: "arrow-down").Tone = UITone.Info;
+        context.Commands.Add("Git/menus/remote:sync", context.Strings.Said("git.push"), () => Remote(ActiveRepository(), RemoteWork.Push), icon: "arrow-up").Tone = UITone.Success;
+        context.Commands.Add("Git/menus/remote:sync", context.Strings.Said("git.sync"), () => AskSync(ActiveRepository()), icon: "sync").Tone = UITone.Info;
+        MenuItem publish = context.Commands.Add("Git/menus/remote:publish", context.Strings.Said("git.publish"), () => Remote(ActiveRepository(), RemoteWork.Push), icon: "cloud-upload");
+        publish.IsEnabled = () => ActiveRepository() is { HasRemote: true, Status: { Branch: not null, Upstream: null } };
+        publish.Tone = UITone.Success;
         context.Commands.Add("Git/settings", context.Strings.Said("git.settings_command"), () => context.Windows.OpenSettings(EditorSettingsCatalog.GIT), icon: "settings-gear");
     }
 
@@ -115,8 +117,15 @@ internal sealed partial class HexGit
 
         foreach (Repository repository in WorkspaceRepositories())
         {
-            if (repository.HasRemote)
-                context.Work.InBackground("git fetch", repository.Git.FetchUnattended, _ => repository.Dirty(now: true), quiet: true);
+            if (repository.HasRemote && fetching.Add(repository.Git.Root))
+            {
+                string root = repository.Git.Root;
+                context.Work.InBackground("git fetch", repository.Git.FetchUnattended, _ =>
+                {
+                    fetching.Remove(root);
+                    repository.Dirty(now: true);
+                }, quiet: true);
+            }
         }
     }
 
@@ -171,7 +180,7 @@ internal sealed partial class HexGit
                 actions.Add((context.Strings.Said("git_stash.stash_and_pull"), () => StashAndPull(repository)));
             if (work is RemoteWork.Push or RemoteWork.Sync && PushRejected(failed))
                 actions.Add((context.Strings.Said("git.pull"), () => Remote(repository, RemoteWork.Pull)));
-            RemoteFailed(doing, context.Strings.Said("git.failed", ("doing", doing), ("why", failed.Split('\n')[0].Trim())), failed, actions);
+            RemoteFailed(doing, context.Strings.Said("git.failed", ("doing", doing), ("why", FirstLine(failed))), failed, actions);
         });
     }
 
@@ -222,12 +231,20 @@ internal sealed partial class HexGit
                 return;
             }
 
-            string all = string.Join("\n\n", new[] { result.Failed, result.NotBack }.Where(said => said is not null));
-            string why = (result.Failed ?? result.NotBack)!.Split('\n')[0].Trim();
+            string all = result.Failed is not null && result.NotBack is not null
+                ? $"{result.Failed}\n\n{result.NotBack}"
+                : (result.Failed ?? result.NotBack)!;
+            string why = FirstLine(result.Failed ?? result.NotBack!);
             string card = result.NotBack is not null
                 ? context.Strings.Said("git_stash.not_back", ("doing", doing), ("stash", "stash@{0}"), ("why", why))
                 : context.Strings.Said("git.failed", ("doing", doing), ("why", why));
             RemoteFailed(doing, card, all, []);
         });
+    }
+
+    private static string FirstLine(string text)
+    {
+        int nl = text.IndexOf('\n');
+        return (nl >= 0 ? text.AsSpan(0, nl) : text.AsSpan()).Trim().ToString();
     }
 }

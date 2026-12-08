@@ -317,7 +317,7 @@ internal sealed partial class DawnScene
         }
 
         // A valid explicit file edit supersedes a save that has not landed yet.
-        zoomSettingsPending = null;
+        ClearPendingSettingsSave();
         // The folder's own go over the user's again, as they did over the ones before
         HexSettings was = settings;
         settings = new HexSettings(path);
@@ -337,6 +337,7 @@ internal sealed partial class DawnScene
         HexSettings now = settings;
 
         HexModules.ApplyLiveSettings(was, now);
+        horizonPreview?.SyncShowGizmosSetting();
         if (now.EditorSkin != was.EditorSkin || now.EditorTheme != was.EditorTheme)
             UseEditorSkin(now.EditorSkin, now.EditorTheme, save: false);
         if (now.InterfaceSize != was.InterfaceSize)

@@ -1,5 +1,4 @@
 using System.Text.Json.Nodes;
-using Hex.Core.Notebooks;
 using Hex.Core.Projects;
 using Horizon.Core.Threading;
 
@@ -46,7 +45,7 @@ internal sealed partial class HexTestExplorer
         roots.Where(root => PlatformPaths.IsUnder(folder, root)).OrderByDescending(root => root.Length).FirstOrDefault() ?? folder;
 
     private static string? TestPython(string folder, string projectRoot) => PythonEnvironment.FindLocal(folder, projectRoot)
-        ?? KernelSpecs.Pythons().FirstOrDefault();
+        ?? PythonDiscovery.FindPythons().FirstOrDefault();
 
     private static IEnumerable<string> PythonTestFolders(IEnumerable<string> roots)
     {
@@ -99,7 +98,12 @@ internal sealed partial class HexTestExplorer
         context.Work.Start("python-tests:" + folder, context.Strings.Said("tests.running", ("what", what)),
             async work => report = await PythonUnitTests.Execute(python, folder, true, selected, work.Token, projectRoot), item =>
             {
-                if (scope.Generation != workspaceGeneration) return;
+                if (scope.Generation != workspaceGeneration || scope.Configuration != context.Workspace.Configuration)
+                {
+                    ReleaseRun(scope);
+                    context.Panels.RefreshSide(HexSide.Tests);
+                    return;
+                }
                 if (report is not null)
                 {
                     context.Notices.Note(report["output"]?.GetValue<string>() ?? "");

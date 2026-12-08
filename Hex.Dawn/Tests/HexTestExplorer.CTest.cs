@@ -107,7 +107,12 @@ internal sealed partial class HexTestExplorer
             result = await CTest.Run(ctest, native.Build, native.Configuration, selected, work.Token);
         }, item =>
         {
-            if (scope.Generation != workspaceGeneration || scope.Configuration != context.Workspace.Configuration) return;
+            if (scope.Generation != workspaceGeneration || scope.Configuration != context.Workspace.Configuration)
+            {
+                ReleaseRun(scope);
+                context.Panels.RefreshSide(HexSide.Tests);
+                return;
+            }
             if (!CurrentNativeRun(scope))
             {
                 Finished(project, [], what, 0, scope, false);

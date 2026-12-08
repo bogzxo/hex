@@ -120,7 +120,7 @@ internal sealed partial class DawnScene
         string letter = lettered ? state.Letter : string.Empty;
         row.Badge = count > 0 ? letter.Length > 0 ? $"{count}, {letter}" : count.ToString() : letter;
         row.BadgeColor = wrong ?? (lettered ? changed : null);
-        if (linkItem is not null || linkServices is not null)
+        if (HasLinkItemOrServices)
         {
             LinkClaimExplorerRow(row, path);
             LinkConflictCopyMark(row, path);

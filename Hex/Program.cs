@@ -62,6 +62,7 @@ internal static partial class Program
 
         // The local model as an agent of the Agents panel, JSON lines on stdin and stdout, no window: before the desktop's
         // platform (windows, keys, clipboard) and the clean-up of old files are set up, which it has no use for
+        Hex.Module.LocalAi.LocalAiModulePlugin.Register();
         if (LocalAgentProgram.IsLocalAgentMode(args))
             return LocalAgentProgram.Run(args);
 
@@ -95,6 +96,13 @@ internal static partial class Program
 
         using var desktopUpdate = args.Contains("--selftest", StringComparer.OrdinalIgnoreCase) ? null :
             ListenForUpdate(static () => Horizon.Engine.GameEngine.Instance?.WindowManager?.Wake());
+
+        Hex.Module.Horizon.HorizonModulePlugin.Register();
+        Hex.Module.Graphics.GraphicsModulePlugin.Register();
+        Hex.Module.Designer.DesignerModulePlugin.Register();
+        Hex.Module.Notebooks.NotebooksModulePlugin.Register();
+        Hex.Module.Agentic.AgenticModulePlugin.Register();
+        Hex.Module.Link.LinkModulePlugin.Register();
 
         return HexAppHost.Run(new(args, Environment.ProcessPath), DesktopFaces.Routes, InitializeLegacyFaces);
     }

@@ -31,7 +31,7 @@ internal sealed partial class HexDebugging
         debuggedProject = file;
         restart = () => StartDebuggingNative(file);
         context.Panels.ShowOutput();
-        context.Panels.ShowSide(HexSide.Debug);
+        context.Panels.RefreshSide(HexSide.Debug);
         var breakpointsNow = BreakpointsNow();
         _ = Task.Run(async () =>
         {

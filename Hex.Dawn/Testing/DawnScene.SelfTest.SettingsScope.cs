@@ -227,7 +227,7 @@ internal sealed partial class DawnScene
     }
 
     // Whether a picture asked for with HEX_SELFTEST_SHOTS has been written with something in it, true while none are asked for
-    private static bool ShotWritten(string name)
+    internal static bool ShotWritten(string name)
     {
         string? folder = System.Environment.GetEnvironmentVariable("HEX_SELFTEST_SHOTS");
         if (string.IsNullOrEmpty(folder))

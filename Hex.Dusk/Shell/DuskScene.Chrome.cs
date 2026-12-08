@@ -39,7 +39,7 @@ internal sealed partial class DuskScene
         if (screen.IsEmpty || top.Bounds.IsEmpty)
             return;
 
-        float height = MathF.Floor(screen.Height - root.Padding.Total.Y - top.Bounds.Height - statusBar.Bounds.Height);
+        float height = MathF.Floor(screen.Height - root.Padding.Total.Y - top.Bounds.Height - frame.CommandStripHeight - statusBar.Bounds.Height);
         float width = MathF.Floor(screen.Width - root.Padding.Total.X);
         var wanted = new Vector2(MathF.Max(200.0f, width), MathF.Max(120.0f, height));
         if (panel.Size != wanted)

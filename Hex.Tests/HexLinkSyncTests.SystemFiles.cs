@@ -24,8 +24,8 @@ public sealed partial class HexLinkSyncTests
         HexLinkFolder folder = local.Workspace.Folders[0];
         var noEditorExclusions = new HexExcludes([], [], false);
 
-        Assert.Throws<HexLinkException>(() => HexLinkFiles.Resolve([folder], "work/" + path, noEditorExclusions));
-        string allowed = HexLinkFiles.Resolve([folder with { IncludeSystemFiles = true }], "work/" + path, noEditorExclusions);
+        Assert.Throws<HexLinkException>(() => HexLinkWorkspaceFiles.Resolve([folder], "work/" + path, noEditorExclusions));
+        string allowed = HexLinkWorkspaceFiles.Resolve([folder with { IncludeSystemFiles = true }], "work/" + path, noEditorExclusions);
         Assert.Equal(Path.Combine(local.Work, path.Replace('/', Path.DirectorySeparatorChar)), allowed);
         Assert.False(HexLinkSystemFiles.Matches("editor.swp"));
         Assert.False(HexLinkSystemFiles.Matches("notes~"));

@@ -123,21 +123,6 @@ internal sealed partial class DawnScene
             return;
 
         LayoutWhatsChanged(open);
-        if (open.Scroll is not { } scroll || scroll.Bounds.Height <= 0.0f)
-            return;
-
-        if (open.RestoreScroll is { } offset)
-        {
-            scroll.Offset = offset;
-            open.RestoreScroll = null;
-        }
-
-        if (open.LastFocus != compositor.Focus)
-        {
-            open.LastFocus = compositor.Focus;
-            if (open.LastFocus is { } focus && open.ScrollActions.Contains(focus))
-                scroll.ScrollIntoView(focus);
-        }
     }
 
     private bool WhatsChangedTakesKeys()
@@ -194,7 +179,7 @@ internal sealed partial class DawnScene
 
         string? focusName = compositor.Focus is { } focus && window.Holds(focus)
             ? window.Actions.FirstOrDefault(action => action.Value == focus).Key : null;
-        window.RestoreScroll = window.Scroll?.Offset;
+        float? savedScroll = window.Scroll?.Offset;
         window.ScrollActions.Clear();
         window.Actions.Clear();
         if (window.Surface is { } old)
@@ -220,6 +205,8 @@ internal sealed partial class DawnScene
             Size = new Vector2(width, scrollHeight),
             Anchor = Origin.Top, Pivot = Origin.Top, Position = new Vector2(0, -gap)
         });
+        if (savedScroll is { } restoredOffset)
+            scroll.Offset = restoredOffset;
         window.WheelTarget = scroll;
         float contentWidth = MathF.Max(60, width - gap);
         var body = scroll.Add(new StackPanel
@@ -404,8 +391,6 @@ internal sealed partial class DawnScene
         public Button? CloseButton;
         public readonly List<UIComponent> ScrollActions = [];
         public readonly Dictionary<string, UIComponent> Actions = new(StringComparer.Ordinal);
-        public UIComponent? LastFocus;
-        public float? RestoreScroll;
         public (string Value, string? Workspace)? MaterialBefore;
 
         protected override void OnTextInput(char character)

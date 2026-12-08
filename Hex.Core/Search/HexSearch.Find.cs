@@ -39,7 +39,13 @@ internal static partial class HexSearch
             return new HexSearchOutcome(found, error);
 
         HexScope? scope = HexScope.Of(include, exclude);
-        string[]? fullRoots = scope is null ? null : [.. roots.Select(Path.GetFullPath)];
+        string[]? fullRoots = null;
+        if (scope is not null)
+        {
+            fullRoots = new string[roots.Count];
+            for (int i = 0; i < roots.Count; i++)
+                fullRoots[i] = Path.GetFullPath(roots[i]);
+        }
         StringComparison comparison = options.MatchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         var matches = new List<(int Column, int Length)>();
         foreach (string file in TextFilesUnder(roots))
@@ -72,8 +78,9 @@ internal static partial class HexSearch
                 {
                     // The row shows the line without its indent, what's lit is where the match is in that
                     relative ??= RelativeTo(roots, file);
-                    string trimmed = said.Trim().ToString();
-                    int lead = said.Length - said.TrimStart().Length;
+                    ReadOnlySpan<char> trimmedStart = said.TrimStart();
+                    int lead = said.Length - trimmedStart.Length;
+                    string trimmed = trimmedStart.TrimEnd().ToString();
                     foreach (var (column, length) in matches)
                     {
                         if (found.Count >= MOST_FOUND)

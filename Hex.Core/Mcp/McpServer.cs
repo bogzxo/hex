@@ -49,6 +49,75 @@ internal sealed class McpServer(IMcpTools tools, string name, string version, st
     /// </summary>
     public static readonly AsyncLocal<int?> CallingChat = new();
 
+    /// <summary>The active <see cref="McpServer"/> handling the current tool call, for dynamic toolset changes and progress notifications.</summary>
+    public static readonly AsyncLocal<McpServer?> Current = new();
+
+    /// <summary>Optional MCP progress token supplied in <c>params._meta.progressToken</c> for the current tool call.</summary>
+    public static readonly AsyncLocal<JsonNode?> CallingProgressToken = new();
+
+    private volatile Func<string, bool>? toolFilter;
+    private volatile HashSet<string>? enabledGroups;
+
+    /// <summary>Enabled toolset groups on this connection, or null when all groups are enabled.</summary>
+    public IReadOnlySet<string>? EnabledGroups => enabledGroups;
+
+    /// <summary>Sets a custom tool filter on this connection and optionally emits <c>notifications/tools/list_changed</c>.</summary>
+    public void SetToolFilter(Func<string, bool>? filter, bool notify = false)
+    {
+        toolFilter = filter;
+        if (notify)
+            NotifyToolsChanged();
+    }
+
+    /// <summary>Configures enabled toolset groups on this connection and optionally emits <c>notifications/tools/list_changed</c>.</summary>
+    public void SetEnabledGroups(IEnumerable<string>? groups, bool notify = false)
+    {
+        if (groups is null)
+        {
+            enabledGroups = null;
+            toolFilter = null;
+        }
+        else
+        {
+            var set = new HashSet<string>(groups.Select(HexMcpToolGroups.Normalize).Where(HexMcpToolGroups.IsKnown), StringComparer.OrdinalIgnoreCase);
+            set.Add("core");
+            enabledGroups = set;
+            toolFilter = name => HexMcpToolGroups.Allowed(name, set);
+        }
+
+        if (notify)
+            NotifyToolsChanged();
+    }
+
+    /// <summary>Notifies the connected MCP client that the visible tool list changed.</summary>
+    public void NotifyToolsChanged() => Notify?.Invoke(new JsonObject
+    {
+        ["jsonrpc"] = "2.0",
+        ["method"] = "notifications/tools/list_changed"
+    });
+
+    /// <summary>Emits an MCP <c>notifications/progress</c> heartbeat when the caller supplied a progressToken.</summary>
+    public void SendProgress(double progress, double? total = null, string? message = null)
+    {
+        if (CallingProgressToken.Value is not { } token || Notify is null)
+            return;
+        var p = new JsonObject
+        {
+            ["progressToken"] = token.DeepClone(),
+            ["progress"] = progress
+        };
+        if (total is { } t)
+            p["total"] = t;
+        if (!string.IsNullOrEmpty(message))
+            p["message"] = message;
+        Notify(new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["method"] = "notifications/progress",
+            ["params"] = p
+        });
+    }
+
     // The resources this client asked to be told about, what stops telling it when it goes
     private readonly ConcurrentDictionary<string, IDisposable> subscribed = new();
 
@@ -166,8 +235,8 @@ internal sealed class McpServer(IMcpTools tools, string name, string version, st
         {
             ["protocolVersion"] = Version,
             ["capabilities"] = Resources is null
-                ? new JsonObject { ["tools"] = new JsonObject { ["listChanged"] = false } }
-                : new JsonObject { ["tools"] = new JsonObject { ["listChanged"] = false }, ["resources"] = new JsonObject { ["subscribe"] = true, ["listChanged"] = false } },
+                ? new JsonObject { ["tools"] = new JsonObject { ["listChanged"] = true } }
+                : new JsonObject { ["tools"] = new JsonObject { ["listChanged"] = true }, ["resources"] = new JsonObject { ["subscribe"] = true, ["listChanged"] = false } },
             ["serverInfo"] = new JsonObject { ["name"] = name, ["version"] = version }
         };
 
@@ -176,8 +245,12 @@ internal sealed class McpServer(IMcpTools tools, string name, string version, st
         return answer;
     }
 
-    private JsonObject ListTools() =>
-        new() { ["tools"] = new JsonArray([.. tools.Tools.Select(tool => (JsonNode)tool.Describe(Version))]) };
+    private JsonObject ListTools()
+    {
+        Func<string, bool>? filter = toolFilter;
+        IEnumerable<McpTool> visible = filter is null ? tools.Tools : tools.Tools.Where(tool => filter(tool.Name));
+        return new() { ["tools"] = new JsonArray([.. visible.Select(tool => (JsonNode)tool.Describe(Version))]) };
+    }
 
     /// <summary>
     /// A tool called. One Hex hasn't got is a protocol error, arguments that don't fit its schema come back as the tool
@@ -188,6 +261,8 @@ internal sealed class McpServer(IMcpTools tools, string name, string version, st
         string? called = parameters["name"] is JsonValue named && named.GetValueKind() == JsonValueKind.String ? named.GetValue<string>() : null;
         if (called is null || tools.Tools.FirstOrDefault(tool => tool.Name == called) is not { } tool)
             return McpProtocol.Error(id, McpProtocol.INVALID_PARAMS, called is null ? "tools/call needs the name of a tool." : $"There's no tool called {called}, tools/list has them.");
+        if (toolFilter is { } activeFilter && !activeFilter(called))
+            return McpProtocol.Result(id, McpToolResult.Error($"{called} is in the '{HexMcpToolGroups.GroupOf(called)}' toolset, which is disabled on this connection. Use hex_toolsets to inspect or enable it.").ToJson());
 
         // The names a model guesses (file_path for path, name for symbol) put right before they're checked
         JsonObject arguments = McpSchema.Normalize(tool.InputSchema, parameters["arguments"] as JsonObject ?? []);
@@ -198,6 +273,8 @@ internal sealed class McpServer(IMcpTools tools, string name, string version, st
         using var cancel = new CancellationTokenSource();
         running[key] = cancel;
         CallingClient.Value = Client;
+        Current.Value = this;
+        CallingProgressToken.Value = (parameters["_meta"] as JsonObject)?["progressToken"];
         try
         {
             McpToolResult result = await tools.Call(called, (JsonObject)arguments.DeepClone(), cancel.Token);

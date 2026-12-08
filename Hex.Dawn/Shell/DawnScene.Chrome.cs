@@ -93,14 +93,12 @@ internal sealed partial class DawnScene
         if (!smooth && MathF.Abs(zoom - 1.0f) < 0.02f) zoom = 1.0f;
 
         if (settings.CodeZoom == zoom) return;
-        if (NotebookShown)
-            ((NotebookScrollPanel)notebookScroll).PreserveCentre(cellViews.Select(cell => (UIComponent)cell.Card));
+        notebooks?.PreserveNotebookScrollCentre();
 
         settings.CodeZoom = zoom;
         foreach (HexDocument open in documents)
             open.Editor.TextScale = CODE_TEXT * zoom;
-        foreach (NotebookCellView cell in cellViews)
-            cell.Editor.TextScale = CODE_TEXT * zoom;
+        notebooks?.SyncCellEditorsZoom(CODE_TEXT * zoom);
 
         QueueZoomSettings();
         if (!quiet)
@@ -187,6 +185,7 @@ internal sealed partial class DawnScene
 
     // How wide the lists and the properties were the last time what is in them was fitted to that
     private float fittedLeft, fittedRight;
+    private int fittedPaletteCount;
 
     /// <summary>
     /// Helper method to have what is in the panels on either side be as wide as the panels, which can be dragged
@@ -207,16 +206,20 @@ internal sealed partial class DawnScene
         Widen(tree.Children, row);
         Widen(layers.Children, row);
 
-        if (leftWidth == fittedLeft)
+        int paletteCount = designer?.PaletteButtons.Count ?? 0;
+        if (leftWidth == fittedLeft && paletteCount == fittedPaletteCount)
             return;
 
         fittedLeft = leftWidth;
+        fittedPaletteCount = paletteCount;
 
         // Two to a line, with the gap of their grid between them and room down the right for the toolbox's scroll bar, which
         // sat over the right hand column
-        float button = MathF.Floor((leftWidth - 4.0f - PALETTE_BAR) * 0.5f);
-        for (int i = 0; i < designer.paletteButtons.Count; i++)
-            designer.paletteButtons[i].Size = designer.paletteButtons[i].Size with { X = button };
+        if (designer is null || paletteCount == 0)
+            return;
+        float button = MathF.Max(60.0f, MathF.Floor((leftWidth - 4.0f - PALETTE_BAR) * 0.5f));
+        for (int i = 0; i < paletteCount; i++)
+            designer.PaletteButtons[i].Size = designer.PaletteButtons[i].Size with { X = button };
     }
 
     /// <summary>
@@ -344,6 +347,7 @@ internal sealed partial class DawnScene
         bool NotebookVisible,
         bool MarkdownVisible,
         bool ImageVisible,
+        bool HorizonPreviewVisible,
         bool ShownHasHeight,
         float ToolbarWidth,
         bool NameBoxVisible,
@@ -380,7 +384,16 @@ internal sealed partial class DawnScene
         object? Skin,
         string LinkColour,
         UIRect RightBounds,
-        UIRect RightHeadBounds);
+        UIRect RightHeadBounds,
+        bool LeftExtVisible,
+        float LeftExtHeight,
+        int LeftExtCount,
+        bool RightExtVisible,
+        float RightExtHeight,
+        int RightExtCount,
+        bool BottomExtVisible,
+        float BottomExtHeight,
+        int BottomExtCount);
 
     private ChromeFitKey lastChromeFit;
     private bool hasChromeFit;
@@ -401,9 +414,11 @@ internal sealed partial class DawnScene
             visible++;
             if (child == flexible)
                 continue;
-            float h = child.Bounds.Height > 0.0f
-                ? child.Bounds.Height
-                : child.DesiredSize.Y > 0.0f ? child.DesiredSize.Y : child.Size.Y;
+            float h = child is DockZoneHost && child.Size.Y > 0.0f
+                ? child.Size.Y
+                : child.Bounds.Height > 0.0f
+                    ? child.Bounds.Height
+                    : child.DesiredSize.Y > 0.0f ? child.DesiredSize.Y : child.Size.Y;
             taken += h;
         }
 
@@ -420,7 +435,9 @@ internal sealed partial class DawnScene
         // surrounding panels to the incoming size so they reach the new bounds in that same capture.
         Vector2 screen = camera.ViewSize / (chrome.Scale * chrome.UnitScale);
         float defaultGap = compositor.Skin?.Spacing ?? 0.0f;
-        UIComponent shown = LayoutTools ? canvas : notebookView.Visible ? notebookView : codeScroll;
+        UIComponent? nbView = notebooks?.NotebookViewComponent;
+        UIComponent? mdPreview = notebooks?.MarkdownPreviewComponent;
+        UIComponent shown = horizonPreview is { ViewportComponent.Visible: true } hv ? hv.ViewportComponent : LayoutTools ? canvas : nbView is not null ? nbView : codeScroll;
         UIComponent? leftFlexible = treeScroll.Visible ? treeScroll
             : sideTree.Visible ? sideTree
             : agentsView is { Visible: true } && Face != HexFace.Noon ? agentsView
@@ -429,10 +446,12 @@ internal sealed partial class DawnScene
             : running.ValuesTree.Visible ? running.ValuesTree
             : inspectorScroll.Visible ? inspectorScroll
             : null;
-        UIComponent centerFlexible = running.Table.Visible ? running.Table
+        bool horizonVisible = horizonPreview is { ViewportComponent.Visible: true };
+        UIComponent centerFlexible = horizonVisible ? horizonPreview!.ViewportComponent
+            : running.Table.Visible ? running.Table
             : extensionViews.Visible ? extensionViews
-            : notebookView.Visible ? notebookView
-            : markdownPreview.Visible ? markdownPreview
+            : nbView is not null ? nbView
+            : mdPreview is not null ? mdPreview
             : imageView.Visible ? imageView
             : !LayoutTools ? codeScroll
             : canvas;
@@ -446,12 +465,13 @@ internal sealed partial class DawnScene
 
         float currentPanelTakes = PanelTakes();
         float toolbarWidth = WidthShowing(toolbar);
-        bool linkTalkActive = linkTalkPanel is not null && body.Visible && LinkPeers.Count > 0 && linkTalkOpen && right.Shown && rightHead.IsShownInHierarchy;
+        bool linkTalkActive = HasLinkTalkPanel && body.Visible && LinkPeersCount > 0 && LinkTalkOpen && right.Shown && rightHead.IsShownInHierarchy;
+        var (leftExtCount, rightExtCount, bottomExtCount) = ExternalDockCounts();
         var fitKey = new ChromeFitKey(
             screen,
             root.Padding.Total,
             body.Padding.Total,
-            top.Bounds.Height,
+            top.Bounds.Height + frame.CommandStripHeight,
             statusBar.Bounds.Height,
             activity.Bounds.Width,
             left.SlideAmount,
@@ -484,9 +504,10 @@ internal sealed partial class DawnScene
             properties.Page.Size.Y,
             running.Table.Visible,
             extensionViews.Visible,
-            notebookView.Visible,
-            markdownPreview.Visible,
+            nbView is not null,
+            mdPreview is not null,
             imageView.Visible,
+            horizonVisible,
             shown.Bounds.Height > 0.0f,
             toolbarWidth,
             nameBox.Visible,
@@ -498,7 +519,7 @@ internal sealed partial class DawnScene
             layers.Children.Count,
             problems.Children.Count,
             output.Children.Count,
-            linkEditorNotices is not null ? linkEditorNotices.Children.Count : -1,
+            LinkEditorNoticesCount,
             code.Padding.Total,
             code.CaretLineHeight,
             Split,
@@ -515,15 +536,24 @@ internal sealed partial class DawnScene
             left.Bounds.Height,
             right.Bounds.Height,
             center.Bounds.Height,
-            linkTalkPanel is not null,
-            linkTalkOpen,
+            HasLinkTalkPanel,
+            LinkTalkOpen,
             right.Shown,
             rightHead.IsShownInHierarchy,
-            LinkPeers.Count,
+            LinkPeersCount,
             Skin,
             settings.LinkColour,
             linkTalkActive ? right.Bounds : default,
-            linkTalkActive ? rightHead.Bounds : default);
+            linkTalkActive ? rightHead.Bounds : default,
+            leftExternalDock is { Visible: true },
+            leftExternalDock?.Size.Y ?? 0.0f,
+            leftExtCount,
+            rightExternalDock is { Visible: true },
+            rightExternalDock?.Size.Y ?? 0.0f,
+            rightExtCount,
+            bottomExternalDock is { Visible: true },
+            bottomExternalDock?.Size.Y ?? 0.0f,
+            bottomExtCount);
 
         if (hasChromeFit && fitKey == lastChromeFit && !SideIsResizing(leftGrips) && !SideIsResizing(rightGrips))
         {
@@ -535,7 +565,7 @@ internal sealed partial class DawnScene
         lastChromeFit = fitKey;
 
         // Between the title bar with the menus on top and the status bar at the bottom
-        float height = screen.Y - root.Padding.Total.Y - body.Padding.Total.Y - top.Bounds.Height - statusBar.Bounds.Height;
+        float height = screen.Y - root.Padding.Total.Y - body.Padding.Total.Y - top.Bounds.Height - frame.CommandStripHeight - statusBar.Bounds.Height;
         if (height <= 0.0f)
             return;
 
@@ -575,6 +605,8 @@ internal sealed partial class DawnScene
             layersDelta = layersOpenness > 0.0f ? (layersScroll.Size.Y - layersScroll.Bounds.Height) * layersOpenness : 0.0f;
         }
 
+        FitLeftRightExternalDocks(leftWidth, rightWidth, height, defaultGap);
+
         if (treeScroll.Visible)
         {
             float spokenForTree = ColumnOtherHeight(left, treeScroll, defaultGap) + paletteDelta + layersDelta;
@@ -606,6 +638,7 @@ internal sealed partial class DawnScene
         // their least. What the rest of the middle takes is what it took last time without the panel
         // Not on a tick the code or the canvas hasn't been laid out yet (F7 just swapped them), what it takes isn't known
         // then and the panel was cut to its least for good, a line of terminal in the code of a layout
+        FitBottomExternalDock(centerWidth, height);
         float panelBefore = panelTaken;
         if (bottom.Visible && shown.Visible && shown.Bounds.Height > 0.0f)
         {
@@ -652,7 +685,7 @@ internal sealed partial class DawnScene
         allTabs.Visible = overflow;
         docTabs.Size = docTabs.Size with { X = MathF.Max(MIN_FLEXIBLE, tabSpace - (overflow ? allTabs.Size.X : 0.0f)) };
         crumbs.Size = crumbs.Size with { X = centerWidth };
-        if (linkEditorNotices is not null)
+        if (HasLinkEditorNotices)
             FitLinkEditorNotices(centerWidth);
         bottom.Size = bottom.Size with { X = centerWidth };
         FitRowsTo(problems, problemsScroll);
@@ -662,14 +695,16 @@ internal sealed partial class DawnScene
         // The table's sideways bar runs along its bottom, which is where the panel's drag tab reaches up to, so it runs that
         // much higher
         running.Table.BarInset = bottom.Visible ? bottom.GripReach : 0.0f;
-        if (running.Table.Visible)
+        if (horizonPreview is { ViewportComponent.Visible: true } activeHorizon)
+            activeHorizon.ViewportComponent.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(center, activeHorizon.ViewportComponent, defaultGap) - panelLag));
+        else if (running.Table.Visible)
             running.Table.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(center, running.Table, defaultGap) - panelLag));
         else if (extensionViews.Visible)
             extensionViews.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(center, extensionViews, defaultGap) - panelLag));
-        else if (notebookView.Visible)
-            notebookView.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(center, notebookView, defaultGap) - panelLag));
-        else if (markdownPreview.Visible)
-            markdownPreview.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(center, markdownPreview, defaultGap) - panelLag));
+        else if (nbView is not null)
+            notebooks!.ResizeNotebookView(new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(center, nbView, defaultGap) - panelLag)));
+        else if (mdPreview is not null)
+            notebooks!.ResizeMarkdownPreview(new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(center, mdPreview, defaultGap) - panelLag)));
         else if (imageView.Visible)
             imageView.Size = new Vector2(centerWidth, MathF.Max(MIN_FLEXIBLE, height - ColumnOtherHeight(center, imageView, defaultGap) - panelLag));
         else if (!LayoutTools)
@@ -707,7 +742,7 @@ internal sealed partial class DawnScene
 
         layout.Get<Label>("inspector_title").Text = Said("properties.title");
         running.ValuesTree.Visible = false;
-        designer.RebuildInspector();
+        designer?.RebuildInspector();
     }
 
     /// <summary>The dark behind the layouts exactly what the middle shows, then the layout put in the canvas.</summary>
@@ -715,15 +750,19 @@ internal sealed partial class DawnScene
     {
         // A hidden canvas isn't laid out any more, so with the code up it kept the size it had, and dragging the panel up
         // had the dark show through the panel where the canvas used to be
-        UIComponent middle = canvas.Visible ? canvas : extensionViews.Visible ? extensionViews : notebookView.Visible ? notebookView : imageView.Visible ? imageView : running.Table.Visible ? running.Table : codeScroll;
+        UIComponent? nbMiddle = notebooks?.NotebookViewComponent;
+        UIComponent middle = horizonPreview is { ViewportComponent.Visible: true } hv ? hv.ViewportComponent : canvas.Visible ? canvas : extensionViews.Visible ? extensionViews : nbMiddle is not null ? nbMiddle : imageView.Visible ? imageView : running.Table.Visible ? running.Table : codeScroll;
+        Vector2 visualOffset = body.VisualOffset;
         if (!middle.Bounds.IsEmpty)
         {
             backdrop.Viewport = UIRect.FromCenter(Vector2.Zero, middle.Bounds.Size);
-            backdrop.Position = middle.Bounds.Center;
+            backdrop.Position = middle.Bounds.Center + visualOffset;
             backdrop.Scale = Vector2.One;
         }
 
-        designer.PlaceCanvas();
+        designer?.PlaceCanvas();
+        if (visualOffset != Vector2.Zero && document.Module.Enabled)
+            document.Module.Position += visualOffset;
         CentreGrips();
     }
 

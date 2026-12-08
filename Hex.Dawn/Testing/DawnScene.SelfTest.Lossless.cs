@@ -91,10 +91,10 @@ internal sealed partial class DawnScene
         // A label changed in the designer is that label changed in the file, and nothing else
         test.Run(() =>
         {
-            designer.Select(document.Find("less")!);
-            designer.Set(document.Find("less")!, "label", new StringValue("Fewer"));
-            designer.Select(document.Find("level")!);
-            designer.Set(document.Find("level")!, "size", new Vector2Value(new System.Numerics.Vector2(400, 28)));
+            designer!.Select(document.Find("less")!);
+            designer!.Set(document.Find("less")!, "label", new StringValue("Fewer"));
+            designer!.Select(document.Find("level")!);
+            designer!.Set(document.Find("level")!, "size", new Vector2Value(new System.Numerics.Vector2(400, 28)));
             codeDirty = true;
         });
         test.Settle(0.3f);

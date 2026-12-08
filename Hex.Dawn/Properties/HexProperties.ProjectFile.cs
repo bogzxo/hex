@@ -28,8 +28,19 @@ internal sealed partial class HexProperties
     // Whether the rows are a project file's own rather than the files of a project
     private bool projectFileShown;
 
-    // What's waiting to be written into the project while the last change is, the newest of each property
-    private readonly Dictionary<string, string?> projectWaiting = new(StringComparer.Ordinal);
+    private sealed class ProjectEditKeyComparer : IEqualityComparer<(string Project, string Key)>
+    {
+        public static readonly ProjectEditKeyComparer Instance = new();
+
+        public bool Equals((string Project, string Key) x, (string Project, string Key) y) =>
+            PlatformPaths.Same(x.Project, y.Project) && string.Equals(x.Key, y.Key, StringComparison.Ordinal);
+
+        public int GetHashCode((string Project, string Key) obj) =>
+            HashCode.Combine(PlatformPaths.Comparer.GetHashCode(obj.Project), StringComparer.Ordinal.GetHashCode(obj.Key));
+    }
+
+    // What's waiting to be written into a project while the last change is, paired with its intended project file
+    private readonly Dictionary<(string Project, string Key), string?> projectWaiting = new(ProjectEditKeyComparer.Instance);
 
     /// <summary>Whether the rows are a project file's own, for a test.</summary>
     internal bool ShowsProjectFile => projectFileShown;
@@ -129,19 +140,33 @@ internal sealed partial class HexProperties
             return;
 
         values[key] = new StringValue(value);
-        projectWaiting[key] = value.Trim().Length > 0 ? value.Trim() : null;
+        projectWaiting[(project, key)] = value.Trim().Length > 0 ? value.Trim() : null;
         if (!writing)
-            WriteProjectFile(project);
+            DrainProjectWaiting();
     }
 
-    private void WriteProjectFile(string project)
+    private void DrainProjectWaiting()
     {
-        if (projectWaiting.Count == 0)
+        if (writing)
             return;
 
-        var (key, value) = projectWaiting.First();
-        projectWaiting.Remove(key);
+        if (projectWaiting.Count > 0)
+        {
+            var ((project, key), value) = projectWaiting.First();
+            projectWaiting.Remove((project, key));
+            WriteProjectFile(project, key, value);
+            return;
+        }
 
+        if (projectApplyWaiting.Count > 0)
+        {
+            var next = projectApplyWaiting.Dequeue();
+            WriteProjectItems(next.Project, next.Files, next.Action, next.Copy, next.Asked);
+        }
+    }
+
+    private void WriteProjectFile(string project, string key, string? value)
+    {
         // A project with several frameworks has them in TargetFrameworks, that's the one written
         string property = ProjectProperties[key];
         if (key == FRAMEWORK && Read(project) is { } text && ProjectFileEdits.Property(text, "TargetFrameworks") is not null && ProjectFileEdits.Property(text, "TargetFramework") is null)
@@ -167,9 +192,9 @@ internal sealed partial class HexProperties
             else
                 context.Notices.Say(Said("property_written", ("property", property), ("value", value ?? Said("property_default")), ("project", Path.GetFileName(project))));
 
-            if (projectWaiting.Count > 0)
-                WriteProjectFile(project);
-            else if (asked == generation && done.Evaluation is { } evaluation)
+            if (projectWaiting.Count > 0 || projectApplyWaiting.Count > 0)
+                DrainProjectWaiting();
+            else if (asked == generation && projectFileShown && done.Evaluation is { } evaluation && PlatformPaths.Same(project, shownProject ?? string.Empty))
                 ShowProjectFile(evaluation);
         });
     }

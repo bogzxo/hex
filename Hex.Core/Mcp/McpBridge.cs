@@ -19,6 +19,35 @@ internal static partial class McpBridge
     // How long the pipe of a Hex that's running is given to answer
     private const int CONNECT_MS = 5_000;
 
+    // Per-process chat identity injected by Hex into spawned agent processes so concurrent/restarted agents
+    // never collide over shared workspace MCP config files (such as .agents/mcp_config.json).
+    internal const string AGENT_CHAT_ENV = "HEX_AGENT_CHAT";
+    internal const string AGENT_SESSION_ENV = "HEX_AGENT_SESSION";
+
+    /// <summary>
+    /// Resolves the MCP handshake tag identifying the calling Hex agent chat. Per-process environment variables
+    /// (<see cref="AGENT_CHAT_ENV"/> / <see cref="AGENT_SESSION_ENV"/>) take precedence over <c>--agent-chat</c>
+    /// so a stale shared config file cannot hijack a running agent's identity.
+    /// </summary>
+    internal static string? ResolveChatTag(string[] args, Func<string, string?>? getEnv = null)
+    {
+        Func<string, string?> read = getEnv ?? Environment.GetEnvironmentVariable;
+        int chatAt = Array.IndexOf(args, "--agent-chat");
+        string? argChat = chatAt >= 0 && chatAt + 1 < args.Length ? args[chatAt + 1]?.Trim() : null;
+        string? envChat = read(AGENT_CHAT_ENV)?.Trim();
+        string? envKey = read(AGENT_SESSION_ENV)?.Trim();
+
+        string? chatId = !string.IsNullOrEmpty(envChat) ? envChat : !string.IsNullOrEmpty(argChat) ? argChat : null;
+        if (!string.IsNullOrEmpty(envKey))
+        {
+            string combined = !string.IsNullOrEmpty(chatId) ? $"{chatId}:{envKey}" : $"key:{envKey}";
+            if (combined.Length <= 64)
+                return combined;
+        }
+
+        return chatId;
+    }
+
     internal static bool IsBridgeMode(string[] args) => args.Contains("--mcp-connect")
         || (args.Contains("--mcp") && !args.Contains("--window") && !args.Contains("--selftest") && !args.Contains("--background"));
 
@@ -45,8 +74,7 @@ internal static partial class McpBridge
         }
 
         // A bridge started for a chat of the Agents panel says which, so what the agent does is known to be that chat's
-        int chatAt = Array.IndexOf(args, "--agent-chat");
-        string? chat = chatAt >= 0 && chatAt + 1 < args.Length ? args[chatAt + 1] : null;
+        string? chat = ResolveChatTag(args);
         NamedPipeClientStream? pipe = Open(listing, chat);
         if (pipe is null)
             return 1;

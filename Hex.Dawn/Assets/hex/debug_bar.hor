@@ -15,9 +15,9 @@ let debug_bar = compositor.panel({
 });
 
 let debug_row = compositor.stack({ parent: debug_bar, anchor: "left", pivot: "left", spacing: 2, direction: "horizontal" });
-let debug_continue = compositor.button({ parent: debug_row, size: vec(30, 26), icon: "debug-continue", style: "button_flat", tooltip: "@debug_bar.continue" });
-let debug_step_over = compositor.button({ parent: debug_row, size: vec(30, 26), icon: "debug-step-over", style: "button_flat", tooltip: "@debug_bar.step_over" });
-let debug_step_into = compositor.button({ parent: debug_row, size: vec(30, 26), icon: "debug-step-into", style: "button_flat", tooltip: "@debug_bar.step_into" });
-let debug_step_out = compositor.button({ parent: debug_row, size: vec(30, 26), icon: "debug-step-out", style: "button_flat", tooltip: "@debug_bar.step_out" });
-let debug_restart = compositor.button({ parent: debug_row, size: vec(30, 26), icon: "debug-restart", style: "button_flat", tooltip: "@debug_bar.restart" });
-let debug_stop = compositor.button({ parent: debug_row, size: vec(30, 26), icon: "debug-stop", style: "button_flat", tooltip: "@debug_bar.stop" });
+let debug_continue = compositor.button({ parent: debug_row, size: vec(30, 26), icon: "debug-continue", style: "button_flat", tone: "success", tooltip: "@debug_bar.continue" });
+let debug_step_over = compositor.button({ parent: debug_row, size: vec(30, 26), icon: "debug-step-over", style: "button_flat", tone: "info", tooltip: "@debug_bar.step_over" });
+let debug_step_into = compositor.button({ parent: debug_row, size: vec(30, 26), icon: "debug-step-into", style: "button_flat", tone: "info", tooltip: "@debug_bar.step_into" });
+let debug_step_out = compositor.button({ parent: debug_row, size: vec(30, 26), icon: "debug-step-out", style: "button_flat", tone: "info", tooltip: "@debug_bar.step_out" });
+let debug_restart = compositor.button({ parent: debug_row, size: vec(30, 26), icon: "debug-restart", style: "button_flat", tone: "neutral", tooltip: "@debug_bar.restart" });
+let debug_stop = compositor.button({ parent: debug_row, size: vec(30, 26), icon: "debug-stop", style: "button_flat", tone: "danger", tooltip: "@debug_bar.stop" });

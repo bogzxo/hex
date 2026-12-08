@@ -49,11 +49,15 @@ internal sealed partial class HexTasks
 
         if (surely || !mayWrite)
         {
+            runsPending.Remove(TabOf(task));
             MoveAsideFor(task, surely);
             run();
             return;
         }
 
+        string tab = TabOf(task);
+        long pendingId = ++nextPendingRunId;
+        runsPending[tab] = pendingId;
         context.Notices.Say(context.Strings.Said("tasks.checking_output", ("name", task.Name)));
         context.Work.InBackground(context.Strings.Said("tasks.checking_output", ("name", task.Name)), () =>
         {
@@ -66,6 +70,9 @@ internal sealed partial class HexTasks
             return false;
         }, writes =>
         {
+            if (!runsPending.TryGetValue(tab, out long current) || current != pendingId)
+                return;
+            runsPending.Remove(tab);
             MoveAsideFor(task, writes);
             run();
         }, quiet: true);

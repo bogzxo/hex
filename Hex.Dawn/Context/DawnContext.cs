@@ -86,6 +86,9 @@ internal interface IDocuments
     /// <summary>The open document of a file, by its path, null when it isn't open.</summary>
     HexDocument? Find(string path);
 
+    /// <summary>Whether the open document has unsaved edits compared to disk.</summary>
+    bool HasChanges(HexDocument document);
+
     /// <summary>A file opened as text in a tab behind the one on screen, or the one it has open already. Null when it can't be read.</summary>
     HexDocument? OpenBehind(string path);
 
@@ -426,6 +429,18 @@ internal interface IStrings
 /// </summary>
 internal interface IEditorWindow
 {
+    /// <summary>The currently active face inside DawnScene (Dawn or Noon).</summary>
+    Hex.Shell.HexFace Face { get; }
+
+    /// <summary>The single active face/surface context (Noon, Designer, Code, Picture, Notebook, HorizonPreview, Welcome).</summary>
+    HexSurfaceContext SurfaceContext { get; }
+
+    bool InDawn { get; }
+    bool InDawnDesigner { get; }
+    bool InDawnCode { get; }
+    bool InDawnPicture { get; }
+    bool InDawnNotebook { get; }
+
     /// <summary>The layout the editor is made of, its parts by name.</summary>
     UILayout Layout { get; }
 

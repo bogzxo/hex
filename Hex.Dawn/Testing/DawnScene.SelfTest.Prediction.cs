@@ -1,7 +1,6 @@
 using System.Diagnostics;
 
 using Hex.Core;
-using Hex.Core.Notebooks;
 
 using Horizon.UI.Components;
 
@@ -416,13 +415,11 @@ internal sealed partial class DawnScene
     private void TestPredictionNotebook(HexPointerScript test, string folder, Func<HexFakePredictionServer> model)
     {
         string path = Path.Combine(folder, "prediction.ipynb");
-        var notebook = new Notebook();
-        var after = new NotebookCell { Kind = CellKind.Code, Source = "print(total)" };
-        after.Outputs.Add(new() { ["output_type"] = "stream", ["name"] = "stdout", ["text"] = "private output" });
-        notebook.Cells.AddRange([
-            new() { Kind = CellKind.Markdown, Source = "# Experiment" },
-            new() { Kind = CellKind.Code, Source = "total = 1" },
-            after
+        INotebookTestSurface nb = notebooksTests!;
+        string notebookJson = nb.CreateNotebookJson([
+            ("markdown", "# Experiment", null),
+            ("code", "total = 1", null),
+            ("code", "print(total)", "private output")
         ]);
         string cellPath = string.Empty;
         int taken = 0, gone = 0, stalled = 0, requests = 0;
@@ -432,28 +429,28 @@ internal sealed partial class DawnScene
 
         test.Run(() =>
         {
-            File.WriteAllText(path, NotebookFile.Write(notebook));
+            File.WriteAllText(path, notebookJson);
             settings.EditPredictionsInvocation = "after_typing";
             settings.EditPredictionsDisabledLanguages = ["markdown"];
             settings.EditPredictionsExclude = HexSettings.UsualEditPredictionsExclude;
             Reply("+ 2");
             Open(path);
         });
-        test.WaitFor(() => NotebookShown && cellViews.Count == 3, 3.0f);
+        test.WaitFor(() => NotebookShown && nb.CellViews.Count == 3, 3.0f);
         test.Run(() =>
         {
-            EditCell(notebookShown!, 1);
-            cellViews[1].Editor.Document.MoveTo(new UITextPosition(0, "total = 1".Length));
+            nb.EditCell(1);
+            nb.CellViews[1].Editor.Document.MoveTo(new UITextPosition(0, "total = 1".Length));
         });
         Type(" ");
-        test.WaitFor(() => cellViews.Count == 3 && cellViews[1].Editor.HasPrediction, 5.0f);
-        test.Run(() => Console.WriteLine($"[Hex self-test] prediction: notebook source '{cellViews[1].Cell.Source}', caret {cellViews[1].Editor.Document.Caret}, ghost '{cellViews[1].Editor.Prediction?.Edits.FirstOrDefault().Text}', status {predictions.Status} {predictions.StatusText}, completion {cellViews[1].Editor.CompletionOpen}, item {predictionItemState} {predictionItemLanguage}, prompt {model().LastPrompt.ReplaceLineEndings("\\n")}"));
+        test.WaitFor(() => nb.CellViews.Count == 3 && nb.CellViews[1].Editor.HasPrediction, 5.0f);
+        test.Run(() => Console.WriteLine($"[Hex self-test] prediction: notebook source '{nb.CellViews[1].CellSource}', caret {nb.CellViews[1].Editor.Document.Caret}, ghost '{nb.CellViews[1].Editor.Prediction?.Edits.FirstOrDefault().Text}', status {predictions.Status} {predictions.StatusText}, completion {nb.CellViews[1].Editor.CompletionOpen}, item {predictionItemState} {predictionItemLanguage}, prompt {model().LastPrompt.ReplaceLineEndings("\\n")}"));
         test.Check("prediction: the focused Python cell shows ghost text and sends the other cells' source", () =>
-            cellViews[1].Editor is { IsFocused: true, PredictionIsGhost: true, Prediction.Edits: [var edit] } && edit.Text == "+ 2"
+            nb.CellViews[1].Editor is { IsFocused: true, PredictionIsGhost: true, Prediction.Edits: [var edit] } && edit.Text == "+ 2"
             && model().LastPrompt.Contains("prediction.ipynb#cell-", StringComparison.Ordinal)
             && model().LastPrompt.Contains("# Experiment\n\ntotal = 1 <|fim_suffix|>\n\nprint(total)", StringComparison.Ordinal)
             && !model().LastPrompt.Contains("private output", StringComparison.Ordinal)
-            && predictionItemState == PredictionItemState.On && predictionItemLanguage == cellViews[1].Editor.Highlighter?.Name);
+            && predictionItemState == PredictionItemState.On && predictionItemLanguage == nb.CellViews[1].Editor.Highlighter?.Name);
 
         test.Run(() =>
         {
@@ -463,10 +460,10 @@ internal sealed partial class DawnScene
         });
         PressKeys(test, "Tab");
         test.WaitFor(() => predictions.History.Events(cellPath).Any(change => change.Path == cellPath && change.Predicted), 3.0f);
-        test.Run(() => Console.WriteLine($"[Hex self-test] prediction: notebook after Tab source '{cellViews[1].Cell.Source}', taken {predictionsTaken - taken}, focused {cellViews[1].Editor.IsFocused}, history {predictions.History.Events(cellPath).Count}"));
+        test.Run(() => Console.WriteLine($"[Hex self-test] prediction: notebook after Tab source '{nb.CellViews[1].CellSource}', taken {predictionsTaken - taken}, focused {nb.CellViews[1].Editor.IsFocused}, history {predictions.History.Events(cellPath).Count}"));
         test.Check("prediction: Tab accepts into the notebook cell and records the edit", () =>
-            predictionsTaken == taken + 1 && cellViews[1].Cell.Source == "total = 1 + 2"
-            && cellViews[2].Cell.Source == "print(total)"
+            predictionsTaken == taken + 1 && nb.CellViews[1].CellSource == "total = 1 + 2"
+            && nb.CellViews[2].CellSource == "print(total)"
             && predictions.History.Events(cellPath).Any(change => change.Path == cellPath && change.Predicted));
 
         test.WaitFor(() => predictionAccepting is null && predictions.Status != PredictionStatus.Waiting, 3.0f);
@@ -478,30 +475,30 @@ internal sealed partial class DawnScene
         });
         Type(" ");
         test.WaitFor(() => model().Stalled > stalled, 3.0f);
-        test.Run(() => EditCell(notebookShown!, 0));
+        test.Run(() => nb.EditCell(0));
         test.WaitFor(() => model().Gone > gone, 3.0f);
         test.Check("prediction: moving to another cell cancels the old cell's request", () =>
-            model().Stalled > stalled && model().Gone > gone && !cellViews[1].Editor.HasPrediction);
+            model().Stalled > stalled && model().Gone > gone && !nb.CellViews[1].Editor.HasPrediction);
 
         test.Run(() =>
         {
             Reply(" results");
             requests = model().Requests;
-            cellViews[0].Editor.Document.MoveTo(new UITextPosition(0, "# Experiment".Length));
+            nb.CellViews[0].Editor.Document.MoveTo(new UITextPosition(0, "# Experiment".Length));
         });
         Type("s");
         test.Settle(0.2f);
         test.Check("prediction: Markdown can be switched off independently of Python", () =>
-            predictionItemState == PredictionItemState.LanguageOff && !cellViews[0].Editor.HasPrediction && model().Requests == requests);
+            predictionItemState == PredictionItemState.LanguageOff && !nb.CellViews[0].Editor.HasPrediction && model().Requests == requests);
 
         test.Run(TogglePredictionsForLanguage);
         Type("!");
-        test.WaitFor(() => cellViews[0].Editor.HasPrediction, 5.0f);
+        test.WaitFor(() => nb.CellViews[0].Editor.HasPrediction, 5.0f);
         test.Check("prediction: enabling Markdown shows a prediction in that cell", () =>
-            cellViews[0].Editor.PredictionIsGhost && !cellViews[1].Editor.HasPrediction && predictionItemState == PredictionItemState.On);
+            nb.CellViews[0].Editor.PredictionIsGhost && !nb.CellViews[1].Editor.HasPrediction && predictionItemState == PredictionItemState.On);
         PressKeys(test, "Escape");
         test.Check("prediction: Escape dismisses the ghost and leaves the Markdown cell focused", () =>
-            !cellViews[0].Editor.HasPrediction && cellViews[0].Editor.IsFocused);
+            !nb.CellViews[0].Editor.HasPrediction && nb.CellViews[0].Editor.IsFocused);
 
         test.Run(() =>
         {

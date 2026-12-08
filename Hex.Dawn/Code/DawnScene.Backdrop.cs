@@ -30,10 +30,6 @@ internal sealed partial class DawnScene
     // Whether the first tick has given the editors of code their font, which doesn't wait for the picture
     private bool codeFontRead;
 
-    // The stage compositor's uploaded frame count last time we checked, so kept glass over or bordering the canvas hole
-    // blurs again whenever the stage uploads a new frame into the hole
-    private long lastStageFramesUploaded;
-
     // The picture being read ahead, and the shape it made for the picture and wrapping it was read for (null when the
     // code doesn't wrap round it). Null when nothing was read ahead
     private Task<UIWrapShape?>? backdropAhead;
@@ -200,16 +196,6 @@ internal sealed partial class DawnScene
     {
         UpdateBackdropArrange();
 
-        if (stage.Enabled)
-        {
-            long stageUploaded = Volatile.Read(ref stage.Statistics.FramesUploaded);
-            if (stageUploaded != lastStageFramesUploaded)
-            {
-                lastStageFramesUploaded = stageUploaded;
-                compositor.ForgetGlass();
-            }
-        }
-
         if (!codeFontRead)
         {
             codeFontRead = true;
@@ -234,16 +220,8 @@ internal sealed partial class DawnScene
             ShowBackdrop(open.Editor);
 
         // The cells have no text area of their own to hold it, the view behind them does, one picture however many there are
-        if (notebookBackdrop is not null)
-        {
-            notebookBackdrop.Picture = backdropPicture;
-            notebookBackdrop.PictureScale = settings.BackdropScale;
-            notebookBackdrop.PictureOffset = new Vector2(settings.BackdropAcross, settings.BackdropUp);
-            notebookBackdrop.PictureStretch = settings.BackdropStretch;
-            notebookBackdrop.PictureOpacity = settings.BackdropOpacity;
-        }
-        foreach (NotebookCellView view in cellViews)
-            view.Editor.Color = CellEditorColor;
+        notebooks?.SyncBackdrop(backdropPicture, settings.BackdropScale,
+            new Vector2(settings.BackdropAcross, settings.BackdropUp), settings.BackdropStretch, settings.BackdropOpacity);
     }
 
     /// <summary>Asks for a picture with Windows' own dialog, the backdrop from then on.</summary>

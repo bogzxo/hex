@@ -12,7 +12,7 @@ namespace Hex.Dawn;
 internal sealed partial class DawnScene
 {
     // The least and the most the panels can be dragged to, in the editor's units
-    private const float MIN_SIDE = 180.0f, MAX_SIDE = 640.0f;
+    internal const float MIN_SIDE = 180.0f, MAX_SIDE = 640.0f;
     private const float MIN_LAYERS = 40.0f, MAX_LAYERS = 360.0f;
 
     private ScrollPanel layersScroll = null!;
@@ -34,7 +34,7 @@ internal sealed partial class DawnScene
     // For the self test, every tick as the sides are fitted (and Agentic's columns), what the last layout came to read
     private Action? fitProbe;
 
-    private static float PreferredSide(float saved, float usual) => Math.Clamp(saved > 0 ? saved : usual, MIN_SIDE, MAX_SIDE);
+    internal static float PreferredSide(float saved, float usual) => Math.Clamp(saved > 0 ? saved : usual, MIN_SIDE, MAX_SIDE);
 
     // Fit the sides for this frame. Their saved widths are what they go back to when the window has room again.
     private (float Left, float Center, float Right) ColumnWidths(float width)
@@ -160,16 +160,11 @@ internal sealed partial class DawnScene
     }
 
     // How wide the strip is that the pointer takes hold of an edge in, half of it to each side of the line
-    private const float GRIP_HOLD = 10.0f;
+    internal const float GRIP_HOLD = 10.0f;
 
     // The handles of the two sides, each the only one on its line (HexSplitter), and the 1pt seam beside the activity bar in flush looks
     private Hex.Shell.HexSplitter? leftSplitter, rightSplitter;
-    private FlushSeam? activityDivider;
-
-    private sealed class FlushSeam : Panel
-    {
-        protected override bool HitTestVisible => false;
-    }
+    private Panel? activityDivider;
 
     /// <summary>The handles of the sides for the tests, the left's and the right's.</summary>
     internal (Hex.Shell.HexSplitter? Left, Hex.Shell.HexSplitter? Right) Splitters => (leftSplitter, rightSplitter);
@@ -184,7 +179,7 @@ internal sealed partial class DawnScene
         // A double click on the line puts the side back to the width the layout has for it
         leftSplitter ??= chrome.Root.Add(new Hex.Shell.HexSplitter { OnReset = () => ResetSide(left: true) });
         rightSplitter ??= chrome.Root.Add(new Hex.Shell.HexSplitter { OnReset = () => ResetSide(left: false) });
-        activityDivider ??= chrome.Root.Add(new FlushSeam { Anchor = Origin.TopLeft, Pivot = Origin.TopLeft, Visible = false });
+        activityDivider ??= chrome.Root.Add(new Panel { Anchor = Origin.TopLeft, Pivot = Origin.TopLeft, Visible = false, IsHitTestVisible = false });
 
         UIRect window = chrome.Root.Bounds;
         UISkin? skin = compositor.Skin;
@@ -200,7 +195,8 @@ internal sealed partial class DawnScene
             activityDivider.Visible = showActivitySeam;
         if (showActivitySeam)
         {
-            var pos = new Vector2(activity.Bounds.Max.X - window.Min.X, -(window.Max.Y - activity.Bounds.Max.Y));
+            float seamX = (sidebarOnRight ? activity.Bounds.Min.X - 1.0f : activity.Bounds.Max.X) - window.Min.X;
+            var pos = new Vector2(seamX, -(window.Max.Y - activity.Bounds.Max.Y));
             var size = new Vector2(1.0f, activity.Bounds.Height);
             if (activityDivider.Position != pos)
                 activityDivider.Position = pos;
@@ -210,10 +206,10 @@ internal sealed partial class DawnScene
                 activityDivider.Color = restSeam;
         }
 
-        leftSplitter.Place(ready && left.Shown ? ShownGrip(leftGrips) : null, UIResize.Right,
-            new Vector2(left.Bounds.Max.X - window.Min.X, window.Max.Y - left.Bounds.Max.Y), GRIP_HOLD, left.Bounds.Height, accent, restSeam);
-        rightSplitter.Place(ready && right.Shown ? ShownGrip(rightGrips) : null, UIResize.Left,
-            new Vector2(right.Bounds.Min.X - window.Min.X, window.Max.Y - right.Bounds.Max.Y), GRIP_HOLD, right.Bounds.Height, accent, restSeam);
+        leftSplitter.Place(ready && left.Shown ? ShownGrip(leftGrips) : null, sidebarOnRight ? UIResize.Left : UIResize.Right,
+            new Vector2((sidebarOnRight ? left.Bounds.Min.X : left.Bounds.Max.X) - window.Min.X, window.Max.Y - left.Bounds.Max.Y), GRIP_HOLD, left.Bounds.Height, accent, restSeam);
+        rightSplitter.Place(ready && right.Shown ? ShownGrip(rightGrips) : null, sidebarOnRight ? UIResize.Right : UIResize.Left,
+            new Vector2((sidebarOnRight ? right.Bounds.Max.X : right.Bounds.Min.X) - window.Min.X, window.Max.Y - right.Bounds.Max.Y), GRIP_HOLD, right.Bounds.Height, accent, restSeam);
         // And Agentic's, over its columns while it's up
         PlaceNoonGrips(window, accent, skin is not null, restSeam);
     }

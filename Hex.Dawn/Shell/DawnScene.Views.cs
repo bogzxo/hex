@@ -16,9 +16,18 @@ internal sealed partial class DawnScene
     /// <summary>Whether the tools of a layout are out, which is the designer of a layout.</summary>
     private bool LayoutTools => HexModules.IsEnabled(HexModuleId.Designer) && document.InDesigner;
 
+    /// <summary>
+    /// Whether a layout is what's on screen, in its designer or as its code. Run is Play for it either way: the toolbar
+    /// read Play in the designer and the project picked to run in the layout's own code, two toolbars for one file.
+    /// </summary>
+    private bool LayoutShown => HexModules.IsEnabled(HexModuleId.Designer) && !document.IsText
+        && document.View is HexView.Design or HexView.Code
+        && document.Picture is null && document.HdrImage is null
+        && horizonPreview is not { IsPreviewShown: true };
+
     // The compositor routes pinch and smart zoom to the control it hit. Polling consumers also need to check the hit.
     private bool DocumentGestureSurfaceVisible(UIComponent surface) =>
-        !InAgentic() && body.VisualOffset == Vector2.Zero
+        Face != HexFace.Noon && body.VisualOffset == Vector2.Zero
         && surface.VisibleInHierarchy && surface.EnabledInHierarchy && !surface.IsHiddenByLayer
         && chrome.Popup is null && chrome.Dialog is null && !UIFileBrowser.AnyOpen
         && !tabOverviewOpen && !tabOverviewClosing && !timeMachineOpen && !timeMachineClosing;
@@ -66,6 +75,9 @@ internal sealed partial class DawnScene
     // Whether anything open has changes that aren't in its file, kept up every tick for the window's thread to read
     private volatile bool anyUnsaved;
 
+    // Remembers whether the HIDL Properties sidebar was open before switching into Horizon Game Preview.
+    private bool? savedPropertiesShownForHorizon;
+
     /// <summary>Puts on screen what the view of the document on screen wants, see the top of this file.</summary>
     private void ApplyView()
     {
@@ -94,32 +106,67 @@ internal sealed partial class DawnScene
         ApplyNotebookView(notebook);
         ApplyMarkdownPreview();
         bool markdown = MarkdownShown;
+        bool horizon = horizonPreview is { IsPreviewShown: true };
+        if (horizonPreview is not null)
+            horizonPreview.ViewportComponent.Visible = horizon;
 
-        canvas.Visible = tools;
+        if (horizon)
+        {
+            if (!HasExternalDockedPanes(IDawnExternalDockHost.RIGHT_ZONE_ID) && savedPropertiesShownForHorizon is null && right.Shown)
+            {
+                savedPropertiesShownForHorizon = true;
+                Context.Panels.PropertiesShown = false;
+            }
+            else if (HasExternalDockedPanes(IDawnExternalDockHost.RIGHT_ZONE_ID) && !right.Shown)
+            {
+                ShowRightPanel(true, instantly: true);
+            }
+        }
+        else if (savedPropertiesShownForHorizon == true)
+        {
+            savedPropertiesShownForHorizon = null;
+            if (!right.Shown)
+                Context.Panels.PropertiesShown = true;
+        }
+
+        canvas.Visible = !horizon && tools;
         UpdateCenterGlass();
-        codeScroll.Visible = !tools && !table && !extension && !picture && !notebook && !markdown;
-        imageView.Visible = picture;
+        codeScroll.Visible = !horizon && !tools && !table && !extension && !picture && !notebook && !markdown;
+        imageView.Visible = !horizon && picture;
+        if (horizon)
+        {
+            extensionViews.Visible = false;
+            notebooks?.HideViews();
+            running.Table.Visible = false;
+        }
 
         // The layout and stage compositor aren't laid out or painted while code is what's on screen, nobody would see them
-        document.Module.Enabled = tools;
-        SyncDesignerStage(tools);
-        running.Table.Visible = table;
-        running.RefreshTable();
+        document.Module.Enabled = !horizon && tools;
+        SyncDesignerStage(!horizon && tools);
+        running.Table.Visible = !horizon && table;
+        if (!horizon)
+            running.RefreshTable();
 
         // A layout is its designer or its code, a file of code its code or its table when it has one
         ShowViewButtons();
-        layout.Get<Button>("design_view").Visible = !document.IsText && HexModules.IsEnabled(HexModuleId.Designer);
-        layout.Get<Button>("table_view").Visible = document.IsText && !IsNotebook(document) && !IsMarkdown(document);
-        layout.Get<Button>("design_view").Selected = tools;
-        layout.Get<Button>("code_view").Selected = !tools && !table && !extension && !notebook && !markdown;
-        layout.Get<Button>("table_view").Selected = table;
-        nameBox.Visible = !document.IsText;
+        layout.Get<Button>("design_view").Visible = !horizon && !document.IsText && HexModules.IsEnabled(HexModuleId.Designer);
+        layout.Get<Button>("code_view").Visible = !horizon;
+        layout.Get<Button>("table_view").Visible = !horizon && document.IsText && !IsNotebook(document) && !IsMarkdown(document);
+        layout.Get<Button>("design_view").Selected = !horizon && tools;
+        layout.Get<Button>("code_view").Selected = !horizon && !tools && !table && !extension && !notebook && !markdown;
+        layout.Get<Button>("table_view").Selected = !horizon && table;
+        Button previewBtn = layout.Get<Button>("game_preview_button");
+        bool showPreviewButton = HexModules.IsEnabled(HexModuleId.Horizon) && horizonPreview is { HasWorkspaceHorizonProject: true };
+        previewBtn.Visible = showPreviewButton;
+        previewBtn.Selected = horizon;
+        previewBtn.Tinted = horizon;
+        nameBox.Visible = !horizon && !document.IsText;
         layout.Get<Label>("inspector_title").Text = Said(tools ? "properties.title" : "properties.file");
 
         // Play or Run, or what was picked to run beside it (DawnScene.RunTarget)
         ShowRunTarget();
 
-        if (tools || table || extension || picture || notebook || markdown)
+        if (horizon || tools || table || extension || picture || notebook || markdown)
             code.Unfocus();
         else
             code.Focus();
@@ -154,6 +201,7 @@ internal sealed partial class DawnScene
     /// <summary>Shows a layout as its designer or as its code. The code typed into goes into the layout on its way to the designer.</summary>
     private void SwitchView(HexView view)
     {
+        horizonPreview?.ShowPreview(false);
         // A file of code has no designer, a layout no table, and disabled modules reject their views
         if (document.View == view
             || (view == HexView.Design && (document.IsText || !HexModules.IsEnabled(HexModuleId.Designer)))
@@ -215,6 +263,7 @@ internal sealed partial class DawnScene
     {
         layout.Get<Button>("design_view").OnPressed = () => SwitchView(HexView.Design);
         layout.Get<Button>("code_view").OnPressed = () => SwitchView(HexView.Code);
+        layout.Get<Button>("game_preview_button").OnPressed = () => horizonPreview?.OpenPreviewTab(activate: true);
 
         // The x of the window asks first when something isn't saved, see AskBeforeClosing
         Hex.Shell.HexModes.OnClose(Hex.Shell.HexMode.Dawn, () =>
@@ -333,14 +382,21 @@ internal sealed partial class DawnScene
     /// <summary>Closes a document, whichever it is, asking first if it has changes that aren't saved.</summary>
     private void CloseDocument(HexDocument closing)
     {
-        if (!documents.Contains(closing))
+        int closingIdx = documents.IndexOf(closing);
+        if (closingIdx < 0)
             return;
 
+        int previewSlotBefore = HorizonTabSlot;
         // Closing a tab that isn't the one up leaves the one up where it is. Shown to be closed, the tab next to it came up
         // after, Tab Overview's cross on another card switched the editor to a third file
         HexDocument shown = document;
         Show(closing);
         Close();
+        if (!documents.Contains(closing) && previewSlotBefore >= 0 && closingIdx < previewSlotBefore && horizonTabIndex != int.MaxValue)
+        {
+            horizonTabIndex = Math.Max(0, horizonTabIndex - 1);
+            RebuildTabs();
+        }
         // Not while it's asking about unsaved changes, the tab asked about stays up for that
         if (!ReferenceEquals(shown, closing) && !documents.Contains(closing) && documents.Contains(shown) && !ReferenceEquals(document, shown))
             Show(shown);
@@ -357,6 +413,9 @@ internal sealed partial class DawnScene
     {
         if (closeQuestion is { IsOpen: true })
             return;
+
+        foreach (var open in documents)
+            FlushNotebook(open);
 
         // Scratchpads are kept without a question, only real files are asked about
         KeepScratchpads();

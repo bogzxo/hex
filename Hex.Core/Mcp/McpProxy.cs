@@ -181,8 +181,8 @@ internal static class McpProxy
     {
         try
         {
-            string found = HexAgentProcess.Find(request.Command) ?? throw new FileNotFoundException($"{request.Command} isn't on the PATH");
-            ProcessStartInfo info = HexAgentProcess.StartInfo(found, request.Arguments, request.Folder);
+            string found = HexProgramLaunch.Find(request.Command) ?? throw new FileNotFoundException($"{request.Command} isn't on the PATH");
+            ProcessStartInfo info = HexProgramLaunch.StartInfo(found, request.Arguments, request.Folder);
             info.RedirectStandardError = false;
             info.StandardErrorEncoding = null;
             Process process = Process.Start(info) ?? throw new InvalidOperationException("nothing was started");

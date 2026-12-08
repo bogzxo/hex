@@ -204,4 +204,58 @@ internal static class HexCheckpoints
             GitRepository.InvalidateInFlight(top);
         }
     }
+
+    /// <summary>
+    /// Computes the list of files added, modified, or deleted in <paramref name="top"/> compared against a checkpoint
+    /// <paramref name="tree"/> (including untracked non-ignored files), plus an optional unified diff.
+    /// </summary>
+    public static (IReadOnlyList<(string Status, string RelativePath)> Files, string Diff, string? Error) DiffSince(
+        string top,
+        string tree,
+        IReadOnlyList<string>? paths = null,
+        int maxDiffChars = 16000)
+    {
+        string? nowTree = Take(top);
+        if (nowTree is null)
+            return ([], string.Empty, "Could not snapshot current working copy.");
+
+        var statusArgs = new List<string> { "diff", "--name-status", tree, nowTree };
+        var diffArgs = new List<string> { "diff", "--no-color", tree, nowTree };
+        if (paths is { Count: > 0 })
+        {
+            statusArgs.Add("--");
+            diffArgs.Add("--");
+            foreach (string p in paths)
+            {
+                string rel = Path.IsPathRooted(p) ? InTree(top, p) : p.Replace('\\', '/').TrimStart('.', '/');
+                statusArgs.Add(rel);
+                diffArgs.Add(rel);
+            }
+        }
+
+        GitResult nameStatus = GitProcess.Run(top, statusArgs);
+        if (!nameStatus.Ok)
+            return ([], string.Empty, nameStatus.Why);
+
+        var files = new List<(string Status, string RelativePath)>();
+        foreach (string rawLine in nameStatus.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            int tab = rawLine.IndexOf('\t');
+            if (tab <= 0 || tab + 1 >= rawLine.Length)
+                continue;
+            files.Add((rawLine[..tab].Trim(), rawLine[(tab + 1)..].Trim()));
+        }
+
+        if (files.Count == 0 || maxDiffChars <= 0)
+            return (files, string.Empty, null);
+
+        GitResult patch = GitProcess.Run(top, diffArgs);
+        if (!patch.Ok)
+            return (files, string.Empty, patch.Why);
+
+        string diff = patch.Output;
+        if (diff.Length > maxDiffChars)
+            diff = diff[..maxDiffChars] + $"\n... (truncated at {maxDiffChars} chars)";
+        return (files, diff, null);
+    }
 }

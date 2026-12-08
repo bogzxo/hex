@@ -10,6 +10,7 @@ namespace Hex.Dusk;
 internal sealed partial class DuskScene
 {
     private UIDialog? chooser;
+    private Func<string, UIChoice?>? spotlightEvaluator;
 
     // The commands used last, over the rest of the palette, kept in Dusk's home (a self test has a home of its own)
     private UIRecentList? recentCommands;
@@ -92,14 +93,8 @@ internal sealed partial class DuskScene
         if (chooser is { IsOpen: true })
             chooser.Close();
 
-        UIChooser.OnInlineEvaluate = inlineCalc ? EvaluateSpotlightChoice : null;
-        chooser = UIChooser.Show(chrome, title, message, choices, recent: recent);
-        UIDialog opened = chooser;
-        opened.Closed += () =>
-        {
-            if (ReferenceEquals(chooser, opened))
-                UIChooser.OnInlineEvaluate = null;
-        };
+        spotlightEvaluator ??= EvaluateSpotlightChoice;
+        chooser = UIChooser.Show(chrome, title, message, choices, recent: recent, inlineEvaluate: inlineCalc ? spotlightEvaluator : null);
     }
 
     /// <summary>Evaluates math expressions, color literals, and developer unit conversions inline in Dusk's Command Palette.</summary>

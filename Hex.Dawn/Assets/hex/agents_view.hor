@@ -10,10 +10,10 @@ let agents_view = compositor.panel({ fill: "horizontal", size: vec(0, 400), visi
 let agents_head = compositor.panel({ parent: agents_view, anchor: "top", pivot: "top", fill: "horizontal", size: vec(0, 32) });
 let agents_chips = compositor.stack({ parent: agents_head, anchor: "left", pivot: "left", direction: "horizontal", spacing: 2, clip: true, size: vec(180, 32) });
 let agents_history = compositor.button({ parent: agents_head, anchor: "right", pivot: "right", pos: vec(-34, 0), size: vec(32, 32), icon: "history", style: "button_flat", tooltip: "@agents_panel.chats_tip" });
-let agents_new = compositor.button({ parent: agents_head, anchor: "right", pivot: "right", size: vec(32, 32), icon: "add", style: "button_flat", tooltip: "@agents_panel.new_chat" });
+let agents_new = compositor.button({ parent: agents_head, anchor: "right", pivot: "right", size: vec(32, 32), icon: "add", style: "button_flat", tone: "success", tooltip: "@agents_panel.new_chat" });
 // What Hex's harness has saved the agents this run, the tokens they didn't read, said in its tooltip and opened in a
 // window. In the head, as a line under the card it lifted the box off the bottom
-let agents_harness = compositor.button({ parent: agents_head, anchor: "right", pivot: "right", pos: vec(-68, 0), size: vec(32, 32), icon: "zap", style: "button_flat", tooltip: "@agents_panel.harness_tip" });
+let agents_harness = compositor.button({ parent: agents_head, anchor: "right", pivot: "right", pos: vec(-68, 0), size: vec(32, 32), icon: "zap", style: "button_flat", tone: "warning", tooltip: "@agents_panel.harness_tip" });
 
 // The model, the tokens, what it cost and how long the turn took, quietly under the head
 let agents_meta = compositor.panel({ parent: agents_view, anchor: "top", pivot: "top", pos: vec(0, -34), size: vec(0, 20), fill: "horizontal", padding: vec(0, 0, 4, 0), clip: true });
@@ -29,5 +29,5 @@ let agents_compose = compositor.panel({ parent: agents_view, anchor: "bottom", p
 // and Shift+Enter starts another line
 let agents_placeholder = compositor.label({ parent: agents_compose, anchor: "top_left", pivot: "top_left", pos: vec(14, -2), text: "@agents_panel.input", text_scale: 0.15, dim: true });
 let agents_options = compositor.stack({ parent: agents_compose, anchor: "bottom_left", pivot: "bottom_left", direction: "horizontal", spacing: 0 });
-let agents_send = compositor.button({ parent: agents_compose, anchor: "bottom_right", pivot: "bottom_right", size: vec(32, 32), icon: "arrow-up", tooltip: "@agents_panel.send" });
-let agents_stop = compositor.button({ parent: agents_compose, anchor: "bottom_right", pivot: "bottom_right", size: vec(32, 32), icon: "debug-stop", tooltip: "@agents_panel.stop", visible: false });
+let agents_send = compositor.button({ parent: agents_compose, anchor: "bottom_right", pivot: "bottom_right", size: vec(32, 32), icon: "arrow-up", tone: "accent", tinted: true, tooltip: "@agents_panel.send" });
+let agents_stop = compositor.button({ parent: agents_compose, anchor: "bottom_right", pivot: "bottom_right", size: vec(32, 32), icon: "debug-stop", tone: "danger", tinted: true, tooltip: "@agents_panel.stop", visible: false });

@@ -16,23 +16,23 @@ internal sealed partial class DawnScene
             SwitchView(HexView.Markdown);
         });
         test.Settle(0.3f);
-        test.WaitFor(() => notebookRenders.Count == 0, 20);
+        test.WaitFor(() => notebooksTests!.PendingRenderCount == 0, 20);
         test.Check("native markdown: preview is built in and the old extension is absent", () => MarkdownShown && !codeScroll.Visible
             && !extensions.All.Any(extension => extension.Id == "markdown_preview") && document.View == HexView.Markdown);
         test.Check("native markdown: formatted tables, code and math share notebook rendering", () =>
-            Descendants(markdownWritten).OfType<NotebookMarkdownTable>().Any()
-            && previewPictures.All(picture => picture.Texture is { IsValid: true })
-            && Descendants(markdownWritten).OfType<Label>().Any(label => label.Text.Contains("print('native preview')")));
+            Descendants(notebooksTests!.MarkdownWritten!).OfType<INotebookTablePanel>().Any()
+            && notebooksTests.PreviewPictures.All(picture => picture.Texture is { IsValid: true })
+            && Descendants(notebooksTests.MarkdownWritten!).OfType<Label>().Any(label => label.Text.Contains("print('native preview')")));
         test.Run(() => { document.Editor.Document.MoveToEnd(false); document.Editor.Document.Insert("\n\nA live change.\n"); });
         test.Settle(0.25f);
-        test.WaitFor(() => notebookRenders.Count == 0, 20);
-        test.Check("native markdown: unsaved changes update the preview", () => Descendants(markdownWritten).OfType<Label>().Any(label => label.Text.Contains("A live change.")));
+        test.WaitFor(() => notebooksTests!.PendingRenderCount == 0, 20);
+        test.Check("native markdown: unsaved changes update the preview", () => Descendants(notebooksTests!.MarkdownWritten!).OfType<Label>().Any(label => label.Text.Contains("A live change.")));
         test.Run(() => Shot("native-markdown-preview"));
         test.Settle(0.2f);
         PressKeys(test, "F7");
         test.Check("native markdown: F7 returns to the source editor", () => document.View == HexView.Code && codeScroll.Visible && !MarkdownShown);
         PressKeys(test, "F7");
-        test.WaitFor(() => notebookRenders.Count == 0, 20);
+        test.WaitFor(() => notebooksTests!.PendingRenderCount == 0, 20);
         test.Check("native markdown: F7 returns to native preview", () => MarkdownShown);
         test.Run(() => { document.View = HexView.Extension; document.ExtensionView = "markdown_preview.preview"; ApplyView(); });
         test.Check("native markdown: saved legacy preview state migrates to the native view", () => document.View == HexView.Markdown && document.ExtensionView is null);
@@ -43,7 +43,7 @@ internal sealed partial class DawnScene
         test.Run(() => { SettingsPage!.Enter("scroll_speed", new NumberValue(speed)); CloseSettings(); });
         test.Wait();
         test.Run(() => { Show(document); CloseNow(); });
-        test.Check("native markdown: closing cancels render work and releases preview ownership", () => !MarkdownShown && previewPictures.Count == 0);
+        test.Check("native markdown: closing cancels render work and releases preview ownership", () => !MarkdownShown && notebooksTests!.PreviewPictures.Count == 0);
     }
 
     // A Markdown preview with a block of code and math in it shown, then the terminal: its text was written in a
@@ -58,7 +58,7 @@ internal sealed partial class DawnScene
             SwitchView(HexView.Markdown);
         });
         test.Settle(0.3f);
-        test.WaitFor(() => notebookRenders.Count == 0, 20);
+        test.WaitFor(() => notebooksTests!.PendingRenderCount == 0, 20);
         test.Check("markdown terminal: the preview is shown", () => MarkdownShown);
         test.Run(() =>
         {

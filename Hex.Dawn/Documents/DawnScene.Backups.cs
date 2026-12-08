@@ -15,7 +15,7 @@ internal sealed partial class DawnScene
     // What every document was the last time it was looked over (its layout as last noted, the version of its code), so
     // one nobody touched since costs a compare and not its whole code written out. The garbage sweep of the self test
     // found that, every changed layout written out every two seconds
-    private readonly Dictionary<HexDocument, (string Layout, int Code)> backupSeen = [];
+    private readonly Dictionary<HexDocument, (string Layout, int Code, bool Modified, bool CodeEdited, string Name)> backupSeen = [];
 
     private HexBackups Backups => backups ??= new HexBackups(BackupFolder);
 
@@ -42,9 +42,15 @@ internal sealed partial class DawnScene
                 continue;
 
             // A layout's code is written out of it again whenever it's shown, which changes the code and not the layout, so
-            // its code only counts when it was typed into
-            var now = (open.Recorded, open.IsText || open.CodeEdited ? open.Editor.Document.Version : 0);
-            if (backupSeen.TryGetValue(open, out var seen) && ReferenceEquals(seen.Layout, now.Recorded) && seen.Code == now.Item2)
+            // also track pending designer edits, modified state, code version and document name
+            bool pending = open == document && designer is { RecordPending: true };
+            var now = (Layout: open.Recorded, Code: open.Editor.Document.Version, open.Modified, open.CodeEdited, open.Name);
+            if (!pending && backupSeen.TryGetValue(open, out var seen)
+                && ReferenceEquals(seen.Layout, now.Layout)
+                && seen.Code == now.Code
+                && seen.Modified == now.Modified
+                && seen.CodeEdited == now.CodeEdited
+                && seen.Name == now.Name)
                 continue;
             backupSeen[open] = now;
 
@@ -62,11 +68,15 @@ internal sealed partial class DawnScene
     /// A document was saved, its backup goes at once. It waited for the next look two seconds on, and Hex closed in
     /// between brought back the text from before the save the next time it started, over whatever the file had by then.
     /// </summary>
-    private void DropSavedBackup(HexDocument saved)
+    private void DropSavedBackup(HexDocument saved, string? oldPath, string oldName)
     {
         backupSeen.Remove(saved);
         if (backups is not null || Directory.Exists(BackupFolder))
+        {
             Backups.Drop(saved.Path, saved.Name);
+            if (oldPath != saved.Path || oldName != saved.Name)
+                Backups.Drop(oldPath, oldName);
+        }
     }
 
     /// <summary>A document's backup let go of, it was closed and what it had was saved or thrown away.</summary>
@@ -97,8 +107,10 @@ internal sealed partial class DawnScene
         foreach (var backup in found)
         {
             if (BringBack(backup))
+            {
                 brought.Add(backup.Name);
-            Backups.Remove(backup);
+                Backups.Remove(backup);
+            }
         }
 
         if (options.Open is not null && was is { Path: not null } && documents.Contains(was) && document != was)
@@ -123,9 +135,12 @@ internal sealed partial class DawnScene
                 return success;
             }
 
-            Directory.CreateDirectory(CompareFolder);
-            string copy = Path.Combine(CompareFolder, Path.GetFileName(path));
+            string copyFolder = Path.Combine(CompareFolder, HexBackups.KeyOf(path, backup.Name));
+            Directory.CreateDirectory(copyFolder);
+            string copy = Path.Combine(copyFolder, Path.GetFileName(path));
             File.WriteAllText(copy, backup.Text);
+            if (FileKindFor(copy, backup.Text) is { } kind)
+                return kind.Open(copy, backup.Text) || OpenDocument(copy) is not null;
             return OpenText(copy, backup.Text);
         }
 

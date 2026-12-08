@@ -50,8 +50,56 @@ internal static partial class DotnetTests
     private static readonly string[] Frameworks = ["xunit", "nunit", "MSTest", "Microsoft.NET.Test.Sdk", "TUnit"];
 
     /// <summary>Whether a project file references a test framework.</summary>
-    public static bool IsTestProject(string projectText) =>
-        Frameworks.Any(framework => projectText.Contains($"\"{framework}", StringComparison.OrdinalIgnoreCase));
+    public static bool IsTestProject(string projectText)
+    {
+        if (ProjectXml.ReadDocument(projectText) is not { } document)
+            return false;
+
+        return HasPackage(document, static package =>
+        {
+            foreach (string framework in Frameworks)
+            {
+                if (package.StartsWith(framework, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        });
+    }
+
+    internal static bool HasPackage(ProjectXmlElement element, Func<string, bool> matches)
+    {
+        foreach (ProjectXmlElement child in element.Children)
+        {
+            if (child.Name.Equals("PackageReference", StringComparison.OrdinalIgnoreCase))
+            {
+                foreach (string attributeName in (string[])["Include", "Update"])
+                {
+                    if (child.Attribute(attributeName)?.Value is { Length: > 0 } value && AnyPackageToken(value, matches))
+                        return true;
+                }
+            }
+
+            if (HasPackage(child, matches))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool AnyPackageToken(string value, Func<string, bool> matches)
+    {
+        ReadOnlySpan<char> remaining = value.AsSpan();
+        while (!remaining.IsEmpty)
+        {
+            int semi = remaining.IndexOf(';');
+            ReadOnlySpan<char> token = (semi >= 0 ? remaining[..semi] : remaining).Trim();
+            if (!token.IsEmpty && matches(token.ToString()))
+                return true;
+            if (semi < 0)
+                break;
+            remaining = remaining[(semi + 1)..];
+        }
+        return false;
+    }
 
     /// <summary>The test projects under some folders, skipping bin, obj and dot folders.</summary>
     public static List<string> TestProjects(IEnumerable<string> roots, string? solution = null)
@@ -182,6 +230,7 @@ internal static partial class DotnetTests
         var blocks = new List<(string Name, bool IsClass, int Depth)>();
         (string Name, bool IsClass)? declared = null;
         int depth = 0;
+        int bracketDepth = 0;
         bool testNext = false;
         int cases = 0;
         string[] lines = CodeOnly(text).Split('\n');
@@ -205,23 +254,32 @@ internal static partial class DotnetTests
                 marks.Add((match.Index, METHOD, match.Groups[1].Value));
             for (int c = 0; c < line.Length; c++)
             {
-                if (line[c] is '{' or '}' or ';')
+                if (line[c] is '{' or '}' or ';' or '[' or ']')
                     marks.Add((c, line[c], string.Empty));
             }
 
-            marks.Sort((a, b) => a.At.CompareTo(b.At));
+            marks.Sort(static (a, b) => a.At != b.At ? a.At.CompareTo(b.At) : a.Kind.CompareTo(b.Kind));
             foreach (var (_, kind, name) in marks)
             {
                 switch (kind)
                 {
                     case NAMESPACE or CLASS:
                         declared = (name, kind == CLASS);
+                        testNext = false;
+                        cases = 0;
                         break;
                     case ATTRIBUTE:
                         testNext = true;
                         break;
                     case CASE:
                         cases++;
+                        break;
+                    case '[':
+                        bracketDepth++;
+                        break;
+                    case ']':
+                        if (bracketDepth > 0)
+                            bracketDepth--;
                         break;
                     case METHOD when testNext:
                         // The method an attribute is over, the next one declared after it (the attribute can share its line)
@@ -238,18 +296,33 @@ internal static partial class DotnetTests
                             blocks.Add((opens.Name, opens.IsClass, depth));
                         declared = null;
                         depth++;
+                        if (bracketDepth == 0)
+                        {
+                            testNext = false;
+                            cases = 0;
+                        }
                         break;
                     case '}':
                         depth--;
                         // A block that closed is out of it, back at the depth it was declared at
                         while (blocks.Count > 0 && depth <= blocks[^1].Depth)
                             blocks.RemoveAt(blocks.Count - 1);
+                        if (bracketDepth == 0)
+                        {
+                            testNext = false;
+                            cases = 0;
+                        }
                         break;
                     case ';':
                         // A file scoped namespace, or a record that's all said in its line
                         if (declared is { IsClass: false } scoped && blocks.Count == 0)
                             fileNamespace = scoped.Name;
                         declared = null;
+                        if (bracketDepth == 0)
+                        {
+                            testNext = false;
+                            cases = 0;
+                        }
                         break;
                 }
             }

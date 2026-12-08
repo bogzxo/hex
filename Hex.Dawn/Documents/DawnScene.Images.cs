@@ -1,5 +1,7 @@
 using System.Numerics;
 
+using Hex.Core.Photos;
+
 using Horizon.Graphics;
 
 namespace Hex.Dawn;
@@ -93,21 +95,27 @@ internal sealed partial class DawnScene
             return OpenHdrPicture(path);
 
         // Too early, there's nowhere to put a picture before the GPU is made, so it waits for it
-        if (Engine.WindowManager.Graphics is null)
+        if (Engine.WindowManager.Graphics is not { } graphics)
         {
             picturesWaiting.Add(path);
             return true;
         }
 
-        Texture picture = Texture.Load(path, smooth: false);
+        int maxSide = (int)Math.Min(graphics.MaxTextureSize, 16384u);
+        if (!PhotoDecoder.TryDecode(path, PhotoFit.Whole(maxSide), out PhotoDecoded? decoded, out string? problem) || decoded is null)
+        {
+            Say(Said("images.not_read", ("name", Path.GetFileName(path))), error: true, details: problem);
+            return false;
+        }
+
+        bool smooth = decoded.Pixels.Width > SMOOTH_FROM || decoded.Pixels.Height > SMOOTH_FROM;
+        TextureDefinition definition = smooth ? TextureDefinition.RgbaUnsignedBytePicture : TextureDefinition.RgbaUnsignedByteNearest;
+        Texture picture = Texture.FromPixels((uint)decoded.Pixels.Width, (uint)decoded.Pixels.Height, decoded.Pixels.Rgba, definition);
         if (!picture.IsValid)
         {
             Say(Said("images.not_read", ("name", Path.GetFileName(path))), error: true);
             return false;
         }
-
-        if (picture.Width > SMOOTH_FROM || picture.Height > SMOOTH_FROM)
-            picture = Texture.Load(path, smooth: true);
 
         // The empty layout Hex started with goes, the same as for a file of code
         if (document is { Path: null, IsText: false } && !document.Module.Root.Children.Any() && !document.Modified)
@@ -179,6 +187,7 @@ internal sealed partial class DawnScene
     }
 
     private HdrImageBuffer? imageHdrShown;
+    private (int Width, int Height, float Zoom, HdrImageBuffer? Hdr) imageInfoFor = (-1, -1, -1.0f, null);
 
     /// <summary>Every tick a picture is on screen, it's fitted to the view and its size said in the corner.</summary>
     private void UpdateImageView()
@@ -207,9 +216,14 @@ internal sealed partial class DawnScene
                 imagePicture.Fit();
             }
 
-            string hdrInfo = $"{hdr.FormatLabel} · {hdr.Width} × {hdr.Height} px · Peak {hdr.PeakFactor:0.0}× · {imagePicture.Shown * 100.0f:0}%";
-            if (imageInfo.Text != hdrInfo)
-                imageInfo.Text = hdrInfo;
+            float zoom = imagePicture.Shown;
+            if (imageInfoFor != (hdr.Width, hdr.Height, zoom, hdr))
+            {
+                imageInfoFor = (hdr.Width, hdr.Height, zoom, hdr);
+                string hdrInfo = $"{hdr.FormatLabel} · {hdr.Width} × {hdr.Height} px · Peak {hdr.PeakFactor:0.0}× · {zoom * 100.0f:0}%";
+                if (imageInfo.Text != hdrInfo)
+                    imageInfo.Text = hdrInfo;
+            }
             return;
         }
 
@@ -226,8 +240,13 @@ internal sealed partial class DawnScene
             imagePicture.Fit();
         }
 
-        string info = Said("images.info", ("width", picture.Width.ToString()), ("height", picture.Height.ToString()), ("zoom", (imagePicture.Shown * 100.0f).ToString("0")));
-        if (imageInfo.Text != info)
-            imageInfo.Text = info;
+        float sdrZoom = imagePicture.Shown;
+        if (imageInfoFor != ((int)picture.Width, (int)picture.Height, sdrZoom, null))
+        {
+            imageInfoFor = ((int)picture.Width, (int)picture.Height, sdrZoom, null);
+            string info = Said("images.info", ("width", picture.Width.ToString()), ("height", picture.Height.ToString()), ("zoom", (sdrZoom * 100.0f).ToString("0")));
+            if (imageInfo.Text != info)
+                imageInfo.Text = info;
+        }
     }
 }

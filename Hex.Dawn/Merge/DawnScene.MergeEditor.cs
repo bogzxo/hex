@@ -36,11 +36,7 @@ internal sealed partial class DawnScene
         if (Split)
             Unsplit();
         // The floating Devices window sat over the editor the merge opens in: put away, the editor gets the keys
-        if (linkWindow is { } devices)
-        {
-            devices.Close();
-            linkWindow = null;
-        }
+        CloseLinkWindow();
 
         var tab = new HexDocument($"Merge: {session.Title}", stage.CreateModule())
         {
@@ -109,20 +105,29 @@ internal sealed partial class DawnScene
             }
             catch (MergeCheckFailed failed)
             {
-                PostLink(() => UIDialog.Show(chrome, "Submit check failed", failed.Message,
-                    new DialogChoice("Submit anyway", () => _ = Task.Run(async () =>
-                    {
-                        try
+                PostLink(() =>
+                {
+                    if (!documents.Contains(tab))
+                        return;
+                    UIDialog.Show(chrome, "Submit check failed", failed.Message,
+                        new DialogChoice("Submit anyway", () => _ = Task.Run(async () =>
                         {
-                            await failed.OverrideCheck();
-                            PostLink(() => CloseMergeTab(tab));
-                        }
-                        catch (Exception error)
+                            try
+                            {
+                                await failed.OverrideCheck();
+                                PostLink(() => CloseMergeTab(tab));
+                            }
+                            catch (Exception error)
+                            {
+                                PostLink(() => Failed(error));
+                            }
+                        }), Risky: true),
+                        new DialogChoice("Cancel", () =>
                         {
-                            PostLink(() => Failed(error));
-                        }
-                    }), Risky: true),
-                    new DialogChoice("Cancel", () => merge.SetBusy(false))));
+                            if (documents.Contains(tab))
+                                merge.SetBusy(false);
+                        }));
+                });
             }
             catch (Exception error)
             {
@@ -131,6 +136,8 @@ internal sealed partial class DawnScene
 
             void Failed(Exception error)
             {
+                if (!documents.Contains(tab))
+                    return;
                 merge.SetBusy(false);
                 // A card, not the status bar line, which is easy to miss while the editor is in front
                 NotifyError(Said("link.merge_failed", ("name", Path.GetFileName(session.Path)), ("why", error.Message)));
@@ -245,9 +252,9 @@ internal sealed partial class DawnScene
 
         async Task CompleteGitEdit(Func<Task> write, byte[]? bytes)
         {
-            LinkTabStamp stamp = await OnEditorForLink(() =>
+            HexLinkTabStamp stamp = await OnEditorForLink(() =>
             {
-                LinkTabStamp current = LinkTabBeforeWrite(path);
+                HexLinkTabStamp current = LinkTabBeforeWrite(path);
                 if (current.Dirty || current.Document is { } open &&
                     (open != original || open.Editor.Document.Version != version))
                     throw new IOException("The open file changed. Open the merge editor again.");
@@ -256,7 +263,7 @@ internal sealed partial class DawnScene
             });
             await write();
             if (bytes is null && File.Exists(path))
-                bytes = await File.ReadAllBytesAsync(path);
+                bytes = await HexLinkFiles.ReadSharedAsync(path, CancellationToken.None);
             await OnEditorForLink(() =>
             {
                 if (bytes is not null && HexLinkFiles.Decode(bytes) is { } decoded)
@@ -268,7 +275,7 @@ internal sealed partial class DawnScene
 
         MergeSession? MarkedFileSession(string text)
         {
-            byte[] before = File.ReadAllBytes(path);
+            byte[] before = HexLinkFiles.ReadShared(path);
             if (HexLinkFiles.Decode(before) is not { } disk)
                 return null;
             MergeModel model = MergeModel.FromMarkers(text, disk.Encoding);

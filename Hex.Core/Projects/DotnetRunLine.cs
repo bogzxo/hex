@@ -117,20 +117,22 @@ internal sealed record DotnetRunLine(string Project, string? Configuration, stri
             }
 
             // An option with a value has it in the next word, which isn't looked at again
-            if (value is null)
-                continue;
             switch (word)
             {
                 case "--project" or "-p":
+                    if (value is null || value.StartsWith('-')) return null;
                     project = value;
                     break;
                 case "-c" or "--configuration":
+                    if (value is null || value.StartsWith('-')) return null;
                     configuration = value;
                     break;
                 case "--launch-profile" or "-lp":
+                    if (value is null || value.StartsWith('-')) return null;
                     profile = value;
                     break;
                 case "-v" or "--verbosity":
+                    if (value is null || value.StartsWith('-')) return null;
                     break;
                 default:
                     continue;

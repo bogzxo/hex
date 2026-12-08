@@ -15,7 +15,7 @@ internal sealed partial class DawnScene
             File.WriteAllText(file, "print('hello')\n");
             explorer.OpenFolder(root);
             Open(file);
-            languages.CreatePythonEnvironment(root, Hex.Core.Notebooks.KernelSpecs.Pythons().First());
+            languages.CreatePythonEnvironment(root, PythonDiscovery.FindPythons().First());
         });
         test.WaitFor(() => PythonEnvironment.Selected(root) == interpreter, 45f);
         test.Check("Python creation: completed environment is selected", () => PythonEnvironment.Selected(root) == interpreter

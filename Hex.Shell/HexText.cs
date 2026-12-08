@@ -291,15 +291,89 @@ public static partial class HexText
     /// What Hex says by a key, the names in braces filled in. A key there is no text for comes out as itself with an @,
     /// so it's plain to see what is missing.
     /// </summary>
+    public static string Get(string key) =>
+        Strings.TryGetValue(key, out string? text)
+            ? FormatShortcuts(text, Horizon.Input.Keyboard.PrimaryIsCommand)
+            : "@" + key;
+
+    /// <summary>Non-allocating overload for a single placeholder replacement.</summary>
+    public static string Get(string key, (string Name, string Value) first)
+    {
+        if (!Strings.TryGetValue(key, out string? text))
+            return "@" + key;
+
+        text = ReplacePlaceholder(text, first.Name, first.Value);
+        return FormatShortcuts(text, Horizon.Input.Keyboard.PrimaryIsCommand);
+    }
+
+    /// <summary>Non-allocating overload for two placeholder replacements.</summary>
+    public static string Get(string key, (string Name, string Value) first, (string Name, string Value) second)
+    {
+        if (!Strings.TryGetValue(key, out string? text))
+            return "@" + key;
+
+        text = ReplacePlaceholder(text, first.Name, first.Value);
+        text = ReplacePlaceholder(text, second.Name, second.Value);
+        return FormatShortcuts(text, Horizon.Input.Keyboard.PrimaryIsCommand);
+    }
+
+    /// <summary>
+    /// What Hex says by a key, the names in braces filled in. A key there is no text for comes out as itself with an @,
+    /// so it's plain to see what is missing.
+    /// </summary>
     public static string Get(string key, params (string Name, string Value)[] filled)
     {
         if (!Strings.TryGetValue(key, out string? text))
             return "@" + key;
 
         foreach (var (name, value) in filled)
-            text = text.Replace("{" + name + "}", value);
+            text = ReplacePlaceholder(text, name, value);
 
         return FormatShortcuts(text, Horizon.Input.Keyboard.PrimaryIsCommand);
+    }
+
+    private static string ReplacePlaceholder(string text, string name, string value)
+    {
+        int first = FindPlaceholder(text.AsSpan(), name.AsSpan(), 0);
+        if (first < 0)
+            return text;
+
+        int tokenLen = name.Length + 2;
+        int second = FindPlaceholder(text.AsSpan(), name.AsSpan(), first + tokenLen);
+        if (second < 0)
+            return string.Concat(text.AsSpan(0, first), value.AsSpan(), text.AsSpan(first + tokenLen));
+
+        var builder = new StringBuilder(text.Length);
+        int pos = 0;
+        int at = first;
+        while (at >= 0)
+        {
+            builder.Append(text.AsSpan(pos, at - pos));
+            builder.Append(value);
+            pos = at + tokenLen;
+            at = FindPlaceholder(text.AsSpan(), name.AsSpan(), pos);
+        }
+        builder.Append(text.AsSpan(pos));
+        return builder.ToString();
+    }
+
+    private static int FindPlaceholder(ReadOnlySpan<char> text, ReadOnlySpan<char> name, int start)
+    {
+        int tokenLen = name.Length + 2;
+        int idx = start;
+        while (idx <= text.Length - tokenLen)
+        {
+            int rel = text[idx..].IndexOf('{');
+            if (rel < 0)
+                return -1;
+            idx += rel;
+            if (idx + tokenLen <= text.Length
+                && text[idx + tokenLen - 1] == '}'
+                && text.Slice(idx + 1, name.Length).SequenceEqual(name))
+                return idx;
+            idx++;
+        }
+        return -1;
     }
 
     /// <summary>
@@ -343,6 +417,20 @@ public static partial class HexText
     /// </summary>
     public static string TitleCase(string text)
     {
+        if (string.IsNullOrEmpty(text))
+            return text;
+
+        if (!text.Contains(' '))
+        {
+            return char.IsLower(text[0])
+                ? string.Create(text.Length, text, static (dst, src) =>
+                {
+                    src.CopyTo(dst);
+                    dst[0] = char.ToUpperInvariant(src[0]);
+                })
+                : text;
+        }
+
         var titled = new StringBuilder(text.Length);
         bool first = true;
         ReadOnlySpan<char> remaining = text.AsSpan();

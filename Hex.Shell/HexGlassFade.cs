@@ -41,10 +41,29 @@ internal sealed class HexGlassFade
     /// <param name="focused">Whether the window has focus.</param>
     /// <param name="glassLive">Whether the Acrylic is on and live under the window now.</param>
     /// <param name="animate">Whether things move (the motion isn't reduced) and the window can be seen (not minimised or hidden).</param>
-    public bool Update(double now, bool focused, bool glassLive, bool animate)
+    /// <param name="keepGlassWhenInactive">Use the focus clock for tints while leaving live glass under them.</param>
+    public bool Update(double now, bool focused, bool glassLive, bool animate, bool keepGlassWhenInactive = false)
     {
         bool held = HoldsFocus;
         float was = Fallback;
+        if (keepGlassWhenInactive)
+        {
+            HoldsFocus = focused;
+            float target = focused ? 0.0f : 1.0f;
+            if (!animate || Fallback == target)
+            {
+                running = false;
+                Fallback = target;
+            }
+            else
+            {
+                if (!running || to != target)
+                    Start(now, target, focused ? IN_SECONDS : OUT_SECONDS);
+                Advance(now);
+            }
+            return HoldsFocus != held || Fallback != was;
+        }
+
         if (!animate)
         {
             // The cut, as it was

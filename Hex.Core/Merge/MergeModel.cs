@@ -149,7 +149,7 @@ internal sealed class MergeModel
     }
 
     // Replacing conflicts with their base aligns already-applied changes against the original file.
-    private static IReadOnlyList<MergeRegion> ShowCleanChanges(IReadOnlyList<MergeRegion> regions, string[] basis)
+    internal static IReadOnlyList<MergeRegion> ShowCleanChanges(IReadOnlyList<MergeRegion> regions, string[] basis)
     {
         string[] cleanProjection = [.. regions.SelectMany(region => region is MergeRegion.Clean clean
             ? clean.Lines : ((MergeRegion.Conflict)region).BaseLines ?? [])];
@@ -169,19 +169,29 @@ internal sealed class MergeModel
             }
             string[] lines = [.. ((MergeRegion.Clean)region).Lines];
             int end = offset + lines.Length, at = offset;
-            while (hunkAt < hunks.Count && hunks[hunkAt].NewStart < offset)
+            while (hunkAt < hunks.Count && (hunks[hunkAt].NewCount == 0
+                ? hunks[hunkAt].NewStart < offset
+                : hunks[hunkAt].NewStart + hunks[hunkAt].NewCount <= offset))
                 hunkAt++;
-            while (hunkAt < hunks.Count && hunks[hunkAt].NewStart <= end)
+            while (hunkAt < hunks.Count && (hunks[hunkAt].NewCount == 0
+                ? hunks[hunkAt].NewStart <= end
+                : hunks[hunkAt].NewStart < end))
             {
                 GitHunk hunk = hunks[hunkAt];
                 int after = hunk.NewStart + hunk.NewCount;
+                int clipStart = Math.Max(at, hunk.NewStart);
+                int clipEnd = Math.Min(end, after);
+                if (at < clipStart)
+                    result.Add(new MergeRegion.Clean(lines[(at - offset)..(clipStart - offset)]));
+                int leftTrim = clipStart - hunk.NewStart;
+                int rightTrim = after - clipEnd;
+                int oldStart = Math.Min(hunk.OldStart + hunk.OldCount, hunk.OldStart + leftTrim);
+                int oldEnd = Math.Max(oldStart, hunk.OldStart + hunk.OldCount - rightTrim);
+                result.Add(new MergeRegion.Clean(lines[(clipStart - offset)..(clipEnd - offset)],
+                    basis[oldStart..oldEnd]));
+                at = clipEnd;
                 if (after > end)
                     break;
-                if (at < hunk.NewStart)
-                    result.Add(new MergeRegion.Clean(lines[(at - offset)..(hunk.NewStart - offset)]));
-                result.Add(new MergeRegion.Clean(lines[(hunk.NewStart - offset)..(after - offset)],
-                    basis[hunk.OldStart..(hunk.OldStart + hunk.OldCount)]));
-                at = after;
                 hunkAt++;
             }
             if (at < end || lines.Length == 0 && result.Count == 0)

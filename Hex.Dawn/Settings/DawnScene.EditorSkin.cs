@@ -75,6 +75,8 @@ internal sealed partial class DawnScene
             compositor.SetSkin(TOOL_SKIN_DIRECTORY, TOOL_SKIN, shown);
         else
             compositor.SetSkin(skin.Directory, skin.File, shown);
+        localAi?.MarkWindowDirty();
+        horizonPreview?.OnSkinChanged();
     }
 
     /// <summary>
@@ -139,9 +141,7 @@ internal sealed partial class DawnScene
 
         colouredFor = skin;
 
-        // Not the panel under the editor, a tab panel's Color is what the tabs that aren't open are written in. It was
-        // given the colour of the boxes here and OUTPUT was written in the colour of what it was written on
-        bottom.Color = skin.TextColor with { W = 0.6f };
+        bottom.InactiveTabColor = skin.TextColor with { W = 0.6f };
 
         // The status bar the colour of the title bar and the activity bar (DressChrome), so the window has one frame round
         // the editor and not three colours of one. The accent tinted it olive in Horizon, and half the accent was a muddy brown
@@ -150,5 +150,9 @@ internal sealed partial class DawnScene
         // The field of light in the theme's colours, and the frame dressed in them, glass or solid, see DawnScene.Materials
         glow.UseSkin(skin);
         DressChrome();
+        horizonPreview?.OnSkinChanged();
+        agentic?.OnSkinChanged(skin);
+        localAi?.MarkWindowDirty();
+        MarkExtensionsDirty();
     }
 }

@@ -17,8 +17,8 @@ let theme = {
     highlight_color: vec(0.855, 0.522, 0.302, 1),
     selection_color: vec(0.784, 0.439, 0.227, 0.28),
     // Light enough to read as words on the ground and the panels (5.3:1 and over), it's an error's text as much as its mark
-    error_color: vec(0.878, 0.439, 0.494, 1),
-    warning_color: vec(0.949, 0.831, 0.361, 1),
+    error_color: vec(1.0, 0.48, 0.50, 1),
+    warning_color: vec(1.0, 0.80, 0.34, 1),
     success_color: vec(0.482, 0.831, 0.627, 1),
     disabled_tint: vec(1, 1, 1, 0.56),
     bar_text_color: vec(1, 1, 1, 1),

@@ -40,7 +40,8 @@ internal sealed partial class DawnScene
 
     private bool HasWorkingAgent()
     {
-        var sessions = hub.Sessions;
+        if (!AgenticEnabled || !HasAgentHub || agentic?.Sessions is not { } sessions)
+            return false;
         for (int i = 0; i < sessions.Count; i++)
             if (sessions[i].Chat.Running)
                 return true;

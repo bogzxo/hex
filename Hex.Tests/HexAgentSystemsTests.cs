@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 
 using Hex.Core;
 using Hex.Dawn;
+using Hex.Module.Agentic;
 
 using Horizon.HIDL;
 using Horizon.HIDL.Library;
@@ -462,7 +463,7 @@ public sealed class HexAgentSystemsTests : IDisposable
         // into one panel (DawnScene.AgentMarkdown): both are there, the tail write must add to the first and not replace it
         foreach (string reply in new[] { first, second })
         {
-            int split = Hex.Dawn.HexAgentRows.StableMarkdownSplit(reply);
+            int split = Hex.Module.Agentic.HexAgentRows.StableMarkdownSplit(reply);
             Assert.InRange(split, 1, reply.Length - 1);
             Assert.Equal(reply, reply[..split] + reply[split..]);
         }
@@ -616,9 +617,9 @@ public sealed class HexAgentSystemsTests : IDisposable
     [Fact]
     public void A_version_is_the_number_out_of_what_a_program_says()
     {
-        Assert.Equal("2.1.326", DawnScene.VersionOf("2.1.326 (Claude Code)"));
-        Assert.Equal("0.169.0", DawnScene.VersionOf("codex-cli 0.169.0"));
-        Assert.Equal("1.2.3", DawnScene.VersionOf("v1.2.3"));
+        Assert.Equal("2.1.326", AgenticController.VersionOf("2.1.326 (Claude Code)"));
+        Assert.Equal("0.169.0", AgenticController.VersionOf("codex-cli 0.169.0"));
+        Assert.Equal("1.2.3", AgenticController.VersionOf("v1.2.3"));
     }
 
     [Fact]

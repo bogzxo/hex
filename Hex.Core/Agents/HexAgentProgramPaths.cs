@@ -52,8 +52,39 @@ internal sealed record HexAgentProgramPaths(bool Windows, bool Mac, string Home,
         }
     }
 
-    private static string[] Split(string? path, char separator) =>
-        path?.Split(separator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) ?? [];
+    internal static string[] Split(string? path, char separator)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return [];
+        if (separator != ':' || !OperatingSystem.IsWindows())
+            return path.Split(separator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        ReadOnlySpan<char> span = path.AsSpan();
+        var results = new List<string>();
+        int rawStart = 0;
+        for (int i = 0; i < span.Length; i++)
+        {
+            if (span[i] != ':')
+                continue;
+
+            int trimmedStart = rawStart;
+            while (trimmedStart < i && char.IsWhiteSpace(span[trimmedStart]))
+                trimmedStart++;
+            if (i == trimmedStart + 1 && char.IsAsciiLetter(span[trimmedStart])
+                && i + 1 < span.Length && (span[i + 1] == '\\' || span[i + 1] == '/'))
+                continue;
+
+            ReadOnlySpan<char> part = span[rawStart..i].Trim();
+            if (part.Length > 0)
+                results.Add(part.ToString());
+            rawStart = i + 1;
+        }
+
+        ReadOnlySpan<char> tail = span[rawStart..].Trim();
+        if (tail.Length > 0)
+            results.Add(tail.ToString());
+        return [.. results];
+    }
 
     private static string[] PackagesIn(string root)
     {

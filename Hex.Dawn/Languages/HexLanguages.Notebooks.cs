@@ -87,11 +87,11 @@ internal sealed partial class HexLanguages
                 continue;
             }
 
-            string[] lines = cells[i].Source.ReplaceLineEndings("\n").Split('\n');
+            string[] lines = UnmagicCellLines(cells[i].Source, extension);
             shadow.Starts[i] = line;
             shadow.Heights[i] = lines.Length;
             foreach (string each in lines)
-                text.Append(Unmagic(each)).Append('\n');
+                text.Append(each).Append('\n');
             line += lines.Length;
         }
 
@@ -110,14 +110,80 @@ internal sealed partial class HexLanguages
         }
     }
 
-    // A line Jupyter runs that isn't the language's (%pip install, %%time, !ls) as a line of nothing, its indent kept so a
-    // block it's in stays one
-    private static string Unmagic(string line)
+    private static readonly HashSet<string> PythonBodyCellMagics = new(StringComparer.OrdinalIgnoreCase)
     {
-        string trimmed = line.TrimStart();
-        if (trimmed.Length == 0 || (trimmed[0] != '%' && trimmed[0] != '!'))
-            return line;
-        return line[..(line.Length - trimmed.Length)] + "pass";
+        "time", "timeit", "capture", "prun", "debug", "python", "python3"
+    };
+
+    // IPython magics (%pip, %%time, %%bash, !ls) in Python notebooks replaced with pass / blank lines keeping line
+    // numbers intact; non-Python notebooks and non-Python cell-magic bodies are handled without corrupting code.
+    internal static string[] UnmagicCellLines(string source, string extension)
+    {
+        string[] lines = source.ReplaceLineEndings("\n").Split('\n');
+        if (!string.Equals(extension, ".py", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(extension, ".pyw", StringComparison.OrdinalIgnoreCase))
+            return lines;
+
+        int firstCode = -1;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string trimmed = lines[i].TrimStart();
+            if (trimmed.Length == 0 || trimmed[0] == '#')
+                continue;
+            firstCode = i;
+            break;
+        }
+
+        if (firstCode >= 0)
+        {
+            string firstTrimmed = lines[firstCode].TrimStart();
+            if (firstTrimmed.StartsWith("%%", StringComparison.Ordinal))
+            {
+                string magicName = CellMagicName(firstTrimmed);
+                string indent = lines[firstCode][..(lines[firstCode].Length - firstTrimmed.Length)];
+                lines[firstCode] = indent + "pass";
+                if (!PythonBodyCellMagics.Contains(magicName))
+                {
+                    for (int i = firstCode + 1; i < lines.Length; i++)
+                        lines[i] = string.Empty;
+                    return lines;
+                }
+            }
+        }
+
+        bool continuation = false;
+        for (int i = 0; i < lines.Length; i++)
+        {
+            if (continuation)
+            {
+                continuation = lines[i].TrimEnd().EndsWith('\\');
+                lines[i] = string.Empty;
+                continue;
+            }
+
+            string line = lines[i];
+            string trimmed = line.TrimStart();
+            if (trimmed.Length == 0)
+                continue;
+
+            bool isLineMagic = trimmed[0] == '!' || (trimmed[0] == '%' && (trimmed.Length == 1 || trimmed[1] != '%'));
+            if (!isLineMagic)
+                continue;
+
+            continuation = line.TrimEnd().EndsWith('\\');
+            lines[i] = line[..(line.Length - trimmed.Length)] + "pass";
+        }
+
+        return lines;
+    }
+
+    private static string CellMagicName(string trimmedMagicLine)
+    {
+        int start = 2;
+        int end = start;
+        while (end < trimmedMagicLine.Length && !char.IsWhiteSpace(trimmedMagicLine[end]))
+            end++;
+        return trimmedMagicLine[start..end];
     }
 
     /// <summary>A notebook closed, its server forgets the file of its cells.</summary>

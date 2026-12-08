@@ -53,4 +53,43 @@ public class DotnetDebugTargetTests : IDisposable
         Assert.Contains("-p:Configuration=Debug%3BOther=value", arguments);
         Assert.Contains("-getProperty:OutDir,TargetPath", arguments);
     }
+
+    [Fact]
+    public void BuildWithPropertiesArgumentsKeepBuildAndPropertyQueryInSingleInvocation()
+    {
+        var arguments = DotnetDebugTarget.BuildWithPropertiesArguments("App.csproj", "Checked", "net11.0", "TargetPath,OutDir,RuntimeIdentifier,RunCommand,RunArguments", new(Architecture: "x64"));
+        Assert.Equal("build", arguments[0]);
+        Assert.Contains("--framework", arguments);
+        Assert.Contains("--arch", arguments);
+        Assert.Contains("-t:Build", arguments);
+        Assert.Contains("-getProperty:TargetPath,OutDir,RuntimeIdentifier,RunCommand,RunArguments", arguments);
+        Assert.DoesNotContain("-t:Build", DotnetDebugTarget.BuildArguments("App.csproj", "Checked", "net11.0"));
+    }
+
+    [Fact]
+    public void SplitBuildPropertiesExtractsTrailingJsonAndPreservesDiagnostics()
+    {
+        string combined = """
+            Program.cs(1,10): warning CS1030: #warning: 'watch {this}' [App.csproj]
+            {
+              "Properties": {
+                "TargetPath": "bin/Debug/net11.0/App.dll",
+                "OutDir": "bin/Debug/net11.0/",
+                "RuntimeIdentifier": "",
+                "RunCommand": "bin/Debug/net11.0/App.exe",
+                "RunArguments": ""
+              }
+            }
+            """;
+
+        string cleaned = DotnetDebugTarget.SplitBuildProperties(Path.Combine(folder, "App.csproj"), combined, out DotnetEvaluation? evaluation);
+        Assert.NotNull(evaluation);
+        Assert.Equal("bin/Debug/net11.0/App.dll", evaluation.TargetPath);
+        Assert.Equal("bin/Debug/net11.0/App.exe", evaluation.Properties["RunCommand"]);
+        Assert.Equal("Program.cs(1,10): warning CS1030: #warning: 'watch {this}' [App.csproj]", cleaned);
+
+        string plain = DotnetDebugTarget.SplitBuildProperties(Path.Combine(folder, "App.csproj"), "Build FAILED.", out DotnetEvaluation? none);
+        Assert.Null(none);
+        Assert.Equal("Build FAILED.", plain);
+    }
 }

@@ -89,19 +89,33 @@ internal static unsafe partial class HexShellActions
     {
         try
         {
+            // dbus-send splits array:string:... items on commas, so percent-encode commas in the file URI.
+            string escapedUri = new Uri(Path.GetFullPath(path)).AbsoluteUri.Replace(",", "%2C", StringComparison.Ordinal);
             using var asked = Process.Start(new ProcessStartInfo("dbus-send")
             {
                 ArgumentList =
                 {
                     "--session", "--print-reply", "--dest=org.freedesktop.FileManager1", "--type=method_call",
                     "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems",
-                    $"array:string:{new Uri(Path.GetFullPath(path)).AbsoluteUri}", "string:"
+                    $"array:string:{escapedUri}", "string:"
                 },
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             });
-            return asked is not null && asked.WaitForExit(3000) && asked.ExitCode == 0;
+            if (asked is null)
+                return false;
+
+            Task<string> outTask = asked.StandardOutput.ReadToEndAsync();
+            Task<string> errTask = asked.StandardError.ReadToEndAsync();
+            if (!asked.WaitForExit(3000))
+            {
+                try { asked.Kill(entireProcessTree: true); } catch { }
+                return false;
+            }
+
+            Task.WaitAll(new[] { outTask, errTask }, 500);
+            return asked.ExitCode == 0;
         }
         catch (Exception)
         {
@@ -113,6 +127,8 @@ internal static unsafe partial class HexShellActions
     [SupportedOSPlatform("windows")]
     public static string? Wallpaper(string path)
     {
+        string fullPath = Path.GetFullPath(path);
+        using var com = new HexCom.CoInitScope(HexCom.COINIT_APARTMENTTHREADED);
         Guid classId = WallpaperClass, interfaceId = WallpaperInterface;
         nint wallpaper;
         int result = CoCreateInstance(&classId, 0, 4 /* CLSCTX_LOCAL_SERVER */ | 1, &interfaceId, &wallpaper);
@@ -120,7 +136,7 @@ internal static unsafe partial class HexShellActions
             return $"Windows has no desktop background to set (0x{result:X8})";
         try
         {
-            fixed (char* file = path)
+            fixed (char* file = fullPath)
                 // IDesktopWallpaper::SetWallpaper(monitor, file), the first after IUnknown, null for every monitor
                 result = ((delegate* unmanaged[Stdcall]<nint, char*, char*, int>)(*(void***)wallpaper)[3])(wallpaper, null, file);
             return result < 0 ? $"Windows wouldn't set it (0x{result:X8})" : null;

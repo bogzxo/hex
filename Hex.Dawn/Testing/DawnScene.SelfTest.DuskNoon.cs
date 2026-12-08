@@ -36,7 +36,7 @@ internal sealed partial class DawnScene
         // Behind Dusk, the scout's message to the one that started it goes through and the chats move on
         test.Run(() =>
         {
-            versionBefore = hub.Version;
+            versionBefore = agenticTests!.HubVersion;
             lead!.Say("still going behind the terminal");
             sent = McpTools.CallAs("hex_agent_message", new JsonObject { ["text"] = "found it while Dusk was up", ["kind"] = "finding" }, CancellationToken.None, scout!.Id);
         });
@@ -44,7 +44,7 @@ internal sealed partial class DawnScene
         test.Settle(0.3f);
         test.Check("dusk-noon: with Dusk on screen a message between agents is delivered and the chats move on", () =>
             HexModes.Current == HexMode.Dusk && sent is { IsCompletedSuccessfully: true, Result.IsError: false }
-            && hub.MailOf(lead!).All.Any(entry => entry.Mail.Text == "found it while Dusk was up") && hub.Version > versionBefore);
+            && agenticTests!.HasHubMail(lead!, "found it while Dusk was up") && agenticTests!.HubVersion > versionBefore);
 
         // As Dusk's Noon button does, the face asked for and the swap made
         test.Run(() =>
@@ -55,7 +55,7 @@ internal sealed partial class DawnScene
         test.WaitFor(() => HexModes.Current == HexMode.Dawn && Face == HexFace.Noon, 10.0f);
         test.Settle(0.4f);
         test.Check("dusk-noon: Dusk's Noon button brings the editor back showing Agentic", () =>
-            HexModes.Current == HexMode.Dawn && Face == HexFace.Noon && noonView.Visible && HexModes.FaceWanted is null);
+            HexModes.Current == HexMode.Dawn && Face == HexFace.Noon && noonView!.Visible && HexModes.FaceWanted is null);
 
         test.Run(() =>
         {

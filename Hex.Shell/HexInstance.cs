@@ -15,13 +15,18 @@ public sealed partial class HexInstance : IDisposable
     private readonly string pipe;
     private readonly ConcurrentQueue<string> heard = new();
     private readonly CancellationTokenSource stop = new();
+    private readonly CancellationToken token;
+    private readonly Lock stopLock = new();
     private readonly Action? woken;
+    private readonly Thread listenThread;
+    private int disposed;
+    private bool stopDisposed;
 
-    /// <summary>The pipe a mode listens on, the user's name in it so two people on one machine don't meet.</summary>
+    /// <summary>The pipe a mode listens on, scoped by user and build channel so Debug/Dev runs beside Release.</summary>
     public static string PipeOf(HexMode mode) =>
         mode == HexMode.Dusk && Environment.GetEnvironmentVariable("HEX_DUSK_PIPE") is { Length: > 0 } named
             ? named
-            : $"hex-{mode.ToString().ToLowerInvariant()}-{Environment.UserName.ToLowerInvariant()}";
+            : $"hex-{mode.ToString().ToLowerInvariant()}-{Environment.UserName.ToLowerInvariant()}{HexIdentity.PipeSuffix}";
 
     /// <summary>Says a line to the one of a mode that is running, false when none is listening. Lets it come to the front.</summary>
     public static bool Tell(HexMode mode, string line) => Tell(PipeOf(mode), line);
@@ -61,20 +66,21 @@ public sealed partial class HexInstance : IDisposable
         if (OperatingSystem.IsWindows())
             return;
 
+        using FileStream? bindLock = TryAcquireUnixBindLock(pipeName);
+        if (bindLock is null)
+            return;
+
+        ClearStaleLocked(pipeName);
+    }
+
+    private static void ClearStaleLocked(string pipeName)
+    {
         string socket = Path.Combine(Path.GetTempPath(), "CoreFxPipe_" + pipeName);
         if (!File.Exists(socket))
             return;
 
-        try
-        {
-            using var client = new NamedPipeClientStream(".", pipeName, PipeDirection.Out);
-            client.Connect(150);
+        if (IsAnswered(pipeName))
             return;
-        }
-        catch (Exception)
-        {
-            // Nobody there
-        }
 
         try
         {
@@ -82,6 +88,19 @@ public sealed partial class HexInstance : IDisposable
         }
         catch (Exception)
         {
+        }
+    }
+
+    private static FileStream? TryAcquireUnixBindLock(string pipeName)
+    {
+        string lockPath = Path.Combine(Path.GetTempPath(), "CoreFxPipe_" + pipeName + ".lock");
+        try
+        {
+            return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 
@@ -95,17 +114,36 @@ public sealed partial class HexInstance : IDisposable
     {
         pipe = pipeName;
         this.woken = woken;
-        new Thread(Listen) { IsBackground = true, Name = $"{pipeName} instance" }.Start();
+        token = stop.Token;
+        listenThread = new Thread(Listen) { IsBackground = true, Name = $"{pipeName} instance" };
+        listenThread.Start();
     }
 
     /// <summary>The next line another start of the mode said, false when there is none.</summary>
     public bool TryTake(out string line) => heard.TryDequeue(out line!);
 
-    private void Listen() => Serve(pipe, line =>
+    private void Listen()
     {
-        heard.Enqueue(line);
-        woken?.Invoke();
-    }, stop.Token);
+        try
+        {
+            Serve(pipe, line =>
+            {
+                heard.Enqueue(line);
+                woken?.Invoke();
+            }, token);
+        }
+        finally
+        {
+            lock (stopLock)
+            {
+                if (Volatile.Read(ref disposed) != 0 && !stopDisposed)
+                {
+                    stopDisposed = true;
+                    stop.Dispose();
+                }
+            }
+        }
+    }
 
     /// <summary>Whether somebody listens on the pipe now.</summary>
     public static bool IsAnswered(string pipeName)
@@ -131,38 +169,72 @@ public sealed partial class HexInstance : IDisposable
     /// </summary>
     public static void Serve(string pipeName, Action<string> onLine, CancellationToken token, Action? onBound = null, PipeOptions options = PipeOptions.Asynchronous)
     {
+        ServeAsync(pipeName, onLine, token, onBound, options).GetAwaiter().GetResult();
+    }
+
+    private static NamedPipeServerStream CreateServer(string pipeName, PipeOptions options, bool requireFirstInstance)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            PipeOptions effective = requireFirstInstance ? options | PipeOptions.FirstPipeInstance : options;
+            return new NamedPipeServerStream(pipeName, PipeDirection.In, NamedPipeServerStream.MaxAllowedServerInstances, PipeTransmissionMode.Byte, effective);
+        }
+
+        return new NamedPipeServerStream(pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, options);
+    }
+
+    private static async Task ServeAsync(string pipeName, Action<string> onLine, CancellationToken token, Action? onBound, PipeOptions options)
+    {
         int failures = 0;
         int wait = 100;
         bool told = false;
+        bool owned = false;
+        NamedPipeServerStream? pending = null;
+
         try
         {
-            ClearStale(pipeName);
             while (!token.IsCancellationRequested)
             {
-                NamedPipeServerStream server;
-                try
-                {
-                    server = new NamedPipeServerStream(pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, options);
-                }
-                catch (Exception e) when (e is not OperationCanceledException)
-                {
-                    // Address in use (a SocketException on Linux and macOS, an IOException on Windows) or no right to the pipe.
-                    // Somebody who answers has it and keeps it, otherwise a stale file is taken away and the bind tried again
-                    if (IsAnswered(pipeName) || e is UnauthorizedAccessException || ++failures > 8)
-                    {
-                        if (!told)
-                            Console.WriteLine($"[Hex] the pipe {pipeName} is not this program's to serve, {e.Message}");
-                        return;
-                    }
+                NamedPipeServerStream? server = pending;
+                pending = null;
 
-                    if (!told)
-                        Console.WriteLine($"[Hex] the pipe {pipeName} could not be bound, trying again, {e.Message}");
-                    told = true;
-                    ClearStale(pipeName);
-                    if (token.WaitHandle.WaitOne(wait))
-                        return;
-                    wait = Math.Min(wait * 2, 2000);
-                    continue;
+                if (server is null)
+                {
+                    try
+                    {
+                        if (OperatingSystem.IsWindows())
+                        {
+                            server = CreateServer(pipeName, options, requireFirstInstance: !owned);
+                        }
+                        else
+                        {
+                            using FileStream? bindLock = TryAcquireUnixBindLock(pipeName);
+                            if (bindLock is not null && !owned)
+                                ClearStaleLocked(pipeName);
+                            server = CreateServer(pipeName, options, requireFirstInstance: false);
+                        }
+                        owned = true;
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        // Address in use (a SocketException on Linux and macOS, an IOException on Windows) or no right to the pipe.
+                        // Somebody who answers has it and keeps it, otherwise a stale file is taken away and the bind tried again
+                        if (IsAnswered(pipeName) || e is UnauthorizedAccessException || ++failures > 8)
+                        {
+                            if (!told)
+                                Console.WriteLine($"[Hex] the pipe {pipeName} is not this program's to serve, {e.Message}");
+                            return;
+                        }
+
+                        if (!told)
+                            Console.WriteLine($"[Hex] the pipe {pipeName} could not be bound, trying again, {e.Message}");
+                        told = true;
+                        ClearStale(pipeName);
+                        if (token.WaitHandle.WaitOne(wait))
+                            return;
+                        wait = Math.Min(wait * 2, 2000);
+                        continue;
+                    }
                 }
 
                 failures = 0;
@@ -173,11 +245,26 @@ public sealed partial class HexInstance : IDisposable
                     {
                         onBound?.Invoke();
                         if (options.HasFlag(PipeOptions.Asynchronous))
-                            server.WaitForConnectionAsync(token).GetAwaiter().GetResult();
+                            await server.WaitForConnectionAsync(token).ConfigureAwait(false);
                         else
                             server.WaitForConnection();
+
+                        // On Windows keep at least one server instance open before draining/closing the accepted stream
+                        // so WaitNamedPipeW never sees ERROR_FILE_NOT_FOUND between requests.
+                        if (OperatingSystem.IsWindows() && !token.IsCancellationRequested)
+                        {
+                            try
+                            {
+                                pending = CreateServer(pipeName, options, requireFirstInstance: false);
+                            }
+                            catch (Exception)
+                            {
+                                pending = null;
+                            }
+                        }
+
                         using var reader = new StreamReader(server, Encoding.UTF8);
-                        while (reader.ReadLine() is { } line)
+                        while (await reader.ReadLineAsync(token).ConfigureAwait(false) is { } line)
                             onLine(line);
                     }
                 }
@@ -198,9 +285,35 @@ public sealed partial class HexInstance : IDisposable
         {
             Console.WriteLine($"[Hex] the pipe {pipeName} stopped, {e.Message}");
         }
+        finally
+        {
+            pending?.Dispose();
+        }
     }
 
-    public void Dispose() => stop.Cancel();
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0)
+            return;
+
+        lock (stopLock)
+        {
+            if (!stopDisposed)
+                stop.Cancel();
+        }
+
+        if (Thread.CurrentThread != listenThread && listenThread.IsAlive)
+            listenThread.Join(TimeSpan.FromSeconds(2));
+
+        lock (stopLock)
+        {
+            if (!listenThread.IsAlive && !stopDisposed)
+            {
+                stopDisposed = true;
+                stop.Dispose();
+            }
+        }
+    }
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

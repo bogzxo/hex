@@ -45,4 +45,23 @@ let tasks = {
         depends_on: "build",
         terminal: "panel",
     },
+    publish_release: {
+        // The final release, Properties/PublishProfiles/FolderProfile.pubxml: Release, win-x64, self-contained,
+        // NativeAOT and trimmed, into Hex/bin/Release/net11.0/win-x64/publish/win-x64.
+        command: "dotnet publish Hex/Hex.csproj -p:PublishProfile=FolderProfile",
+        folder: ".",
+        group: "build",
+        default: false,
+        depends_on: "",
+        terminal: "panel",
+    },
+    publish: {
+        // The final release published, then its folder opened in File Explorer.
+        command: "explorer \"Hex\\bin\\Release\\net11.0\\win-x64\\publish\\win-x64\"",
+        folder: ".",
+        group: "build",
+        default: false,
+        depends_on: "publish_release",
+        terminal: "panel",
+    },
 };

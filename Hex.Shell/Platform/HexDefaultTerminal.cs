@@ -150,9 +150,16 @@ public static class HexDefaultTerminal
             using Process? run = Process.Start(start);
             if (run is null)
                 return "PowerShell didn't start";
-            string said = run.StandardError.ReadToEnd();
+            Task<string> stdoutTask = run.StandardOutput.ReadToEndAsync();
+            Task<string> stderrTask = run.StandardError.ReadToEndAsync();
             if (!run.WaitForExit(30000))
+            {
+                try { run.Kill(entireProcessTree: true); } catch { }
                 return "PowerShell didn't finish";
+            }
+
+            Task.WaitAll(new[] { stdoutTask, stderrTask }, 5000);
+            string said = stderrTask.IsCompletedSuccessfully ? stderrTask.Result : string.Empty;
 
             // It only starts reg.exe in there, a moment for it to have written
             Thread.Sleep(1500);
@@ -272,7 +279,8 @@ public static class HexDefaultTerminal
         // And the same where OpenConsole reads them, inside Windows Terminal's package, or it never asks for Dusk
         if (InPackage(family, SetInPackage(console)) is { } unreached)
         {
-            UninstallOnWindows();
+            // Roll back HKCU changes without triggering a second UAC prompt for HKLM cleanup on a failed install.
+            UninstallOnWindows(unregisterEveryone: false);
             return $"Windows Terminal's console host couldn't be told about Dusk, {unreached}";
         }
 
@@ -280,7 +288,7 @@ public static class HexDefaultTerminal
     }
 
     [SupportedOSPlatform("windows")]
-    private static string? UninstallOnWindows()
+    private static string? UninstallOnWindows(bool unregisterEveryone = true)
     {
         bool forEveryone;
         using (RegistryKey startup = Root().CreateSubKey(STARTUP))
@@ -307,7 +315,7 @@ public static class HexDefaultTerminal
         Root().DeleteSubKeyTree(ClassKey, throwOnMissingSubKey: false);
 
         // The default terminal is back whatever happens here, the class for every user left behind only names Dusk
-        if (forEveryone && UnregisterForEveryone() is { } why)
+        if (unregisterEveryone && forEveryone && UnregisterForEveryone() is { } why)
             return $"the default terminal is back to what it was, but Dusk's class for every user is still registered, taking it off needs admin, {why}";
         return null;
     }
@@ -317,7 +325,7 @@ public static class HexDefaultTerminal
     [SupportedOSPlatform("windows")]
     internal static bool ProbeUsersClasses()
     {
-        Guid probe = new("4D7A2E19-63B0-4C8F-A1D5-9E2B7C0F3A68");
+        Guid probe = Guid.NewGuid();
         string key = $@"Software\Classes\CLSID\{Braced(probe)}";
         try
         {
@@ -381,14 +389,26 @@ public static class HexDefaultTerminal
     private static List<string> Entries(string list) =>
         [.. File.ReadAllLines(list).Select(line => line.Trim()).Where(line => line.Length > 0 && !line.StartsWith('#'))];
 
+    private static string EscapeShellDoubleQuoted(string value) =>
+        value
+            .Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("\"", "\\\"", StringComparison.Ordinal)
+            .Replace("$", "\\$", StringComparison.Ordinal)
+            .Replace("`", "\\`", StringComparison.Ordinal);
+
+    private static string EscapeDesktopExecArg(string value) =>
+        EscapeShellDoubleQuoted(value).Replace("%", "%%", StringComparison.Ordinal);
+
     internal static string? InstallOnLinux(string program)
     {
         var (config, data) = Folders();
+        string quotedShellProgram = EscapeShellDoubleQuoted(program);
+        string quotedDesktopProgram = EscapeDesktopExecArg(program);
 
         // The script, and a .desktop file for Dusk if install-desktop.sh never made one
         string script = Script(data);
         Directory.CreateDirectory(Path.GetDirectoryName(script)!);
-        File.WriteAllText(script, $"#!/bin/sh\n# Dusk, for whatever asks for the default terminal. Hex's settings made this, and take it away again\nexec \"{program}\" --dusk \"$@\"\n");
+        File.WriteAllText(script, $"#!/bin/sh\n# Dusk, for whatever asks for the default terminal. Hex's settings made this, and take it away again\nexec \"{quotedShellProgram}\" --dusk \"$@\"\n");
         // Run, the way a program is, which a file of text on Windows (a test of this) has no way of being
         if (!OperatingSystem.IsWindows())
             File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
@@ -397,7 +417,7 @@ public static class HexDefaultTerminal
         if (!File.Exists(desktop))
         {
             Directory.CreateDirectory(Path.GetDirectoryName(desktop)!);
-            File.WriteAllText(desktop, $"[Desktop Entry]\nType=Application\nName=Dusk\nGenericName=Terminal\nComment=Hex's terminal\nExec=\"{program}\" --dusk\nIcon=hex-dusk\nTerminal=false\nCategories=System;TerminalEmulator;\nStartupWMClass=hex-dusk\nX-TerminalArgExec=-e\nX-TerminalArgDir=--cwd\n");
+            File.WriteAllText(desktop, $"[Desktop Entry]\nType=Application\nName=Dusk\nGenericName=Terminal\nComment=Hex's terminal\nExec=\"{quotedDesktopProgram}\" --dusk\nIcon=hex-dusk\nTerminal=false\nCategories=System;TerminalEmulator;\nStartupWMClass=hex-dusk\nX-TerminalArgExec=-e\nX-TerminalArgDir=--cwd\n");
         }
 
         // First in xdg-terminals.list, anything else that was there kept after it
@@ -466,9 +486,16 @@ public static class HexDefaultTerminal
             using Process? run = Process.Start(start);
             if (run is null)
                 return null;
-            string said = run.StandardOutput.ReadToEnd();
-            run.WaitForExit(5000);
-            return run.ExitCode == 0 ? said : null;
+            Task<string> stdoutTask = run.StandardOutput.ReadToEndAsync();
+            Task<string> stderrTask = run.StandardError.ReadToEndAsync();
+            if (!run.WaitForExit(5000))
+            {
+                try { run.Kill(entireProcessTree: true); } catch { }
+                return null;
+            }
+
+            Task.WaitAll(new[] { stdoutTask, stderrTask }, 1000);
+            return run.ExitCode == 0 && stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : null;
         }
         catch (Exception)
         {

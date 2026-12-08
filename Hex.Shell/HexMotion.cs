@@ -12,13 +12,5 @@ internal static class HexMotion
         bool moving = settings.Animations && speed > 0.0f;
         panel.AnimationTime = moving ? Duration(settings.AnimationTime, speed) : 0.0f;
         panel.CursorGlide = moving ? settings.CursorGlide : 0.0f;
-        foreach (TerminalTab tab in panel.Tabs)
-        {
-            foreach (TerminalView view in tab.Views)
-            {
-                view.Animated = moving;
-                view.CursorGlide = panel.CursorGlide;
-            }
-        }
     }
 }

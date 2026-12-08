@@ -70,7 +70,7 @@ internal sealed partial class HexDebugging
         debuggedProject = entry;
         restart = () => StartDebuggingD(entry);
         context.Panels.ShowOutput();
-        context.Panels.ShowSide(HexSide.Debug);
+        context.Panels.RefreshSide(HexSide.Debug);
         context.Notices.Say(context.Strings.Said("debugging.building", ("project", HexLanguages.DubProjectOf(entry) is { } dub ? Path.GetFileName(dub) : Path.GetFileName(entry))));
 
         var breakpointsNow = BreakpointsNow();

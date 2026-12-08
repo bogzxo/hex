@@ -30,8 +30,11 @@ internal sealed class HexEvaluation
     // A thread of its own with room for the interpreter, a deep file goes a long way down the stack
     private const int STACK_SIZE = 16 * 1024 * 1024;
 
+    private sealed record EvaluationResult(HexValues Values, object? Stamp);
+
+    private readonly Lock cancelGate = new();
     private CancellationTokenSource? running;
-    private volatile HexValues? finished;
+    private volatile EvaluationResult? finished;
     private volatile string? answered;
     private volatile bool answering;
 
@@ -42,22 +45,62 @@ internal sealed class HexEvaluation
     /// Runs a file, includes looked for next to it and read out of <paramref name="open"/> first (what is open in the
     /// editor and maybe not saved). What it comes to turns up in <see cref="TakeFinished"/>.
     /// </summary>
-    public void Run(string source, string? file, string? directory, IReadOnlyDictionary<string, string> open)
+    public void Run(string source, string? file, string? directory, IReadOnlyDictionary<string, string> open, object? stamp = null)
     {
-        running?.Cancel();
         var cancel = new CancellationTokenSource();
-        running = cancel;
+        lock (cancelGate)
+        {
+            CancellationTokenSource? previous = running;
+            running = cancel;
+            finished = null;
+            try { previous?.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
 
-        var thread = new Thread(() => Evaluate(source, file, directory, open, cancel), STACK_SIZE)
+        var thread = new Thread(() => Evaluate(source, file, directory, open, cancel, stamp), STACK_SIZE)
         {
             IsBackground = true,
             Name = "Hex evaluation"
         };
-        thread.Start();
+        try
+        {
+            thread.Start();
+        }
+        catch
+        {
+            lock (cancelGate)
+            {
+                if (ReferenceEquals(running, cancel))
+                    running = null;
+                cancel.Dispose();
+            }
+            throw;
+        }
+    }
+
+    /// <summary>Cancels any in-flight file evaluation and discards any unconsumed result.</summary>
+    public void Cancel()
+    {
+        lock (cancelGate)
+        {
+            CancellationTokenSource? previous = running;
+            running = null;
+            finished = null;
+            try { previous?.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
     }
 
     /// <summary>The last run that finished since this was last asked, null if none did.</summary>
-    public HexValues? TakeFinished() => Interlocked.Exchange(ref finished, null);
+    public HexValues? TakeFinished() => TakeFinished(out _);
+
+    /// <summary>The last run that finished since this was last asked along with its request stamp, null if none did.</summary>
+    public HexValues? TakeFinished(out object? stamp)
+    {
+        EvaluationResult? taken = Interlocked.Exchange(ref finished, null);
+        stamp = taken?.Stamp;
+        return taken?.Values;
+    }
 
     /// <summary>
     /// Runs a file there and then and comes back with what it came to, on a thread with the room the interpreter wants and
@@ -80,13 +123,31 @@ internal sealed class HexEvaluation
         return done!;
     }
 
-    private void Evaluate(string source, string? file, string? directory, IReadOnlyDictionary<string, string> open, CancellationTokenSource cancel)
+    private void Evaluate(string source, string? file, string? directory, IReadOnlyDictionary<string, string> open, CancellationTokenSource cancel, object? stamp)
     {
-        HexValues done = Execute(source, file, directory, open, cancel);
+        try
+        {
+            HexValues done = Execute(source, file, directory, open, cancel);
 
-        // A newer run is on its way, nobody wants this one
-        if (running == cancel)
-            finished = done;
+            // A newer run or cancellation is in effect, nobody wants this one
+            lock (cancelGate)
+            {
+                if (ReferenceEquals(running, cancel))
+                {
+                    running = null;
+                    finished = new EvaluationResult(done, stamp);
+                }
+            }
+        }
+        finally
+        {
+            lock (cancelGate)
+            {
+                if (ReferenceEquals(running, cancel))
+                    running = null;
+                cancel.Dispose();
+            }
+        }
     }
 
     // A run of a file, stopped after a second, and what it came to
@@ -165,36 +226,38 @@ internal sealed class HexEvaluation
         answering = true;
         var thread = new Thread(() =>
         {
-            var cancel = new CancellationTokenSource(TIME_LIMIT_MS);
-            Action<string>? output = runtime.Output;
-            string? file = runtime.SourceFile;
-            runtime.Output = printed;
-
-            // A line of the console isn't a line of the file, an error in it says the line of the console
-            runtime.SourceFile = null;
-            runtime.Interpreter.Cancellation = cancel.Token;
-
             string said;
-            try
+            using (var cancel = new CancellationTokenSource(TIME_LIMIT_MS))
             {
-                foreach (string declared in before)
-                {
-                    try { runtime.Run(Finished(declared)); }
-                    catch (Exception) { /* it was fine in the old one, the file may have changed under it since */ }
-                }
+                Action<string>? output = runtime.Output;
+                string? file = runtime.SourceFile;
+                runtime.Output = printed;
 
-                IRuntimeValue value = runtime.Run(Finished(line));
-                said = Describe(value);
-            }
-            catch (Exception e)
-            {
-                said = "\u0001" + (cancel.IsCancellationRequested ? "stopped after a second, it was still going" : e.Message);
-            }
-            finally
-            {
-                runtime.Interpreter.Cancellation = CancellationToken.None;
-                runtime.Output = output;
-                runtime.SourceFile = file;
+                // A line of the console isn't a line of the file, an error in it says the line of the console
+                runtime.SourceFile = null;
+                runtime.Interpreter.Cancellation = cancel.Token;
+
+                try
+                {
+                    foreach (string declared in before)
+                    {
+                        try { runtime.Run(Finished(declared)); }
+                        catch (Exception) { /* it was fine in the old one, the file may have changed under it since */ }
+                    }
+
+                    IRuntimeValue value = runtime.Run(Finished(line));
+                    said = Describe(value);
+                }
+                catch (Exception e)
+                {
+                    said = "\u0001" + (cancel.IsCancellationRequested ? "stopped after a second, it was still going" : e.Message);
+                }
+                finally
+                {
+                    runtime.Interpreter.Cancellation = CancellationToken.None;
+                    runtime.Output = output;
+                    runtime.SourceFile = file;
+                }
             }
 
             // Done before the answer is handed over, whoever takes it may want the runtime straight away

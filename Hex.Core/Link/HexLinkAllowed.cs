@@ -101,3 +101,11 @@ internal static class HexLinkAllowed
         return arguments;
     }
 }
+
+/// <summary>Remembers which authenticated device asked for a tool, without trusting arguments supplied by the caller.</summary>
+internal static class HexLinkClaimCaller
+{
+    private static readonly ConditionalWeakTable<JsonObject, HexLinkDevice> callers = new();
+    public static void Bind(JsonObject arguments, HexLinkDevice device) => callers.Add(arguments, device);
+    public static HexLinkDevice? Of(JsonObject arguments) => callers.TryGetValue(arguments, out var device) ? device : null;
+}

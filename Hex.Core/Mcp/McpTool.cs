@@ -37,9 +37,14 @@ internal sealed class McpToolResult
     /// <summary>Whether the tool failed, which the model reads as something to fix and try again, not a broken server.</summary>
     public bool IsError { get; init; }
 
-    public static McpToolResult Text(string text) => new McpToolResult().AddText(text);
+    /// <summary>Optional machine-readable structured output payload (MCP 2025-06-18 <c>structuredContent</c>).</summary>
+    public JsonObject? StructuredContent { get; init; }
 
-    public static McpToolResult Error(string text) => new McpToolResult { IsError = true }.AddText(text);
+    public static McpToolResult Text(string text, JsonObject? structured = null) =>
+        new McpToolResult { StructuredContent = structured }.AddText(text);
+
+    public static McpToolResult Error(string text, JsonObject? structured = null) =>
+        new McpToolResult { IsError = true, StructuredContent = structured }.AddText(text);
 
     /// <summary>
     /// What a tool has done so far, yielded by one that goes on to wait for something (an edit made, then its server's
@@ -51,7 +56,8 @@ internal sealed class McpToolResult
     public static McpToolResult Done(string text) => new McpToolResult { SoFar = true }.AddText(text);
 
     /// <summary>A picture, a PNG, with a line of text about it before it.</summary>
-    public static McpToolResult Image(byte[] png, string said) => new McpToolResult().AddText(said).AddImage(png);
+    public static McpToolResult Image(byte[] png, string said, JsonObject? structured = null) =>
+        new McpToolResult { StructuredContent = structured }.AddText(said).AddImage(png);
 
     public McpToolResult AddText(string text)
     {
@@ -66,7 +72,13 @@ internal sealed class McpToolResult
     }
 
     /// <summary>The result as tools/call answers it.</summary>
-    public JsonObject ToJson() => new() { ["content"] = Content.DeepClone(), ["isError"] = IsError };
+    public JsonObject ToJson()
+    {
+        var result = new JsonObject { ["content"] = Content.DeepClone(), ["isError"] = IsError };
+        if (StructuredContent is not null)
+            result["structuredContent"] = StructuredContent.DeepClone();
+        return result;
+    }
 
     /// <summary>All the text of it in one, for a test or a log.</summary>
     public string AllText() =>

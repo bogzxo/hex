@@ -53,6 +53,18 @@ internal sealed class PhotoCache<TKey, TValue> where TKey : notnull
     /// <summary>Whether a key is kept, without making it the most lately used.</summary>
     public bool Contains(TKey key) => entries.ContainsKey(key);
 
+    /// <summary>The value kept for a key without changing its recency in LRU order.</summary>
+    public bool TryPeek(TKey key, out TValue value)
+    {
+        if (entries.TryGetValue(key, out LinkedListNode<Entry>? node))
+        {
+            value = node.Value.Value;
+            return true;
+        }
+        value = default!;
+        return false;
+    }
+
     /// <summary>
     /// Keeps a value, in place of what the key had (which is let go of unless it's the same value), the most lately used
     /// now, and lets go of the least lately used others until it is within its budget again.

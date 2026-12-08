@@ -146,7 +146,7 @@ internal sealed partial class DawnScene
                 test.Check($"tree looks: {named}, the explorer and Properties both have room and fit the window", () =>
                     sideTree.Visible && sideTree.Bounds.Width > 0 && properties.Page.Bounds.Width > 0 && Fits());
                 test.Check($"tree looks: {named}, the side bar's title ends before the explorer's buttons", () =>
-                    treeTitle.Parent!.Children.Where(each => each != treeTitle && each.Visible).All(button => treeTitle.Bounds.Max.X <= button.Bounds.Min.X + 0.5f));
+                    treeTitle.Parent!.Children.Where(each => IsTreeTitleSibling(each, treeTitle)).All(button => treeTitle.Bounds.Max.X <= button.Bounds.Min.X + 0.5f));
                 Shot($"tree-{look.Name.Replace(' ', '-').ToLowerInvariant()}-{scale * 100:0}");
             }
         }

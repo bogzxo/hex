@@ -1,6 +1,5 @@
 using Hex.Core;
 using Hex.Core.Modules;
-using Hex.Core.Notebooks;
 using Hex.Shell;
 
 using Horizon.UI.Components;
@@ -59,7 +58,7 @@ internal sealed partial class DawnScene
     private void BuildPredictionItem()
     {
         predictionItem = statusBar.Add(string.Empty, right: true, pressed: ShowPredictionMenu, tooltip: string.Empty);
-        predictionItem.IsVisible = () => predictionItemState != PredictionItemState.Hidden;
+        predictionItem.IsVisible = () => InDawnCode && predictionItemState != PredictionItemState.Hidden;
         predictionItem.ContextMenuBuilder = PredictionContextMenu;
     }
 
@@ -153,7 +152,7 @@ internal sealed partial class DawnScene
         if (predictionSession is null)
             StartPredictions();
         QueuePrediction(target);
-        predictions.PredictNow(target.Key);
+        predictions.PredictNow(target.Key, bypassCache: true);
         predictNowSince = Environment.TickCount64;
         predictNowSawWaiting = false;
         predictNowTarget = target;
@@ -248,7 +247,7 @@ internal sealed partial class DawnScene
     // The chat model's row: its name, or why there's none
     private string ChatModelRow()
     {
-        LocalAiRoleModels roles = LocalAiRoles.Resolve(settings, LocalModelLibrary.Shared);
+        LocalAiRoleModels roles = localAi?.ResolveRoles(settings) ?? new LocalAiRoleModels(null, null, false);
         return PredictionMenuState.ChatState(settings, roles) switch
         {
             ChatModelState.Chosen => Said("local_ai_picker.menu_chat_model", ("model", roles.Chat!.Name)),
@@ -261,7 +260,7 @@ internal sealed partial class DawnScene
 
     // What a model row of the settings page reads: the model's name, empty for none
     private string ModelRowText(string id) =>
-        id.Length == 0 ? string.Empty : LocalAiRoles.Lookup(settings, LocalModelLibrary.Shared, id)?.Name ?? id;
+        id.Length == 0 ? string.Empty : localAi?.ModelRowText(id) ?? id;
 
     // Eager or subtle, in the user's settings
     private void TogglePredictionMode()
@@ -428,8 +427,8 @@ internal sealed partial class DawnScene
             lines.Add(Said("prediction.tip_from", ("host", url?.Authority ?? PredictionSettings.ApiUrl(settings)), ("model", PredictionSettings.Model(settings))));
             if (PredictionOptionsNow() is { } options)
                 lines.Add(Said("prediction.tip_kind", ("kind", Said("prediction.kind_" + PredictionModels.NameOf(PredictionModels.KindOf(options))))));
-            if (settings.EditPredictionsProvider == PredictionProviders.LLAMACPP && llamaServer is { } server)
-                lines.Add(Said("llamacpp.tip_state", ("state", LlamaServerStateText(server))));
+            if (settings.EditPredictionsProvider == PredictionProviders.LLAMACPP && localAi is not null)
+                lines.Add(Said("llamacpp.tip_state", ("state", localAi.ServerStateText)));
             if (url is not null && !PredictionProviders.IsLocal(url))
                 lines.Add(Said("prediction.tip_remote", ("host", url.Host)));
         }
@@ -470,15 +469,16 @@ internal sealed partial class DawnScene
     private string PredictionLanguage(PredictionTarget target)
     {
         ICodeHighlighter? highlighter = target.Editor.Highlighter;
-        string? kernel = target.Notebook is { } notebook && target.Cell?.Kind == CellKind.Code
-            ? notebook.Spec?.Language ?? notebook.Model.Language
+        string? cellKind = target.Cell is null ? null : notebooks?.GetPredictionCellKind(target.Cell);
+        string? kernel = target.Notebook is { } notebook && cellKind == "code"
+            ? notebooks?.GetPredictionCellLanguage(notebook, target.Cell)
             : null;
         if (predictionLanguageId is null || !ReferenceEquals(predictionLanguageFor, highlighter) || predictionKernelLanguage != kernel)
         {
             predictionLanguageFor = highlighter;
             predictionKernelLanguage = kernel;
             ICodeHighlighter? language = kernel is null ? highlighter : CodeLanguages.ForExtension(ExtensionOfLanguage(kernel));
-            string? fallback = kernel?.Trim() ?? (target.Cell?.Kind == CellKind.Markdown ? "markdown" : null);
+            string? fallback = kernel?.Trim() ?? (cellKind == "markdown" ? "markdown" : null);
             predictionLanguageId = language is null && fallback is not null ? fallback.ToLowerInvariant() : CodeLanguages.LanguageIdOf(language);
             predictionLanguageName = language?.Name ?? fallback;
             predictionLanguageKnown = false;

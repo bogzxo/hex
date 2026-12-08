@@ -1,4 +1,3 @@
-using Hex.Core.Notebooks;
 using Hex.Shell;
 
 using Horizon.UI.Components;
@@ -13,6 +12,7 @@ internal sealed partial class DawnScene
 {
     private void TestNotebookLooks(HexPointerScript test)
     {
+        INotebookTestSurface nb = notebooksTests!;
         string file = Path.Combine(testFolder, "review.ipynb");
         string empty = Path.Combine(testFolder, "empty.ipynb");
         string themeBefore = settings.EditorTheme, skinBefore = settings.EditorSkin;
@@ -25,11 +25,11 @@ internal sealed partial class DawnScene
         });
         test.Wait();
         test.Wait();
-        test.Check("notebook looks: the review notebook comes up as its nine cells", () => NotebookShown && cellViews.Count == 9);
+        test.Check("notebook looks: the review notebook comes up as its nine cells", () => NotebookShown && nb.CellViews.Count == 9);
 
         void Look(string name, int cell)
         {
-            test.Run(() => { PickCell(notebookShown!, cell, edit: false); Engine.WindowManager.RequestFrames(); });
+            test.Run(() => { nb.PickCell(cell, edit: false); Engine.WindowManager.RequestFrames(); });
             test.Settle(0.5f);
             test.Run(() => Shot(name));
             test.Settle(0.1f);
@@ -48,11 +48,11 @@ internal sealed partial class DawnScene
                 });
                 test.Settle(0.8f);
                 test.Check($"notebook looks: {named}, every cell is inside the view's width", () =>
-                    cellViews.All(view => view.Card.Size.X > 0 && view.Card.Size.X <= notebookView.Size.X + 0.5f));
+                    nb.CellViews.All(view => view.Card.Size.X > 0 && view.Card.Size.X <= nb.NotebookView!.Size.X + 0.5f));
                 test.Check($"notebook looks: {named}, the view is the look's panel colour, taken again as the look changed", () =>
-                    compositor.Skin is { } skin && notebookView.Color == skin.PanelColor with { W = 1.0f });
+                    compositor.Skin is { } skin && nb.NotebookView!.Color == skin.PanelColor with { W = 1.0f });
                 test.Check($"notebook looks: {named}, the bar's two sides don't overlap", () =>
-                    notebookBar.Bounds.Max.X <= notebookStatus.Bounds.Min.X + 0.5f);
+                    nb.NotebookBar!.Bounds.Max.X <= nb.NotebookStatus!.Bounds.Min.X + 0.5f);
                 Look(shot + "-top", 0);
                 Look(shot + "-error", 5);
                 if (look == HexLooks.Solstice && scale == 1.0f)
@@ -74,14 +74,14 @@ internal sealed partial class DawnScene
 
         test.Run(() =>
         {
-            File.WriteAllText(empty, NotebookFile.Write(Notebook.Empty()));
+            File.WriteAllText(empty, nb.EmptyNotebookJson());
             Open(empty);
         });
         test.Wait();
         test.Wait();
         test.Run(() => Engine.WindowManager.RequestFrames());
         test.Settle(0.5f);
-        test.Check("notebook looks: an empty notebook says how to start under its one cell", () => notebookHint is { Visible: true, Parent: not null } && notebookHint.Text.Contains("Shift+Enter"));
+        test.Check("notebook looks: an empty notebook says how to start under its one cell", () => nb.NotebookHint is { Visible: true, Parent: not null } && nb.NotebookHint.Text.Contains("Shift+Enter"));
         test.Run(() => Shot("notebook-empty"));
         test.Settle(0.1f);
         CloseNotebookTest(test, empty);

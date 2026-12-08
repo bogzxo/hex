@@ -12,6 +12,23 @@ using Horizon.UI.Skinning;
 
 namespace Hex.Dawn;
 
+/// <summary>
+/// The active face/surface context inside <see cref="DawnScene"/>. Every face-sensitive UI surface
+/// (status bar items, contextual menus, and scoped keyboard shortcuts) reads from this single
+/// source of truth so contexts from Dawn's Designer, Code, Picture, Notebook, or Game Preview
+/// never bleed into Agentic (Noon) or into each other.
+/// </summary>
+internal enum HexSurfaceContext
+{
+    Noon,
+    Welcome,
+    HorizonPreview,
+    Designer,
+    Notebook,
+    Picture,
+    Code
+}
+
 // Going between the faces, Dawn, Agentic and Dusk, without a frame of nothing in between. A face picked is changed to
 // under a cover of the old one's last frame (Horizon's CrossfadeTransition), which stays whole until the new face has
 // been drawn whole and then fades off it, the new face's own part sliding the last few pixels in from the side its button
@@ -21,6 +38,51 @@ namespace Hex.Dawn;
 // Dusk made and set up. Nothing on screen changes for it, and a face warmed already isn't warmed again.
 internal sealed partial class DawnScene
 {
+    /// <summary>The face on screen of the editor's two, Dawn or Noon.</summary>
+    internal HexFace Face { get; private set; } = HexFace.Dawn;
+
+    /// <summary>Whether the Dawn editor face (not Agentic/Noon) is currently on screen.</summary>
+    internal bool InDawn => Face == HexFace.Dawn;
+
+    /// <summary>The single authoritative surface context active right now across Dawn and Noon.</summary>
+    internal HexSurfaceContext SurfaceContext => ResolveSurfaceContext(
+        Face,
+        horizonPreview is { IsPreviewShown: true },
+        LayoutTools,
+        NotebookShown,
+        document.Picture is not null || document.HdrImage is not null,
+        plainShown);
+
+    internal bool InDawnDesigner => SurfaceContext == HexSurfaceContext.Designer;
+    internal bool InDawnCode => SurfaceContext == HexSurfaceContext.Code;
+    internal bool InDawnPicture => SurfaceContext == HexSurfaceContext.Picture;
+    internal bool InDawnNotebook => SurfaceContext == HexSurfaceContext.Notebook;
+    internal bool InDawnHorizonPreview => SurfaceContext == HexSurfaceContext.HorizonPreview;
+
+    /// <summary>Pure resolver mapping face and active sub-surface flags to one exclusive <see cref="HexSurfaceContext"/>.</summary>
+    internal static HexSurfaceContext ResolveSurfaceContext(
+        HexFace face,
+        bool horizonPreviewShown,
+        bool layoutTools,
+        bool notebookShown,
+        bool hasPicture,
+        bool plainShown)
+    {
+        if (face == HexFace.Noon)
+            return HexSurfaceContext.Noon;
+        if (horizonPreviewShown)
+            return HexSurfaceContext.HorizonPreview;
+        if (layoutTools)
+            return HexSurfaceContext.Designer;
+        if (notebookShown)
+            return HexSurfaceContext.Notebook;
+        if (hasPicture)
+            return HexSurfaceContext.Picture;
+        if (plainShown)
+            return HexSurfaceContext.Welcome;
+        return HexSurfaceContext.Code;
+    }
+
     // How long the old face takes to fade off the new one, and how far the new one's part slides in from
     private const float FACE_TIME = 0.18f, FACE_SHIFT = 16.0f;
 
@@ -69,9 +131,7 @@ internal sealed partial class DawnScene
             EnsureNoon();
         }
 
-        // A crossfade would keep the outgoing peek in its captured frame after the overlay was cancelled.
-        bool leavingPeek = face == HexFace.Noon && swipePeekOverlay is { Visible: true };
-        if (face == Face || leavingPeek || FaceTransition() is not { } fade)
+        if (face == Face || FaceTransition() is not { } fade)
         {
             ShowFace(face);
             return;
@@ -88,6 +148,51 @@ internal sealed partial class DawnScene
             Engine.WindowManager.RequestSmooth(smoothTime);
         else
             Engine.WindowManager.RequestFrames();
+    }
+
+    internal void ShowFace(HexFace face)
+    {
+        if (face == HexFace.Dusk)
+        {
+            SwapMode();
+            return;
+        }
+
+        if (face == Face)
+            return;
+
+        if (face == HexFace.Noon && !AgenticEnabled)
+        {
+            Say(Said("no_ai.no_agentic"));
+            return;
+        }
+
+        if (face == HexFace.Noon)
+        {
+            EnsureNoon();
+            if (agentic?.NoonViewComponent is null)
+                return;
+        }
+
+        Face = face;
+        compositor.TraceTag = face;
+        bool noon = face == HexFace.Noon;
+        body.Visible = !noon;
+        SyncDesignerStage(!noon && canvas.Visible && LayoutTools && !(horizonPreview is { IsPreviewShown: true }));
+        if (noon)
+            ShowNoon();
+        else
+        {
+            HideNoon();
+            if (document.View == HexView.Code || document.IsText)
+                code.Focus();
+        }
+
+        HexModeSwitch.Select(modeToggle, face, PickFace);
+        UseFaceTheme();
+        if (Skin is { } skin)
+            HexModeSwitch.Dress(modeToggle, skin, Glassy);
+        Engine.WindowManager.NoteChange();
     }
 
     // Where a face is on the switch, left to right

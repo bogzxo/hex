@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -20,7 +21,7 @@ internal sealed record McpListing(int Pid, string Pipe, string Token, string[] F
 /// taken away when it stops. The file is the user's to read, like the rest of the settings folder, which is the point of
 /// the token, nobody who can't read it gets in. One left by a Hex that crashed is taken away by whoever finds it.
 /// </summary>
-internal static class McpDiscovery
+internal static partial class McpDiscovery
 {
     public const string FOLDER = "mcp";
 
@@ -155,9 +156,30 @@ internal static class McpDiscovery
         }
     }
 
+    private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    private const uint STILL_ACTIVE = 259;
+
     /// <summary>Whether a process is still going.</summary>
     public static bool Running(int pid)
     {
+        if (pid <= 0)
+            return false;
+
+        if (OperatingSystem.IsWindows())
+        {
+            nint handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, (uint)pid);
+            if (handle == 0)
+                return false;
+            try
+            {
+                return GetExitCodeProcess(handle, out uint exitCode) && exitCode == STILL_ACTIVE;
+            }
+            finally
+            {
+                CloseHandle(handle);
+            }
+        }
+
         try
         {
             using Process process = Process.GetProcessById(pid);
@@ -168,4 +190,15 @@ internal static class McpDiscovery
             return false;
         }
     }
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial nint OpenProcess(uint desiredAccess, [MarshalAs(UnmanagedType.Bool)] bool inheritHandle, uint processId);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetExitCodeProcess(nint handle, out uint exitCode);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CloseHandle(nint handle);
 }

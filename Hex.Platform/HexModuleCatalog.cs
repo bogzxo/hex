@@ -12,6 +12,7 @@ public static class HexModuleCatalog
         NotebooksModule.Definition,
         DesignerModule.Definition,
         PhotosModule.Definition,
+        HorizonModule.Definition,
         GraphicsModule.Definition
     ];
     /// <summary>The definitions shipped with Hex, in persisted settings order.</summary>

@@ -174,17 +174,11 @@ internal sealed partial class DawnScene : ITerminalHostUi
             return;
 
         terminals.EnsureStarted();
-        UIComponent? had = compositor.Focus;
-        if (terminals.Settings.RestoreSessions && explorer.workspace.Terminal is { } kept && TerminalSessions.Restore(terminalPanel, kept, RestoredTerminalProfile))
-        {
-            if (compositor.Focus != had)
-                compositor.Focus = had;
+        if (terminals.Settings.RestoreSessions && explorer.workspace.Terminal is { } kept
+            && TerminalSessions.Restore(terminalPanel, kept, RestoredTerminalProfile, background: true))
             return;
-        }
 
         terminalPanel.NewTab(terminals.UsualProfile, TerminalFolder(), background: true);
-        if (compositor.Focus != had)
-            compositor.Focus = had;
     }
 
     /// <summary>Ctrl+Shift+`, another terminal in the page.</summary>

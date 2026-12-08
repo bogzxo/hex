@@ -212,7 +212,7 @@ internal static class GitLineDiff
         int offset = max + 1;
         int[] v = ArrayPool<int>.Shared.Rent(2 * max + 3);
         v[offset + 1] = 0;
-        var trace = new List<int[]>();
+        List<int[]>? trace = null;
         int found = -1;
 
         try
@@ -237,51 +237,60 @@ internal static class GitLineDiff
                     }
                 }
 
+                if (found >= 0)
+                    break;
+
                 // Where each diagonal got to after this many edits, -d to d
-                var reached = new int[2 * d + 1];
-                Array.Copy(v, offset - d, reached, 0, reached.Length);
-                trace.Add(reached);
+                int len = 2 * d + 1;
+                int[] reached = ArrayPool<int>.Shared.Rent(len);
+                Array.Copy(v, offset - d, reached, 0, len);
+                (trace ??= []).Add(reached);
             }
-        }
-        finally
-        {
-            ArrayPool<int>.Shared.Return(v);
-        }
 
-        if (found < 0)
-            return null;
+            if (found < 0)
+                return null;
 
-        // Back from the end, every diagonal stretch is lines that are the same
-        var same = new List<(int, int)>();
-        int px = n, py = m;
-        for (int d = found; d > 0; d--)
-        {
-            int[] previous = trace[d - 1];
-            int k = px - py;
-            int Reach(int diagonal) => previous[diagonal + d - 1];
-            int prevK = k == -d || (k != d && Reach(k - 1) < Reach(k + 1)) ? k + 1 : k - 1;
-            int prevX = Reach(prevK);
-            int prevY = prevX - prevK;
+            // Back from the end, every diagonal stretch is lines that are the same
+            var same = new List<(int, int)>();
+            int px = n, py = m;
+            for (int d = found; d > 0; d--)
+            {
+                int[] previous = trace![d - 1];
+                int k = px - py;
+                int Reach(int diagonal) => previous[diagonal + d - 1];
+                int prevK = k == -d || (k != d && Reach(k - 1) < Reach(k + 1)) ? k + 1 : k - 1;
+                int prevX = Reach(prevK);
+                int prevY = prevX - prevK;
 
-            while (px > prevX && py > prevY)
+                while (px > prevX && py > prevY)
+                {
+                    px--;
+                    py--;
+                    same.Add((aStart + px, bStart + py));
+                }
+
+                px = prevX;
+                py = prevY;
+            }
+
+            while (px > 0 && py > 0)
             {
                 px--;
                 py--;
                 same.Add((aStart + px, bStart + py));
             }
 
-            px = prevX;
-            py = prevY;
+            same.Reverse();
+            return same;
         }
-
-        while (px > 0 && py > 0)
+        finally
         {
-            px--;
-            py--;
-            same.Add((aStart + px, bStart + py));
+            ArrayPool<int>.Shared.Return(v);
+            if (trace is not null)
+            {
+                for (int i = 0; i < trace.Count; i++)
+                    ArrayPool<int>.Shared.Return(trace[i]);
+            }
         }
-
-        same.Reverse();
-        return same;
     }
 }

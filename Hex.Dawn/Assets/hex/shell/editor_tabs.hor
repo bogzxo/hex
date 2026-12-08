@@ -79,6 +79,7 @@ let design_view = compositor.button({
     icon: "layout",
     lbl_scale: 0.14,
     style: "button_flat",
+    tone: "accent",
     animated: false,
 });
 
@@ -93,6 +94,7 @@ let code_view = compositor.button({
     icon: "code",
     lbl_scale: 0.14,
     style: "button_flat",
+    tone: "accent",
     animated: false,
 });
 
@@ -107,7 +109,24 @@ let table_view = compositor.button({
     icon: "table",
     lbl_scale: 0.14,
     style: "button_flat",
+    tone: "accent",
     animated: false,
+});
+
+let game_preview_button = compositor.button({
+    parent: toolbar,
+    size: vec(0, 28),
+    tooltip: "@menus.horizon_show_preview",
+    hover: "none",
+    hover_amount: 1.5,
+    hover_time: 0.08,
+    label: "@horizon.title",
+    icon: "device-camera-video",
+    lbl_scale: 0.14,
+    style: "button_flat",
+    tone: "accent",
+    animated: false,
+    visible: false,
 });
 
 let tools_rule3 = compositor.divider({
@@ -127,6 +146,8 @@ let play_button = compositor.button({
     icon: "play",
     lbl_scale: 0.14,
     style: "button_flat",
+    tone: "success",
+    tinted: true,
     animated: false,
 });
 

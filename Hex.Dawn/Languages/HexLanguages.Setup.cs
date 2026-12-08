@@ -534,7 +534,7 @@ internal sealed partial class HexLanguages
     internal void PickPythonInterpreter(string root)
     {
         var choices = new List<(string, Action)> { (context.Strings.Said("languages.python_auto"), () => { UsePythonInterpreter(root, null); SetupChanged(); }) };
-        var found = Hex.Core.Notebooks.KernelSpecs.Pythons().ToList();
+        var found = PythonDiscovery.FindPythons();
         if (PythonEnvironment.FindLocal(root, root) is { } local) found.Insert(0, local);
         foreach (string python in found.Distinct(PlatformPaths.Comparer))
             choices.Add((python, () => { UsePythonInterpreter(root, python); SetupChanged(); }));

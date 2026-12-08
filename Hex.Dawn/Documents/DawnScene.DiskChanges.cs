@@ -1,3 +1,4 @@
+using System.Text;
 using Horizon.UI.Components;
 
 namespace Hex.Dawn;
@@ -10,12 +11,23 @@ namespace Hex.Dawn;
 internal sealed partial class DawnScene
 {
     private readonly HexDiskWatch disk = new();
+    private readonly List<string> openWatchedPaths = [];
+    private readonly Dictionary<HexDocument, UINotification> diskChangeCards = [];
 
     // Where the disk's side of a file is put for comparing it with Hex's
     private static string CompareFolder { get; } = Path.Combine(Path.GetTempPath(), "Hex", "on the disk");
 
     /// <summary>The open files with a file of their own watched, after a file is opened, closed or saved somewhere.</summary>
-    private void WatchOpenFiles() => disk.Watch(documents.Where(open => open.Path is not null).Select(open => open.Path!));
+    private void WatchOpenFiles()
+    {
+        openWatchedPaths.Clear();
+        for (int i = 0; i < documents.Count; i++)
+        {
+            if (documents[i].Path is { } path)
+                openWatchedPaths.Add(path);
+        }
+        disk.Watch(openWatchedPaths);
+    }
 
     /// <summary>What the watch says changed on the disk, acted on. Nothing most ticks.</summary>
     private void UpdateDiskChanges()
@@ -23,6 +35,9 @@ internal sealed partial class DawnScene
         IReadOnlyList<string> changed = disk.Settled();
         for (int i = 0; i < changed.Count; i++)
             DiskChanged(changed[i]);
+
+        if (disk.TryNextSettleSeconds(out float wait))
+            Engine.WindowManager.RequestTickIn(wait);
     }
 
     private void DiskChanged(string path)
@@ -35,8 +50,7 @@ internal sealed partial class DawnScene
         if (open.Picture is not null)
             return;
 
-        var shared = LinkLiveOf(open);
-        if (shared is not null && (shared.DiskSaveInFlight > 0 || shared.Room?.SavingFile == true))
+        if (IsLinkLiveSaveInFlight(open))
         {
             disk.Again(path);
             return;
@@ -59,15 +73,10 @@ internal sealed partial class DawnScene
         }
 
         // Hex's own save, or a write that left it as it was
-        if (text == open.DiskText)
+        if (open.DiskText is { } known && MatchesDisk(text, known))
             return;
 
-        if (shared is { Draft: null, Room: { } room } && room.SavedOnDisk() is { } saved && text == saved.Text)
-        {
-            LinkLiveSetDiskSave(shared, saved.Receipt, text, open.DiskText);
-            return;
-        }
-        if (shared is { Room: null, Draft: null } && LinkLiveCheckObservedDisk(shared, path, text))
+        if (TryLinkLiveApplyObservedDiskChange(open, path, text))
             return;
 
         DiskChangedText(open, text);
@@ -78,7 +87,15 @@ internal sealed partial class DawnScene
         if (!HasChanges(open))
         {
             if (TakeFromDisk(open, text))
-                Say(Said("disk_changes.read_again", ("name", open.Name)));
+            {
+                bool hotReloadOwned = open.Path is { Length: > 0 } reloadedPath
+                    && (horizonPreview is { IsSessionActive: true } && horizonPreview.OwnsHotReloadSourceFile(reloadedPath)
+                        || debugger.OwnsHotReloadFile(reloadedPath));
+                if (hotReloadOwned)
+                    Context.Notices.Note(Said("disk_changes.read_again", ("name", open.Name)));
+                else
+                    Say(Said("disk_changes.read_again", ("name", open.Name)));
+            }
             return;
         }
 
@@ -90,9 +107,7 @@ internal sealed partial class DawnScene
     {
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(stream);
-            return reader.ReadToEnd();
+            return ReadTextAndEncoding(path).Text;
         }
         catch (IOException)
         {
@@ -103,6 +118,68 @@ internal sealed partial class DawnScene
             return null;
         }
     }
+
+    internal static (string Text, Encoding Encoding) ReadTextAndEncoding(string path)
+    {
+        byte[] bytes;
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            using var buffer = new MemoryStream(stream.Length is > 0 and < int.MaxValue ? (int)stream.Length : 0);
+            stream.CopyTo(buffer);
+            bytes = buffer.ToArray();
+        }
+        return DecodeText(bytes);
+    }
+
+    internal static (string Text, Encoding Encoding) DecodeText(byte[] bytes)
+    {
+        if (bytes is [0x00, 0x00, 0xFE, 0xFF, ..])
+            return DecodeWithBom(bytes, 4, new UTF32Encoding(true, true, true), new UTF32Encoding(true, true, false));
+        if (bytes is [0xFF, 0xFE, 0x00, 0x00, ..])
+            return DecodeWithBom(bytes, 4, new UTF32Encoding(false, true, true), new UTF32Encoding(false, true, false));
+        if (bytes is [0xFF, 0xFE, ..])
+            return DecodeWithBom(bytes, 2, new UnicodeEncoding(false, true, true), new UnicodeEncoding(false, true, false));
+        if (bytes is [0xFE, 0xFF, ..])
+            return DecodeWithBom(bytes, 2, new UnicodeEncoding(true, true, true), new UnicodeEncoding(true, true, false));
+        if (bytes is [0xEF, 0xBB, 0xBF, ..])
+            return DecodeWithBom(bytes, 3, new UTF8Encoding(true, true), new UTF8Encoding(true, false));
+
+        try
+        {
+            return (new UTF8Encoding(false, true).GetString(bytes), new UTF8Encoding(false, true));
+        }
+        catch (DecoderFallbackException)
+        {
+            return (Encoding.Latin1.GetString(bytes), Encoding.Latin1);
+        }
+    }
+
+    private static (string Text, Encoding Encoding) DecodeWithBom(byte[] bytes, int bomLength, Encoding strict, Encoding lenient)
+    {
+        try
+        {
+            return (strict.GetString(bytes, bomLength, bytes.Length - bomLength), strict);
+        }
+        catch (DecoderFallbackException)
+        {
+            return (lenient.GetString(bytes, bomLength, bytes.Length - bomLength), lenient);
+        }
+    }
+
+    private static Encoding ReadEncodingOf(string path)
+    {
+        try
+        {
+            return ReadTextAndEncoding(path).Encoding;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return Hex.Core.DocumentFile.EncodingOf(path);
+        }
+    }
+
+    internal static bool MatchesDisk(string? onDisk, string known) =>
+        onDisk is not null && (onDisk == known || (onDisk.Contains('\0') && onDisk.Replace('\0', NOTHING_SHOWN) == known));
 
     /// <summary>
     /// Whether a document has anything in it that isn't in its file. Its text is compared line by line where it is, the
@@ -138,8 +215,10 @@ internal sealed partial class DawnScene
 
         open.CrLf = open.SavedCrLf = text.Contains("\r\n", StringComparison.Ordinal);
         open.DiskText = text;
-        open.DiskEncoding = Hex.Core.DocumentFile.EncodingOf(open.Path!);
+        open.DiskEncoding = ReadEncodingOf(open.Path!);
         open.Modified = false;
+        if (diskChangeCards.Remove(open, out UINotification? prior) && !prior.Closed)
+            prior.Close();
         tabsDirty = true;
         if (open == document)
             treeDirty = inspectorDirty = codeDirty = true;
@@ -153,11 +232,15 @@ internal sealed partial class DawnScene
         string message = Said("disk_changes.changed_both", ("name", name));
         Note(message, error: false);
 
+        if (diskChangeCards.Remove(open, out UINotification? prior) && !prior.Closed)
+            prior.Close();
+
         UINotification? card = null;
         card = toasts.Show(message, "warning", null, 0.0f,
             (Said("disk_changes.take_disks"), () =>
             {
                 card?.Close();
+                diskChangeCards.Remove(open);
                 if (documents.Contains(open) && open.Path is { } path && ReadNow(path) is { } now)
                     TakeFromDisk(open, now);
             }),
@@ -165,10 +248,12 @@ internal sealed partial class DawnScene
             {
                 // Saving then writes over the disk's without asking again, that's what was said
                 card?.Close();
+                diskChangeCards.Remove(open);
                 if (open.Path is { } path)
                     open.DiskText = ReadNow(path) ?? text;
             }),
             (Said("disk_changes.compare"), () => CompareWithDisk(open)));
+        diskChangeCards[open] = card;
     }
 
     /// <summary>What the disk has for a file opened next to it, to look at the two.</summary>
@@ -205,11 +290,11 @@ internal sealed partial class DawnScene
     /// Whether saving to a path would write over something written there since Hex last read the file, and if so the
     /// question asked. True when it's fine to go on.
     /// </summary>
-    private bool SafeToSave(string path)
+    private bool SafeToSave(string path, Action? retrySave = null)
     {
         if (document.DiskText is not { } known || document.Path is not { } own
-            || !PlatformPaths.Same(own, path)
-            || !File.Exists(path) || ReadNow(path) is not { } now || now == known)
+            || !(PlatformPaths.Same(own, path) || IsRedirectedEditorLayoutSave(own, path))
+            || !File.Exists(path) || ReadNow(path) is not { } now || MatchesDisk(now, known))
             return true;
 
         HexDocument saving = document;
@@ -220,7 +305,10 @@ internal sealed partial class DawnScene
                     return;
                 saving.DiskText = ReadNow(path) ?? now;
                 Show(saving);
-                SaveTo(path);
+                if (retrySave is not null)
+                    retrySave();
+                else
+                    SaveTo(path);
             }),
             new DialogChoice(Said("disk_changes.take_disks"), () =>
             {
@@ -230,4 +318,10 @@ internal sealed partial class DawnScene
             new DialogChoice(Said("keys.leave_it")));
         return false;
     }
+
+    private bool IsRedirectedEditorLayoutSave(string own, string target) =>
+        SameDirectory(own, EDITOR_LAYOUT)
+        && Path.GetDirectoryName(Path.GetFullPath(target)) is { } folder
+        && PlatformPaths.Same(folder, Path.GetFullPath(options.Workspace))
+        && Path.GetFileName(target).EndsWith("_edited.hor", PlatformPaths.Comparison);
 }

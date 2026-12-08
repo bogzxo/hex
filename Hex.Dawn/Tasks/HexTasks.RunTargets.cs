@@ -1,3 +1,4 @@
+using Hex.Core.Modules;
 using Hex.Core.Projects;
 
 namespace Hex.Dawn;
@@ -20,9 +21,16 @@ internal sealed partial class HexTasks
     // The tabs of the run tasks started that haven't said they're done, what Shift+F5 stops
     private readonly HashSet<string> runsGoing = new(StringComparer.Ordinal);
 
+    // Tabs of run tasks awaiting a background self-build check before RunInTab starts, mapped to a check token
+    private readonly Dictionary<string, long> runsPending = new(StringComparer.Ordinal);
+    private long nextPendingRunId;
+
+    /// <summary>Optional predicate identifying Horizon game <c>.csproj</c> files for Game Preview run choices.</summary>
+    internal Func<string, bool>? IsHorizonProject { get; set; }
+
     /// <summary>
     /// Whether a run task is going in a tab of the panel, a program run without the debugger, by Ctrl+F5 or by F5 running
-    /// a task. One whose tab was closed is let go of.
+    /// a task. One whose tab was closed is let go of, while one awaiting its self-build check stays tracked.
     /// </summary>
     internal bool RunGoing
     {
@@ -33,7 +41,7 @@ internal sealed partial class HexTasks
 
             foreach (string tab in runsGoing.ToArray())
             {
-                if (!context.Terminals.TabRunning(tab))
+                if (!runsPending.ContainsKey(tab) && !context.Terminals.TabRunning(tab))
                     runsGoing.Remove(tab);
             }
 
@@ -42,18 +50,24 @@ internal sealed partial class HexTasks
     }
 
     /// <summary>
-    /// Shift+F5 with nothing being debugged, every run task that's going stopped with a Ctrl+C in its tab, the way Visual
-    /// Studio's Stop ends a program it started without the debugger too. Whether there was one.
+    /// Shift+F5 with nothing being debugged, every run task that's going stopped with a Ctrl+C in its tab (or cancelled
+    /// while awaiting its self-build check), the way Visual Studio's Stop ends a program it started without the debugger too.
     /// </summary>
     internal bool StopRuns()
     {
         if (!RunGoing)
             return false;
 
-        foreach (string tab in runsGoing)
-            context.Terminals.InterruptTab(tab);
         // The tab's key ends with the task's name (TabOf)
-        context.Notices.Say(context.Strings.Said("tasks.stopping_run", ("name", runsGoing.First().Split('\n')[^1])));
+        string firstName = runsGoing.First().Split('\n')[^1];
+        foreach (string tab in runsGoing.ToArray())
+        {
+            if (runsPending.Remove(tab))
+                runsGoing.Remove(tab);
+            else
+                context.Terminals.InterruptTab(tab);
+        }
+        context.Notices.Say(context.Strings.Said("tasks.stopping_run", ("name", firstName)));
         return true;
     }
 
@@ -61,16 +75,42 @@ internal sealed partial class HexTasks
     internal List<HexRunChoice> RunChoices()
     {
         var choices = new List<HexRunChoice> { new(null, context.Strings.Said("run_target.current_file"), context.Strings.Said("run_target.current_file_detail")) };
+        List<string> programs = Programs();
+
+        if (HexModules.IsEnabled(HexModuleId.Horizon) && IsHorizonProject is { } isHorizon)
+            AppendHorizonPreviewChoices(choices, programs, isHorizon, context.Workspace.Relative);
+
         foreach (var (file, root) in TasksFiles())
         {
             foreach (HexTask task in TasksOf(file, root).Where(task => task.Group == "run"))
                 choices.Add(new HexRunChoice(new HexRunTarget(HexRunTarget.TASK, root, task.Name), TaskLabel(task), $"{context.Workspace.Relative(file)}, {task.Command}", task));
         }
 
-        foreach (string project in Programs())
+        foreach (string project in programs)
             choices.Add(new HexRunChoice(new HexRunTarget(HexRunTarget.PROJECT, project, Path.GetFileNameWithoutExtension(project)), Path.GetFileNameWithoutExtension(project), context.Workspace.Relative(project), Project: project));
 
         return choices;
+    }
+
+    internal static void AppendHorizonPreviewChoices(
+        List<HexRunChoice> choices,
+        IReadOnlyList<string> programs,
+        Func<string, bool> isHorizonProject,
+        Func<string, string> relativePath)
+    {
+        for (int i = 0; i < programs.Count; i++)
+        {
+            string project = programs[i];
+            if (!isHorizonProject(project))
+                continue;
+            string name = Path.GetFileNameWithoutExtension(project);
+            string label = $"{name} (Game Preview)";
+            choices.Add(new HexRunChoice(
+                new HexRunTarget(HexRunTarget.HORIZON_PREVIEW, project, label),
+                label,
+                $"Horizon Game Preview · {relativePath(project)}",
+                Project: project));
+        }
     }
 
     /// <summary>
@@ -85,6 +125,13 @@ internal sealed partial class HexTasks
                 return new HexRunChoice(target, TaskLabel(task), $"{context.Workspace.Relative(file)}, {task.Command}", task);
             case { Kind: HexRunTarget.PROJECT } target when File.Exists(target.Path):
                 return new HexRunChoice(target, target.Name, context.Workspace.Relative(target.Path), Project: target.Path);
+            case { Kind: HexRunTarget.HORIZON_PREVIEW } target when HexModules.IsEnabled(HexModuleId.Horizon) && File.Exists(target.Path):
+            {
+                string label = !string.IsNullOrWhiteSpace(target.Name)
+                    ? target.Name
+                    : $"{Path.GetFileNameWithoutExtension(target.Path)} (Game Preview)";
+                return new HexRunChoice(target, label, $"Horizon Game Preview · {context.Workspace.Relative(target.Path)}", Project: target.Path);
+            }
             default:
                 return null;
         }

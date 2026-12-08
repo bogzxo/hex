@@ -1,5 +1,3 @@
-using Hex.Core.Notebooks;
-
 using Horizon.UI.Components;
 
 namespace Hex.Dawn;
@@ -7,19 +5,18 @@ namespace Hex.Dawn;
 // The self test, a notebook exported as HTML the way it's done by hand. The command picked from the palette, the save
 // dialog's own Save pressed with the pointer, a second export over the first only once Save is pressed again, and a
 // cancelled one writing nothing. The notebook has an edit that isn't saved, which the page has and the notebook keeps
-// unsaved. HEX_NOTEBOOK_HTML_SAMPLE names the notebook (the engineering one in Hex's assets otherwise) and
-// HEX_NOTEBOOK_HTML_OUT a folder the page is copied to, for looking at it afterwards
+// unsaved.
 internal sealed partial class DawnScene
 {
     private void TestNotebookHtml(HexPointerScript test)
     {
+        INotebookTestSurface nb = notebooksTests!;
         string sample = Environment.GetEnvironmentVariable("HEX_NOTEBOOK_HTML_SAMPLE") is { Length: > 0 } named && File.Exists(named)
             ? named : Path.Combine(Hex.Core.HexHost.ProgramFolder, "Assets", "hex", "notebooks", "engineering.ipynb");
         string file = Path.Combine(testFolder, "export sample.ipynb");
         string page = Path.Combine(testFolder, "export sample.html");
         const string MARKER = "Unsaved edit, exported as it is ✓";
         string onDisk = string.Empty;
-
 
         test.Run(() =>
         {
@@ -30,17 +27,15 @@ internal sealed partial class DawnScene
         });
         test.Wait();
         test.Wait();
-        test.WaitFor(() => notebookShown is not null && cellViews.Count > 0, 20);
+        test.WaitFor(() => nb.CurrentNotebook is not null && nb.CellViews.Count > 0, 20);
 
         // An edit not saved, the page should have it and the notebook should still be unsaved after
         test.Run(() =>
         {
             onDisk = File.ReadAllText(file);
-            notebookShown!.Model.Cells.Add(new NotebookCell { Kind = CellKind.Markdown, Source = "## " + MARKER });
-            notebookShown.Remake = true;
-            NotebookChanged(notebookShown, now: true);
+            nb.AddCell("markdown", "## " + MARKER, remake: true, notifyNow: true);
         });
-        test.WaitFor(() => !notebookShown!.Changed, 5);
+        test.WaitFor(() => !nb.IsChanged, 5);
 
         test.Check("notebook html: the edit is in the notebook and not saved", () => document.Modified && File.ReadAllText(file) == onDisk);
 
@@ -56,7 +51,7 @@ internal sealed partial class DawnScene
         test.Wait();
         test.Run(() => Shot("notebook-html-dialog"));
         Press("Save");
-        test.WaitFor(() => htmlExecution is null && htmlExport is null && File.Exists(page), 60);
+        test.WaitFor(() => !nb.HtmlExportActive && File.Exists(page), 60);
         test.Settle(0.3f);
         test.Run(() => Shot("notebook-html-exported"));
 
@@ -72,14 +67,14 @@ internal sealed partial class DawnScene
             && !html.Contains("<link", StringComparison.OrdinalIgnoreCase));
         test.Check("notebook html: every cell is in it in order", () =>
         {
-            int code = notebookShown!.Model.Cells.Count(cell => cell.Kind == CellKind.Code);
-            int markdown = notebookShown.Model.Cells.Count(cell => cell.Kind == CellKind.Markdown);
+            int code = nb.CellViews.Count(cell => cell.CellKindName == "code");
+            int markdown = nb.CellViews.Count(cell => cell.CellKindName == "markdown");
             return Occurrences(html, "<section class=\"cell code\">") == code && Occurrences(html, "<section class=\"cell markdown\">") == markdown
                 && html.LastIndexOf("<section class=\"cell markdown\">", StringComparison.Ordinal) > html.LastIndexOf("<section class=\"cell code\">", StringComparison.Ordinal);
         });
         test.Check("notebook html: SVG outputs stay vector, never a picture of the screen", () =>
         {
-            bool hasSvg = notebookShown!.Model.Cells.SelectMany(cell => cell.Outputs).Any(output => output["data"]?["image/svg+xml"] is not null);
+            bool hasSvg = nb.SavedFileMatches(file, hasSvgAny: true);
             return !hasSvg || html.Contains("data:image/svg+xml;base64,", StringComparison.Ordinal);
         });
 
@@ -94,9 +89,9 @@ internal sealed partial class DawnScene
         test.Wait();
         Press("Save");
         test.Settle(0.3f);
-        test.Check("notebook html: a page that's there isn't replaced on the first Save", () => File.GetLastWriteTimeUtc(page) == first && htmlExport is null);
+        test.Check("notebook html: a page that's there isn't replaced on the first Save", () => File.GetLastWriteTimeUtc(page) == first && !nb.HtmlExportActive);
         Press("Save");
-        test.WaitFor(() => htmlExecution is null && htmlExport is null && File.GetLastWriteTimeUtc(page) != first, 60);
+        test.WaitFor(() => !nb.HtmlExportActive && File.GetLastWriteTimeUtc(page) != first, 60);
         test.Check("notebook html: and is on the second", () => File.GetLastWriteTimeUtc(page) != first && File.ReadAllText(page).Contains("<!DOCTYPE html>", StringComparison.Ordinal));
 
         // Cancelled, nothing written
@@ -106,7 +101,7 @@ internal sealed partial class DawnScene
         test.Wait();
         Press("Cancel");
         test.Settle(0.3f);
-        test.Check("notebook html: a cancelled export writes nothing", () => File.GetLastWriteTimeUtc(page) == second && htmlExport is null);
+        test.Check("notebook html: a cancelled export writes nothing", () => File.GetLastWriteTimeUtc(page) == second && !nb.HtmlExportActive);
 
         // Save Image As on an SVG output writes the SVG it came as
         test.Run(() =>
@@ -124,11 +119,7 @@ internal sealed partial class DawnScene
         {
             if (File.Exists(svgFile))
                 File.Delete(svgFile);
-            if (notebookShown!.Model.Cells.SelectMany(cell => cell.Outputs).Select(output => output["data"]?["image/svg+xml"]).FirstOrDefault(svg => svg is not null) is { } svg)
-            {
-                original = NotebookFile.Text(svg);
-                SaveOutputImage("image/svg+xml", svg);
-            }
+            original = nb.SaveFirstSvgOutput();
         });
         test.Wait();
         test.Run(() =>
@@ -141,65 +132,40 @@ internal sealed partial class DawnScene
 
         // Execution failure must not replace a previously exported page.
         string previous = string.Empty;
-        NotebookCell failure = new() { Kind = CellKind.Code, Source = "raise ValueError('HTML_EXPORT_FAILURE')" };
         test.Run(() =>
         {
             previous = File.ReadAllText(page);
-            notebookShown!.Model.Cells.Add(failure);
-            NotebookChanged(notebookShown, now: true);
-            BeginHtmlExport(notebookShown, "export sample", page);
+            nb.AddAndExportCell("raise ValueError('HTML_EXPORT_FAILURE')", "export sample", page);
         });
-        test.WaitFor(() => htmlExecution is null && htmlExport is null, 60);
+        test.WaitFor(() => !nb.HtmlExportActive, 60);
         test.Check("notebook html: failed execution preserves the previous HTML", () =>
-            failure.Outputs.Any(output => output["output_type"]?.GetValue<string>() == "error") && File.ReadAllText(page) == previous);
-        test.Run(() =>
-        {
-            failure.Source = "print(6 * 7)";
-            NotebookChanged(notebookShown!, now: true);
-            BeginHtmlExport(notebookShown!, "export sample", page);
-        });
-        test.WaitFor(() => htmlExecution is null && htmlExport is null, 60);
+            nb.LastCellFailed() && File.ReadAllText(page) == previous);
+        test.Run(() => nb.UpdateLastCellAndExport("print(6 * 7)", "export sample", page));
+        test.WaitFor(() => !nb.HtmlExportActive, 60);
         test.Check("notebook html: corrected code executes and exports fresh output", () =>
-            notebookShown!.Run.Succeeded(failure) && failure.Outputs.Any(output => output["text"]?.GetValue<string>()?.Trim() == "42") &&
-            File.ReadAllText(page) != previous);
-        test.Run(() => notebookShown!.Model.Cells.Remove(failure));
+            nb.LastCellSucceededWithStdout("42") && File.ReadAllText(page) != previous);
+        test.Run(() => nb.RemoveLastCell(remake: false, notifyNow: false));
 
-        NotebookCell? slow = null;
         string originalSource = string.Empty;
         test.Run(() =>
         {
             previous = File.ReadAllText(page);
-            slow = notebookShown!.Model.Cells.First(cell => cell.Kind == CellKind.Code);
-            originalSource = slow.Source;
-            slow.Source = "import time; time.sleep(10)";
-            NotebookChanged(notebookShown, now: true);
-            BeginHtmlExport(notebookShown, "export sample", page);
+            originalSource = nb.PrepareSlowCellAndExport("export sample", page);
         });
-        test.WaitFor(() => slow is not null && notebookShown!.Run.IsQueued(slow), 10);
-        test.Run(() => InterruptKernel(notebookShown!));
-        test.WaitFor(() => notebookShown!.Run.Queued.Count == 0, 10);
+        test.WaitFor(() => nb.IsFirstCodeCellQueued, 10);
+        test.Run(() => nb.InterruptKernel());
+        test.WaitFor(() => nb.QueuedCount == 0, 10);
         test.Check("notebook html: interrupt cancels export and preserves the page", () =>
-            htmlExecution is null && htmlExport is null && File.ReadAllText(page) == previous);
-        test.Run(() =>
-        {
-            slow!.Source = originalSource;
-            NotebookChanged(notebookShown!, now: true);
-            BeginHtmlExport(notebookShown!, "export sample", page);
-            slow.Source += "\n# changed during export";
-        });
-        test.WaitFor(() => htmlExecution is null, 10);
+            !nb.HtmlExportActive && File.ReadAllText(page) == previous);
+        test.Run(() => nb.RestoreFirstCodeCellAndExport(originalSource, "export sample", page, "\n# changed during export"));
+        test.WaitFor(() => !nb.HtmlExportActive, 10);
         test.Check("notebook html: edits during execution cannot export stale results", () =>
-            htmlExport is null && File.ReadAllText(page) == previous);
-        test.Run(() => slow!.Source = originalSource);
+            !nb.HtmlExportActive && File.ReadAllText(page) == previous);
+        test.Run(() => nb.MutateFirstCodeCell(originalSource));
 
         // Put back as it was, nothing saved
-        test.Run(() =>
-        {
-            notebookShown!.Model.Cells.RemoveAt(notebookShown.Model.Cells.Count - 1);
-            notebookShown.Remake = true;
-            NotebookChanged(notebookShown, now: true);
-        });
-        test.WaitFor(() => !notebookShown!.Changed, 5);
+        test.Run(() => nb.RemoveLastCell(remake: true, notifyNow: true));
+        test.WaitFor(() => !nb.IsChanged, 5);
     }
 
     private static int Occurrences(string text, string what)

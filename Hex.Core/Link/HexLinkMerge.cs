@@ -30,7 +30,8 @@ internal static class HexLinkMerge
 
         // Git's merge-file is the first choice, but a machine without git, or a git that fails, still has to merge region
         // by region, so the same merge is then worked out in Hex.
-        return (HexLinkGit.Why() is null ? ViaGit(basis, ours, theirs, cancel) : null)
+        bool gitAvailable = GitProcess.Enabled && HexHost.NoProcesses("git") is null && GitProcess.Installed;
+        return (gitAvailable ? ViaGit(basis, ours, theirs, cancel) : null)
             ?? InProcess(basis.Text, ours.Text, theirs.Text, ours.Encoding);
     }
 
@@ -72,9 +73,14 @@ internal static class HexLinkMerge
         }
         finally
         {
-            HexLinkGit.TryDelete(mineFile);
-            HexLinkGit.TryDelete(baseFile);
-            HexLinkGit.TryDelete(theirFile);
+            TryDelete(mineFile);
+            TryDelete(baseFile);
+            TryDelete(theirFile);
+        }
+
+        static void TryDelete(string file)
+        {
+            try { if (File.Exists(file)) File.Delete(file); } catch { }
         }
     }
 

@@ -256,6 +256,7 @@ internal sealed partial class HexSettings
             {
                 if (values.TryGetValue("disabled_extensions", out var disabled) && disabled is ListValue off)
                 {
+                    settings.DisabledExtensions.Clear();
                     foreach (IRuntimeValue name in off.Items)
                         if (name is StringValue { Value: { } named }) settings.DisabledExtensions.Add(named);
                 }
@@ -272,6 +273,7 @@ internal sealed partial class HexSettings
             {
                 if (values.TryGetValue("extension_sources", out var sources) && sources is ListValue added)
                 {
+                    settings.ExtensionSources.Clear();
                     foreach (IRuntimeValue source in added.Items)
                         if (source is StringValue { Value.Length: > 0 } named && !settings.ExtensionSources.Contains(named.Value, StringComparer.OrdinalIgnoreCase)) settings.ExtensionSources.Add(named.Value);
                 }
@@ -284,6 +286,7 @@ internal sealed partial class HexSettings
             {
                 if (values.TryGetValue("catalog_extensions", out var installed) && installed is ListValue fromCatalog)
                 {
+                    settings.CatalogExtensions.Clear();
                     foreach (IRuntimeValue name in fromCatalog.Items)
                         if (name is StringValue { Value: { } named }) settings.CatalogExtensions.Add(named);
                 }
@@ -336,14 +339,14 @@ internal sealed partial class HexSettings
     /// A setting's value now, by its row, for a reader with no case of its own for the key (the settings window, MCP's
     /// hex_settings_get). Null for a key that is no row.
     /// </summary>
-    public IRuntimeValue? ValueOf(string key)
-    {
-        if (RowOf(key) is not { } row)
-            return null;
+    public IRuntimeValue? ValueOf(string key) =>
+        RowOf(key) is { } row ? ValueOf(row) : null;
 
+    internal IRuntimeValue? ValueOf(HexSettingRow row)
+    {
         var written = new HIDLObject();
         row.Write(this, written);
-        return written.ToValue().Properties.GetValueOrDefault(key);
+        return written.ToValue().Properties.GetValueOrDefault(row.Key);
     }
 
     /// <summary>

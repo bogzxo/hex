@@ -94,12 +94,12 @@ internal sealed partial class DawnScene
             int n = cycle;
             test.Run(() => Open(n % 2 == 0 ? notebook : text));
             test.Settle(0.25f);
-            test.WaitFor(() => notebookRenders.Count == 0, 15);
+            test.WaitFor(() => (notebooksTests?.PendingRenderCount ?? 0) == 0, 15);
             test.Run(() =>
             {
                 closedDocuments.Add(new WeakReference(document));
                 closedEditors.Add(new WeakReference(document.Editor));
-                if (notebookShown is { } shown) closedNotebooks.Add(new WeakReference(shown));
+                if (notebooksTests?.CurrentNotebook is { } shown) closedNotebooks.Add(new WeakReference(shown));
                 CloseNow();
             });
             test.Settle(0.25f);

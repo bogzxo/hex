@@ -85,21 +85,61 @@ internal static class ProjectCreation
     // a language server is (npm's .cmd shims and all)
     private static (int Exit, string Said) Run(string folder, string[] command, CancellationToken cancel)
     {
+        cancel.ThrowIfCancellationRequested();
         if (command[0] == "dotnet")
             return DotnetCli.Run(folder, command[1..], Patience, cancel).GetAwaiter().GetResult();
 
         ProcessStartInfo info = Horizon.UI.Scripting.LanguageServerProgram.StartInfo(command[0], command[1..]);
         info.WorkingDirectory = folder;
         using Process process = Process.Start(info) ?? throw new InvalidOperationException($"{command[0]} didn't start");
+        using var registration = cancel.UnsafeRegister(static state => Kill((Process)state!), process);
         process.StandardInput.Close();
-        Task<string> output = process.StandardOutput.ReadToEndAsync(cancel), errors = process.StandardError.ReadToEndAsync(cancel);
+        Task<string> output = process.StandardOutput.ReadToEndAsync();
+        Task<string> errors = process.StandardError.ReadToEndAsync();
         if (!process.WaitForExit(Patience))
         {
-            try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+            Kill(process);
+            DrainBounded(output, errors, TimeSpan.FromSeconds(1));
+            cancel.ThrowIfCancellationRequested();
             return (-1, $"{command[0]} took longer than {Patience.TotalMinutes} minutes");
         }
 
-        return (process.ExitCode, output.Result + errors.Result);
+        if (cancel.IsCancellationRequested)
+        {
+            DrainBounded(output, errors, TimeSpan.FromSeconds(1));
+            cancel.ThrowIfCancellationRequested();
+        }
+
+        DrainBounded(output, errors, TimeSpan.FromSeconds(5));
+        string outText = output.IsCompletedSuccessfully ? output.Result : string.Empty;
+        string errText = errors.IsCompletedSuccessfully ? errors.Result : string.Empty;
+        return (process.ExitCode, outText + errText);
+    }
+
+    private static void DrainBounded(Task<string> output, Task<string> errors, TimeSpan timeout)
+    {
+        try { Task.WhenAll(output, errors).Wait(timeout); }
+        catch (AggregateException) { }
+        ObserveFault(output);
+        ObserveFault(errors);
+    }
+
+    private static void ObserveFault(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            _ = task.Exception;
+            return;
+        }
+
+        _ = task.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private static void Kill(Process process)
+    {
+        try { process.Kill(entireProcessTree: true); }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
     }
 
     // The last thing a tool said, which is usually the error and not the banner

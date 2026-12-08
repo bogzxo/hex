@@ -1,6 +1,7 @@
 ﻿using System.Diagnostics;
 using System.Numerics;
 
+using Hex.Core.Modules;
 using Hex.Shell;
 
 using Horizon.Core.Threading;
@@ -25,7 +26,7 @@ internal sealed partial class DawnScene : IDocuments, IWorkspace, INotices, IWor
     private HexTerminalFiles terminalFiles = null!;
     private HexExtensions extensions = null!;
     private HexRunning running = null!;
-    private HexDesigner designer = null!;
+    private IHexDesignerService? designer;
     private HexCodeEditing codeEditing = null!;
     private HexExplorer explorer = null!;
     private HexGit git = null!;
@@ -99,6 +100,7 @@ internal sealed partial class DawnScene : IDocuments, IWorkspace, INotices, IWor
     }
 
     HexDocument? IDocuments.Find(string path) => OpenDocument(path);
+    bool IDocuments.HasChanges(HexDocument of) => HasChanges(of);
 
     /// <summary>The document open in Hex for a file, null if it isn't open.</summary>
     private HexDocument? OpenDocument(string path) =>
@@ -469,6 +471,13 @@ internal sealed partial class DawnScene : IDocuments, IWorkspace, INotices, IWor
 
     /* The editor's window */
 
+    Hex.Shell.HexFace IEditorWindow.Face => Face;
+    HexSurfaceContext IEditorWindow.SurfaceContext => SurfaceContext;
+    bool IEditorWindow.InDawn => InDawn;
+    bool IEditorWindow.InDawnDesigner => InDawnDesigner;
+    bool IEditorWindow.InDawnCode => InDawnCode;
+    bool IEditorWindow.InDawnPicture => InDawnPicture;
+    bool IEditorWindow.InDawnNotebook => InDawnNotebook;
     UILayout IEditorWindow.Layout => layout;
     UIModule IEditorWindow.Chrome => chrome;
     UICompositor IEditorWindow.Compositor => compositor;
@@ -517,11 +526,10 @@ internal sealed partial class DawnScene : IDocuments, IWorkspace, INotices, IWor
 
     void IEditorWindow.AddCodeMenu(Menu menu)
     {
-        if (!HexAi.Off)
-        {
+        if (HexModules.IsEnabled(HexModuleId.LocalAi))
             AddAiEditMenu(menu);
+        if (HexModules.IsEnabled(HexModuleId.Agentic))
             AddAgentMenu(menu);
-        }
         AddConflictMenu(menu);
         AddLinkTalkMenu(menu);
         menu.Add(Said("context.run_file"), running.RunCode, "F5", "play").IsVisible = () => document.IsText;

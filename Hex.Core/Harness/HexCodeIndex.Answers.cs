@@ -8,7 +8,7 @@ internal sealed partial class HexCodeIndex
     // The most answers kept
     private const int MOST_KEPT = 64;
 
-    private readonly Dictionary<string, (long Generation, HexAnswer Answer)> kept = [];
+    private readonly Dictionary<string, (long Generation, HexAnswer Answer, (string Path, long Length, long Written)? Unindexed)> kept = [];
     private readonly Queue<string> keptOrder = new();
     private readonly Lock keeping = new();
 
@@ -18,25 +18,34 @@ internal sealed partial class HexCodeIndex
     /// An answer to a query, the kept one when the same was asked of the same generation, made fresh otherwise, and
     /// counted in the stats either way. <paramref name="asked"/> is everything that makes it different from another.
     /// </summary>
-    public HexAnswer Ask(string tool, string asked, Func<HexIndexSnapshot, HexAnswer> make)
+    public HexAnswer Ask(string tool, string asked, Func<HexIndexSnapshot, HexAnswer> make) =>
+        AskStamped(tool, asked, index => (make(index), null));
+
+    private HexAnswer AskStamped(string tool, string asked, Func<HexIndexSnapshot, (HexAnswer Answer, (string Path, long Length, long Written)? Unindexed)> make)
     {
         HexIndexSnapshot now = Current();
         if (Scope is not null || HexLinkAllowed.RemoteFileAllowed.Value is not null)
         {
-            HexAnswer restricted = make(VisibleSnapshot(now));
+            HexAnswer restricted = make(VisibleSnapshot(now)).Answer;
             return restricted.Failed ? restricted : restricted with { Text = restricted.Text + $"(index generation {now.Generation})\n" };
         }
         string key = $"{tool}\n{asked}";
         lock (keeping)
         {
-            if (kept.TryGetValue(key, out var was) && (was.Generation == now.Generation || StillSo(was.Answer, now)))
+            if (kept.TryGetValue(key, out var was))
             {
-                Stats.Count(tool, was.Answer.Text.Length, was.Answer.Plain, kept: true);
-                return was.Answer;
+                bool valid = was.Unindexed is { } unindexed
+                    ? now.File(unindexed.Path) is null && UnindexedStillSo(unindexed)
+                    : was.Generation == now.Generation || StillSo(was.Answer, now);
+                if (valid)
+                {
+                    Stats.Count(tool, was.Answer.Text.Length, was.Answer.Plain, kept: true);
+                    return was.Answer;
+                }
             }
         }
 
-        HexAnswer made = make(now);
+        var (made, stamp) = make(now);
         if (!made.Failed)
             made = made with { Text = made.Text + $"(index generation {now.Generation})\n" };
 
@@ -44,7 +53,7 @@ internal sealed partial class HexCodeIndex
         {
             if (!kept.ContainsKey(key))
                 keptOrder.Enqueue(key);
-            kept[key] = (now.Generation, made);
+            kept[key] = (now.Generation, made, stamp);
             while (keptOrder.Count > MOST_KEPT)
                 kept.Remove(keptOrder.Dequeue());
         }
@@ -66,10 +75,28 @@ internal sealed partial class HexCodeIndex
 
     /// <summary>
     /// Whether an answer made from some files alone still holds at a later generation, every one of them there as it was
-    /// (the same length and time). Edits to other files moved the generation and changed nothing it said.
+    /// (the same length, time, and server-symbol state). Edits to other files moved the generation and changed nothing it said.
     /// </summary>
     private static bool StillSo(HexAnswer answer, HexIndexSnapshot now) =>
-        answer.From is { Length: > 0 } from && from.All(file => now.File(file.Path) is { } there && there.Length == file.Length && there.Written == file.Written);
+        answer.From is { Length: > 0 } from && from.All(file =>
+            now.File(file.Path) is { } there
+            && there.Length == file.Length
+            && there.Written == file.Written
+            && there.FromServer == file.FromServer
+            && ReferenceEquals(there.Symbols, file.Symbols));
+
+    private static bool UnindexedStillSo((string Path, long Length, long Written) file)
+    {
+        try
+        {
+            var info = new FileInfo(file.Path);
+            return info.Exists && info.Length == file.Length && info.LastWriteTimeUtc.Ticks == file.Written;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>A path an agent gave, matched against the index, whole, inside a folder of the workspace, or by its end.</summary>
     public static HexIndexedFile? FileOf(HexIndexSnapshot index, string asked)

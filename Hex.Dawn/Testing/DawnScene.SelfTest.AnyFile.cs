@@ -42,11 +42,11 @@ internal sealed partial class DawnScene
         test.Run(() => SwitchView(HexView.Markdown));
         test.Settle(0.3f);
         test.Check("any file: the preview draws it as it reads", () =>
-            MarkdownShown && Descendants(markdownWritten).OfType<Horizon.UI.Components.Label>().Any(label => label.Markdown && label.Text.Contains("# Notes")));
+            MarkdownShown && notebooksTests?.MarkdownWritten is { } md1 && Descendants(md1).OfType<Horizon.UI.Components.Label>().Any(label => label.Markdown && label.Text.Contains("# Notes")));
         test.Run(() => code.Document.Insert("\n- a new line\n"));
         test.Settle(1.5f);
         test.Check("any file: and follows it as it is typed", () =>
-            MarkdownShown && Descendants(markdownWritten).OfType<Horizon.UI.Components.Label>().Any(label => label.Text.Contains("- a new line")));
+            MarkdownShown && notebooksTests?.MarkdownWritten is { } md2 && Descendants(md2).OfType<Horizon.UI.Components.Label>().Any(label => label.Text.Contains("- a new line")));
         test.Run(() => SwitchView(HexView.Code));
 
         test.Run(() => Open(json));
@@ -64,7 +64,7 @@ internal sealed partial class DawnScene
         test.Run(() =>
         {
             File.WriteAllText(layoutFile, STAND_IN_LAYOUT);
-            designer = extensions.All.FirstOrDefault(extension => extension.Native == HexDesignerKind.ID);
+            designer = extensions.All.FirstOrDefault(extension => extension.Native == HexDesignerDefaults.KIND_ID);
         });
         test.Check("any file: the designer is a built-in extension, on", () => designer is { BuiltIn: true, Enabled: true, Failed: null } && DesignerOn);
         test.Run(() =>

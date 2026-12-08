@@ -24,8 +24,14 @@ internal sealed partial class DawnScene
         foreach (HexRunChoice choice in tasks.RunChoices())
         {
             HexRunChoice picked = choice;
-            string icon = choice.Task is not null ? "tasklist" : choice.Project is not null ? "project" : "file";
+            bool isHorizonPreview = choice.Target?.Kind == HexRunTarget.HORIZON_PREVIEW;
+            string icon = isHorizonPreview ? "device-camera-video"
+                : choice.Task is not null ? "tasklist"
+                : choice.Project is not null ? "project"
+                : "file";
             MenuItem item = targets.Add($"{choice.Label}   {choice.Detail}", () => ChooseRunTarget(picked), icon: icon);
+            if (isHorizonPreview)
+                item.Tone = UITone.Success;
             item.IsChecked = () => picked.Target is { } target ? target.Same(Context.Workspace.RunTarget) : Context.Workspace.RunTarget is null;
         }
 
@@ -53,7 +59,7 @@ internal sealed partial class DawnScene
     /// </summary>
     private void ShowRunTarget()
     {
-        bool tools = LayoutTools;
+        bool tools = LayoutShown;
         var play = layout.Get<Button>("play_button");
         HexRunChoice? chosen = tools ? null : tasks.ChosenRun();
         play.Label = chosen?.Label ?? Said(tools ? "toolbar.play" : "toolbar.run");
@@ -121,6 +127,13 @@ internal sealed partial class DawnScene
             }
 
             tasks.Run(task);
+            return true;
+        }
+
+        if (chosen.Target?.Kind == HexRunTarget.HORIZON_PREVIEW && chosen.Project is { } previewProject)
+        {
+            horizonPreview?.OpenPreviewTab(activate: true);
+            horizonPreview?.PlayInPreview(debug, previewProject);
             return true;
         }
 

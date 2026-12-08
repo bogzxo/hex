@@ -52,7 +52,7 @@ public sealed partial class LocalAiWindowTextTests : IDisposable
     public void Every_text_key_the_local_ai_window_uses_is_in_en_gb()
     {
         Dictionary<string, HashSet<string>> sections = Sections();
-        string[] files = Directory.GetFiles(Path.Combine(HexRoot, "Hex.Dawn", "LocalAi"), "*.cs", SearchOption.AllDirectories);
+        string[] files = Directory.GetFiles(Path.Combine(HexRoot, "Hex.Modules", "Hex.Module.LocalAi"), "LocalAiController*.cs", SearchOption.AllDirectories);
         Assert.NotEmpty(files);
         var missing = new List<string>();
         foreach (string file in files)

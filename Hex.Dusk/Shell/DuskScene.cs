@@ -72,6 +72,7 @@ internal sealed partial class DuskScene : Scene
         shared = new Hex.Core.HexSettings(settingsPath, Path.Combine(beside, Hex.Core.HexSettings.FILE));
         var early = new TerminalSettings(settingsPath);
         compositor = AddComponent(new UICompositor(camera, SKIN_DIRECTORY, SKIN_FILE, ThemeOrUsual(early.Theme)));
+        compositor.SkinChanged += _ => ApplyTheme();
 
         // The field of light the bars' glass sits over, under everything of Dusk's, see DuskScene.Materials
         BuildGlow();
@@ -180,18 +181,6 @@ internal sealed partial class DuskScene : Scene
         host.Raise("on_start");
     }
 
-    // The skin the terminals' colours were last taken from, the compositor swaps its skin a tick after it is asked to
-    private Horizon.UI.Skinning.UISkin? themedFor;
-
-    private void UpdateTheme()
-    {
-        if (compositor.Skin is { } skin && !ReferenceEquals(skin, themedFor))
-        {
-            themedFor = skin;
-            ApplyTheme();
-        }
-    }
-
     /// <summary>What a change of the settings means for Dusk's own window, its scale and its theme.</summary>
     private void SettingsChanged()
     {
@@ -256,7 +245,6 @@ internal sealed partial class DuskScene : Scene
         ollamaModels?.Update(SettingsPage);
         UpdateBackdropArrange();
         UpdateEffects();
-        UpdateTheme();
         if (options.SelfTest || Engine.WindowManager.IsFocused || keysDown.Count > 0)
             UpdateKeys();
         UpdateQuake();
@@ -291,10 +279,15 @@ internal sealed partial class DuskScene : Scene
 
     protected override void DisposeOther()
     {
+        SaveSession();
         DisposeWorkActivity();
-        editorSettingsFollow?.Dispose();
+        DisposeModes();
+        UnregisterQuakeHotKey();
+        CancelPendingBackdrop();
+        DisposeEditorSettings();
         DisposeAppearance();
         instance?.Dispose();
+        instance = null;
         host.Dispose();
         panel.Dispose();
         base.DisposeOther();

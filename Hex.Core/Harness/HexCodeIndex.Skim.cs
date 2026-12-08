@@ -40,7 +40,8 @@ internal sealed partial class HexCodeIndex
                 said.Line(why);
 
             long plain = 0;
-            foreach (HexIndexedFile file in files.Distinct())
+            List<HexIndexedFile> unique = files.Count <= 1 ? files : [.. files.Distinct()];
+            foreach (HexIndexedFile file in unique)
             {
                 plain += file.Length + 7L * file.LineCount;
                 said.Line($"{file.Relative}  {file.LineCount} lines, {Kilobytes(file.Length)}, {file.Language}{(file.FromServer ? ", symbols from its language server" : string.Empty)}");
@@ -64,7 +65,7 @@ internal sealed partial class HexCodeIndex
 
             // Files named one by one are all it took in, a glob or one that wasn't found could match a file made since
             bool named = missing.Count == 0 && !paths.Contains('*') && !paths.Contains('?');
-            return new HexAnswer(said.Finish("skim fewer files at once or lower depth"), plain) { From = named ? [.. files.Distinct()] : null };
+            return new HexAnswer(said.Finish("skim fewer files at once or lower depth"), plain) { From = named ? [.. unique] : null };
         });
 
     private static string Kilobytes(long length) => length < 1024 ? $"{length} bytes" : $"{length / 1024.0:0.#} KB";
@@ -108,9 +109,18 @@ internal sealed partial class HexCodeIndex
                     .OrderByDescending(group => group.Count()).Take(4).Select(group => $"{group.Key} {group.Count()}"));
 
                 // The types declared in the folder itself (or below it at the last level), the biggest files' first
-                string[] types = [.. own.OrderByDescending(file => file.Length).SelectMany(file => file.Symbols.Where(symbol => symbol.IsType && symbol.Depth <= 1).Select(symbol => symbol.Name)).Distinct().Take(8)];
-                int moreTypes = own.SelectMany(file => file.Symbols.Where(symbol => symbol.IsType && symbol.Depth <= 1).Select(symbol => symbol.Name)).Distinct().Count() - types.Length;
-                said.Line($"{new string(' ', level * 2)}{name}/ {all.Count} files ({languages}){(types.Length > 0 ? "  " + string.Join(" ", types) + (moreTypes > 0 ? $" +{moreTypes}" : string.Empty) : string.Empty)}");
+                var seenTypes = new HashSet<string>(StringComparer.Ordinal);
+                var types = new List<string>(8);
+                foreach (HexIndexedFile file in own.OrderByDescending(file => file.Length))
+                {
+                    foreach (HexSymbol symbol in file.Symbols)
+                    {
+                        if (symbol.IsType && symbol.Depth <= 1 && seenTypes.Add(symbol.Name) && types.Count < 8)
+                            types.Add(symbol.Name);
+                    }
+                }
+                int moreTypes = seenTypes.Count - types.Count;
+                said.Line($"{new string(' ', level * 2)}{name}/ {all.Count} files ({languages}){(types.Count > 0 ? "  " + string.Join(" ", types) + (moreTypes > 0 ? $" +{moreTypes}" : string.Empty) : string.Empty)}");
             }
 
             // The plain way is a find over it all, a path a line, and a look in each folder for what's there
@@ -129,7 +139,7 @@ internal sealed partial class HexCodeIndex
             List<(HexIndexedFile File, int Score)> found = FindFiles(index, query);
             string? root = under?.Trim().Replace('\\', '/').TrimStart('.', '/');
             if (root is { Length: > 0 })
-                found = [.. found.Where(each => each.File.Relative.Replace('\\', '/').StartsWith(root, StringComparison.OrdinalIgnoreCase))];
+                found = [.. found.Where(each => each.File.Relative.StartsWith(root, StringComparison.OrdinalIgnoreCase))];
             string within = root is { Length: > 0 } ? $" under {root}" : string.Empty;
             var said = new HexBudget(budget);
             said.Line(found.Count == 0 ? $"No file's name or path{within} has {query}." : $"{found.Count} files{within} fit {query}, best first.");

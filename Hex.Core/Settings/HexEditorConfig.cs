@@ -25,6 +25,76 @@ internal static class HexEditorConfig
 
     // The most folders it goes up, past any project there is
     private const int MOST_FOLDERS = 32;
+    private const int MAX_CACHED_FILES = 128;
+    private const int MAX_CACHED_REGEXES = 256;
+
+    private sealed record CachedFile(DateTime LastWriteUtc, long Length, bool Root, List<(string Glob, Dictionary<string, string> Pairs)> Sections);
+
+    private static readonly LruCache<string, CachedFile> fileCache = new(MAX_CACHED_FILES,
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+    private static readonly LruCache<string, Regex?> regexCache = new(MAX_CACHED_REGEXES, StringComparer.Ordinal);
+
+    private sealed class LruCache<TKey, TValue>(int capacity, IEqualityComparer<TKey> comparer) where TKey : notnull
+    {
+        private readonly object gate = new();
+        private readonly Dictionary<TKey, LinkedListNode<(TKey Key, TValue Value)>> map = new(comparer);
+        private readonly LinkedList<(TKey Key, TValue Value)> order = new();
+
+        public bool TryGet(TKey key, out TValue value)
+        {
+            lock (gate)
+            {
+                if (map.TryGetValue(key, out var node))
+                {
+                    order.Remove(node);
+                    order.AddFirst(node);
+                    value = node.Value.Value;
+                    return true;
+                }
+            }
+            value = default!;
+            return false;
+        }
+
+        public void Put(TKey key, TValue value)
+        {
+            lock (gate)
+            {
+                if (map.TryGetValue(key, out var existing))
+                {
+                    order.Remove(existing);
+                    existing.Value = (key, value);
+                    order.AddFirst(existing);
+                    return;
+                }
+
+                if (map.Count >= capacity && order.Last is { } oldest)
+                {
+                    order.RemoveLast();
+                    map.Remove(oldest.Value.Key);
+                }
+
+                var node = new LinkedListNode<(TKey, TValue)>((key, value));
+                order.AddFirst(node);
+                map[key] = node;
+            }
+        }
+
+        public void Clear()
+        {
+            lock (gate)
+            {
+                map.Clear();
+                order.Clear();
+            }
+        }
+    }
+
+    internal static void ClearCache()
+    {
+        fileCache.Clear();
+        regexCache.Clear();
+    }
 
     /// <summary>What applies to a file, everything null for a file no .editorconfig says anything about.</summary>
     public static HexEditorConfigValues For(string path)
@@ -45,20 +115,9 @@ internal static class HexEditorConfig
         for (string? folder = Path.GetDirectoryName(full); !string.IsNullOrEmpty(folder) && up < MOST_FOLDERS; folder = Path.GetDirectoryName(folder), up++)
         {
             string file = Path.Combine(folder, FILE);
-            if (!File.Exists(file))
+            if (!TryLoadFile(file, out bool root, out var sections))
                 continue;
 
-            string text;
-            try
-            {
-                text = File.ReadAllText(file);
-            }
-            catch (Exception)
-            {
-                continue;
-            }
-
-            var (root, sections) = Parse(text);
             found.Add((folder, sections));
             if (root)
                 break;
@@ -80,6 +139,52 @@ internal static class HexEditorConfig
         }
 
         return Values(pairs);
+    }
+
+    private static bool TryLoadFile(string file, out bool root, out List<(string Glob, Dictionary<string, string> Pairs)> sections)
+    {
+        FileInfo info;
+        try
+        {
+            info = new FileInfo(file);
+            if (!info.Exists)
+            {
+                root = false;
+                sections = [];
+                return false;
+            }
+        }
+        catch (Exception)
+        {
+            root = false;
+            sections = [];
+            return false;
+        }
+
+        DateTime stamp = info.LastWriteTimeUtc;
+        long length = info.Length;
+        if (fileCache.TryGet(file, out CachedFile? cached) && cached.LastWriteUtc == stamp && cached.Length == length)
+        {
+            root = cached.Root;
+            sections = cached.Sections;
+            return true;
+        }
+
+        string text;
+        try
+        {
+            text = File.ReadAllText(file);
+        }
+        catch (Exception)
+        {
+            root = false;
+            sections = [];
+            return false;
+        }
+
+        (root, sections) = Parse(text);
+        fileCache.Put(file, new CachedFile(stamp, length, root, sections));
+        return true;
     }
 
     /// <summary>The values out of the pairs that apply, an indent_size of tab going by tab_width and each standing in for the other.</summary>
@@ -175,22 +280,28 @@ internal static class HexEditorConfig
 
         // With no slash it's the name wherever it is, with one it's from the file's folder
         string pattern = glob.Contains('/') ? glob.TrimStart('/') : "**/" + glob;
-        try
+        if (!regexCache.TryGet(pattern, out Regex? compiled))
         {
-            // Windows doesn't mind the case of a name, so neither does a glob there
-            var options = RegexOptions.CultureInvariant | (OperatingSystem.IsWindows() ? RegexOptions.IgnoreCase : RegexOptions.None);
-            return Regex.IsMatch(relative, "^" + ToRegex(pattern) + "$", options);
+            try
+            {
+                // Windows doesn't mind the case of a name, so neither does a glob there
+                var options = RegexOptions.CultureInvariant | (OperatingSystem.IsWindows() ? RegexOptions.IgnoreCase : RegexOptions.None);
+                compiled = new Regex("^" + ToRegex(pattern) + "$", options);
+            }
+            catch (ArgumentException)
+            {
+                compiled = null;
+            }
+            regexCache.Put(pattern, compiled);
         }
-        catch (ArgumentException)
-        {
-            return false;
-        }
+
+        return compiled is not null && compiled.IsMatch(relative);
     }
 
     // A glob as a regular expression, * anything but a slash, ** anything, ? one character, {a,b} either, [abc] one of them
     private static string ToRegex(string glob)
     {
-        var regex = new StringBuilder();
+        var regex = new StringBuilder(glob.Length * 2);
         int braces = 0;
         for (int i = 0; i < glob.Length; i++)
         {
@@ -241,15 +352,60 @@ internal static class HexEditorConfig
                     break;
                 case '\\' when i + 1 < glob.Length:
                     i++;
-                    regex.Append(Regex.Escape(glob[i].ToString()));
+                    AppendEscaped(regex, glob[i]);
                     break;
                 default:
-                    regex.Append(Regex.Escape(c.ToString()));
+                    AppendEscaped(regex, c);
                     break;
             }
         }
 
         // A brace left open is a brace and nothing more
         return braces == 0 ? regex.ToString() : Regex.Escape(glob);
+    }
+
+    private static void AppendEscaped(StringBuilder regex, char c)
+    {
+        switch (c)
+        {
+            case '\\':
+            case '*':
+            case '+':
+            case '?':
+            case '|':
+            case '{':
+            case '}':
+            case '[':
+            case ']':
+            case '(':
+            case ')':
+            case '^':
+            case '$':
+            case '.':
+            case '#':
+                regex.Append('\\').Append(c);
+                break;
+            case ' ':
+                regex.Append(@"\ ");
+                break;
+            case '\t':
+                regex.Append(@"\t");
+                break;
+            case '\n':
+                regex.Append(@"\n");
+                break;
+            case '\r':
+                regex.Append(@"\r");
+                break;
+            case '\f':
+                regex.Append(@"\f");
+                break;
+            default:
+                if (char.IsWhiteSpace(c))
+                    regex.Append('\\').Append(c);
+                else
+                    regex.Append(c);
+                break;
+        }
     }
 }

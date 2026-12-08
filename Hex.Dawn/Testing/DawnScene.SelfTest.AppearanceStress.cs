@@ -9,6 +9,67 @@ internal sealed partial class DawnScene
     private const string APPEARANCE_STRESS_SUITE = "appearance-stress";
     private bool? appearanceStressContrast;
 
+    private void TestAppearanceSaveBurst(HexPointerScript test)
+    {
+        string path = Path.Combine(testFolder, "appearance-stress-settings.hor");
+        HexSettings? before = null;
+        string? beforePath = null;
+        bool beforeDeferred = false, beforeWatching = false, hitRetry = false;
+        FileStream? held = null;
+
+        bool LatestOnDisk()
+        {
+            if (!File.Exists(path) || SettingsBeingKept || settings.Theme != HexLooks.VISUAL_STUDIO_THEME || settings.Material != "solid")
+                return false;
+            var saved = new HexSettings(path);
+            return saved.Theme == settings.Theme && saved.Material == settings.Material;
+        }
+
+        test.Run(() =>
+        {
+            FlushZoomSettings();
+            before = settings;
+            beforePath = settingsFile;
+            beforeDeferred = settingsSaveDeferred;
+            beforeWatching = settingsWatched is not null;
+
+            settings = new HexSettings(path);
+            if (settings.Save() is { } problem)
+                throw new IOException(problem);
+            settingsFile = path;
+            WatchSettingsFile();
+            settingsSaveDeferred = true;
+
+            // Readers with an older sharing mode can veto an atomic replace. Hold one across the initial save attempt.
+            held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            for (int choice = 0; choice < 20; choice++)
+                PickLook(choice % 2 == 0 ? HexLooks.WindowsAero : HexLooks.VisualStudio);
+        });
+        test.WaitFor(() => settingsWriteWarned && zoomSettingsPending == settings, 5.0f);
+        test.Run(() =>
+        {
+            hitRetry = settingsWriteWarned && zoomSettingsPending == settings;
+            held?.Dispose();
+        });
+        test.WaitFor(LatestOnDisk, 8.0f);
+        test.Check("appearance-stress: twenty rapid look changes survive a blocked save and keep the last look on disk", () =>
+            hitRetry && LatestOnDisk());
+
+        test.Run(() =>
+        {
+            held?.Dispose();
+            FlushZoomSettings();
+            StopWatchingSettings();
+            HexSettings changed = settings;
+            settings = before ?? settings;
+            settingsFile = beforePath;
+            settingsSaveDeferred = beforeDeferred;
+            if (beforeWatching)
+                WatchSettingsFile();
+            ApplyReadSettings(changed);
+        });
+    }
+
     private void TestAppearanceStress(HexPointerScript test)
     {
         if (!OperatingSystem.IsWindows())
@@ -68,6 +129,8 @@ internal sealed partial class DawnScene
             && (Appearance.Material != "acrylic" || (WindowsBackdrop.State == WindowsBackdrop.Status.Active && frame.Fallback == 0.0f))
             && WindowsBackdrop.AcrylicTint is { } tint && compositor.Skin is { } skin
             && MathF.Abs(tint.X - skin.FieldColor.X) < 0.01f && MathF.Abs(tint.Z - skin.FieldColor.Z) < 0.01f);
+
+        TestAppearanceSaveBurst(test);
 
         test.Run(() =>
         {

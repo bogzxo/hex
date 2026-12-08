@@ -63,6 +63,28 @@ internal sealed partial class DawnScene
     // How far the title stays from the first of the buttons after it
     private const float TITLE_GAP = 6.0f;
 
+    /// <summary>True when <paramref name="sibling"/> is a positioned header control beside the sidebar title rather than a full-width background overlay such as <see cref="SidebarDragHandle"/>.</summary>
+    internal static bool IsTreeTitleSibling(UIComponent sibling, Label title) =>
+        sibling != title
+        && sibling.Visible
+        && sibling is not SidebarDragHandle
+        && sibling.Fill is not (UIFill.Both or UIFill.Horizontal)
+        && sibling.Bounds.Width > 0.0f;
+
+    /// <summary>Measures the horizontal room left in <paramref name="head"/> for <paramref name="title"/> before the first right-side header control.</summary>
+    internal static float MeasureTreeTitleRoom(Label title, UIComponent head)
+    {
+        float right = head.Bounds.Max.X;
+        IReadOnlyList<UIComponent> beside = head.Children;
+        for (int i = 0; i < beside.Count; i++)
+        {
+            if (IsTreeTitleSibling(beside[i], title))
+                right = MathF.Min(right, beside[i].Bounds.Min.X);
+        }
+
+        return MathF.Floor(right - title.Bounds.Min.X - TITLE_GAP);
+    }
+
     /// <summary>Every tick, the side bar's title cut short with dots when the buttons at the end of its row leave it too little room.</summary>
     private void FitTreeTitle(float dt)
     {
@@ -76,15 +98,7 @@ internal sealed partial class DawnScene
             treeTitleRoom = float.NaN;
         }
 
-        float right = head.Bounds.Max.X;
-        IReadOnlyList<UIComponent> beside = head.Children;
-        for (int i = 0; i < beside.Count; i++)
-        {
-            if (beside[i] != treeTitle && beside[i].Visible)
-                right = MathF.Min(right, beside[i].Bounds.Min.X);
-        }
-
-        float room = MathF.Floor(right - treeTitle.Bounds.Min.X - TITLE_GAP);
+        float room = MeasureTreeTitleRoom(treeTitle, head);
         if (room == treeTitleRoom)
             return;
 

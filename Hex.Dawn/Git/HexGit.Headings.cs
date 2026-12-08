@@ -97,12 +97,12 @@ internal sealed partial class HexGit
     {
         MakeActive(repository);
         var menu = new Menu("git_repository");
-        menu.Add(context.Strings.Said("git.commit_button"), () => AskCommit(repository), icon: "git-commit");
+        menu.Add(context.Strings.Said("git.commit_button"), () => AskCommit(repository), icon: "git-commit", tone: UITone.Accent);
         menu.AddSeparator();
-        menu.Add(context.Strings.Said("git.fetch"), () => Remote(repository, RemoteWork.Fetch), icon: "cloud-download");
-        menu.Add(context.Strings.Said("git.pull"), () => Remote(repository, RemoteWork.Pull), icon: "arrow-down");
-        menu.Add(context.Strings.Said("git.push"), () => Remote(repository, RemoteWork.Push), icon: "arrow-up");
-        menu.Add(context.Strings.Said("git.sync"), () => SyncRepository(repository), icon: "sync");
+        menu.Add(context.Strings.Said("git.fetch"), () => Remote(repository, RemoteWork.Fetch), icon: "cloud-download", tone: UITone.Info);
+        menu.Add(context.Strings.Said("git.pull"), () => Remote(repository, RemoteWork.Pull), icon: "arrow-down", tone: UITone.Info);
+        menu.Add(context.Strings.Said("git.push"), () => Remote(repository, RemoteWork.Push), icon: "arrow-up", tone: UITone.Success);
+        menu.Add(context.Strings.Said("git.sync"), () => SyncRepository(repository), icon: "sync", tone: UITone.Info);
         menu.AddSeparator();
         menu.Add(context.Strings.Said("git.branches_command"), () => BranchesOf(repository), icon: "git-branch");
         menu.Add(context.Strings.Said("git_stash.stash"), () => AskStash(repository, includeUntracked: false), icon: "git-stash");

@@ -19,14 +19,23 @@ internal sealed partial class DotnetProjects
     {
         project = Path.GetFullPath(project);
         DotnetEvaluation before = await Evaluate(project, cancel);
-        var (original, encoding) = ReadProject(project);
+        var (original, encoding, expectedBytes) = ReadProject(project);
 
         string text = original;
         foreach (string file in files)
             text = Change(text, before, file, buildAction, copyToOutput);
 
         bool written = text != original;
-        DotnetEvaluation after = written ? await Write(project, text, encoding, cancel) : before;
+        DotnetEvaluation after;
+        if (written)
+        {
+            after = await Write(project, text, encoding, expectedBytes, cancel);
+            expectedBytes = BytesOf(text, encoding);
+        }
+        else
+        {
+            after = before;
+        }
         List<string> wrong = [.. files.Where(file => !Took(after, file, buildAction, copyToOutput))];
 
         // What didn't take goes at the end of the project, after whatever won over it
@@ -41,7 +50,8 @@ internal sealed partial class DotnetProjects
 
             if (again != text)
             {
-                after = await Write(project, again, encoding, cancel);
+                after = await Write(project, again, encoding, expectedBytes, cancel);
+                expectedBytes = BytesOf(again, encoding);
                 written = true;
                 wrong = [.. files.Where(file => !Took(after, file, buildAction, copyToOutput))];
             }
@@ -50,7 +60,7 @@ internal sealed partial class DotnetProjects
         // Nothing took at all (an import after the project has the last word), the project goes back to how it was
         if (written && wrong.Count == files.Count)
         {
-            after = await Write(project, original, encoding, cancel);
+            after = await Write(project, original, encoding, expectedBytes, cancel);
             written = false;
         }
 
@@ -102,16 +112,23 @@ internal sealed partial class DotnetProjects
         Path.GetRelativePath(Path.GetDirectoryName(Path.GetFullPath(project))!, Path.GetFullPath(file)).Replace('/', '\\');
 
     // The project's text, and the encoding it was in, with or without the BOM it had
-    private static (string Text, Encoding Encoding) ReadProject(string project)
+    private static (string Text, Encoding Encoding, byte[] Bytes) ReadProject(string project)
     {
         byte[] bytes = File.ReadAllBytes(project);
         bool bom = bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF;
-        return (new UTF8Encoding(false).GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0)), new UTF8Encoding(bom));
+        return (new UTF8Encoding(false).GetString(bytes, bom ? 3 : 0, bytes.Length - (bom ? 3 : 0)), new UTF8Encoding(bom), bytes);
     }
 
+    private static byte[] BytesOf(string text, Encoding encoding) =>
+        [.. encoding.GetPreamble(), .. encoding.GetBytes(text)];
+
     // The project written back as it was read, and evaluated again
-    private async Task<DotnetEvaluation> Write(string project, string text, Encoding encoding, CancellationToken cancel)
+    private async Task<DotnetEvaluation> Write(string project, string text, Encoding encoding, byte[] expectedBytes, CancellationToken cancel)
     {
+        cancel.ThrowIfCancellationRequested();
+        if (!File.ReadAllBytes(project).SequenceEqual(expectedBytes))
+            throw new IOException("The project changed on disk while its settings were being updated.");
+
         await File.WriteAllTextAsync(project, text, encoding, cancel);
         Forget(project);
         return await Evaluate(project, cancel);

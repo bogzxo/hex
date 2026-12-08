@@ -103,6 +103,7 @@ internal sealed partial class DuskScene
     /// <summary>Every tick, sparks off the cursor as it moves along a prompt, and a burst for a long command that went well.</summary>
     private void UpdateEffects()
     {
+        WriteAeroIntensity();
         if (OperatingSystem.IsMacOS() && !options.SelfTest)
             ApplyInWindowMenu();
 
@@ -148,7 +149,7 @@ internal sealed partial class DuskScene
 
     private void DisposeAppearance()
     {
+        WriteAeroIntensity(force: true);
         look.Dispose();
-        compositor.DisposePaletteSkins();
     }
 }

@@ -13,14 +13,23 @@ namespace Hex.Shell;
 /// </summary>
 public static class HexModes
 {
+    private static readonly Lock stateLock = new();
     private static Func<HexMode, string?, Scene>? make;
     private static readonly Dictionary<HexMode, Scene> made = [];
+    private static HexMode current;
 
     /// <summary>Which mode is on screen.</summary>
-    public static HexMode Current { get; private set; }
+    public static HexMode Current
+    {
+        get { lock (stateLock) return current; }
+        private set { lock (stateLock) current = value; }
+    }
 
     /// <summary>Whether both modes live in the one window, which is what makes their scenes persistent.</summary>
-    public static bool Together => make is not null;
+    public static bool Together
+    {
+        get { lock (stateLock) return make is not null; }
+    }
 
     /// <summary>
     /// The interface size of the modes while they share the window, whichever set it last, null until one has. Each takes
@@ -33,6 +42,12 @@ public static class HexModes
     /// to null) by the editor in its OnReturned.
     /// </summary>
     public static HexFace? FaceWanted { get; set; }
+
+    /// <summary>
+    /// The face the window just left when swapping between Dawn/Agentic and Dusk, so the destination scene's mode-switch
+    /// pill glides smoothly from that face's button to its own active button instead of snapping.
+    /// </summary>
+    public static HexFace? FaceLeft { get; set; }
 
     /// <summary>
     /// How a swap goes, the old mode's last frame laid over the new one and faded out (see Horizon's CrossfadeTransition),
@@ -52,15 +67,40 @@ public static class HexModes
     /// </summary>
     public static void Warm(HexMode mode, string? folder = null)
     {
-        if (make is null || made.ContainsKey(mode) || GameEngine.Instance?.SceneManager is not { } scenes)
+        Func<HexMode, string?, Scene>? factory;
+        lock (stateLock)
+        {
+            if (make is null || made.ContainsKey(mode))
+                return;
+            factory = make;
+        }
+
+        if (GameEngine.Instance?.SceneManager is not { } scenes)
             return;
 
-        Scene scene = made[mode] = make(mode, folder);
-        scenes.Preload(scene);
+        Scene scene = factory(mode, folder);
+        bool preload = false;
+        lock (stateLock)
+        {
+            if (make is not null && !made.ContainsKey(mode))
+            {
+                made[mode] = scene;
+                preload = true;
+            }
+        }
+
+        if (preload)
+            scenes.Preload(scene);
+        else if (!scene.IsDisposed)
+            scene.Dispose();
     }
 
     /// <summary>Whether a mode's scene has been made, on screen, kept or set up ahead (see <see cref="Warm"/>).</summary>
-    public static bool Made(HexMode mode) => made.ContainsKey(mode);
+    public static bool Made(HexMode mode)
+    {
+        lock (stateLock)
+            return made.ContainsKey(mode);
+    }
 
     /// <summary>Called on the scene that is about to be left for the other mode, to let go of the keyboard and the pointer.</summary>
     public static event Action<HexMode>? Leaving;
@@ -68,18 +108,21 @@ public static class HexModes
     /// <summary>Has the modes swapped in this window from now on, the scene of each made by <paramref name="scene"/> (in a folder, null for wherever).</summary>
     public static void Host(HexMode first, Scene shown, Func<HexMode, string?, Scene> scene)
     {
-        make = scene;
-        Current = first;
-        made[first] = shown;
+        lock (stateLock)
+        {
+            make = scene;
+            current = first;
+            made[first] = shown;
+        }
     }
 
     // What each mode says when the window's x is pressed, true to let it close (see OnClose), and a swap the window's
     // thread asked for, made on the next update of the scene on screen (see Update)
     private static readonly Dictionary<HexMode, Func<bool>> closing = [];
-    private static volatile bool swapWanted;
+    private static bool swapWanted;
 
     // The mode a swap was asked for to bring up, -1 for whichever is the other, so a swap made by hand in between isn't undone
-    private static volatile int bringing = -1;
+    private static int bringing = -1;
 
     /// <summary>
     /// What a mode says when the window is to close, true to let it, false having asked its question (unsaved files,
@@ -88,24 +131,39 @@ public static class HexModes
     /// </summary>
     public static void OnClose(HexMode mode, Func<bool> mayClose)
     {
-        closing[mode] = mayClose;
+        lock (stateLock)
+            closing[mode] = mayClose;
+
         if (GameEngine.Instance?.WindowManager is { } window)
             window.CloseRequested = MayClose;
     }
 
     private static bool MayClose()
     {
-        if (closing.TryGetValue(Current, out Func<bool>? here) && !here())
+        Func<bool>? here;
+        Func<bool>? otherClose = null;
+        lock (stateLock)
+        {
+            closing.TryGetValue(current, out here);
+            foreach (var (mode, mayClose) in closing)
+            {
+                if (mode != current && made.ContainsKey(mode))
+                {
+                    otherClose = mayClose;
+                    break;
+                }
+            }
+        }
+
+        if (here is not null && !here())
             return false;
 
-        foreach (var (mode, mayClose) in closing)
+        if (otherClose is not null && !otherClose())
         {
-            if (mode != Current && made.ContainsKey(mode) && !mayClose())
-            {
+            lock (stateLock)
                 swapWanted = true;
-                GameEngine.Instance?.WindowManager?.Wake();
-                return false;
-            }
+            GameEngine.Instance?.WindowManager?.Wake();
+            return false;
         }
 
         return true;
@@ -117,11 +175,14 @@ public static class HexModes
     /// </summary>
     public static void Bring(HexMode mode)
     {
-        if (make is null || Current == mode)
-            return;
+        lock (stateLock)
+        {
+            if (make is null || current == mode)
+                return;
 
-        bringing = (int)mode;
-        swapWanted = true;
+            bringing = (int)mode;
+            swapWanted = true;
+        }
         GameEngine.Instance?.WindowManager?.Wake();
     }
 
@@ -132,7 +193,11 @@ public static class HexModes
     /// A step a mode takes on every update of the other mode while it's out of sight, for work that mustn't wait for it to
     /// come back (agents reading their output, their calls about agents answered). Only while the modes share the window.
     /// </summary>
-    public static void InBackground(HexMode mode, Action<float> step) => background[mode] = step;
+    public static void InBackground(HexMode mode, Action<float> step)
+    {
+        lock (stateLock)
+            background[mode] = step;
+    }
 
     /// <summary>
     /// Every update of the scene on screen, the other mode's background step taken, then a swap the window's thread asked
@@ -143,16 +208,31 @@ public static class HexModes
         if (GameEngine.Instance?.WindowManager is { } window && Hex.Platform.HexUpdateShutdown.TakeRequest())
             window.Close();
 
-        if (make is not null && made.ContainsKey(Other) && background.TryGetValue(Other, out Action<float>? step))
-            step(dt);
+        Action<float>? step = null;
+        lock (stateLock)
+        {
+            if (make is not null)
+            {
+                HexMode other = current == HexMode.Dawn ? HexMode.Dusk : HexMode.Dawn;
+                if (made.ContainsKey(other))
+                    background.TryGetValue(other, out step);
+            }
+        }
+        step?.Invoke(dt);
 
-        if (!swapWanted)
-            return;
+        bool shouldSwap = false;
+        lock (stateLock)
+        {
+            if (swapWanted)
+            {
+                swapWanted = false;
+                int wanted = bringing;
+                bringing = -1;
+                shouldSwap = wanted < 0 || wanted != (int)current;
+            }
+        }
 
-        swapWanted = false;
-        int wanted = bringing;
-        bringing = -1;
-        if (wanted < 0 || wanted != (int)Current)
+        if (shouldSwap)
             Swap();
     }
 
@@ -162,14 +242,36 @@ public static class HexModes
     /// </summary>
     public static void Shutdown()
     {
-        foreach (var (mode, scene) in made)
+        List<Scene> toDispose = [];
+        lock (stateLock)
         {
-            if (mode != Current && !scene.IsDisposed)
-                scene.Dispose();
+            foreach (var (mode, scene) in made)
+            {
+                if (mode != current && !scene.IsDisposed)
+                    toDispose.Add(scene);
+            }
+
+            made.Clear();
+            closing.Clear();
+            background.Clear();
+            make = null;
+            swapWanted = false;
+            bringing = -1;
         }
 
-        made.Clear();
-        make = null;
+        Leaving = null;
+        Transition = null;
+        FaceWanted = null;
+        FaceLeft = null;
+        InterfaceSize = null;
+        ArriveTime = 0.0f;
+        RestartLauncher = null;
+
+        foreach (Scene scene in toDispose)
+        {
+            if (!scene.IsDisposed)
+                scene.Dispose();
+        }
     }
 
     /// <summary>
@@ -178,9 +280,15 @@ public static class HexModes
     /// </summary>
     public static void Forget(HexMode mode)
     {
-        background.Remove(mode);
-        closing.Remove(mode);
-        if (closing.Count == 0 && GameEngine.Instance?.WindowManager is { } window)
+        bool clearClose;
+        lock (stateLock)
+        {
+            background.Remove(mode);
+            closing.Remove(mode);
+            clearClose = closing.Count == 0;
+        }
+
+        if (clearClose && GameEngine.Instance?.WindowManager is { } window)
             window.CloseRequested = null;
     }
 
@@ -193,14 +301,44 @@ public static class HexModes
     /// </summary>
     public static bool Swap(string? folder = null)
     {
-        HexMode to = Other;
-        if (make is null || GameEngine.Instance?.SceneManager is not { } scenes)
+        HexMode from;
+        HexMode to;
+        Func<HexMode, string?, Scene>? factory;
+        lock (stateLock)
+        {
+            from = current;
+            to = from == HexMode.Dawn ? HexMode.Dusk : HexMode.Dawn;
+            factory = make;
+        }
+
+        if (factory is null || GameEngine.Instance?.SceneManager is not { } scenes)
             return Start(to, folder);
 
-        Leaving?.Invoke(Current);
-        bool fresh = !made.TryGetValue(to, out Scene? scene);
+        Leaving?.Invoke(from);
+
+        bool fresh;
+        Scene? scene;
+        lock (stateLock)
+            fresh = !made.TryGetValue(to, out scene);
+
         if (scene is null)
-            made[to] = scene = make(to, folder);
+        {
+            Scene created = factory(to, folder);
+            lock (stateLock)
+            {
+                if (made.TryGetValue(to, out Scene? existing))
+                {
+                    scene = existing;
+                    fresh = false;
+                    if (!created.IsDisposed)
+                        created.Dispose();
+                }
+                else
+                {
+                    made[to] = scene = created;
+                }
+            }
+        }
 
         // Making a mode leaves the garbage of setting it up, taken under the cover as the engine does for any scene. Going
         // back to one that's already there makes none, and the same blocking, compacting collection on every swap was a
@@ -238,7 +376,7 @@ public static class HexModes
                 start.ArgumentList.Add(run);
             }
 
-            Process.Start(start);
+            Process.Start(start)?.Dispose();
             return true;
         }
         catch (Exception)
@@ -294,7 +432,7 @@ public static class HexModes
                 start.ArgumentList.Add(folder);
             }
 
-            Process.Start(start);
+            Process.Start(start)?.Dispose();
             return true;
         }
         catch (Exception)
