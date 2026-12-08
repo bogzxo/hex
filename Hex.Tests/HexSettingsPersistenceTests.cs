@@ -33,7 +33,9 @@ public sealed class HexSettingsPersistenceTests : IDisposable
             return settings.Save();
         });
         await started.Task;
-        await Task.Delay(60);
+        // Well inside the 185 ms the save goes on trying for (FileAccessRetry). At 60 a busy runner, whose delays run
+        // long, let go of the file after the save had given up
+        await Task.Delay(20);
         held.Dispose();
 
         Assert.Null(await save);

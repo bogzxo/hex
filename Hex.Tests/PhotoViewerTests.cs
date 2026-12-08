@@ -144,8 +144,12 @@ public sealed class PhotoViewerTests
             string bad = Path.Combine(folder, "bad.png");
             File.WriteAllText(bad, "nope");
             loader.Want([new PhotoJob(bad, PhotoQuality.Full, PhotoFit.Whole(16384))]);
-            Assert.True(ready.Wait(TimeSpan.FromSeconds(10)));
-            Assert.True(loader.TryTake(out PhotoResult? failed));
+            // The two before may have been taken on one telling, which leaves a telling over: waited on by itself it came
+            // back at once with nothing to take yet, and the test failed whenever both pictures were ready together
+            PhotoResult? failed = null;
+            while (failed is null && ready.Wait(TimeSpan.FromSeconds(10)))
+                loader.TryTake(out failed);
+            Assert.NotNull(failed);
             Assert.Null(failed.Decoded);
             Assert.False(string.IsNullOrEmpty(failed.Problem));
         }
