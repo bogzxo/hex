@@ -256,6 +256,8 @@ public sealed class HexAgenticUpgradesTests : IDisposable
         Assert.Equal("ask", local.Options["approvals"]);
     }
 
+    // Hex's own build, test and restart tools are only in a Debug build of it
+#if DEBUG
     [Fact]
     public void CheckRestartSafety_refuses_while_other_chats_running_unless_forced_and_FormatDevTestOutput_captures_xunit_fails()
     {
@@ -281,6 +283,7 @@ public sealed class HexAgenticUpgradesTests : IDisposable
         Assert.Contains("Expected: 1", text, StringComparison.Ordinal);
         Assert.Contains("Actual:   2", text, StringComparison.Ordinal);
     }
+#endif
 
     [Fact]
     public void BuildGameInputEvents_parses_key_tap_text_click_and_scroll()
@@ -416,12 +419,14 @@ public sealed class HexAgenticUpgradesTests : IDisposable
         JsonObject imgJson = imgRes.ToJson();
         Assert.Equal(0, imgJson["structuredContent"]?["changedPixels"]?.GetValue<int>());
 
+#if DEBUG
         string passLog = "Passed!  - Failed:     0, Passed:    12, Skipped:     1, Total:    13\n";
         McpToolResult devTestJson = DawnScene.FormatDevTestOutput(0, passLog, tempFolder, jsonFormat: true);
         Assert.False(devTestJson.IsError);
         Assert.True(devTestJson.StructuredContent?["passed"]?.GetValue<bool>());
         Assert.Equal(0, devTestJson.StructuredContent?["exit_code"]?.GetValue<int>());
         Assert.Contains("Passed:    12", devTestJson.StructuredContent?["summary"]?.GetValue<string>() ?? string.Empty, StringComparison.Ordinal);
+#endif
     }
 
     [Fact]

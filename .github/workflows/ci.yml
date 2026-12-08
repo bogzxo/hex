@@ -73,6 +73,11 @@ jobs:
       - name: Test
         run: dotnet test Hex.Tests --configuration Release --verbosity normal --blame-hang-timeout 5m --blame-hang-dump-type none
 
+      # The engine's debugger is only in a Debug build of it, and the Game Preview tests that stand on it are compiled
+      # out of the Release run above. They get a Debug run of their own, only them, the rest ran once already
+      - name: Test what needs the engine's debugger
+        run: dotnet test Hex.Tests --configuration Debug --verbosity normal --blame-hang-timeout 5m --blame-hang-dump-type none --filter "FullyQualifiedName~DotnetHotReloadTests|FullyQualifiedName~HorizonGameEngineEditorTests|FullyQualifiedName~HorizonModuleAuditFixesTests|FullyQualifiedName~HorizonPhase34Tests|FullyQualifiedName~HorizonPhase6Tests"
+
       # A run that hung or fell over keeps the blame's sequence file, the last test in it is the one that never ended
       - name: Keep what the tests left
         if: failure()

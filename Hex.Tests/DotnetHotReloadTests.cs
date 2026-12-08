@@ -1,3 +1,5 @@
+// The engine's debugger (Horizon.Engine.Debugging) is only in a Debug build of it, and so is every test here that stands on it
+#if DEBUG
 using System.Diagnostics;
 using System.Numerics;
 using System.Text;
@@ -453,3 +455,4 @@ public sealed class DotnetHotReloadTests(ITestOutputHelper output)
         }
     }
 }
+#endif

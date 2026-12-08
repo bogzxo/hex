@@ -1,3 +1,5 @@
+// The engine's debugger (Horizon.Engine.Debugging) is only in a Debug build of it, and so is every test here that stands on it
+#if DEBUG
 using System.Diagnostics;
 using System.Numerics;
 using System.Text.Json.Nodes;
@@ -386,3 +388,4 @@ public sealed class HorizonPhase34Tests : IDisposable
         }
     }
 }
+#endif

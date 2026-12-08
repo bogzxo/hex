@@ -268,7 +268,8 @@ public sealed class DotnetHotReloadSession : IDisposable
         }
         else
         {
-            PipeEndpoint = Path.Combine(Path.GetTempPath(), $"hex-hr-{Environment.ProcessId}-{Guid.NewGuid():N}.sock");
+            // Short on purpose, a socket's path is at most 103 bytes on a Mac and its temp folder is 49 of them
+            PipeEndpoint = Path.Combine(Path.GetTempPath(), $"hex-hr-{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}.sock");
             ownsUnixSocketFile = true;
         }
     }

@@ -1,3 +1,5 @@
+// The engine's debugger (Horizon.Engine.Debugging) is only in a Debug build of it, and so is every test here that stands on it
+#if DEBUG
 using System.Diagnostics;
 using System.IO.Pipes;
 using System.Net.Sockets;
@@ -684,3 +686,4 @@ public sealed class HorizonModuleAuditFixesTests : IDisposable
         }
     }
 }
+#endif

@@ -1,3 +1,5 @@
+// The engine's debugger (Horizon.Engine.Debugging) is only in a Debug build of it, and so is every test here that stands on it
+#if DEBUG
 using System.Numerics;
 using System.Text.Json.Nodes;
 
@@ -179,3 +181,4 @@ public sealed class HorizonGameEngineEditorTests
         Assert.Equal(0.5, reply["zoom"]!.GetValue<double>(), 3);
     }
 }
+#endif
