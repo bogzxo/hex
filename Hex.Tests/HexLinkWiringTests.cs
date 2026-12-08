@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 
 using Hex.Core;
 using Hex.Dawn;
+using Hex.Module.Link;
 
 namespace Hex.Tests;
 
@@ -143,7 +144,7 @@ public class HexLinkWiringTests : IDisposable
 
         // Settings written before routing existed default to Automatic. Prefer LAN even when VPN was last used.
         Assert.Null(new HexLinkTrust(folder).Find(peer.Id)!.PreferredRoute);
-        Assert.Equal([lan, vpn], DawnScene.LinkDialRoutes(known, [], [lan, vpn]));
+        Assert.Equal([lan, vpn], LinkController.LinkDialRoutes(known, [], [lan, vpn]));
         Assert.True(trust.SetRoute(peer.Id, vpn));
         Assert.True(trust.Seen(peer.Id, peer, lan.Host, lan.Port));
         Assert.True(trust.SetRights(peer.Id, HexLinkRights.View | HexLinkRights.Edit));
@@ -152,15 +153,15 @@ public class HexLinkWiringTests : IDisposable
         known = trust.Find(peer.Id)!;
         Assert.Equal(vpn, known.PreferredRoute);
         Assert.Equal(HexLinkRights.View | HexLinkRights.Edit, known.Rights);
-        Assert.Equal([vpn], DawnScene.LinkDialRoutes(known, [], [lan]));
-        string listed = DawnScene.LinkDevicesSaid([], [known]);
+        Assert.Equal([vpn], LinkController.LinkDialRoutes(known, [], [lan]));
+        string listed = LinkController.LinkDevicesSaid([], [known]);
         Assert.Contains("route preference: 100.80.122.37:47900", listed);
         Assert.Contains("LAN addresses: 192.168.0.30:47900", listed);
         Assert.Contains("VPN addresses: 100.80.122.37:47900", listed);
 
         Assert.True(trust.SetRoute(peer.Id, null));
         Assert.Null(new HexLinkTrust(folder).Find(peer.Id)!.PreferredRoute);
-        Assert.Equal([lan, vpn], DawnScene.LinkDialRoutes(trust.Find(peer.Id)!, [], [vpn]));
+        Assert.Equal([lan, vpn], LinkController.LinkDialRoutes(trust.Find(peer.Id)!, [], [vpn]));
     }
 
     [Fact]
@@ -175,12 +176,12 @@ public class HexLinkWiringTests : IDisposable
         redial.Clear();
         redial.Open(folder, [known.Device.Id]);
         Assert.Equal([("192.168.1.30", 47900), ("192.168.1.50", 47900), ("100.100.0.7", 47900)],
-            DawnScene.LinkAddressesOf(known, [], redial.Addresses(known.Device.Id)));
+            LinkController.LinkAddressesOf(known, [], redial.Addresses(known.Device.Id)));
         redial.Remember(known.Device.Id, [], HexLinkRedial.Endpoint(known.Address, 47911));
         redial.Clear();
         redial.Open(folder, [known.Device.Id]);
         Assert.Equal([("192.168.1.30", 47911), ("192.168.1.30", 47900), ("192.168.1.50", 47900), ("100.100.0.7", 47900)],
-            DawnScene.LinkAddressesOf(known, [], redial.Addresses(known.Device.Id)));
+            LinkController.LinkAddressesOf(known, [], redial.Addresses(known.Device.Id)));
         DateTime now = DateTime.UtcNow;
         redial.Failed(known.Device.Id, now, "unknown");
         Assert.Equal(new HexLinkRedialState(HexLinkRedialStatus.Retrying, now + HexLinkRedial.FIRST, "unknown"),
@@ -201,17 +202,17 @@ public class HexLinkWiringTests : IDisposable
         redial.Remember(known.Device.Id, [staleLan, otherLan, tailscale]);
 
         // Nothing linked yet: the LAN's before the VPN's, as ever
-        Assert.Equal([staleLan, otherLan, tailscale], DawnScene.LinkDialRoutes(known, [], redial.Addresses(known.Device.Id), redial.LastLinked(known.Device.Id)));
+        Assert.Equal([staleLan, otherLan, tailscale], LinkController.LinkDialRoutes(known, [], redial.Addresses(known.Device.Id), redial.LastLinked(known.Device.Id)));
 
         redial.Linked(known.Device.Id, tailscale);
         redial.Clear();
         redial.Open(folder, [known.Device.Id]);
         Assert.Equal(tailscale, redial.LastLinked(known.Device.Id));
         Assert.Equal([tailscale, staleLan, otherLan],
-            DawnScene.LinkDialRoutes(known, [], redial.Addresses(known.Device.Id), redial.LastLinked(known.Device.Id)));
+            LinkController.LinkDialRoutes(known, [], redial.Addresses(known.Device.Id), redial.LastLinked(known.Device.Id)));
 
         // Even without the address list (it was trimmed away, or never kept) the endpoint that worked is tried
-        Assert.Equal([tailscale, staleLan], DawnScene.LinkDialRoutes(known, [], [], tailscale));
+        Assert.Equal([tailscale, staleLan], LinkController.LinkDialRoutes(known, [], [], tailscale));
 
         // Forgotten with the device
         redial.Forget(known.Device.Id);
@@ -229,7 +230,7 @@ public class HexLinkWiringTests : IDisposable
         var vpn = new HexLinkEndpoint("100.80.122.37", 47900);
         trust.Add(HexLinkTestKit.DeviceB, HexLinkRights.View, vpn.Host, vpn.Port);
         Assert.True(trust.SetRoute(HexLinkTestKit.DeviceB.Id, lan));
-        Assert.Equal([lan], DawnScene.LinkDialRoutes(trust.Find(HexLinkTestKit.DeviceB.Id)!, [], [vpn], vpn));
+        Assert.Equal([lan], LinkController.LinkDialRoutes(trust.Find(HexLinkTestKit.DeviceB.Id)!, [], [vpn], vpn));
     }
 
     [Fact]
@@ -305,7 +306,7 @@ public class HexLinkWiringTests : IDisposable
             () => index.References("PrivateMarker", null, 20, budget).Text,
             () => index.Files("Marker", 20, budget).Text,
             () => index.Symbols("Marker", null, null, 20, budget).Text,
-            () => DawnScene.LinkSymbolLocations(index.VisibleSnapshot(), [new HexLinkFolder("work", folder)],
+            () => LinkController.LinkSymbolLocations(index.VisibleSnapshot(), [new HexLinkFolder("work", folder)],
                 new JsonObject { ["query"] = "Marker" }).Text,
             () => index.Read(null, "PrivateMarker", null, null, true, budget).Text,
             () => index.Read(Path.Combine(hidden, "PrivateMarker.cs"), null, 1, 1, true, budget).Text,
@@ -363,27 +364,27 @@ public class HexLinkWiringTests : IDisposable
             new("Mac", "ABCDEF12", [IPAddress.Parse("100.64.0.3"), IPAddress.Parse("192.168.1.31")], 47900, DateTime.UtcNow),
             new("Other", "99999999", [IPAddress.Parse("192.168.1.40")], 47833, DateTime.UtcNow)
         ];
-        Assert.Equal([("192.168.1.31", 47900), ("100.64.0.3", 47900), ("192.168.1.30", 47833)], DawnScene.LinkAddressesOf(known, nearby));
+        Assert.Equal([("192.168.1.31", 47900), ("100.64.0.3", 47900), ("192.168.1.30", 47833)], LinkController.LinkAddressesOf(known, nearby));
 
         // Only ever came in, its port not known, and not heard: nowhere to dial, it's the one that dials
-        Assert.Empty(DawnScene.LinkAddressesOf(known with { Port = 0 }, []));
+        Assert.Empty(LinkController.LinkAddressesOf(known with { Port = 0 }, []));
     }
 
     [Fact]
     public void AddressesAreReadAsTyped()
     {
-        Assert.True(DawnScene.TryLinkAddress(" 192.168.1.20 ", 47833, out string host, out int port));
+        Assert.True(LinkController.TryLinkAddress(" 192.168.1.20 ", 47833, out string host, out int port));
         Assert.Equal(("192.168.1.20", 47833), (host, port));
-        Assert.True(DawnScene.TryLinkAddress("mac.local:47900", 47833, out host, out port));
+        Assert.True(LinkController.TryLinkAddress("mac.local:47900", 47833, out host, out port));
         Assert.Equal(("mac.local", 47900), (host, port));
-        Assert.True(DawnScene.TryLinkAddress("[fe80::1]:5000", 47833, out host, out port));
+        Assert.True(LinkController.TryLinkAddress("[fe80::1]:5000", 47833, out host, out port));
         Assert.Equal(("fe80::1", 5000), (host, port));
-        Assert.True(DawnScene.TryLinkAddress("fe80::1", 47833, out host, out port));
+        Assert.True(LinkController.TryLinkAddress("fe80::1", 47833, out host, out port));
         Assert.Equal(("fe80::1", 47833), (host, port));
-        Assert.False(DawnScene.TryLinkAddress("", 47833, out _, out _));
-        Assert.False(DawnScene.TryLinkAddress("mac:port", 47833, out _, out _));
-        Assert.False(DawnScene.TryLinkAddress("mac:70000", 47833, out _, out _));
-        Assert.False(DawnScene.TryLinkAddress("two words", 47833, out _, out _));
+        Assert.False(LinkController.TryLinkAddress("", 47833, out _, out _));
+        Assert.False(LinkController.TryLinkAddress("mac:port", 47833, out _, out _));
+        Assert.False(LinkController.TryLinkAddress("mac:70000", 47833, out _, out _));
+        Assert.False(LinkController.TryLinkAddress("two words", 47833, out _, out _));
     }
 
     [Fact]
@@ -455,21 +456,21 @@ public class HexLinkWiringTests : IDisposable
             new(HexLinkTestKit.DeviceC, HexLinkRights.View | HexLinkRights.Edit, DateTime.UtcNow, new DateTime(2026, 11, 20, 9, 30, 0, DateTimeKind.Utc), "192.168.1.6", 47833)
         };
 
-        string said = DawnScene.LinkDevicesSaid(pair.LinkA.Peers, known);
+        string said = LinkController.LinkDevicesSaid(pair.LinkA.Peers, known);
         Assert.Contains("- Laptop (BBBBBBBB, macos arm64)", said, StringComparison.Ordinal);
         Assert.Contains("it lets you: view files, use AI agents; you let it: view files", said, StringComparison.Ordinal);
         Assert.Contains("folders: work", said, StringComparison.Ordinal);
         Assert.Contains("agents: 0", said, StringComparison.Ordinal);
         Assert.Contains("Paired, not connected:\n- Tablet (CCCCCCCC), last seen 2026-11-20 09:30 UTC at 192.168.1.6", said, StringComparison.Ordinal);
-        Assert.Contains("Connected:\nnone", DawnScene.LinkDevicesSaid([], known), StringComparison.Ordinal);
+        Assert.Contains("Connected:\nnone", LinkController.LinkDevicesSaid([], known), StringComparison.Ordinal);
 
-        Assert.Same(pair.PeerB, DawnScene.LinkPeerOf(pair.LinkA.Peers, "laptop", out _));
-        Assert.Same(pair.PeerB, DawnScene.LinkPeerOf(pair.LinkA.Peers, "bbbb", out _));
-        Assert.Null(DawnScene.LinkPeerOf(pair.LinkA.Peers, "bbb", out string? tooShort));
+        Assert.Same(pair.PeerB, LinkController.LinkPeerOf(pair.LinkA.Peers, "laptop", out _));
+        Assert.Same(pair.PeerB, LinkController.LinkPeerOf(pair.LinkA.Peers, "bbbb", out _));
+        Assert.Null(LinkController.LinkPeerOf(pair.LinkA.Peers, "bbb", out string? tooShort));
         Assert.Contains("Connected: Laptop (BBBBBBBB)", tooShort, StringComparison.Ordinal);
-        Assert.Null(DawnScene.LinkPeerOf(pair.LinkA.Peers, " ", out string? none));
+        Assert.Null(LinkController.LinkPeerOf(pair.LinkA.Peers, " ", out string? none));
         Assert.Contains("hex_link_devices", none, StringComparison.Ordinal);
-        Assert.Null(DawnScene.LinkPeerOf([], "Laptop", out string? away));
+        Assert.Null(LinkController.LinkPeerOf([], "Laptop", out string? away));
         Assert.Contains("None is.", away, StringComparison.Ordinal);
     }
 

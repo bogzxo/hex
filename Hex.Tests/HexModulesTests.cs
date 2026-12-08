@@ -1,3 +1,5 @@
+using System.Reflection;
+
 using Hex.Core;
 using Hex.Core.Modules;
 using Hex.Dawn;
@@ -36,7 +38,7 @@ public sealed class HexModulesTests : IDisposable
         Assert.Contains("Hex.Notebooks.Render", graphics.OwnedNativeFiles);
         Assert.True(HexModuleCatalog.Find(HexModuleId.Agentic)!.RestartRequired);
         // Every module built into Dawn at start changes on a restart, only Photos follows its switch at once
-        foreach (string id in new[] { HexModuleId.Link, HexModuleId.LocalAi, HexModuleId.Notebooks, HexModuleId.Designer })
+        foreach (string id in new[] { HexModuleId.Link, HexModuleId.LocalAi, HexModuleId.Notebooks, HexModuleId.Designer, HexModuleId.Horizon })
             Assert.True(HexModuleCatalog.Find(id)!.RestartRequired, id);
 
         // Hex Photos is a program of its own, no native library to leave out and nothing to restart
@@ -111,7 +113,7 @@ public sealed class HexModulesTests : IDisposable
     {
         Assert.Equal(["Editor", "Hex", "Terminal", "Appearance", "Performance", "AI", "Link", "Extensions"], EditorSettingsCatalog.Parts);
         string[] hex = [.. EditorSettingsCatalog.Sections.Where(section => section.StartsWith("Hex · ", StringComparison.Ordinal))];
-        Assert.Equal([EditorSettingsCatalog.MODULES, EditorSettingsCatalog.PHOTOS, EditorSettingsCatalog.STARTUP, WindowsSource.GROUP, EditorSettingsCatalog.DISCORD], hex);
+        Assert.Equal([EditorSettingsCatalog.MODULES, EditorSettingsCatalog.PHOTOS, EditorSettingsCatalog.HORIZON, EditorSettingsCatalog.STARTUP, WindowsSource.GROUP, EditorSettingsCatalog.DISCORD], hex);
         Assert.Equal(Array.IndexOf(EditorSettingsCatalog.Sections, EditorSettingsCatalog.DESIGNER) + 1, Array.IndexOf(EditorSettingsCatalog.Sections, EditorSettingsCatalog.MODULES));
 
         // Photos holds Hex Photos' rows and only those
@@ -339,6 +341,96 @@ public sealed class HexModulesTests : IDisposable
         finally
         {
             HexModes.RestartLauncher = null;
+        }
+    }
+
+    [Fact]
+    public void IsEnabled_sees_HexAi_Force_immediately_even_after_a_warm_snapshot()
+    {
+        FieldInfo decidedField = typeof(HexAi).GetField("decided", BindingFlags.NonPublic | BindingFlags.Static)!;
+        PropertyInfo offProp = typeof(HexAi).GetProperty(nameof(HexAi.Off), BindingFlags.Public | BindingFlags.Static)!;
+        bool wasDecided = (bool)decidedField.GetValue(null)!;
+        bool wasOff = (bool)offProp.GetValue(null)!;
+        try
+        {
+            offProp.SetValue(null, false);
+            decidedField.SetValue(null, false);
+            HexModules.ResetForTests();
+
+            // Warm the snapshot before forcing AI off
+            Assert.True(HexModules.IsEnabled(HexModuleId.Agentic));
+            Assert.True(HexModules.IsEnabled(HexModuleId.LocalAi));
+            Assert.True(HexModules.IsEnabled(HexModuleId.Link));
+
+            HexAi.Force();
+
+            Assert.False(HexModules.IsEnabled(HexModuleId.Agentic));
+            Assert.False(HexModules.IsEnabled(HexModuleId.LocalAi));
+            Assert.True(HexModules.IsEnabled(HexModuleId.Link));
+        }
+        finally
+        {
+            offProp.SetValue(null, wasOff);
+            decidedField.SetValue(null, wasDecided);
+            HexModules.ResetForTests();
+        }
+    }
+
+    [Fact]
+    public void PredictionSettings_On_returns_false_when_LocalAi_is_forced_off_even_when_HexAi_Off_is_false()
+    {
+        Assert.False(HexAi.Off);
+        var settings = new HexSettings(null) { EditPredictions = true, EditPredictionsModel = "zeta" };
+        Assert.True(PredictionSettings.On(settings));
+        Assert.True(PredictionSettings.On(settings, "csharp"));
+
+        HexModules.ForceOff(HexModuleId.LocalAi);
+
+        Assert.False(HexAi.Off);
+        Assert.False(PredictionSettings.On(settings));
+        Assert.False(PredictionSettings.On(settings, "csharp"));
+    }
+
+    [Fact]
+    public void Runtime_registered_custom_modules_with_requires_update_IsEnabled_immediately_and_built_ins_allocate_zero()
+    {
+        var prereq = new HexModule("test_snapshot_prereq", defaultEnabled: true, restartRequired: false);
+        var dependent = new HexModule("test_snapshot_dependent", defaultEnabled: true, restartRequired: false, requires: [prereq.Id]);
+        HexModuleCatalog.Register(prereq);
+        HexModuleCatalog.Register(dependent);
+        try
+        {
+            Assert.True(HexModules.IsEnabled(prereq.Id));
+            Assert.True(HexModules.IsEnabled(dependent.Id));
+
+            HexModules.SetEnabled(prereq.Id, false);
+            Assert.False(HexModules.IsEnabled(prereq.Id));
+            Assert.False(HexModules.IsEnabled(dependent.Id));
+
+            HexModules.SetEnabled(prereq.Id, true);
+            Assert.True(HexModules.IsEnabled(dependent.Id));
+            Assert.True(HexModules.IsEnabled("LINK"));
+            Assert.True(HexModules.IsEnabled("Local_Ai"));
+
+            // Warm snapshot and JIT before checking zero-allocation built-in path
+            _ = HexModules.IsEnabled(HexModuleId.Link);
+            _ = HexModules.IsEnabled("LINK");
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 1000; i++)
+            {
+                if (!HexModules.IsEnabled(HexModuleId.Link) || !HexModules.IsEnabled(HexModuleId.LocalAi)
+                    || !HexModules.IsEnabled(HexModuleId.Agentic) || !HexModules.IsEnabled(HexModuleId.Notebooks)
+                    || !HexModules.IsEnabled(HexModuleId.Designer) || !HexModules.IsEnabled(HexModuleId.Photos)
+                    || !HexModules.IsEnabled(HexModuleId.Horizon) || !HexModules.IsEnabled(HexModuleId.Graphics))
+                    Assert.Fail("Expected all built-in modules to be enabled.");
+            }
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(0, allocated);
+        }
+        finally
+        {
+            HexModuleCatalog.RemoveRuntimeDefinitionForTests(dependent.Id);
+            HexModuleCatalog.RemoveRuntimeDefinitionForTests(prereq.Id);
         }
     }
 

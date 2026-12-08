@@ -1,5 +1,8 @@
 namespace Hex.Core;
 
+/// <summary>Structured failure category for agent turn errors so orchestrators can decide whether to retry, compact, or escalate.</summary>
+internal enum HexAgentErrorKind { None, RateLimit, ContextOverflow, InvalidPayload, AuthExpired, ProcessCrash, ToolTimeout, Unknown }
+
 /// <summary>What a row of a chat is, what was asked, what the agent said or thought, a tool it called, a note or something wrong.</summary>
 internal enum HexAgentEntryKind { User, Text, Thinking, Tool, Note, Error, Approval, Question }
 
@@ -64,6 +67,7 @@ internal sealed class HexAgentEntry(HexAgentEntryKind kind, string text)
         textBuffer.Append(chunk);
         cachedText = null;
     }
+
     public string? AskedText { get; init; }
     public string? ContextLocation { get; init; }
     public string? ToolId { get; init; }
@@ -140,6 +144,7 @@ internal sealed partial class HexAgentChat(int id, string agent)
     /// <summary>The id of the linked device whose call started this chat, null for a chat started here. It says whose chat it is when that device manages it.</summary>
     internal string? LinkDevice { get; set; }
     internal List<HexLinkAgentChild> LinkChildren { get; } = [];
+
     // The rows a chat keeps in memory, and how many more it lets come before the oldest go to its file a batch at a time.
     // A batch rather than a row each, the panel draws the chat again from the start when rows leave its top
     public const int MOST_ENTRIES = 200, SPILL_BATCH = 50;
@@ -155,6 +160,108 @@ internal sealed partial class HexAgentChat(int id, string agent)
 
     /// <summary>What names its file of rows it no longer keeps, the same across Hex's restarts.</summary>
     public string Key { get; set; } = Guid.NewGuid().ToString("N");
+
+    /// <summary>Structured category of the most recent error in this turn, reset on next turn or Clear().</summary>
+    public HexAgentErrorKind LastErrorKind { get; internal set; }
+
+    /// <summary>Most recent error text recorded in this turn, reset on next turn or Clear().</summary>
+    public string? LastErrorText { get; internal set; }
+
+    /// <summary>Optional MCP toolset allow-list configured at spawn (e.g. ["core", "lsp"]), null for full default toolset.</summary>
+    public HashSet<string>? Toolsets { get; set; }
+
+    /// <summary>Optional workspace-relative file/glob scope patterns enforced on write tools when <see cref="EnforceScope"/> is true.</summary>
+    public IReadOnlyList<string>? ScopePaths { get; set; }
+
+    /// <summary>When true, write/edit MCP tools reject paths outside <see cref="ScopePaths"/>.</summary>
+    public bool EnforceScope { get; set; }
+
+    /// <summary>Optional ordered fallback model list tried automatically or via <c>hex_agent_recover</c> on rate-limit errors.</summary>
+    public List<string>? FallbackModels { get; set; }
+
+    /// <summary>Optional isolated local git worktree path owned by this chat (created without requiring Hex.Module.Link).</summary>
+    public string? LocalWorktreePath { get; set; }
+
+    /// <summary>Source git repository root for <see cref="LocalWorktreePath"/>.</summary>
+    public string? LocalWorktreeSourceRepo { get; set; }
+
+    /// <summary>Branch name created for <see cref="LocalWorktreePath"/>.</summary>
+    public string? LocalWorktreeBranch { get; set; }
+
+    /// <summary>Builds a concise markdown summary of this chat's recent goals, plan, tools, and findings for Compact &amp; Resume recovery.</summary>
+    public string BuildCompactedSummary(int maxChars = 4000)
+    {
+        var sb = new System.Text.StringBuilder();
+        sb.Append($"[Compacted recovery summary of chat #{Id}");
+        if (!string.IsNullOrWhiteSpace(Name))
+            sb.Append($" \"{Name}\"");
+        if (LastErrorKind != HexAgentErrorKind.None)
+            sb.Append($", previous error: {LastErrorKind}");
+        sb.Append("]\n");
+
+        if (Plan is { Items.Count: > 0 } plan)
+        {
+            sb.Append($"Plan ({plan.Done}/{plan.Items.Count} done):\n");
+            foreach (HexPlanItem item in plan.Items.Take(12))
+                sb.Append($"- [{item.State.ToString().ToLowerInvariant()}] {item.Id ?? "?"}: {item.Text}\n");
+        }
+
+        var recent = Entries.Where(e => e.Kind is HexAgentEntryKind.User or HexAgentEntryKind.Text or HexAgentEntryKind.Error)
+            .TakeLast(8).ToList();
+        if (recent.Count > 0)
+        {
+            sb.Append("Recent transcript highlights:\n");
+            foreach (HexAgentEntry entry in recent)
+            {
+                string prefix = entry.Kind switch
+                {
+                    HexAgentEntryKind.User => "User: ",
+                    HexAgentEntryKind.Error => "Error: ",
+                    _ => "Agent: "
+                };
+                string body = (entry.AskedText ?? entry.Text).ReplaceLineEndings(" ").Trim();
+                if (body.Length > 360)
+                    body = body[..357] + "...";
+                sb.Append("- ").Append(prefix).Append(body).Append('\n');
+            }
+        }
+
+        string text = sb.ToString().TrimEnd();
+        return text.Length > maxChars ? text[..maxChars] + "\n..." : text;
+    }
+
+    /// <summary>Classifies an agent/provider error string into a structured recovery category.</summary>
+    public static HexAgentErrorKind ClassifyError(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+            return HexAgentErrorKind.None;
+        string lower = message.ToLowerInvariant();
+        if (lower.Contains("429") || lower.Contains("resource_exhausted") || lower.Contains("rate limit") || lower.Contains("quota") || lower.Contains("too many requests"))
+            return HexAgentErrorKind.RateLimit;
+        if (lower.Contains("context length") || lower.Contains("context_length") || lower.Contains("token limit") || lower.Contains("prompt is too long") || lower.Contains("maximum context") || lower.Contains("too many tokens"))
+            return HexAgentErrorKind.ContextOverflow;
+        if (lower.Contains("invalid_argument") || lower.Contains("code 400") || lower.Contains("http 400") || lower.Contains("bad request") || lower.Contains("invalid argument"))
+            return HexAgentErrorKind.InvalidPayload;
+        if (lower.Contains("authentication") || lower.Contains("unauthorized") || lower.Contains("401") || lower.Contains("403") || lower.Contains("sign in") || lower.Contains("login") || lower.Contains("api key"))
+            return HexAgentErrorKind.AuthExpired;
+        if (lower.Contains("timeout") || lower.Contains("timed out") || lower.Contains("deadline exceeded") || lower.Contains("print_timeout"))
+            return HexAgentErrorKind.ToolTimeout;
+        if (lower.Contains("exited with") || lower.Contains("crashed") || lower.Contains("segfault") || lower.Contains("process terminated") || lower.Contains("killed"))
+            return HexAgentErrorKind.ProcessCrash;
+        return HexAgentErrorKind.Unknown;
+    }
+
+    /// <summary>Returns a concise, actionable recovery hint for an orchestrator handling a failed chat.</summary>
+    public static string? RecoveryHint(HexAgentErrorKind kind) => kind switch
+    {
+        HexAgentErrorKind.RateLimit => "Rate-limited or quota-hit; wait and retry, or spawn a worker on a fallback model.",
+        HexAgentErrorKind.ContextOverflow => "Context window exceeded; compact the chat or spawn a fresh worker with a summarized brief.",
+        HexAgentErrorKind.InvalidPayload => "Provider rejected request payload (400 INVALID_ARGUMENT); compact/fork into a fresh session or retry with a clean summary.",
+        HexAgentErrorKind.AuthExpired => "Authentication failed; the user needs to re-authenticate the agent CLI.",
+        HexAgentErrorKind.ToolTimeout => "Operation timed out; check progress with hex_agent_read or restart with hex_agent_restart.",
+        HexAgentErrorKind.ProcessCrash => "Agent process crashed; resume with hex_agent_send or restart with hex_agent_restart.",
+        _ => null
+    };
 
     /// <summary>Where the rows it no longer keeps go, oldest first, nowhere (they're let go of) when nobody said.</summary>
     public Action<IReadOnlyList<HexAgentEntry>>? Spill { get; set; }
@@ -180,6 +287,9 @@ internal sealed partial class HexAgentChat(int id, string agent)
 
     /// <summary>The agent's session, null until it says one.</summary>
     public string? Session { get; set; }
+
+    /// <summary>The parent session ID this chat was forked from, cleared once its own session starts.</summary>
+    public string? ForkFrom { get; set; }
 
     public bool Running { get; private set; }
 
@@ -236,57 +346,6 @@ internal sealed partial class HexAgentChat(int id, string agent)
         }
     }
 
-    /// <summary>The messages other chats' agents sent this one, read or not, on the editor's thread.</summary>
-    public IReadOnlyList<HexAgentMail> Mail => mail;
-
-    /// <summary>The number of the last message read, read and moved on from any thread.</summary>
-    public long MailSeen => Interlocked.Read(ref mailSeen);
-
-    /// <summary>A message for this chat's agent kept until it's read.</summary>
-    public void Post(HexAgentMail message)
-    {
-        mail.Add(message);
-        // Past the most, the oldest read goes, then the oldest unread that isn't an instruction. An instruction the agent
-        // hasn't read yet is never let go of, it still has to act on it
-        long seen = MailSeen;
-        while (mail.Count > MOST_MAIL)
-        {
-            int drop = mail.FindIndex(each => each.Seq <= seen);
-            if (drop < 0)
-                drop = mail.FindIndex(each => !HexMailLog.IsInstruction(each));
-            if (drop < 0)
-                break;
-            mail.RemoveAt(drop);
-        }
-        Version++;
-    }
-
-    /// <summary>Every message up to <paramref name="seq"/> read, from whichever thread read them. It only goes forward.</summary>
-    public void MailRead(long seq)
-    {
-        long was;
-        do
-        {
-            was = Interlocked.Read(ref mailSeen);
-            if (seq <= was)
-                return;
-        }
-        while (Interlocked.CompareExchange(ref mailSeen, seq, was) != was);
-    }
-
-    /// <summary>The messages not read yet, oldest first.</summary>
-    public HexAgentMail[] UnreadMail() => [.. mail.Where(each => each.Seq > MailSeen)];
-
-    /// <summary>How many messages aren't read yet, counted with nothing made, for what's looked at every few ticks.</summary>
-    public int UnreadMailCount()
-    {
-        long seen = MailSeen;
-        int count = 0;
-        for (int i = 0; i < mail.Count; i++)
-            count += mail[i].Seq > seen ? 1 : 0;
-        return count;
-    }
-
     /// <summary>The agent's options for this chat alone (the model it was started with), over its extension's settings.</summary>
     public Dictionary<string, string> Options { get; } = new(StringComparer.Ordinal);
 
@@ -304,20 +363,6 @@ internal sealed partial class HexAgentChat(int id, string agent)
 
     /// <summary>What it's called in a list, its name, or what it was asked.</summary>
     public string Shown => Name is { Length: > 0 } name ? name : Title;
-
-    /// <summary>
-    /// What the agent said in its last turn, its text rows since the last thing asked joined, the most recent kept when
-    /// it's longer than <paramref name="most"/>. Empty when it hasn't said anything yet.
-    /// </summary>
-    public string LastReply(int most = 8000)
-    {
-        int from = entries.Count;
-        while (from > 0 && entries[from - 1].Kind != HexAgentEntryKind.User)
-            from--;
-
-        string said = string.Join("\n\n", entries.Skip(from).Where(entry => entry.Kind is HexAgentEntryKind.Text or HexAgentEntryKind.Error).Select(entry => entry.Text));
-        return said.Length > most ? "…" + said[^most..] : said;
-    }
 
     public long InputTokens { get; set; }
     public long OutputTokens { get; set; }
@@ -454,28 +499,6 @@ internal sealed partial class HexAgentChat(int id, string agent)
         Seen = Version;
     }
 
-    private void RecomputeFlags()
-    {
-        int pending = 0;
-        for (int i = 0; i < entries.Count; i++)
-        {
-            if (IsPending(entries[i]))
-                pending++;
-        }
-        pendingCount = pending;
-
-        bool turnFailed = false;
-        for (int i = entries.Count - 1; i >= 0 && entries[i].Kind != HexAgentEntryKind.User; i--)
-        {
-            if (entries[i].Kind == HexAgentEntryKind.Error)
-            {
-                turnFailed = true;
-                break;
-            }
-        }
-        failed = turnFailed;
-    }
-
     /// <summary>
     /// Everything of it let go of but who it is (its id, agent, the chat that started it, its name and options), for it to
     /// start afresh, its rows, its session, its mail and what it used. A new key, the file of its old rows the caller's
@@ -484,58 +507,31 @@ internal sealed partial class HexAgentChat(int id, string agent)
     public void Clear()
     {
         Restore(string.Empty, [], 0);
-        HexAgentReviews.Shared.Forget(Id);
+        OnCleared?.Invoke(Id);
         Plan = null;
         Session = null;
+        ForkFrom = null;
         Key = Guid.NewGuid().ToString("N");
-        InputTokens = OutputTokens = CacheRead = ContextUsed = 0;
+        InputTokens = OutputTokens = CacheRead = ContextUsed = ContextLimit = 0;
         Cost = 0;
+        Model = null;
+        Compactions = 0;
+        CompactedFrom = CompactedTo = 0;
+        Retries = 0;
+        retrying = null;
+        Limit = null;
+        limits.Clear();
+        turnStarted = Ended = 0;
+        TurnSeconds = 0;
+        Running = false;
         Stopped = false;
+        LastErrorKind = HexAgentErrorKind.None;
+        LastErrorText = null;
+        pendingCount = 0;
+        Settled = false;
+        UnsettledAt = 0;
         mail.Clear();
         Version++;
-    }
-
-    private HexAgentEntry Add(HexAgentEntry entry)
-    {
-        entries.Add(entry);
-        if (IsPending(entry))
-            pendingCount++;
-        if (entry.Kind == HexAgentEntryKind.Tool)
-            HexAgentReviews.Shared.Observe(Id, entry);
-        if (entry.Kind == HexAgentEntryKind.User)
-        {
-            turnTools.Clear();
-            failed = false;
-        }
-        else if (entry.Kind == HexAgentEntryKind.Error)
-            failed = true;
-        else if (entry.Kind == HexAgentEntryKind.Tool && entry.ToolId is { } toolId)
-            turnTools[toolId] = entry;
-        if (entries.Count > MOST_ENTRIES + SPILL_BATCH)
-        {
-            // The oldest to its file, never one still queued, a tool still going or a question still waiting for its answer,
-            // which are still to change. A question spilled while the agent waited was never seen and timed out unanswered
-            int going = entries.FindIndex(each => each.Queued || each.Answer is not null || each.Respond is not null
-                || (each.Kind == HexAgentEntryKind.Tool && each.State == HexAgentToolState.Running));
-            int spill = Math.Min(entries.Count - MOST_ENTRIES, going < 0 ? int.MaxValue : going);
-            if (spill > 0)
-            {
-                HexAgentEntry[] old = [.. entries.GetRange(0, spill)];
-                entries.RemoveRange(0, spill);
-                foreach (HexAgentEntry gone in old)
-                {
-                    if (gone.Kind == HexAgentEntryKind.Tool && gone.ToolId is { } goneId && turnTools.GetValueOrDefault(goneId) == gone)
-                        turnTools.Remove(goneId);
-                }
-
-                RecomputeFlags();
-                Dropped += spill;
-                Spill?.Invoke(old);
-            }
-        }
-
-        Version++;
-        return entry;
     }
 
     /// <summary>A turn started with what somebody asked, the chat named by <paramref name="title"/> (what was asked) the first time.</summary>
@@ -550,6 +546,8 @@ internal sealed partial class HexAgentChat(int id, string agent)
         Running = true;
         Stopped = false;
         Settled = false;
+        LastErrorKind = HexAgentErrorKind.None;
+        LastErrorText = null;
         turnStarted = Environment.TickCount64;
         TurnSeconds = 0;
         return Add(new HexAgentEntry(HexAgentEntryKind.User, prompt) { AskedText = askedText, ContextLocation = contextLocation });
@@ -595,9 +593,11 @@ internal sealed partial class HexAgentChat(int id, string agent)
     {
         get
         {
-            foreach (HexAgentEntry entry in entries)
-                if (entry.Queued)
+            for (int i = 0; i < entries.Count; i++)
+            {
+                if (entries[i].Queued)
                     return true;
+            }
             return false;
         }
     }
@@ -605,7 +605,17 @@ internal sealed partial class HexAgentChat(int id, string agent)
     /// <summary>Resolve the first queued message that matches the prompt, or the oldest when no prompt was given.</summary>
     public bool Taken(string? prompt = null, bool accepted = true)
     {
-        if (entries.FirstOrDefault(entry => entry.Queued && (prompt is null || entry.Text == prompt)) is not { } taken)
+        HexAgentEntry? taken = null;
+        for (int i = 0; i < entries.Count; i++)
+        {
+            HexAgentEntry entry = entries[i];
+            if (entry.Queued && (prompt is null || entry.Text == prompt))
+            {
+                taken = entry;
+                break;
+            }
+        }
+        if (taken is null)
             return false;
 
         taken.Queued = false;
@@ -614,263 +624,42 @@ internal sealed partial class HexAgentChat(int id, string agent)
         return true;
     }
 
-    /// <summary>
-    /// The agent asking leave to do something (run a command, change a file), a row with what it is that waits for the
-    /// person's answer, handed to <paramref name="answer"/> once it's given.
-    /// </summary>
-    public HexAgentEntry Approval(string title, string detail, Action<bool> answer)
-    {
-        HexAgentEntry asked = Add(new HexAgentEntry(HexAgentEntryKind.Approval, title) { Input = detail, Answer = answer });
-        Approving?.Invoke(asked);
-        return asked;
-    }
-
-    /// <summary>
-    /// Told of every approval the agent asks, for the agent that started this one to be asked as well as the person
-    /// (HexAgentHub sets it as the chat is taken in).
-    /// </summary>
-    public Action<HexAgentEntry>? Approving { get; set; }
-
-    /// <summary>An approval answered, the agent told, the row saying what was decided. False when it had been already.</summary>
-    public bool Decide(HexAgentEntry approval, bool allowed)
-    {
-        if (approval.Kind != HexAgentEntryKind.Approval || approval.Answer is not { } answer)
-            return false;
-        approval.Answer = null;
-        pendingCount = Math.Max(0, pendingCount - 1);
-        approval.State = allowed ? HexAgentToolState.Done : HexAgentToolState.Failed;
-        approval.Ended = Environment.TickCount64;
-        Touch(approval);
-        answer(allowed);
-        return true;
-    }
-
-    /// <summary>
-    /// The agent asking the person something, a card with the answers it offers and a box for one of their own, which it
-    /// waits on until <paramref name="seconds"/> are up and then goes on with the one it would pick itself.
-    /// </summary>
-    public HexAgentEntry Question(string text, string[] choices, int? recommended, double seconds, Action<string?> respond, bool multiple = false) =>
-        Add(new HexAgentEntry(HexAgentEntryKind.Question, text)
-        {
-            Choices = choices,
-            Multiple = multiple,
-            Recommended = recommended is { } pick && pick >= 0 && pick < choices.Length ? pick : null,
-            Deadline = Environment.TickCount64 + (long)(Math.Max(1, seconds) * 1000),
-            Respond = respond
-        });
-
-    /// <summary>
-    /// A question answered, by the person or, with null, by nobody in time. The row says which, and the agent is handed
-    /// the answer. False when it had been answered already.
-    /// </summary>
-    public bool Reply(HexAgentEntry question, string? answer)
-    {
-        if (question.Kind != HexAgentEntryKind.Question || question.Respond is not { } respond)
-            return false;
-        question.Respond = null;
-        pendingCount = Math.Max(0, pendingCount - 1);
-        question.Output = answer;
-        question.State = answer is null ? HexAgentToolState.Failed : HexAgentToolState.Done;
-        question.Ended = Environment.TickCount64;
-        Touch(question);
-        respond(answer);
-        return true;
-    }
-
-    /// <summary>The approvals and questions still waiting for the person.</summary>
-    public IEnumerable<HexAgentEntry> Pending => entries.Where(IsPending);
-
-    /// <summary>Whether an approval or a question waits for the person, a plain look the panels take every tick.</summary>
-    public bool HasPending => pendingCount > 0;
-
-    /// <summary>The first of a kind of thing waiting for the person, an approval or a question, null for none.</summary>
-    public HexAgentEntry? FirstPending(HexAgentEntryKind kind)
-    {
-        foreach (HexAgentEntry entry in entries)
-            if (entry.Kind == kind && IsPending(entry))
-                return entry;
-        return null;
-    }
-
-    /// <summary>Whether an entry waits for the person, an approval not answered or a question not replied to.</summary>
-    public static bool IsPending(HexAgentEntry entry) =>
-        (entry.Kind == HexAgentEntryKind.Approval && entry.Answer is not null) || (entry.Kind == HexAgentEntryKind.Question && entry.Respond is not null);
-
-    /// <summary>What the agent said, a row of its own.</summary>
-    public HexAgentEntry Say(string text, bool append = false) => AddOrAppend(HexAgentEntryKind.Text, text, append);
-
-    /// <summary>What the agent thought; with <paramref name="append"/> a streamed piece goes on the row before when that is thinking too.</summary>
-    public HexAgentEntry Think(string text, bool append = false) => AddOrAppend(HexAgentEntryKind.Thinking, text, append);
-
-    // A streamed piece joins the last row when it is the same kind, so a turn's thinking is one block and not a row a token
-    private HexAgentEntry AddOrAppend(HexAgentEntryKind kind, string text, bool append)
-    {
-        if (append && entries.Count > 0 && entries[^1] is { } last && last.Kind == kind)
-        {
-            last.AppendText(text);
-            Touch(last);
-            return last;
-        }
-        return Add(new HexAgentEntry(kind, text));
-    }
-
-    public HexAgentEntry Note(string text) => Add(new HexAgentEntry(HexAgentEntryKind.Note, WithoutEscapes(text)));
-
-    public HexAgentEntry Error(string text) => Add(new HexAgentEntry(HexAgentEntryKind.Error, WithoutEscapes(text)));
-
-    /// <summary>
-    /// A terminal's colour and cursor codes taken out of what a program printed, its words kept. A note or an error is
-    /// often a line an agent's program wrote to its error output for a terminal, and the codes showed as [31m and the like.
-    /// </summary>
-    public static string WithoutEscapes(string text) =>
-        text.Contains('\u001b') ? EscapeCodes().Replace(text, string.Empty) : text;
-
-    [System.Text.RegularExpressions.GeneratedRegex(@"\u001b(\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(\u0007|\u001b\\)|[@-Z\\-_])")]
-    private static partial System.Text.RegularExpressions.Regex EscapeCodes();
-
-    /// <summary>
-    /// A tool called, running until it's said to be done. Said again by the same id in the same turn it's the row there
-    /// is, so an agent that only says a tool once it's finished can say it and then that it's done. Codex counts its
-    /// items from 0 again every turn, so an id of a turn before is another tool.
-    /// </summary>
-    public HexAgentEntry Tool(string id, string name, string input) =>
-        ToolOfTurn(id) ?? Add(new HexAgentEntry(HexAgentEntryKind.Tool, name) { ToolId = id, ToolName = name, Input = input });
-
-    // The tool of an id in the turn going on, after the last thing asked
-    private HexAgentEntry? ToolOfTurn(string id) => turnTools.GetValueOrDefault(id);
-
-    // The tools of the turn going on found again from the rows, after they were read back or one was taken out of the middle
-    private void IndexTurnTools()
-    {
-        turnTools.Clear();
-        int from = entries.Count;
-        while (from > 0 && entries[from - 1].Kind != HexAgentEntryKind.User)
-            from--;
-        for (int i = from; i < entries.Count; i++)
-        {
-            if (entries[i].Kind == HexAgentEntryKind.Tool && entries[i].ToolId is { } id)
-                turnTools[id] = entries[i];
-        }
-    }
-
-    /// <summary>
-    /// A step of a subagent a tool started, said on that tool's row as its latest step and a count, where a row each made
-    /// a subagent's every search and thought look like the chat's own. False when no tool of that id is in the turn.
-    /// </summary>
-    public bool Progress(string id, string step)
-    {
-        // Looked for back past what was asked since, not only in this turn. A subagent sent off in the background goes on
-        // after its call came back, and a message typed to the agent meanwhile started a new turn as far as the rows go,
-        // so every step it took after that was let go of and it was nowhere to be seen
-        if ((ToolOfTurn(id) ?? entries.FindLast(entry => entry.Kind == HexAgentEntryKind.Tool && entry.ToolId == id)) is not { } tool)
-            return false;
-
-        tool.Steps++;
-        if (!string.IsNullOrWhiteSpace(step))
-            tool.Progress = step;
-        Touch(tool);
-        return true;
-    }
-
-    /// <summary>A tool done, by its id, false when there's no tool of that id going (it's added as done then).</summary>
-    public bool ToolDone(string id, bool ok, string output)
-    {
-        // Looked for back past what was asked since too, for one still going: a wait woken by a message the person typed
-        // came back once that message had started a turn of its own, wasn't found in it, and spun in the turn before for good
-        HexAgentEntry? tool = ToolOfTurn(id)
-            ?? entries.FindLast(entry => entry.Kind == HexAgentEntryKind.Tool && entry.ToolId == id && entry.State == HexAgentToolState.Running);
-        bool found = tool is not null;
-        tool ??= Tool(id, "tool", string.Empty);
-        tool.State = ok ? HexAgentToolState.Done : HexAgentToolState.Failed;
-        tool.Output = output;
-        tool.Ended = Environment.TickCount64;
-        HexAgentReviews.Shared.Told(Id, tool);
-        tool.Version++;
-        Version++;
-        return found;
-    }
-
-    /// <summary>The turn over, every tool still going taken as ended with it.</summary>
+    /// <summary>The turn over, every tool still going and any outstanding pending approvals/questions taken as ended with it.</summary>
     public void Done()
     {
         if (!Running)
+        {
+            ClearPending();
             return;
+        }
 
         Running = false;
         Ended = Environment.TickCount64;
         TurnSeconds = (Ended - turnStarted) / 1000.0;
-        foreach (HexAgentEntry entry in entries)
+        for (int i = 0; i < entries.Count; i++)
         {
+            HexAgentEntry entry = entries[i];
             if (entry.Kind == HexAgentEntryKind.Tool && entry.State == HexAgentToolState.Running)
             {
                 entry.State = HexAgentToolState.Failed;
                 entry.Output ??= "the agent stopped before it said how this went";
-                entry.Ended = Environment.TickCount64;
+                entry.Ended = Ended;
                 entry.Version++;
             }
-        }
-
-        foreach (HexAgentEntry entry in entries)
-        {
-            if (entry.Queued)
+            else if (entry.Queued)
             {
                 entry.Queued = false;
                 entry.Unheard = true;
                 entry.Version++;
             }
+            else if (ResolvePendingAsWithdrawn(entry, Ended))
+            {
+                entry.Version++;
+            }
         }
+        pendingCount = 0;
 
         Version++;
-    }
-
-    /// <summary>
-    /// The agent's context compacted, what it held before and after in tokens (0 for what it didn't say) and whether it
-    /// did it by itself or was asked. A quiet row says so, since the agent forgets the detail of what went before.
-    /// </summary>
-    public HexAgentEntry Compacted(string trigger, long before, long after)
-    {
-        Compactions++;
-        CompactedFrom = before;
-        CompactedTo = after;
-        if (after > 0)
-            ContextUsed = after;
-        return Note(HexAgentLimits.CompactionNote(trigger, before, after));
-    }
-
-    /// <summary>
-    /// A call to the model tried again, the how manyth try of how many, how long it waits first and why. While it keeps
-    /// trying the same row says the latest try, so a run of retries is one row and not a column of them.
-    /// </summary>
-    public HexAgentEntry Retry(int attempt, int most, double delaySeconds, string why)
-    {
-        Retries++;
-        string said = HexAgentLimits.RetryNote(attempt, most, delaySeconds, why);
-        if (retrying is not null && entries.Count > 0 && ReferenceEquals(entries[^1], retrying))
-        {
-            retrying.Text = said;
-            Touch(retrying);
-            return retrying;
-        }
-
-        return retrying = Note(said);
-    }
-
-    /// <summary>
-    /// Where the agent stands against a limit as it said it. A row only when that comes to something the person watching
-    /// needs to know, close to the limit or over it, or back under it after being over, never for every turn's all clear.
-    /// </summary>
-    public HexAgentEntry? Limited(HexAgentLimit limit)
-    {
-        HexAgentLimit? was = Limit;
-        Limit = limit;
-        limits[limit.Kind.Length > 0 ? limit.Kind : "usage"] = limit;
-        Moved();
-        bool worse = limit.State != HexAgentLimitState.Ok && (was is null || was.State < limit.State || was.Kind != limit.Kind);
-        bool better = was is { State: HexAgentLimitState.Hit } && limit.State == HexAgentLimitState.Ok;
-        if (!worse && !better)
-            return null;
-        string said = HexAgentLimits.LimitNote(limit, DateTimeOffset.Now);
-        return limit.State == HexAgentLimitState.Hit ? Error(said) : Note(said);
     }
 
     /// <summary>The time of the turn going on brought up to now, for the panel's footer.</summary>
@@ -879,6 +668,41 @@ internal sealed partial class HexAgentChat(int id, string agent)
         if (Running)
             TurnSeconds = (Environment.TickCount64 - turnStarted) / 1000.0;
     }
+
+    /// <summary>Optional hook registered by the Agentic module to release review baselines when a chat clears.</summary>
+    internal static Action<int>? OnCleared { get; set; }
+
+    /// <summary>The approvals a chat's agent is waiting on, oldest first.</summary>
+    public static IEnumerable<HexAgentEntry> Approvals(HexAgentChat chat) =>
+        chat.Pending.Where(entry => entry.Kind == HexAgentEntryKind.Approval);
+
+    /// <summary>1-based request number of an approval entry in a chat.</summary>
+    internal static int RequestNumber(HexAgentChat chat, HexAgentEntry asked)
+    {
+        int number = 0;
+        foreach (HexAgentEntry entry in chat.Entries)
+        {
+            if (entry.Kind == HexAgentEntryKind.Approval)
+                number++;
+            if (ReferenceEquals(entry, asked))
+                return number;
+        }
+        return number;
+    }
+
+    internal static HexAgentApprovalStatus ApprovalStatus(HexAgentChat chat, HexAgentEntry entry) =>
+        new(RequestNumber(chat, entry), ApprovalLine(entry.Text, 300), ApprovalLine(entry.Input ?? string.Empty, 600));
+
+    private static string ApprovalLine(string text, int most)
+    {
+        string line = text.ReplaceLineEndings(" ").Trim();
+        return line.Length > most ? line[..(most - 1)] + "…" : line;
+    }
+
+    /// <summary>A chat's state in a word, as the tools and link rows say it.</summary>
+    public static string StateWord(HexAgentChat chat) =>
+        chat.Running ? (chat.LinkPreparation is { } preparing ? "running (" + preparing + ")" : "running") : chat.RunGoing ? "running (its turn ended but its process goes on, hex_agent_restart if it's stuck)"
+        : chat.Stopped ? "stopped" : chat.Failed ? "failed" : chat.Entries.Count == 0 ? "new" : "done";
 
     /// <summary>Something about a row changed (opened, closed), for the panel to redraw it.</summary>
     public void Touch(HexAgentEntry entry)

@@ -11,6 +11,7 @@ internal sealed partial class DawnScene
     {
         target.ApplyModuleChoices(changes);
         HexModules.ApplyModuleChoices(changes);
+        horizonPreview?.SyncShowGizmosSetting();
         SaveSettings();
         RefreshModuleRestartUi();
         return true;

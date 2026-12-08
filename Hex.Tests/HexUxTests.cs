@@ -163,4 +163,141 @@ public class HexUxTests
             Assert.True(contrast >= 4.5f, $"{entry.Name} expected >= 4.5:1 contrast, got {contrast:0.00}:1");
         }
     }
+
+    [Fact]
+    public void Mode_switch_pill_glides_both_ways_between_dawn_and_agentic_without_static_primary_overlap()
+    {
+        var compositor = new UICompositor(new Camera2D(new Vector2(1280, 720)));
+        UIModule module = compositor.CreateModule();
+        var bar = module.AddComponent(new TitleBar { Size = new Vector2(1280, 40) });
+        Button any = HexModeSwitch.Add(bar, HexFace.Dawn, _ => { });
+        var row = Assert.IsType<StackPanel>(any.Parent);
+        var buttons = row.Children.Cast<Button>().ToArray();
+        Button dawn = buttons.Single(b => b.Label == HexFace.Dawn.Name());
+        Button agentic = buttons.Single(b => b.Label == HexFace.Noon.Name());
+
+        var skin = new UISkin(new Horizon.UI.Drawing.UIFont(Path.GetTempPath(), "no-font-here.ttf"))
+        {
+            AccentColor = new Vector4(0.32f, 0.63f, 1.0f, 1.0f),
+            CornerRadius = 6.0f
+        };
+        HexModeSwitch.Dress(any, skin, glassy: false);
+
+        // ModeSwitchPill is the sole active-pill painter; no button paints a competing instant Primary or flat selected fill.
+        Assert.All(buttons, b =>
+        {
+            Assert.False(b.Primary);
+            Assert.True(b.SuppressSelectionFill);
+        });
+
+        // Give each button explicit widths so bounds are deterministic without a font file on disk
+        dawn.Size = new Vector2(73.0f, 27.0f);
+        agentic.Size = new Vector2(83.0f, 27.0f);
+        foreach (Button b in buttons)
+        {
+            if (b.Size == Vector2.Zero)
+                b.Size = new Vector2(68.0f, 27.0f);
+        }
+
+        // Layout and initialize pill at Dawn
+        module.Layout(new UIRect(Vector2.Zero, new Vector2(1280, 720)), skin);
+        Assert.True(dawn.Bounds.Width > 0 && agentic.Bounds.Width > 0);
+        float dawnX = dawn.Bounds.Min.X - row.Bounds.Min.X;
+        float agenticX = agentic.Bounds.Min.X - row.Bounds.Min.X;
+        Assert.True(agenticX > dawnX);
+
+        module.Update(0.016f);
+        Assert.True(HexModeSwitch.TryGetPillState(any, out float x0, out float w0, out _, out _));
+        Assert.InRange(x0, dawnX - 0.5f, dawnX + 0.5f);
+        Assert.InRange(w0, dawn.Bounds.Width - 0.5f, dawn.Bounds.Width + 0.5f);
+
+        // Switch Dawn -> Agentic: pill glides smoothly rightward (not snapped in 1 frame)
+        HexModeSwitch.Select(any, HexFace.Noon, _ => { });
+        HexModeSwitch.Dress(any, skin, glassy: false);
+        Assert.All(buttons, b => Assert.False(b.Primary));
+
+        module.Update(0.032f);
+        Assert.True(HexModeSwitch.TryGetPillState(any, out float xRightMid, out _, out float targetRight, out _));
+        Assert.InRange(targetRight, agenticX - 0.5f, agenticX + 0.5f);
+        Assert.True(xRightMid > dawnX + 1.0f && xRightMid < agenticX - 1.0f,
+            $"Expected Dawn->Agentic mid-flight X strictly between {dawnX} and {agenticX}, got {xRightMid}");
+
+        // Settle at Agentic
+        for (int i = 0; i < 60; i++)
+            module.Update(0.016f);
+        Assert.True(HexModeSwitch.TryGetPillState(any, out float xAtAgentic, out _, out _, out _));
+        Assert.InRange(xAtAgentic, agenticX - 0.5f, agenticX + 0.5f);
+
+        // Switch Agentic -> Dawn: pill glides smoothly leftward (symmetric with Dawn -> Agentic)
+        HexModeSwitch.Select(any, HexFace.Dawn, _ => { });
+        HexModeSwitch.Dress(any, skin, glassy: false);
+        Assert.All(buttons, b => Assert.False(b.Primary));
+
+        module.Update(0.032f);
+        Assert.True(HexModeSwitch.TryGetPillState(any, out float xLeftMid, out _, out float targetLeft, out _));
+        Assert.InRange(targetLeft, dawnX - 0.5f, dawnX + 0.5f);
+        Assert.True(xLeftMid < agenticX - 1.0f && xLeftMid > dawnX + 1.0f,
+            $"Expected Agentic->Dawn mid-flight X strictly between {dawnX} and {agenticX}, got {xLeftMid}");
+
+        // Settle back at Dawn
+        for (int i = 0; i < 60; i++)
+            module.Update(0.016f);
+        Assert.True(HexModeSwitch.TryGetPillState(any, out float xAtDawn, out _, out _, out _));
+        Assert.InRange(xAtDawn, dawnX - 0.5f, dawnX + 0.5f);
+
+        compositor.RemoveModule(module);
+    }
+
+    [Theory]
+    [InlineData(HexFace.Dawn, HexFace.Dusk)]
+    [InlineData(HexFace.Noon, HexFace.Dusk)]
+    [InlineData(HexFace.Dusk, HexFace.Dawn)]
+    [InlineData(HexFace.Dusk, HexFace.Noon)]
+    public void ModeSwitchPillAnimatesAcrossSceneSwapDirections(HexFace from, HexFace to)
+    {
+        UISkin skin = new(new Horizon.UI.Drawing.UIFont(
+            Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf"));
+        using var compositor = new UICompositor(new Camera2D(new Vector2(1280, 720))) { AnimationSpeed = 1.0f };
+        var module = compositor.CreateModule();
+        var bar = module.Root.Add(new TitleBar { Fill = UIFill.Horizontal });
+
+        Button any = HexModeSwitch.Add(bar, to, _ => { });
+        var row = Assert.IsType<StackPanel>(any.Parent);
+        HexModeSwitch.Dress(any, skin, glassy: false);
+
+        module.Layout(new UIRect(Vector2.Zero, new Vector2(1280, 720)), skin);
+
+        Button? fromBtn = null, toBtn = null;
+        foreach (UIComponent child in row.Children)
+        {
+            if (child is Button b)
+            {
+                if (b.Label == from.Name()) fromBtn = b;
+                if (b.Label == to.Name()) toBtn = b;
+            }
+        }
+        Assert.NotNull(fromBtn);
+        Assert.NotNull(toBtn);
+
+        float fromX = fromBtn!.Bounds.Min.X - row.Bounds.Min.X;
+        float toX = toBtn!.Bounds.Min.X - row.Bounds.Min.X;
+
+        // Simulate cross-scene arrival (e.g. DawnScene -> DuskScene or DuskScene -> DawnScene)
+        HexModeSwitch.AnimateFrom(any, from);
+        module.Update(0.032f);
+
+        Assert.True(HexModeSwitch.TryGetPillState(any, out float midX, out _, out float targetX, out _));
+        Assert.InRange(targetX, toX - 0.5f, toX + 0.5f);
+        float minX = MathF.Min(fromX, toX);
+        float maxX = MathF.Max(fromX, toX);
+        Assert.True(midX > minX + 1.0f && midX < maxX - 1.0f,
+            $"Expected {from}->{to} mid-flight X strictly between {minX} and {maxX}, got {midX}");
+
+        for (int i = 0; i < 60; i++)
+            module.Update(0.016f);
+        Assert.True(HexModeSwitch.TryGetPillState(any, out float settledX, out _, out _, out _));
+        Assert.InRange(settledX, toX - 0.5f, toX + 0.5f);
+
+        compositor.RemoveModule(module);
+    }
 }

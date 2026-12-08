@@ -33,12 +33,11 @@ internal sealed partial class DawnScene
         HexModes.InBackground(HexMode.Dawn, TickAgentsOffscreen);
         // Both ways between the editor and the terminal go through the faces' transition
         HexModes.Transition = FaceTransition;
-        if (HexModules.IsEnabled(HexModuleId.Agentic))
-            HexAgentProcess.Woken = Engine.WindowManager.Wake;
         HexModes.Leaving += leavingMode = mode =>
         {
             if (mode == HexMode.Dawn)
             {
+                HexModes.FaceLeft = Face;
                 Engine.WindowManager.SetStreamingFrames(false);
                 FlushZoomSettings();
                 LetGo();
@@ -64,10 +63,7 @@ internal sealed partial class DawnScene
     {
         // With Agentic or No AI off there are no agents to read, only the MCP server's calls go on
         if (HexModules.IsEnabled(HexModuleId.Agentic))
-        {
-            TakeAgentLines();
-            PublishAgentStatuses();
-        }
+            agentic?.TickOffscreen();
         RunMcpCalls(behind: true);
         SampleWorkActivity(offscreen: true);
 

@@ -1,5 +1,6 @@
 using Hex.Core;
 using Hex.Core.Notebooks;
+using Hex.Module.Notebooks;
 
 namespace Hex.Tests;
 
@@ -16,11 +17,11 @@ public sealed class NotebookPredictionTests
         next.Outputs.Add(new() { ["text"] = "output" });
         notebook.Cells.AddRange([first, new() { Source = "initial = 1" }, editing, next, new() { Source = "finish()" }]);
 
-        PredictionNotebookContext? context = PredictionNotebookContext.Capture(notebook, editing);
+        PredictionNotebookContext? context = NotebookPredictionContext.Capture(notebook, editing);
         next.Source = "changed after capture";
 
         Assert.Equal(new PredictionNotebookContext("# Inputs\nFrom the experiment\n\ninitial = 1", "print(total)\n\nfinish()"), context);
-        Assert.Null(PredictionNotebookContext.Capture(notebook, new NotebookCell()));
+        Assert.Null(NotebookPredictionContext.Capture(notebook, new NotebookCell()));
     }
 
     [Fact]
@@ -36,7 +37,7 @@ public sealed class NotebookPredictionTests
             new() { Source = "FAR BELOW" }
         ]);
 
-        var context = PredictionNotebookContext.Capture(notebook, editing);
+        var context = NotebookPredictionContext.Capture(notebook, editing);
         Assert.NotNull(context);
         Assert.EndsWith("\nNEAR ABOVE", context.Before);
         Assert.StartsWith("NEAR BELOW\n", context.After);

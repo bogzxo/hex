@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 
 using Hex.Core;
+using Hex.Module.Agentic;
 
 namespace Hex.Tests;
 
@@ -78,17 +79,17 @@ public sealed class HexLinkAgentApprovalsTests
     public void A_chat_started_by_another_takes_its_permission_level_unless_its_options_say_otherwise()
     {
         var inherited = new Dictionary<string, string>();
-        Hex.Dawn.DawnScene.InheritPermissions(inherited, ["model", "permission_mode"], key => key == "permission_mode" ? "bypassPermissions" : "opus");
+        AgenticController.InheritPermissions(inherited, ["model", "permission_mode"], key => key == "permission_mode" ? "bypassPermissions" : "opus");
         Assert.Equal("bypassPermissions", inherited["permission_mode"]);
         Assert.Equal("opus", inherited["model"]);
         Assert.False(inherited.ContainsKey("effort"));
 
         var chosen = new Dictionary<string, string> { ["permission_mode"] = "plan" };
-        Hex.Dawn.DawnScene.InheritPermissions(chosen, ["permission_mode"], _ => "bypassPermissions");
+        AgenticController.InheritPermissions(chosen, ["permission_mode"], _ => "bypassPermissions");
         Assert.Equal("plan", chosen["permission_mode"]);
 
         var none = new Dictionary<string, string>();
-        Hex.Dawn.DawnScene.InheritPermissions(none, ["permission_mode"], _ => null);
+        AgenticController.InheritPermissions(none, ["permission_mode"], _ => null);
         Assert.Empty(none);
     }
 

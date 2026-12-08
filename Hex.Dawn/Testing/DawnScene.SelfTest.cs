@@ -53,7 +53,7 @@ internal sealed partial class DawnScene
     }
 
     /// <summary>Everything inside of a component, all the way down (including virtualized off-screen rows of a <see cref="Horizon.UI.Components.SettingsPage"/>).</summary>
-    private static IEnumerable<UIComponent> Descendants(UIComponent of)
+    internal static IEnumerable<UIComponent> Descendants(UIComponent of)
     {
         foreach (UIComponent child in of.Children)
         {
@@ -86,6 +86,7 @@ internal sealed partial class DawnScene
     private string testFolder = string.Empty, savedFile = string.Empty, dataFile = string.Empty, brokenFile = string.Empty, game = string.Empty;
     private UIComponent? stack, button, label, panel, box;
     private Vector2 grab, last;
+    private List<float>? perfFrames;
 
     private void StartSelfTest()
     {
@@ -207,24 +208,24 @@ internal sealed partial class DawnScene
         .. ModuleSelfTestSuites(),
         ("accessibility", "every look's colours measured against their grounds, Tab round the main window with every stop ringed, named and big enough, Ctrl+M out of the code, and nothing moving with the motion at 0", TestAccessibility),
         ("interactions", "palette dismissal, single-click results, empty queries, focus and confirmation boundaries", TestInteractions),
-        ("agent-commands", "Slash command scrolling, descriptions, keyboard navigation and local dispatch", TestAgentCommands),
-        ("agents-layout", "Agent setup, sidebar geometry, tool disclosure and runner sizing", TestAgentLayout),
-        ("agents-rename", "An agent's card renamed in place, from its menu, F2 and a double click on its name, Enter, Escape and a click away, in the Agents view and Agentic's fleet", TestAgentsRename),
-        ("agentic-perf", "Agentic with a dozen long chats, its frames, allocations and CPU standing still, switching, scrolling, streaming and opening groups", TestAgenticPerf),
-        ("agents-markdown", "Agent replies render Markdown, tables, links and streaming updates at different widths", TestAgentMarkdown),
-        ("noon", "Agentic from the title bar and its key, its own theme in the Solstice looks, the side bar as it was, the welcome page's Agents row", TestNoon),
-        ("noon-states", "Agentic's states: the fleet in groups, a request pinned over the box, closing a working chat asking first, an error's Try again, a plan's Go", TestNoonStates),
-        ("noon-plan", "Agentic's Plan tab with a long plan, what's going and next over the steps done, the person managing it and the agent told", TestNoonPlan),
-        ("noon-fleet","Agentic's fleet, a family as a block with the ones started a step in, the totals, and the family closed with its top", TestNoonFleet),
-        ("noon-mail", "Messages between a family's agents through hex_agent_message, in Details and in the family's window, filtered, hundreds with few rows made", TestNoonMail),
-        ("noon-mail-turn", "An instruction for an agent whose turn is over but whose process is still going is kept once and starts its next turn once, what the person types is kept as well", TestNoonMailTurn),
-        ("noon-mail-steer", "A message steered into a working agent takes the unread ones before it with it, is read only once written, and stays unread in its inbox when the write fails", TestNoonMailSteer),
-        ("noon-panel", "The side bar's Agents view and Agentic showing the one chat, picked in either, a question answered in Agentic answered in the side bar", TestNoonPanel),
+        ("agent-commands", "Slash command scrolling, descriptions, keyboard navigation and local dispatch", test => agenticTests!.RunSelfTest("agent-commands", test)),
+        ("agents-layout", "Agent setup, sidebar geometry, tool disclosure and runner sizing", test => agenticTests!.RunSelfTest("agents-layout", test)),
+        ("agents-rename", "An agent's card renamed in place, from its menu, F2 and a double click on its name, Enter, Escape and a click away, in the Agents view and Agentic's fleet", test => agenticTests!.RunSelfTest("agents-rename", test)),
+        ("agentic-perf", "Agentic with a dozen long chats, its frames, allocations and CPU standing still, switching, scrolling, streaming and opening groups", test => agenticTests!.RunSelfTest("agentic-perf", test)),
+        ("agents-markdown", "Agent replies render Markdown, tables, links and streaming updates at different widths", test => agenticTests!.RunSelfTest("agents-markdown", test)),
+        ("noon", "Agentic from the title bar and its key, its own theme in the Solstice looks, the side bar as it was, the welcome page's Agents row", test => agenticTests!.RunSelfTest("noon", test)),
+        ("noon-states", "Agentic's states: the fleet in groups, a request pinned over the box, closing a working chat asking first, an error's Try again, a plan's Go", test => agenticTests!.RunSelfTest("noon-states", test)),
+        ("noon-plan", "Agentic's Plan tab with a long plan, what's going and next over the steps done, the person managing it and the agent told", test => agenticTests!.RunSelfTest("noon-plan", test)),
+        ("noon-fleet","Agentic's fleet, a family as a block with the ones started a step in, the totals, and the family closed with its top", test => agenticTests!.RunSelfTest("noon-fleet", test)),
+        ("noon-mail", "Messages between a family's agents through hex_agent_message, in Details and in the family's window, filtered, hundreds with few rows made", test => agenticTests!.RunSelfTest("noon-mail", test)),
+        ("noon-mail-turn", "An instruction for an agent whose turn is over but whose process is still going is kept once and starts its next turn once, what the person types is kept as well", test => agenticTests!.RunSelfTest("noon-mail-turn", test)),
+        ("noon-mail-steer", "A message steered into a working agent takes the unread ones before it with it, is read only once written, and stays unread in its inbox when the write fails", test => agenticTests!.RunSelfTest("noon-mail-steer", test)),
+        ("noon-panel", "The side bar's Agents view and Agentic showing the one chat, picked in either, a question answered in Agentic answered in the side bar", test => agenticTests!.RunSelfTest("noon-panel", test)),
         ("dusk-noon", "Agentic and Dusk in the one window, the agents going on behind Dusk and Dusk's Noon button bringing Agentic back", TestDuskNoon),
         ("face-switch", "Every way between Dawn, Agentic and Dusk timed in every look at 100, 150 and 200%, to its first frame and to standing still, no frame empty or in the other face's theme", TestFaceSwitch),
-        ("noon-keys", "Agentic's keys round the fleet, up to the starter, to the next that wants looking at, back to Dawn, and none of them in Dawn", TestNoonKeys),
-        ("noon-columns", "Agentic's fleet and Details dragged by their lines, held between their least and most, kept, put back by a double click, the fleet put away past its least", TestNoonColumns),
-        ("noon-looks", "Agentic in every look Hex comes with at 100, 150 and 200%, its Noon theme on where the look has one and gone after", TestNoonLooks),
+        ("noon-keys", "Agentic's keys round the fleet, up to the starter, to the next that wants looking at, back to Dawn, and none of them in Dawn", test => agenticTests!.RunSelfTest("noon-keys", test)),
+        ("noon-columns", "Agentic's fleet and Details dragged by their lines, held between their least and most, kept, put back by a double click, the fleet put away past its least", test => agenticTests!.RunSelfTest("noon-columns", test)),
+        ("noon-looks", "Agentic in every look Hex comes with at 100, 150 and 200%, its Noon theme on where the look has one and gone after", test => agenticTests!.RunSelfTest("noon-looks", test)),
         ("gestures", "a trackpad's pixel scrolling, pinch and smart zoom reaching the code editor through the compositor", TestGestures),
         ("scrollbars", "default scrollbar track clicks and thumb dragging without activating rows", TestScrollbars),
         ("sidebar-slide", "the side bar's slide, reduced motion and haptic landing", TestSlidingSides),
@@ -296,7 +297,7 @@ internal sealed partial class DawnScene
             TestCompletion(test);
             TestParity(test);
         }),
-        ("link-layout", "conflict notification actions wrap within their card and respond to pointer clicks", TestLinkLayout),
+        ("link-layout", "conflict notification actions wrap within their card and respond to pointer clicks", test => linkTests!.RunSelfTest("link-layout", test)),
         ("merge-result-lsp", "Pyright keeps the pathless merge Result independent and closes it on Cancel and Complete", TestMergeResultLanguageServer),
         ("reload-integrity", "failed layout reloads preserve the open document", TestReloadIntegrity),
         ("workspace", "folders, the explorer, copying, moving and renaming files in it, closing tabs, the help windows, the conveniences, files changed on the disk", test =>
@@ -555,27 +556,27 @@ internal sealed partial class DawnScene
         ("launch", "how Hex starts, the test's folders its own, a step that throws a failure and not a crash, a folder's start bringing back only its tabs", TestLaunch),
         ("mcp", "the MCP server for agents, a client at its door with the token, a screenshot, the ui tree, a click, typing, a command, problems and waiting", TestMcp),
         ("mcp-check", "the check after hex_edit through csharp-ls, timed, one after another and three at once, when csharp-ls is on this machine", TestMcpCheck),
-        ("link", "Hex Link between this Hex and a second one it starts: pairing by code, hello, the fleet and a chat mirrored, tools, an approval, a file written, conflicted and read, rights taken away, a stranger refused, the hex_link tools, forgetting", TestLink),
-        ("link-files", "sharing the code over Hex Link with a second Hex: a folder synced both ways, a conflict kept and resolved, what git ignores left, hex_link_sync flush, a remote file opened and saved back, the repository cloned and fetched, pull-only, a patch offered", TestLinkFiles),
-        ("link-hold", "hold, update, resolve and submit, or discard from an ordinary linked editor tab", TestLinkHeldChanges),
-        ("link-worktree", "private Git worktree gate, merge, and publish receipts between two editors", TestLinkWorktree),
-        ("link-provision", "a second editor gets a workspace with nested Git history and a submodule, then syncs both ways", TestLinkProvision),
-        ("link-sync-upgrade", "an older Get profile recovers its source and explicitly resumes both sides", TestLinkSyncUpgrade),
-        ("link-git-follow", "two linked editors keep Git branches, commits, index and working files in sync", TestLinkGitFollow),
-        ("link-missing-repository", "two editors sync common files while a nested checkout awaits its own Get", TestLinkMissingRepository),
-        ("link-documents", "three linked editors share unsaved text, edit ownership, carets and saves", TestLinkDocuments),
-        ("link-public", "public connection controls and router consent with a loopback listener and simulated router", TestLinkPublic),
-        ("link-public-invites", "public invite creation and pinned join override using loopback fixtures", TestLinkPublicInvites),
-        ("link-editor-notices", "claim marks, shared document notices and Follow in the editor", TestLinkEditorNotices),
-        ("link-talk", "messages between two Link peers, the editor's chat panel, unread count and keyboard", TestLinkTalk),
-        ("link-claims", "two linked editors coordinate claims, then merge disjoint edits and settle overlaps", TestLinkClaims),
+        ("link", "Hex Link between this Hex and a second one it starts: pairing by code, hello, the fleet and a chat mirrored, tools, an approval, a file written, conflicted and read, rights taken away, a stranger refused, the hex_link tools, forgetting", test => linkTests!.RunSelfTest("link", test)),
+        ("link-files", "sharing the code over Hex Link with a second Hex: a folder synced both ways, a conflict kept and resolved, what git ignores left, hex_link_sync flush, a remote file opened and saved back, the repository cloned and fetched, pull-only, a patch offered", test => linkTests!.RunSelfTest("link-files", test)),
+        ("link-hold", "hold, update, resolve and submit, or discard from an ordinary linked editor tab", test => linkTests!.RunSelfTest("link-hold", test)),
+        ("link-worktree", "private Git worktree gate, merge, and publish receipts between two editors", test => linkTests!.RunSelfTest("link-worktree", test)),
+        ("link-provision", "a second editor gets a workspace with nested Git history and a submodule, then syncs both ways", test => linkTests!.RunSelfTest("link-provision", test)),
+        ("link-sync-upgrade", "an older Get profile recovers its source and explicitly resumes both sides", test => linkTests!.RunSelfTest("link-sync-upgrade", test)),
+        ("link-git-follow", "two linked editors keep Git branches, commits, index and working files in sync", test => linkTests!.RunSelfTest("link-git-follow", test)),
+        ("link-missing-repository", "two editors sync common files while a nested checkout awaits its own Get", test => linkTests!.RunSelfTest("link-missing-repository", test)),
+        ("link-documents", "three linked editors share unsaved text, edit ownership, carets and saves", test => linkTests!.RunSelfTest("link-documents", test)),
+        ("link-public", "public connection controls and router consent with a loopback listener and simulated router", test => linkTests!.RunSelfTest("link-public", test)),
+        ("link-public-invites", "public invite creation and pinned join override using loopback fixtures", test => linkTests!.RunSelfTest("link-public-invites", test)),
+        ("link-editor-notices", "claim marks, shared document notices and Follow in the editor", test => linkTests!.RunSelfTest("link-editor-notices", test)),
+        ("link-talk", "messages between two Link peers, the editor's chat panel, unread count and keyboard", test => linkTests!.RunSelfTest("link-talk", test)),
+        ("link-claims", "two linked editors coordinate claims, then merge disjoint edits and settle overlaps", test => linkTests!.RunSelfTest("link-claims", test)),
         ("merge-editor", "three-way conflict resolution, manual edits, undo, cancellation, and binary choices", TestMergeEditor),
-        ("link-peer", "the other end of the link part, or a Hex to link to from another machine (HEX_LINK_TEST_DIAL or HEX_LINK_TEST_LISTEN)", TestLinkPeer),
-        ("link-cross", "Hex Link across two machines, one command a side (HEX_LINK_TEST_LISTEN on one, HEX_LINK_TEST_DIAL on the other): each pairs, watches and steers the other, writes into its workspace, has its rights dropped, and the listener forgets the dialler", TestLinkCross),
-        ("link-nearby", "Hex Link's discovery on the real LAN, run on two machines at once: Link up with link_discoverable on, passing once another Hex is heard", TestLinkNearby),
-        ("link-ui", "Hex Link's window, the pairing dialog, a linked device's section in the fleet, its chat on screen and steered, Runs on and Forget, driven by the pointer against a second Hex", TestLinkUi),
-        ("link-chats", "Linked chat groups, saved folds, keyboard actions, offline devices, layout and fleet redraw timing", TestLinkChats),
-        ("link-idle", "what Link costs on and idle: bytes per tick, what the Devices window leaves after closing, a chat of 600 messages", TestLinkIdle),
+        ("link-peer", "the other end of the link part, or a Hex to link to from another machine (HEX_LINK_TEST_DIAL or HEX_LINK_TEST_LISTEN)", test => linkTests!.RunSelfTest("link-peer", test)),
+        ("link-cross", "Hex Link across two machines, one command a side (HEX_LINK_TEST_LISTEN on one, HEX_LINK_TEST_DIAL on the other): each pairs, watches and steers the other, writes into its workspace, has its rights dropped, and the listener forgets the dialler", test => linkTests!.RunSelfTest("link-cross", test)),
+        ("link-nearby", "Hex Link's discovery on the real LAN, run on two machines at once: Link up with link_discoverable on, passing once another Hex is heard", test => linkTests!.RunSelfTest("link-nearby", test)),
+        ("link-ui", "Hex Link's window, the pairing dialog, a linked device's section in the fleet, its chat on screen and steered, Runs on and Forget, driven by the pointer against a second Hex", test => linkTests!.RunSelfTest("link-ui", test)),
+        ("link-chats", "Linked chat groups, saved folds, keyboard actions, offline devices, layout and fleet redraw timing", test => linkTests!.RunSelfTest("link-chats", test)),
+        ("link-idle", "what Link costs on and idle: bytes per tick, what the Devices window leaves after closing, a chat of 600 messages", test => linkTests!.RunSelfTest("link-idle", test)),
         ("garbage", "what sweeping the pointer over the designer and the code allocates", test =>
         {
             // The first hover over a word makes what's kept for every hover after (the docs of the library), the first
@@ -641,7 +642,7 @@ internal sealed partial class DawnScene
 
     /* Helpers of the sections */
 
-    private static bool Near(float a, float b, float within = 0.5f) => MathF.Abs(a - b) <= within;
+    internal static bool Near(float a, float b, float within = 0.5f) => MathF.Abs(a - b) <= within;
 
     // The middle of a component (or another point of it), wherever it has got to by the time the pointer goes there
     private Func<Vector2> At(Func<UIComponent?> find, float x = 0.5f, float y = 0.5f) => () =>
@@ -659,7 +660,7 @@ internal sealed partial class DawnScene
     // sections now and the ones further down are out of sight at the start
     private void Reveal(string editor)
     {
-        selfTest!.Run(() => inspectorScroll.ScrollIntoView(designer.editors[editor]));
+        selfTest!.Run(() => inspectorScroll.ScrollIntoView(designer!.Editors[editor]));
         selfTest.Wait();
     }
 
@@ -697,8 +698,8 @@ internal sealed partial class DawnScene
     }
 
     private Func<Vector2> Part(string name, float x = 0.5f, float y = 0.5f) => At(() => layout.Get<UIComponent>(name), x, y);
-    private Func<Vector2> Kind(string kind) => At(() => designer.paletteButtons[Array.IndexOf(HexDesigner.Palette, kind)]);
-    private Func<Vector2> Row(Func<UIComponent?> of) => At(() => of() is { } component ? designer.treeRows.GetValueOrDefault(component) : null);
+    private Func<Vector2> Kind(string kind) => At(() => designer!.PaletteButtons[Array.IndexOf(HexDesignerDefaults.Palette, kind)]);
+    private Func<Vector2> Row(Func<UIComponent?> of) => At(() => of() is { } component ? designer!.TreeRows.GetValueOrDefault(component) : null);
 
     // The middle of a row of the side bar's tree, scrolled to first the way somebody would
     private Func<Vector2> TreeRow(Func<UITreeItem?> find) => () =>
@@ -717,7 +718,7 @@ internal sealed partial class DawnScene
     private Func<Vector2> FileRow(string name) => TreeRow(() => fileRows.Find(row => Path.GetFileName(row.Path) == name).Row);
 
     // A row of the list a dropdown of the inspector has open, and a point of one of the areas of a colour picker
-    private Func<Vector2> Option(string editor, int row) => () => chrome.ToWorld(((Dropdown)designer.editors[editor]).RowBounds(row).Center);
+    private Func<Vector2> Option(string editor, int row) => () => chrome.ToWorld(((Dropdown)designer!.Editors[editor]).RowBounds(row).Center);
     private Func<Vector2> In(Func<UIRect> area, float x, float y) => () => chrome.ToWorld(area().Min + area().Size * new Vector2(x, y));
 
     // Whether the columns of the editor are as tall as each other and reach the edges of the body inside its

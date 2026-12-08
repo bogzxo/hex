@@ -282,7 +282,7 @@ internal sealed partial class DawnScene
                 layoutMenu.Items.First(item => item.Submenu is not null && item.Label == Said("designer_selection.add")).Submenu!.Everything().Select(pair => pair.Item).First(item => item.Label == "stack").OnPicked!();
             }
 
-            designer.Select(document.Walk().Select(pair => pair.Component).FirstOrDefault());
+            designer!.Select(document.Walk().Select(pair => pair.Component).FirstOrDefault());
             keptSelected = document.Selected;
             // One inside the window as well, a row's label scrolled out of the rows still has bounds, out over the canvas
             // where a click is the canvas's
@@ -455,7 +455,7 @@ internal sealed partial class DawnScene
         string noGroup = Said("designer_selection.no_group");
         test.Run(() =>
         {
-            designer.Select(null);
+            designer!.Select(null);
             compositor.Focus = null;
             messageItem.Text = string.Empty;
         });
@@ -474,7 +474,7 @@ internal sealed partial class DawnScene
         {
             Menu layoutMenu = menu.Menus.First(each => each.Title == "Layout");
             layoutMenu.Items.First(item => item.Submenu is not null && item.Label == Said("designer_selection.add")).Submenu!.Everything().Select(pair => pair.Item).First(item => item.Label == "stack").OnPicked!();
-            designer.ConvertSelected("group", false);
+            designer!.ConvertSelected("group", false);
             group = document.Selected;
         });
         test.Wait();

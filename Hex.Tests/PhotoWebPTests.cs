@@ -133,10 +133,24 @@ public sealed class PhotoWebPTests : IDisposable
 
     private static byte[] PixelAt(PhotoPixels pixels, int x, int y) => pixels.Rgba.AsSpan((y * pixels.Width + x) * 4, 4).ToArray();
 
+    // Windows decodes WebP with a codec that comes with its desktop editions. Windows Server, GitHub's runner, has only
+    // the stub of it, which fails as it starts (0x88982F8B) or is not there at all (0x88982F50): nothing to test there.
+    // Any other failure is a failure, and the tests go on to say so
+    private bool DecodesWebP()
+    {
+        if (!OperatingSystem.IsWindows())
+            return false;
+        string probe = Path.Combine(folder, "probe.webp");
+        File.WriteAllBytes(probe, Still(2, 2, 1, 2, 3));
+        if (PhotoDecoder.TryDecode(probe, PhotoFit.Whole(16384), out _, out string? problem))
+            return true;
+        return problem is null || !(problem.Contains("0x88982F8B", StringComparison.OrdinalIgnoreCase) || problem.Contains("0x88982F50", StringComparison.OrdinalIgnoreCase));
+    }
+
     [Fact]
     public void AnAnimatedWebPsSmallerFramesAreDrawnAtTheirPlaceOverWhatWasThere()
     {
-        if (!OperatingSystem.IsWindows())
+        if (!DecodesWebP())
             return;
         string path = Path.Combine(folder, "placed.webp");
         File.WriteAllBytes(path, Placed(8, 6, [(0, 0, 8, 6, 255, 0, 0, 100), (2, 2, 4, 2, 0, 255, 0, 100)]));
@@ -153,7 +167,7 @@ public sealed class PhotoWebPTests : IDisposable
     [Fact]
     public void AStillWebPDecodes()
     {
-        if (!OperatingSystem.IsWindows())
+        if (!DecodesWebP())
             return;
         string path = Path.Combine(folder, "still.webp");
         File.WriteAllBytes(path, Still(6, 4, 200, 40, 10));
@@ -166,7 +180,7 @@ public sealed class PhotoWebPTests : IDisposable
     [Fact]
     public void AnAnimatedWebPPlaysEveryFrameForItsDuration()
     {
-        if (!OperatingSystem.IsWindows())
+        if (!DecodesWebP())
             return;
         string path = Path.Combine(folder, "spin.webp");
         File.WriteAllBytes(path, Animated(8, 6, (255, 0, 0, 50), (0, 255, 0, 120), (0, 0, 255, 300)));

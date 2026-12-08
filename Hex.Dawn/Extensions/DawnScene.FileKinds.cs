@@ -6,7 +6,15 @@ internal sealed partial class DawnScene
 {
     private Dictionary<string, IHexFileKind>? fileKinds;
 
-    private Dictionary<string, IHexFileKind> FileKinds => fileKinds ??= new IHexFileKind[] { new HexDesignerKind(this) }.ToDictionary(kind => kind.Id);
+    private Dictionary<string, IHexFileKind> FileKinds => fileKinds ??= BuildFileKinds();
+
+    private Dictionary<string, IHexFileKind> BuildFileKinds()
+    {
+        var map = new Dictionary<string, IHexFileKind>(StringComparer.Ordinal);
+        if (DawnModuleRegistry.CreateDesignerFileKind(OpenLayout) is { } designerKind)
+            map[designerKind.Id] = designerKind;
+        return map;
+    }
 
     /// <summary>The built-in extension that opens a file, null for none (it's text).</summary>
     private IHexFileKind? FileKindFor(string path, string source)
@@ -21,5 +29,5 @@ internal sealed partial class DawnScene
     }
 
     /// <summary>Whether the designer is switched on, which is whether a layout opens on its canvas.</summary>
-    private bool DesignerOn => extensions.NativeOn(HexDesignerKind.ID);
+    private bool DesignerOn => extensions.NativeOn(HexDesignerDefaults.KIND_ID);
 }

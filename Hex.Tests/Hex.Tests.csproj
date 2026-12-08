@@ -15,6 +15,7 @@
 
     <!-- Where the engine is, its submodule unless a workspace said otherwise -->
     <HorizonRoot Condition="'$(HorizonRoot)' == ''">$(MSBuildThisFileDirectory)..\horizon\</HorizonRoot>
+    <HexModulesRoot Condition="'$(HexModulesRoot)' == ''">$(MSBuildThisFileDirectory)..\Hex.Modules\</HexModulesRoot>
   </PropertyGroup>
 
   <ItemGroup>
@@ -36,7 +37,15 @@
     <ProjectReference Include="..\Hex.Dusk\Hex.Dusk.csproj" />
     <ProjectReference Include="..\Hex.Core\Hex.Core.csproj" />
     <ProjectReference Include="..\Hex.Dawn\Hex.Dawn.csproj" />
-    <ProjectReference Include="..\Hex.Photos\Hex.Photos.csproj" />
+    <ProjectReference Include="$(HexModulesRoot)Hex.Photos\Hex.Photos.csproj" />
+    <ProjectReference Include="$(HexModulesRoot)Hex.Module.Horizon\Hex.Module.Horizon.csproj" />
+    <ProjectReference Include="$(HexModulesRoot)Hex.Module.Graphics\Hex.Module.Graphics.csproj" />
+    <ProjectReference Include="$(HexModulesRoot)Hex.Module.Designer\Hex.Module.Designer.csproj" />
+    <ProjectReference Include="$(HexModulesRoot)Hex.Module.Notebooks\Hex.Module.Notebooks.csproj" />
+    <ProjectReference Include="$(HexModulesRoot)Hex.Module.LocalAi\Hex.Module.LocalAi.csproj" />
+    <ProjectReference Include="$(HexModulesRoot)Hex.Link.Transport\Hex.Link.Transport.csproj" />
+    <ProjectReference Include="$(HexModulesRoot)Hex.Module.Agentic\Hex.Module.Agentic.csproj" />
+    <ProjectReference Include="$(HexModulesRoot)Hex.Module.Link\Hex.Module.Link.csproj" />
     <ProjectReference Include="$(HorizonRoot)Horizon\Horizon.csproj" />
     <ProjectReference Include="$(HorizonRoot)Horizon.UI\Horizon.UI.csproj" />
     <ProjectReference Include="$(HorizonRoot)Horizon.Terminal\Horizon.Terminal.csproj" />

@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Hex.Core;
 using Hex.Dawn;
+using Hex.Module.Agentic;
 using Xunit;
 
 namespace Hex.Tests;
@@ -77,7 +78,7 @@ public sealed class HexAgentPlanTests
     public void A_turn_in_a_chat_with_steps_left_starts_with_where_its_plan_stands_and_nothing_otherwise()
     {
         var chat = new HexAgentChat(1, "codex");
-        Assert.Equal("what is 2+2", DawnScene.PlanPrompt(chat, "what is 2+2"));
+        Assert.Equal("what is 2+2", AgenticController.PlanPrompt(chat, "what is 2+2"));
 
         chat.SetPlan(new HexAgentPlan(null, [
             new HexPlanItem("Read", HexPlanState.Done, "s1"),
@@ -85,12 +86,12 @@ public sealed class HexAgentPlanTests
             new HexPlanItem("Test", HexPlanState.Pending, "s3"),
             new HexPlanItem("Ship", HexPlanState.Blocked, "s4", "needs a key")
         ]));
-        string said = DawnScene.PlanPrompt(chat, "go ahead");
+        string said = AgenticController.PlanPrompt(chat, "go ahead");
         Assert.StartsWith("[Your Plan tab: 1 of 4 done, doing s2 \"Fix\"; next s3 \"Test\"; blocked s4 \"Ship\".", said);
         Assert.EndsWith("\n\ngo ahead", said);
 
         chat.SetPlan(new HexAgentPlan(null, [new HexPlanItem("Read", HexPlanState.Done, "s1")]));
-        Assert.Equal("go ahead", DawnScene.PlanPrompt(chat, "go ahead"));
+        Assert.Equal("go ahead", AgenticController.PlanPrompt(chat, "go ahead"));
     }
 
     private static HexAgentPlan Sample() => new("Task", [

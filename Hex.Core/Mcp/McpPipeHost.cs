@@ -20,8 +20,11 @@ internal sealed class McpPipeHost : IDisposable
     private readonly Func<string?, McpServer> makeServer;
     private readonly string token;
     private readonly CancellationTokenSource stop = new();
+    private readonly Lock stopGate = new();
     private readonly List<McpSession> sessions = [];
     private readonly SemaphoreSlim room = new(MOST, MOST);
+    private bool disposed;
+    private bool listenDone;
 
     /// <summary>The pipe it listens on.</summary>
     public string Pipe { get; }
@@ -55,33 +58,54 @@ internal sealed class McpPipeHost : IDisposable
 
     private void Listen()
     {
-        while (!stop.IsCancellationRequested)
+        try
         {
-            NamedPipeServerStream? pipe = null;
-            try
+            while (!stop.IsCancellationRequested)
             {
-                room.Wait(stop.Token);
-                pipe = new NamedPipeServerStream(Pipe, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
-                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-                pipe.WaitForConnectionAsync(stop.Token).GetAwaiter().GetResult();
-                NamedPipeServerStream taken = pipe;
-                pipe = null;
-                _ = Task.Run(() => Serve(taken));
-            }
-            catch (OperationCanceledException)
-            {
-                pipe?.Dispose();
-                return;
-            }
-            catch (Exception e)
-            {
-                // A pipe that couldn't be made, a moment and another go
-                pipe?.Dispose();
-                room.Release();
-                Console.WriteLine($"[Hex] the MCP pipe had a problem, {e.Message}");
-                if (stop.Token.WaitHandle.WaitOne(1000))
+                NamedPipeServerStream? pipe = null;
+                bool tookRoom = false;
+                try
+                {
+                    room.Wait(stop.Token);
+                    tookRoom = true;
+                    pipe = new NamedPipeServerStream(Pipe, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
+                        PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+                    pipe.WaitForConnectionAsync(stop.Token).GetAwaiter().GetResult();
+                    NamedPipeServerStream taken = pipe;
+                    _ = Task.Run(() => Serve(taken));
+                    pipe = null;
+                    tookRoom = false;
+                }
+                catch (OperationCanceledException)
+                {
+                    pipe?.Dispose();
+                    if (tookRoom)
+                        room.Release();
                     return;
+                }
+                catch (Exception e)
+                {
+                    // A pipe that couldn't be made, a moment and another go
+                    pipe?.Dispose();
+                    if (tookRoom)
+                        room.Release();
+                    Console.WriteLine($"[Hex] the MCP pipe had a problem, {e.Message}");
+                    if (stop.Token.WaitHandle.WaitOne(1000))
+                        return;
+                }
             }
+        }
+        finally
+        {
+            bool disposeStop;
+            lock (stopGate)
+            {
+                listenDone = true;
+                disposeStop = disposed;
+            }
+
+            if (disposeStop)
+                stop.Dispose();
         }
     }
 
@@ -89,44 +113,78 @@ internal sealed class McpPipeHost : IDisposable
     {
         // A client that opens the pipe and says nothing is shown the door after a while, it was holding a place
         var reader = new StreamReader(pipe, new UTF8Encoding(false), detectEncodingFromByteOrderMarks: false);
-        string? tag = null;
-        Task<bool> admitted = Task.Run(() => McpGate.Admit(reader, pipe, token, out tag));
-        if (!admitted.Wait(ADMIT_MS) || !admitted.Result)
+        Task<bool>? admitted = null;
+        bool handedOff = false;
+        bool roomHeld = true;
+        try
         {
-            pipe.Dispose();
-            room.Release();
-            return;
-        }
+            string? tag = null;
+            admitted = Task.Run(() => McpGate.Admit(reader, pipe, token, out tag));
+            if (!admitted.Wait(ADMIT_MS) || !admitted.Result)
+                return;
 
-        // A proxy for a shared server (Hex --mcp-proxy) is the shared servers' and takes no place among the clients
-        if (tag == McpSharedServers.TAG)
-        {
-            room.Release();
-            McpSharedServers.Shared.Serve(reader, pipe, Changed ?? (() => { }));
-            return;
-        }
+            // A proxy for a shared server (Hex --mcp-proxy) is the shared servers' and takes no place among the clients
+            if (tag == McpSharedServers.TAG)
+            {
+                roomHeld = false;
+                room.Release();
+                handedOff = true;
+                McpSharedServers.Shared.Serve(reader, pipe, Changed ?? (() => { }));
+                return;
+            }
 
-        McpServer server = makeServer(tag);
-        server.Initialized = _ => Changed?.Invoke();
-        var session = new McpSession(reader, pipe, server);
-        session.Closed = _ =>
-        {
+            McpServer server = makeServer(tag);
+            server.Initialized = _ => Changed?.Invoke();
+            var session = new McpSession(reader, pipe, server);
+            session.Closed = _ =>
+            {
+                lock (sessions)
+                    sessions.Remove(session);
+                try { pipe.Dispose(); } catch (Exception) { }
+                room.Release();
+                Changed?.Invoke();
+            };
+
             lock (sessions)
-                sessions.Remove(session);
-            try { pipe.Dispose(); } catch (Exception) { }
-            room.Release();
+                sessions.Add(session);
+            roomHeld = false;
+            handedOff = true;
+            session.Start();
             Changed?.Invoke();
-        };
+        }
+        finally
+        {
+            if (!handedOff)
+            {
+                try { pipe.Dispose(); } catch (Exception) { }
+                if (admitted is null || admitted.IsCompleted)
+                    try { reader.Dispose(); } catch (Exception) { }
+                else
+                    _ = admitted.ContinueWith(_ => { try { reader.Dispose(); } catch (Exception) { } }, TaskScheduler.Default);
+            }
 
-        lock (sessions)
-            sessions.Add(session);
-        session.Start();
-        Changed?.Invoke();
+            if (roomHeld)
+                room.Release();
+        }
     }
 
     public void Dispose()
     {
-        stop.Cancel();
+        bool disposeStop = false;
+        lock (stopGate)
+        {
+            if (disposed)
+                return;
+            disposed = true;
+            if (listenDone)
+                disposeStop = true;
+            else
+                stop.Cancel();
+        }
+
+        if (disposeStop)
+            stop.Dispose();
+
         McpSession[] open;
         lock (sessions)
             open = [.. sessions];

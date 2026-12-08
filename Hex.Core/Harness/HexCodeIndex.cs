@@ -41,10 +41,15 @@ internal sealed class HexIndexSnapshot(long generation, string[] roots, HexIndex
     private HashSet<string>? projectFolders;
 
     /// <summary>A file by its whole path, case ignored the way Windows has it.</summary>
-    public HexIndexedFile? File(string path)
+    public HexIndexedFile? File(string path) =>
+        (byPath ??= MakeByPath()).GetValueOrDefault(path);
+
+    private Dictionary<string, HexIndexedFile> MakeByPath()
     {
-        byPath ??= Files.ToDictionary(file => file.Path, StringComparer.OrdinalIgnoreCase);
-        return byPath.GetValueOrDefault(path);
+        var map = new Dictionary<string, HexIndexedFile>(Files.Length, StringComparer.OrdinalIgnoreCase);
+        foreach (HexIndexedFile file in Files)
+            map.TryAdd(file.Path, file);
+        return map;
     }
 
     private Dictionary<string, List<(HexIndexedFile, HexSymbol)>> MakeByName()

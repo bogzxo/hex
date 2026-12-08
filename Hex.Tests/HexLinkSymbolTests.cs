@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using Hex.Core;
 using Hex.Dawn;
+using Hex.Module.Link;
 
 using static Hex.Tests.HexLinkTestKit;
 
@@ -13,12 +14,12 @@ public sealed class HexLinkSymbolTests
     {
         using var pair = await LinkedPair.Up(HexLinkRights.View);
         await pair.PeerA.ListTools();
-        Assert.True(DawnScene.LinkHasRemoteSymbols(pair.PeerA));
+        Assert.True(LinkController.LinkHasRemoteSymbols(pair.PeerA));
 
         pair.BOnA = HexLinkRights.None;
         pair.LinkA.RightsMoved(DeviceB.Id);
         Assert.True(Eventually(() => pair.PeerA.Granted == HexLinkRights.None));
-        Assert.False(DawnScene.LinkHasRemoteSymbols(pair.PeerA));
+        Assert.False(LinkController.LinkHasRemoteSymbols(pair.PeerA));
 
         var denied = await Assert.ThrowsAsync<HexLinkException>(() =>
             pair.PeerA.Call("hex_symbols", new JsonObject { ["query"] = "Navigation" }));
@@ -40,7 +41,7 @@ public sealed class HexLinkSymbolTests
         var index = new HexCodeIndex(() => [first, second]) { StaleAfter = 0 };
         HexLinkFolder[] folders = [new("src", first), new("src-2", second)];
 
-        HexAnswer answer = DawnScene.LinkSymbolLocations(index.Current(), folders, new JsonObject { ["query"] = "Navigation" });
+        HexAnswer answer = LinkController.LinkSymbolLocations(index.Current(), folders, new JsonObject { ["query"] = "Navigation" });
 
         Assert.False(answer.Failed);
         var rows = Assert.IsType<JsonArray>(JsonNode.Parse(answer.Text));
@@ -63,10 +64,10 @@ public sealed class HexLinkSymbolTests
         HexLinkFolder syncBinding = new("src", original);
         HexLinkFolder[] current = [new("src", other), new("src-2", original)];
 
-        string? resolved = DawnScene.LinkSyncedLocalFile(syncBinding, current, "src/Navigation.cs");
+        string? resolved = LinkController.LinkSyncedLocalFile(syncBinding, current, "src/Navigation.cs");
         Assert.NotNull(resolved);
         Assert.Equal("public class Original { }", File.ReadAllText(resolved!));
-        Assert.Null(DawnScene.LinkSyncedLocalFile(syncBinding, [current[0]], "src/Navigation.cs"));
-        Assert.Null(DawnScene.LinkSyncedLocalFile(syncBinding, current, "src-2/Navigation.cs"));
+        Assert.Null(LinkController.LinkSyncedLocalFile(syncBinding, [current[0]], "src/Navigation.cs"));
+        Assert.Null(LinkController.LinkSyncedLocalFile(syncBinding, current, "src-2/Navigation.cs"));
     }
 }

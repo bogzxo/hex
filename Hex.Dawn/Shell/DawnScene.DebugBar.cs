@@ -48,6 +48,8 @@ internal sealed partial class DawnScene
         debugBarShown = now;
         debugBar.Visible = now.Up;
         debugContinue.Icon = now.Stopped ? "debug-continue" : "debug-pause";
+        debugContinue.Tone = now.Stopped ? UITone.Success : UITone.Warning;
+        debugContinue.Tinted = now.Stopped;
         debugContinue.Tooltip = Said(now.Stopped ? "debug_bar.continue" : "debug_bar.pause");
         foreach (Button step in debugSteps)
             step.Enabled = now.Stopped;

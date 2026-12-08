@@ -1,3 +1,4 @@
+using Hex.Core;
 using Hex.Core.Modules;
 
 using Horizon.HIDL.Runtime;
@@ -80,6 +81,9 @@ public static class EditorSettingsCatalog
     /// <summary>The Photos section of Hex, the Photos module's own rows (Hex Photos, the picture viewer), hidden while the module is off.</summary>
     public const string PHOTOS = "Hex · Photos";
 
+    /// <summary>The Horizon section of Hex, the Horizon engine preview and hot-reload settings, hidden while the module is off.</summary>
+    public const string HORIZON = HorizonModule.Section;
+
     /// <summary>
     /// The Link part. Connection is this machine's own side (on or off, its name, port and whether it's found), Sync what
     /// travels between the machines and what doesn't, Agents what a linked device's agents may do here (the slot of the
@@ -107,7 +111,7 @@ public static class EditorSettingsCatalog
     public static string[] Sections => ModuleCatalog.Sections;
 
     private static readonly string[] BuiltInSections = [TEXT, CARET, CODE, SAVE, FILES, GIT, RUN, KEYS, DESIGNER,
-        MODULES, PHOTOS, STARTUP, WindowsSource.GROUP, DISCORD,
+        MODULES, PHOTOS, HORIZON, STARTUP, WindowsSource.GROUP, DISCORD,
         LOOKS, THEME, MATERIAL, MOTION, DISPLAY, TEXT_SIZE, SCROLLING, WINDOW, BACKDROP,
         LATENCY, RENDERING, POWER,
         AGENTS, AI, LINK, LINK_SYNC, LINK_AGENTS, LINK_PUBLISH];
@@ -255,6 +259,12 @@ public static class EditorSettingsCatalog
         AppearanceRow("appearance_presets", LOOKS, UIFormKind.Text) with { ButtonsOnly = true },
         ThemeCards.Row(),
         AppearanceChoice("theme_mode", THEME, ThemeModes),
+        AppearanceChoice(HexAeroColors.ColorKey, THEME, HexAeroColors.Ids, UIFormKind.Cards),
+        AppearanceRow(HexAeroColors.IntensityKey, THEME, UIFormKind.Number) with
+        {
+            Least = HexAeroColors.LeastIntensity, Most = HexAeroColors.MostIntensity, Step = 1, Slider = true, Unit = "%"
+        },
+        AppearanceRow(HexAeroColors.TransparencyKey, THEME, UIFormKind.Flag),
         MaterialCards.Row(),
         AppearanceChoice("glass_style", MATERIAL, ["fluid", "frosted", "custom"]) with { Advanced = true },
         new("glass_blur", HexText.Get("settings_catalog.glass_blur_title"), UIFormKind.Number, HexText.Get("settings_catalog.glass_blur_help"), MATERIAL, Least: 0.0f, Most: 64.0f, Step: 1.0f, Advanced: true, Slider: true, Unit: "px"),
@@ -385,7 +395,7 @@ public static class EditorSettingsCatalog
         LlamaText("llamacpp_alias"),
         new("llamacpp_port", HexText.Get("settings_catalog.llamacpp_port_title"), UIFormKind.Whole, HexText.Get("settings_catalog.llamacpp_port_help"), AI, Least: 1024.0f, Most: 65535.0f),
         new("llamacpp_context", HexText.Get("settings_catalog.llamacpp_context_title"), UIFormKind.Whole, HexText.Get("settings_catalog.llamacpp_context_help"), AI, Least: 2048.0f, Most: 262144.0f, Unit: "tokens"),
-        Choice("llamacpp_offload", AI, Hex.Core.LlamaCppServerArgs.Offloads),
+        Choice("llamacpp_offload", AI, Hex.Core.LlamaCppDefaults.Offloads),
         LlamaText("llamacpp_extra_args"),
         new("llamacpp_autostart", HexText.Get("settings_catalog.llamacpp_autostart_title"), UIFormKind.Flag, HexText.Get("settings_catalog.llamacpp_autostart_help"), AI),
         LlamaText("llamacpp_folder"),
@@ -415,6 +425,7 @@ public static class EditorSettingsCatalog
         new("git_line_length", HexText.Get("settings_catalog.git_line_length_title"), UIFormKind.Whole, HexText.Get("settings_catalog.git_line_length_help"), GIT, Least: 40.0f, Most: 120.0f),
 
         new("debugger_path", HexText.Get("settings_catalog.debugger_path_title"), UIFormKind.Text, HexText.Get("settings_catalog.debugger_path_help"), RUN, Placeholder: HexText.Get("settings_catalog.debugger_path_placeholder")),
+        new("debug_just_my_code", HexText.Get("settings_catalog.debug_just_my_code_title"), UIFormKind.Flag, HexText.Get("settings_catalog.debug_just_my_code_help"), RUN),
         new("run_to_terminal", HexText.Get("settings_catalog.run_to_terminal_title"), UIFormKind.Flag, HexText.Get("settings_catalog.run_to_terminal_help"), RUN),
         new("taskbar_progress", HexText.Get("settings_catalog.taskbar_progress_title"), UIFormKind.Flag, HexText.Get("settings_catalog.taskbar_progress_help"), RUN),
         new("notify_task_finished", HexText.Get("settings_catalog.notify_task_finished_title"), UIFormKind.Flag, HexText.Get("settings_catalog.notify_task_finished_help"), RUN),
@@ -704,6 +715,9 @@ public static class EditorSettingsCatalog
         ["theme"] = new StringValue(Hex.Core.HexSettings.USUAL_THEME),
         ["theme_mode"] = new StringValue(Hex.Core.HexSettings.FollowsSystemByDefault ? "system" : "dark"),
         ["material"] = new StringValue("solid"),
+        [HexAeroColors.ColorKey] = new StringValue(HexAeroColors.DefaultColor),
+        [HexAeroColors.IntensityKey] = new NumberValue(HexAeroColors.DefaultIntensity),
+        [HexAeroColors.TransparencyKey] = Values.Bool(true),
         ["motion"] = new StringValue("system"),
         ["hdr"] = new StringValue("auto"),
         ["decorative_effects"] = Values.Bool(false),
@@ -849,9 +863,9 @@ public static class EditorSettingsCatalog
         ["llamacpp_server"] = new StringValue(string.Empty),
         ["llamacpp_model"] = new StringValue(string.Empty),
         ["llamacpp_alias"] = new StringValue("local"),
-        ["llamacpp_port"] = new NumberValue(Hex.Core.LlamaCppServerArgs.USUAL_PORT),
-        ["llamacpp_context"] = new NumberValue(Hex.Core.LlamaCppServerArgs.USUAL_CONTEXT),
-        ["llamacpp_offload"] = new StringValue(Hex.Core.LlamaCppServerArgs.AUTO),
+        ["llamacpp_port"] = new NumberValue(Hex.Core.LlamaCppDefaults.USUAL_PORT),
+        ["llamacpp_context"] = new NumberValue(Hex.Core.LlamaCppDefaults.USUAL_CONTEXT),
+        ["llamacpp_offload"] = new StringValue(Hex.Core.LlamaCppDefaults.AUTO),
         ["llamacpp_extra_args"] = new StringValue(string.Empty),
         ["local_ai_predict_model"] = new StringValue(string.Empty),
         ["local_ai_chat_model"] = new StringValue(string.Empty),

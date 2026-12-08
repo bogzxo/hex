@@ -138,9 +138,8 @@ internal sealed partial class DawnScene
         keysHint.Color = DimColor;
         keysFilter.OnChanged = _ => FillKeysTree();
 
-        // While it records keys the box types nothing, the keys pressed are written into it by UpdateKeysWindow. Nor with
-        // Alt down, or the k of Alt+K went into it as recording stopped
-        keysFilter.TakeKey = _ => keysRecording || Engine.Input.Keyboard.Alt;
+        // While it records keys the box types nothing, the keys pressed are written into it by UpdateKeysWindow
+        keysFilter.TakeKey = _ => keysRecording;
 
         // The filter walks the list the way the palette's box does, up and down and the pages, and Enter sets a key for
         // the row it's on. The arrows did nothing there and the list had to be tabbed to

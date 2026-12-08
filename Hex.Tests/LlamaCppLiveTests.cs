@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text;
 using Hex.Core;
 using Hex.Dawn;
+using Hex.Module.Link;
 using Xunit.Abstractions;
 
 using static Hex.Tests.HexLinkTestKit;

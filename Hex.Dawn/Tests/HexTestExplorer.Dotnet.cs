@@ -24,14 +24,36 @@ internal sealed partial class HexTestExplorer
         public List<DotnetTestResult> Results { get; } = [];
         public List<string> FailedFrameworks { get; } = [];
         public HashSet<string> CompletedFrameworks { get; } = new(StringComparer.Ordinal);
+        public bool Released { get; set; }
     }
 
     private readonly Dictionary<string, DotnetExecution> dotnetRuns = new(PlatformPaths.Comparer);
     private readonly Dictionary<string, HashSet<string>> frameworkBuildFailures = new(PlatformPaths.Comparer);
 
-    private bool Current(DotnetExecution run) => run.Scope.Generation == workspaceGeneration
-        && run.Scope.Configuration == context.Workspace.Configuration
-        && dotnetRuns.TryGetValue(run.Scope.Project, out var current) && ReferenceEquals(current, run);
+    private bool Current(DotnetExecution run)
+    {
+        if (run.Scope.Generation == workspaceGeneration
+            && run.Scope.Configuration == context.Workspace.Configuration
+            && dotnetRuns.TryGetValue(run.Scope.Project, out var current)
+            && ReferenceEquals(current, run))
+            return true;
+
+        AbandonDotnet(run);
+        return false;
+    }
+
+    private void AbandonDotnet(DotnetExecution run)
+    {
+        if (dotnetRuns.TryGetValue(run.Scope.Project, out var current) && ReferenceEquals(current, run))
+            dotnetRuns.Remove(run.Scope.Project);
+        if (run.Released)
+            return;
+
+        run.Released = true;
+        CancelDotnet(run);
+        ReleaseRun(run.Scope);
+        context.Panels.RefreshSide(HexSide.Tests);
+    }
 
     private void StartDotnet(string project, IReadOnlyList<string>? names, string what, bool debugged, string? framework,
         IReadOnlyDictionary<string, string[]>? frameworkNames = null)
@@ -99,8 +121,14 @@ internal sealed partial class HexTestExplorer
         bool done = false;
         void Done(int exit)
         {
-            if (!Current(run) || done) return;
+            if (done) return;
             done = true;
+            if (!Current(run))
+            {
+                DeleteTempResultFile(trx);
+                DeleteTempResultFile(Path.ChangeExtension(trx, ".runsettings"));
+                return;
+            }
             run.TerminalKeys.Remove(tab);
             if (exit != 0) run.Exit = exit;
             if (exit == -1) CancelDotnet(run);
@@ -133,6 +161,7 @@ internal sealed partial class HexTestExplorer
     private void CompleteDotnet(DotnetExecution run)
     {
         if (!Current(run)) return;
+        run.Released = true;
         dotnetRuns.Remove(run.Scope.Project);
         if (!frameworkBuildFailures.TryGetValue(run.Scope.Project, out var failures))
             frameworkBuildFailures[run.Scope.Project] = failures = new(StringComparer.Ordinal);

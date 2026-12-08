@@ -71,6 +71,8 @@ internal sealed partial class DawnScene
             RefillGettingStarted();
         else
             gettingSetupShown = -1;
+
+        SaveDawnDockLayout();
     }
 
     private void AddSettingsCommands()

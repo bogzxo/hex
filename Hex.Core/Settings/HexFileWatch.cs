@@ -28,6 +28,7 @@ internal sealed class HexFileWatch(double wakeAfterQuietSeconds = 0.0) : IDispos
             made.Changed += Touched;
             made.Created += Touched;
             made.Renamed += Touched;
+            made.Error += Failed;
             if (deletes)
                 made.Deleted += Touched;
             lock (gate)
@@ -83,11 +84,24 @@ internal sealed class HexFileWatch(double wakeAfterQuietSeconds = 0.0) : IDispos
         }
 
         // A new write may have arrived while the previous burst was being checked.
-        return Interlocked.CompareExchange(ref changedAt, 0, touched) == touched;
+        if (Interlocked.CompareExchange(ref changedAt, 0, touched) == touched)
+            return true;
+
+        long newer = Interlocked.Read(ref changedAt);
+        if (newer != 0)
+        {
+            double next = Math.Max(0.001, seconds - Stopwatch.GetElapsedTime(newer).TotalSeconds);
+            Horizon.Engine.GameEngine.Instance?.WindowManager.RequestTickIn(next);
+        }
+        return false;
     }
 
     // On a thread of the pool, noted for the editor's thread to take in once the burst settles.
-    private void Touched(object sender, FileSystemEventArgs e)
+    private void Touched(object sender, FileSystemEventArgs e) => RecordChange(sender);
+
+    private void Failed(object sender, ErrorEventArgs e) => RecordChange(sender);
+
+    private void RecordChange(object sender)
     {
         lock (gate)
         {

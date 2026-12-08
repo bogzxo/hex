@@ -41,8 +41,8 @@ let hide_right = compositor.button({
     animated: false,
     tooltip: "@properties.hide",
     hover: "grow",
-    hover_amount: 0.1,
-    hover_time: 0.08,
+    hover_amount: 0.03,
+    hover_time: 0.12,
 });
 
 let inspector_scroll = compositor.scroll({

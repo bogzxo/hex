@@ -217,6 +217,7 @@ internal sealed partial class DawnScene
         ShowLeftPanel(true);
         Side = side;
         FocusSideList();
+        SaveDawnDockLayout();
     }
 
     /// <summary>
@@ -279,6 +280,7 @@ internal sealed partial class DawnScene
         ShowLeftPanel(!left.Shown);
         settings.SideBarHidden = !left.Shown;
         settings.Save();
+        SaveDawnDockLayout();
     }
 
     /// <summary>

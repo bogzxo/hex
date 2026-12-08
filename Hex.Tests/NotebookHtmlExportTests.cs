@@ -312,7 +312,7 @@ public class NotebookHtmlExportTests
     {
         var model = With(Code("a = 1", 1, new JsonObject { ["output_type"] = "stream", ["name"] = "stdout", ["text"] = "before\n" }));
         string before = NotebookFile.Write(model);
-        Notebook snapshot = DawnScene.NotebookSnapshot(model);
+        Notebook snapshot = Hex.Module.Notebooks.NotebookController.NotebookSnapshot(model);
 
         // The live one goes on changing, a cell typed into and output coming in, the snapshot doesn't see it
         model.Cells[0].Source = "a = 2";

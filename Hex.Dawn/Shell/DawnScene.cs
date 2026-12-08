@@ -77,7 +77,7 @@ internal sealed partial class DawnScene : Scene
     private readonly StackPanel root, top, toolbar, body, activity, left, center, right;
     private readonly StackPanel tree, inspector, layers;
     private readonly MenuBar menu;
-    private readonly HexLayoutDebugger layoutDebugger;
+    private readonly ILayoutDebuggerService? layoutDebugger;
     private readonly Panel canvas;
 
     // What is behind the layouts in the canvas, a module of the stage as big as the canvas
@@ -141,6 +141,7 @@ internal sealed partial class DawnScene : Scene
         stage.Enabled = false;
         Horizon.Core.Diagnostics.StartupTrace.Mark("editor: stage compositor");
         compositor = AddComponent(new UICompositor(camera, TOOL_SKIN_DIRECTORY, TOOL_SKIN));
+        compositor.AddGlassDependency(stage);
         Horizon.Core.Diagnostics.StartupTrace.Mark("editor: editor compositor");
         backdrop = stage.CreateModule();
         backdrop.ShowInLayoutDebugger = false;
@@ -198,7 +199,7 @@ internal sealed partial class DawnScene : Scene
         palette = layout.Get<UIComponent>("palette");
         paletteScroll = layout.Get<ScrollPanel>("palette_scroll");
 
-        layoutDebugger = new HexLayoutDebugger(stage);
+        layoutDebugger = DawnModuleRegistry.CreateLayoutDebugger(stage);
         LoadSettings();
 
         Horizon.Core.Diagnostics.StartupTrace.Mark("editor: settings");
@@ -220,7 +221,7 @@ internal sealed partial class DawnScene : Scene
         BuildGit();
         explorer.FoldersChanged += codeEditing.ForgetVocabulary;
         running = new HexRunning(Context);
-        designer = new HexDesigner(Context);
+        designer = DawnModuleRegistry.CreateDesigner(Context);
         running.Ran += path => extensions.Raise("on_run", new StringValue(path));
         extensions = new HexExtensions(Context, this);
         AddExtensionsSettings();
@@ -252,6 +253,8 @@ internal sealed partial class DawnScene : Scene
         Horizon.Core.Diagnostics.StartupTrace.Mark("editor: terminal and agents");
         StartRemote();
         BuildSideTree();
+        folders.Woken = Engine.WindowManager.Wake;
+        disk.Woken = Engine.WindowManager.Wake;
         BuildExtensionViews();
         toasts = layout.Get<Notifications>("toasts");
         BuildTabs();
@@ -294,10 +297,15 @@ internal sealed partial class DawnScene : Scene
         BuildEffects();
         BuildModes();
         if (HexModules.IsEnabled(HexModuleId.Designer))
-            designer.AddDesignerCommands();
+            designer?.AddDesignerCommands();
         WireRefresh();
         WireExplorerHead();
         BuildImageView();
+        BuildHorizonPreview();
+        InitNotebooks();
+        InitLocalAi();
+        InitAgentic();
+        InitLink();
         BuildNotebookView();
         BuildMarkdownPreview();
         AddModuleContributions(ModuleCommandSlot.Notebooks);
@@ -322,14 +330,16 @@ internal sealed partial class DawnScene : Scene
             AddPickerCommands();
         }
         AddAdditionalModuleContributions();
+        AddDockCommands();
         commands.Build(menu);
         LoadKeys();
         WireViews();
         WireToolbar();
         WireActivityBar();
+        WireDawnDockLayout();
 
         // A right click on the canvas that nothing of the editor took is a menu for what's there
-        compositor.ContextRequested = designer.OnContextRequested;
+        compositor.ContextRequested = (over, world) => designer?.OnContextRequested(over, world);
 
         // The window has no frame of the system's, the title bar is the editor's and so are the edges
         compositor.ResizesWindow = true;
@@ -367,6 +377,9 @@ internal sealed partial class DawnScene : Scene
             browsing = true;
             Side = HexSide.Explorer;
         }
+
+        LoadDawnDockLayout();
+        dawnDockInitialized = true;
 
         // A start on code rather than on layouts has the welcome without the designer round it, see DawnScene.Welcome
         Horizon.Core.Diagnostics.StartupTrace.Mark("editor: workspace and chats");
@@ -589,10 +602,9 @@ internal sealed partial class DawnScene : Scene
 
         // These polling gestures use the hit from the compositor's input pass above.
         UpdatePlaces();
-        UpdateSwipePlaces(dt);
         UpdateLookUp(dt);
         if (LayoutTools && DocumentGestureSurfaceVisible(canvas))
-            designer.UpdateCanvasGestures();
+            designer?.UpdateCanvasGestures();
         Profile.Mark("pointer_gestures");
 
         // The editor fitted round the canvas last, after the components moved along, a side sliding in or out has taken
@@ -640,11 +652,11 @@ internal sealed partial class DawnScene : Scene
         if (!sceneReady)
             return;
 
-        bool enable = active && HexModules.IsEnabled(HexModuleId.Designer);
+        bool enable = active && Face == HexFace.Dawn && body.Visible && HexModules.IsEnabled(HexModuleId.Designer);
         if (enable)
         {
             EnsureBackdropLoaded();
-            designer.EnsurePalette();
+            designer?.EnsurePalette();
         }
 
         stage.Enabled = enable;
@@ -664,7 +676,7 @@ internal sealed partial class DawnScene : Scene
     private void UpdateDesigner(float dt)
     {
         bool designerOn = HexModules.IsEnabled(HexModuleId.Designer);
-        if (designerOn)
+        if (designerOn && designer is not null)
         {
             designer.UpdateCanvasPointer();
             designer.UpdateRecord(dt);
@@ -673,13 +685,13 @@ internal sealed partial class DawnScene : Scene
 
         // After the keys, so Escape in the box over a text on the canvas puts the box away and doesn't deselect too
         if (designerOn)
-            designer.UpdateTextEdit();
+            designer?.UpdateTextEdit();
 
         // Whatever changed the code changed the layout. A file of code keeps its own history in its editor
-        if (codeDirty && !document.IsText)
+        if (codeDirty && !document.IsText && designer is not null)
         {
-            designer.recordPending = true;
-            designer.settleTimer = HexDesigner.SETTLE_TIME;
+            designer.RecordPending = true;
+            designer.SettleTimer = HexDesignerDefaults.SETTLE_TIME;
         }
 
         // The code of a layout is written again for every change, every tick of a drag. Out of sight in the designer it is
@@ -697,7 +709,7 @@ internal sealed partial class DawnScene : Scene
     private void RebuildMarked()
     {
         if (LayoutTools)
-            designer.RevealInTree();
+            designer?.RevealInTree();
 
         // The side's rows aren't made again under a name being typed over in them, they are once it's done
         bool treeHeld = treeDirty && sideTree.Edited is not null;
@@ -726,9 +738,10 @@ internal sealed partial class DawnScene : Scene
 
     // The stretches of the tick that are lists of steps, made once the parts are (DeclareTicks)
     private HexTicks workTicks = null!, lateTicks = null!, panelTicks = null!;
+    private string[] tickNames = [];
 
     /// <summary>The steps of the tick by name in the order they run, for the tests and for whoever wants to read the order.</summary>
-    internal IEnumerable<string> TickNames => workTicks.Names.Concat(lateTicks.Names).Concat(panelTicks.Names);
+    internal IEnumerable<string> TickNames => tickNames;
 
     /// <summary>
     /// What the editor does every tick, in order, said once. The order is the order of these lines and nothing else's:
@@ -751,6 +764,7 @@ internal sealed partial class DawnScene : Scene
             .Add("split", UpdateSplit)
             .Add("running_item", UpdateRunningItem)
             .Add("folders", TakeFolderChanges)
+            .Add("tree_title", FitTreeTitle)
             .Add("spring_load", UpdateSpringLoad)
             .Add("values", running.UpdateValues)
             .Add(properties)
@@ -776,12 +790,29 @@ internal sealed partial class DawnScene : Scene
             .Add("extension_ui", UpdateExtensionUI)
             .Add("effects", UpdateEffects)
             .Add("auto_save", UpdateAutoSave)
+            .Add("extensions_windows", FollowExtensions)
+            .Add("image_view", UpdateImageView)
+            .Add("conflicts", () => UpdateConflicts())
+            .Add("inlays", UpdateInlays)
+            .Add("folding", UpdateNativeFolding)
+            .Add("lenses", UpdateReferenceLenses)
+            .Add("semantics", UpdateSemantics);
+        if (HexModules.IsEnabled(HexModuleId.LocalAi))
+        {
+            lateTicks
+                .Add("ai_edit", UpdateAiEdit)
+                .Add("predictions", UpdatePredictions)
+                .Add("llama_server", UpdateLlamaServer);
+        }
+        lateTicks
             .Add(debugger)
             .Add("debug_bar", UpdateDebugBar)
             .Add("asked_view", ApplyAskedView);
 
         panelTicks = new HexTicks("panel", Profile)
             .Add("table", running.UpdateTable);
+        if (HexModules.IsEnabled(HexModuleId.Horizon))
+            panelTicks.Add("horizon_preview", UpdateHorizonPreview);
         if (HexModules.IsEnabled(HexModuleId.Notebooks))
             panelTicks.Add("notebooks", UpdateNotebooks);
         panelTicks
@@ -810,8 +841,9 @@ internal sealed partial class DawnScene : Scene
             .Add("dev_continue", UpdateDevContinue)
             .Add("console", running.UpdateConsole)
             .Add("asked_console", running.RunAskedConsole)
-            .Add("panel", UpdatePanel)
-            .Add("tree_title", FitTreeTitle);
+            .Add("panel", UpdatePanel);
+
+        tickNames = [.. workTicks.Names, .. lateTicks.Names, .. panelTicks.Names];
     }
 
     // Something changed in a folder of the workspace, where the languages are is looked for again, and the explorer reads

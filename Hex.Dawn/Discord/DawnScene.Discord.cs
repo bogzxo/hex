@@ -95,8 +95,7 @@ internal sealed partial class DawnScene
         if (path is not null)
         {
             ignored = git.StateOf(path).Change == GitChange.Ignored;
-            foreach (var draft in linkPrivateDrafts.Values)
-                privateTree |= PlatformPaths.IsUnder(path, draft.Root);
+            privateTree |= IsUnderLinkPrivateDraft(path);
         }
 
         return new DiscordSnapshot(mode, path, workspace.Length > 0 ? workspace : null, discordWorkspaceSince, ignored, privateTree, 0);

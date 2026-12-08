@@ -115,13 +115,45 @@ internal static partial class CMakeProject
         try { await process.WaitForExitAsync(limit.Token); }
         catch (OperationCanceledException)
         {
-            try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-            await process.WaitForExitAsync();
-            await Task.WhenAll(stdout, stderr);
+            try { process.Kill(entireProcessTree: true); }
+            catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            using var exitLimit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            try { await process.WaitForExitAsync(exitLimit.Token); }
+            catch (OperationCanceledException) { }
+            try { await Task.WhenAll(stdout, stderr).WaitAsync(TimeSpan.FromSeconds(2)); }
+            catch { }
+            ObserveFault(stdout);
+            ObserveFault(stderr);
             cancel.ThrowIfCancellationRequested();
             throw new TimeoutException("CMake exceeded ten minutes.");
         }
-        string output = await stdout;
-        return new(process.ExitCode, output + await stderr, output);
+        try
+        {
+            await Task.WhenAll(stdout, stderr).WaitAsync(TimeSpan.FromSeconds(5), cancel);
+        }
+        catch (TimeoutException) { }
+        catch (OperationCanceledException)
+        {
+            ObserveFault(stdout);
+            ObserveFault(stderr);
+            throw;
+        }
+        ObserveFault(stdout);
+        ObserveFault(stderr);
+        string output = stdout.IsCompletedSuccessfully ? await stdout : string.Empty;
+        string error = stderr.IsCompletedSuccessfully ? await stderr : string.Empty;
+        return new(process.ExitCode, output + error, output);
+    }
+
+    private static void ObserveFault(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            _ = task.Exception;
+            return;
+        }
+
+        _ = task.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 }

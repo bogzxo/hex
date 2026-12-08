@@ -10,11 +10,15 @@ namespace Hex.Dawn;
 // to on its own command line and leaves the pipe to the first.
 internal sealed partial class DawnScene
 {
-    // HEX_REMOTE_PIPE names another, for trying a Hex that sleeps between uses beside the one that's open
-    public static string RemotePipe => System.Environment.GetEnvironmentVariable("HEX_REMOTE_PIPE") is { Length: > 0 } named ? named : "horizon-hex-" + System.Environment.UserName.ToLowerInvariant();
+    // HEX_REMOTE_PIPE names another, for trying a Hex that sleeps between uses beside the one that's open.
+    // Debug and nightly Dev builds append their build suffix so they launch and run alongside an installed Release Hex.
+    public static string RemotePipe => System.Environment.GetEnvironmentVariable("HEX_REMOTE_PIPE") is { Length: > 0 } named
+        ? named
+        : "horizon-hex-" + System.Environment.UserName.ToLowerInvariant() + HexIdentity.PipeSuffix;
 
     private readonly ConcurrentQueue<(string Path, int Line, int Column)> remoteOpens = new();
     private readonly ConcurrentQueue<string> remoteFolders = new();
+    private volatile bool remoteBringToFront;
 
     /// <summary>
     /// The pipe, the process's rather than an editor's, so a Hex asleep between uses (DawnResident) hears the next start
@@ -24,14 +28,15 @@ internal sealed partial class DawnScene
     {
         private static Action<string>? heard;
         private static int started;
+        private static volatile bool owned;
 
         /// <summary>Whether this Hex has the pipe, so another start finds it, which sleeping between uses needs.</summary>
-        public static bool Owned { get; private set; }
+        public static bool Owned => owned;
 
         /// <summary>Has the lines go to <paramref name="hearer"/> from now on, listening first if nobody was.</summary>
         public static void Hear(Action<string> hearer)
         {
-            heard = hearer;
+            Volatile.Write(ref heard, hearer);
             if (Interlocked.Exchange(ref started, 1) == 0)
                 new Thread(Listen) { IsBackground = true, Name = "Hex remote" }.Start();
         }
@@ -39,16 +44,15 @@ internal sealed partial class DawnScene
         /// <summary>Nobody hears the lines, unless somebody else took them over already.</summary>
         public static void Leave(Action<string> hearer)
         {
-            if (Equals(heard, hearer))
-                heard = null;
+            Interlocked.CompareExchange(ref heard, null, hearer);
         }
 
         // A bind that fails is tried again and one another Hex answers on is left to it, in HexInstance.Serve, which lets
         // nothing out to take the program down
         private static void Listen()
         {
-            HexInstance.Serve(RemotePipe, line => heard?.Invoke(line), CancellationToken.None, () => Owned = true, PipeOptions.None);
-            Owned = false;
+            HexInstance.Serve(RemotePipe, line => Volatile.Read(ref heard)?.Invoke(line), CancellationToken.None, () => owned = true, PipeOptions.None);
+            owned = false;
         }
     }
 
@@ -62,7 +66,7 @@ internal sealed partial class DawnScene
         Remote.Hear(Take);
 
         // A Hex in a macOS .app is told what to open by an Apple Event, which comes to the same place a line on the pipe does
-        MacOpenDocuments.Install(Take);
+        InstallMacOpenDocuments();
     }
 
     /// <summary>A line another program said, queued for the editor's thread.</summary>
@@ -86,17 +90,23 @@ internal sealed partial class DawnScene
             Show();
         }
 
-        // Asked for by another start of Hex, its window in front
+        // Asked for by another start of Hex, its window in front on the simulation thread
         void Show()
         {
-            Engine.WindowManager.BringToFront();
-            Engine.WindowManager.Wake();
+            remoteBringToFront = true;
+            Engine.WindowManager?.Wake();
         }
     }
 
     /// <summary>Every tick, the files other programs asked for opened, at their lines.</summary>
     private void UpdateRemote()
     {
+        if (remoteBringToFront)
+        {
+            remoteBringToFront = false;
+            Engine.WindowManager.BringToFront();
+        }
+
         while (remoteFolders.TryDequeue(out string? folder))
             explorer.OpenFolder(folder);
 

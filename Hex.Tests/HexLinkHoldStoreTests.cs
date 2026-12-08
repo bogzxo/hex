@@ -156,11 +156,11 @@ public sealed class HexLinkHoldStoreTests : IDisposable
         var hold = store.Hold(wire, Bytes("base"), HexLinkHoldBaseSource.Agreed);
         string state = "shared/" + Path.GetFileName(store.StateFile);
         string blob = $"shared/{Path.GetFileName(store.BlobDirectory)}/{hold.BaseHash}";
-        Assert.Throws<HexLinkException>(() => HexLinkFiles.Resolve([folder], state));
-        Assert.Throws<HexLinkException>(() => HexLinkFiles.Resolve([folder], blob));
+        Assert.Throws<HexLinkException>(() => HexLinkWorkspaceFiles.Resolve([folder], state));
+        Assert.Throws<HexLinkException>(() => HexLinkWorkspaceFiles.Resolve([folder], blob));
         var manifest = new HexLinkTree(folder).Manifest();
         Assert.Equal(wire, Assert.Single(manifest.Files).Path);
-        var listing = Assert.IsType<JsonArray>(HexLinkFiles.List([folder], folder.Name)["entries"]);
+        var listing = Assert.IsType<JsonArray>(HexLinkWorkspaceFiles.List([folder], folder.Name)["entries"]);
         Assert.Equal("a.txt", Assert.Single(listing)!["name"]!.GetValue<string>());
     }
 

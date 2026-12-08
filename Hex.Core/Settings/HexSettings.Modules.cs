@@ -12,6 +12,7 @@ internal sealed partial class HexSettings
     public bool ModuleNotebooks { get => ModuleEnabled(NotebooksModule.Definition); set => SetModuleEnabled(NotebooksModule.Definition, value); }
     public bool ModuleDesigner { get => ModuleEnabled(DesignerModule.Definition); set => SetModuleEnabled(DesignerModule.Definition, value); }
     public bool ModulePhotos { get => ModuleEnabled(PhotosModule.Definition); set => SetModuleEnabled(PhotosModule.Definition, value); }
+    public bool ModuleHorizon { get => ModuleEnabled(HorizonModule.Definition); set => SetModuleEnabled(HorizonModule.Definition, value); }
 
     /// <summary>The user's configured choice, before command-line overrides or restart policy.</summary>
     public bool ModuleEnabled(string id) =>

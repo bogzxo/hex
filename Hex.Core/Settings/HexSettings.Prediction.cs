@@ -117,14 +117,29 @@ internal sealed partial class HexSettings
     /// <summary>Whether the notice of what is sent and where was given, the first time predictions were switched on. Given once.</summary>
     public bool EditPredictionsNoticeDone;
 
+    private sealed record ExcludeCache(IRuntimeValue? UserPatterns, string[] FolderPatterns, string[] Combined);
+    private ExcludeCache? excludeCache;
+
     /// <summary>
     /// The patterns of files never sent that are in force: the user's and, while the folder has some of its own, the
     /// folder's added to them. A folder can add patterns, never take one of the user's away.
     /// </summary>
-    public string[] EditPredictionsExcludeInForce =>
-        IsOverridden(EDIT_PREDICTIONS_EXCLUDE) && UserValue(EDIT_PREDICTIONS_EXCLUDE) is ListValue users
-            ? [.. Patterns(users).Concat(EditPredictionsExclude).Distinct(StringComparer.Ordinal)]
-            : EditPredictionsExclude;
+    public string[] EditPredictionsExcludeInForce
+    {
+        get
+        {
+            if (!IsOverridden(EDIT_PREDICTIONS_EXCLUDE) || UserValue(EDIT_PREDICTIONS_EXCLUDE) is not ListValue users)
+                return EditPredictionsExclude;
+
+            string[] folder = EditPredictionsExclude;
+            if (excludeCache is { } cached && ReferenceEquals(cached.UserPatterns, users) && ReferenceEquals(cached.FolderPatterns, folder))
+                return cached.Combined;
+
+            string[] combined = [.. Patterns(users).Concat(folder).Distinct(StringComparer.Ordinal)];
+            excludeCache = new ExcludeCache(users, folder, combined);
+            return combined;
+        }
+    }
 
     /// <summary>
     /// The API key, plain, in memory only. On disk it's protected by the system (PredictionKey), written the first time it's

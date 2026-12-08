@@ -102,8 +102,11 @@ internal static partial class DotnetSolutions
         try
         {
             string text = File.ReadAllText(project);
-            return Says(project, "IsTestProject")?.Equals("true", StringComparison.OrdinalIgnoreCase) == true
-                || text.Contains("Microsoft.NET.Test.Sdk", StringComparison.OrdinalIgnoreCase);
+            if (ProjectXml.Read(text) is not { } root)
+                return false;
+
+            return Says(text, root, "IsTestProject")?.Equals("true", StringComparison.OrdinalIgnoreCase) == true
+                || DotnetTests.HasPackage(root, static package => package.Equals("Microsoft.NET.Test.Sdk", StringComparison.OrdinalIgnoreCase));
         }
         catch (IOException)
         {
@@ -117,18 +120,28 @@ internal static partial class DotnetSolutions
         try
         {
             string text = File.ReadAllText(project);
-            if (ProjectXml.Read(text) is not { } root)
-                return null;
-
-            return root.Children.Where(group => group.Name == "PropertyGroup").SelectMany(group => group.Children)
-                .LastOrDefault(element => element.Name.Equals(property, StringComparison.OrdinalIgnoreCase)) is { } found
-                ? ProjectXml.InnerText(text, found).Trim()
-                : null;
+            return ProjectXml.Read(text) is { } root ? Says(text, root, property) : null;
         }
         catch (IOException)
         {
             return null;
         }
+    }
+
+    private static string? Says(string text, ProjectXmlElement root, string property)
+    {
+        ProjectXmlElement? found = null;
+        foreach (ProjectXmlElement group in root.Children)
+        {
+            if (!group.Name.Equals("PropertyGroup", StringComparison.Ordinal))
+                continue;
+            foreach (ProjectXmlElement child in group.Children)
+            {
+                if (child.Name.Equals(property, StringComparison.OrdinalIgnoreCase))
+                    found = child;
+            }
+        }
+        return found is not null ? ProjectXml.InnerText(text, found).Trim() : null;
     }
 
     private static string[] Files(string folder, string pattern)

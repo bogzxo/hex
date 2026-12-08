@@ -68,6 +68,11 @@ public static class SettingsPageTexts
                 ThemeCards.Paint(choice, WantsLight(saved, facts), list, bounds);
             if (key == "material")
                 MaterialCards.Paint(choice, saved, choice == "acrylic" && !CanUseAcrylic(facts), list, bounds);
+            if (key == HexAeroColors.ColorKey)
+            {
+                list.RoundRect(bounds, 2.0f, new System.Numerics.Vector4(HexAeroColors.Find(choice).Color, 1.0f));
+                list.RoundOutline(bounds, 2.0f, 1.0f, list.Skin.BorderColor);
+            }
         };
     }
 
@@ -112,6 +117,7 @@ public static class SettingsPageTexts
 
     private static bool HiddenAppearanceRow(string key, Func<HexSettings> settings, Func<HexAppearanceEnvironment> environment) => key switch
     {
+        HexAeroColors.ColorKey or HexAeroColors.IntensityKey or HexAeroColors.TransparencyKey => settings().EditorTheme != HexAeroColors.Theme,
         "macos_native_menu" or "macos_system_momentum" or "haptics" => !OperatingSystem.IsMacOS(),
         "taskbar_progress" => !OperatingSystem.IsWindows(),
         "reduce_on_battery" => !DeviceHasBattery.Value && !environment().OnBattery,
@@ -141,6 +147,8 @@ public static class SettingsPageTexts
                 AppearanceReason.Unsupported => Appearance("material_unsupported"),
                 AppearanceReason.Contrast => ContrastText(environment.Windows),
                 AppearanceReason.ReduceTransparency => Appearance(environment.Windows ? "transparency_windows" : "transparency_mac"),
+                AppearanceReason.UserTransparency => Appearance("aero_transparency_paused"),
+                AppearanceReason.Battery => Appearance("aero_battery_paused"),
                 AppearanceReason.EnergySaver or AppearanceReason.LowPower =>
                     Appearance(environment.Windows ? "material_energy_saver" : "material_low_power", ("material", material)),
                 AppearanceReason.ThermalCritical or AppearanceReason.ThermalSerious =>

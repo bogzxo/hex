@@ -1,5 +1,6 @@
 using Hex.Core;
 using Hex.Dawn;
+using Hex.Module.Link;
 
 namespace Hex.Tests;
 
@@ -13,13 +14,13 @@ public class HexLinkClaimGuardTests
     public void A_devices_own_editor_claim_does_not_block_its_own_agent()
     {
         HexLinkDevice me = HexLinkTestKit.DeviceA, other = HexLinkTestKit.DeviceB;
-        Func<HexLinkClaim, bool> blocks = DawnScene.LinkClaimBlocks(me.Id, 7);
+        Func<HexLinkClaim, bool> blocks = LinkController.LinkClaimBlocks(me.Id, 7);
 
         Assert.False(blocks(Claim(me, null, HexLinkClaimKind.Editing)));
         Assert.False(blocks(Claim(me, 7, HexLinkClaimKind.Planned)));
         Assert.True(blocks(Claim(me, 9, HexLinkClaimKind.Planned)));
         Assert.True(blocks(Claim(other, null, HexLinkClaimKind.Editing)));
         Assert.True(blocks(Claim(other, 7, HexLinkClaimKind.Planned)));
-        Assert.False(DawnScene.LinkClaimBlocks(me.Id, null)(Claim(me, null, HexLinkClaimKind.Editing)));
+        Assert.False(LinkController.LinkClaimBlocks(me.Id, null)(Claim(me, null, HexLinkClaimKind.Editing)));
     }
 }

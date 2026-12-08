@@ -52,7 +52,7 @@ internal sealed partial class HexDebugging
         conditionFailures.Clear();
         debuggedProject = root;
         context.Panels.ShowOutput();
-        if (needsDebugger) context.Panels.ShowSide(HexSide.Debug);
+        if (needsDebugger) context.Panels.RefreshSide(HexSide.Debug);
         context.Notices.Say(context.Strings.Said(configureOnly ? "debugging.cmake_configuring" : "debugging.building", ("project", Path.GetFileName(root))));
         if (selected is null) cmakeTargets.TryGetValue(root, out selected);
         preset ??= CMakeProject.SelectedBuild(root)?.Preset;

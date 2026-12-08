@@ -1,3 +1,5 @@
+using Hex.Core;
+
 using Horizon.UI.Scripting;
 using Horizon.UI.Skinning;
 
@@ -57,9 +59,11 @@ internal sealed partial class HexLanguages
     /// </summary>
     internal void ApplyCSharpColors()
     {
+        string colors = settings.EditorTheme == HexAeroColors.Theme && settings.CSharpColors == "resharper"
+            ? "skin" : settings.CSharpColors;
         foreach (string scope in MEMBER_COLOURED)
         {
-            switch (settings.CSharpColors)
+            switch (colors)
             {
                 case "visual_studio":
                     CodeLanguages.SetColors(scope, UISyntaxColors.VisualStudioDark(), UISyntaxColors.VisualStudioLight());

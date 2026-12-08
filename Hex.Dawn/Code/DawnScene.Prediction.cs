@@ -1,6 +1,5 @@
 using Hex.Core;
 using Hex.Core.Modules;
-using Hex.Core.Notebooks;
 
 using Horizon.UI.Components;
 using Horizon.UI.Scripting;
@@ -20,7 +19,7 @@ internal sealed partial class DawnScene
     }
 
     private readonly record struct PredictionTarget(HexDocument Document, CodeEditor Editor,
-        HexNotebook? Notebook = null, NotebookCell? Cell = null)
+        object? Notebook = null, object? Cell = null)
     {
         public object Key => Cell is null ? Document : Editor;
     }
@@ -62,7 +61,11 @@ internal sealed partial class DawnScene
     private PredictionPrivacy? predictionPrivacy;
     private HexSettings? predictionPrivacyOf;
     private string[]? predictionPrivacyPatterns;
-    private List<string>? predictionPrivacyRoots;
+    private bool predictionPrivacyOverridden;
+    private Horizon.HIDL.Runtime.IRuntimeValue? predictionPrivacyUserValue;
+    private string[]? predictionPrivacyRoots;
+    private string? predictionPrivacyLastPath;
+    private bool predictionPrivacyLastAllowed;
 
     // For the self test: predictions shown and taken
     private int predictionsShown, predictionsTaken;
@@ -83,11 +86,11 @@ internal sealed partial class DawnScene
         documentClosed += PredictionClosed;
         foreach (var open in documents)
             PreparePrediction(open);
-        foreach (NotebookCellView view in cellViews)
+        notebooks?.ForEachCellEditor((editor, doc, nb, cell) =>
         {
-            if (view.Cell.Kind != CellKind.Raw)
-                PreparePrediction(CellPredictionTarget(view));
-        }
+            if (notebooks.GetPredictionCellKind(cell) != "raw")
+                PreparePrediction(new PredictionTarget(doc, editor, nb, cell));
+        });
         if (predictionItem is null)
             BuildPredictionItem();
         predictionItemWritten = false;
@@ -102,8 +105,7 @@ internal sealed partial class DawnScene
         ForgetNextEdits();
         foreach (var open in documents)
             StopEditorPrediction(open.Editor);
-        foreach (NotebookCellView view in cellViews)
-            StopEditorPrediction(view.Editor);
+        notebooks?.ForEachCellEditor((editor, _, _, _) => StopEditorPrediction(editor));
         predictionSession = null;
         predictionRecent = [];
         predictionAccepting = null;
@@ -116,6 +118,10 @@ internal sealed partial class DawnScene
         predictionPrivacy = null;
         predictionPrivacyRoots = null;
         predictionPrivacyPatterns = predictionAllowedPatterns = predictionLanguagesOf = null;
+        predictionPrivacyOverridden = false;
+        predictionPrivacyUserValue = null;
+        predictionPrivacyLastPath = null;
+        predictionPrivacyLastAllowed = false;
         predictionLanguageFor = null;
         predictionKernelLanguage = predictionLanguageId = predictionLanguageName = predictionItemLanguage = null;
         predictionLanguageKnown = false;
@@ -157,7 +163,7 @@ internal sealed partial class DawnScene
             || !PredictionSettings.On(settings) || LayoutTools)
             return;
         if (changed.Notebook is { } notebook
-            && (!NotebookShown || notebookShown != notebook || notebook.Remake || changed.Cell?.Kind == CellKind.Raw))
+            && !(notebooks?.IsPredictionTargetValid(changed.Document, notebook, changed.Cell) ?? false))
             return;
         if (changed.Cell is null && !IsPredictedFile(changed.Document))
             return;
@@ -207,11 +213,8 @@ internal sealed partial class DawnScene
             return;
 
         string sent = HexPredictionGlue.Sent(WorkspaceRoots(), path);
-        if (target.Notebook is { } notebook && target.Cell is { } cell)
-        {
-            sent += "#cell-" + Uri.EscapeDataString(cell.Id);
-            notebook.PredictionPaths.Add(sent);
-        }
+        if (target.Notebook is { } notebook && target.Cell is { } cell && notebooks is not null)
+            sent = notebooks.GetPredictionCellSentPath(sent, notebook, cell);
         predictions.History.Seed(sent, lines);
     }
 
@@ -266,11 +269,8 @@ internal sealed partial class DawnScene
             return;
 
         string sent = HexPredictionGlue.Sent(WorkspaceRoots(), path);
-        if (changed.Notebook is { } notebook && changed.Cell is { } cell)
-        {
-            sent += "#cell-" + Uri.EscapeDataString(cell.Id);
-            notebook.PredictionPaths.Add(sent);
-        }
+        if (changed.Notebook is { } notebook && changed.Cell is { } cell && notebooks is not null)
+            sent = notebooks.GetPredictionCellSentPath(sent, notebook, cell);
         predictions.History.NoteSoon(sent, text.Version, lines, text.Caret.Line);
     }
 
@@ -400,13 +400,12 @@ internal sealed partial class DawnScene
         List<string> roots = WorkspaceRoots();
         string sent = HexPredictionGlue.Sent(roots, path);
         PredictionNotebookContext? context = null;
-        if (target.Notebook is { } notebook && target.Cell is { } cell)
+        if (target.Notebook is { } notebook && target.Cell is { } cell && notebooks is not null)
         {
-            context = PredictionNotebookContext.Capture(notebook.Model, cell);
+            context = notebooks.CapturePredictionContext(notebook, cell);
             if (context is null)
                 return null;
-            sent += "#cell-" + Uri.EscapeDataString(cell.Id);
-            notebook.PredictionPaths.Add(sent);
+            sent = notebooks.GetPredictionCellSentPath(sent, notebook, cell);
         }
 
         predictionAsked = target;
@@ -445,19 +444,12 @@ internal sealed partial class DawnScene
             return null;
         if (NotebookShown)
         {
-            HexNotebook notebook = notebookShown!;
-            if (notebook.Document == document && !notebook.Remake && notebook.Unreadable is null
-                && notebook.Selected >= 0 && notebook.Selected < cellViews.Count
-                && cellViews[notebook.Selected] is { } view && view.Notebook == notebook
-                && view.Cell.Kind is CellKind.Code or CellKind.Markdown)
-                return CellPredictionTarget(view);
+            if (notebooks?.GetSelectedPredictionCell(document) is { } selected)
+                return new PredictionTarget(selected.Document, selected.Editor, selected.Notebook, selected.Cell);
             return null;
         }
         return IsPredictedFile(document) ? new PredictionTarget(document, document.Editor) : null;
     }
-
-    private static PredictionTarget CellPredictionTarget(NotebookCellView view) =>
-        new(view.Notebook.Document, view.Editor, view.Notebook, view.Cell);
 
     private bool PredictionFocused(PredictionTarget target) =>
         target.Editor.IsFocused && PredictionTargetOnScreen() == target;
@@ -466,19 +458,40 @@ internal sealed partial class DawnScene
         of.IsText && of.Picture is null && of.DiffOf is null && of.Path is not null;
 
     // Whether a file may be sent: inside the folders open and matching none of the patterns. Its size is checked as it's taken
-    private bool PredictionAllowed(string path)
+    private bool PredictionAllowed(string path, long size = 0)
     {
+        if (size > PredictionPrivacy.MOST_BYTES || path.Length == 0)
+            return false;
+
         string[] patterns = settings.EditPredictionsExclude;
-        List<string> roots = WorkspaceRoots();
-        if (predictionPrivacy is null || !ReferenceEquals(predictionPrivacyOf, settings) || !ReferenceEquals(predictionPrivacyPatterns, patterns)
-            || predictionPrivacyRoots is null || !predictionPrivacyRoots.SequenceEqual(roots, StringComparer.Ordinal))
+        bool overridden = settings.IsOverridden(HexSettings.EDIT_PREDICTIONS_EXCLUDE);
+        Horizon.HIDL.Runtime.IRuntimeValue? userExclude = overridden ? settings.UserValue(HexSettings.EDIT_PREDICTIONS_EXCLUDE) : null;
+        string[] roots = KeptRoots();
+        if (predictionPrivacy is null
+            || !ReferenceEquals(predictionPrivacyOf, settings)
+            || !ReferenceEquals(predictionPrivacyPatterns, patterns)
+            || predictionPrivacyOverridden != overridden
+            || !ReferenceEquals(predictionPrivacyUserValue, userExclude)
+            || !ReferenceEquals(predictionPrivacyRoots, roots))
         {
             predictionPrivacy = new PredictionPrivacy(PredictionSettings.Exclude(settings), roots);
             predictionPrivacyOf = settings;
             predictionPrivacyPatterns = patterns;
+            predictionPrivacyOverridden = overridden;
+            predictionPrivacyUserValue = userExclude;
             predictionPrivacyRoots = roots;
+            predictionPrivacyLastPath = null;
         }
-        return predictionPrivacy.Allowed(path, 0);
+        if (size == 0 && string.Equals(predictionPrivacyLastPath, path, PlatformPaths.Comparison))
+            return predictionPrivacyLastAllowed;
+
+        bool allowed = predictionPrivacy.Allowed(path, size);
+        if (size == 0)
+        {
+            predictionPrivacyLastPath = path;
+            predictionPrivacyLastAllowed = allowed;
+        }
+        return allowed;
     }
 
     // The lines round the last caret of the two other code files typed in most recently, taken now as references and joined

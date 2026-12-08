@@ -28,11 +28,11 @@ internal sealed partial class HexTestExplorer
     // The box and its buttons made, over the rows while the side bar is on the explorer
     private void BuildSearch()
     {
-        (string Icon, string Tip, DotnetTestOutcomes Outcome)[] outcomes =
+        (string Icon, string Tip, DotnetTestOutcomes Outcome, UITone Tone)[] outcomes =
         [
-            ("error", "tests.show_failed", DotnetTestOutcomes.Failed),
-            ("pass", "tests.show_passed", DotnetTestOutcomes.Passed),
-            ("circle-large-outline", "tests.show_not_run", DotnetTestOutcomes.NotRun)
+            ("error", "tests.show_failed", DotnetTestOutcomes.Failed, UITone.Danger),
+            ("pass", "tests.show_passed", DotnetTestOutcomes.Passed, UITone.Success),
+            ("circle-large-outline", "tests.show_not_run", DotnetTestOutcomes.NotRun, UITone.Neutral)
         ];
 
         float buttons = outcomes.Length * (OUTCOME_BUTTON + OUTCOME_GAP);
@@ -53,7 +53,7 @@ internal sealed partial class HexTestExplorer
         // Out in the room the box leaves past its end, which is in the head's padding, the last one at the far right
         for (int i = 0; i < outcomes.Length; i++)
         {
-            var (icon, tip, outcome) = outcomes[i];
+            var (icon, tip, outcome, tone) = outcomes[i];
             var button = head.Add(new Button
             {
                 Anchor = Origin.Right,
@@ -62,6 +62,7 @@ internal sealed partial class HexTestExplorer
                 Size = new Vector2(OUTCOME_BUTTON, SEARCH_HEIGHT - 2.0f),
                 Icon = icon,
                 Style = "button_flat",
+                Tone = tone,
                 Tooltip = context.Strings.Said(tip),
                 Animated = false,
                 OnPressed = () => Pick(outcome)

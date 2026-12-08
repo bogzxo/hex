@@ -101,6 +101,22 @@ internal static partial class HexLooks
         ["caret_glide"] = new NumberValue(0.0f)
     }, BuiltIn: true);
 
+    private static readonly HexLook AeroAcrylic = MakeAero("acrylic");
+    private static readonly HexLook AeroGlass = MakeAero("glass");
+
+    /// <summary>Windows Aero colours and glass, with the material the platform can use.</summary>
+    public static HexLook WindowsAero => AeroFor(OperatingSystem.IsWindows());
+
+    internal static HexLook AeroFor(bool windows) => windows ? AeroAcrylic : AeroGlass;
+
+    private static HexLook MakeAero(string material) => new(HexAeroColors.Name, new Dictionary<string, IRuntimeValue>(Flat.Values, StringComparer.Ordinal)
+    {
+        ["theme"] = new StringValue(HexAeroColors.Theme),
+        ["theme_mode"] = new StringValue("light"),
+        ["material"] = new StringValue(material),
+        [TERMINAL_THEME] = new StringValue(AppearanceMigration.Match)
+    }, BuiltIn: true);
+
     /// <summary>Visual Studio dark, see HexLooks.VisualStudio.</summary>
     public static readonly HexLook VisualStudio = MakeVisualStudio();
 
@@ -151,7 +167,7 @@ internal static partial class HexLooks
     }, BuiltIn: true);
 
     /// <summary>The ones that come with Hex, in the order they're shown.</summary>
-    public static readonly HexLook[] BuiltIn = [Solstice, SolsticeDay, Graphite, Acrylic, AcrylicLight, Fluid, Frosted, Flat, VisualStudio];
+    public static readonly HexLook[] BuiltIn = [Solstice, SolsticeDay, Graphite, Acrylic, AcrylicLight, Fluid, Frosted, Flat, VisualStudio, WindowsAero];
 
     /// <summary>
     /// Whether a skin's window is drawn flush, its panes against each other with no gaps between them and no round to

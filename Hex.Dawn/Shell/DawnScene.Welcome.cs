@@ -23,7 +23,7 @@ internal sealed partial class DawnScene
     private readonly List<WelcomeSizing> welcomeSizes = [];
 
     // The two Welcome pages keep their own column widths, including while the other one is shown.
-    private sealed class WelcomeSizing(Panel page, UILayout made)
+    internal sealed class WelcomeSizing(Panel page, UILayout made)
     {
         private readonly StackPanel content = made.Get<StackPanel>("page"), columns = made.Get<StackPanel>("columns"),
             start = made.Get<StackPanel>("start"), lead = made.Get<StackPanel>("lead"), recentColumn = made.Get<StackPanel>("recent_column");
@@ -217,7 +217,8 @@ internal sealed partial class DawnScene
     private bool welcomeWanted;
 
     /// <summary>Whether the welcome is what is on screen, nothing of anybody's open and the layout Hex started with untouched.</summary>
-    private bool Welcoming => (welcomeWanted || !options.SelfTest) && documents.Count == 1 && document == startedWith
+    private bool Welcoming => horizonPreview is not { IsPreviewShown: true }
+        && (welcomeWanted || !options.SelfTest) && documents.Count == 1 && document == startedWith
         && document is { Path: null, IsText: false, Modified: false } && document.Module.Root.Children.Count == 0;
 
     /// <summary>Every tick, the welcome put up or taken down for what is open.</summary>

@@ -66,16 +66,16 @@ public sealed class HexLinkFilesTests : IDisposable
 
     private void Refused(string wire)
     {
-        var refused = Assert.Throws<HexLinkException>(() => HexLinkFiles.Resolve(folders, wire));
+        var refused = Assert.Throws<HexLinkException>(() => HexLinkWorkspaceFiles.Resolve(folders, wire));
         Assert.Equal(HexLinkErrors.NOT_ALLOWED, refused.Code);
     }
 
     [Fact]
     public void A_plain_path_resolves_inside_its_folder()
     {
-        Assert.Equal(Path.Combine(work, "src", "a.cs"), HexLinkFiles.Resolve(folders, "work/src/a.cs"));
-        Assert.Equal(Path.Combine(work, "src", "new.cs"), HexLinkFiles.Resolve(folders, "work/src/new.cs"));
-        Assert.Equal(work, HexLinkFiles.Resolve(folders, "work"));
+        Assert.Equal(Path.Combine(work, "src", "a.cs"), HexLinkWorkspaceFiles.Resolve(folders, "work/src/a.cs"));
+        Assert.Equal(Path.Combine(work, "src", "new.cs"), HexLinkWorkspaceFiles.Resolve(folders, "work/src/new.cs"));
+        Assert.Equal(work, HexLinkWorkspaceFiles.Resolve(folders, "work"));
     }
 
     [Fact]
@@ -141,7 +141,7 @@ public sealed class HexLinkFilesTests : IDisposable
         if (OperatingSystem.IsLinux())
             Refused("WORK/src/a.cs");
         else
-            Assert.Equal(Path.Combine(work, "src", "a.cs"), HexLinkFiles.Resolve(folders, "WORK/src/a.cs"));
+            Assert.Equal(Path.Combine(work, "src", "a.cs"), HexLinkWorkspaceFiles.Resolve(folders, "WORK/src/a.cs"));
     }
 
     [Fact]
@@ -196,13 +196,13 @@ public sealed class HexLinkFilesTests : IDisposable
     public void A_listing_leaves_out_git_and_lists_folders_first()
     {
         File.WriteAllText(Path.Combine(work, "readme.md"), "hi");
-        JsonObject listed = HexLinkFiles.List(folders, "work");
+        JsonObject listed = HexLinkWorkspaceFiles.List(folders, "work");
         string[] names = [.. listed["entries"]!.AsArray().Select(entry => entry!["name"]!.GetValue<string>())];
         Assert.Equal(["src", "readme.md"], names);
         Assert.Equal("folder", listed["entries"]![0]!["kind"]!.GetValue<string>());
         Assert.Equal(2, listed["entries"]![1]!["size"]!.GetValue<long>());
-        Assert.Equal("work", HexLinkFiles.List(folders, string.Empty)["entries"]![0]!["name"]!.GetValue<string>());
-        Assert.Throws<HexLinkException>(() => HexLinkFiles.List(folders, "work/.git"));
+        Assert.Equal("work", HexLinkWorkspaceFiles.List(folders, string.Empty)["entries"]![0]!["name"]!.GetValue<string>());
+        Assert.Throws<HexLinkException>(() => HexLinkWorkspaceFiles.List(folders, "work/.git"));
     }
 
     [Fact]
@@ -213,9 +213,9 @@ public sealed class HexLinkFilesTests : IDisposable
         Directory.CreateDirectory(secrets);
         File.WriteAllText(Path.Combine(secrets, "file.txt"), "private");
         File.WriteAllText(Path.Combine(work, "src", "hidden.private"), "private");
-        Assert.Equal("a.cs", Assert.Single(HexLinkFiles.List(folders, "work/src", excludes)["entries"]!.AsArray())!["name"]!.GetValue<string>());
-        Assert.False(HexLinkFiles.MayReach(folders, "work/src/secrets/file.txt", excludes));
-        Assert.False(HexLinkFiles.MayReach(folders, "work/src/new.private", excludes));
+        Assert.Equal("a.cs", Assert.Single(HexLinkWorkspaceFiles.List(folders, "work/src", excludes)["entries"]!.AsArray())!["name"]!.GetValue<string>());
+        Assert.False(HexLinkWorkspaceFiles.MayReach(folders, "work/src/secrets/file.txt", excludes));
+        Assert.False(HexLinkWorkspaceFiles.MayReach(folders, "work/src/new.private", excludes));
 
         string alias = Path.Combine(work, "alias");
         try { Directory.CreateSymbolicLink(alias, secrets); }
@@ -224,7 +224,7 @@ public sealed class HexLinkFilesTests : IDisposable
             if (!Junction(alias, secrets))
                 return;
         }
-        Assert.False(HexLinkFiles.MayReach(folders, "work/alias/file.txt", excludes));
+        Assert.False(HexLinkWorkspaceFiles.MayReach(folders, "work/alias/file.txt", excludes));
     }
 
     [Fact]

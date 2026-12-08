@@ -1,5 +1,6 @@
 using Hex.Core;
 using Hex.Dawn;
+using Hex.Module.Agentic;
 
 using Horizon.HIDL;
 using Horizon.HIDL.Library;
@@ -158,6 +159,16 @@ public sealed partial class HexAgentsPanelTests : IDisposable
         var paths = new HexAgentProgramPaths(false, true, folder, null, null, null, () => shellBin);
         Assert.Equal(claude, HexAgentProcess.Find("test-claude", "", fallback: paths));
         Assert.Equal(fromProfile, HexAgentProcess.Find("test-agent-from-profile", "", fallback: paths));
+    }
+
+    [Fact]
+    public void Colon_path_split_preserves_windows_drive_letters_when_running_on_windows()
+    {
+        string[] parts = HexAgentProgramPaths.Split(@"C:\tools\bin:/usr/local/bin:D:/agents", ':');
+        if (OperatingSystem.IsWindows())
+            Assert.Equal([@"C:\tools\bin", "/usr/local/bin", @"D:/agents"], parts);
+        else
+            Assert.Equal(["C", @"\tools\bin", "/usr/local/bin", "D", "/agents"], parts);
     }
 
     [Fact]
@@ -627,15 +638,15 @@ public sealed partial class HexAgentsPanelTests : IDisposable
         ObjectValue api = HexAgentChatApi.Of(chat, folder);
 
         string[] first = Arguments(runtime, run, api);
-        Assert.EndsWith("claude-mcp-1.json", first[8]);
-        Assert.Equal(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--replay-user-messages", "--verbose", "--mcp-config", first[8], "--permission-mode", "acceptEdits",
-            "--permission-prompt-tool", "stdio", "--append-system-prompt", HexAgentProfiles.HARNESS_RULES, "--agents", first[16], "--allowedTools", "mcp__hex Read"], first);
-        Assert.Contains(HexAgentProfiles.INLINE_GRAPHICS_RULES, first[14], StringComparison.Ordinal);
-        Assert.Contains(HexAgentProfiles.GRAPHICS_TOOL_RULES, first[14], StringComparison.Ordinal);
-        Assert.EndsWith("claude-agents-1.json", first[16]);
-        using (System.Text.Json.JsonDocument agents = System.Text.Json.JsonDocument.Parse(File.ReadAllText(first[16])))
+        Assert.EndsWith("claude-mcp-1.json", first[10]);
+        Assert.Equal(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--forward-subagent-text", "--replay-user-messages", "--verbose", "--mcp-config", first[10], "--permission-mode", "acceptEdits",
+            "--permission-prompt-tool", "stdio", "--append-system-prompt", HexAgentProfiles.HARNESS_RULES, "--agents", first[18], "--allowedTools", "mcp__hex Read"], first);
+        Assert.Contains(HexAgentProfiles.INLINE_GRAPHICS_RULES, first[16], StringComparison.Ordinal);
+        Assert.Contains(HexAgentProfiles.GRAPHICS_TOOL_RULES, first[16], StringComparison.Ordinal);
+        Assert.EndsWith("claude-agents-1.json", first[18]);
+        using (System.Text.Json.JsonDocument agents = System.Text.Json.JsonDocument.Parse(File.ReadAllText(first[18])))
             Assert.EndsWith(HexAgentProfiles.HARNESS_RULES, agents.RootElement.GetProperty("Explore").GetProperty("prompt").GetString());
-        string config = File.ReadAllText(first[8]);
+        string config = File.ReadAllText(first[10]);
         Assert.Contains("--mcp-connect", config);
         Assert.Contains("\"--agent-chat\"", config);
         Assert.Contains(@"C:\\Hex\\Hex.exe", config);
@@ -713,8 +724,8 @@ public sealed partial class HexAgentsPanelTests : IDisposable
         chat.Options["model"] = "haiku";
         string[] said = Arguments(runtime, run, HexAgentChatApi.Of(chat, folder));
         Assert.Equal("haiku", said[Array.IndexOf(said, "--model") + 1]);
-        Assert.EndsWith("claude-mcp-4.json", said[8]);
-        Assert.Contains("\"4\"", File.ReadAllText(said[8]));
+        Assert.EndsWith("claude-mcp-4.json", said[10]);
+        Assert.Contains("\"4\"", File.ReadAllText(said[10]));
         Assert.Equal("scout", chat.Shown);
 
         var (codex, _, codexRun) = Load("codex");

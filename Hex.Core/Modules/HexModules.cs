@@ -124,6 +124,7 @@ public static partial class HexModules
     {
         Configured[id] = enabled;
         EnabledMap[id] = enabled;
+        enabledSnapshot = null;
     }
 
     /// <summary>
@@ -133,8 +134,12 @@ public static partial class HexModules
     /// </summary>
     public static bool IsEnabled(string id)
     {
-        HexModuleGraph graph = HexModuleCatalog.Graph;
-        return graph.Find(id) is null ? !ForcedByRun(id) && SessionSelected(id) : graph.IsActive(id, SessionPolicy, RunOverrides);
+        EnabledSnapshot snap = CurrentSnapshot();
+        if (TryGetBuiltInBit(id, out uint bit))
+            return (snap.BuiltInMask & bit) != 0;
+        if (snap.Custom.TryGetValue(id, out bool enabled))
+            return enabled;
+        return !ForcedByRun(id) && SessionSelected(id);
     }
 
     /// <summary>
@@ -202,6 +207,7 @@ public static partial class HexModules
         Configured.Clear();
         ForcedOff.Clear();
         initialized = false;
+        enabledSnapshot = null;
         lock (ReportedDependencyProblems)
             ReportedDependencyProblems.Clear();
         lock (HostsLock)

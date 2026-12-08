@@ -56,8 +56,10 @@ internal sealed record MergeBlock(MergeRegion Region, string Text, bool Resolved
         {
             MergeBlock block = blocks[i];
             int after = offset + block.Text.Length;
-            bool emptySelected = i == selected && block.IsConflict && block.Text.Length == 0 && start == offset && start == end;
-            bool owner = !placed && (start < after || i == blocks.Count - 1 || emptySelected);
+            bool atEmptyConflict = block.IsConflict && block.Text.Length == 0 && start == offset && start == end;
+            bool emptySelected = i == selected && atEmptyConflict;
+            bool unselectedEmpty = !block.Resolved && atEmptyConflict && !HasEmptySelectedAtSameOffset(blocks, i, selected);
+            bool owner = !placed && (start < after || i == blocks.Count - 1 || emptySelected || unselectedEmpty);
             int from = Math.Clamp(start - offset, 0, block.Text.Length), to = Math.Clamp(end - offset, 0, block.Text.Length);
             if (owner || from < to)
             {
@@ -72,5 +74,20 @@ internal sealed record MergeBlock(MergeRegion Region, string Text, bool Resolved
 
             offset = after;
         }
+    }
+
+    private static bool HasEmptySelectedAtSameOffset(List<MergeBlock> blocks, int fromIndex, int selected)
+    {
+        if (selected <= fromIndex || selected >= blocks.Count)
+            return false;
+        MergeBlock target = blocks[selected];
+        if (!target.IsConflict || target.Text.Length != 0)
+            return false;
+        for (int j = fromIndex + 1; j < selected; j++)
+        {
+            if (blocks[j].Text.Length != 0)
+                return false;
+        }
+        return true;
     }
 }

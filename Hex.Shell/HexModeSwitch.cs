@@ -38,6 +38,7 @@ internal static class HexModeSwitch
         private UISpring pillX;
         private UISpring pillWidth;
         private bool pillInitialized;
+        private HexFace? pendingFromFace;
         private bool useAccentPill;
         private bool useGlassPill;
 
@@ -48,6 +49,12 @@ internal static class HexModeSwitch
         private Action? handoffPressed;
 
         public Button? HandoffButton => handoffButton;
+
+        internal bool IsInitialized => pillInitialized;
+        internal float PillX => pillX.Value;
+        internal float PillWidth => pillWidth.Value;
+        internal float PillTargetX => pillX.Target;
+        internal float PillTargetWidth => pillWidth.Target;
 
         public bool UseAccentPill
         {
@@ -159,6 +166,36 @@ internal static class HexModeSwitch
             return null;
         }
 
+        private Button? ButtonForFace(HexFace face)
+        {
+            IReadOnlyList<UIComponent> children = row.Children;
+            for (int i = 0; i < children.Count; i++)
+            {
+                if (children[i] is Button { Visible: true } button
+                    && !ReferenceEquals(button, handoffButton)
+                    && TryFaceFromLabel(button.Label, out HexFace candidate)
+                    && candidate == face)
+                    return button;
+            }
+
+            return null;
+        }
+
+        public void AnimateFrom(HexFace from)
+        {
+            if (!UIDrawList.Motion || (Module is not null && MotionSpeed <= 0.0f))
+                return;
+
+            pendingFromFace = from;
+            if (!row.Bounds.IsEmpty && ButtonForFace(from) is { Bounds.IsEmpty: false } fromButton)
+            {
+                pillX.Snap(fromButton.Bounds.Min.X - row.Bounds.Min.X);
+                pillWidth.Snap(fromButton.Bounds.Width);
+                pillInitialized = true;
+                pendingFromFace = null;
+            }
+        }
+
         protected override void Update(float dt)
         {
             base.Update(dt);
@@ -171,6 +208,17 @@ internal static class HexModeSwitch
             float targetWidth = active.Bounds.Width;
             float speed = MotionSpeed;
             bool animate = speed > 0.0f && UIDrawList.Motion;
+
+            if (pendingFromFace is { } fromFace)
+            {
+                pendingFromFace = null;
+                if (animate && ButtonForFace(fromFace) is { Bounds.IsEmpty: false } fromButton && !ReferenceEquals(fromButton, active))
+                {
+                    pillX.Snap(fromButton.Bounds.Min.X - row.Bounds.Min.X);
+                    pillWidth.Snap(fromButton.Bounds.Width);
+                    pillInitialized = true;
+                }
+            }
 
             if (!pillInitialized || !animate)
             {
@@ -249,10 +297,7 @@ internal static class HexModeSwitch
     }
 
     private const float GLASS_ACCENT_ALPHA = 0.90f;
-    private const float SOLID_ACCENT_ALPHA = 0.92f;
-    // Solid active mode buttons render with Primary=true and Selected=true over the sliding pill,
-    // which applies a 12% white selection lift to the accent surface (e.g. Solstice Noon #437c81 -> #5a8b90).
-    private const float PRIMARY_SELECTED_LIFT = 0.12f;
+    private const float SOLID_ACCENT_ALPHA = 0.96f;
 
     /// <summary>Computes the effective rendered fill colour of the active mode accent pill for contrast evaluation.</summary>
     internal static Vector4 ActivePillSurface(UISkin skin, bool glassy) =>
@@ -265,13 +310,6 @@ internal static class HexModeSwitch
         Vector4 titleGround = rounded ? field : panel;
         Vector4 ground = Vector4.Lerp(new Vector4(0.0f, 0.0f, 0.0f, 1.0f), titleGround with { W = 1.0f }, titleGround.W);
         Vector4 accent = accentColor with { W = 1.0f };
-
-        if (rounded && !glassy)
-        {
-            // Solid active mode buttons render with Primary=true & Selected=true on top of the sliding pill,
-            // applying a 12% white lift to the accent fill over the label area.
-            return Vector4.Lerp(accent, Vector4.One, PRIMARY_SELECTED_LIFT) with { W = 1.0f };
-        }
 
         float alpha = glassy ? GLASS_ACCENT_ALPHA : SOLID_ACCENT_ALPHA;
         return Vector4.Lerp(ground, accent, alpha) with { W = 1.0f };
@@ -341,7 +379,6 @@ internal static class HexModeSwitch
             return;
 
         bool accent = skin.CornerRadius > 0.0f;
-        bool solidAccent = accent && !glassy;
         ModeSwitchPill state = StateFor(row);
         state.EnsureAttached();
         state.UseAccentPill = accent;
@@ -355,7 +392,10 @@ internal static class HexModeSwitch
             if (children[i] is not Button button || ReferenceEquals(button, handoff))
                 continue;
 
-            button.Primary = solidAccent && button.Selected;
+            // ModeSwitchPill is the sole active-pill painter so the pill glides cleanly in both directions without
+            // an instant static Primary fill snapping on top of the destination button on frame 1.
+            button.Primary = false;
+            button.SuppressSelectionFill = true;
             // Pick ink by WCAG contrast against the rendered active pill (both flat and glass looks).
             Vector4? ink = accent && button.Selected ? activeInk : null;
             button.LabelColor = ink;
@@ -381,9 +421,9 @@ internal static class HexModeSwitch
         foreach (HexFace face in (ReadOnlySpan<HexFace>)[HexFace.Dawn, HexFace.Noon, HexFace.Dusk])
         {
             // No Agentic with No AI on, the row is the editor and the terminal
-            if (face == HexFace.Noon && Hex.Core.HexAi.Off)
+            if (face == HexFace.Noon && !Hex.Core.Modules.HexModules.IsEnabled(Hex.Core.Modules.HexModuleId.Agentic))
                 continue;
-            row.Add(new Button(face.Name()) { Icon = face.Icon(), Style = "button_flat", Animated = false, LabelScale = LABEL_TEXT });
+            row.Add(new Button(face.Name()) { Icon = face.Icon(), Style = "button_flat", Animated = false, SuppressSelectionFill = true, LabelScale = LABEL_TEXT });
         }
         Button first = (Button)row.Children[0];
         Select(first, current, pick);
@@ -416,12 +456,41 @@ internal static class HexModeSwitch
     }
 
     /// <summary>
+    /// Starts the active mode pill at <paramref name="from"/>'s button so it glides smoothly to the currently selected
+    /// face button across scene swaps (Dawn/Agentic &lt;-&gt; Dusk).
+    /// </summary>
+    public static void AnimateFrom(Button? anyInRow, HexFace from)
+    {
+        if (anyInRow?.Parent is not StackPanel row)
+            return;
+
+        ModeSwitchPill state = StateFor(row);
+        state.EnsureAttached();
+        state.AnimateFrom(from);
+    }
+
+    /// <summary>
     /// Shows, updates, or hides the optional Handoff pill button on the mode switch row without allocating when unchanged.
     /// </summary>
     public static void SetHandoff(Button? anyInRow, string? label, string? icon, Vector4? color, Action? onPressed)
     {
         if (anyInRow?.Parent is StackPanel row)
             StateFor(row).SetHandoff(label, icon, color, onPressed);
+    }
+
+    internal static bool TryGetPillState(Button? anyInRow, out float x, out float width, out float targetX, out float targetWidth)
+    {
+        if (anyInRow?.Parent is StackPanel row && states.TryGetValue(row, out ModeSwitchPill? state) && state.IsInitialized)
+        {
+            x = state.PillX;
+            width = state.PillWidth;
+            targetX = state.PillTargetX;
+            targetWidth = state.PillTargetWidth;
+            return true;
+        }
+
+        x = width = targetX = targetWidth = 0.0f;
+        return false;
     }
 
     private static bool TryFaceFromLabel(string label, out HexFace face)

@@ -34,6 +34,121 @@ internal sealed partial class DawnScene
     private (HexDocument? Of, string? Path) crumbFoldersFor;
     private readonly List<string> crumbFolders = [];
     private bool crumbsPlain;
+    private bool crumbsHorizon;
+    private int horizonTabIndex = int.MaxValue;
+
+    private bool HasHorizonTab => horizonPreview is { IsTabOpen: true } or { IsPreviewShown: true } or { IsSessionActive: true };
+
+    private int CountPinnedDocuments()
+    {
+        int pinnedCount = 0;
+        for (int i = 0; i < documents.Count; i++)
+        {
+            if (documents[i].Pinned)
+                pinnedCount++;
+        }
+        return pinnedCount;
+    }
+
+    private int HorizonTabSlot =>
+        ResolveHorizonTabSlot(documents.Count, CountPinnedDocuments(), HasHorizonTab, horizonTabIndex);
+
+    internal static int ResolveHorizonTabSlot(int documentCount, int pinnedCount, bool hasHorizonTab, int storedIndex)
+    {
+        if (!hasHorizonTab)
+            return -1;
+        int minSlot = Math.Clamp(pinnedCount, 0, Math.Max(0, documentCount));
+        return Math.Clamp(storedIndex, minSlot, Math.Max(minSlot, documentCount));
+    }
+
+    internal static (bool IsPreview, int DocumentIndex) ResolveTabTarget(int tabIndex, int documentCount, int horizonSlot)
+    {
+        if (tabIndex < 0)
+            return (false, -1);
+        if (horizonSlot >= 0)
+        {
+            if (tabIndex == horizonSlot)
+                return (true, -1);
+            int docIndex = tabIndex < horizonSlot ? tabIndex : tabIndex - 1;
+            return docIndex >= 0 && docIndex < documentCount ? (false, docIndex) : (false, -1);
+        }
+        return tabIndex < documentCount ? (false, tabIndex) : (false, -1);
+    }
+
+    internal static int DocumentToTabIndex(int docIndex, int horizonSlot)
+    {
+        if (docIndex < 0)
+            return -1;
+        return horizonSlot >= 0 && docIndex >= horizonSlot ? docIndex + 1 : docIndex;
+    }
+
+    internal static bool ReorderTabs<T>(
+        List<T> docs,
+        Func<T, bool> isPinned,
+        bool hasHorizonTab,
+        ref int storedHorizonIndex,
+        int from,
+        int to,
+        out bool clampedDiffered)
+    {
+        clampedDiffered = false;
+        int totalTabs = docs.Count + (hasHorizonTab ? 1 : 0);
+        if (from < 0 || to < 0 || from >= totalTabs || to >= totalTabs || from == to)
+            return false;
+
+        int pinnedBefore = 0;
+        for (int i = 0; i < docs.Count; i++)
+        {
+            if (isPinned(docs[i]))
+                pinnedBefore++;
+        }
+
+        int previewSlot = ResolveHorizonTabSlot(docs.Count, pinnedBefore, hasHorizonTab, storedHorizonIndex);
+
+        // Build unified tab list where null represents the Horizon Game Preview tab.
+        var unified = new List<(bool IsPreview, T? Doc)>(totalTabs);
+        for (int i = 0; i < docs.Count; i++)
+        {
+            if (hasHorizonTab && unified.Count == previewSlot)
+                unified.Add((true, default));
+            unified.Add((false, docs[i]));
+        }
+        if (hasHorizonTab && unified.Count == previewSlot)
+            unified.Add((true, default));
+
+        var moved = unified[from];
+        unified.RemoveAt(from);
+
+        int pinnedRemaining = 0;
+        for (int i = 0; i < unified.Count; i++)
+        {
+            if (!unified[i].IsPreview && isPinned(unified[i].Doc!))
+                pinnedRemaining++;
+        }
+
+        bool movedPinned = !moved.IsPreview && isPinned(moved.Doc!);
+        int clamped = movedPinned
+            ? Math.Clamp(to, 0, pinnedRemaining)
+            : Math.Clamp(to, pinnedRemaining, unified.Count);
+        clampedDiffered = clamped != to;
+
+        unified.Insert(clamped, moved);
+
+        docs.Clear();
+        int newHorizonSlot = int.MaxValue;
+        for (int i = 0; i < unified.Count; i++)
+        {
+            if (unified[i].IsPreview)
+                newHorizonSlot = i;
+            else
+                docs.Add(unified[i].Doc!);
+        }
+
+        if (hasHorizonTab)
+            storedHorizonIndex = newHorizonSlot;
+
+        return true;
+    }
 
     private enum InternalDropZone { None, Terminal, Agents, SplitLeft, SplitRight }
 
@@ -68,9 +183,41 @@ internal sealed partial class DawnScene
         });
         crumbs = layout.Get<Breadcrumbs>("crumbs");
 
-        docTabs.OnSelected = index => Show(documents[index]);
-        docTabs.OnClose = index => CloseDocument(documents[index]);
-        docTabs.OnUnpin = index => PinTab(documents[index], false);
+        docTabs.OnSelected = index =>
+        {
+            var (isPreview, docIndex) = ResolveTabTarget(index, documents.Count, HorizonTabSlot);
+            if (isPreview && horizonPreview is not null)
+            {
+                horizonPreview.OpenPreviewTab(activate: true);
+                return;
+            }
+
+            if (docIndex >= 0)
+            {
+                horizonPreview?.ShowPreview(false);
+                Show(documents[docIndex]);
+            }
+        };
+        docTabs.OnClose = index =>
+        {
+            var (isPreview, docIndex) = ResolveTabTarget(index, documents.Count, HorizonTabSlot);
+            if (isPreview && horizonPreview is not null)
+            {
+                horizonTabIndex = int.MaxValue;
+                horizonPreview.StopPreview();
+                horizonPreview.ClosePreviewTab();
+                return;
+            }
+
+            if (docIndex >= 0)
+                CloseDocument(documents[docIndex]);
+        };
+        docTabs.OnUnpin = index =>
+        {
+            var (isPreview, docIndex) = ResolveTabTarget(index, documents.Count, HorizonTabSlot);
+            if (!isPreview && docIndex >= 0)
+                PinTab(documents[docIndex], false);
+        };
         docTabs.OnMoved = OnTabMoved;
         docTabs.OnTearOffMove = OnTabTearOffMove;
         docTabs.OnTearOffDrop = OnTabTearOffDrop;
@@ -78,8 +225,9 @@ internal sealed partial class DawnScene
         docTabs.OnContextMenu = point =>
         {
             int index = docTabs.TabAt(point);
-            if (index >= 0)
-                ShowTabMenu(documents[index]);
+            var (isPreview, docIndex) = ResolveTabTarget(index, documents.Count, HorizonTabSlot);
+            if (!isPreview && docIndex >= 0)
+                ShowTabMenu(documents[docIndex]);
         };
 
         if (top is TitleBar bar)
@@ -264,42 +412,34 @@ internal sealed partial class DawnScene
 
     private void OnTabMoved(int from, int to)
     {
-        if (from < 0 || from >= documents.Count || to < 0 || to >= documents.Count || from == to)
+        if (!ReorderTabs(documents, static d => d.Pinned, HasHorizonTab, ref horizonTabIndex, from, to, out bool clampedDiffered))
             return;
 
-        HexDocument moved = documents[from];
-        documents.RemoveAt(from);
-
-        // Keep pinned tabs grouped at the front.
-        int pinnedCount = 0;
-        for (int i = 0; i < documents.Count; i++)
+        if (clampedDiffered)
         {
-            if (documents[i].Pinned)
-                pinnedCount++;
-        }
-
-        int clamped = moved.Pinned
-            ? Math.Clamp(to, 0, pinnedCount)
-            : Math.Clamp(to, pinnedCount, documents.Count);
-
-        documents.Insert(clamped, moved);
-        if (clamped != to)
             RebuildTabs();
+        }
         else
-            docTabs.Selected = documents.IndexOf(document);
+        {
+            int previewSlot = HorizonTabSlot;
+            docTabs.Selected = horizonPreview is { IsPreviewShown: true } && previewSlot >= 0
+                ? previewSlot
+                : DocumentToTabIndex(documents.IndexOf(document), previewSlot);
+        }
 
         explorer.KeepWorkspace();
     }
 
     private void OnTabTearOffMove(int tabIndex, Vector2 point)
     {
-        if (tabIndex < 0 || tabIndex >= documents.Count)
+        var (isPreview, docIndex) = ResolveTabTarget(tabIndex, documents.Count, HorizonTabSlot);
+        if (isPreview || docIndex < 0)
         {
             dropOverlay?.HideInternal();
             return;
         }
 
-        HexDocument torn = documents[tabIndex];
+        HexDocument torn = documents[docIndex];
         if (!torn.IsText || torn.Merge is not null || LayoutTools || !codeScroll.IsShownInHierarchy || !codeScroll.Bounds.Contains(point))
         {
             dropOverlay?.HideInternal();
@@ -321,10 +461,11 @@ internal sealed partial class DawnScene
     private void OnTabTearOffDrop(int tabIndex, Vector2 point)
     {
         dropOverlay?.HideInternal();
-        if (tabIndex < 0 || tabIndex >= documents.Count)
+        var (isPreview, docIndex) = ResolveTabTarget(tabIndex, documents.Count, HorizonTabSlot);
+        if (isPreview || docIndex < 0)
             return;
 
-        HexDocument torn = documents[tabIndex];
+        HexDocument torn = documents[docIndex];
         if (!torn.IsText || torn.Merge is not null || LayoutTools || !codeScroll.IsShownInHierarchy || !codeScroll.Bounds.Contains(point))
             return;
 
@@ -336,13 +477,17 @@ internal sealed partial class DawnScene
 
     private void RebuildTabs()
     {
-        if (linkEditorNotices is not null)
+        if (HasLinkEditorNotices)
             MarkLinkEditorNotices();
         tabButtons.Clear();
 
+        bool hasHorizonTab = HasHorizonTab;
+        if (!hasHorizonTab)
+            horizonTabIndex = int.MaxValue;
+
         // The plain welcome over the empty layout is no file anybody opened, so no tab says "Untitled". Only ever the one
         // document then, so the tabs left still line up with the documents
-        if (plainShown && documents.Count == 1)
+        if (plainShown && documents.Count == 1 && !hasHorizonTab)
         {
             docTabs.Tabs.Clear();
             docTabs.Selected = -1;
@@ -350,15 +495,17 @@ internal sealed partial class DawnScene
             return;
         }
 
-        while (docTabs.Tabs.Count > documents.Count)
+        int previewSlot = ResolveHorizonTabSlot(documents.Count, CountPinnedDocuments(), hasHorizonTab, horizonTabIndex);
+        int totalTabs = documents.Count + (hasHorizonTab ? 1 : 0);
+        while (docTabs.Tabs.Count > totalTabs)
             docTabs.Tabs.RemoveAt(docTabs.Tabs.Count - 1);
-        while (docTabs.Tabs.Count < documents.Count)
+        while (docTabs.Tabs.Count < totalTabs)
             docTabs.Tabs.Add(new StripTab());
 
         for (int i = 0; i < documents.Count; i++)
         {
             HexDocument shown = documents[i];
-            StripTab tab = docTabs.Tabs[i];
+            StripTab tab = docTabs.Tabs[DocumentToTabIndex(i, previewSlot)];
             string icon = IconOfDocument(shown);
 
             // Another machine's file says whose it is (DawnScene.LinkFiles); saved layouts keep their full filename (.hor) to match Explorer and Properties
@@ -371,13 +518,31 @@ internal sealed partial class DawnScene
             tab.TitleColor = TabGitColor(shown);
             tab.Tag = shown;
             tab.PresenceColors = [];
-            if (linkItem is not null || linkServices is not null)
+            if (HasLinkItemOrServices)
                 DecorateLinkedTab(shown, tab);
             if (shown.Path is { Length: > 0 } tabPath)
                 tab.PresenceColors = HexFinderTags.MergeTabDots(tab.PresenceColors, GetFinderTags(tabPath));
         }
 
-        docTabs.Selected = documents.IndexOf(document);
+        if (hasHorizonTab && horizonPreview is not null && previewSlot >= 0)
+        {
+            StripTab previewTab = docTabs.Tabs[previewSlot];
+            previewTab.Title = Said("horizon.title");
+            previewTab.Icon = "device-camera-video";
+            previewTab.IconColor = horizonPreview.IsSessionActive ? new Vector4(0.35f, 0.85f, 0.55f, 1.0f) : null;
+            previewTab.Tooltip = horizonPreview.ActiveProjectDisplayName is { } projName
+                ? $"{Said("horizon.title")} · {projName}"
+                : Said("horizon.title");
+            previewTab.Modified = false;
+            previewTab.Pinned = false;
+            previewTab.TitleColor = null;
+            previewTab.Tag = horizonPreview;
+            previewTab.PresenceColors = horizonPreview.IsSessionActive ? [new Vector4(0.35f, 0.85f, 0.55f, 1.0f)] : [];
+        }
+
+        docTabs.Selected = horizonPreview is { IsPreviewShown: true } && previewSlot >= 0
+            ? previewSlot
+            : DocumentToTabIndex(documents.IndexOf(document), previewSlot);
         RetitleWindow();
     }
 
@@ -524,17 +689,19 @@ internal sealed partial class DawnScene
 
         // Code's crumbs change with the caret's line and the outline, which says so itself when it's worked out again
         // (OutlineCache), so a key typed on the same line makes nothing. A layout's go by its text, the names in it
+        bool horizonShown = horizonPreview is { IsPreviewShown: true };
         var now = (document, LayoutTools ? code.Document.Version : 0, code.Document.Caret.Line, LayoutTools ? document.Selected : null, document.View, document.Path);
-        if (crumbsFor == now && crumbsPlain == plainShown)
+        if (crumbsFor == now && crumbsPlain == plainShown && crumbsHorizon == horizonShown)
             return;
 
         crumbsFor = now;
         crumbsPlain = plainShown;
+        crumbsHorizon = horizonShown;
         crumbParts.Clear();
         crumbActions.Clear();
 
-        // Nothing to say where the plain welcome is, it's no file
-        if (plainShown)
+        // Nothing to say where the plain welcome or the Game Preview tab is active
+        if (plainShown || horizonShown)
         {
             crumbs.Set(crumbParts);
             return;
@@ -584,7 +751,7 @@ internal sealed partial class DawnScene
             {
                 UIComponent component = crumbChain[i];
                 crumbParts.Add($"$(symbol-class) {document.NameOf(component)}");
-                crumbActions.Add(() => designer.Select(component));
+                crumbActions.Add(() => designer?.Select(component));
             }
         }
         else

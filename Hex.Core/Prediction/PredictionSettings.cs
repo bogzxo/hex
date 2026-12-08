@@ -1,3 +1,5 @@
+using Hex.Core.Modules;
+
 namespace Hex.Core;
 
 /// <summary>
@@ -13,7 +15,7 @@ internal static class PredictionSettings
     /// Whether predictions are on at all in this folder: not No AI this run, switched on in the user's settings, and not
     /// switched off by the folder. Says nothing of a language, a file or whether a provider is set up.
     /// </summary>
-    public static bool On(HexSettings settings) => !HexAi.Off && settings.EditPredictions && settings.EditPredictionsWorkspace;
+    public static bool On(HexSettings settings) => HexModules.IsEnabled(HexModuleId.LocalAi) && settings.EditPredictions && settings.EditPredictionsWorkspace;
 
     /// <summary>
     /// Whether predictions are on for a file of a language, by its id (csharp, plaintext): <see cref="On(HexSettings)"/>
@@ -39,7 +41,7 @@ internal static class PredictionSettings
     /// completions of the llama-server Hex runs, on this machine at its port.
     /// </summary>
     public static string ApiUrl(HexSettings settings) =>
-        settings.EditPredictionsProvider == HexSettings.LLAMACPP ? LlamaCppServerArgs.CompletionsUrl(settings.LlamaCppPort) : settings.EditPredictionsApiUrl;
+        settings.EditPredictionsProvider == HexSettings.LLAMACPP ? LlamaCppDefaults.CompletionsUrl(settings.LlamaCppPort) : settings.EditPredictionsApiUrl;
 
     /// <summary>The model's name as the server knows it, empty for none set; for llama.cpp the name Hex starts it with.</summary>
     public static string Model(HexSettings settings) =>

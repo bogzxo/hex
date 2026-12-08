@@ -39,15 +39,11 @@ internal sealed partial class DawnScene
         {
             int current = cycle;
             test.Run(() => Open(current % 2 == 0 ? notebook : text));
-            test.WaitFor(() => notebookRenders.Count == 0, 30);
+            test.WaitFor(() => (notebooksTests?.PendingRenderCount ?? 0) == 0, 30);
             test.Run(() =>
             {
-                if (notebookShown is { } shown)
-                {
-                    shown.Model.Cells[0].Source += $"\nMemory session {current}.";
-                    shown.Remake = true;
-                    NotebookChanged(shown, now: true);
-                }
+                if (notebooksTests?.CurrentNotebook is not null)
+                    notebooksTests.AppendCellSource(0, $"\nMemory session {current}.", remake: true, notifyNow: true);
                 else
                 {
                     code.GoTo(2500, 0);
@@ -56,7 +52,7 @@ internal sealed partial class DawnScene
             });
             test.Settle(0.25f);
             test.Run(Save);
-            test.WaitFor(() => !document.Modified && notebookRenders.Count == 0, 30);
+            test.WaitFor(() => !document.Modified && (notebooksTests?.PendingRenderCount ?? 0) == 0, 30);
             test.Check($"document memory: cycle {current} saves its edit", () => !document.Modified &&
                 (current % 2 == 0
                     ? File.ReadAllText(notebook).Contains($"Memory session {current}.", StringComparison.Ordinal)

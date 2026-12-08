@@ -198,25 +198,25 @@ internal sealed class HexLookPicker : StackPanel
         for (int i = 2; presets.Any(preset => preset.Name.Equals(name, StringComparison.OrdinalIgnoreCase)); i++)
             name = $"{stem} {i}";
 
-        UIDialog dialog = UIDialog.Show(module, SettingsPageTexts.Appearance("preset_save_title"), SettingsPageTexts.Appearance("preset_save_help"),
-            new DialogChoice(SettingsPageTexts.Appearance("preset_save_confirm")), new DialogChoice(HexText.Get("looks.cancel")));
-        var box = dialog.Body.Add(new TextBox { Text = name, Size = new Vector2(280, 30), MaxLength = 40 });
-
-        void Save(string entered)
+        TextBox box = null!;
+        bool TrySave(string entered)
         {
             HexSettings settings = owner.ReadSettings();
             string trimmed = entered.Trim();
             if (presets.Any(preset => preset.Name.Equals(trimmed, StringComparison.OrdinalIgnoreCase)) ||
                 !HexPresets.Save(settings, trimmed, owner.TerminalTheme))
-                return;
+                return false;
 
-            dialog.Close();
             owner.Keep(settings, null, apply: false);
             Refresh();
+            return true;
         }
 
-        dialog.Buttons[0].OnPressed = () => Save(box.Text);
-        box.OnSubmitted = Save;
+        UIDialog dialog = UIDialog.Show(module, SettingsPageTexts.Appearance("preset_save_title"), SettingsPageTexts.Appearance("preset_save_help"),
+            new DialogChoice(SettingsPageTexts.Appearance("preset_save_confirm"), Validate: () => TrySave(box.Text)),
+            new DialogChoice(HexText.Get("looks.cancel")));
+        box = dialog.Body.Add(new TextBox { Text = name, Size = new Vector2(280, 30), MaxLength = 40 });
+        box.OnSubmitted = entered => { if (TrySave(entered)) dialog.Close(); };
         box.SelectAll();
         box.Focus();
     }

@@ -1,7 +1,4 @@
-using Hex.Core.Notebooks;
-
 using Horizon.Graphics;
-
 using Horizon.UI.Components;
 
 namespace Hex.Dawn;
@@ -15,126 +12,116 @@ internal sealed partial class DawnScene
 {
     private void TestNotebookCellLooks(HexPointerScript test)
     {
+        INotebookTestSurface nb = notebooksTests!;
         test.Check("notebook cells: a heading with its text on the next line is written as its own heading", () =>
-            cellViews[0].Written!.Children.OfType<Label>().FirstOrDefault() is { } heading && heading.Text == "# Beam deflection study");
+            nb.CellViews[0].Written!.Children.OfType<Label>().FirstOrDefault() is { } heading && heading.Text == "# Beam deflection study");
         test.Check("notebook cells: a table in a markdown cell has no CSV strip, a DataFrame's has", () =>
-            Descendants(cellViews[0].Written!).OfType<NotebookTablePanel>().All(table => !table.Strip.Visible)
-            && Descendants(cellViews[2].Outputs).OfType<NotebookTablePanel>().Any(table => table.Strip.Visible));
+            Descendants(nb.CellViews[0].Written!).OfType<INotebookTablePanel>().Where(t => t.HasCsvTools).All(table => !table.StripComponent.Visible)
+            && Descendants(nb.CellViews[2].Outputs).OfType<INotebookTablePanel>().Any(table => table.HasCsvTools && table.StripComponent.Visible));
 
         // The tools are over the picked cell's corner while cells are picked, and gone while one's typed into
-        test.Run(() => PickCell(notebookShown!, 2, edit: false));
+        test.Run(() => nb.PickCell(2, edit: false));
         test.Wait();
-        test.Check("notebook cells: the picked cell has the tools over its corner", () => cellTools.Parent == cellViews[2].Card && toolsOn == cellViews[2]);
+        test.Check("notebook cells: the picked cell has the tools over its corner", () => nb.CellTools!.Parent == nb.CellViews[2].Card && nb.ToolsOnIndex == 2);
         test.Check("notebook cells: the picked cell's rails are in the accent", () =>
-            cellViews[2].InputRail!.Color is { W: > 0 } && cellViews[1].InputRail!.Color is not { W: > 0 });
-        test.Check("notebook cells: the bar says which cell is picked", () => notebookMode.Text == Said("notebook.mode_command", ("n", "3"), ("count", "9")));
-        test.Run(() => EditCell(notebookShown!, 2));
+            nb.CellViews[2].InputRail!.Color is { W: > 0 } && nb.CellViews[1].InputRail!.Color is not { W: > 0 });
+        test.Check("notebook cells: the bar says which cell is picked", () => nb.NotebookMode!.Text == Said("notebook.mode_command", ("n", "3"), ("count", "9")));
+        test.Run(() => nb.EditCell(2));
         test.Wait();
         test.Check("notebook cells: typed into, the tools go and the bar says it's being edited", () =>
-            cellTools.Parent is null && notebookMode.Text == Said("notebook.mode_edit", ("n", "3"), ("count", "9")));
-        test.Run(() => StopEditing(notebookShown!));
+            nb.CellTools!.Parent is null && nb.NotebookMode!.Text == Said("notebook.mode_edit", ("n", "3"), ("count", "9")));
+        test.Run(() => nb.StopEditing());
 
         // An error's line over its traceback, its button to the line of the cell that failed
         test.Check("notebook cells: an error says what it was over its traceback, in the error colour", () =>
-            cellViews[5].Outputs.Children.OfType<NotebookOutputStrip>().FirstOrDefault() is { } header
-            && header.Said.Text.Contains("NameError: name 'I_section' is not defined") && header.Said.Color == compositor.Skin!.ErrorColor
-            && cellViews[5].Outputs.Children.OfType<CodeEditor>().Single().Text.Contains("Traceback"));
+            nb.HasOutputStripSayingError(5, "NameError: name 'I_section' is not defined", compositor.Skin!.ErrorColor)
+            && nb.CellViews[5].Outputs.Children.OfType<CodeEditor>().Single().Text.Contains("Traceback"));
         test.Check("notebook cells: the outputs of a cell that failed keep an error coloured rail", () =>
-            cellViews[5].OutputRail.Color == compositor.Skin!.ErrorColor || notebookShown!.Run.Failed(cellViews[5].Cell) == false);
+            nb.CellViews[5].OutputRail.Color == compositor.Skin!.ErrorColor || !nb.CellViews[5].IsFailed);
         test.Run(() =>
         {
-            Button go = cellViews[5].Outputs.Children.OfType<NotebookOutputStrip>().First().Children.OfType<Button>().Single();
+            Button go = nb.CellViews[5].Outputs.Children.OfType<INotebookOutputStrip>().Cast<UIComponent>().First().Children.OfType<Button>().Single();
             go.OnPressed!();
         });
         test.Wait();
         test.Check("notebook cells: Go to line puts the caret on the line the traceback names", () =>
-            notebookShown!.Editing && notebookShown.Selected == 5 && cellViews[5].Editor.Document.Caret.Line == 3);
-        test.Run(() => StopEditing(notebookShown!));
+            nb.IsEditing && nb.SelectedCell == 5 && nb.CellViews[5].Editor.Document.Caret.Line == 3);
+        test.Run(() => nb.StopEditing());
         test.Check("notebook cells: the line an error failed on is read from IPython's traceback", () =>
-            FailingLine("Cell In[5], line 4\n----> 4 k = f()\nCell In[5], line 2, in f\n", 5) == 2 && FailingLine("<ipython-input-3-x> in <module>\n----> 7 x()", null) == 7
-            && FailingLine("nothing here", 1) is null);
+            nb.FailingLine("Cell In[5], line 4\n----> 4 k = f()\nCell In[5], line 2, in f\n", 5) == 2 && nb.FailingLine("<ipython-input-3-x> in <module>\n----> 7 x()", null) == 7
+            && nb.FailingLine("nothing here", 1) is null);
 
         // A long log said to be longer, all of it a press away
         test.Check("notebook cells: a long log says how much of it there is", () =>
-            cellViews[4].Outputs.Children.OfType<NotebookOutputStrip>().SingleOrDefault() is { } footer
+            nb.CellViews[4].Outputs.Children.OfType<INotebookOutputStrip>().SingleOrDefault() is { } footer
             && footer.Said.Text == Said("notebook.lines_some", ("shown", "30"), ("count", "120")));
         test.Run(() =>
         {
-            PickCell(notebookShown!, 4, edit: false);
-            cellViews[4].Outputs.Children.OfType<NotebookOutputStrip>().Single().Children.OfType<Button>().First().OnPressed!();
+            nb.PickCell(4, edit: false);
+            nb.CellViews[4].Outputs.Children.OfType<INotebookOutputStrip>().Cast<UIComponent>().Single().Children.OfType<Button>().First().OnPressed!();
         });
         test.Wait();
         test.Check("notebook cells: Show all shows the whole log", () =>
-            cellViews[4].Outputs.Children.OfType<CodeEditor>().Single().FitRows > 120
-            && cellViews[4].Outputs.Children.OfType<NotebookOutputStrip>().Single().Said.Text == Said("notebook.lines_all", ("count", "120")));
+            nb.CellViews[4].Outputs.Children.OfType<CodeEditor>().Single().FitRows > 120
+            && nb.CellViews[4].Outputs.Children.OfType<INotebookOutputStrip>().Single().Said.Text == Said("notebook.lines_all", ("count", "120")));
         test.Run(() => Shot("notebook-stream-whole"));
-        test.Run(() => cellViews[4].Outputs.Children.OfType<NotebookOutputStrip>().Single().Children.OfType<Button>().First().OnPressed!());
+        test.Run(() => nb.CellViews[4].Outputs.Children.OfType<INotebookOutputStrip>().Cast<UIComponent>().Single().Children.OfType<Button>().First().OnPressed!());
         test.Wait();
 
         // O hides the picked cell's output, written into its metadata as Jupyter does, its rail shows it again
-        test.Run(() => PickCell(notebookShown!, 3, edit: false));
+        test.Run(() => nb.PickCell(3, edit: false));
         PressKeys(test, "O");
         test.Wait();
         test.Check("notebook cells: O hides the output behind a line that says so", () =>
-            !cellViews[3].OutputRow.Visible && cellViews[3].OutputHidden.Visible
-            && cellViews[3].Cell.Metadata["jupyter"]?["outputs_hidden"]?.GetValue<bool>() == true);
+            !nb.CellViews[3].OutputRow.Visible && nb.CellViews[3].OutputHidden.Visible
+            && nb.IsCellJupyterHidden(3, "outputs_hidden"));
         test.Run(() => Shot("notebook-output-hidden"));
-        test.Run(() => cellViews[3].OutputHidden.OnPressed!());
+        test.Run(() => nb.CellViews[3].OutputHidden.OnPressed!());
         test.Wait();
         test.Check("notebook cells: pressed, the output's back and the metadata as it was", () =>
-            cellViews[3].OutputRow.Visible && !cellViews[3].OutputHidden.Visible && cellViews[3].Cell.Metadata["jupyter"] is null
-            && cellViews[3].Cell.Metadata["collapsed"] is null);
-        test.Run(() => cellViews[1].InputRail!.Pressed!());
+            nb.CellViews[3].OutputRow.Visible && !nb.CellViews[3].OutputHidden.Visible && !nb.HasCellMetadata(3, "jupyter")
+            && !nb.HasCellMetadata(3, "collapsed"));
+        test.Run(() => nb.PressInputRail(1));
         test.Wait();
-        test.Check("notebook cells: the code's rail hides the code", () => !cellViews[1].Frame!.Visible && cellViews[1].InputHidden!.Visible);
-        test.Run(() => cellViews[1].InputHidden!.OnPressed!());
+        test.Check("notebook cells: the code's rail hides the code", () => !nb.CellViews[1].InputRail!.Visible && nb.CellViews[1].InputHidden!.Visible);
+        test.Run(() => nb.CellViews[1].InputHidden!.OnPressed!());
         test.Wait();
-        test.Check("notebook cells: and the line in its place shows it again", () => cellViews[1].Frame!.Visible && !cellViews[1].InputHidden!.Visible);
+        test.Check("notebook cells: and the line in its place shows it again", () => nb.CellViews[1].InputRail!.Visible && !nb.CellViews[1].InputHidden!.Visible);
 
         // With a kernel here, a cell running says its seconds and its button stops it, and a run says how far it's got
-        if (KernelSpecs.For(KernelSpecs.Find(), "python3", "python") is null)
+        if (nb.CountKernels("python") == 0)
             return;
 
-        test.Run(() =>
-        {
-            NotebookCell last = notebookShown!.Model.Cells[^1];
-            last.Source = "import time\ntime.sleep(2.6)\nprint('slept')";
-            notebookShown.Remake = true;
-        });
+        test.Run(() => nb.SetCellSource(nb.CellViews.Count - 1, "import time\ntime.sleep(2.6)\nprint('slept')", remake: true));
         test.Wait();
-        test.Run(() => RunCells(notebookShown!, [notebookShown!.Model.Cells[1], notebookShown.Model.Cells[^1]]));
-        test.WaitFor(() => notebookShown!.Run.RunningSince(notebookShown.Model.Cells[^1]) is not null, 90);
+        test.Run(() => nb.RunCellsRange([1, nb.CellViews.Count - 1]));
+        test.WaitFor(() => nb.CellViews[^1].IsRunning, 90);
         test.Settle(1.3f);
         test.Check("notebook cells: a running cell's seconds go up under its count and its button is a spinner that stops it", () =>
-            cellViews[^1] is { } running && running.Count.Text == "[*]" && running.Took.Text is "1 s" or "2 s"
+            nb.CellViews[^1] is { } running && running.Count.Text == "[*]" && running.Took.Text is "1 s" or "2 s"
             && running.RunButton.Icon == "loading~spin" && running.RunButton.Tooltip == Said("notebook.stop_cell_tip")
-            && running.Took.Color == NotebookLookNow().Accent);
-        test.Check("notebook cells: the bar says how far the run's got", () => runProgress.Visible && runProgress.Text == Said("notebook.running_of", ("n", "2"), ("count", "2")));
-        test.Check("notebook cells: the kernel's dot is busy", () => kernelButton.Icon == "loading~spin" && interruptButton.Enabled);
-        test.Run(() => PickCell(notebookShown!, cellViews.Count - 1, edit: false));
+            && running.Took.Color == nb.AccentColorNow);
+        test.Check("notebook cells: the bar says how far the run's got", () => nb.RunProgressVisible && nb.RunProgressText == Said("notebook.running_of", ("n", "2"), ("count", "2")));
+        test.Check("notebook cells: the kernel's dot is busy", () => nb.KernelButton!.Icon == "loading~spin" && nb.InterruptButtonEnabled);
+        test.Run(() => nb.PickCell(nb.CellViews.Count - 1, edit: false));
         test.Wait();
         test.Run(() => Shot("notebook-running"));
-        test.WaitFor(() => notebookShown!.Run.Queued.Count == 0, 20);
+        test.WaitFor(() => nb.QueuedCount == 0, 20);
         test.Wait();
         test.Check("notebook cells: done, it says how long it took", () =>
-            cellViews[^1].Took.Text.EndsWith(" s", StringComparison.Ordinal) && cellViews[^1].Took.Text.StartsWith('2') && cellViews[^1].RunButton.Icon == "play");
-        test.Check("notebook cells: done, the bar's progress goes", () => !runProgress.Visible);
+            nb.CellViews[^1].Took.Text.EndsWith(" s", StringComparison.Ordinal) && nb.CellViews[^1].Took.Text.StartsWith('2') && nb.CellViews[^1].RunButton.Icon == "play");
+        test.Check("notebook cells: done, the bar's progress goes", () => !nb.RunProgressVisible);
         test.Check("notebook cells: the kernel's dot is idle, in the success colour", () =>
-            kernelButton.Icon == "circle-filled" && kernelButton.IconColor == compositor.Skin!.SuccessColor && !interruptButton.Enabled);
+            nb.KernelButton!.Icon == "circle-filled" && nb.KernelButton.IconColor == compositor.Skin!.SuccessColor && !nb.InterruptButtonEnabled);
         test.Run(() => Shot("notebook-ran"));
         TestNotebookThrobbers(test, animated: true);
         TestNotebookThrobbers(test, animated: false);
-        test.Run(() => StopKernel(notebookShown!));
+        test.Run(() => nb.StopKernel());
     }
 
-    /// <summary>
-    /// The second cell made to sleep 3 s at its end and the third waiting behind it, the two buttons in their gutters
-    /// looked at three times as they go and the running one's seconds read. With the UI's motion on both are spinners
-    /// that turn, no two pictures of either the same, and pointed at, the running one's is stop. At 0 they stand
-    /// still and the seconds still go up.
-    /// </summary>
     private void TestNotebookThrobbers(HexPointerScript test, bool animated)
     {
+        INotebookTestSurface nb = notebooksTests!;
         string how = animated ? "with the UI's motion on" : "with the UI's motion at 0";
         float animation = 1.0f;
         string source = string.Empty;
@@ -153,20 +140,19 @@ internal sealed partial class DawnScene
                 ImagePixels frame = capture!.Result;
                 foreach (var (index, pictures) in ((int, List<byte[]>)[])[(1, running), (2, queued)])
                 {
-                    Button button = cellViews[index].RunButton;
+                    Button button = nb.CellViews[index].RunButton;
                     System.Numerics.Vector4 box = McpBox(button.Module!, button.Bounds);
                     inside &= box.X >= 0 && box.Y >= 0 && box.X + box.Z <= frame.Width && box.Y + box.W <= frame.Height;
                     pictures.Add(PixelsOf(frame, box));
                 }
 
-                seconds.Add(cellViews[1].Took.Text);
-                icons.Add(cellViews[1].RunButton.Icon + " " + cellViews[2].RunButton.Icon);
+                seconds.Add(nb.CellViews[1].Took.Text);
+                icons.Add(nb.CellViews[1].RunButton.Icon + " " + nb.CellViews[2].RunButton.Icon);
             });
         }
 
         bool Turned(List<byte[]> pictures) => pictures.Count == 3 && pictures[0].Length > 0
             && !pictures[0].AsSpan().SequenceEqual(pictures[1]) && !pictures[1].AsSpan().SequenceEqual(pictures[2]);
-        // The last two, the first can be taken as the waiting cell's button is still changing from play to its spinner
         bool Still(List<byte[]> pictures) => pictures.Count == 3 && pictures[1].Length > 0 && pictures[1].AsSpan().SequenceEqual(pictures[2]);
 
         test.Run(() =>
@@ -174,17 +160,16 @@ internal sealed partial class DawnScene
             animation = settings.UiAnimation;
             settings.UiAnimation = animated ? 1.0f : 0.0f;
             ApplyEffects();
-            source = notebookShown!.Model.Cells[1].Source;
-            notebookShown.Model.Cells[1].Source = source + "\nimport time\ntime.sleep(3)";
-            notebookShown.Remake = true;
+            source = nb.CellViews[1].CellSource;
+            nb.SetCellSource(1, source + "\nimport time\ntime.sleep(3)", remake: true);
         });
         test.Wait();
         test.Run(() =>
         {
-            PickCell(notebookShown!, 1, edit: false);
-            RunCells(notebookShown!, [notebookShown!.Model.Cells[1], notebookShown.Model.Cells[2]]);
+            nb.PickCell(1, edit: false);
+            nb.RunCellsRange([1, 2]);
         });
-        test.WaitFor(() => notebookShown!.Run.RunningSince(notebookShown.Model.Cells[1]) is not null, 30);
+        test.WaitFor(() => nb.CellViews[1].IsRunning, 30);
         test.Settle(0.2f);
         Picture();
         test.Settle(0.3f);
@@ -205,32 +190,29 @@ internal sealed partial class DawnScene
             seconds.Count == 3 && seconds[0] == "0 s" && seconds[2] is "1 s" or "2 s");
         if (animated)
         {
-            // Pointed at, the running cell's spinner is the stop it always was, and back to turning once the pointer's off it
-            test.Hover(() => cellViews[1].RunButton.Module!.ToWorld(cellViews[1].RunButton.Bounds.Center));
+            test.Hover(() => nb.CellViews[1].RunButton.Module!.ToWorld(nb.CellViews[1].RunButton.Bounds.Center));
             test.Wait();
             test.Check("notebook cells: pointed at, the running cell's spinner is stop", () =>
-                notebookShown!.Run.RunningSince(notebookShown.Model.Cells[1]) is not null && cellViews[1].RunButton.Icon == "debug-stop");
-            test.Hover(() => cellViews[1].Count.Module!.ToWorld(cellViews[1].Count.Bounds.Center));
+                nb.CellViews[1].IsRunning && nb.CellViews[1].RunButton.Icon == "debug-stop");
+            test.Hover(() => nb.CellViews[1].Count.Module!.ToWorld(nb.CellViews[1].Count.Bounds.Center));
             test.Wait();
             test.Check("notebook cells: and a spinner again once the pointer's off it", () =>
-                notebookShown!.Run.RunningSince(notebookShown.Model.Cells[1]) is null || cellViews[1].RunButton.Icon == "loading~spin");
+                !nb.CellViews[1].IsRunning || nb.CellViews[1].RunButton.Icon == "loading~spin");
         }
 
-        test.WaitFor(() => notebookShown!.Run.Queued.Count == 0 && notebookShown.Waiting.Count == 0, 20);
+        test.WaitFor(() => nb.QueuedCount == 0 && !nb.CellViews[1].IsRunning && !nb.CellViews[2].IsRunning, 20);
         test.Wait();
         test.Check($"notebook cells: {how}, done, both buttons are play again", () =>
-            cellViews[1].RunButton.Icon == "play" && cellViews[2].RunButton.Icon == "play");
+            nb.CellViews[1].RunButton.Icon == "play" && nb.CellViews[2].RunButton.Icon == "play");
         test.Run(() =>
         {
-            notebookShown!.Model.Cells[1].Source = source;
-            notebookShown.Remake = true;
+            nb.SetCellSource(1, source, remake: true);
             settings.UiAnimation = animation;
             ApplyEffects();
         });
         test.Wait();
     }
 
-    // Helper method for the pixels of a box of the window, a box in window pixels, x and y its top left
     private static byte[] PixelsOf(ImagePixels frame, System.Numerics.Vector4 box)
     {
         int x = Math.Clamp((int)box.X, 0, frame.Width), y = Math.Clamp((int)box.Y, 0, frame.Height);

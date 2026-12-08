@@ -38,6 +38,9 @@ internal static partial class HexAppearance
         if (IsAcrylicTheme(userTheme))
             return dark ? "acrylic" : "acrylic_light";
 
+        if (userTheme == HexAeroColors.Theme)
+            return userTheme;
+
         bool userIsLight = Light.Contains(userTheme);
         if (userIsLight != dark)
             return userTheme;
@@ -60,7 +63,8 @@ internal static partial class HexAppearance
         new("midnight", "Midnight"),
         new("slate", "Slate"),
         new("sunset", "Sunset"),
-        new("visual_studio", "Visual Studio")
+        new("visual_studio", "Visual Studio"),
+        new(HexAeroColors.Theme, HexAeroColors.Name)
     ];
 
     private static HexSettings? activeSettings;

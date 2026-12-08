@@ -13,7 +13,7 @@ internal sealed partial class DawnScene
         saving.DiskText is { } disk && saving.Path is { } own
         && PlatformPaths.Same(own, path)
         && written == saving.SavedCode && saving.CrLf == saving.SavedCrLf
-        && File.Exists(path) && ReadNow(path) == disk;
+        && File.Exists(path) && MatchesDisk(ReadNow(path), disk);
 
     /// <summary>
     /// A change in the designer that the code of its layout couldn't take, said, and the layout put back to its code on
@@ -28,7 +28,7 @@ internal sealed partial class DawnScene
         Say(Said("documents.turned_down", ("name", of.Name), ("why", why)), error: true);
         if (of == document)
         {
-            designer.MarkSelection();
+            designer?.MarkSelection();
             treeDirty = inspectorDirty = tabsDirty = true;
         }
     }

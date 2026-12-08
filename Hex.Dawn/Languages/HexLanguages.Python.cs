@@ -11,7 +11,7 @@ internal sealed partial class HexLanguages
         string root = ServerRootFor(file);
         var choices = new List<(string, Action)> {
             (context.Strings.Said("languages.python_auto"), () => UsePythonInterpreter(root, null)) };
-        var found = Hex.Core.Notebooks.KernelSpecs.Pythons().ToList();
+        var found = PythonDiscovery.FindPythons().ToList();
         if (PythonEnvironment.FindLocal(Path.GetDirectoryName(file)!, root) is { } local) found.Insert(0, local);
         foreach (string python in found.Distinct(PlatformPaths.Comparer))
             choices.Add((python, () => UsePythonInterpreter(root, python)));

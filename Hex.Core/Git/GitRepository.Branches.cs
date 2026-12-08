@@ -10,27 +10,27 @@ internal sealed partial class GitRepository
     private static readonly string[] ConflictCountArguments = ["diff", "--name-only", "--diff-filter=U"];
 
     /// <summary>Merges a branch into the one checked out, git's own message for it and no editor to stop in.</summary>
-    public string? MergeBranch(string name) => Did(["merge", "--no-edit", name]);
+    public string? MergeBranch(string name) => InvalidRef(name) ?? Did(["merge", "--no-edit", "--", name]);
 
     /// <summary>The branch checked out rebased onto another. Never interactive, so there's nothing to edit on the way.</summary>
-    public string? RebaseOnto(string name) => Did(["-c", "core.editor=true", "rebase", name]);
+    public string? RebaseOnto(string name) => InvalidRef(name) ?? Did(["-c", "core.editor=true", "rebase", "--", name]);
 
     /// <summary>
     /// Deletes a local branch. Without force git refuses one that isn't merged anywhere yet and says it's not fully merged,
     /// which is the caller's to ask about before trying again with force.
     /// </summary>
-    public string? DeleteBranch(string name, bool force) => Did(["branch", force ? "-D" : "-d", name]);
+    public string? DeleteBranch(string name, bool force) => InvalidRef(name) ?? Did(["branch", force ? "-D" : "-d", "--", name]);
 
     /// <summary>Gives a local branch a new name, the one checked out staying checked out under it.</summary>
-    public string? RenameBranch(string from, string to) => Did(["branch", "-m", from, to]);
+    public string? RenameBranch(string from, string to) => InvalidRef(from) ?? InvalidRef(to) ?? Did(["branch", "-m", "--", from, to]);
 
     /// <summary>Tags where HEAD is, a lightweight tag with no message, an annotated one with.</summary>
-    public string? CreateTag(string name, string? message = null) => message is { Length: > 0 }
-        ? Did(["tag", "-a", name, "-m", message])
-        : Did(["tag", name]);
+    public string? CreateTag(string name, string? message = null) => InvalidRef(name) ?? (message is { Length: > 0 }
+        ? Did(["tag", "-a", "-m", message, "--", name])
+        : Did(["tag", "--", name]));
 
     /// <summary>Deletes a tag here, the remotes keep theirs.</summary>
-    public string? DeleteTag(string name) => Did(["tag", "-d", name]);
+    public string? DeleteTag(string name) => InvalidRef(name) ?? Did(["tag", "-d", "--", name]);
 
     /// <summary>Every tag, the newest first, with when it was made and the subject of what it points at.</summary>
     public IReadOnlyList<GitTag> Tags()
@@ -65,10 +65,10 @@ internal sealed partial class GitRepository
     }
 
     /// <summary>A commit from somewhere else made again on the branch checked out.</summary>
-    public string? CherryPick(string commit) => Did(["-c", "core.editor=true", "cherry-pick", commit]);
+    public string? CherryPick(string commit) => InvalidRef(commit) ?? Did(["-c", "core.editor=true", "cherry-pick", commit]);
 
     /// <summary>A new commit that takes back what another one did, git's own message for it.</summary>
-    public string? Revert(string commit) => Did(["-c", "core.editor=true", "revert", "--no-edit", commit]);
+    public string? Revert(string commit) => InvalidRef(commit) ?? Did(["-c", "core.editor=true", "revert", "--no-edit", commit]);
 
     /// <summary>
     /// The commits of a revision, the newest first, at most so many. Anything git log takes, a branch, HEAD, or a range
@@ -76,6 +76,9 @@ internal sealed partial class GitRepository
     /// </summary>
     public IReadOnlyList<GitLogCommit> Log(string revision = "HEAD", int most = 200)
     {
+        if (InvalidRef(revision) is not null)
+            return [];
+
         return GitProcess.Run(
             Root,
             ["log", $"--max-count={most}", "--format=%H%x00%an%x00%at%x00%s", revision, "--"],

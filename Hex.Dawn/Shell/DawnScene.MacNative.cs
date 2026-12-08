@@ -34,8 +34,19 @@ internal sealed partial class DawnScene
     private readonly ConcurrentQueue<Action> macNativeQueue = new();
 
     private bool macNativeInitialized;
+    private bool macOpenDocumentsInstalled;
+    private string? lastHapticsSetting;
     private float macHandoffWait;
     private MacSpotlightIndex? macSpotlight;
+
+    private void InstallMacOpenDocuments()
+    {
+        if (macOpenDocumentsInstalled)
+            return;
+
+        macOpenDocumentsInstalled = true;
+        MacOpenDocuments.Install(Take);
+    }
 
     // Cached status-item signature so steady ticks make 0 allocations and 0 P/Invoke calls.
     private int macStatusRunning = -1;
@@ -61,7 +72,7 @@ internal sealed partial class DawnScene
                 Engine.WindowManager?.BringToFront();
                 Engine.WindowManager?.Wake();
             });
-            MacOpenDocuments.Install(Take);
+            InstallMacOpenDocuments();
             explorer.FoldersChanged += OnMacWorkspaceChanged;
 
             PlatformMacServices.StatusItemAction += OnMacStatusItemAction;
@@ -160,8 +171,15 @@ internal sealed partial class DawnScene
     partial void UpdateMacSystem(float dt);
     partial void InitMacSpelling();
 
-    // The haptics setting is the engine's policy for every pulse, whichever system gives them. A volatile write a tick
-    private void FollowHapticsSetting() => PlatformHaptics.Policy = HexSettings.HapticPolicyOf(settings.Haptics);
+    // The haptics setting is the engine's policy for every pulse, whichever system gives them.
+    private void FollowHapticsSetting()
+    {
+        if (string.Equals(lastHapticsSetting, settings.Haptics, StringComparison.Ordinal))
+            return;
+
+        lastHapticsSetting = settings.Haptics;
+        PlatformHaptics.Policy = HexSettings.HapticPolicyOf(settings.Haptics);
+    }
 
     /// <summary>What the system says of Hex's notifications, for the settings window's row.</summary>
     internal static string NotificationPermissionText() => PlatformNotifications.Permission switch
@@ -279,21 +297,24 @@ internal sealed partial class DawnScene
     {
         int running = 0;
         int waiting = 0;
-        IReadOnlyList<HexAgentSession> sessions = hub.Sessions;
-        for (int i = 0; i < sessions.Count; i++)
+        if (AgenticEnabled && HasAgentHub)
         {
-            HexAgentChat chat = sessions[i].Chat;
-            if (chat.Running)
-                running++;
-
-            if (chat.HasPending)
+            IReadOnlyList<HexAgentSession> sessions = agentic?.Sessions ?? [];
+            for (int i = 0; i < sessions.Count; i++)
             {
-                IReadOnlyList<HexAgentEntry> entries = chat.Entries;
-                for (int j = 0; j < entries.Count; j++)
+                HexAgentChat chat = sessions[i].Chat;
+                if (chat.Running)
+                    running++;
+
+                if (chat.HasPending)
                 {
-                    HexAgentEntry entry = entries[j];
-                    if ((entry.Kind == HexAgentEntryKind.Approval || entry.Kind == HexAgentEntryKind.Question) && HexAgentChat.IsPending(entry))
-                        waiting++;
+                    IReadOnlyList<HexAgentEntry> entries = chat.Entries;
+                    for (int j = 0; j < entries.Count; j++)
+                    {
+                        HexAgentEntry entry = entries[j];
+                        if ((entry.Kind == HexAgentEntryKind.Approval || entry.Kind == HexAgentEntryKind.Question) && HexAgentChat.IsPending(entry))
+                            waiting++;
+                    }
                 }
             }
         }

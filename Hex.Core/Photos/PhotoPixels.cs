@@ -3,8 +3,42 @@ namespace Hex.Core.Photos;
 /// <summary>A picture's pixels, four bytes a pixel red first and not premultiplied (what Texture.FromPixels takes), top row first.</summary>
 internal sealed record PhotoPixels(int Width, int Height, byte[] Rgba)
 {
+    /// <summary>Maximum pixel buffer allocation accepted for a single decoded picture (1 GiB, matching 16384x16384 RGBA8).</summary>
+    public const long MAX_PIXEL_BYTES = 1024L * 1024 * 1024;
+
     /// <summary>How many bytes it holds, what the decoded cache weighs it by.</summary>
     public long Bytes => Rgba.LongLength;
+
+    /// <summary>Checks whether <paramref name="width"/> by <paramref name="height"/> at <paramref name="bytesPerPixel"/> fits within <paramref name="maxBytes"/> without overflowing.</summary>
+    public static bool TryCheckedByteSize(int width, int height, int bytesPerPixel, long maxBytes, out long stride, out long totalBytes)
+    {
+        stride = 0;
+        totalBytes = 0;
+        if (width <= 0 || height <= 0 || bytesPerPixel <= 0 || maxBytes <= 0)
+            return false;
+
+        long limit = Math.Min(maxBytes, Array.MaxLength);
+        if (width > limit / bytesPerPixel)
+            return false;
+
+        stride = (long)width * bytesPerPixel;
+        if (height > limit / stride)
+        {
+            stride = 0;
+            return false;
+        }
+
+        totalBytes = stride * height;
+        return true;
+    }
+
+    /// <summary>Returns the checked RGBA8 byte count, throwing <see cref="ArgumentOutOfRangeException"/> if dimensions overflow or exceed <paramref name="maxBytes"/>.</summary>
+    public static long CheckedByteSize(int width, int height, int bytesPerPixel = 4, long maxBytes = MAX_PIXEL_BYTES)
+    {
+        if (!TryCheckedByteSize(width, height, bytesPerPixel, maxBytes, out _, out long totalBytes))
+            throw new ArgumentOutOfRangeException(nameof(width), $"Pixel dimensions {width}x{height} ({bytesPerPixel} bpp) exceed valid buffer bounds.");
+        return totalBytes;
+    }
 }
 
 /// <summary>

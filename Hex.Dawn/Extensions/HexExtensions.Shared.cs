@@ -22,7 +22,7 @@ internal sealed partial class HexExtensions
         string? folder = args.Has(4) ? args.Text(4) : context.Workspace.Folders.FirstOrDefault();
         string? chat = args.Has(0) && args[0] is ObjectValue said && said.Properties.TryGetValue("id", out IRuntimeValue? id) && id is StringValue { Value.Length: > 0 } named
             ? named.Value : null;
-        if (name.Length == 0 || command.Length == 0 || string.IsNullOrEmpty(folder) || Hex.Core.HexAgentProcess.Find(command) is null)
+        if (name.Length == 0 || command.Length == 0 || string.IsNullOrEmpty(folder) || Hex.Core.HexProgramLaunch.Find(command) is null)
             return Values.Null;
 
         return McpLaunchCommand(SharedServerArguments(name, folder, chat, System.Environment.ProcessId, command, arguments));

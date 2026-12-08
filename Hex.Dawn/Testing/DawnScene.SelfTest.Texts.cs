@@ -96,7 +96,7 @@ internal sealed partial class DawnScene
         {
             Open(layoutFile);
             SwitchView(HexView.Design);
-            designer.Select(document.Find("pages"));
+            designer!.Select(document.Find("pages"));
         });
         test.Wait();
         test.Run(() => AllCommands().First(command => command.Text.EndsWith("Go to Text in Language File   (Ctrl+F12)", StringComparison.Ordinal)).Picked());
@@ -107,8 +107,8 @@ internal sealed partial class DawnScene
         test.Run(() =>
         {
             Open(layoutFile);
-            designer.Select(document.Find("plain_label"));
-            designer.GoToSelectedText();
+            designer!.Select(document.Find("plain_label"));
+            designer!.GoToSelectedText();
         });
         test.Wait();
         test.Check("texts: a text written in the layout goes to its declaration instead", () =>
@@ -126,14 +126,14 @@ internal sealed partial class DawnScene
         PickFromMenu(Said("designer_texts.edit_text_short"));
         test.Wait();
         test.Check("texts: Edit text puts a box over it, saying what the key says, the key behind it", () =>
-            designer.textEditor is { IsFocused: true, Text: "Play", Placeholder: "@menu.play" } && designer.textEditing?.Component == document.Find("play_button"));
+            designer!.TextEditor is { IsFocused: true, Text: "Play", Placeholder: "@menu.play" } && designer!.TextEditing?.Component == document.Find("play_button"));
         test.Run(() =>
         {
-            TypeInto(designer.textEditor!, "Nope");
-            designer.CancelTextEdit();
+            TypeInto(designer!.TextEditor!, "Nope");
+            designer!.CancelTextEdit();
         });
         test.Wait();
-        test.Check("texts: Escape leaves it as it was", () => designer.textEditor is null && Language() == TEXTS_LANGUAGE);
+        test.Check("texts: Escape leaves it as it was", () => designer!.TextEditor is null && Language() == TEXTS_LANGUAGE);
 
         /* Double clicking a text */
 
@@ -141,16 +141,16 @@ internal sealed partial class DawnScene
         test.Settle(0.2f);
         test.Run(() => Shot("texts-editing-key"));
         test.Check("texts: a double click on a button edits its label over it", () =>
-            designer.textEditor is { IsFocused: true, Text: "Play" } && document.Selected == document.Find("play_button"));
+            designer!.TextEditor is { IsFocused: true, Text: "Play" } && document.Selected == document.Find("play_button"));
         test.Run(() =>
         {
-            TypeInto(designer.textEditor!, "Start \"now\"");
-            designer.textEditor!.Submit();
+            TypeInto(designer!.TextEditor!, "Start \"now\"");
+            designer!.TextEditor!.Submit();
         });
         test.Wait();
         test.Run(() => Shot("texts-written"));
         test.Check("texts: Enter writes a key's text into the language, quotes and comments and all, and the layout keeps the key", () =>
-            designer.textEditor is null && Language() == TEXTS_LANGUAGE.Replace("play: \"Play\"", "play: \"Start \\\"now\\\"\"")
+            designer!.TextEditor is null && Language() == TEXTS_LANGUAGE.Replace("play: \"Play\"", "play: \"Start \\\"now\\\"\"")
             && Localisation.Get("menu.play") == "Start \"now\"" && Code().Contains("label: \"@menu.play\""));
         test.Run(Undo);
         test.Wait();
@@ -160,24 +160,24 @@ internal sealed partial class DawnScene
         test.Check("texts: and Ctrl+Y writes it again", () => Localisation.Get("menu.play") == "Start \"now\"");
 
         DoubleClick(At(Named("fresh_button")));
-        test.Check("texts: a key the language hasn't got is edited from nothing", () => designer.textEditor is { Text: "", Placeholder: "@menu.fresh" });
+        test.Check("texts: a key the language hasn't got is edited from nothing", () => designer!.TextEditor is { Text: "", Placeholder: "@menu.fresh" });
         test.Run(() =>
         {
-            TypeInto(designer.textEditor!, "Brand new");
-            designer.textEditor!.Submit();
+            TypeInto(designer!.TextEditor!, "Brand new");
+            designer!.TextEditor!.Submit();
         });
         test.Wait();
         test.Check("texts: and goes into its section of the language", () =>
             Localisation.Get("menu.fresh") == "Brand new" && Language().Contains("fresh: \"Brand new\"") && Language().Contains("// the big one"));
 
         DoubleClick(At(Named("plain_label")));
-        test.Check("texts: a double click on a label edits its text", () => designer.textEditor is { Text: "Plain words" });
-        test.Run(() => TypeInto(designer.textEditor!, "Other words"));
+        test.Check("texts: a double click on a label edits its text", () => designer!.TextEditor is { Text: "Plain words" });
+        test.Run(() => TypeInto(designer!.TextEditor!, "Other words"));
         test.Click(Part("canvas", 0.04f, 0.5f));
         test.Wait();
         test.Check("texts: a click away keeps it, a text that isn't a key changed in the layout and its code", () =>
-            designer.textEditor is null && document.Find("plain_label") is Label { Text: "Other words" } && Code().Contains("text: \"Other words\""));
-        test.Settle(HexDesigner.SETTLE_TIME + 0.2f);
+            designer!.TextEditor is null && document.Find("plain_label") is Label { Text: "Other words" } && Code().Contains("text: \"Other words\""));
+        test.Settle(HexDesignerDefaults.SETTLE_TIME + 0.2f);
         test.Run(Undo);
         test.Wait();
         test.Check("texts: and Ctrl+Z takes it back like any other change of the layout", () => document.Find("plain_label") is Label { Text: "Plain words" });
@@ -185,26 +185,26 @@ internal sealed partial class DawnScene
         DoubleClick(() => document.Module.ToWorld(Pages()!.TabBounds(1).Center));
         test.Run(() => Shot("texts-editing-tab"));
         test.Check("texts: a double click on a tab edits that tab's name", () =>
-            designer.textEditor is { Text: "Two" } && designer.textEditing is { Property: "tabs", Item: 1 } && Pages()!.Selected == 1);
+            designer!.TextEditor is { Text: "Two" } && designer!.TextEditing is { Property: "tabs", Item: 1 } && Pages()!.Selected == 1);
         test.Run(() =>
         {
-            TypeInto(designer.textEditor!, "Second");
-            designer.textEditor!.Submit();
+            TypeInto(designer!.TextEditor!, "Second");
+            designer!.TextEditor!.Submit();
         });
         test.Wait();
         test.Check("texts: and only that one", () => Pages() is { Tabs: ["@menu.first_tab", "Second"] } && Code().Contains("tabs: [\"@menu.first_tab\", \"Second\"]"));
 
         DoubleClick(Part("canvas", 0.04f, 0.5f));
-        test.Check("texts: a double click on nothing with a text edits nothing", () => designer.textEditor is null);
+        test.Check("texts: a double click on nothing with a text edits nothing", () => designer!.TextEditor is null);
 
         test.Run(() =>
         {
-            designer.Select(document.Find("plain_label"));
-            designer.EditSelectedText();
+            designer!.Select(document.Find("plain_label"));
+            designer!.EditSelectedText();
         });
         test.Wait();
-        test.Check("texts: Enter on what's selected edits its text too", () => designer.textEditor is { IsFocused: true, Text: "Plain words" });
-        test.Run(designer.CancelTextEdit);
+        test.Check("texts: Enter on what's selected edits its text too", () => designer!.TextEditor is { IsFocused: true, Text: "Plain words" });
+        test.Run(designer!.CancelTextEdit);
 
         // The language open in Hex with changes that aren't saved isn't written under them
         string before = string.Empty;
@@ -214,7 +214,7 @@ internal sealed partial class DawnScene
             Open(languageFile);
             Rewrite(document, document.Editor.Text + "\n// typed and not saved\n");
             Open(layoutFile);
-            designer.WriteKeyText("menu.play", "Under it");
+            designer!.WriteKeyText("menu.play", "Under it");
         });
         test.Wait();
         test.Check("texts: a language open with changes that aren't saved is left alone", () => Language() == before && Localisation.Get("menu.play") != "Under it");

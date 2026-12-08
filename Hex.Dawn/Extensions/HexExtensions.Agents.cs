@@ -19,6 +19,9 @@ internal sealed partial class HexExtensions
     /// <summary>The agents that can be run from the Agents panel, the extension that said each and its run object.</summary>
     internal IReadOnlyDictionary<string, (HexExtension Extension, ObjectValue Run)> AgentRuns => agentRuns;
 
+    /// <summary>Called when an extension reports a system-level quota or rate limit outside a chat.</summary>
+    internal Action<string, HexAgentLimit>? SystemLimit { get; set; }
+
     /// <summary>Every run an extension said taken away, as it's switched off.</summary>
     internal void ForgetAgents(HexExtension extension)
     {
@@ -42,6 +45,12 @@ internal sealed partial class HexExtensions
                 agentRuns[id] = (extension, running);
             else
                 agentRuns.Remove(id);
+        })),
+        ("agent_limit", Natives.Action("agent_limit", args =>
+        {
+            string id = args.Text(0);
+            HexAgentLimit limit = DawnModuleRegistry.AgenticOps!.ParseLimit(args.Object(1));
+            SystemLimit?.Invoke(id, limit);
         })),
         ("json_parse", Natives.Function("json_parse", args => HexJson.Parse(args.Text(0)) ?? Values.Null)),
         // What a program prints run with some arguments, for an agent system to say what it has on this machine (agy
@@ -181,11 +190,11 @@ internal sealed partial class HexExtensions
     /// </summary>
     internal static string? ProgramOutput(string program, string[] arguments, string? folder = null, string? input = null)
     {
-        if (HexAgentProcess.Find(program) is not { } found)
+        if (HexProgramLaunch.Find(program) is not { } found)
             return null;
         try
         {
-            System.Diagnostics.ProcessStartInfo start = HexAgentProcess.StartInfo(found, arguments, folder ?? System.Environment.CurrentDirectory);
+            System.Diagnostics.ProcessStartInfo start = HexProgramLaunch.StartInfo(found, arguments, folder ?? System.Environment.CurrentDirectory);
             start.RedirectStandardOutput = start.RedirectStandardError = start.RedirectStandardInput = true;
             start.UseShellExecute = false;
             start.CreateNoWindow = true;

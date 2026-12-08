@@ -129,7 +129,7 @@ internal sealed partial class DawnScene
     /// <summary>F2 in the designer, the name of what is selected to type over, in its row of the properties.</summary>
     private void RenameSelected()
     {
-        if (document.Selected is null || !designer.editors.TryGetValue("name", out UIComponent? editor) || editor is not TextBox box)
+        if (document.Selected is null || designer is null || !designer.Editors.TryGetValue("name", out UIComponent? editor) || editor is not TextBox box)
             return;
 
         inspectorScroll.ScrollIntoView(box);

@@ -30,11 +30,14 @@ internal sealed partial class HexCodeIndex
     public HexAnswer Projects(string? under, bool packages, int budget) =>
         Ask("hex_projects", $"{under}\n{packages}\n{budget}", index =>
         {
-            List<HexIndexedFile> files = [.. index.Files.Where(file => IsProjectFile(file.Relative) && !IsProjectNoise(file.Relative))];
+            var seenPaths = new HashSet<string>(PlatformPaths.Comparer);
+            List<HexIndexedFile> files = [.. index.Files.Where(file => IsProjectFile(file.Relative) && !IsProjectNoise(file.Relative) && seenPaths.Add(file.Path))];
             List<HexProject> projects = [.. files.Select(file => ProjectOf(file.Path, File.Exists(file.Path) ? HexSearch.ReadLines(file.Path) : [])).OfType<HexProject>()];
             Resolve(projects);
 
-            Dictionary<string, HexIndexedFile> byPath = files.ToDictionary(file => file.Path, PlatformPaths.Comparer);
+            var byPath = new Dictionary<string, HexIndexedFile>(files.Count, PlatformPaths.Comparer);
+            foreach (HexIndexedFile file in files)
+                byPath.TryAdd(file.Path, file);
             string RelativeOf(string path) => byPath.TryGetValue(path, out HexIndexedFile? file) ? file.Relative : path;
             List<HexProject> inside = [.. projects.Where(project => under is not { Length: > 0 } || RelativeOf(project.Path).StartsWith(under.Replace('\\', '/').TrimStart('.', '/'), StringComparison.OrdinalIgnoreCase))
                 .OrderBy(project => RelativeOf(project.Path), StringComparer.OrdinalIgnoreCase)];

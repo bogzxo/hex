@@ -42,7 +42,10 @@ internal sealed class ProjectXmlElement
 internal static class ProjectXml
 {
     /// <summary>The root element of a project file's text, null when it isn't XML this can read.</summary>
-    public static ProjectXmlElement? Read(string text)
+    public static ProjectXmlElement? Read(string text) => ReadDocument(text)?.Children.Find(child => child.Name.Length > 0);
+
+    /// <summary>The synthetic document element holding all top-level elements of <paramref name="text"/>, null if malformed.</summary>
+    internal static ProjectXmlElement? ReadDocument(string text)
     {
         var root = new ProjectXmlElement { Name = "#document", Start = 0 };
         ProjectXmlElement open = root;
@@ -67,9 +70,15 @@ internal static class ProjectXml
                     continue;
                 }
 
-                if (Starts(text, lt, "<?") || Starts(text, lt, "<!"))
+                if (Starts(text, lt, "<?"))
                 {
-                    at = After(text, lt, ">");
+                    at = After(text, lt, "?>");
+                    continue;
+                }
+
+                if (Starts(text, lt, "<!"))
+                {
+                    at = AfterDeclaration(text, lt);
                     continue;
                 }
 
@@ -77,7 +86,7 @@ internal static class ProjectXml
                 {
                     int gt = After(text, lt, ">");
                     string name = text[(lt + 2)..(gt - 1)].Trim();
-                    if (!name.Equals(open.Name, StringComparison.Ordinal) || open.Parent is null)
+                    if (!name.Equals(open.Name, StringComparison.OrdinalIgnoreCase) || open.Parent is null)
                         return null;
 
                     open.CloseStart = lt;
@@ -99,7 +108,36 @@ internal static class ProjectXml
             return null;
         }
 
-        return open == root ? root.Children.Find(child => child.Name.Length > 0) : null;
+        return open == root ? root : null;
+    }
+
+    private static int AfterDeclaration(string text, int lt)
+    {
+        char quote = '\0';
+        int bracketDepth = 0;
+        for (int i = lt + 2; i < text.Length; i++)
+        {
+            char c = text[i];
+            if (quote != '\0')
+            {
+                if (c == quote)
+                    quote = '\0';
+                continue;
+            }
+
+            if (c is '"' or '\'')
+                quote = c;
+            else if (bracketDepth > 0 && Starts(text, i, "<!--"))
+                i = After(text, i, "-->") - 1;
+            else if (c == '[')
+                bracketDepth++;
+            else if (c == ']' && bracketDepth > 0)
+                bracketDepth--;
+            else if (c == '>' && bracketDepth == 0)
+                return i + 1;
+        }
+
+        throw new FormatException($"no > after {lt}");
     }
 
     // A start tag from its <, its name and attributes and whether it closes itself

@@ -25,7 +25,11 @@ public sealed partial class LinkTextKeysTests
         int end = text.IndexOf("\n    },", start.Index, StringComparison.Ordinal);
         var keys = new HashSet<string>(KeyRegex().Matches(text[start.Index..end]).Select(match => match.Groups[1].Value));
 
-        string[] files = Directory.GetFiles(Path.Combine(HexRoot, "Hex.Dawn", "Link"), "*.cs", SearchOption.AllDirectories);
+        string linkModuleRoot = Path.Combine(HexRoot, "Hex.Modules", "Hex.Module.Link");
+        string objSegment = $"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}";
+        string binSegment = $"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}";
+        string[] files = [.. Directory.GetFiles(linkModuleRoot, "*.cs", SearchOption.AllDirectories)
+            .Where(path => !path.Contains(objSegment, StringComparison.Ordinal) && !path.Contains(binSegment, StringComparison.Ordinal))];
         Assert.NotEmpty(files);
         var missing = new List<string>();
         foreach (string file in files)

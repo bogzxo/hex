@@ -6,8 +6,8 @@
 let view_button = compositor.button({
     size: vec(0, 28),
     hover: "lift",
-    hover_amount: 1.5,
-    hover_time: 0.08,
+    hover_amount: 1,
+    hover_time: 0.12,
     label: "View",
     icon: "extensions",
     lbl_scale: 0.14,

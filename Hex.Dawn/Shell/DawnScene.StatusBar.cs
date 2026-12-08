@@ -1,7 +1,5 @@
 using System.Numerics;
 
-using Hex.Core.Modules;
-
 using Horizon.UI;
 using Horizon.UI.Components;
 using Horizon.UI.Skinning;
@@ -61,13 +59,14 @@ internal sealed partial class DawnScene
         statusBar = layout.Get<StatusBar>("status_bar");
         BuildBranchItem();
 
-        // The plain welcome is over an empty layout nobody opened, it isn't HIDL at Ln 1, Col 1 to anybody looking at it;
-        // neither is an SDR or HDR picture tab
-        bool Picture() => !LayoutTools && (document.Picture is not null || document.HdrImage is not null);
-        bool Code() => !LayoutTools && !Picture() && !plainShown;
-        bool Design() => LayoutTools;
+        // Status bar context strictly follows SurfaceContext so Dawn's Code/Designer/Picture items
+        // never bleed into Agentic (Noon), Horizon Game Preview, Notebooks, or the Welcome screen.
+        bool Picture() => InDawnPicture;
+        bool Code() => InDawnCode;
+        bool Design() => InDawnDesigner;
 
         problemsItem = statusBar.Add("$(error) 0  $(warning) 0", pressed: () => ShowPanel(PROBLEMS_PAGE), tooltip: Said("status_bar.problems_tip"));
+        problemsItem.IsVisible = () => InDawn;
         // Pressed, the output with all of it, and an error that was waiting for the press let go of
         messageItem = statusBar.Add(string.Empty, pressed: () =>
         {
@@ -115,11 +114,11 @@ internal sealed partial class DawnScene
         coordsItem.IsVisible = Design;
         componentsItem = statusBar.Add(string.Empty, right: true, pressed: () => ShowSide(HexSide.Design), tooltip: Said("status_bar.components_tip"));
         componentsItem.IsVisible = Design;
-        zoomItem = statusBar.Add("$(zoom-in) 100%", right: true, pressed: designer.ZoomToFit, tooltip: Said("status_bar.zoom_tip"));
+        zoomItem = statusBar.Add("$(zoom-in) 100%", right: true, pressed: () => designer?.ZoomToFit(), tooltip: Said("status_bar.zoom_tip"));
         zoomItem.IsVisible = Design;
         skinItem = statusBar.Add(string.Empty, right: true, pressed: ShowSkinMenu, tooltip: Said("status_bar.skin_tip"));
         skinItem.IsVisible = Design;
-        screenItem = statusBar.Add(string.Empty, right: true, pressed: () => designer.ShowScreenMenu(chrome, compositor.Pointer.Position), tooltip: Said("status_bar.screen_tip"));
+        screenItem = statusBar.Add(string.Empty, right: true, pressed: () => designer?.ShowScreenMenu(chrome, compositor.Pointer.Position), tooltip: Said("status_bar.screen_tip"));
         screenItem.IsVisible = Design;
 
         // Wide enough that the items after it don't shuffle as the numbers grow a digit, no wider, "Ln 1, Col 1" sat in a
@@ -141,20 +140,7 @@ internal sealed partial class DawnScene
     private void UpdateStatusBar()
     {
         UpdateBranchItem();
-        FollowExtensions();
         UpdateLanguageModes();
-        UpdateImageView();
-        UpdateConflicts();
-        UpdateInlays();
-        UpdateNativeFolding();
-        UpdateReferenceLenses();
-        UpdateSemantics();
-        if (HexModules.IsEnabled(HexModuleId.LocalAi))
-        {
-            UpdateAiEdit();
-            UpdatePredictions();
-            UpdateLlamaServer();
-        }
 
         // An error stays until it's pressed or something else is said, gone after ten seconds like the rest nobody saw it
         if (messageItem.Text.Length > 0 && !saidError && System.Environment.TickCount64 - saidAt > SAID_FOR)
@@ -164,28 +150,33 @@ internal sealed partial class DawnScene
             messageItem.Color = null;
         }
 
+        HexSurfaceContext surface = SurfaceContext;
+
         // The screen the layout is made for, or the one it's previewed on, which follows Hex onto another screen. It said
         // 1600 x 900 whatever the layout was made for and whatever screen it was on
-        if (LayoutTools)
+        if (surface == HexSurfaceContext.Designer)
         {
-            var screen = (document.Design ?? HexDesigner.DesignSize, document.Design is null);
+            var screen = (document.Design ?? HexDesignerDefaults.DesignSize, document.Design is null);
             if (screenShown != screen)
             {
                 screenShown = screen;
-                screenItem.Text = $"$(device-desktop) {designer.ScreenText()}";
+                screenItem.Text = $"$(device-desktop) {designer?.ScreenText() ?? string.Empty}";
             }
         }
 
-        if (problemsShown != (errorCount, warningCount))
+        if (InDawn && problemsShown != (errorCount, warningCount))
         {
             problemsShown = (errorCount, warningCount);
             problemsItem.Text = $"$(error) {errorCount}  $(warning) {warningCount}";
             problemsItem.Background = errorCount > 0 ? ErrorColor with { W = 0.12f } : null;
         }
 
-        if (!LayoutTools)
+        if (surface is HexSurfaceContext.Noon or HexSurfaceContext.Welcome or HexSurfaceContext.HorizonPreview or HexSurfaceContext.Notebook)
+            return;
+
+        if (surface != HexSurfaceContext.Designer)
         {
-            if (document.Picture is not null || document.HdrImage is not null)
+            if (surface == HexSurfaceContext.Picture)
             {
                 var pictureKey = (document.Picture, document.HdrImage, document.Path);
                 if (imageStatusShown != pictureKey)
@@ -260,7 +251,7 @@ internal sealed partial class DawnScene
             return;
         }
 
-        int count = designer.componentCount;
+        int count = designer?.ComponentCount ?? 0;
         if (componentsShown != (count, document.Selection.Count))
         {
             componentsShown = (count, document.Selection.Count);

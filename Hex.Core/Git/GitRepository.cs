@@ -121,6 +121,8 @@ internal sealed partial class GitRepository
     /// <summary>A file as it was in a commit ("HEAD", a hash), null where it wasn't.</summary>
     public string? AtCommit(string path, string commit)
     {
+        if (InvalidRef(commit) is not null)
+            return null;
         GitResult result = GitProcess.Run(Root, ["show", $"{commit}:{Relative(path)}"]);
         return result.Ok ? result.Output : null;
     }
@@ -148,12 +150,15 @@ internal sealed partial class GitRepository
     /// <summary>Checks a branch out, a remote one as a local branch following it. All of what git said when it went wrong, null when it didn't.</summary>
     public string? Switch(GitBranch branch)
     {
+        if (InvalidRef(branch.Name) is { } invalid)
+            return invalid;
+
         InvalidateInFlight(Root);
         try
         {
             GitResult result = branch.Remote
-                ? GitProcess.Run(Root, ["switch", "--track", branch.Name])
-                : GitProcess.Run(Root, ["switch", branch.Name]);
+                ? GitProcess.Run(Root, ["switch", "--track", "--", branch.Name])
+                : GitProcess.Run(Root, ["switch", "--", branch.Name]);
             return result.Ok ? null : Said(result);
         }
         finally
@@ -165,6 +170,9 @@ internal sealed partial class GitRepository
     /// <summary>Makes a branch where HEAD is and checks it out. All of what git said when it went wrong, null when it didn't.</summary>
     public string? CreateBranch(string name)
     {
+        if (InvalidRef(name) is { } invalid)
+            return invalid;
+
         InvalidateInFlight(Root);
         try
         {
@@ -244,7 +252,7 @@ internal sealed partial class GitRepository
                     return modeSpan.Length == 6 ? modeSpan.ToString() : "100644";
                 });
 
-            GitResult updated = GitProcess.Run(Root, ["update-index", "--add", "--cacheinfo", $"{mode},{hashed.value},{relative}"]);
+            GitResult updated = GitProcess.Run(Root, ["update-index", "-z", "--index-info"], $"{mode} {hashed.value}\t{relative}\0");
             return updated.Ok ? null : Said(updated);
         }
         finally
@@ -349,6 +357,8 @@ internal sealed partial class GitRepository
     /// <summary>A file as it was in a commit by the path it had there (from <see cref="FileLog"/>), null where it wasn't.</summary>
     public string? AtCommitPath(string relative, string commit)
     {
+        if (InvalidRef(commit) is not null)
+            return null;
         GitResult result = GitProcess.Run(Root, ["show", $"{commit}:{relative}"]);
         return result.Ok ? result.Output : null;
     }
@@ -444,6 +454,9 @@ internal sealed partial class GitRepository
     /// </summary>
     public string? Push(string branch, bool hasUpstream)
     {
+        if (!hasUpstream && InvalidRef(branch) is { } invalid)
+            return invalid;
+
         InvalidateInFlight(Root);
         try
         {
@@ -459,7 +472,9 @@ internal sealed partial class GitRepository
                 ReadOnlySpan<char> firstRemote = NextNonEmptyLine(ref remotes).Trim();
                 return firstRemote.IsEmpty ? "origin" : firstRemote.ToString();
             });
-            GitResult published = GitProcess.Run(Root, ["push", "--quiet", "--set-upstream", remote, branch], patience: Network);
+            if (InvalidRef(remote) is { } invalidRemote)
+                return invalidRemote;
+            GitResult published = GitProcess.Run(Root, ["push", "--quiet", "--set-upstream", "--", remote, branch], patience: Network);
             return published.Ok ? null : Said(published);
         }
         finally
@@ -497,6 +512,15 @@ internal sealed partial class GitRepository
         {
             InvalidateInFlight(Root);
         }
+    }
+
+    internal static string? InvalidRef(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return "Ref name cannot be empty.";
+        if (value.TrimStart().StartsWith('-') || value.Contains('\0'))
+            return $"Invalid ref name '{value}'.";
+        return null;
     }
 
     // Everything git said about something that failed, its errors or failing that what it wrote out

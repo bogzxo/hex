@@ -39,7 +39,20 @@ internal sealed partial class HexSettings
         }
     }
     public string Material = "solid";
+    public string AeroColor { get; private set; } = HexAeroColors.DefaultColor;
+    public float AeroIntensity = HexAeroColors.DefaultIntensity;
+    public bool AeroTransparency = true;
     public string Motion = "system";
+
+    private void SetAeroColor(string id)
+    {
+        if (AeroColor == id)
+            return;
+
+        var swatch = HexAeroColors.Find(id);
+        AeroColor = swatch.Id;
+        AeroIntensity = swatch.Intensity;
+    }
     public bool DecorativeEffects, EffectTypingSparks;
     public string Hdr = "auto";
     public bool HdrSimulate;
@@ -107,7 +120,8 @@ internal sealed partial class HexSettings
     };
 
     public static string ModeOf(string skin, string theme) =>
-        skin == USUAL_SKIN && theme is "light" or "solstice_day" or "solstice_day_dusk" or "solstice_day_noon" or "acrylic_light" ? "light" : "dark";
+        skin == USUAL_SKIN && theme is "light" or "solstice_day" or "solstice_day_dusk" or "solstice_day_noon" or "acrylic_light" or HexAeroColors.Theme
+            ? "light" : "dark";
 
     // A null variant means a single-mode family keeps its own palette.
     public static string? VariantOf(string family, bool light) => (family, light) switch
@@ -148,6 +162,10 @@ internal sealed partial class HexSettings
         Text("theme", settings => settings.Theme, (settings, value) => settings.Theme = value),
         Choice("theme_mode", settings => settings.ThemeMode, (settings, value) => settings.ThemeMode = value, "system", "light", "dark"),
         Choice("material", settings => settings.Material, (settings, value) => settings.Material = value, "solid", "glass", "acrylic"),
+        Choice(HexAeroColors.ColorKey, settings => settings.AeroColor, (settings, value) => settings.SetAeroColor(value), HexAeroColors.Ids),
+        Number(HexAeroColors.IntensityKey, settings => settings.AeroIntensity, (settings, value) => settings.AeroIntensity = value,
+            HexAeroColors.LeastIntensity, HexAeroColors.MostIntensity),
+        Flag(HexAeroColors.TransparencyKey, settings => settings.AeroTransparency, (settings, value) => settings.AeroTransparency = value),
         Choice("motion", settings => settings.Motion, (settings, value) => settings.Motion = value, "system", "reduced"),
         Flag("decorative_effects", settings => settings.DecorativeEffects, (settings, value) => settings.DecorativeEffects = value),
         Flag("effect_typing_sparks", settings => settings.EffectTypingSparks, (settings, value) => settings.EffectTypingSparks = value),

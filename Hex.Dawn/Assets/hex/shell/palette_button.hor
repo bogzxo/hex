@@ -8,8 +8,8 @@
 let button = compositor.button({
     size: vec(138, 26),
     hover: "nudge",
-    hover_amount: 3,
-    hover_time: 0.08,
+    hover_amount: 1.5,
+    hover_time: 0.12,
     label: "kind",
     align: "left",
     lbl_scale: 0.14,

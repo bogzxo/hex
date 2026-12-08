@@ -1,17 +1,19 @@
+using System.Buffers.Binary;
 using System.Numerics;
-using System.Text;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using Hex.Core.Git;
 using Hex.Core.Merge;
 using Horizon.Rendering;
 using Block = Hex.Core.Merge.MergeBlock;
 
 namespace Hex.Dawn;
 
-internal sealed class MergeEditor
+internal sealed partial class MergeEditor
 {
     private const float PaneLabelHeight = 26, Gap = 6, ControlHeight = 26;
     private const int HistoryLimit = 301;
+
+    private readonly record struct TextHash(int Length, ulong A, ulong B, ulong C, ulong D);
 
     private readonly MergeSession session;
     private readonly bool isLink;
@@ -25,15 +27,16 @@ internal sealed class MergeEditor
     private readonly List<Button> textActions = [];
     private readonly List<Button> resolutionActions = [];
     private readonly List<Block> blocks = [];
-    private readonly Dictionary<string, Block[]> history = new(StringComparer.Ordinal);
-    private readonly Queue<string> historyOrder = new();
+    private readonly Dictionary<TextHash, Block[]> history = new();
+    private readonly Queue<TextHash> historyOrder = new();
     private readonly Action requestComplete, requestCancel;
     private readonly Func<Vector4> warning, success;
     private string text = "";
-    private bool applying, wide, showingBase, compact;
+    private bool applying, wide, showingBase, compact, sidesShaded;
+    private (Vector4 Warning, Vector4 Success) sideTheme;
     private Vector2 fitted;
     private (CodeEditor? Editor, int Block) scrolled = (null, -1);
-    private int selected;
+    private int selected, decorateRevision;
     private readonly int[] mineLines, theirLines, baseLines;
 
     public MergeEditor(MergeSession session, CodeEditor result, Action complete, Action cancel,
@@ -168,81 +171,12 @@ internal sealed class MergeEditor
         Decorate();
     }
 
-    public void Fit(Vector2 size)
-    {
-        if (size.X <= 0 || size.Y <= 0)
-            return;
-        bool wasWide = wide;
-        wide = size.X >= 1100;
-        if (size == fitted && wide == wasWide)
-            return;
-        fitted = size;
-        float x = Gap, y = Gap;
-        Button? firstResolution = resolutionActions.FirstOrDefault();
-        foreach (var (item, wanted) in controls)
-        {
-            if (!item.Visible)
-                continue;
-            if (ReferenceEquals(item, firstResolution))
-            {
-                x = Gap;
-                y += ControlHeight + 3;
-            }
-            float width = MathF.Min(wanted, MathF.Max(1, size.X - Gap * 2));
-            if (x > Gap && x + width + Gap > size.X)
-            {
-                x = Gap;
-                y += ControlHeight + 3;
-            }
-            Place(item, x, y, width, ControlHeight);
-            x += width + Gap;
-        }
-        float top = y + ControlHeight + Gap;
-        Place(header, 0, 0, size.X, top);
-        Place(body, 0, top, size.X, MathF.Max(1, size.Y - top));
-        PlacePanes();
-        if (wide != wasWide)
-            Decorate();
-    }
-
-    public void FollowScroll()
-    {
-        mine.Color = theirs.Color = basis.Color = result.Color;
-        PlaceOutlines();
-        // A pane too narrow for the whole header bar gets the short one with a More menu
-        bool narrowBar = result.CodeBounds.Width is > 0 and < 960;
-        if (narrowBar != compact && !session.IsBinary && blocks.Count > 0)
-        {
-            compact = narrowBar;
-            Decorate();
-        }
-        if (!wide || session.IsBinary || blocks.Count == 0)
-            return;
-        CodeEditor from = mine.IsFocused ? mine : theirs.IsFocused ? theirs : basis.IsFocused ? basis : result;
-        if (from.CodeBounds.Height <= 0)
-            return;
-        int line = from.PositionAt(new(from.CodeBounds.Min.X + 2, from.CodeBounds.Max.Y - 2)).Line;
-        int[] origins = from == result ? ResultStarts() : from == mine ? mineLines : from == theirs ? theirLines : baseLines;
-        int region = AtLine(origins, line);
-        if (scrolled == (from, region))
-            return;
-        scrolled = (from, region);
-        if (minePane.Visible && from != mine)
-            Reveal(mine, mineLines[region]);
-        if (theirsPane.Visible && from != theirs)
-            Reveal(theirs, theirLines[region]);
-        if (basePane.Visible && from != basis)
-            Reveal(basis, baseLines[region]);
-        if (from != result)
-            Reveal(result, ResultStarts()[region]);
-    }
-
     public void Go(int direction)
     {
         if (Busy || ConflictCount == 0)
             return;
         int[] starts = ResultStarts();
-        int current = AtLine(starts, result.Document.Caret.Line);
+        int current = AtLine(starts, blocks, result.Document.Caret.Line, selected);
         for (int step = 1; step <= blocks.Count; step++)
         {
             int index = (current + direction * step + blocks.Count) % blocks.Count;
@@ -259,7 +193,7 @@ internal sealed class MergeEditor
     {
         if (Busy || blocks.Count == 0)
             return;
-        int current = AtLine(ResultStarts(), result.Document.Caret.Line);
+        int current = AtLine(ResultStarts(), blocks, result.Document.Caret.Line, selected);
         if (blocks[current].IsConflict)
             Accept(current, choice);
         else if (blocks[selected].IsConflict)
@@ -341,7 +275,7 @@ internal sealed class MergeEditor
     {
         if (Busy || blocks.Count == 0)
             return;
-        int current = AtLine(ResultStarts(), result.Document.Caret.Line);
+        int current = AtLine(ResultStarts(), blocks, result.Document.Caret.Line, selected);
         if (blocks[current].IsConflict)
             Edit(current);
         else if (blocks[selected].IsConflict)
@@ -382,6 +316,7 @@ internal sealed class MergeEditor
         {
             text = string.Concat(blocks.Select(block => block.Text));
             result.Document.Replace(text);
+            resultStartsDirty = true;
             Remember();
         }
         finally { applying = false; }
@@ -395,11 +330,12 @@ internal sealed class MergeEditor
         string next = result.Text;
         if (text == next)
             return;
-        string key = TextKey(next);
+        TextHash key = TextKey(next);
         if (history.TryGetValue(key, out Block[]? known))
         {
             blocks.Clear();
             blocks.AddRange(known);
+            resultStartsDirty = true;
         }
         else if (blocks.Count > 0)
         {
@@ -412,6 +348,7 @@ internal sealed class MergeEditor
                 newEnd--;
             }
             ReplaceRange(start, oldEnd, next[start..newEnd]);
+            resultStartsDirty = true;
             string resolved = string.Concat(blocks.Select(block => block.Text));
             if (resolved != next)
             {
@@ -429,13 +366,13 @@ internal sealed class MergeEditor
 
     private void ReplaceRange(int start, int end, string inserted) => Block.ApplyEdit(blocks, start, end, inserted, ref selected);
 
-    private void Remember(string? key = null)
+    private void Remember(TextHash? key = null)
     {
-        key ??= TextKey(text);
-        bool known = history.ContainsKey(key);
-        history[key] = [.. blocks];
+        TextHash entry = key ?? TextKey(text);
+        bool known = history.ContainsKey(entry);
+        history[entry] = [.. blocks];
         if (!known)
-            historyOrder.Enqueue(key);
+            historyOrder.Enqueue(entry);
         if (historyOrder.Count > HistoryLimit)
             history.Remove(historyOrder.Dequeue());
     }
@@ -444,6 +381,7 @@ internal sealed class MergeEditor
     {
         if (session.IsBinary)
             return;
+        decorateRevision++;
         int unresolved = UnresolvedCount, total = ConflictCount;
         count.Text = isLink
             ? unresolved == 0 ? "Ready to save" : unresolved == 1 ? "1 conflict left" : $"{unresolved} conflicts left"
@@ -459,12 +397,13 @@ internal sealed class MergeEditor
         var lenses = new List<UICodeLensAbove>();
         var tint = new List<UICodeLineHighlight>();
         var markers = new List<UICodeLineChange>();
+        Vector4 warn = warning(), ok = success();
         int conflictNumber = 0;
         for (int i = 0; i < blocks.Count; i++)
         {
             Block block = blocks[i];
             int line = Math.Min(starts[i], result.Document.LineCount - 1);
-            int length = block.Text.Count(ch => ch == '\n');
+            int length = LineSpan(block.Text);
             if (block.Region is MergeRegion.Conflict)
             {
                 // The header bar over the region: an unresolved one offers every answer, a resolved one only takes it back.
@@ -474,7 +413,7 @@ internal sealed class MergeEditor
                 string theirs = isLink ? $"Use {session.LinkDevice}'s" : "Use theirs";
                 if (length > 0)
                 {
-                    Vector4 color = (block.Resolved ? success() : warning()) with { W = block.Resolved ? 0.15f : 0.22f };
+                    Vector4 color = (block.Resolved ? ok : warn) with { W = block.Resolved ? 0.15f : 0.22f };
                     tint.Add(new(line, length, color));
                     markers.Add(new(line, length, block.Resolved ? UILineChangeKind.Added : UILineChangeKind.Modified));
                 }
@@ -501,19 +440,24 @@ internal sealed class MergeEditor
             else if (block.Region is MergeRegion.Clean { BaseLines: not null })
             {
                 if (length > 0)
-                    tint.Add(new(line, length, success() with { W = 0.13f }));
+                    tint.Add(new(line, length, ok with { W = 0.13f }));
                 lenses.Add(new(line, i * 10, "Use base", i * 8 + 6));
             }
         }
         result.LineHighlights = tint;
         result.LineChanges = markers;
         result.LensesAbove = lenses;
-        ShadeSide(mine, mineLines);
-        ShadeSide(theirs, theirLines);
-        ShadeSide(basis, baseLines);
+        if (!sidesShaded || sideTheme != (warn, ok))
+        {
+            sidesShaded = true;
+            sideTheme = (warn, ok);
+            ShadeSide(mine, mineLines, warn, ok);
+            ShadeSide(theirs, theirLines, warn, ok);
+            ShadeSide(basis, baseLines, warn, ok);
+        }
     }
 
-    private void ShadeSide(CodeEditor editor, int[] starts)
+    private void ShadeSide(CodeEditor editor, int[] starts, Vector4 warn, Vector4 ok)
     {
         var tinted = new List<UICodeLineHighlight>();
         for (int i = 0; i < blocks.Count; i++)
@@ -522,184 +466,38 @@ internal sealed class MergeEditor
                 continue;
             int end = i + 1 == starts.Length ? editor.Document.LineCount - 1 : starts[i + 1];
             if (end > starts[i])
-                tinted.Add(new(starts[i], end - starts[i], (blocks[i].IsConflict ? warning() : success()) with { W = 0.13f }));
+                tinted.Add(new(starts[i], end - starts[i], (blocks[i].IsConflict ? warn : ok) with { W = 0.13f }));
         }
         editor.LineHighlights = tinted;
-    }
-
-    private Panel Edge() => resultPane.Add(new Panel { Color = Vector4.Zero });
-
-    private void PlaceOutlines()
-    {
-        if (outlines.Count == 0 || result.CodeBounds.IsEmpty)
-            return;
-        int[] starts = ResultStarts();
-        float left = result.CodeBounds.Min.X - resultPane.Bounds.Min.X, width = result.CodeBounds.Width;
-        float lineHeight = MathF.Max(1f, result.CaretLineHeight);
-        foreach (var (index, top, bottom, first, last) in outlines)
-        {
-            Block block = blocks[index];
-            int start = Math.Min(starts[index], result.Document.LineCount - 1);
-            int end = Math.Clamp(start + block.Text.Count(ch => ch == '\n') - 1, start, result.Document.LineCount - 1);
-            float upper = result.PlaceOf(new(start, 0)).Y + lineHeight * 0.5f;
-            float lower = result.PlaceOf(new(end, 0)).Y - lineHeight * 0.5f;
-            bool visible = !block.Resolved && block.Text.Length > 0 && upper > result.CodeBounds.Min.Y && lower < result.CodeBounds.Max.Y;
-            top.Visible = bottom.Visible = first.Visible = last.Visible = visible;
-            if (!visible)
-                continue;
-            float y = resultPane.Bounds.Max.Y - MathF.Min(upper, result.CodeBounds.Max.Y);
-            float height = MathF.Min(upper, result.CodeBounds.Max.Y) - MathF.Max(lower, result.CodeBounds.Min.Y);
-            Vector4 color = warning() with { W = 0.68f };
-            top.Color = bottom.Color = first.Color = last.Color = color;
-            Place(top, left, y, width, 1);
-            Place(bottom, left, y + MathF.Max(0, height - 1), width, 1);
-            Place(first, left, y, 1, height);
-            Place(last, left + width - 1, y, 1, height);
-        }
-    }
-
-    private void ToggleBase()
-    {
-        showingBase = !showingBase;
-        if (showBase is not null)
-            showBase.Selected = showingBase;
-        PlacePanes();
-    }
-
-    private void PlacePanes()
-    {
-        resultPane.Visible = !session.IsBinary;
-        basePane.Visible = !session.IsBinary && showingBase;
-        minePane.Visible = wide && !showingBase && !session.IsBinary;
-        theirsPane.Visible = minePane.Visible;
-        if (!resultPane.Visible)
-            return;
-        float width = body.Size.X, height = body.Size.Y;
-        if (basePane.Visible)
-        {
-            if (wide)
-            {
-                float half = (width - Gap) / 2;
-                Place(basePane, 0, 0, half, height);
-                Place(resultPane, half + Gap, 0, half, height);
-            }
-            else
-            {
-                float upper = MathF.Min(150, height / 3);
-                Place(basePane, 0, 0, width, upper);
-                Place(resultPane, 0, upper + Gap, width, MathF.Max(1, height - upper - Gap));
-            }
-        }
-        else if (wide)
-        {
-            float side = (width - Gap * 2) * 0.30f;
-            Place(minePane, 0, 0, side, height);
-            Place(resultPane, side + Gap, 0, width - 2 * (side + Gap), height);
-            Place(theirsPane, width - side, 0, side, height);
-        }
-        else
-            Place(resultPane, 0, 0, width, height);
-
-        foreach (var (pane, editor) in new[] { (minePane, mine), (resultPane, result), (theirsPane, theirs), (basePane, basis) })
-            Place(editor, 0, PaneLabelHeight, pane.Size.X, MathF.Max(1, pane.Size.Y - PaneLabelHeight));
-    }
-
-    private Panel MakePane(string label, CodeEditor editor)
-    {
-        var pane = body.Add(PlainPanel());
-        var title = pane.Add(new Label { Text = label, Align = Origin.Left, TextScale = 0.15f });
-        Place(title, 8, 0, 350, PaneLabelHeight);
-        pane.Add(editor);
-        return pane;
-    }
-
-    private Button AddButton(string label, string tooltip, float width, Action pressed)
-    {
-        var button = header.Add(new Button { Label = label, Tooltip = tooltip, OnPressed = pressed, Style = "button_flat" });
-        controls.Add((button, width));
-        return button;
-    }
-
-    private int[] ReadOnlyText(CodeEditor editor, MergeSide? side)
-    {
-        var lines = new List<string>();
-        var starts = new int[blocks.Count];
-        for (int i = 0; i < blocks.Count; i++)
-        {
-            starts[i] = lines.Count;
-            var region = blocks[i].Region;
-            lines.AddRange(region switch
-            {
-                MergeRegion.Conflict conflict => side switch
-                {
-                    MergeSide.Mine => conflict.MineLines, MergeSide.Theirs => conflict.TheirsLines, _ => conflict.BaseLines ?? [],
-                },
-                MergeRegion.Clean clean => side is null ? clean.BaseLines ?? clean.Lines : clean.Lines,
-                _ => [],
-            });
-        }
-        string[]? original = session.Model.Originals is { } sources ? side switch
-        {
-            MergeSide.Mine => sources.Mine, MergeSide.Theirs => sources.Theirs, _ => sources.Base,
-        } : null;
-        if (original is not null)
-            MergeModel.AlignStarts(lines, original, starts);
-        editor.Text = Lines(original ?? (IReadOnlyList<string>)lines);
-        return starts;
-    }
-
-    private int[] ResultStarts()
-    {
-        var starts = new int[blocks.Count];
-        int line = 0;
-        for (int i = 0; i < blocks.Count; i++)
-        {
-            starts[i] = line;
-            line += blocks[i].Text.Count(ch => ch == '\n');
-        }
-        return starts;
     }
 
     private static IReadOnlyList<string> Initial(MergeRegion region) =>
         region is MergeRegion.Clean clean ? clean.Lines : ((MergeRegion.Conflict)region).BaseLines ?? [];
 
-    private static string TextKey(string value) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+    private static TextHash TextKey(string value)
+    {
+        Span<byte> digest = stackalloc byte[32];
+        SHA256.HashData(MemoryMarshal.AsBytes(value.AsSpan()), digest);
+        return new(value.Length,
+            BinaryPrimitives.ReadUInt64LittleEndian(digest),
+            BinaryPrimitives.ReadUInt64LittleEndian(digest[8..]),
+            BinaryPrimitives.ReadUInt64LittleEndian(digest[16..]),
+            BinaryPrimitives.ReadUInt64LittleEndian(digest[24..]));
+    }
 
     private static string Lines(IReadOnlyList<string> lines) => lines.Count == 0 ? "" : string.Join('\n', lines) + "\n";
 
-    private static int AtLine(int[] starts, int line)
+    private static int CountNewlines(string value)
     {
-        int index = 0;
-        while (index + 1 < starts.Length && starts[index + 1] <= line)
-            index++;
-        return index;
+        int total = 0;
+        for (int i = 0; i < value.Length; i++)
+        {
+            if (value[i] == '\n')
+                total++;
+        }
+        return total;
     }
 
-    private static void Reveal(CodeEditor editor, int line)
-    {
-        editor.GoTo(Math.Clamp(line, 0, editor.Document.LineCount - 1));
-        editor.RevealCaret(center: true);
-    }
-
-    private static string Describe(string label, byte[] bytes, DateTimeOffset? modified, bool deleted) =>
-        deleted ? $"{label}  Deleted" : modified is { } date
-            ? $"{label}  {bytes.LongLength:N0} bytes · {date.ToLocalTime():g}" : $"{label}  {bytes.LongLength:N0} bytes";
-
-    private static Panel PlainPanel() => new() { Color = Vector4.Zero, Clip = true };
-
-    private static CodeEditor SideEditor(CodeEditor reference) => new()
-    {
-        Highlighter = reference.Highlighter, TextScale = reference.TextScale, Font = reference.Font,
-        Color = reference.Color, ReadOnly = true, CheckSyntax = false, Minimap = false,
-        WordWrap = false, StickyScroll = false, Padding = reference.Padding,
-    };
-
-    private static void Place(UIComponent item, float x, float y, float width, float height)
-    {
-        item.Fill = UIFill.None;
-        item.Anchor = Origin.TopLeft;
-        item.Pivot = Origin.TopLeft;
-        item.Position = new Vector2(x, -y);
-        item.Size = new Vector2(width, height);
-    }
+    private static int LineSpan(string value) =>
+        value.Length == 0 ? 0 : CountNewlines(value) + (value[^1] == '\n' ? 0 : 1);
 }

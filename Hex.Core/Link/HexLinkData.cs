@@ -78,6 +78,8 @@ internal static class HexLinkData
     {
         if (from?[name] is not JsonValue value || value.GetValueKind() != JsonValueKind.Number)
             return null;
+        if (value.TryGetValue(out int small))
+            return small;
         if (value.TryGetValue(out long whole))
             return whole;
         return value.TryGetValue(out double real) && double.IsFinite(real) && real is >= long.MinValue and <= long.MaxValue && Math.Floor(real) == real ? (long)real : null;
@@ -192,6 +194,7 @@ internal static class HexLinkData
         "steer" => "Use my AI agents",
         "edit" => "Change my files",
         "predict" => "Use my AI completions",
+        "manage" => "Manage agents",
         "ports" => "Open my shared ports",
         "ai" => "Use my AI models",
         _ => word

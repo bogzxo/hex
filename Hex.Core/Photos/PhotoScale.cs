@@ -10,19 +10,25 @@ internal static class PhotoScale
     /// <summary>The pixels at the size asked, never bigger than they are (asking for bigger hands them back as they are).</summary>
     public static PhotoPixels Down(PhotoPixels source, int width, int height)
     {
-        if (width <= 0 || height <= 0 || width >= source.Width && height >= source.Height)
+        if (source.Width <= 0 || source.Height <= 0 || width <= 0 || height <= 0 || width >= source.Width && height >= source.Height)
             return source;
+        if (!PhotoPixels.TryCheckedByteSize(source.Width, source.Height, 4, Array.MaxLength, out long sourceStride, out long sourceBytes)
+            || source.Rgba.LongLength < sourceBytes)
+            throw new ArgumentOutOfRangeException(nameof(source), $"Source dimensions {source.Width}x{source.Height} exceed valid pixel buffer bounds.");
+
         width = Math.Min(width, source.Width);
         height = Math.Min(height, source.Height);
+
+        long destBytes = PhotoPixels.CheckedByteSize(width, height);
+        long destStride = (long)width * 4;
 
         (int First, float[] Weights)[] across = Spans(source.Width, width);
         (int First, float[] Weights)[] down = Spans(source.Height, height);
 
-        byte[] made = GC.AllocateUninitializedArray<byte>(width * height * 4);
-        var scaledRow = new float[width * 4];
-        var sum = new float[width * 4];
+        byte[] made = GC.AllocateUninitializedArray<byte>((int)destBytes);
+        var scaledRow = new float[(int)destStride];
+        var sum = new float[(int)destStride];
         byte[] pixels = source.Rgba;
-        int sourceStride = source.Width * 4;
 
         for (int y = 0; y < height; y++)
         {
@@ -30,15 +36,35 @@ internal static class PhotoScale
             var (firstRow, rowWeights) = down[y];
             for (int r = 0; r < rowWeights.Length; r++)
             {
-                ScaleRow(pixels.AsSpan((firstRow + r) * sourceStride, sourceStride), across, scaledRow);
+                long rowOffset = (long)(firstRow + r) * sourceStride;
+                ScaleRow(pixels.AsSpan((int)rowOffset, (int)sourceStride), across, scaledRow);
                 float weight = rowWeights[r];
                 for (int i = 0; i < sum.Length; i++)
                     sum[i] += scaledRow[i] * weight;
             }
 
-            Span<byte> output = made.AsSpan(y * width * 4, width * 4);
-            for (int i = 0; i < output.Length; i++)
-                output[i] = (byte)Math.Clamp((int)(sum[i] + 0.5f), 0, 255);
+            Span<byte> output = made.AsSpan((int)((long)y * destStride), (int)destStride);
+            for (int x = 0; x < width; x++)
+            {
+                int o = x * 4;
+                float a = sum[o + 3];
+                byte alphaByte = (byte)Math.Clamp((int)(a + 0.5f), 0, 255);
+                if (alphaByte == 0 || a <= 0.0f)
+                {
+                    output[o] = 0;
+                    output[o + 1] = 0;
+                    output[o + 2] = 0;
+                    output[o + 3] = 0;
+                }
+                else
+                {
+                    float invAlpha = 255.0f / a;
+                    output[o] = (byte)Math.Clamp((int)(sum[o] * invAlpha + 0.5f), 0, 255);
+                    output[o + 1] = (byte)Math.Clamp((int)(sum[o + 1] * invAlpha + 0.5f), 0, 255);
+                    output[o + 2] = (byte)Math.Clamp((int)(sum[o + 2] * invAlpha + 0.5f), 0, 255);
+                    output[o + 3] = alphaByte;
+                }
+            }
         }
 
         return new PhotoPixels(width, height, made);
@@ -54,10 +80,12 @@ internal static class PhotoScale
             {
                 int at = (first + k) * 4;
                 float weight = weights[k];
-                r += row[at] * weight;
-                g += row[at + 1] * weight;
-                b += row[at + 2] * weight;
-                a += row[at + 3] * weight;
+                float alpha = row[at + 3];
+                float premul = weight * (alpha * (1.0f / 255.0f));
+                r += row[at] * premul;
+                g += row[at + 1] * premul;
+                b += row[at + 2] * premul;
+                a += alpha * weight;
             }
             int to = x * 4;
             scaled[to] = r;

@@ -29,6 +29,7 @@ internal sealed partial class DuskScene
     private string? pendingBackdropPath;
     private bool pendingBackdropArrange;
     private Action<float>? backdropExclusive;
+    private int backdropGeneration;
 
     // What a dialog that ran on a thread of its own hands back to be done on this one, next tick
     private readonly ConcurrentQueue<Action> later = new();
@@ -87,6 +88,7 @@ internal sealed partial class DuskScene
         {
             pendingBackdropPath = path;
             pendingBackdropArrange |= arrangeAfter;
+            backdropGeneration++;
             if (backdropExclusive is null)
             {
                 backdropExclusive = _ => LoadPendingBackdrop();
@@ -102,14 +104,15 @@ internal sealed partial class DuskScene
         Action<float>? handler;
         lock (backdropSync)
         {
+            backdropGeneration++;
             pendingBackdropPath = null;
             pendingBackdropArrange = false;
             handler = backdropExclusive;
             backdropExclusive = null;
         }
 
-        if (handler is not null)
-            Engine.WindowManager.Exclusive -= handler;
+        if (handler is not null && Engine?.WindowManager is { } window)
+            window.Exclusive -= handler;
     }
 
     // Runs on the render thread during WindowManager.Exclusive (simulation paused) so Vulkan Texture.Load never runs on Simulation
@@ -117,27 +120,36 @@ internal sealed partial class DuskScene
     {
         string? path;
         bool arrange;
+        int gen;
         Action<float>? handler;
         lock (backdropSync)
         {
             path = pendingBackdropPath;
             arrange = pendingBackdropArrange;
+            gen = backdropGeneration;
             pendingBackdropPath = null;
             pendingBackdropArrange = false;
             handler = backdropExclusive;
             backdropExclusive = null;
         }
 
-        if (handler is not null)
-            Engine.WindowManager.Exclusive -= handler;
+        if (handler is not null && Engine?.WindowManager is { } window)
+            window.Exclusive -= handler;
 
         if (IsDisposed || path is null || !File.Exists(path))
             return;
 
-        backdropPicture = Texture.Load(path, smooth: true);
-        backdropLoaded = path;
-        later.Enqueue(arrange ? ArrangeBackdrop : ReadBackdrop);
-        Engine.WindowManager.Wake();
+        Texture loaded = Texture.Load(path, smooth: true);
+        lock (backdropSync)
+        {
+            if (IsDisposed || backdropGeneration != gen || pendingBackdropPath is not null)
+                return;
+
+            backdropPicture = loaded;
+            backdropLoaded = path;
+            later.Enqueue(arrange ? ArrangeBackdrop : ReadBackdrop);
+        }
+        WakeWindow();
     }
 
     /// <summary>A button of the settings pressed, the picture chosen with Hex's own dialog or the usual one back.</summary>
@@ -159,6 +171,10 @@ internal sealed partial class DuskScene
             return;
         }
 
+        int gen;
+        lock (backdropSync)
+            gen = backdropGeneration;
+
         var dialogs = new UIDialogHost(window =>
         {
             window.Color = compositor.Skin is { } skin ? skin.PanelColor with { W = 1.0f } : null;
@@ -171,18 +187,41 @@ internal sealed partial class DuskScene
                 if (!picked.IsCompletedSuccessfully || picked.Result is not { Length: > 0 } path)
                     return;
 
-                later.Enqueue(() =>
+                lock (backdropSync)
                 {
-                    editor.Set(key, new StringValue(Path.GetFullPath(path)));
-                    SettingsPage?.Refresh(key);
-                });
-                Engine.WindowManager.Wake();
+                    if (IsDisposed || backdropGeneration != gen)
+                        return;
+
+                    later.Enqueue(() =>
+                    {
+                        if (IsDisposed || backdropGeneration != gen)
+                            return;
+
+                        editor.Set(key, new StringValue(Path.GetFullPath(path)));
+                        SettingsPage?.Refresh(key);
+                    });
+                }
+                WakeWindow();
             }, TaskScheduler.Default);
+    }
+
+    private void WakeWindow()
+    {
+        try
+        {
+            Engine?.WindowManager?.Wake();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
     }
 
     /// <summary>Every tick, what a dialog handed back to be done here.</summary>
     private void UpdateLater()
     {
+        if (IsDisposed)
+            return;
+
         while (later.TryDequeue(out Action? action))
             action();
     }

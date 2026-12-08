@@ -13,6 +13,8 @@ internal sealed class HexFolders : IDisposable
 {
     private readonly Dictionary<string, (string[] Folders, string[] Files)> read = new(PlatformPaths.Comparer);
     private readonly Dictionary<string, FileSystemWatcher> watchers = new(PlatformPaths.Comparer);
+    private readonly HashSet<string> wantedRoots = new(PlatformPaths.Comparer);
+    private readonly List<string> staleWatchers = [];
 
     // The folders something changed in, from the watchers' threads, let go of on the editor's
     private readonly ConcurrentQueue<string> changed = new();
@@ -20,6 +22,9 @@ internal sealed class HexFolders : IDisposable
     // What happened to files, for the language servers (DawnScene.Linting), the most kept between two looks at them
     private readonly ConcurrentQueue<(string Path, LanguageServerFileChange Change)> files = new();
     private const int MOST_FILE_CHANGES = 2000;
+
+    /// <summary>Called on a watcher thread when queued folder or file changes transition from empty.</summary>
+    public Action? Woken { get; set; }
 
     /// <summary>The folders inside of a folder and its files, sorted by name, nothing for one that can't be read.</summary>
     public (string[] Folders, string[] Files) In(string folder)
@@ -45,15 +50,25 @@ internal sealed class HexFolders : IDisposable
     /// <summary>Watches the folders of a workspace (and only them, the ones taken out of it stop being watched).</summary>
     public void Watch(IEnumerable<string> roots)
     {
-        var wanted = new HashSet<string>(roots.Select(Path.GetFullPath), PlatformPaths.Comparer);
+        wantedRoots.Clear();
+        foreach (string root in roots)
+            wantedRoots.Add(Path.GetFullPath(root));
 
-        foreach (string gone in watchers.Keys.Where(root => !wanted.Contains(root)).ToList())
+        staleWatchers.Clear();
+        foreach (string root in watchers.Keys)
         {
+            if (!wantedRoots.Contains(root))
+                staleWatchers.Add(root);
+        }
+
+        for (int i = 0; i < staleWatchers.Count; i++)
+        {
+            string gone = staleWatchers[i];
             watchers[gone].Dispose();
             watchers.Remove(gone);
         }
 
-        foreach (string root in wanted)
+        foreach (string root in wantedRoots)
         {
             if (watchers.ContainsKey(root) || !Directory.Exists(root))
                 continue;
@@ -91,7 +106,7 @@ internal sealed class HexFolders : IDisposable
                 watcher.Changed += (_, e) => FileChanged(root, e.FullPath, LanguageServerFileChange.Changed);
 
                 // Too much at once (a build, a checkout), it says nothing about what, so everything is read again
-                watcher.Error += (_, _) => changed.Enqueue(string.Empty);
+                watcher.Error += (_, _) => EnqueueChanged(string.Empty);
                 watcher.EnableRaisingEvents = true;
                 watchers[root] = watcher;
             }
@@ -117,7 +132,10 @@ internal sealed class HexFolders : IDisposable
         if (change == LanguageServerFileChange.Changed && Directory.Exists(path))
             return;
 
+        bool wake = files.IsEmpty;
         files.Enqueue((path, change));
+        if (wake)
+            Woken?.Invoke();
     }
 
     // Whether a file is a project's assets, what a restore writes in its obj folder
@@ -145,7 +163,15 @@ internal sealed class HexFolders : IDisposable
     private void Changed(string path)
     {
         if (Path.GetDirectoryName(path) is { } folder)
-            changed.Enqueue(folder);
+            EnqueueChanged(folder);
+    }
+
+    private void EnqueueChanged(string folder)
+    {
+        bool wake = changed.IsEmpty;
+        changed.Enqueue(folder);
+        if (wake)
+            Woken?.Invoke();
     }
 
     /// <summary>

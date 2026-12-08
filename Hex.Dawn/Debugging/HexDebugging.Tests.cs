@@ -98,7 +98,7 @@ internal sealed partial class HexDebugging
         debuggedProject = project;
         restart = () => DebugTests(project, filter, trx, finished, () => { }, framework);
         context.Panels.ShowOutput();
-        context.Panels.ShowSide(HexSide.Debug);
+        context.Panels.RefreshSide(HexSide.Debug);
         context.Notices.Note(context.Strings.Said("debugging.building_to_debug", ("project", Path.GetFileName(project))));
 
         var breakpointsNow = BreakpointsNow();

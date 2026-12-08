@@ -85,9 +85,45 @@ internal sealed partial class DawnScene
             return;
         }
 
-        conflicts = GitConflicts.Find(code.Text.Replace("\r\n", "\n").Split('\n'));
+        conflicts = GitConflicts.Find(SplitLines(code.Text));
         ShowGitConflictBanner(conflicts.Count > 0);
         LightConflicts();
+    }
+
+    private static string[] SplitLines(string text)
+    {
+        ReadOnlySpan<char> span = text.AsSpan();
+        int count = 1;
+        for (int i = 0; i < span.Length; i++)
+        {
+            if (span[i] == '\n')
+                count++;
+        }
+
+        var lines = new string[count];
+        int index = 0;
+        int pos = 0;
+        while (index < count)
+        {
+            int nl = span[pos..].IndexOf('\n');
+            ReadOnlySpan<char> line;
+            if (nl < 0)
+            {
+                line = span[pos..];
+                pos = span.Length;
+            }
+            else
+            {
+                line = span.Slice(pos, nl);
+                if (line.Length > 0 && line[^1] == '\r')
+                    line = line[..^1];
+                pos += nl + 1;
+            }
+
+            lines[index++] = line.IsEmpty ? string.Empty : line.ToString();
+        }
+
+        return lines;
     }
 
     private void ShowGitConflictBanner(bool show)
@@ -228,7 +264,11 @@ internal sealed partial class DawnScene
         InBackground("git add", () => repository.Stage([path]), failed =>
         {
             if (failed is not null)
-                Say(Said("conflicts.stage_failed", ("why", failed.Split('\n')[0].Trim())), error: true);
+            {
+                int nl = failed.IndexOf('\n');
+                string why = (nl >= 0 ? failed.AsSpan(0, nl) : failed.AsSpan()).Trim().ToString();
+                Say(Said("conflicts.stage_failed", ("why", why)), error: true);
+            }
             git.Refresh(path);
         });
     }
@@ -238,8 +278,20 @@ internal sealed partial class DawnScene
     {
         UpdateConflicts(now: true);
         int caret = code.Document.Caret.Line;
-        GitConflict? at = conflicts.Cast<GitConflict?>().FirstOrDefault(conflict => caret >= conflict!.Value.Start && caret <= conflict.Value.End)
-            ?? conflicts.Cast<GitConflict?>().FirstOrDefault(conflict => conflict!.Value.Start > caret);
+        GitConflict? at = null;
+        GitConflict? next = null;
+        for (int i = 0; i < conflicts.Count; i++)
+        {
+            GitConflict c = conflicts[i];
+            if (caret >= c.Start && caret <= c.End)
+            {
+                at = c;
+                break;
+            }
+            if (next is null && c.Start > caret)
+                next = c;
+        }
+        at ??= next;
         if (at is not { } conflict)
         {
             Say(Said("conflicts.none"));
@@ -248,7 +300,7 @@ internal sealed partial class DawnScene
 
         // Only the block's lines swapped for what's kept of them, the rest of the file (its folds, the scroll, what's
         // kept by line) left alone, one step to undo
-        string[] lines = code.Text.Replace("\r\n", "\n").Split('\n');
+        string[] lines = SplitLines(code.Text);
         List<string> settled = GitConflicts.Settle(lines, conflict, pick);
         int kept = settled.Count - (lines.Length - (conflict.End - conflict.Start + 1));
         string block = string.Join('\n', settled.GetRange(conflict.Start, kept));
@@ -287,7 +339,17 @@ internal sealed partial class DawnScene
     private void AddConflictMenu(Menu menu)
     {
         int caret = code.Document.Caret.Line;
-        if (!conflicts.Any(conflict => caret >= conflict.Start && caret <= conflict.End))
+        bool inConflict = false;
+        for (int i = 0; i < conflicts.Count; i++)
+        {
+            GitConflict c = conflicts[i];
+            if (caret >= c.Start && caret <= c.End)
+            {
+                inConflict = true;
+                break;
+            }
+        }
+        if (!inConflict)
             return;
 
         menu.Add(Said("conflicts.accept_current"), () => SettleConflict(GitConflictPick.Current), "Alt+1", "arrow-up");

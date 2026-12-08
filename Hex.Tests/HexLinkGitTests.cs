@@ -3,6 +3,7 @@ using System.Text;
 using Hex.Core;
 using Hex.Core.Git;
 using Hex.Dawn;
+using Hex.Module.Link;
 
 using static Hex.Tests.HexLinkTestKit;
 
@@ -193,8 +194,8 @@ public sealed class HexLinkGitTests
         foreach (HexLinkRights listenerGrants in grants)
         foreach (HexLinkRights diallerGrants in grants)
         {
-            bool listenerOwns = DawnScene.LinkAutoSyncOwner(false, listenerGrants, diallerGrants);
-            bool diallerOwns = DawnScene.LinkAutoSyncOwner(true, diallerGrants, listenerGrants);
+            bool listenerOwns = LinkController.LinkAutoSyncOwner(false, listenerGrants, diallerGrants);
+            bool diallerOwns = LinkController.LinkAutoSyncOwner(true, diallerGrants, listenerGrants);
             Assert.Equal(listenerGrants == HexLinkRights.None && diallerGrants == HexLinkRights.None ? 0 : 1,
                 (listenerOwns ? 1 : 0) + (diallerOwns ? 1 : 0));
             if (listenerGrants == edit && diallerGrants != edit)
@@ -202,7 +203,7 @@ public sealed class HexLinkGitTests
             if (diallerGrants == edit && listenerGrants != edit)
                 Assert.True(listenerOwns);
         }
-        Assert.True(DawnScene.LinkAutoSyncOwner(false, edit, edit));
+        Assert.True(LinkController.LinkAutoSyncOwner(false, edit, edit));
     }
 
     [Fact]

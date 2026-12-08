@@ -12,6 +12,7 @@ internal sealed partial class DuskScene
 
     private void StartFollowingEditorSettings()
     {
+        DisposeEditorSettings();
         if (options.SelfTest || host.Settings.Path is not { Length: > 0 } path)
             return;
 
@@ -25,6 +26,16 @@ internal sealed partial class DuskScene
 
         editorSettingsFollow = follower;
         follower.Changed += FollowedEditorSettings;
+    }
+
+    private void DisposeEditorSettings()
+    {
+        if (editorSettingsFollow is not { } existing)
+            return;
+
+        existing.Changed -= FollowedEditorSettings;
+        existing.Dispose();
+        editorSettingsFollow = null;
     }
 
     private static HexSettings? ReadWatchedEditorSettings(string path) =>

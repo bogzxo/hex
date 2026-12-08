@@ -1,3 +1,4 @@
+using Horizon.HIDL.Lexing;
 using Horizon.HIDL.Parsing;
 
 namespace Hex.Core;
@@ -266,9 +267,26 @@ internal static class HexLayoutEdits
         if (!top)
             return text.TrimEnd('\n') + "\n\n" + now.TrimEnd('\n') + "\n";
 
-        int define = text.IndexOf("#define", StringComparison.Ordinal);
+        int define = FindDefineDirective(text);
         int at = define >= 0 ? LineEnd(text, define) : 0;
         return define >= 0 ? text[..at] + "\n\n" + now.TrimEnd('\n') + text[at..] : now.TrimEnd('\n') + "\n\n" + text;
+    }
+
+    internal static int FindDefineDirective(string text)
+    {
+        Token[] tokens = Lexer.Tokenize(text, lenient: true);
+        foreach (Token token in tokens)
+        {
+            if (token.Type != TokenType.Directive)
+                continue;
+
+            ReadOnlySpan<char> trimmed = token.Value.AsSpan().TrimStart();
+            if (trimmed.StartsWith("#define", StringComparison.Ordinal)
+                && (trimmed.Length == 7 || char.IsWhiteSpace(trimmed[7])))
+                return token.Index;
+        }
+
+        return -1;
     }
 
     /* The order things are in */

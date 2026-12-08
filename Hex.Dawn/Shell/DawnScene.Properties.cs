@@ -17,7 +17,7 @@ internal sealed partial class DawnScene
             PickLanguage = PickLanguage,
             ChangeLanguageMode = ChangeLanguageMode,
             Rename = explorer.RenameTo,
-            FilterRows = designer.FilterRows,
+            FilterRows = text => designer?.FilterRows(text),
             IconOf = path => (HexExplorer.FileIcon(path), explorer.FileIconColor(path)),
             RelativeOf = explorer.RelativeOf,
             Reveal = explorer.RevealInExplorer,

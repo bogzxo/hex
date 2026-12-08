@@ -1,4 +1,3 @@
-using Hex.Core.Notebooks;
 using Horizon.UI.Components;
 
 namespace Hex.Dawn;
@@ -44,7 +43,7 @@ internal sealed partial class DawnScene
         string folder = document.Path is { } path ? Path.GetDirectoryName(path)! : TerminalFolder();
         string root = explorer.workspace.Folders.Where(candidate => PlatformPaths.IsUnder(folder, candidate))
             .OrderByDescending(candidate => candidate.Length).FirstOrDefault() ?? folder;
-        string? python = PythonEnvironment.FindLocal(folder, root) ?? KernelSpecs.Pythons().FirstOrDefault();
+        string? python = PythonEnvironment.FindLocal(folder, root) ?? PythonDiscovery.FindPythons().FirstOrDefault();
         if (python is null) { Say(Said("languages.python_terminal_missing"), error: true); return; }
         var usual = terminals.UsualProfile;
         if (usual is null || usual.Kind != TerminalProfileKind.Shell || usual.Id.StartsWith("wsl", StringComparison.OrdinalIgnoreCase))

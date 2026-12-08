@@ -28,12 +28,13 @@ internal sealed partial class HexProperties
 
     // Whether a change is being written, the rows wait for it
     private bool writing;
+    private readonly Queue<(string Project, List<string> Files, string? Action, string? Copy, int Asked)> projectApplyWaiting = new();
 
     /// <summary>The project the rows are of, for a test.</summary>
     internal string? ShownProject => shownProject;
 
     /// <summary>Whether the project is being evaluated or written, for a test to wait on.</summary>
-    internal bool ProjectBusy => writing || shownProject is not null && shownEvaluation is null;
+    internal bool ProjectBusy => writing || projectWaiting.Count > 0 || projectApplyWaiting.Count > 0 || shownProject is not null && shownEvaluation is null;
 
     private void ProjectRows(List<UISetting> rows)
     {
@@ -170,9 +171,18 @@ internal sealed partial class HexProperties
 
         string? action = key == BUILD_ACTION ? value : null, copy = key == COPY ? value : null;
         List<string> files = [.. projectFiles];
-        int asked = generation;
-        writing = true;
         values[key] = new StringValue(value);
+        if (writing)
+        {
+            projectApplyWaiting.Enqueue((project, files, action, copy, generation));
+            return;
+        }
+        WriteProjectItems(project, files, action, copy, generation);
+    }
+
+    private void WriteProjectItems(string project, List<string> files, string? action, string? copy, int asked)
+    {
+        writing = true;
         context.Work.InBackground(Said("writing_project"), () =>
         {
             try
@@ -200,8 +210,10 @@ internal sealed partial class HexProperties
                 context.Notices.Say(Said(result.Written ? "written" : "already", ("project", Path.GetFileName(project)), ("count", HexText.Count("file", files.Count))));
             }
 
-            if (asked == generation && done.Result is { } shownResult)
+            if (asked == generation && !projectFileShown && done.Result is { } shownResult && PlatformPaths.Same(project, shownProject ?? string.Empty))
                 ShowEvaluation(shownResult.Evaluation);
+
+            DrainProjectWaiting();
         });
     }
 }

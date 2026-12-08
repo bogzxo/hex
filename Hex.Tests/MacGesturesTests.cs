@@ -51,7 +51,10 @@ public class MacGesturesTests
     public void A_notched_wheel_zooms_one_step_either_way_and_a_precise_one_what_it_turned()
     {
         Assert.Equal(1.0f, PreciseScroll.ZoomSteps(3.0f, precise: false));
-        Assert.Equal(-1.0f, PreciseScroll.ZoomSteps(-0.2f, precise: false));
+        Assert.Equal(-1.0f, PreciseScroll.ZoomSteps(-3.0f, precise: false));
+        Assert.Equal(-1.0f, PreciseScroll.ZoomSteps(-1.0f, precise: false));
+        // A high resolution wheel's tick of less than a notch is that fraction of a step, not a whole one
+        Assert.Equal(-0.2f, PreciseScroll.ZoomSteps(-0.2f, precise: false));
         Assert.Equal(0.0f, PreciseScroll.ZoomSteps(0.0f, precise: false));
         Assert.Equal(0.25f, PreciseScroll.ZoomSteps(0.25f, precise: true));
         Assert.Equal(-2.5f, PreciseScroll.ZoomSteps(-2.5f, precise: true));

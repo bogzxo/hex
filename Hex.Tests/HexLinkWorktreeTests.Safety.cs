@@ -36,7 +36,7 @@ public sealed partial class HexLinkWorktreeTests
         var snapshot = tree.Manifest();
 
         var plan = await draft.Prepare(snapshot, CancellationToken.None, (wire, _) =>
-            File.ReadAllBytesAsync(HexLinkFiles.Resolve([shared], wire)));
+            File.ReadAllBytesAsync(HexLinkWorkspaceFiles.Resolve([shared], wire)));
         Assert.Empty(plan.Edits);
         Assert.Empty(plan.Conflicts);
         await draft.Follow(snapshot, CancellationToken.None);

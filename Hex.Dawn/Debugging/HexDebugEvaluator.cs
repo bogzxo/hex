@@ -64,9 +64,7 @@ internal sealed class HexDebugEvaluator(Func<string, int, string, Task<DebugEval
     {
         var asking = new Asking(this, frame, scope, context);
         string whole = expression.Trim();
-        DebugEvaluation evaluated = LogicalParts(whole) is { } parts
-            ? await asking.Logical(parts).ConfigureAwait(false)
-            : await asking.Whole(whole, 0).ConfigureAwait(false);
+        DebugEvaluation evaluated = await asking.EvaluateExpression(whole, 0).ConfigureAwait(false);
         return evaluated.Value is { } value ? new DebugEvaluation(value with { Name = expression }, null) : evaluated;
     }
 
@@ -83,18 +81,97 @@ internal sealed class HexDebugEvaluator(Func<string, int, string, Task<DebugEval
 
         private bool Spent => asked >= MOST_ASKED;
 
+        public async Task<DebugEvaluation> EvaluateExpression(string expression, int depth)
+        {
+            if (depth > 16 || Spent)
+                return await Whole(expression, depth).ConfigureAwait(false);
+
+            expression = UnwrapParens(expression);
+            expression = ReplaceNameof(expression);
+            if (Tokens(expression) is [{ Kind: TokenKind.Text, Text: var literal }] && literal.StartsWith('"'))
+                return new DebugEvaluation(new DebugVariable(expression, literal, "string", 0), null);
+
+            if (TopTernary(expression) is var (condition, whenTrue, whenFalse))
+            {
+                DebugEvaluation check = await EvaluateExpression(condition, depth + 1).ConfigureAwait(false);
+                if (check.Value is not { } verdict)
+                    return check;
+                if (verdict.Value == "true")
+                    return await EvaluateExpression(whenTrue, depth + 1).ConfigureAwait(false);
+                if (verdict.Value == "false")
+                    return await EvaluateExpression(whenFalse, depth + 1).ConfigureAwait(false);
+                return new DebugEvaluation(null, of.Word("debugging.eval_not_bool", condition));
+            }
+
+            if (TopNullCoalescing(expression) is var (left, right))
+            {
+                DebugEvaluation first = await EvaluateExpression(left, depth + 1).ConfigureAwait(false);
+                if (first.Value is not { } value)
+                    return first;
+                return IsNullValue(value)
+                    ? await EvaluateExpression(right, depth + 1).ConfigureAwait(false)
+                    : first;
+            }
+
+            if (LogicalParts(expression) is { } parts)
+                return await Logical(parts, depth + 1).ConfigureAwait(false);
+
+            if (TopIsNullPattern(expression) is var (target, negated))
+            {
+                DebugEvaluation got = await EvaluateExpression(target, depth + 1).ConfigureAwait(false);
+                if (got.Value is not { } value)
+                    return got;
+                bool isNull = IsNullValue(value);
+                return Bool(negated ? !isNull : isNull);
+            }
+
+            if (TopNegatedParens(expression) is { } negatedInner && (TopIsNullPattern(negatedInner) is not null
+                || FirstNullConditional(negatedInner) is not null || TopNullCoalescing(negatedInner) is not null
+                || TopTernary(negatedInner) is not null || LogicalParts(negatedInner) is not null))
+            {
+                DebugEvaluation got = await EvaluateExpression(negatedInner, depth + 1).ConfigureAwait(false);
+                if (got.Value is not { } value)
+                    return got;
+                if (value.Value == "true") return Bool(false);
+                if (value.Value == "false") return Bool(true);
+                return new DebugEvaluation(null, of.Word("debugging.eval_not_bool", negatedInner));
+            }
+
+            if (FirstNullConditional(expression) is var (chainStart, opStart, opEnd, chainEnd))
+            {
+                string receiver = expression[chainStart..opStart].Trim();
+                DebugEvaluation got = await EvaluateExpression(receiver, depth + 1).ConfigureAwait(false);
+                if (got.Value is not { } value)
+                    return got;
+                if (IsNullValue(value))
+                {
+                    if (chainStart == 0 && chainEnd == expression.Length)
+                        return new DebugEvaluation(new DebugVariable(expression, "null", "object", 0), null);
+                    string withNull = expression[..chainStart] + "null" + expression[chainEnd..];
+                    return await EvaluateExpression(withNull, depth + 1).ConfigureAwait(false);
+                }
+
+                string rewritten = expression[..opStart] + "." + expression[opEnd..];
+                return await EvaluateExpression(rewritten, depth + 1).ConfigureAwait(false);
+            }
+
+            return await Whole(expression, depth).ConfigureAwait(false);
+        }
+
+        private static bool IsNullValue(DebugVariable value) => value.Value.Trim() == "null";
+
         /// <summary>
         /// Operands of &amp;&amp; and || evaluated one at a time, left to right, stopping where C# would. netcoredbg evaluates both
         /// sides of either, args.Length == 1 &amp;&amp; args[0] == "x" with no args said 0x80070057 where it's false.
         /// </summary>
-        public async Task<DebugEvaluation> Logical(List<List<string>> ors)
+        public async Task<DebugEvaluation> Logical(List<List<string>> ors, int depth = 0)
         {
             foreach (List<string> ands in ors)
             {
                 bool all = true;
                 foreach (string operand in ands)
                 {
-                    DebugEvaluation got = await Whole(operand, 0).ConfigureAwait(false);
+                    DebugEvaluation got = await EvaluateExpression(operand, depth).ConfigureAwait(false);
                     if (got.Value is not { } value)
                         return got;
                     if (value.Value == "false")
@@ -123,7 +200,7 @@ internal sealed class HexDebugEvaluator(Func<string, int, string, Task<DebugEval
             // A cast to a number is worked out from what's cast, netcoredbg has no casts at all
             if (depth < 4 && TopCast(expression) is var (type, inner))
             {
-                DebugEvaluation cast = await Whole(inner, depth + 1).ConfigureAwait(false);
+                DebugEvaluation cast = await EvaluateExpression(inner, depth + 1).ConfigureAwait(false);
                 if (cast.Value is not { } value)
                     return cast;
                 return HexDebugExpressions.Cast(value, type, out string? why) is { } came
@@ -186,9 +263,9 @@ internal sealed class HexDebugEvaluator(Func<string, int, string, Task<DebugEval
                 (string Written, DebugEvaluation Value)? better = failed.Kind switch
                 {
                     Failure.NoName => await Member(written, failed.Name).ConfigureAwait(false) ?? await Named(written, failed.Name).ConfigureAwait(false),
-                    Failure.NoMethod => await Method(written).ConfigureAwait(false),
+                    Failure.NoMethod => await Method(written).ConfigureAwait(false) ?? await CountFallback(written).ConfigureAwait(false),
                     Failure.Arguments => await Widened(written).ConfigureAwait(false),
-                    _ => null
+                    _ => await CountFallback(written).ConfigureAwait(false)
                 };
 
                 if (better is not { } found)
@@ -210,6 +287,8 @@ internal sealed class HexDebugEvaluator(Func<string, int, string, Task<DebugEval
             string[] parts = [.. name.Split('.').Select(part => part.Trim())];
             if (parts is ["Length" or "LongLength"] && !Spent)
                 return await LengthOfCall(expression, parts[0]).ConfigureAwait(false);
+            if (parts is ["Count"] && !Spent)
+                return await CountOfCall(expression).ConfigureAwait(false);
             if (parts.Length < 2 || Spent || SpanOf(expression, parts) is not var (start, end))
                 return null;
 
@@ -219,9 +298,10 @@ internal sealed class HexDebugEvaluator(Func<string, int, string, Task<DebugEval
 
             // A name alone is a local, an argument or a member of this, the debugger knows those as they're written
             string member = parts[^1];
+            string receiverExpr = string.Join(".", parts[..^1]);
             DebugEvaluation before = parts.Length == 2
                 ? await Ask(parts[0]).ConfigureAwait(false)
-                : (await Chain(string.Join(".", parts[..^1])).ConfigureAwait(false)).Value;
+                : (await Chain(receiverExpr).ConfigureAwait(false)).Value;
             if (before.Value is not { } value || value.Value == "null")
             {
                 if (parts.Length == 2 && FailureOf(before.Error).Kind == Failure.NoName)
@@ -231,6 +311,8 @@ internal sealed class HexDebugEvaluator(Func<string, int, string, Task<DebugEval
 
             if (member is "Length" or "LongLength" && LengthIn(value) is { } length)
                 return await PutLength(expression, start, end, length, member == "LongLength").ConfigureAwait(false);
+            if (member == "Count" && await CountOf(value, receiverExpr).ConfigureAwait(false) is { } count)
+                return await PutLength(expression, start, end, count, isLong: false).ConfigureAwait(false);
 
             IReadOnlyList<string> has = await MembersOf(value).ConfigureAwait(false);
             if (has.Count == 0 || has.Contains(member, StringComparer.Ordinal))
@@ -254,6 +336,90 @@ internal sealed class HexDebugEvaluator(Func<string, int, string, Task<DebugEval
             return of.Value is { } value && LengthIn(value) is { } length
                 ? await PutLength(expression, start, end, length, member == "LongLength").ConfigureAwait(false)
                 : null;
+        }
+
+        private async Task<(string Written, DebugEvaluation Value)?> CountOfCall(string expression)
+        {
+            if (MemberOfCall(expression, "Count") is not var (start, dot, end))
+                return null;
+
+            string receiver = expression[start..dot].Trim();
+            DebugEvaluation got = await EvaluateExpression(receiver, 1).ConfigureAwait(false);
+            return got.Value is { } value && value.Value != "null" && await CountOf(value, receiver).ConfigureAwait(false) is { } count
+                ? await PutLength(expression, start, end, count, isLong: false).ConfigureAwait(false)
+                : null;
+        }
+
+        private async Task<(string Written, DebugEvaluation Value)?> CountFallback(string expression)
+        {
+            if (Spent || !expression.Contains(".Count", StringComparison.Ordinal))
+                return null;
+            if (await CountOfCall(expression).ConfigureAwait(false) is { } fromCall)
+                return fromCall;
+
+            foreach (Chain chain in Chains(expression))
+            {
+                if (chain.Called || chain.Names.Length < 2 || chain.Names[^1] != "Count")
+                    continue;
+                string receiver = string.Join(".", chain.Names[..^1]);
+                DebugEvaluation got = (await Chain(receiver).ConfigureAwait(false)).Value;
+                if (got.Value is { } value && value.Value != "null" && await CountOf(value, receiver).ConfigureAwait(false) is { } count)
+                    return await PutLength(expression, chain.Start, chain.End, count, isLong: false).ConfigureAwait(false);
+            }
+            return null;
+        }
+
+        private async Task<long?> CountOf(DebugVariable value, string? receiverExpr)
+        {
+            if (HasNoCountMember(value.Type))
+                return null;
+
+            if (value.Reference > 0 && of.inside is { } variables)
+            {
+                try
+                {
+                    IReadOnlyList<DebugVariable> children = await variables(value.Reference).ConfigureAwait(false);
+                    if (CountFromVariables(children) is { } fromChildren)
+                        return fromChildren;
+
+                    foreach (DebugVariable child in children)
+                    {
+                        if (child.Name == "Non-Public members" && child.Reference > 0)
+                        {
+                            IReadOnlyList<DebugVariable> nonPublic = await variables(child.Reference).ConfigureAwait(false);
+                            if (CountFromVariables(nonPublic) is { } fromNonPublic)
+                                return fromNonPublic;
+                        }
+                    }
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            if (value.IndexedVariables is { } indexed and >= 0)
+                return indexed;
+            if (DebuggerDisplayCountIn(value) is { } displayCount)
+                return displayCount;
+
+            if (receiverExpr is { Length: > 0 } && !Spent)
+            {
+                if ((await Ask($"{receiverExpr}._size").ConfigureAwait(false)).Value is { } sizeVal
+                    && long.TryParse(sizeVal.Value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long size))
+                    return size;
+
+                if ((await Ask($"{receiverExpr}._count").ConfigureAwait(false)).Value is { } countVal
+                    && long.TryParse(countVal.Value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long rawCount))
+                {
+                    if (value.Type?.Contains("Dictionary", StringComparison.Ordinal) == true && !Spent
+                        && (await Ask($"{receiverExpr}._freeCount").ConfigureAwait(false)).Value is { } freeVal
+                        && long.TryParse(freeVal.Value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out long free) && free > 0)
+                        return Math.Max(0, rawCount - free);
+                    return rawCount;
+                }
+            }
+
+            return null;
         }
 
         // A Length worked out put in the expression in place of what it's the Length of, the expression asked again, or

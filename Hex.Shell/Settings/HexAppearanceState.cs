@@ -13,6 +13,7 @@ internal enum AppearanceReason
     SingleMode,
     Contrast,
     ReduceTransparency,
+    UserTransparency,
     ReduceMotion,
     ThermalCritical,
     EnergySaver,
@@ -108,6 +109,8 @@ internal sealed record HexAppearanceState(
     double FrameCeiling, AppearanceReason FrameReason, float GlowStrength, string TextSmoothing,
     AppearanceReason TextSmoothingReason)
 {
+    public HexBackdropLook? BackdropLook { get; init; }
+
     public static HexAppearanceState Resolve(HexSettings settings, HexAppearanceEnvironment environment)
     {
         var (skin, family) = HexSettings.SkinAndFamily(settings.Theme);
@@ -118,7 +121,8 @@ internal sealed record HexAppearanceState(
         string editor = variant ?? family;
         string terminal = environment.TerminalTheme == AppearanceMigration.Match
             ? HexSettings.MatchingTerminalTheme(skin, editor) : environment.TerminalTheme;
-        AppearanceReason themeReason = variant is null && light ? AppearanceReason.SingleMode :
+        bool actualLight = variant is not null ? light : flat && HexSettings.ModeOf(skin, editor) == "light";
+        AppearanceReason themeReason = actualLight != light ? AppearanceReason.SingleMode :
             environment.Contrast ? AppearanceReason.Contrast : AppearanceReason.None;
 
         AppearanceReason power = environment.Thermal == ThermalLevel.Critical ? AppearanceReason.ThermalCritical
@@ -129,12 +133,15 @@ internal sealed record HexAppearanceState(
         bool onBattery = environment.OnBattery && settings.ReduceOnBattery;
         string requested = environment.MaterialOverride ?? settings.Material;
         bool native = requested is "mica" or "acrylic";
+        HexBackdropLook? backdropLook = flat ? HexBackdropLook.For(family, settings) : null;
         AppearanceReason materialReason = requested == "solid" ? AppearanceReason.None
             : !flat || native && (!environment.Windows || environment.WindowsBuild < 22621 || !environment.BackdropAvailable) ? AppearanceReason.Unsupported
             : environment.Contrast ? AppearanceReason.Contrast
             : environment.ReduceTransparency ? AppearanceReason.ReduceTransparency
+            : backdropLook.HasValue && !settings.AeroTransparency ? AppearanceReason.UserTransparency
             : conserving && (power == AppearanceReason.ThermalCritical || native || environment.PauseGlassInLowPower) ? power
-            : requested == "acrylic" && !environment.Focused ? AppearanceReason.Inactive
+            : backdropLook.HasValue && onBattery ? AppearanceReason.Battery
+            : requested == "acrylic" && !environment.Focused && backdropLook?.KeepWhenInactive != true ? AppearanceReason.Inactive
             : AppearanceReason.None;
         string material = materialReason == AppearanceReason.None ? requested : "solid";
         if (materialReason == AppearanceReason.None && requested != settings.Material)
@@ -162,14 +169,17 @@ internal sealed record HexAppearanceState(
         double powerCeiling = power == AppearanceReason.ThermalCritical ? 30 : 60;
         AppearanceReason frameReason = conserving && frame > powerCeiling ? power : AppearanceReason.None;
 
-        return new(family, skin, editor, terminal, light && variant is not null ? "light" : "dark", follows,
+        return new(family, skin, editor, terminal, actualLight ? "light" : "dark", follows,
             themeReason, environment.Windows && environment.Contrast, settings.Material, material, materialReason, tint, reduced, motionReason,
             reduced ? 0 : settings.AnimationSpeed, reduced ? 0 : settings.CaretGlide, effects, effectsReason,
             effects && settings.EffectCaretGlow, effects && settings.EffectSpotlight, effects && settings.EffectRipples,
             effects && settings.EffectTrail, effects && settings.EffectSparks, effects && settings.EffectTypingSparks,
             hdr, hdr && settings.HdrSimulate && !environment.HdrDisplay, hdrReason, frameReason == AppearanceReason.None ? frame : powerCeiling,
             frameReason, conserving ? 0 : onBattery ? 0.5f : 1, backdrop ? "grayscale" : settings.TextSmoothing,
-            backdrop && settings.TextSmoothing != "grayscale" ? AppearanceReason.Material : AppearanceReason.None);
+            backdrop && settings.TextSmoothing != "grayscale" ? AppearanceReason.Material : AppearanceReason.None)
+        {
+            BackdropLook = environment.Contrast ? null : backdropLook
+        };
     }
 
     public string Describe()
@@ -193,6 +203,7 @@ internal sealed record HexAppearanceState(
     private static string KeyOf(AppearanceReason reason) => reason switch
     {
         AppearanceReason.ReduceTransparency => "reduce_transparency",
+        AppearanceReason.UserTransparency => "user_transparency",
         AppearanceReason.ReduceMotion => "reduce_motion",
         AppearanceReason.ThermalCritical => "thermal_critical",
         AppearanceReason.EnergySaver => "energy_saver",

@@ -230,9 +230,11 @@ internal sealed partial class HexTasks
     /// </summary>
     private void Ended(HexTask task, int exit, string said)
     {
-        Exits[TabOf(task)] = exit;
+        string tab = TabOf(task);
+        Exits[tab] = exit;
         MacDockState.NoteTaskEnded();
-        runsGoing.Remove(TabOf(task));
+        runsPending.Remove(tab);
+        runsGoing.Remove(tab);
         SelfBuildEnded(task, exit);
         int errors = context.Terminals.TerminalErrors;
         if (exit == 0)

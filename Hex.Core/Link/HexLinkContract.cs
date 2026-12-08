@@ -100,3 +100,17 @@ internal sealed class HexLinkConnection(Stream stream, HexLinkDevice device, str
         closed?.Invoke();
     }
 }
+
+/// <summary>Shared Link bounds referenced by both transport and upper session layers.</summary>
+internal static class HexLinkLimits
+{
+    public const int MOST = 64;
+}
+
+/// <summary>Linked peer capability consumed by <c>Hex.Prediction.Runtime</c> for remote chat routing.</summary>
+internal interface IHexLinkAiPeer
+{
+    HexLinkDevice Device { get; }
+    bool ServesAi { get; }
+    IAsyncEnumerable<string> Ai(HexLinkAiRequest request, Action<int>? queued = null, CancellationToken cancel = default);
+}

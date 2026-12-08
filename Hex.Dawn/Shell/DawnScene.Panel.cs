@@ -195,12 +195,7 @@ internal sealed partial class DawnScene
     private void FoldPanel(bool fold)
     {
         panelFolded = fold;
-
-        // Open it's dragged by its top, folded by nothing. This kept whatever the panel had as it folded and put that
-        // back as it opened, and the first call of a session is an opening: it put back the nothing it started with, and
-        // the panel couldn't be dragged until it had been folded and opened by hand
-        bottom.Resizable = fold ? UIResize.None : PANEL_EDGE;
-
+        bottom.Resizable = PANEL_EDGE;
         bottom.Fold(fold, instantly: !panelFoldSettled);
         panelFoldSettled = true;
     }

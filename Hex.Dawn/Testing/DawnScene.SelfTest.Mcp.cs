@@ -359,7 +359,7 @@ internal sealed partial class DawnScene
             File.Delete(written);
         });
 
-        TestAgentMcp(test, Ask);
+        agenticTests!.RunAgentMcpTest(test, Ask);
 
         // Hung up on, the status bar's item stays a while (a client that connects for every call doesn't have the bar
         // jumping about) and then goes, and the server goes with its file when it's switched off

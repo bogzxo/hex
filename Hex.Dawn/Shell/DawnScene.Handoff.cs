@@ -50,7 +50,6 @@ internal sealed partial class DawnScene
     private string? handoffDismissedKey;
 
     // Cached formatted labels so steady polling ticks allocate zero strings.
-    private string? handoffPeerIdCache, handoffPeerFileCache, handoffPeerLabelCache;
     private string? handoffProblemPathCache, handoffProblemLabelCache;
     private int handoffProblemLineCache = -1;
 
@@ -111,8 +110,8 @@ internal sealed partial class DawnScene
         handoffPollWait = HANDOFF_POLL_SECONDS;
         handoffDirty = false;
 
-        IReadOnlyList<HexLinkPeer> peers = LinkPeers;
-        if (peers.Count == 0 && terminalProblems.Count == 0)
+        int linkPeers = LinkPeersCount;
+        if (linkPeers == 0 && terminalProblems.Count == 0)
         {
             if (handoffShownKey is not null)
             {
@@ -122,24 +121,12 @@ internal sealed partial class DawnScene
             return;
         }
 
-        // 1. Linked peer actively viewing another file (or distant line in the same file).
-        if (peers.Count > 0 && TryFindPeerHandoff(peers, out string peerId, out string peerName, out string wireFile))
+        if (linkPeers > 0 && TryGetPeerHandoff(document.Path, code.Document.Caret.Line, out string handoffLabel, out Vector4? handoffColour, out Action? followPeer))
         {
-            if (!string.Equals(handoffPeerIdCache, peerId, StringComparison.Ordinal)
-                || !string.Equals(handoffPeerFileCache, wireFile, StringComparison.Ordinal)
-                || handoffPeerLabelCache is null)
+            if (!string.Equals(handoffShownKey, handoffLabel, StringComparison.Ordinal))
             {
-                handoffPeerIdCache = peerId;
-                handoffPeerFileCache = wireFile;
-                string fileName = Path.GetFileName(wireFile);
-                handoffPeerLabelCache = $"{peerName} · {fileName}";
-            }
-
-            if (!string.Equals(handoffShownKey, handoffPeerLabelCache, StringComparison.Ordinal))
-            {
-                handoffShownKey = handoffPeerLabelCache;
-                string targetPeer = peerId;
-                HexModeSwitch.SetHandoff(modeToggle, handoffPeerLabelCache, "radio-tower", LinkDeviceColour(targetPeer), () => LinkFollow(targetPeer));
+                handoffShownKey = handoffLabel;
+                HexModeSwitch.SetHandoff(modeToggle, handoffLabel, "radio-tower", handoffColour, followPeer);
             }
             return;
         }
@@ -180,36 +167,6 @@ internal sealed partial class DawnScene
             handoffShownKey = null;
             HexModeSwitch.SetHandoff(modeToggle, null, null, null, null);
         }
-    }
-
-    private bool TryFindPeerHandoff(IReadOnlyList<HexLinkPeer> peers, out string peerId, out string peerName, out string wireFile)
-    {
-        string? hereWire = document.Path is { } herePath ? LinkWireOf(herePath) : null;
-        int hereLine = code.Document.Caret.Line;
-
-        for (int i = 0; i < peers.Count; i++)
-        {
-            HexLinkPeer peer = peers[i];
-            if (peer.IsClosed)
-                continue;
-
-            if (!LinkPresence.TryGetValue(peer.Device.Id, out LinkPresenceSeen? seen) || seen.Presence is not { File.Length: > 0 } presence)
-                continue;
-
-            bool sameFile = hereWire is not null && PlatformPaths.Comparer.Equals(hereWire, presence.File);
-            if (sameFile && Math.Abs(presence.Line - hereLine) < 5)
-                continue;
-
-            peerId = peer.Device.Id;
-            peerName = peer.Device.Name;
-            wireFile = presence.File;
-            return true;
-        }
-
-        peerId = string.Empty;
-        peerName = string.Empty;
-        wireFile = string.Empty;
-        return false;
     }
 
     private bool TryFindTerminalProblemHandoff(out HexProblem found)

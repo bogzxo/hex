@@ -242,6 +242,11 @@ public sealed class HexDebugEvaluatorTests
     [InlineData("i is not null && name == \"a=b\"", null)]
     [InlineData("i >= 4 || i <= -1 || i != 2", null)]
     [InlineData("(int)ratio > 2", null)]
+    [InlineData("a ?? b", null)]
+    [InlineData("a?.Prop", null)]
+    [InlineData("cond ? a : b", null)]
+    [InlineData("nameof(Foo.Bar)", null)]
+    [InlineData("a ??", "debugging.condition_incomplete")]
     [InlineData("i = 4", "debugging.condition_assignment")]
     [InlineData("(i == 4", "debugging.condition_brackets")]
     [InlineData("list[0)]", "debugging.condition_brackets")]
@@ -320,5 +325,133 @@ public sealed class HexDebugEvaluatorTests
     {
         Assert.Equal("3", HexDebugging.ExitCodeText(3));
         Assert.Equal("-532462766 (0xe0434352)", HexDebugging.ExitCodeText(unchecked((int)0xE0434352)));
+    }
+
+    [Fact]
+    public async Task Null_coalescing_short_circuits_the_right_operand()
+    {
+        var asked = new List<string>();
+        var answers = new Dictionary<string, object>
+        {
+            ["present"] = Value("\"ok\"", "string"),
+            ["empty"] = Value("null", "string"),
+            ["second"] = Value("null", "string"),
+            ["fallback"] = Value("\"used\"", "string")
+        };
+
+        HexDebugEvaluator evaluator = Evaluator(answers, asked);
+        Assert.Equal(("\"ok\"", "string"), Said(await evaluator.Evaluate("present ?? exploded()", 0, Tweening)));
+        Assert.DoesNotContain(asked, expr => expr.Contains("exploded"));
+
+        Assert.Equal(("\"used\"", "string"), Said(await evaluator.Evaluate("empty ?? second ?? fallback", 0, Tweening)));
+    }
+
+    [Fact]
+    public async Task Null_conditional_avoids_calling_into_null_receivers()
+    {
+        var asked = new List<string>();
+        var answers = new Dictionary<string, object>
+        {
+            ["missing"] = Value("null", "Horizon.Testing.Box"),
+            ["box"] = Value("{Horizon.Testing.Box}", "Horizon.Testing.Box", 1),
+            ["box.Title"] = Value("\"Ready\"", "string"),
+            ["box.GetTitle(1)"] = Value("\"One\"", "string"),
+            ["null == \"Ready\""] = Value("false", "bool"),
+            ["\"Ready\" == \"Ready\""] = Value("true", "bool"),
+            ["box.Title == \"Ready\""] = Value("true", "bool"),
+            ["missing.Child"] = "error: NullReferenceException"
+        };
+
+        HexDebugEvaluator evaluator = Evaluator(answers, asked);
+        Assert.Equal("null", (await evaluator.Evaluate("missing?.Title", 0, Tweening)).Value!.Value.Value);
+        Assert.Equal("null", (await evaluator.Evaluate("missing?.GetTitle(1)", 0, Tweening)).Value!.Value.Value);
+        Assert.Equal("null", (await evaluator.Evaluate("missing?.Child.Name", 0, Tweening)).Value!.Value.Value);
+        Assert.DoesNotContain(asked, expr => expr.Contains("GetTitle") || expr.Contains("missing.Child"));
+
+        Assert.Equal(("\"Ready\"", "string"), Said(await evaluator.Evaluate("box?.Title", 0, Tweening)));
+        Assert.Equal(("\"One\"", "string"), Said(await evaluator.Evaluate("box?.GetTitle(1)", 0, Tweening)));
+        Assert.Equal(("\"Ready\"", "string"), Said(await evaluator.Evaluate("missing?.Title ?? box?.Title", 0, Tweening)));
+        Assert.Equal(("false", "bool"), Said(await evaluator.Evaluate("missing?.Title == \"Ready\"", 0, Tweening)));
+        Assert.Equal(("true", "bool"), Said(await evaluator.Evaluate("box?.Title == \"Ready\"", 0, Tweening)));
+    }
+
+    [Fact]
+    public async Task Ternary_conditional_and_is_null_patterns_evaluate_without_netcoredbg_support()
+    {
+        var asked = new List<string>();
+        var answers = new Dictionary<string, object>
+        {
+            ["flag"] = Value("true", "bool"),
+            ["other"] = Value("false", "bool"),
+            ["count"] = Value("5", "int"),
+            ["x"] = Value("null", "object"),
+            ["y"] = Value("{Item}", "Item"),
+            ["10"] = Value("10", "int"),
+            ["20"] = Value("20", "int")
+        };
+
+        HexDebugEvaluator evaluator = Evaluator(answers, asked);
+        Assert.Equal(("10", "int"), Said(await evaluator.Evaluate("flag ? 10 : boom()", 0, Tweening)));
+        Assert.DoesNotContain(asked, expr => expr.Contains("boom"));
+        Assert.Equal(("20", "int"), Said(await evaluator.Evaluate("other ? boom2() : 20", 0, Tweening)));
+        Assert.DoesNotContain(asked, expr => expr.Contains("boom2"));
+        Assert.Equal("debugging.eval_not_bool|count", (await evaluator.Evaluate("count ? 10 : 20", 0, Tweening)).Error);
+
+        Assert.Equal(("true", "bool"), Said(await evaluator.Evaluate("x is null", 0, Tweening)));
+        Assert.Equal(("false", "bool"), Said(await evaluator.Evaluate("x is not null", 0, Tweening)));
+        Assert.Equal(("false", "bool"), Said(await evaluator.Evaluate("!(x is null)", 0, Tweening)));
+        Assert.Equal(("true", "bool"), Said(await evaluator.Evaluate("y is not null", 0, Tweening)));
+        Assert.Equal(("20", "int"), Said(await evaluator.Evaluate("x is not null ? 10 : 20", 0, Tweening)));
+    }
+
+    [Fact]
+    public async Task Nameof_evaluates_statically_from_the_rightmost_identifier()
+    {
+        var asked = new List<string>();
+        var answers = new Dictionary<string, object>
+        {
+            ["s == \"Bar\""] = Value("true", "bool")
+        };
+
+        HexDebugEvaluator evaluator = Evaluator(answers, asked);
+        Assert.Equal(("\"Foo\"", "string"), Said(await evaluator.Evaluate("nameof(Foo)", 0, Tweening)));
+        Assert.Equal(("\"Bar\"", "string"), Said(await evaluator.Evaluate("nameof(this.A.Bar)", 0, Tweening)));
+        Assert.Equal(("\"List\"", "string"), Said(await evaluator.Evaluate("nameof(System.Collections.Generic.List<int>)", 0, Tweening)));
+        Assert.Equal(("\"Count\"", "string"), Said(await evaluator.Evaluate("nameof(Dictionary<string, int>.Count)", 0, Tweening)));
+        Assert.Equal(("\"class\"", "string"), Said(await evaluator.Evaluate("nameof(@class)", 0, Tweening)));
+        Assert.Empty(asked);
+
+        Assert.Equal(("true", "bool"), Said(await evaluator.Evaluate("s == nameof(this.Bar)", 0, Tweening)));
+    }
+
+    [Fact]
+    public async Task Count_fallback_resolves_collections_when_netcoredbg_fails_on_Count()
+    {
+        var answers = new Dictionary<string, object>
+        {
+            ["list"] = Value("{System.Collections.Generic.List<int>}", "System.Collections.Generic.List<int>", 10),
+            ["dict"] = Value("{System.Collections.Generic.Dictionary<string, int>}", "System.Collections.Generic.Dictionary<string, int>", 11),
+            ["col"] = new DebugVariable("col", "{Collection}", "System.Collections.ICollection", 12) { IndexedVariables = 4 },
+            ["items"] = Value("Count = 2", "System.Collections.Generic.List<int>"),
+            ["GetList()"] = Value("Count = 3", "System.Collections.Generic.List<int>"),
+            ["GetList().Count > 0"] = "error: The name 'Count' does not exist in the current context",
+            ["col.Count"] = "error: 0x80004005",
+            ["3 > 0"] = Value("true", "bool"),
+            ["2 > 0"] = Value("true", "bool")
+        };
+        var inside = new Dictionary<int, DebugVariable[]>
+        {
+            [10] = [new("Non-Public members", "", null, 101)],
+            [101] = [new("_size", "5", "int", 0)],
+            [11] = [new("_count", "7", "int", 0), new("_freeCount", "2", "int", 0)]
+        };
+
+        HexDebugEvaluator evaluator = Evaluator(answers, inside: inside);
+        Assert.Equal(("5", "int"), Said(await evaluator.Evaluate("list.Count", 0, Tweening)));
+        Assert.Equal(("5", "int"), Said(await evaluator.Evaluate("dict.Count", 0, Tweening)));
+        Assert.Equal(("4", "int"), Said(await evaluator.Evaluate("col.Count", 0, Tweening)));
+        Assert.Equal(("2", "int"), Said(await evaluator.Evaluate("items.Count", 0, Tweening)));
+        Assert.Equal(("true", "bool"), Said(await evaluator.Evaluate("GetList().Count > 0", 0, Tweening)));
+        Assert.Equal(("true", "bool"), Said(await evaluator.Evaluate("items?.Count > 0", 0, Tweening)));
     }
 }

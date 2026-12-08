@@ -45,7 +45,7 @@ internal sealed partial class HexGit
     private void CommitMenu(Repository repository)
     {
         var menu = new Menu("git_commit");
-        menu.Add(context.Strings.Said("git.commit_button"), () => AskCommit(repository), icon: "git-commit");
+        menu.Add(context.Strings.Said("git.commit_button"), () => AskCommit(repository), icon: "git-commit", tone: UITone.Accent);
         string? last = null;
         foreach (var (group, key, icon, act) in CommitChoices())
         {
@@ -97,15 +97,27 @@ internal sealed partial class HexGit
         // What's typed in the box over the side is the message, whichever way the commit was asked for
         message ??= BoxMessage?.Invoke(repository.Git.Root);
 
-        int conflicts = status.Files.Values.Count(state => state.Change == GitChange.Conflicted);
+        int conflicts = 0, untracked = 0;
+        bool anyStaged = false;
+        var allList = new List<string>(status.Files.Count);
+        foreach (var (path, state) in status.Files)
+        {
+            if (state.Change == GitChange.Conflicted)
+                conflicts++;
+            else if (state.Change != GitChange.Ignored)
+                allList.Add(path);
+            if (state.Staged)
+                anyStaged = true;
+            if (state.Change == GitChange.Untracked)
+                untracked++;
+        }
         if (conflicts > 0)
         {
             context.Notices.Say(context.Strings.Said("git.resolve_first", ("count", HexText.Count("file", conflicts))), error: true);
             return;
         }
 
-        bool anyStaged = status.Files.Values.Any(state => state.Staged);
-        string[] all = [.. status.Files.Where(pair => pair.Value.Change is not (GitChange.Ignored or GitChange.Conflicted)).Select(pair => pair.Key)];
+        string[] all = allList.ToArray();
         if (all.Length == 0 && !anyStaged)
         {
             context.Notices.Say(context.Strings.Said("git_branch.nothing_to_commit"));
@@ -125,7 +137,6 @@ internal sealed partial class HexGit
             return;
         }
 
-        int untracked = status.Files.Values.Count(state => state.Change == GitChange.Untracked);
         string stage = context.Strings.Said("git.smart_stage"), always = context.Strings.Said("git.smart_always");
         context.Windows.Ask(context.Strings.Said("git.smart_title"),
             context.Strings.Said("git.smart_text", ("count", all.Length.ToString()), ("untracked", untracked.ToString())),
@@ -187,7 +198,7 @@ internal sealed partial class HexGit
             if (!anyStaged && repository.Git.Stage(all) is { } failed)
                 return failed;
             return flags == CommitFlags.None ? repository.Git.Commit(message) : repository.Git.Commit(message, noVerify, signOff);
-        }, context.Strings.Said("git.committed", ("message", message.Split('\n')[0])), () =>
+        }, context.Strings.Said("git.committed", ("message", FirstLine(message))), () =>
         {
             undone.Remove(root);
             Committed?.Invoke(repository.Git.Root);
@@ -207,7 +218,12 @@ internal sealed partial class HexGit
         if (repository?.Status is not { } status)
             return;
 
-        int conflicts = status.Files.Values.Count(state => state.Change == GitChange.Conflicted);
+        int conflicts = 0;
+        foreach (GitFileState state in status.Files.Values)
+        {
+            if (state.Change == GitChange.Conflicted)
+                conflicts++;
+        }
         if (conflicts > 0)
         {
             context.Notices.Say(context.Strings.Said("git.resolve_first", ("count", HexText.Count("file", conflicts))), error: true);
@@ -223,7 +239,18 @@ internal sealed partial class HexGit
                 return;
             }
 
-            bool anyStaged = repository.Status?.Files.Values.Any(state => state.Staged) == true;
+            bool anyStaged = false;
+            if (repository.Status is { } latest)
+            {
+                foreach (GitFileState state in latest.Files.Values)
+                {
+                    if (state.Staged)
+                    {
+                        anyStaged = true;
+                        break;
+                    }
+                }
+            }
             context.Windows.PromptLines(context.Strings.Said("git.amend_title", ("branch", branch)),
                 anyStaged ? context.Strings.Said("git.amend_text_staged") : context.Strings.Said("git.amend_text_message"),
                 last, context.Strings.Said("git.amend_button"), "COMMIT_EDITMSG.md", SummaryNote, typed =>
@@ -232,7 +259,7 @@ internal sealed partial class HexGit
                     if (message.Length == 0)
                         return;
 
-                    Run(repository, "git commit --amend", () => repository.Git.Amend(message), context.Strings.Said("git.amended", ("message", message.Split('\n')[0])));
+                    Run(repository, "git commit --amend", () => repository.Git.Amend(message), context.Strings.Said("git.amended", ("message", FirstLine(message))));
                 });
         }, quiet: true);
     }
@@ -254,7 +281,7 @@ internal sealed partial class HexGit
             repository.Dirty(now: true);
             if (result.Failed is { } failed)
             {
-                FailureCard(context.Strings.Said("git.failed", ("doing", DOING), ("why", failed.Split('\n')[0].Trim())), error: true,
+                FailureCard(context.Strings.Said("git.failed", ("doing", DOING), ("why", FirstLine(failed))), error: true,
                     (context.Strings.Said("git.details"), () => context.Windows.ShowText(DOING, $"```\n{failed}\n```\n")));
                 return;
             }
@@ -263,7 +290,7 @@ internal sealed partial class HexGit
             string message = result.Message ?? string.Empty;
             if (message.Length > 0)
                 undone[root] = message;
-            context.Notices.Say(context.Strings.Said("git.undid", ("subject", message.Split('\n')[0])));
+            context.Notices.Say(context.Strings.Said("git.undid", ("subject", FirstLine(message))));
         }, quiet: true);
     }
 
@@ -274,8 +301,11 @@ internal sealed partial class HexGit
     internal (string Text, bool Warning) SummaryNote(string message)
     {
         int best = context.Settings.Values.GitSubjectLength, most = Math.Max(best, context.Settings.Values.GitLineLength);
-        string summary = message.Replace("\r\n", "\n").Split('\n')[0];
-        int length = summary.Trim().Length;
+        ReadOnlySpan<char> span = message.AsSpan();
+        int nl = span.IndexOf('\n');
+        if (nl >= 0)
+            span = span[..nl];
+        int length = span.Trim().Length;
         if (length == 0)
             return (context.Strings.Said("git.commit_hint"), false);
         if (length > most)

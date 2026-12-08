@@ -64,14 +64,14 @@ internal static class GitMerge
                     remaining = remaining[(nl + 1)..];
                 }
 
+                int markerIndex = index++;
                 line = line.Trim();
                 if (line.IsEmpty)
                     continue;
 
                 string at = Path.GetFullPath(Path.Combine(repository.Root, line.ToString()));
                 if (File.Exists(at) || Directory.Exists(at))
-                    return Markers[index].Operation;
-                index++;
+                    return Markers[markerIndex].Operation;
             }
 
             return GitOperation.None;

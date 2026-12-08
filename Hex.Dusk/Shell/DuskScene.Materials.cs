@@ -40,12 +40,14 @@ internal sealed partial class DuskScene
         // The window and the bars along its edges, the same as Dawn's: its tone, the field of light under a veil of it on
         // glass, the title bar and the status bar the one surface. And what shape the skin makes it
         bool nativeBackdrop = HasWindowsBackdrop;
-        bool glassy = Glassy;
-        Hex.Shell.HexFrameShape shape = frame.Dress(skin, glassy, shared.GlassClarity, statusBar, modeToggle, top);
-        Engine.Graphics.ClearColor = nativeBackdrop ? Hex.Shell.HexFrame.BackdropClear(shape.Window, AcrylicLook)
+        bool decorated = frame.DecoratedFrame;
+        bool glassy = Glassy && !decorated;
+        frame.SetDecorationRoot(root, menu);
+        Hex.Shell.HexFrameShape shape = frame.Dress(skin, Glassy, shared.GlassClarity, statusBar, modeToggle, top);
+        Engine.Graphics.ClearColor = nativeBackdrop ? frame.WindowClear(shape.Window)
             : Appearance.BackdropTint ? shape.Window : shape.Card;
 
-        panel.StripColor = null;
+        panel.StripColor = decorated ? shape.Card : null;
 
         // The panes float as cards on the aurora veil, or sit flush in Solstice/square looks.
         // Align the tab strip horizontally with the terminal pane (PaneRoom.Left in carded looks, 10pt in flush looks to match Dawn).
@@ -58,7 +60,7 @@ internal sealed partial class DuskScene
             ? default
             : new UIEdges(0.0f, 0.0f, 0.0f, PaneRoom.Bottom);
 
-        float paneAlpha = nativeBackdrop && AcrylicLook ? 0.95f : glassy && !shape.Flush ? 0.88f : 1.0f;
+        float paneAlpha = nativeBackdrop && AcrylicLook && !decorated ? 0.95f : glassy && !shape.Flush ? 0.88f : 1.0f;
         Vector4 targetBg = TerminalPalette.FromPalette(skin.Palette).Background with { W = paneAlpha };
         if (panel.Palette.Background != targetBg)
         {
@@ -83,10 +85,16 @@ internal sealed partial class DuskScene
         if (compositor.Skin is not { } skin || frame?.Shape is not { } shape || !HasWindowsBackdrop || !AcrylicLook)
             return;
 
+        if (frame.DecoratedFrame)
+        {
+            Engine.Graphics.ClearColor = frame.WindowClear(shape.Window);
+            return;
+        }
+
         float fallback = frame.Fallback;
         Vector4 bar = Hex.Shell.HexFrame.BackdropTint(shape.Window, skin.Palette.IsDark, acrylicLook: true, fallback: fallback);
         top.Color = statusBar.Color = bar;
-        Engine.Graphics.ClearColor = Hex.Shell.HexFrame.BackdropClear(shape.Window, acrylicLook: true, fallback);
+        Engine.Graphics.ClearColor = frame.WindowClear(shape.Window);
 
         // The panes, a touch see-through over the glass, in hundredths so a fade hands the terminals a new palette a
         // handful of times rather than every frame

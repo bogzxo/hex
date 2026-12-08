@@ -156,6 +156,11 @@ internal sealed partial class DawnScene
     protected override void OnShown()
     {
         base.OnShown();
+        if (HexModes.FaceLeft is { } from)
+        {
+            HexModes.FaceLeft = null;
+            HexModeSwitch.AnimateFrom(modeToggle, from);
+        }
         if (openedOut)
             return;
 
@@ -186,10 +191,6 @@ internal sealed partial class DawnScene
         }
         foreach (UIModule module in compositor.Modules)
             module.Root.Opacity = eased;
-
-        // The code of an editor is drawn by its own opacity, not by what it's in
-        foreach (HexDocument open in documents)
-            open.Editor.Opacity = eased;
     }
 
     /// <summary>

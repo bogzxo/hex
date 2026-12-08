@@ -30,7 +30,7 @@ internal sealed partial class DawnScene
     {
         "look" => !string.Equals(settings.Preset, HexSettings.USUAL_LOOK, StringComparison.Ordinal),
         "size" => settings.InterfaceSize != 1.0f,
-        "agents" => AgentSystems().Any(system => StateOf(system) != AgentStates.Missing),
+        "agents" => agentic?.WelcomeAgentSystems().AnyReady ?? false,
         "vs_keys" => settings.VisualStudioKeysChosen,
         "persistent" => settings.PersistentProcess,
         "servers" => ServersLeft() is (> 0, 0, false),
@@ -306,13 +306,12 @@ internal sealed partial class DawnScene
     // The agents there are to run, which are installed, in words
     private string AgentsSaid()
     {
-        HexAgentProfile[] systems = AgentSystems();
-        List<string> ready = [.. systems.Where(system => StateOf(system) != AgentStates.Missing).Select(system => system.Name)];
+        (bool anyReady, string[] ready, string[] all) = agentic?.WelcomeAgentSystems() ?? (false, [], []);
         // No agent system known at all (none of their extensions here yet) says where they come from, where the names
         // it would list were nothing and it read "Install  to start one"
-        return ready.Count > 0 ? Said("welcome.getting_agents_ready", ("agents", Joined(ready)))
-            : systems.Length == 0 ? Said("welcome.getting_agents_unknown")
-            : Said("welcome.getting_agents_none", ("agents", Joined([.. systems.Select(system => system.Name)])));
+        return anyReady ? Said("welcome.getting_agents_ready", ("agents", Joined([.. ready])))
+            : all.Length == 0 ? Said("welcome.getting_agents_unknown")
+            : Said("welcome.getting_agents_none", ("agents", Joined([.. all])));
     }
 
     // The workspace's languages and what's left before they work, in words

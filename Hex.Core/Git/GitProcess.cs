@@ -216,21 +216,47 @@ internal static class GitProcess
             if (!git.WaitForExit(patience ?? Patience))
             {
                 Kill(git);
+                if (!cancel.IsCancellationRequested)
+                {
+                    // The reads end once git has gone, before their pipes are closed under them
+                    try { Task.WaitAll([output, error, writing], TimeSpan.FromSeconds(1)); } catch (AggregateException) { }
+                }
+
+                RetireRead(output);
+                RetireRead(error);
+                ObserveFault(writing);
                 cancel.ThrowIfCancellationRequested();
 
-                // The reads end once git has gone, before their pipes are closed under them
-                try { Task.WaitAll([output, error, writing], TimeSpan.FromSeconds(1)); } catch (AggregateException) { }
-                DisposeIfCompleted(output);
-                DisposeIfCompleted(error);
                 string timeout = $"git {string.Join(' ', arguments)} took longer than {(patience ?? Patience).TotalSeconds:0} seconds";
                 return parse(-1, ReadOnlySpan<char>.Empty, timeout.AsSpan());
             }
 
-            cancel.ThrowIfCancellationRequested();
-            writing.GetAwaiter().GetResult();
-            using PooledCharBuffer outBuf = output.GetAwaiter().GetResult();
-            using PooledCharBuffer errBuf = error.GetAwaiter().GetResult();
-            return parse(git.ExitCode, outBuf.Span, errBuf.Span);
+            bool outAcquired = false, errAcquired = false;
+            PooledCharBuffer outBuf = default, errBuf = default;
+            try
+            {
+                cancel.ThrowIfCancellationRequested();
+                writing.GetAwaiter().GetResult();
+                outBuf = output.GetAwaiter().GetResult();
+                outAcquired = true;
+                errBuf = error.GetAwaiter().GetResult();
+                errAcquired = true;
+                return parse(git.ExitCode, outBuf.Span, errBuf.Span);
+            }
+            catch
+            {
+                if (!outAcquired)
+                    RetireRead(output);
+                if (!errAcquired)
+                    RetireRead(error);
+                ObserveFault(writing);
+                throw;
+            }
+            finally
+            {
+                outBuf.Dispose();
+                errBuf.Dispose();
+            }
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {
@@ -245,10 +271,36 @@ internal static class GitProcess
             return enabled ? Process.Start(start) : null;
     }
 
-    private static void DisposeIfCompleted(Task<PooledCharBuffer> task)
+    private static void RetireRead(Task<PooledCharBuffer> task)
     {
-        if (task.IsCompletedSuccessfully)
-            task.Result.Dispose();
+        if (task.IsCompleted)
+        {
+            if (task.IsCompletedSuccessfully)
+                task.Result.Dispose();
+            else
+                _ = task.Exception;
+            return;
+        }
+
+        _ = task.ContinueWith(static t =>
+        {
+            if (t.IsCompletedSuccessfully)
+                t.Result.Dispose();
+            else
+                _ = t.Exception;
+        }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+    }
+
+    private static void ObserveFault(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            _ = task.Exception;
+            return;
+        }
+
+        _ = task.ContinueWith(static t => _ = t.Exception, CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
     private static async Task<PooledCharBuffer> CopyOutputAsync(Stream from, Stream to)

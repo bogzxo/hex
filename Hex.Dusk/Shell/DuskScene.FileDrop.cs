@@ -16,6 +16,7 @@ namespace Hex.Dusk;
 internal sealed partial class DuskScene
 {
     private HexDropOverlay? dropOverlay;
+    private (bool HasPane, string? Shell, int Count, string Text)? dropTextCache;
 
     private void UpdateFileDrops()
     {
@@ -30,21 +31,35 @@ internal sealed partial class DuskScene
         if (window.FileDrag is { Paths.Count: > 0 } held)
         {
             TerminalView? pane = PaneFor(held.HasPosition ? held.Position : null);
-            string text = pane is not null
-                ? HexText.Get("file_drop.paste_paths", ("paths", HexText.Count("path", held.Paths.Count)), ("shell", pane.Profile?.Name is { Length: > 0 } shell ? shell : HexText.Get("file_drop.the_shell")))
-                : HexText.Get("file_drop.open_in_hex", ("items", HexText.Count("item", held.Paths.Count)));
+            string? shell = pane is not null && pane.Profile?.Name is { Length: > 0 } name ? name : null;
+            int count = held.Paths.Count;
+            string text;
+            if (dropTextCache is { } cached && cached.HasPane == (pane is not null) && cached.Count == count && cached.Shell == shell)
+            {
+                text = cached.Text;
+            }
+            else
+            {
+                text = pane is not null
+                    ? HexText.Get("file_drop.paste_paths", ("paths", HexText.Count("path", count)), ("shell", shell ?? HexText.Get("file_drop.the_shell")))
+                    : HexText.Get("file_drop.open_in_hex", ("items", HexText.Count("item", count)));
+                dropTextCache = (pane is not null, shell, count, text);
+            }
             dropOverlay ??= chrome.AddComponent(new HexDropOverlay());
             dropOverlay.Show(text, pane is not null ? "terminal" : "go-to-file", pane?.Bounds);
         }
-        else if (dropOverlay is { Visible: true })
+        else
         {
-            dropOverlay.Hide();
+            dropTextCache = null;
+            if (dropOverlay is { Visible: true })
+                dropOverlay.Hide();
         }
     }
 
     /// <summary>Files dropped at a pixel of the window (null for wherever): pasted into the pane there, or opened in Dawn.</summary>
     internal void TakeFileDrop(IReadOnlyList<string> paths, Vector2? at)
     {
+        dropTextCache = null;
         dropOverlay?.Hide();
         if (paths.Count == 0)
             return;

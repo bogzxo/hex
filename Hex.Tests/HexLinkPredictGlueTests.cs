@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 
 using Hex.Core;
 using Hex.Dawn;
+using Hex.Module.Link;
 
 using static Hex.Tests.HexLinkTestKit;
 
@@ -235,16 +236,16 @@ public sealed class HexLinkPredictGlueTests : IDisposable
             EditPredictionsModel = "qwen2.5-coder:7b"
         };
 
-        PredictionOptions? shared = DawnScene.MakeShareOptions(settings);
+        PredictionOptions? shared = LinkController.MakeShareOptions(settings);
         Assert.NotNull(shared);
         Assert.Equal("qwen2.5-coder:7b", shared.Model);
 
         settings.EditPredictionsProvider = PredictionProviders.LINK;
-        Assert.Null(DawnScene.MakeShareOptions(settings));
+        Assert.Null(LinkController.MakeShareOptions(settings));
 
         settings.EditPredictionsProvider = PredictionProviders.OLLAMA;
         settings.EditPredictionsModel = string.Empty;
-        Assert.Null(DawnScene.MakeShareOptions(settings));
+        Assert.Null(LinkController.MakeShareOptions(settings));
     }
 
     [Fact]

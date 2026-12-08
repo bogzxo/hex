@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 
 using Hex.Core;
@@ -20,6 +21,32 @@ internal sealed partial class DuskScene
     private OllamaModelPicker? ollamaModels;
     private ModulesRestartPanel? modulesRestartPanel;
     private readonly ModuleSettingsUi moduleSettings = new();
+    private (FileSectionSource Source, NumberValue Value, long Due)? pendingAeroIntensity;
+
+    private void PreviewAeroIntensity(FileSectionSource source, NumberValue value)
+    {
+        if (!shared.TryApply(HexAeroColors.IntensityKey, value))
+            return;
+
+        pendingAeroIntensity = (source, new NumberValue(shared.AeroIntensity), Stopwatch.GetTimestamp() + Stopwatch.Frequency / 6);
+        ApplyEffects();
+        Engine.WindowManager.RequestSmooth();
+    }
+
+    private void WriteAeroIntensity(bool force = false)
+    {
+        if (pendingAeroIntensity is not { } pending)
+            return;
+
+        if (!force && Stopwatch.GetTimestamp() < pending.Due)
+        {
+            Engine.WindowManager.RequestSmooth();
+            return;
+        }
+
+        pendingAeroIntensity = null;
+        pending.Source.Set(HexAeroColors.IntensityKey, pending.Value);
+    }
 
     private void InitializeModuleSettings()
     {
@@ -188,13 +215,19 @@ internal sealed partial class DuskScene
         {
             if (HexModuleCatalog.FindSettingKey(key) is { } module)
                 Set(key, Values.Bool(module.DefaultEnabled));
+            else if (key == HexAeroColors.ColorKey && Default(key) is { } usual)
+                Set(key, usual);
             else
+            {
+                dusk.WriteAeroIntensity(force: true);
                 file.Reset(key);
+            }
         }
         public void Press(string key, int which) => file.Press(key, which);
 
         public IRuntimeValue? Get(string key) => key switch
         {
+            HexAeroColors.IntensityKey when dusk.pendingAeroIntensity is { } pending => pending.Value,
             "glass_style" => new StringValue(MaterialCards.GlassStyle(settings())),
             "interface_size" => new StringValue($"{settings().InterfaceSize * 100:0}%"),
             EditorSettingsCatalog.PREDICTION_KEY => new StringValue(ReadPredictionKey(file.Get(key)) ?? string.Empty),
@@ -203,6 +236,20 @@ internal sealed partial class DuskScene
 
         public void Set(string key, IRuntimeValue value)
         {
+            if (key == HexAeroColors.IntensityKey && value is NumberValue intensity)
+            {
+                dusk.PreviewAeroIntensity(file, intensity);
+                return;
+            }
+            dusk.WriteAeroIntensity(force: true);
+            if (key == HexAeroColors.ColorKey && value is StringValue)
+            {
+                var saved = new HexSettings(dusk.host.Settings.Path);
+                if (saved.TryApply(key, value))
+                    ((IHexLookOwner)dusk).Keep(saved, null, apply: true);
+                return;
+            }
+
             if (value is BooleanValue flag && HexModuleCatalog.FindSettingKey(key) is { } module)
             {
                 dusk.moduleSettings.Change(dusk.chrome, module, flag.Value, () => new HexSettings(dusk.host.Settings.Path),

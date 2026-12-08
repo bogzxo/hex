@@ -34,6 +34,7 @@ public class HexSettingsGoldenTests
     {
         ["theme_mode"] = Text("light"),
         ["material"] = Text("glass"),
+        ["aero_color"] = Text("ruby"),
         ["hdr"] = Text("off"),
         ["motion"] = Text("reduced"),
         ["csharp_colors"] = Text("visual_studio"),
@@ -74,7 +75,9 @@ public class HexSettingsGoldenTests
         ["edit_predictions_disabled_languages"] = Natives.List(["python", " rust ", "python"]),
         ["edit_predictions_exclude"] = Natives.List(["**/.env", "**/private/**"]),
         ["photos_fit"] = Text("fill"),
-        ["photos_stage"] = Text("black")
+        ["photos_stage"] = Text("black"),
+        ["horizon_preview_transport"] = Text("shared_memory"),
+        ["horizon_hot_reload"] = Text("manual")
     };
 
     // The API key is written protected, different on every machine and every time it's made, and never in a golden. It's

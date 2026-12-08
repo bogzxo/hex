@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 
 using Hex.Core;
 using Hex.Dawn;
+using Hex.Module.Link;
 
 namespace Hex.Tests;
 
@@ -31,12 +32,12 @@ public class HexLinkShareTests : IDisposable
     [Fact]
     public void ARemoteFileIsCopiedUnderItsDevicesFolderByItsWorkspaceFolder()
     {
-        string copy = DawnScene.LinkRemoteCopyIn(folder, "hex/Hex.Dawn/Link/DawnScene.Link.cs");
+        string copy = LinkController.LinkRemoteCopyIn(folder, "hex/Hex.Dawn/Link/DawnScene.Link.cs");
         Assert.True(Horizon.Core.Platform.PlatformPaths.IsUnder(copy, folder));
         Assert.EndsWith(Path.Combine("Hex.Dawn", "Link", "DawnScene.Link.cs"), copy);
 
         // Two workspace folders whose names only differ in what's made safe still get folders of their own
-        string other = DawnScene.LinkRemoteCopyIn(folder, "Hex/Hex.Dawn/Link/DawnScene.Link.cs");
+        string other = LinkController.LinkRemoteCopyIn(folder, "Hex/Hex.Dawn/Link/DawnScene.Link.cs");
         Assert.NotEqual(Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(copy))), Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(other))));
     }
 
@@ -50,7 +51,7 @@ public class HexLinkShareTests : IDisposable
     [InlineData("hex/CON.txt")]
     public void APathThatLeavesItsFolderIsNeverCopiedHere(string wire)
     {
-        var refused = Assert.Throws<HexLinkException>(() => DawnScene.LinkRemoteCopyIn(folder, wire));
+        var refused = Assert.Throws<HexLinkException>(() => LinkController.LinkRemoteCopyIn(folder, wire));
         Assert.Equal(HexLinkErrors.NOT_ALLOWED, refused.Code);
     }
 
@@ -58,28 +59,28 @@ public class HexLinkShareTests : IDisposable
     public void TheFilesADevicesHexFilesNamesAreWirePaths()
     {
         const string said = "3 files fit link, best first.\nHex.Dawn/Link/DawnScene.Link.cs  603 lines\ndocs/hex-link-plan.md  371 lines\n(index generation 6)\n";
-        Assert.Equal(["hex/Hex.Dawn/Link/DawnScene.Link.cs", "hex/docs/hex-link-plan.md"], DawnScene.LinkFilesFound(["hex"], said));
+        Assert.Equal(["hex/Hex.Dawn/Link/DawnScene.Link.cs", "hex/docs/hex-link-plan.md"], LinkController.LinkFilesFound(["hex"], said));
 
         // In a workspace of several folders a path already starting with one of them is one
         const string several = "engine/Horizon/Core.cs  10 lines\nREADME.md  1 line\n";
-        Assert.Equal(["engine/Horizon/Core.cs", "hex/README.md"], DawnScene.LinkFilesFound(["hex", "engine"], several));
-        Assert.Empty(DawnScene.LinkFilesFound([], several));
+        Assert.Equal(["engine/Horizon/Core.cs", "hex/README.md"], LinkController.LinkFilesFound(["hex", "engine"], several));
+        Assert.Empty(LinkController.LinkFilesFound([], several));
     }
 
     [Fact]
     public void AFoldersSyncIsKeptOncePerDeviceAndForgottenWhenItsStopped()
     {
-        JsonObject kept = DawnScene.LinkSyncChoicesWith([], "device-a", "hex", on: true);
-        kept = DawnScene.LinkSyncChoicesWith(Choices(kept), "device-a", "hex", on: true);
-        kept = DawnScene.LinkSyncChoicesWith(Choices(kept), "device-b", "hex", on: true);
-        kept = DawnScene.LinkSyncChoicesWith(Choices(kept), "device-a", "engine", on: true);
-        Assert.Equal(["hex", "engine"], DawnScene.LinkSyncChosenIn(Choices(kept), "device-a"));
-        Assert.Equal(["hex"], DawnScene.LinkSyncChosenIn(Choices(kept), "device-b"));
+        JsonObject kept = LinkController.LinkSyncChoicesWith([], "device-a", "hex", on: true);
+        kept = LinkController.LinkSyncChoicesWith(Choices(kept), "device-a", "hex", on: true);
+        kept = LinkController.LinkSyncChoicesWith(Choices(kept), "device-b", "hex", on: true);
+        kept = LinkController.LinkSyncChoicesWith(Choices(kept), "device-a", "engine", on: true);
+        Assert.Equal(["hex", "engine"], LinkController.LinkSyncChosenIn(Choices(kept), "device-a"));
+        Assert.Equal(["hex"], LinkController.LinkSyncChosenIn(Choices(kept), "device-b"));
 
-        kept = DawnScene.LinkSyncChoicesWith(Choices(kept), "device-a", "hex", on: false);
-        Assert.Equal(["engine"], DawnScene.LinkSyncChosenIn(Choices(kept), "device-a"));
-        Assert.Equal(["hex"], DawnScene.LinkSyncChosenIn(Choices(kept), "device-b"));
-        Assert.Empty(DawnScene.LinkSyncChosenIn(Choices(kept), "device-c"));
+        kept = LinkController.LinkSyncChoicesWith(Choices(kept), "device-a", "hex", on: false);
+        Assert.Equal(["engine"], LinkController.LinkSyncChosenIn(Choices(kept), "device-a"));
+        Assert.Equal(["hex"], LinkController.LinkSyncChosenIn(Choices(kept), "device-b"));
+        Assert.Empty(LinkController.LinkSyncChosenIn(Choices(kept), "device-c"));
     }
 
     private static List<JsonObject> Choices(JsonObject kept) =>
@@ -89,8 +90,8 @@ public class HexLinkShareTests : IDisposable
     public void ADeviceIsAlwaysDrawnInTheSameColour()
     {
         string id = new('a', 64);
-        Assert.Equal(DawnScene.LinkDeviceColour(id), DawnScene.LinkDeviceColour(id));
-        var colours = Enumerable.Range(0, 40).Select(i => DawnScene.LinkDeviceColour(HexLinkFiles.Hash([(byte)i]))).Distinct().ToList();
+        Assert.Equal(LinkController.LinkDeviceColour(id), LinkController.LinkDeviceColour(id));
+        var colours = Enumerable.Range(0, 40).Select(i => LinkController.LinkDeviceColour(HexLinkFiles.Hash([(byte)i]))).Distinct().ToList();
         Assert.True(colours.Count > 3);
         Assert.All(colours, colour => Assert.Equal(1.0f, colour.W));
     }

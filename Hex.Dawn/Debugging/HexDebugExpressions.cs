@@ -96,7 +96,7 @@ internal static partial class HexDebugExpressions
                 continue;
             }
 
-            int length = c == '?' && i + 1 < expression.Length && expression[i + 1] == '.' ? 2 : 1;
+            int length = c == '?' && i + 1 < expression.Length && expression[i + 1] is '.' or '?' ? 2 : 1;
             tokens.Add(new Token(TokenKind.Punctuation, start, length, expression.Substring(start, length)));
             i += length;
         }

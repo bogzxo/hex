@@ -13,6 +13,7 @@ public static class DawnModuleContributions
 {
     private static readonly Lock Gate = new();
     private static readonly List<(string Id, Func<IDawnModuleContribution> Create)> Additional = [];
+    private static volatile (string Id, Func<IDawnModuleContribution> Create)[] snapshot = [];
 
     /// <summary>Registers a contribution for a module already in the module catalog.</summary>
     public static void Register(string id, Func<IDawnModuleContribution> create)
@@ -31,12 +32,18 @@ public static class DawnModuleContributions
                 Additional.Add(entry);
             else
                 Additional[existing] = entry;
+            snapshot = [.. Additional];
         }
     }
 
-    internal static (string Id, Func<IDawnModuleContribution> Create)[] Snapshot()
+    internal static ReadOnlySpan<(string Id, Func<IDawnModuleContribution> Create)> Snapshot() => snapshot;
+
+    internal static void ResetForTests()
     {
         lock (Gate)
-            return [.. Additional];
+        {
+            Additional.Clear();
+            snapshot = [];
+        }
     }
 }

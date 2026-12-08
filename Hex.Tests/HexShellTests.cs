@@ -23,6 +23,23 @@ public class HexShellTests
     }
 
     [Fact]
+    public void Debug_pipes_are_scoped_so_debug_hex_runs_alongside_release_hex()
+    {
+#if DEBUG
+        Assert.Equal("-debug", HexIdentity.PipeSuffix);
+        Assert.EndsWith("-debug", HexInstance.PipeOf(HexMode.Dawn), StringComparison.Ordinal);
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("HEX_DUSK_PIPE")))
+            Assert.EndsWith("-debug", HexInstance.PipeOf(HexMode.Dusk), StringComparison.Ordinal);
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("HEX_REMOTE_PIPE")))
+            Assert.EndsWith("-debug", Hex.Dawn.DawnScene.RemotePipe, StringComparison.Ordinal);
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("HEX_PHOTOS_PIPE")))
+            Assert.EndsWith("-debug", Hex.Core.Photos.PhotoLaunch.Pipe, StringComparison.Ordinal);
+#else
+        Assert.DoesNotContain("-debug", HexIdentity.PipeSuffix, StringComparison.Ordinal);
+#endif
+    }
+
+    [Fact]
     public void A_second_start_tells_the_first_and_the_first_takes_it()
     {
         // a pipe of the test's own, so it never reaches a Dusk somebody has open

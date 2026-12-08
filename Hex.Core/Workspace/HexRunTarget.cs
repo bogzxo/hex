@@ -10,14 +10,14 @@ namespace Hex.Core;
 /// </summary>
 internal sealed record HexRunTarget(string Kind, string Path, string Name)
 {
-    /// <summary>What <see cref="Kind"/> says for a task and for a project.</summary>
-    public const string TASK = "task", PROJECT = "project";
+    /// <summary>What <see cref="Kind"/> says for a task, a project, or a Horizon Game Preview launch.</summary>
+    public const string TASK = "task", PROJECT = "project", HORIZON_PREVIEW = "horizon_preview";
 
     /// <summary>Read out of what a workspace file says, null for anything that isn't one.</summary>
     public static HexRunTarget? From(IRuntimeValue? said, string relativeTo)
     {
         if (said is not ObjectValue { Properties: var values }
-            || values.GetValueOrDefault("kind") is not StringValue { Value: TASK or PROJECT } kind
+            || values.GetValueOrDefault("kind") is not StringValue { Value: TASK or PROJECT or HORIZON_PREVIEW } kind
             || values.GetValueOrDefault("path") is not StringValue { Value.Length: > 0 } path)
             return null;
 

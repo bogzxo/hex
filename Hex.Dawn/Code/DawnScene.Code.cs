@@ -340,7 +340,7 @@ internal sealed partial class DawnScene
 
         document.CodeEdited = false;
         document.Record();
-        designer.MarkSelection();
+        designer?.MarkSelection();
         tabsDirty = treeDirty = inspectorDirty = codeDirty = true;
         Say(message.Length > 0 ? message : Said("code.applied", ("count", HexText.Count("component", document.Walk().Count()))));
     }
@@ -366,7 +366,7 @@ internal sealed partial class DawnScene
     /// </summary>
     private void AddCodeCommands()
     {
-        Func<bool> inCode = () => !LayoutTools;
+        Func<bool> inCode = () => InDawnCode;
 
         // Tabs, indentation, line numbers and guides, Editor, Text at the top of the settings. A file is set again once
         // its text is in, for how it's already indented and its .editorconfig
@@ -417,13 +417,13 @@ internal sealed partial class DawnScene
         folding.Add(Said("code.toggle_all_outlining"), ToggleAllOutlining, icon: "unfold");
 
         // Their keys are bound with the designer's, which zooms the canvas with the same ones
-        commands.Add("View/appearance/look:zoom", Said("designer_selection.zoom_in"), () => ZoomCode(CODE_ZOOM_STEP), "Ctrl+=", "zoom-in").IsVisible = () => inCode() || NotebookShown;
-        commands.Add("View/appearance/look:zoom", Said("designer_selection.zoom_out"), () => ZoomCode(1.0f / CODE_ZOOM_STEP), "Ctrl+-", "zoom-out").IsVisible = () => inCode() || NotebookShown;
-        commands.Add("View/appearance/look:zoom", Said("code.reset_zoom"), () => ZoomCode(0.0f), "Ctrl+0", "screen-normal").IsVisible = () => inCode() || NotebookShown;
+        commands.Add("View/appearance/look:zoom", Said("designer_selection.zoom_in"), () => ZoomCode(CODE_ZOOM_STEP), "Ctrl+=", "zoom-in").IsVisible = () => InDawnCode || InDawnNotebook;
+        commands.Add("View/appearance/look:zoom", Said("designer_selection.zoom_out"), () => ZoomCode(1.0f / CODE_ZOOM_STEP), "Ctrl+-", "zoom-out").IsVisible = () => InDawnCode || InDawnNotebook;
+        commands.Add("View/appearance/look:zoom", Said("code.reset_zoom"), () => ZoomCode(0.0f), "Ctrl+0", "screen-normal").IsVisible = () => InDawnCode || InDawnNotebook;
 
         commands.Add("Go/symbols", Said("code.go_to_definition"), codeEditing.GoToDefinition, "F12", "target", UIKeyUse.BoundWhileTyping).IsVisible = inCode;
         commands.Add("Go/symbols", Said("code.find_all_references"), codeEditing.FindReferences, "Shift+F12", "references", UIKeyUse.BoundWhileTyping).IsVisible = inCode;
-        commands.Add("Go/symbols", Said("code.rename_symbol"), codeEditing.RenameSymbol, "F2", "edit", UIKeyUse.Shown).IsVisible = inCode;
+        commands.Add("Go/symbols", Said("code.rename_symbol"), () => { if (!NotebookShown) codeEditing.RenameSymbol(); }, "F2", "edit", UIKeyUse.Shown).IsVisible = inCode;
 
         // F8 and Shift+F8 go along what's wrong, VS Code's keys. F8 checked every HIDL file of the workspace, which is
         // Ctrl+F8 now, and somebody in a C# file who pressed F8 got told 0 files had been checked
@@ -434,20 +434,20 @@ internal sealed partial class DawnScene
         // its name in the properties
         commands.Bind(Key.F2, () =>
         {
-            if (compositor.Focus is CodeEditor)
+            if (compositor.Focus is CodeEditor focused && !NotebookShown && ReferenceEquals(focused, code))
                 codeEditing.RenameSymbol();
             else if (compositor.Focus == sideTree && Side == HexSide.Explorer)
                 RenameInExplorer();
             else if (RenameAgentCardByKey())
                 return;
-            else if (LayoutTools)
+            else if (InDawnDesigner)
                 RenameSelected();
         }, whileTyping: true);
 
         // A file of code is run with F5 (see RunOrPlay), and with control a function of it is called tick after tick
-        commands.Add("Run/run", Said("code.run_file"), running.RunCode, "F5", "play").IsVisible = () => !LayoutTools && !debugger.CanDebug(document.Path);
-        commands.Add("Run/run", Said("code.run_without_debugging"), RunWithoutDebugging, "Ctrl+F5", "play-circle").IsVisible = () => !LayoutTools && document.Path is { } path && !IsHidl(path);
-        commands.Add("Run/run", Said("code.run_behaviour"), running.OpenRunner, "Ctrl+F5", "pulse").IsVisible = () => !LayoutTools && (document.Path is not { } path || IsHidl(path));
+        commands.Add("Run/run", Said("code.run_file"), running.RunCode, "F5", "play").IsVisible = () => InDawn && !InDawnDesigner && !debugger.CanDebug(document.Path);
+        commands.Add("Run/run", Said("code.run_without_debugging"), RunWithoutDebugging, "Ctrl+F5", "play-circle").IsVisible = () => InDawn && !InDawnDesigner && document.Path is { } path && !IsHidl(path);
+        commands.Add("Run/run", Said("code.run_behaviour"), running.OpenRunner, "Ctrl+F5", "pulse").IsVisible = () => InDawn && !InDawnDesigner && (document.Path is not { } path || IsHidl(path));
         commands.Bind(Key.F5, RunWithoutDebugging, control: true, whileTyping: true);
 
         commands.Add("Run/check", Said("code.check_all_files"), CheckAllFiles, "Ctrl+F8", "check-all", UIKeyUse.BoundWhileTyping);

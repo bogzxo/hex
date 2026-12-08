@@ -12,10 +12,11 @@ let theme = {
     hover_color: vec(0.12, 0.35, 0.63, 0.09),
     selection_color: vec(0.22, 0.48, 0.80, 0.23),
     error_color: vec(0.66, 0.13, 0.20, 1),
-    warning_color: vec(0.47, 0.32, 0.055, 1),
+    warning_color: vec(0.62, 0.35, 0.0, 1),
     success_color: vec(0.08, 0.39, 0.24, 1),
     corner_radius: 6,
     popup_radius: 9,
+    card_radius: 8,
     row_height: 29,
     syntax: {
         name: vec(0.086, 0.122, 0.176, 1),

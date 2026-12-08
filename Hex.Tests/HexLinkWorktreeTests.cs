@@ -254,8 +254,8 @@ public sealed partial class HexLinkWorktreeTests : IDisposable
         var fence = HexLinkPublicationFence.ForRoot(shared);
         int notices = 0;
         var receiver = new HexLinkPublishTarget(async (id, stop) => await fence.EnterExclusive(HexLinkFenceKind.Publication, stop, recovery: id),
-            (wire, _) => Task.FromResult(HexLinkFiles.HashOf(HexLinkFiles.Resolve([folder], wire))),
-            async (edit, stop) => await HexLinkFiles.CompareAndReplace(HexLinkFiles.Resolve([folder], edit.Path),
+            (wire, _) => Task.FromResult(HexLinkFiles.HashOf(HexLinkWorkspaceFiles.Resolve([folder], wire))),
+            async (edit, stop) => await HexLinkFiles.CompareAndReplace(HexLinkWorkspaceFiles.Resolve([folder], edit.Path),
                 edit.Path, edit.Base, edit.Bytes, stop),
             (_, _, _) => { notices++; return Task.CompletedTask; },
             (id, pending) => { if (pending) fence.HoldRecovery(id, HexLinkFenceKind.Publication); else fence.ReleaseRecovery(id); });
@@ -448,7 +448,7 @@ public sealed partial class HexLinkWorktreeTests : IDisposable
         {
             var edit = Assert.Single(edits);
             Assert.Equal("work/src/Publication.cs", edit.Path);
-            File.WriteAllBytes(HexLinkFiles.Resolve([remote], edit.Path), edit.Bytes!);
+            File.WriteAllBytes(HexLinkWorkspaceFiles.Resolve([remote], edit.Path), edit.Bytes!);
             return Task.FromResult(new HexLinkPublishReceipt(publication, new string('a', 40), 1));
         }, (wire, _) =>
         {

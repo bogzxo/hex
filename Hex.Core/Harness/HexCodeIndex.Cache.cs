@@ -122,10 +122,10 @@ internal sealed partial class HexCodeIndex
             return;
 
         HexIndexSnapshot now = snapshot;
+        string writing = $"{cacheFile}.{Guid.NewGuid():N}.tmp";
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(cacheFile)!);
-            string writing = cacheFile + ".new";
             using (var writer = new BinaryWriter(File.Create(writing), Encoding.UTF8))
             {
                 writer.Write(CACHE_MAGIC);
@@ -157,6 +157,17 @@ internal sealed partial class HexCodeIndex
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             // Another Hex writing it at the same moment, or a full disk, it's only a cache
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(writing))
+                    File.Delete(writing);
+            }
+            catch (Exception)
+            {
+            }
         }
     }
 }

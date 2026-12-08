@@ -39,7 +39,7 @@ internal sealed partial class DawnScene
         {
             settings = original;
             foreach (HexDocument open in documents) open.Editor.TextScale = CODE_TEXT * settings.CodeZoom;
-            foreach (NotebookCellView cell in cellViews) cell.Editor.TextScale = CODE_TEXT * settings.CodeZoom;
+            notebooks?.SyncCellEditorsZoom(CODE_TEXT * settings.CodeZoom);
         });
     }
 }

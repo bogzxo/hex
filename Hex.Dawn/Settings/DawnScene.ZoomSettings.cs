@@ -3,9 +3,12 @@ namespace Hex.Dawn;
 internal sealed partial class DawnScene
 {
     private HexSettings? zoomSettingsPending;
-    private float zoomSettingsWait;
+    private long zoomSettingsDueAt;
     private long settingsRetryAt;
+    private int settingsRetryFailures;
     private const float ZOOM_SAVE_DELAY = 0.3f;
+    private const int MAX_SETTINGS_RETRIES = 8;
+    private const int MAX_RETRY_BACKOFF_SECONDS = 60;
 
     private void QueueZoomSettings()
     {
@@ -13,19 +16,31 @@ internal sealed partial class DawnScene
         if (zoomSettingsPending is not null && !ReferenceEquals(zoomSettingsPending, settings))
             FlushZoomSettings();
         zoomSettingsPending = settings;
-        zoomSettingsWait = ZOOM_SAVE_DELAY;
+        zoomSettingsDueAt = System.Environment.TickCount64 + (long)(ZOOM_SAVE_DELAY * 1000.0f);
         settingsRetryAt = 0;
+        settingsRetryFailures = 0;
+        Horizon.Engine.GameEngine.Instance?.WindowManager.RequestTickIn(ZOOM_SAVE_DELAY);
+    }
+
+    private void ClearPendingSettingsSave()
+    {
+        zoomSettingsPending = null;
+        zoomSettingsDueAt = 0;
+        settingsRetryAt = 0;
+        settingsRetryFailures = 0;
     }
 
     // The agent data folder as typed, taken up once the typing has paused: it's made (and written to) when it's taken up,
     // and the box commits as the typing goes
     private bool agentFolderPending;
-    private float agentFolderWait;
+    private long agentFolderDueAt;
+    private const float AGENT_FOLDER_DELAY = 1.5f;
 
     private void AgentFolderTyped()
     {
         agentFolderPending = true;
-        agentFolderWait = 1.5f;
+        agentFolderDueAt = System.Environment.TickCount64 + (long)(AGENT_FOLDER_DELAY * 1000.0f);
+        Horizon.Engine.GameEngine.Instance?.WindowManager.RequestTickIn(AGENT_FOLDER_DELAY);
     }
 
     private void FlushAgentFolder()
@@ -33,31 +48,47 @@ internal sealed partial class DawnScene
         if (!agentFolderPending)
             return;
         agentFolderPending = false;
+        agentFolderDueAt = 0;
         Hex.Core.HexData.UseAgentFolder(settings.AgentDataFolder);
     }
 
     private void UpdateZoomSettings(float dt)
     {
-        if (agentFolderPending && (agentFolderWait -= dt) <= 0)
-            FlushAgentFolder();
+        long now = System.Environment.TickCount64;
+        if (agentFolderPending)
+        {
+            long agentRemainingMs = agentFolderDueAt - now;
+            if (agentRemainingMs <= 0)
+                FlushAgentFolder();
+            else
+                Horizon.Engine.GameEngine.Instance?.WindowManager.RequestTickIn(agentRemainingMs / 1000.0);
+        }
         CompleteSettingsWrite(wait: false, report: true);
         if (zoomSettingsPending is null || settingsWrite is not null)
             return;
 
-        long retryIn = settingsRetryAt - System.Environment.TickCount64;
+        long retryIn = settingsRetryAt - now;
         if (retryIn > 0)
         {
             Horizon.Engine.GameEngine.Instance?.WindowManager.RequestTickIn(retryIn / 1000.0);
             return;
         }
 
-        // Counted down by frames, and the engine may be asleep while nothing else moves.
         // Hold off composing/reading settings.hor while the pointer is held down on a slider drag.
-        Horizon.Engine.GameEngine.Instance?.WindowManager.RequestFrames();
         if (compositor?.Pointer.Down == true)
-            zoomSettingsWait = MathF.Max(zoomSettingsWait, 0.05f);
-        else if ((zoomSettingsWait -= dt) <= 0)
+        {
+            long holdUntil = now + 50;
+            if (zoomSettingsDueAt < holdUntil)
+                zoomSettingsDueAt = holdUntil;
+            Horizon.Engine.GameEngine.Instance?.WindowManager.RequestTickIn(0.05);
+            return;
+        }
+
+        long remainingMs = zoomSettingsDueAt - now;
+        if (remainingMs <= 0)
             WriteSettings(report: true, background: true);
+        else
+            Horizon.Engine.GameEngine.Instance?.WindowManager.RequestTickIn(remainingMs / 1000.0);
     }
 
     // One write is on the pool at a time. Changes made while it is there share the pending slot and are composed together
@@ -111,6 +142,7 @@ internal sealed partial class DawnScene
         if (problem is null)
         {
             settingsWriteWarned = false;
+            settingsRetryFailures = 0;
             if (text is not null && ReferenceEquals(target, settings) && settingsWatched is { } watched)
             {
                 settingsKnown = text;
@@ -123,13 +155,15 @@ internal sealed partial class DawnScene
         if (zoomSettingsPending is not null)
             return;
 
-        // Keep the in-memory choice and retry it later. A new change can take the pending slot immediately.
-        if (ReferenceEquals(target, settings))
+        // Keep the in-memory choice and retry with exponential backoff up to a cap. A new change restarts retries.
+        settingsRetryFailures++;
+        if (ReferenceEquals(target, settings) && settingsRetryFailures <= MAX_SETTINGS_RETRIES)
         {
+            int delaySeconds = Math.Min(MAX_RETRY_BACKOFF_SECONDS, 1 << Math.Min(settingsRetryFailures - 1, 6));
             zoomSettingsPending = target;
-            zoomSettingsWait = 0;
-            settingsRetryAt = System.Environment.TickCount64 + 1000;
-            Horizon.Engine.GameEngine.Instance?.WindowManager.RequestTickIn(1.0);
+            zoomSettingsDueAt = 0;
+            settingsRetryAt = System.Environment.TickCount64 + delaySeconds * 1000L;
+            Horizon.Engine.GameEngine.Instance?.WindowManager.RequestTickIn(delaySeconds);
         }
 
         if (settingsWriteWarned)
@@ -139,29 +173,5 @@ internal sealed partial class DawnScene
             Notify(problem, error: true);
         else
             HexLogLine(problem);
-    }
-
-    protected override void DisposeOther()
-    {
-        // Scene disposal runs after updates have stopped, including close before the debounce expires.
-        FlushZoomSettings(report: false);
-        settings?.RetryWorkspaceWrites(force: true);
-        FlushAgentFolder();
-        explorer?.FlushKept();
-        // The chats as they are at the last, what moved since the last few seconds' write
-        KeepChats();
-        // Written on a thread of their own, waited for so the last of them is on the disk before Hex goes
-        chatsKept?.Flush();
-        debugger?.DetachOnClose();
-        extensions?.StopWatching();
-        DisposeMacNative();
-        DisposeWindowsNative();
-        DisposeAppearance();
-        DisposeModuleContributions();
-        StopRemote();
-        _ = linkPortMapping?.SetPort(0);
-        // The llama-server Hex started goes with it, its memory and the card let go
-        ShutDownLlamaServer();
-        base.DisposeOther();
     }
 }

@@ -89,11 +89,22 @@ internal sealed record PhotoLaunch(string Picture, bool Explicit, bool Window, s
         }
     }
 
-    /// <summary>The photo process's pipe, its own and never Dawn's. HEX_PHOTOS_PIPE names another, for tests.</summary>
+    private static string BuildPipeSuffix { get; } =
+#if DEBUG
+        "-debug";
+#else
+        typeof(PhotoLaunch).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
+            .OfType<System.Reflection.AssemblyMetadataAttribute>()
+            .Any(meta => meta.Key == "Channel" && meta.Value == "dev")
+            ? "-dev"
+            : string.Empty;
+#endif
+
+    /// <summary>The photo process's pipe, its own and never Dawn's, scoped by build channel so Debug/Dev runs beside Release. HEX_PHOTOS_PIPE names another, for tests.</summary>
     public static string Pipe =>
         System.Environment.GetEnvironmentVariable("HEX_PHOTOS_PIPE") is { Length: > 0 } named
             ? named
-            : "horizon-hex-photos-" + System.Environment.UserName.ToLowerInvariant();
+            : "horizon-hex-photos-" + System.Environment.UserName.ToLowerInvariant() + BuildPipeSuffix;
 
     /// <summary>What a start with nothing to show says, to bring the window up.</summary>
     public const string SHOW = "show";

@@ -72,28 +72,44 @@ internal sealed partial class DawnScene
             return;
         }
 
-        StartSpellingCheck(editor, prior, first, last, mode == SpellingMode.Markdown ? text.Text : null);
+        StartSpellingCheck(editor, prior, first, last);
     }
 
-    private void StartSpellingCheck(CodeEditor editor, SpellingTarget prior, int first, int last, string? markdown)
+    private void StartSpellingCheck(CodeEditor editor, SpellingTarget prior, int first, int last)
     {
         ISpellChecker checker = spellChecker!;
-        SpellingLine[] snapshot = markdown is null ? SpellingLines(prior) : [];
+        string[]? markdownLines = null;
+        SpellingLine[] snapshot = [];
+        if (prior.Mode == SpellingMode.Markdown)
+        {
+            UITextDocument doc = editor.Document;
+            int count = Math.Min(last + 1, doc.LineCount);
+            markdownLines = new string[count];
+            for (int i = 0; i < count; i++)
+                markdownLines[i] = doc.LineAt(i);
+        }
+        else
+        {
+            snapshot = SpellingLines(prior);
+        }
+
         var work = new CancellationTokenSource();
         spellingWork = work;
         CancellationToken cancel = work.Token;
         InBackground(Said("spelling.checking"), () =>
         {
-            var lines = markdown is null
+            var lines = markdownLines is null
                 ? snapshot.Select(line => line with { Text = HexSpelling.Mask(line.Text, inlineCode: true) }).ToArray()
-                : HexSpelling.MarkdownLines(markdown, first, last, cancel).ToArray();
+                : HexSpelling.MarkdownLines(cancel.IsCancellationRequested ? string.Empty : string.Join('\n', markdownLines), first, last, cancel).ToArray();
             return checker.Check(prior.Language, lines, cancel);
         }, result =>
         {
+            bool current = ReferenceEquals(spellingWork, work);
+            if (current)
+                spellingWork = null;
             work.Dispose();
-            if (!ReferenceEquals(spellingWork, work))
+            if (!current)
                 return;
-            spellingWork = null;
             if (spellingTarget != prior || editor.Document.Version != prior.Version)
                 return;
             spellingResult = result;
@@ -140,8 +156,18 @@ internal sealed partial class DawnScene
     {
         if (spellingTarget is { } old)
             old.Editor.SetSpellingMarks(-1, []);
-        spellingWork?.Cancel();
+        CancellationTokenSource? priorWork = spellingWork;
         spellingWork = null;
+        if (priorWork is not null)
+        {
+            try
+            {
+                priorWork.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
         spellingResult = null;
         spellingTarget = target;
         spellingAfter = Environment.TickCount64 + 250;

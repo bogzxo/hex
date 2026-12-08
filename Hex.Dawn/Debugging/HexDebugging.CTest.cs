@@ -44,7 +44,7 @@ internal sealed partial class HexDebugging
         debuggedProject = root;
         restart = () => DebugCTest(root, build, configuration, testName, started, finished);
         context.Panels.ShowOutput();
-        context.Panels.ShowSide(HexSide.Debug);
+        context.Panels.RefreshSide(HexSide.Debug);
         var breakpointsNow = BreakpointsNow();
         _ = Task.Run(async () =>
         {

@@ -121,22 +121,77 @@ internal sealed partial class HexCodeEditing
     /// <summary>Ctrl+H, the bar with its replace row.</summary>
     internal void ReplaceInFile() => OpenFindBar(replacing: true);
 
+    private Panel? NotebookPanel => layout.Parts.TryGetValue("notebook_view", out UIComponent? part) && part is Panel panel ? panel : null;
+    private bool NotebookActive => document.View == HexView.Notebook && NotebookPanel is { Visible: true };
+
+    private bool IsNotebookCellEditor(CodeEditor editor)
+    {
+        if (NotebookPanel is not { Visible: true } notebook || ReferenceEquals(editor, code))
+            return false;
+
+        for (UIComponent? at = editor; at is not null; at = at.Parent)
+        {
+            if (ReferenceEquals(at, notebook))
+                return true;
+        }
+        return false;
+    }
+
+    private CodeEditor? ActiveNotebookEditor()
+    {
+        if (!NotebookActive)
+            return null;
+        if (compositor.Focus is CodeEditor focused && IsNotebookCellEditor(focused))
+            return focused;
+        if (findEditor is not null && IsNotebookCellEditor(findEditor) && findEditor.VisibleInHierarchy)
+            return findEditor;
+        return null;
+    }
+
+    private CodeEditor? ActiveFindTarget() =>
+        NotebookActive ? ActiveNotebookEditor() : codeScroll.Visible ? code : null;
+
+    private void EnsureFindBarHost(Panel host)
+    {
+        if (ReferenceEquals(findBar.Parent, host))
+            return;
+        findBar.Parent?.Remove(findBar);
+        host.Add(findBar);
+    }
+
     private void OpenFindBar(bool replacing)
     {
-        if (document.View != HexView.Code && !document.IsText)
-            window.SwitchView(HexView.Code);
+        CodeEditor? target;
+        if (NotebookActive)
+        {
+            target = ActiveNotebookEditor();
+            if (target is null)
+            {
+                if (FindBarOpen)
+                    CloseFindBar();
+                return;
+            }
+            EnsureFindBarHost(NotebookPanel!);
+        }
+        else
+        {
+            if (document.View != HexView.Code && !document.IsText)
+                window.SwitchView(HexView.Code);
+            EnsureFindBarHost(codeScroll);
+            target = code;
+        }
 
         // What's selected is looked for, unless it's a match of what's looked for already (Ctrl+H with the bar up), and
         // as itself when the bar is on regexes
-        UITextDocument text = code.Document;
-        bool onAMatch = FindBarOpen && lastFind.Length > 0 && code.FoundIndex >= 0;
+        UITextDocument text = target.Document;
+        bool onAMatch = FindBarOpen && lastFind.Length > 0 && target.FoundIndex >= 0;
         if (text.HasSelection && text.SelectionStart.Line == text.SelectionEnd.Line && !onAMatch)
             lastFind = findOptions.Regex ? System.Text.RegularExpressions.Regex.Escape(text.SelectedText) : text.SelectedText;
 
         findStart = text.SelectionStart;
         findBar.Visible = true;
+        findEditor = target;
         PlaceFindBar();
-        findEditor = code;
         ShowReplace(replacing);
         findBox.Text = lastFind;
         findBox.Focus();
@@ -156,9 +211,15 @@ internal sealed partial class HexCodeEditing
     {
         findBar.Visible = false;
         ReserveFindSpace(0);
+        if (findEditor is not null)
+            findEditor.FindQuery = string.Empty;
         code.FindQuery = string.Empty;
-        if (codeScroll.Visible)
-            code.Focus();
+        CodeEditor? returnFocus = findEditor is not null && IsNotebookCellEditor(findEditor) && findEditor.VisibleInHierarchy
+            ? findEditor
+            : (codeScroll.Visible ? code : null);
+        findEditor = null;
+        EnsureFindBarHost(codeScroll);
+        returnFocus?.Focus();
     }
 
     // Escape puts the bar away from its boxes, or from the code when nothing else there wants it (the list of what can be
@@ -168,7 +229,8 @@ internal sealed partial class HexCodeEditing
         if (!FindBarOpen)
             return;
 
-        if (compositor.Focus == findBox || compositor.Focus == replaceBox || (compositor.Focus == code && !code.CompletionOpen))
+        CodeEditor target = findEditor ?? code;
+        if (compositor.Focus == findBox || compositor.Focus == replaceBox || (compositor.Focus == target && !target.CompletionOpen))
             CloseFindBar();
     }
 
@@ -187,67 +249,81 @@ internal sealed partial class HexCodeEditing
     // What's looked for handed to the code, every match lit, and the first from where the bar was opened selected
     private void ApplyFind(bool grow)
     {
-        code.FindQuery = lastFind;
-        code.FindOptions = findOptions;
+        CodeEditor? target = ActiveFindTarget() ?? (NotebookActive ? null : code);
+        if (target is null)
+            return;
+
+        target.FindQuery = lastFind;
+        target.FindOptions = findOptions;
         findCase.Selected = findOptions.MatchCase;
         findWord.Selected = findOptions.WholeWord;
         findRegex.Selected = findOptions.Regex;
 
         if (grow && lastFind.Length > 0)
-            code.FindFrom(findStart);
+            target.FindFrom(findStart);
         UpdateFindCount();
     }
 
     /// <summary>F3, enter in the bar, the next match or the one before. The bar opened if it wasn't.</summary>
     internal void FindAgain(bool forward)
     {
+        if (NotebookActive && ActiveNotebookEditor() is null)
+            return;
+
         if (lastFind.Length == 0)
         {
             FindInFile();
             return;
         }
 
-        code.FindQuery = lastFind;
-        code.FindOptions = findOptions;
+        CodeEditor? target = ActiveFindTarget() ?? (NotebookActive ? null : code);
+        if (target is null)
+            return;
+
+        target.FindQuery = lastFind;
+        target.FindOptions = findOptions;
         FindStep(forward);
     }
 
     internal void FindStep(bool forward)
     {
-        if (lastFind.Length == 0)
+        CodeEditor? target = ActiveFindTarget();
+        if (lastFind.Length == 0 || target is null)
             return;
 
-        if (!code.FindNext(forward))
+        if (!target.FindNext(forward))
         {
-            context.Notices.Say(code.FindError is { } bad
+            context.Notices.Say(target.FindError is { } bad
                 ? context.Strings.Said("code_findbar.bad_regex", ("query", lastFind), ("error", bad.ToString()))
                 : context.Strings.Said("code_findbar.not_found", ("query", lastFind), ("file", document.Name)), error: true);
         }
-        else if (code.Document.HasSelection && code.Document.SelectionStart.Line == code.Document.SelectionEnd.Line)
+        else if (target.Document.HasSelection && target.Document.SelectionStart.Line == target.Document.SelectionEnd.Line)
         {
-            code.TriggerMatchPulse(code.Document.SelectionStart.Line, code.Document.SelectionStart.Column, code.Document.SelectionEnd.Column);
+            target.TriggerMatchPulse(target.Document.SelectionStart.Line, target.Document.SelectionStart.Column, target.Document.SelectionEnd.Column);
         }
 
-        findStart = code.Document.SelectionStart;
+        findStart = target.Document.SelectionStart;
         UpdateFindCount();
     }
 
     internal void ReplaceOne()
     {
-        if (lastFind.Length == 0 || code.ReadOnly)
+        CodeEditor? target = ActiveFindTarget();
+        if (lastFind.Length == 0 || target is null || target.ReadOnly)
             return;
 
-        code.ReplaceNext(replaceBox.Text);
-        findStart = code.Document.SelectionStart;
+        target.ReplaceNext(replaceBox.Text);
+        findStart = target.Document.SelectionStart;
         UpdateFindCount();
     }
 
     internal void ReplaceEvery()
     {
-        if (lastFind.Length == 0)
+        CodeEditor? target = ActiveFindTarget();
+        if (lastFind.Length == 0 || target is null || target.ReadOnly)
             return;
 
-        int count = code.ReplaceAll(replaceBox.Text);
+        int count = target.ReplaceAll(replaceBox.Text);
         context.Notices.Say(count > 0
             ? context.Strings.Said("code_findbar.replaced", ("count", count.ToString()), ("query", lastFind))
             : context.Strings.Said("code_findbar.not_found", ("query", lastFind), ("file", document.Name)), error: count == 0);
@@ -261,18 +337,21 @@ internal sealed partial class HexCodeEditing
             return;
 
         // A file with no code on screen (the designer, a table) has nothing to find in
-        if (!codeScroll.Visible)
+        CodeEditor? target = ActiveFindTarget();
+        if (target is null)
         {
             CloseFindBar();
             return;
         }
 
-        // Another file came to the front, the bar looks in that one now and the last one stops being lit
-        if (findEditor != code)
+        EnsureFindBarHost(IsNotebookCellEditor(target) ? NotebookPanel! : codeScroll);
+
+        // Another file or cell came to the front, the bar looks in that one now and the last one stops being lit
+        if (findEditor != target)
         {
             if (findEditor is not null)
                 findEditor.FindQuery = string.Empty;
-            findEditor = code;
+            findEditor = target;
             ApplyFind(grow: false);
         }
 
@@ -289,6 +368,26 @@ internal sealed partial class HexCodeEditing
     /// </summary>
     private void PlaceFindBar()
     {
+        CodeEditor target = findEditor ?? ActiveFindTarget() ?? code;
+        if (IsNotebookCellEditor(target) && NotebookPanel is { } notebookPanel)
+        {
+            if (notebookPanel.Bounds.Width <= 0)
+                return;
+
+            float availableNotebook = MathF.Max(28, notebookPanel.Bounds.Width - FIND_BAR_GAP * 2 - 12);
+            bool compactNotebook = availableNotebook < FindBarLine.WideWidth;
+            findLine.AvailableWidth = replaceLine.AvailableWidth = availableNotebook;
+            findBox.Size = new Vector2(compactNotebook ? MathF.Min(220, MathF.Max(28, availableNotebook - 56)) : 220, 26);
+            replaceBox.Size = new Vector2(compactNotebook ? MathF.Min(220, MathF.Max(28, availableNotebook - 88)) : 220, 26);
+            float nbOptionButtons = findCase.Size.X + findWord.Size.X + findRegex.Size.X + findPrevious.Size.X + findNext.Size.X + 10;
+            findCount.Size = new Vector2(MathF.Min(availableNotebook, Math.Clamp(availableNotebook - nbOptionButtons, 64, 84)), 26);
+            var nbPos = new Vector2(-18.0f, -40.0f);
+            if (MathF.Abs(findBar.Position.X - nbPos.X) > 0.5f || MathF.Abs(findBar.Position.Y - nbPos.Y) > 0.5f)
+                findBar.Position = nbPos;
+            ReserveFindSpace(0);
+            return;
+        }
+
         if (codeScroll.Bounds.Width <= 0 || code.CodeBounds.Width <= 0)
             return;
         float right = code.CodeBounds.Max.X - FIND_BAR_GAP;
@@ -306,8 +405,8 @@ internal sealed partial class HexCodeEditing
         float optionButtons = findCase.Size.X + findWord.Size.X + findRegex.Size.X + findPrevious.Size.X + findNext.Size.X + 10;
         findCount.Size = new Vector2(MathF.Min(available, Math.Clamp(available - optionButtons, 64, 84)), 26);
         float x = right - codeScroll.Bounds.Max.X;
-        if (MathF.Abs(findBar.Position.X - x) > 0.5f)
-            findBar.Position = findBar.Position with { X = x };
+        if (MathF.Abs(findBar.Position.X - x) > 0.5f || MathF.Abs(findBar.Position.Y - (-8.0f)) > 0.5f)
+            findBar.Position = new Vector2(x, -8.0f);
         ReserveFindSpace(compact && FindBarOpen ? findBar.DesiredSize.Y + 16 : 0);
     }
 
@@ -403,9 +502,13 @@ internal sealed partial class HexCodeEditing
 
     private void UpdateFindCount()
     {
-        bool error = code.FindError is not null && findOptions.Regex;
-        int count = lastFind.Length == 0 ? -1 : code.FoundCount;
-        int index = count > 0 ? code.FoundIndex : -1;
+        CodeEditor? target = findEditor ?? ActiveFindTarget();
+        if (target is null)
+            return;
+
+        bool error = target.FindError is not null && findOptions.Regex;
+        int count = lastFind.Length == 0 ? -1 : target.FoundCount;
+        int index = count > 0 ? target.FoundIndex : -1;
         if (findCountShown == (index, count, error))
             return;
 

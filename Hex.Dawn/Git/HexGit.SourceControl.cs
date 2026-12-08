@@ -105,8 +105,11 @@ internal sealed partial class HexGit
         var conflicts = new List<(string Path, GitFileState State)>();
         var staged = new List<(string Path, GitFileState State)>();
         var changes = new List<(string Path, GitFileState State)>();
-        foreach (var (path, state) in status.Files.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase))
+        bool anyConflicted = false;
+        foreach (var (path, state) in status.Files)
         {
+            if (state.Change == GitChange.Conflicted)
+                anyConflicted = true;
             if (!Listed(path, state))
                 continue;
             if (state.Change == GitChange.Conflicted)
@@ -117,9 +120,13 @@ internal sealed partial class HexGit
                 if (state.Unstaged) changes.Add((path, state));
             }
         }
+        static int ComparePaths((string Path, GitFileState State) a, (string Path, GitFileState State) b) => string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase);
+        conflicts.Sort(ComparePaths);
+        staged.Sort(ComparePaths);
+        changes.Sort(ComparePaths);
 
         // A merge going on says so above Commit, which finishes it once the conflicts are settled
-        if (repository.Operation != GitOperation.None && !status.Files.Values.Any(state => state.Change == GitChange.Conflicted))
+        if (repository.Operation != GitOperation.None && !anyConflicted)
         {
             string label = ContinueLabel(repository.Operation);
             items.Add(new UITreeItem(label, "debug-continue")
@@ -173,9 +180,16 @@ internal sealed partial class HexGit
             items.Add(Section(repository, context.Strings.Said("git.changes"), changes, SectionKind.Changes));
 
         // Narrowed down to nothing it says so, rather than three empty sections nobody can tell from a side still reading
-        if (changesFilter.Length > 0 && !conflicts.Concat(staged).Concat(changes).Any(file => Shown(repository, file.Path, file.State)))
+        if (changesFilter.Length > 0 && !AnyShown(repository, conflicts) && !AnyShown(repository, staged) && !AnyShown(repository, changes))
             items.Add(Note(context.Strings.Said("git.no_changes_match", ("filter", changesFilter))));
         return count;
+    }
+
+    private bool AnyShown(Repository repository, List<(string Path, GitFileState State)> files)
+    {
+        for (int i = 0; i < files.Count; i++)
+            if (Shown(repository, files[i].Path, files[i].State)) return true;
+        return false;
     }
 
     // Whether a file of a repository's status has a row, not when it's ignored, nor when it's a repository nobody added
@@ -197,10 +211,12 @@ internal sealed partial class HexGit
     private UITreeItem Section(Repository repository, string title, List<(string Path, GitFileState State)> files, SectionKind kind)
     {
         bool stagedSide = kind == SectionKind.Staged;
-        string[] paths = [.. files.Select(file => file.Path)];
+        var paths = new string[files.Count];
+        for (int i = 0; i < files.Count; i++)
+            paths[i] = files[i].Path;
 
         // What the filter lets through, with how many of how many on the section. Its buttons are still for all of them
-        List<(string Path, GitFileState State)> shown = changesFilter.Length == 0 ? files : [.. files.Where(file => Shown(repository, file.Path, file.State))];
+        List<(string Path, GitFileState State)> shown = changesFilter.Length == 0 ? files : FilterShown(repository, files);
         string id = SideId(repository, kind.ToString());
         var section = new UITreeItem(title, stagedSide ? "pass" : "diff")
         {
@@ -243,6 +259,14 @@ internal sealed partial class HexGit
         }
 
         return section;
+    }
+
+    private List<(string Path, GitFileState State)> FilterShown(Repository repository, List<(string Path, GitFileState State)> files)
+    {
+        var shown = new List<(string Path, GitFileState State)>(files.Count);
+        for (int i = 0; i < files.Count; i++)
+            if (Shown(repository, files[i].Path, files[i].State)) shown.Add(files[i]);
+        return shown;
     }
 
     // Whether the filter over the side lets a file of a repository through
@@ -347,12 +371,18 @@ internal sealed partial class HexGit
     {
         // A submodule or a repository nobody added isn't thrown away with the files, a whole clone in the trash for Discard
         // All was never what anybody meant
-        paths = [.. paths.Where(path => repository.Status?.StateOf(path).IsRepository != true)];
-        if (paths.Length == 0)
-            return;
-
-        string[] fresh = [.. paths.Where(path => repository.Status?.StateOf(path).Change == GitChange.Untracked)];
-        AskDiscard(repository, paths, fresh);
+        var filtered = new List<string>(paths.Length);
+        var fresh = new List<string>();
+        GitStatus? status = repository.Status;
+        for (int i = 0; i < paths.Length; i++)
+        {
+            GitFileState state = status?.StateOf(paths[i]) ?? default;
+            if (state.IsRepository) continue;
+            filtered.Add(paths[i]);
+            if (state.Change == GitChange.Untracked) fresh.Add(paths[i]);
+        }
+        if (filtered.Count > 0)
+            AskDiscard(repository, filtered.ToArray(), fresh.Count == 0 ? [] : fresh.ToArray());
     }
 
     private void FileMenu(Repository repository, string path, GitFileState state, bool stagedSide)
@@ -428,7 +458,9 @@ internal sealed partial class HexGit
         if (repository?.Status is not { } status)
             return;
 
-        string[] paths = [.. status.Files.Where(pair => pair.Value.Change != GitChange.Ignored && (stage ? pair.Value.Unstaged || pair.Value.Change == GitChange.Conflicted : pair.Value.Staged)).Select(pair => pair.Key)];
+        string[] paths = CollectPaths(status, stage
+            ? static state => state.Change != GitChange.Ignored && (state.Unstaged || state.Change == GitChange.Conflicted)
+            : static state => state.Change != GitChange.Ignored && state.Staged);
         if (paths.Length > 0)
             StageFiles(repository, paths, stage);
     }
@@ -439,9 +471,17 @@ internal sealed partial class HexGit
         if (repository?.Status is not { } status)
             return;
 
-        string[] paths = [.. status.Files.Where(pair => pair.Value.Unstaged && pair.Value.Change is not GitChange.Ignored and not GitChange.Conflicted).Select(pair => pair.Key)];
+        string[] paths = CollectPaths(status, static state => state.Unstaged && state.Change is not GitChange.Ignored and not GitChange.Conflicted);
         if (paths.Length > 0)
             DiscardAll(repository, paths);
+    }
+
+    private static string[] CollectPaths(GitStatus status, Func<GitFileState, bool> include)
+    {
+        var paths = new List<string>();
+        foreach (var (path, state) in status.Files)
+            if (include(state)) paths.Add(path);
+        return paths.ToArray();
     }
 
     /// <summary>
@@ -457,7 +497,7 @@ internal sealed partial class HexGit
             if (answer != yes)
                 return;
 
-            string[] known = [.. paths.Except(fresh)];
+            string[] known = fresh.Length == 0 ? paths : KnownPaths(paths, fresh);
             Run(repository, "git restore", () =>
             {
                 foreach (string path in fresh)
@@ -465,6 +505,15 @@ internal sealed partial class HexGit
                 return known.Length > 0 ? repository.Git.Discard(known) : null;
             }, then: () => Discarded?.Invoke(paths));
         });
+    }
+
+    private static string[] KnownPaths(string[] paths, string[] fresh)
+    {
+        var freshSet = new HashSet<string>(fresh, PlatformPaths.Comparer);
+        var list = new List<string>(paths.Length);
+        for (int i = 0; i < paths.Length; i++)
+            if (!freshSet.Contains(paths[i])) list.Add(paths[i]);
+        return list.ToArray();
     }
 
     // The card of the last thing of git's that went wrong, taken down by the next one that goes right or wrong, so cards
@@ -501,7 +550,7 @@ internal sealed partial class HexGit
                 return;
             }
 
-            string first = failed.Split('\n')[0].Trim();
+            string first = FirstLine(failed);
             FailureCard(context.Strings.Said("git.failed", ("doing", doing), ("why", first)), error: true,
                 (context.Strings.Said("git.details"), () => context.Windows.ShowText(doing, $"```\n{failed}\n```\n")));
         }, quiet: true);

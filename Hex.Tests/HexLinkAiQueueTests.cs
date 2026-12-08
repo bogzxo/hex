@@ -1,5 +1,6 @@
 using Hex.Core;
 using Hex.Dawn;
+using Hex.Module.Link;
 
 using static Hex.Tests.HexLinkTestKit;
 
@@ -64,9 +65,9 @@ public sealed class HexLinkAiQueueTests
     [Fact]
     public void Every_switch_of_the_pairing_dialog_is_in_what_it_grants()
     {
-        Assert.Equal(HexLinkRights.Ports | HexLinkRights.Ai, DawnScene.LinkPairRights(false, false, false, false, true, true));
+        Assert.Equal(HexLinkRights.Ports | HexLinkRights.Ai, LinkController.LinkPairRights(false, false, false, false, true, true));
         Assert.Equal(HexLinkRights.View | HexLinkRights.Edit | HexLinkRights.Predict | HexLinkRights.Ai,
-            DawnScene.LinkPairRights(true, false, true, true, false, true));
-        Assert.Equal(HexLinkRights.None, DawnScene.LinkPairRights(false, false, false, false, false, false));
+            LinkController.LinkPairRights(true, false, true, true, false, true));
+        Assert.Equal(HexLinkRights.None, LinkController.LinkPairRights(false, false, false, false, false, false));
     }
 }

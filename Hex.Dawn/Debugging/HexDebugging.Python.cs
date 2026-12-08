@@ -1,4 +1,3 @@
-using Hex.Core.Notebooks;
 
 namespace Hex.Dawn;
 
@@ -31,7 +30,7 @@ internal sealed partial class HexDebugging
         file = Path.GetFullPath(file);
         string folder = run?.Folder ?? Path.GetDirectoryName(file)!;
         string root = context.Workspace.Roots.Where(root => PlatformPaths.IsUnder(folder, root)).OrderByDescending(root => root.Length).FirstOrDefault() ?? folder;
-        string interpreter = run?.Interpreter ?? PythonEnvironment.FindLocal(folder, root) ?? KernelSpecs.Pythons().FirstOrDefault() ?? adapter;
+        string interpreter = run?.Interpreter ?? PythonEnvironment.FindLocal(folder, root) ?? PythonDiscovery.FindPythons().FirstOrDefault() ?? adapter;
         CancelDebugBuild();
         var attempt = new CancellationTokenSource();
         debugBuild = attempt;
@@ -40,7 +39,7 @@ internal sealed partial class HexDebugging
         debuggedProject = file;
         restart = () => StartDebuggingPython(file, run);
         context.Panels.ShowOutput();
-        context.Panels.ShowSide(HexSide.Debug);
+        context.Panels.RefreshSide(HexSide.Debug);
         var breakpointsNow = BreakpointsNow();
         var tests = pythonTestDebugRun;
         _ = Task.Run(async () =>

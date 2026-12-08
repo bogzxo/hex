@@ -167,12 +167,12 @@ internal sealed partial class DawnScene
         test.Run(() =>
         {
             picked = Descendants(document.Module.Root).FirstOrDefault(component => component is Horizon.UI.Components.Button) ?? Descendants(document.Module.Root).FirstOrDefault();
-            designer.Select(picked);
+            designer!.Select(picked);
         });
         test.Wait();
         test.Check("properties: a component picked in the designer has its own rows in the panel", () =>
             picked is not null && properties.Shows == HexPropertiesShows.Component && inspectorScroll.Visible && !properties.Page.Visible
-            && properties.Filter.Visible && designer.editors.ContainsKey("size"));
+            && properties.Filter.Visible && designer!.Editors.ContainsKey("size"));
         float originalScale = compositor.Scale;
         test.Run(() => SetInterfaceSize(1.25f, remember: false));
         test.Settle(0.3f);
@@ -180,17 +180,17 @@ internal sealed partial class DawnScene
         test.Run(() => SetInterfaceSize(originalScale, remember: false));
         test.Wait();
         test.Run(() => properties.Filter.Text = "size");
-        test.Run(() => designer.FilterRows(properties.Filter.Text));
+        test.Run(() => designer!.FilterRows(properties.Filter.Text));
         test.Wait();
         test.Run(() => Shot("properties_component.png"));
         test.Settle(1.0f);
         test.Check("properties: the filter narrows the rows down to what's typed", () =>
-            Shown(designer.editors["size"]) && !Shown(designer.editors["name"]));
+            Shown(designer!.Editors["size"]) && !Shown(designer!.Editors["name"]));
         test.Run(() =>
         {
             properties.Filter.Text = string.Empty;
-            designer.FilterRows(string.Empty);
-            designer.Select(null);
+            designer!.FilterRows(string.Empty);
+            designer!.Select(null);
         });
         test.Wait();
         test.Check("properties: nothing picked in a saved layout and it's the layout file's properties", () =>

@@ -14,3 +14,4 @@ global using Hex.Core;
 global using Horizon.UI;
 global using Horizon.UI.Components;
 global using Horizon.UI.Scripting;
+global using Horizon.UI.Skinning;

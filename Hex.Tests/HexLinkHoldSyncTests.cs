@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json.Nodes;
 using Hex.Core;
+using Hex.Module.Link;
 using Hex.Core.Git;
 using Horizon.Core.Platform;
 
@@ -46,24 +47,24 @@ public sealed class HexLinkHoldSyncTests
             var store = new HexLinkHoldStore(second, Path.Combine(root, "sync"));
 
             // Nothing synced or held: nothing is shared, the callers fall back to the first folder
-            Assert.Empty(Hex.Dawn.DawnScene.LinkSharedFolders(workspace, _ => null, []));
-            Assert.Equal("FreshImageDemo", Hex.Dawn.DawnScene.LinkDefaultSyncFolder(workspace, [], []));
+            Assert.Empty(LinkController.LinkSharedFolders(workspace, _ => null, []));
+            Assert.Equal("FreshImageDemo", LinkController.LinkDefaultSyncFolder(workspace, [], []));
 
             // The second folder is synced: it is the shared one, and the sync's default
-            var synced = Hex.Dawn.DawnScene.LinkSharedFolders(workspace, _ => null, ["shared"]);
+            var synced = LinkController.LinkSharedFolders(workspace, _ => null, ["shared"]);
             Assert.Equal("Shared", Assert.Single(synced).Name);
-            Assert.Equal("Shared", Hex.Dawn.DawnScene.LinkDefaultSyncFolder(workspace, ["Shared"], synced));
-            Assert.Equal("Shared", Hex.Dawn.DawnScene.LinkDefaultSyncFolder(workspace, [], synced));
+            Assert.Equal("Shared", LinkController.LinkDefaultSyncFolder(workspace, ["Shared"], synced));
+            Assert.Equal("Shared", LinkController.LinkDefaultSyncFolder(workspace, [], synced));
 
             // A folder with a held file is shared too, so hold list covers it
             store.Hold("Shared/a.txt", Bytes("x"), HexLinkHoldBaseSource.Agreed);
-            var held = Hex.Dawn.DawnScene.LinkSharedFolders(workspace, folder => folder.Name == "Shared" ? store : null, []);
+            var held = LinkController.LinkSharedFolders(workspace, folder => folder.Name == "Shared" ? store : null, []);
             Assert.Equal("Shared", Assert.Single(held).Name);
 
             // Both: both are listed
-            Assert.Equal(2, Hex.Dawn.DawnScene.LinkSharedFolders(workspace, folder => folder.Name == "Shared" ? store : null, ["FreshImageDemo"]).Count);
+            Assert.Equal(2, LinkController.LinkSharedFolders(workspace, folder => folder.Name == "Shared" ? store : null, ["FreshImageDemo"]).Count);
         }
-        finally { try { Directory.Delete(root, true); } catch (IOException) { } }
+        finally { try { Directory.Delete(root, true); } catch (Exception error) when (error is IOException or UnauthorizedAccessException) { } }
     }
 
     [Fact]
@@ -539,7 +540,7 @@ public sealed class HexLinkHoldSyncTests
         HexLinkHoldStore holds = EnableHolds(pair.A);
         using var sync = new HexLinkSync(pair.PeerB, pair.A.Workspace.Folders[0], Path.Combine(pair.A.Root, "sync"))
         {
-            Holds = holds, Quiet = TimeSpan.FromSeconds(3),
+            Holds = holds, Quiet = TimeSpan.FromSeconds(15),
         };
         await Ready(sync);
         var service = new HexLinkHoldService(pair.A.Workspace.Folders[0], holds) { AgreedBasis = sync.HoldBasis };
@@ -567,7 +568,7 @@ public sealed class HexLinkHoldSyncTests
         var folder = pair.A.Workspace.Folders[0];
         using var sync = new HexLinkSync(pair.PeerB, folder, Path.Combine(pair.A.Root, "sync"))
         {
-            Holds = holds, Quiet = TimeSpan.FromSeconds(3),
+            Holds = holds, Quiet = TimeSpan.FromSeconds(15),
         };
         await Ready(sync);
         File.WriteAllBytes(Local(pair.A), [0, 3, 4, 255]);
@@ -594,6 +595,145 @@ public sealed class HexLinkHoldSyncTests
         Assert.Equal(resolved, File.ReadAllText(Local(pair.A)));
         Assert.Equal(resolved, File.ReadAllText(Local(pair.B)));
         Assert.Empty(sync.Conflicts);
+    }
+
+    [Fact]
+    public async Task PackBatcher_recovers_after_drain_exception_and_processes_new_items()
+    {
+        int calls = 0;
+        var secondDelivered = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var batcher = new HexLinkSync.PackBatcher<string>(batch =>
+        {
+            if (Interlocked.Increment(ref calls) == 1)
+                throw new InvalidOperationException("simulated drain failure");
+            secondDelivered.TrySetResult(string.Join(",", batch));
+            return Task.CompletedTask;
+        }, each => each.Length);
+
+        batcher.Add("first");
+        Assert.True(Eventually(() => Volatile.Read(ref calls) == 1, 5_000));
+
+        // After Drain throws, the batcher must not remain wedged with draining=true.
+        batcher.Add("second");
+        Assert.Equal("second", await secondDelivered.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public async Task ReadPacked_and_WritePacked_survive_when_first_caller_cancels()
+    {
+        using var a = new LinkServices(DeviceA);
+        using var b = new LinkServices(DeviceB);
+        using var linkA = new HexLink(a) { WatchEvery = TimeSpan.FromSeconds(30) };
+        using var linkB = new HexLink(b) { WatchEvery = TimeSpan.FromSeconds(30) };
+        var (endA, endB) = Pair();
+        var gatedB = new GateWriteStream(endB);
+        Task<HexLinkPeer> peerBTask = linkA.Add(new HexLinkConnection(endA, DeviceB, "memory", true, () => Edit, bulk: HexLinkBulkSupport.Raw));
+        Task<HexLinkPeer> peerATask = linkB.Add(new HexLinkConnection(gatedB, DeviceA, "memory", false, () => Edit, bulk: HexLinkBulkSupport.Raw));
+        HexLinkPeer peerB = await peerBTask.WaitAsync(TimeSpan.FromSeconds(15));
+        await peerATask.WaitAsync(TimeSpan.FromSeconds(15));
+
+        File.WriteAllText(Path.Combine(b.Work, "one.txt"), "first file\n");
+        File.WriteAllText(Path.Combine(b.Work, "two.txt"), "second file\n");
+        using var sync = new HexLinkSync(peerB, a.Workspace.Folders[0], Path.Combine(a.Root, "sync"));
+
+        using var readCancel0 = new CancellationTokenSource();
+        using var readCancel1 = new CancellationTokenSource();
+        var read0 = new HexLinkSync.PendingRead("work/one.txt", 11, readCancel0.Token, new(TaskCreationOptions.RunContinuationsAsynchronously));
+        var read1 = new HexLinkSync.PendingRead("work/two.txt", 12, readCancel1.Token, new(TaskCreationOptions.RunContinuationsAsynchronously));
+        Task readArrived = gatedB.Arm();
+        Task readBatch = sync.ReadPacked([read0, read1]);
+        await readArrived.WaitAsync(TimeSpan.FromSeconds(10));
+        readCancel0.Cancel();
+        gatedB.Release();
+        await readBatch.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read0.Answer.Task);
+        HexLinkFile readFile = await read1.Answer.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal("second file\n", Encoding.UTF8.GetString(readFile.Bytes));
+
+        using var writeCancel0 = new CancellationTokenSource();
+        using var writeCancel1 = new CancellationTokenSource();
+        byte[] writeBytes1 = Bytes("written two\n");
+        var write0 = new HexLinkSync.PendingWrite(new HexLinkFilePack.Entry("work/w1.txt", Bytes("written one\n")),
+            writeCancel0.Token, new(TaskCreationOptions.RunContinuationsAsynchronously));
+        var write1 = new HexLinkSync.PendingWrite(new HexLinkFilePack.Entry("work/w2.txt", writeBytes1),
+            writeCancel1.Token, new(TaskCreationOptions.RunContinuationsAsynchronously));
+        Task writeArrived = gatedB.Arm();
+        Task writeBatch = sync.WritePacked([write0, write1]);
+        await writeArrived.WaitAsync(TimeSpan.FromSeconds(10));
+        writeCancel0.Cancel();
+        gatedB.Release();
+        await writeBatch.WaitAsync(TimeSpan.FromSeconds(10));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => write0.Answer.Task);
+        Assert.Equal(HexLinkFiles.Hash(writeBytes1), await write1.Answer.Task.WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal("written two\n", File.ReadAllText(Path.Combine(b.Work, "w2.txt")));
+    }
+
+    [Fact]
+    public async Task Stop_during_active_work_drains_cleanly_without_hanging()
+    {
+        using var pair = await LinkedPair.Up(Edit, Edit);
+        using var sync = Sync(pair.A, pair.PeerB);
+        await Ready(sync);
+        for (int i = 0; i < 40; i++)
+            File.WriteAllText(Path.Combine(pair.A.Work, $"drain-{i}.txt"), $"content {i}");
+        await Until(() => sync.State == HexLinkSyncState.Syncing || sync.Sent > 0, sync);
+
+        sync.Stop();
+        await sync.DrainStoppedEngine(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal(HexLinkSyncState.Off, sync.State);
+    }
+
+    private sealed class GateWriteStream(Stream inner) : Stream
+    {
+        private TaskCompletionSource? gate, paused, arrived;
+
+        public Task Arm()
+        {
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pause = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            arrived = ready;
+            Volatile.Write(ref paused, pause);
+            Volatile.Write(ref gate, pause);
+            return ready.Task;
+        }
+
+        public void Release() => Interlocked.Exchange(ref paused, null)?.TrySetResult();
+
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => inner.CanSeek;
+        public override bool CanWrite => inner.CanWrite;
+        public override long Length => inner.Length;
+        public override long Position { get => inner.Position; set => inner.Position = value; }
+        public override void Flush() => inner.Flush();
+        public override Task FlushAsync(CancellationToken cancellationToken) => inner.FlushAsync(cancellationToken);
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) => inner.ReadAsync(buffer, cancellationToken);
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) => inner.ReadAsync(buffer, offset, count, cancellationToken);
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+        public override void SetLength(long value) => inner.SetLength(value);
+        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Interlocked.Exchange(ref gate, null) is { } pause)
+            {
+                arrived?.TrySetResult();
+                await pause.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            await inner.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+        }
+
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                inner.Dispose();
+            base.Dispose(disposing);
+        }
     }
 
     private static HexLinkHoldStore EnableHolds(LinkServices services) =>

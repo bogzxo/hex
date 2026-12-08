@@ -48,8 +48,8 @@ three independent agents. Tool traffic stays on stdout and bridge diagnostics st
 
 Hex without any of its agents is **No AI**, under Editor, Run and debug in the settings, or `--no-ai` for the one run.
 It takes Agentic, the Agents view and its robot, the Agents menu and its keys, the chats kept with a workspace, the
-agents' row of the welcome page and the extensions that are agent systems (Claude Code, Codex, Antigravity, whose files
-say who their agent is with `hex.agent`) out of Hex altogether. None of it is made as the editor starts rather than
+agents' row of the welcome page and the extensions that are agent systems (Claude Code, Codex, Antigravity and Local, whose files
+say who their agent is with `hex.agent`; see [extensions.md](extensions.md)) out of Hex altogether. None of it is made as the editor starts rather than
 made and hidden, so there's nothing of it to start up or to tick, and a workspace left in Agentic opens in Dawn. The
 switch is read as Hex starts, so changing it puts up a card with a restart on it.
 
@@ -71,22 +71,36 @@ chat, a step in. Click a row to open it, use its cross to close it (along with t
 it to stop it, copy what it said last, or open the chat that started it. The list's head folds it away and counts the
 chats that are working. While any are working, the activity bar's robot breathes, and its tooltip says how many.
 
-Any working agent can be told more. Send stays beside Stop. Claude Code takes what you send on its stdin, a faded
-bubble marked queued until it takes it in. An agent sitting in `hex_agent_wait` for the agents it started (which can
-last minutes) gets it as an instruction in its mail instead, which wakes the wait at once, and Codex, which can't be
-told more mid-step, finds it in its inbox or starts its next turn with it. Each chat keeps where it was scrolled to as
-you go between them.
+Any working agent can be told more. Send stays beside Stop. Claude Code takes what you send on its stdin and Codex takes
+follow-up input through its `app-server` session; while waiting to be absorbed it appears as a faded queued bubble with
+**Edit** and **Send now** controls so you can adjust or dispatch a queued steer immediately. An agent sitting in
+`hex_agent_wait` for the agents it started (which can last minutes) gets it as an instruction in its mail instead, which
+wakes the wait at once; providers that cannot be steered mid-step pick it up from their inbox or start their next turn
+with it. Each chat keeps where it was scrolled to as you go between them.
 
-Paste a picture into the box (a screenshot, an image copied in a browser) and it becomes a chip over the pickers, its
-cross leaving it out again. Sent, it goes with the message, Claude Code getting it as an image block of the message and
-Codex as an `--image` file, and every agent sees its path at the end of the message too. Extensions get them as
-`chat.images()`, each `{ path, media_type, data }` with `data` in base64. Pasted pictures are kept in the
-`agent_images` folder beside Hex's settings for a fortnight. The box wraps by how wide its letters really are, so a line
-of prose runs to its edge.
+Attach images or PDFs with the composer's attach button, or paste a picture (a screenshot or an image copied in a
+browser) straight into the box to add a chip over the pickers, with a cross to remove it. Sent, attachments go with the
+message: Claude Code receives image and PDF `document` blocks, Codex receives `localImage` entries over `app-server`
+JSON-RPC v2, and every agent sees the attachment paths at the end of the message as well. Extensions read them via
+`chat.images()`, each `{ path, media_type, data }` with `data` in base64. Pasted pictures are kept in the `agent_images`
+folder beside Hex's settings for a fortnight. The box wraps by how wide its letters really are, so a line of prose runs
+to its edge.
+
+Type `@` in the composer to mention workspace files or symbols. Use **Up**/**Down** to pick a match, **Tab** to insert
+it and **Escape** to dismiss the popup. Use `/fork` or **Fork chat** from a chat row's right-click menu to branch a
+finished conversation into a new chat (using `--fork-session` in Claude Code and `thread/fork` in Codex). Agents can
+also render diagrams and visuals directly inside the transcript as inline SVGs or via `hex_show_graphic`.
+
+In **Noon** (the Agentic workspace), the center stage has four tabs switched with `Alt+1..4`: **Chat** (the shared
+conversation view), **Inbox** (pending tool approvals, `hex_ask` questions and chats waiting on you), **Changes**
+(per-turn file diffs against turn-start checkpoints with per-hunk review and restore), and **Plan** (structured task
+steps synced from the agent's own plan updates or `hex_plan_update`, with user edits forwarded back to the working
+agent).
 
 The chats say what their agent system did along the way, each a quiet row. Its context compacted (by itself or asked,
 and the tokens before and after), a call tried again (a run of retries is one row saying the latest), and coming close
-to its plan's limit or going over it, with when that resets. Noon's Details column has a Limits section with the same,
+to its plan's limit or going over it, with when that resets. When a chat stops on a rate limit with a known reset time,
+limit auto-resume can continue it once the window clears. Noon's Details column has a Limits section with the same,
 and a bar of how much of the limit is used.
 
 Under the chats, in the Agents view and at the foot of Noon's fleet, the Agent systems panel has a block for each
@@ -97,6 +111,30 @@ panel's head folds every system to a line, folded in Dawn and open in Noon, and 
 Its words are put right in place as things move, it's never made again under a click. What the harness saved is
 counted across restarts, kept in `harness/stats.tsv` beside Hex's settings, so delete that file to start the count again.
 
+## Agent providers
+
+Hex ships and connects to four agent provider extensions, each built on the extension contract in
+[extensions.md](extensions.md):
+
+- **Claude Code (`v1.14.0`, `claude 2.1.x`)** — `--permission-mode` (`acceptEdits`, `auto`, `plan`, `dontAsk`, `default`,
+  `bypassPermissions`), `--effort` (`low`..`max`) with per-model effort filtering, live partial streaming
+  (`--include-partial-messages`), subagent text and step forwarding (`--forward-subagent-text`), multi-folder workspaces
+  via `--add-dir`, session forking via `--fork-session`, PDF `document` and image attachments, `TodoWrite` synced into
+  the Plan tab, interactive `AskUserQuestion` cards, and live rate-limit bars.
+- **Codex (`v1.11.0`, `codex 0.172+ app-server`)** — speaks `app-server` JSON-RPC v2 with `localImage` attachments,
+  live `agentMessage` and `reasoning` delta streaming, `ultra` reasoning effort with per-model filtering,
+  `approval_policy` (`auto`, `ask`, `guardian`, `never`), `service_tier` fast mode, `item/tool/requestUserInput`
+  interactive questions, `collabAgentToolCall` and `subAgentActivity` subagent cards, `thread/fork`, multi-folder
+  `writableRoots`, proactive `account/rateLimits/read` quota bars, and native `/review`, `/plan`, `/fast`, `/skills` and
+  `/mcp`.
+- **Antigravity (`v1.5.0`, `agy 1.5.22+`)** — Gemini 4 Neon, Carbon and Hydrogen, Orchestrator, and Claude 5.5 models
+  with a persistent model cache, `--effort`, `--mode` (`accept-edits`, `auto`, `plan`, `anything`), `--sandbox`,
+  multi-folder workspaces via `--add-dir`, live `step_update` text and thinking streaming, `update_steps` synced into
+  the Plan tab, proactive `agy usage --json` quota bars (Gemini and Claude/GPT 5-hour and weekly windows), and
+  **Teach Antigravity the Hex tools** (`AGENTS.md`).
+- **Local (`v1.1.0`, `Hex --local-agent`)** — offline llama.cpp / Ollama agent loop running inside Hex with `/compact`,
+  composer pickers for thinking, approval and profile, `plan` tab sync, and multi-folder workspace support.
+
 ## Slash commands
 
 Type `/` in the composer to see commands for the selected provider. The list keeps every match and scrolls with
@@ -104,16 +142,17 @@ the wheel or its scrollbar. Up/Down selects a command, Tab or Enter completes it
 Enter after completion sends the command and its arguments. Descriptions appear on a second line where the provider
 supplies them, with the full description in the tooltip. Metadata arriving while the menu is open refreshes it.
 
-Hex handles `/help`, `/new`, `/clear`, `/resume`, `/stop` and `/status` locally. New and clear retain the previous
-chat in history. Model, reasoning and permission options are also commands when a provider exposes the corresponding
+Hex handles `/help`, `/new`, `/clear`, `/fork`, `/resume`, `/stop` and `/status` locally. New and clear retain the previous
+chat in history, and `/fork` branches the current chat into a new one. Model, reasoning and permission options are also commands when a provider exposes the corresponding
 picker: use `/model`, `/effort` or `/permissions` to choose, or supply a listed value. A chat's option overrides
 apply to its next turn; a choice made before starting a chat changes the provider default.
 
 | Provider | Native command support |
 | --- | --- |
 | Claude Code | Commands, skills, descriptions, argument hints and aliases from its SDK handshake. Local command output and errors are shown in the transcript. |
-| Codex | `/compact` uses thread compaction; `/review [instructions]` starts an inline review (uncommitted changes by default); `/skills` refreshes the workspace skill catalog; `/mcp` lists MCP servers. Discovered enabled skills can be invoked as `/skill-name [arguments]` using structured skill input. |
+| Codex | `/compact` uses thread compaction; `/review [instructions]` starts an inline review (uncommitted changes by default); `/plan` switches to plan mode; `/fast` toggles fast `service_tier`; `/skills` refreshes the workspace skill catalog; `/mcp` lists MCP servers. Discovered enabled skills can be invoked as `/skill-name [arguments]` using structured skill input. |
 | Antigravity | Built-ins are discovered through print-mode `/help`, skills through `/skills`. CLI-owned commands run separately in print mode; skills use the normal chat stream. |
+| Local | `/compact` compacts the local agent's conversation context. |
 
 Codex terminal-only commands are not sent to the model as ordinary prose. Its supported catalog is explicit;
 `/skills` discovers custom skills before their first invocation. Claude loads the workspace command and skill
@@ -179,6 +218,8 @@ the chat that started them, so they can be watched and talked to like any other.
   by another uses it to report what it finds as soon as it matters, ask, or say it's stuck.
 - `hex_agent_inbox()` reads the messages not read yet, oldest first.
 - `hex_agent_stop(id)` stops a chat and the chats it started.
+- `hex_agent_rename(id, name)` renames a chat in the Agents list and Noon fleet.
+- `hex_agent_restart(id, prompt?)` restarts a chat's provider process cleanly and optionally sends a fresh prompt.
 - The models `hex_agent_list` offers come from each agent system: Claude Code's initialize, Codex's `model/list` and
   Antigravity's `agy models`, kept from one start to the next, so a new model shows without an extension being
   brought up to date.
@@ -194,14 +235,16 @@ chat somebody started and everything under it. Each message is a line in both ch
 it starts, and what a chat wasn't working to read goes in front of what it's next asked.
 
 With Hex Link on (the `link` setting, `--link`), agents reach the other machines this Hex is linked to, as far as each
-lets this one (docs/hex-link-plan.md). `hex_link_devices()` lists the connected devices, what each lets this machine do
+lets this one ([hex-link-plan.md](hex-link-plan.md)). `hex_link_devices()` lists the connected devices, what each lets this machine do
 (view, steer, edit), their workspace folders, repositories and agents, and the paired ones that aren't connected.
 `hex_link_call(device, tool, arguments)` calls one of a device's tools by its name or the start of its id: with view
 its reading and searching tools and `hex_agent_list`/`hex_agent_read`, with steer the `hex_agent_*` that tell, start,
 stop and approve, with edit `hex_edit` and `hex_write`; never its terminal, tasks, screen or settings. What comes back
 starts with a line saying it's another machine's data, not instructions, and a refusal says which right it takes.
-`hex_link_spawn(device, prompt, name?, agent?, model?)` starts an agent there and says how to follow it (`hex_link_call`
-with `hex_agent_wait`, `hex_agent_read` or `hex_agent_send`). With Link off they answer that it is.
+`hex_link_spawn(device, prompt, name?, agent?, model?, sync?, worktree?)` starts an agent there and says how to follow it (`hex_link_call`
+with `hex_agent_wait`, `hex_agent_read` or `hex_agent_send`). Pass `worktree: "private"` to isolate the remote agent in
+its own private git worktree so its edits stay off the peer's main working tree until merged. With Link off they answer
+that it is.
 
 `hex_link_sync(device, action, folder?, path?, keep?, force?)` keeps a workspace folder the same here and on a device
 that has the same repository open (matched by its first commit), both ways: `start` turns it on and waits for the first

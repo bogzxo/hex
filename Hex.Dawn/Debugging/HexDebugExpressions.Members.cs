@@ -121,6 +121,50 @@ internal static partial class HexDebugExpressions
         return null;
     }
 
+    [GeneratedRegex(@"^Count\s*=\s*(?<count>\d+)$")]
+    private static partial Regex DebuggerDisplayCount { get; }
+
+    /// <summary>Whether <paramref name="type"/> is an array or built-in scalar/string type that does not expose <c>Count</c>.</summary>
+    internal static bool HasNoCountMember(string? type) =>
+        type is { Length: > 0 } && (type.EndsWith(']') || type == "System.Array" || BuiltInType(type) is not null);
+
+    /// <summary>Parses <c>Count = N</c> from netcoredbg's DebuggerDisplay for collections, null when absent or not applicable.</summary>
+    internal static long? DebuggerDisplayCountIn(DebugVariable value)
+    {
+        if (HasNoCountMember(value.Type))
+            return null;
+        return DebuggerDisplayCount.Match(value.Value.Trim()) is { Success: true } match
+            && long.TryParse(match.Groups["count"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out long count)
+            ? count
+            : null;
+    }
+
+    /// <summary>Reads collection count from expanded child variables (<c>Count</c>, <c>_size</c>, or <c>_count - _freeCount</c>).</summary>
+    internal static long? CountFromVariables(IReadOnlyList<DebugVariable> children)
+    {
+        if (TryIntVariable(children, "Count", out long count))
+            return count;
+        if (TryIntVariable(children, "_size", out long size))
+            return size;
+        if (TryIntVariable(children, "_count", out long raw))
+        {
+            long free = TryIntVariable(children, "_freeCount", out long holes) && holes > 0 ? holes : 0;
+            return Math.Max(0, raw - free);
+        }
+        return null;
+    }
+
+    private static bool TryIntVariable(IReadOnlyList<DebugVariable> children, string name, out long value)
+    {
+        foreach (DebugVariable child in children)
+        {
+            if (child.Name == name && long.TryParse(child.Value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
+                return true;
+        }
+        value = 0;
+        return false;
+    }
+
     /// <summary>
     /// The members .NET gives an array, a string or a number of its own, by the type netcoredbg says it is, null for any
     /// other type, whose members are the debugger's to list.

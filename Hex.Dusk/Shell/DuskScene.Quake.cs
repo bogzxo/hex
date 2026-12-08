@@ -16,8 +16,7 @@ internal sealed partial class DuskScene
         if (wanted == quakeKeyHeld)
             return;
 
-        Engine.WindowManager.UnregisterHotKey(quakeHotKey);
-        quakeHotKey = -1;
+        UnregisterQuakeHotKey();
         quakeKeyHeld = wanted;
         if (wanted.Length == 0)
             return;
@@ -27,6 +26,16 @@ internal sealed partial class DuskScene
             Say(OperatingSystem.IsWindows()
                 ? $"{wanted} can't be a key for everywhere here"
                 : $"a key for everywhere is the desktop's here: bind {wanted} to \"{Environment.ProcessPath ?? "hex"} --dusk --toggle\" in its keyboard settings", true);
+    }
+
+    private void UnregisterQuakeHotKey()
+    {
+        if (quakeHotKey > 0)
+        {
+            Engine?.WindowManager?.UnregisterHotKey(quakeHotKey);
+            quakeHotKey = -1;
+        }
+        quakeKeyHeld = string.Empty;
     }
 
     /// <summary>Whether the key was pressed, every tick.</summary>

@@ -1,4 +1,3 @@
-using Hex.Core.Notebooks;
 using Horizon.Core.Threading;
 
 namespace Hex.Dawn;
@@ -23,7 +22,7 @@ internal sealed partial class HexDebugging
             context.Notices.Say(unavailable, error: true);
             return;
         }
-        if (KernelSpecs.Pythons().FirstOrDefault() is not { } python)
+        if (PythonDiscovery.FindPythons().FirstOrDefault() is not { } python)
         {
             context.Notices.Notify(context.Strings.Said("debugging.python_required"), false,
                 (context.Strings.Said("debugging.get_python"), () => context.Windows.OpenInBrowser("https://www.python.org/downloads/")));

@@ -1,4 +1,3 @@
-using Hex.Core.Notebooks;
 using Horizon.Core.Threading;
 
 namespace Hex.Dawn;
@@ -9,7 +8,7 @@ internal sealed partial class HexLanguages
     {
         string? root = context.Documents.Current.Path is { } file ? ServerRootFor(file) : context.Workspace.Roots.FirstOrDefault();
         if (root is null) return;
-        var pythons = KernelSpecs.Pythons();
+        var pythons = PythonDiscovery.FindPythons();
         if (pythons.Count == 0)
         {
             context.Notices.Notify(context.Strings.Said("languages.python_terminal_missing"), false,

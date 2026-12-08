@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text;
+using System.Text.Json.Nodes;
 
 namespace Hex.Core;
 
@@ -16,6 +17,12 @@ internal sealed class HexHarnessStats
         public long Calls, Kept, Said, Plain;
     }
 
+    private sealed class ChatBucket
+    {
+        public long Calls, Kept, Said, Plain;
+        public readonly ConcurrentDictionary<string, Tool> Tools = new();
+    }
+
     // The least time between two writes of the file, in milliseconds, a busy agent calls the harness many times a second
     private const int SAVE_EVERY = 5000;
 
@@ -23,6 +30,9 @@ internal sealed class HexHarnessStats
 
     // The same again by the MCP client that asked, so each agent system can be told what the harness saved it
     private readonly ConcurrentDictionary<string, Tool> clients = new(StringComparer.OrdinalIgnoreCase);
+
+    // Live per-chat telemetry for this Hex session, keyed by McpServer.CallingChat.Value
+    private readonly ConcurrentDictionary<int, ChatBucket> chats = new();
 
     private readonly string? file;
     private readonly Lock saving = new();
@@ -60,8 +70,28 @@ internal sealed class HexHarnessStats
         {
             Tool by = clients.GetOrAdd(client, _ => new Tool());
             Interlocked.Increment(ref by.Calls);
+            if (kept)
+                Interlocked.Increment(ref by.Kept);
             Interlocked.Add(ref by.Said, said);
             Interlocked.Add(ref by.Plain, Math.Max(plain, said));
+        }
+
+        if (McpServer.CallingChat.Value is { } chatId)
+        {
+            long effPlain = Math.Max(plain, said);
+            ChatBucket bucket = chats.GetOrAdd(chatId, _ => new ChatBucket());
+            Interlocked.Increment(ref bucket.Calls);
+            if (kept)
+                Interlocked.Increment(ref bucket.Kept);
+            Interlocked.Add(ref bucket.Said, said);
+            Interlocked.Add(ref bucket.Plain, effPlain);
+
+            Tool chatTool = bucket.Tools.GetOrAdd(tool, _ => new Tool());
+            Interlocked.Increment(ref chatTool.Calls);
+            if (kept)
+                Interlocked.Increment(ref chatTool.Kept);
+            Interlocked.Add(ref chatTool.Said, said);
+            Interlocked.Add(ref chatTool.Plain, effPlain);
         }
     }
 
@@ -85,10 +115,10 @@ internal sealed class HexHarnessStats
                 text.Append($"tool\t{name}\t{Interlocked.Read(ref tool.Calls)}\t{Interlocked.Read(ref tool.Kept)}\t{Interlocked.Read(ref tool.Said)}\t{Interlocked.Read(ref tool.Plain)}\n");
             foreach (var (name, client) in clients)
                 text.Append($"client\t{name}\t{Interlocked.Read(ref client.Calls)}\t{Interlocked.Read(ref client.Kept)}\t{Interlocked.Read(ref client.Said)}\t{Interlocked.Read(ref client.Plain)}\n");
+            string writing = $"{file}.{Guid.NewGuid():N}.tmp";
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-                string writing = file + ".new";
                 File.WriteAllText(writing, text.ToString());
                 File.Move(writing, file, overwrite: true);
             }
@@ -96,6 +126,17 @@ internal sealed class HexHarnessStats
             {
                 // Tried again with the next call, the counts are still here
                 Interlocked.Exchange(ref dirty, 1);
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(writing))
+                        File.Delete(writing);
+                }
+                catch (Exception)
+                {
+                }
             }
         }
     }
@@ -190,25 +231,137 @@ internal sealed class HexHarnessStats
         return said.ToString();
     }
 
-    /// <summary>
-    /// The same as a Markdown table for people, a tool a row with its tokens (a quarter of its characters, near enough)
-    /// and the total under them in bold. Null while nothing has been asked.
-    /// </summary>
-    public string? Table()
+    /// <summary>Live session totals for a single agent chat ID.</summary>
+    public (long Calls, long Kept, long Said, long Plain) TotalsForChat(int chatId)
     {
-        if (tools.IsEmpty)
-            return null;
+        if (!chats.TryGetValue(chatId, out ChatBucket? bucket))
+            return (0, 0, 0, 0);
+        return (
+            Interlocked.Read(ref bucket.Calls),
+            Interlocked.Read(ref bucket.Kept),
+            Interlocked.Read(ref bucket.Said),
+            Interlocked.Read(ref bucket.Plain));
+    }
 
-        var said = new StringBuilder("| Tool | Calls | Cache hits | Returned | Baseline | Saved |\n|:--|--:|--:|--:|--:|--:|\n");
-        long allSaid = 0, allPlain = 0, allCalls = 0, allKept = 0;
-        foreach (var (name, tool) in tools.OrderByDescending(pair => pair.Value.Plain - pair.Value.Said))
+    /// <summary>Per-chat harness breakdown for the current session.</summary>
+    public string DescribeChat(int chatId)
+    {
+        if (!chats.TryGetValue(chatId, out ChatBucket? bucket) || Interlocked.Read(ref bucket.Calls) == 0)
+            return $"Chat #{chatId} has not called any harness tools yet this session.\n";
+
+        var said = new StringBuilder($"chat #{chatId}  tool  calls  kept  chars back  plain way  saved\n");
+        foreach (var (name, tool) in bucket.Tools.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
-            said.Append($"| `{name}` | {tool.Calls} | {tool.Kept} | {Tokens(tool.Said)} | {Tokens(tool.Plain)} | {Saved(tool.Said, tool.Plain)} |\n");
-            (allSaid, allPlain, allCalls, allKept) = (allSaid + tool.Said, allPlain + tool.Plain, allCalls + tool.Calls, allKept + tool.Kept);
+            long c = Interlocked.Read(ref tool.Calls);
+            long k = Interlocked.Read(ref tool.Kept);
+            long s = Interlocked.Read(ref tool.Said);
+            long p = Interlocked.Read(ref tool.Plain);
+            said.Append($"{name}  {c}  {k}  {s}  {p}  {Saved(s, p)}\n");
         }
 
-        said.Append($"| **All** | **{allCalls}** | **{allKept}** | **{Tokens(allSaid)}** | **{Tokens(allPlain)}** | **{Saved(allSaid, allPlain)}** |\n");
+        long calls = Interlocked.Read(ref bucket.Calls);
+        long kept = Interlocked.Read(ref bucket.Kept);
+        long totalSaid = Interlocked.Read(ref bucket.Said);
+        long totalPlain = Interlocked.Read(ref bucket.Plain);
+        double hitRate = calls > 0 ? 100.0 * kept / calls : 0.0;
+        said.Append($"chat #{chatId} total: {calls} calls ({hitRate:0.#}% cached), {totalSaid} chars (~{Tokens(totalSaid)} tokens) vs {totalPlain} plain (~{Tokens(totalPlain)}), {Saved(totalSaid, totalPlain)} saved\n");
         return said.ToString();
+    }
+
+    /// <summary>Structured JSON telemetry payload for either all chats or a specific <paramref name="chatId"/>.</summary>
+    public JsonObject ToJson(int? chatId = null)
+    {
+        if (chatId is { } cid)
+        {
+            var (calls, kept, said, plain) = TotalsForChat(cid);
+            var toolArr = new JsonArray();
+            if (chats.TryGetValue(cid, out ChatBucket? bucket))
+            {
+                foreach (var (name, tool) in bucket.Tools.OrderBy(p => p.Key, StringComparer.Ordinal))
+                {
+                    long tc = Interlocked.Read(ref tool.Calls);
+                    long tk = Interlocked.Read(ref tool.Kept);
+                    long ts = Interlocked.Read(ref tool.Said);
+                    long tp = Interlocked.Read(ref tool.Plain);
+                    toolArr.Add((JsonNode)new JsonObject
+                    {
+                        ["tool"] = name,
+                        ["calls"] = tc,
+                        ["kept"] = tk,
+                        ["charsBack"] = ts,
+                        ["plainChars"] = tp,
+                        ["savedPercent"] = tp <= 0 ? 0.0 : Math.Round(100.0 * (tp - ts) / tp, 2)
+                    });
+                }
+            }
+            return new JsonObject
+            {
+                ["scope"] = "chat",
+                ["chatId"] = cid,
+                ["calls"] = calls,
+                ["kept"] = kept,
+                ["cacheHitPercent"] = calls > 0 ? Math.Round(100.0 * kept / calls, 2) : 0.0,
+                ["charsBack"] = said,
+                ["plainChars"] = plain,
+                ["tokensBack"] = said / 4,
+                ["plainTokens"] = plain / 4,
+                ["savedPercent"] = plain <= 0 ? 0.0 : Math.Round(100.0 * (plain - said) / plain, 2),
+                ["tools"] = toolArr
+            };
+        }
+
+        var allTools = new JsonArray();
+        long sumCalls = 0, sumKept = 0, sumSaid = 0, sumPlain = 0;
+        foreach (var (name, tool) in tools.OrderBy(p => p.Key, StringComparer.Ordinal))
+        {
+            long tc = Interlocked.Read(ref tool.Calls);
+            long tk = Interlocked.Read(ref tool.Kept);
+            long ts = Interlocked.Read(ref tool.Said);
+            long tp = Interlocked.Read(ref tool.Plain);
+            sumCalls += tc; sumKept += tk; sumSaid += ts; sumPlain += tp;
+            allTools.Add((JsonNode)new JsonObject
+            {
+                ["tool"] = name,
+                ["calls"] = tc,
+                ["kept"] = tk,
+                ["charsBack"] = ts,
+                ["plainChars"] = tp,
+                ["savedPercent"] = tp <= 0 ? 0.0 : Math.Round(100.0 * (tp - ts) / tp, 2)
+            });
+        }
+
+        var chatArr = new JsonArray();
+        foreach (var (cidKey, bucket) in chats.OrderBy(p => p.Key))
+        {
+            long cc = Interlocked.Read(ref bucket.Calls);
+            long ck = Interlocked.Read(ref bucket.Kept);
+            long cs = Interlocked.Read(ref bucket.Said);
+            long cp = Interlocked.Read(ref bucket.Plain);
+            chatArr.Add((JsonNode)new JsonObject
+            {
+                ["chatId"] = cidKey,
+                ["calls"] = cc,
+                ["kept"] = ck,
+                ["charsBack"] = cs,
+                ["plainChars"] = cp,
+                ["savedPercent"] = cp <= 0 ? 0.0 : Math.Round(100.0 * (cp - cs) / cp, 2)
+            });
+        }
+
+        return new JsonObject
+        {
+            ["scope"] = "all",
+            ["calls"] = sumCalls,
+            ["kept"] = sumKept,
+            ["cacheHitPercent"] = sumCalls > 0 ? Math.Round(100.0 * sumKept / sumCalls, 2) : 0.0,
+            ["charsBack"] = sumSaid,
+            ["plainChars"] = sumPlain,
+            ["tokensBack"] = sumSaid / 4,
+            ["plainTokens"] = sumPlain / 4,
+            ["savedPercent"] = sumPlain <= 0 ? 0.0 : Math.Round(100.0 * (sumPlain - sumSaid) / sumPlain, 2),
+            ["tools"] = allTools,
+            ["chats"] = chatArr
+        };
     }
 
     /// <summary>Characters as tokens, short, 1.2k past a thousand and 6.0M past a million.</summary>

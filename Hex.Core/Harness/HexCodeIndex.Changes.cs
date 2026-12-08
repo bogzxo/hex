@@ -97,11 +97,11 @@ internal sealed partial class HexCodeIndex
     /// <summary>Somebody starts watching, the folders' own file events telling when to look until they stop.</summary>
     public void Watch()
     {
-        if (Interlocked.Increment(ref watchers) != 1)
-            return;
-
         lock (watchLock)
         {
+            if (++watchers != 1)
+                return;
+
             settle = new Timer(_ => Settled(), null, Timeout.Infinite, Timeout.Infinite);
             watching = new Timer(_ => Fallback(), null, FALLBACK_MS, FALLBACK_MS);
             Rewatch();
@@ -111,20 +111,24 @@ internal sealed partial class HexCodeIndex
     /// <summary>Somebody stops watching, the watching stopped once nobody is.</summary>
     public void Unwatch()
     {
-        if (Interlocked.Decrement(ref watchers) <= 0)
+        lock (watchLock)
         {
-            watchers = 0;
-            lock (watchLock)
+            if (watchers <= 0)
             {
-                watching?.Dispose();
-                watching = null;
-                settle?.Dispose();
-                settle = null;
-                foreach (FileSystemWatcher watcher in watchers_)
-                    watcher.Dispose();
-                watchers_.Clear();
-                watchedRoots = [];
+                watchers = 0;
+                return;
             }
+            if (--watchers > 0)
+                return;
+
+            watching?.Dispose();
+            watching = null;
+            settle?.Dispose();
+            settle = null;
+            foreach (FileSystemWatcher watcher in watchers_)
+                watcher.Dispose();
+            watchers_.Clear();
+            watchedRoots = [];
         }
     }
 
@@ -178,7 +182,11 @@ internal sealed partial class HexCodeIndex
     private void Arm()
     {
         Volatile.Write(ref dirty, 1);
-        try { settle?.Change(SETTLE_MS, Timeout.Infinite); } catch (ObjectDisposedException) { }
+        lock (watchLock)
+        {
+            if (watchers > 0)
+                settle?.Change(SETTLE_MS, Timeout.Infinite);
+        }
     }
 
     private void Settled()

@@ -48,8 +48,8 @@ internal sealed class McpProcessUpstream : IMcpUpstream
     /// <summary>Starts the key's command, throws when it can't be found or started.</summary>
     public static IMcpUpstream Start(McpSharedKey key, Action<string> heard, Action<string> ended)
     {
-        string found = HexAgentProcess.Find(key.Command) ?? throw new FileNotFoundException($"{key.Command} isn't on the PATH");
-        ProcessStartInfo info = HexAgentProcess.StartInfo(found, key.Arguments, Directory.Exists(key.Root) ? key.Root : Environment.CurrentDirectory);
+        string found = HexProgramLaunch.Find(key.Command) ?? throw new FileNotFoundException($"{key.Command} isn't on the PATH");
+        ProcessStartInfo info = HexProgramLaunch.StartInfo(found, key.Arguments, Directory.Exists(key.Root) ? key.Root : Environment.CurrentDirectory);
         if (Environment.GetEnvironmentVariable("MSBUILDDISABLENODEREUSE") is null)
             info.Environment["MSBUILDDISABLENODEREUSE"] = "1";
         Process process = Process.Start(info) ?? throw new InvalidOperationException($"{key.Command} didn't start");

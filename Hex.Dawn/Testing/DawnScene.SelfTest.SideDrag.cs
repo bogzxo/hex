@@ -106,9 +106,9 @@ internal sealed partial class DawnScene
     {
         test.Run(() => settings.NoonFleetWidth = settings.NoonContextWidth = 0.0f);
         test.Settle(0.4f);
-        DragSideWatching(test, "noon columns: the fleet", () => noonFleet.Bounds.Max.X + 1, () => noonFleet.Bounds.Center.Y, 1, () => noonFleet, () => noonContext, outerRight: true);
+        DragSideWatching(test, "noon columns: the fleet", () => agenticTests!.NoonFleet.Bounds.Max.X + 1, () => agenticTests!.NoonFleet.Bounds.Center.Y, 1, () => agenticTests!.NoonFleet, () => agenticTests!.NoonContext, outerRight: true);
         test.Settle(0.3f);
-        DragSideWatching(test, "noon columns: Details", () => noonContext.Bounds.Min.X - 1, () => noonContext.Bounds.Center.Y, 1, () => noonContext, () => noonFleet, outerRight: false);
+        DragSideWatching(test, "noon columns: Details", () => agenticTests!.NoonContext.Bounds.Min.X - 1, () => agenticTests!.NoonContext.Bounds.Center.Y, 1, () => agenticTests!.NoonContext, () => agenticTests!.NoonFleet, outerRight: false);
         test.Run(() => settings.NoonFleetWidth = settings.NoonContextWidth = 0.0f);
         test.Wait();
     }

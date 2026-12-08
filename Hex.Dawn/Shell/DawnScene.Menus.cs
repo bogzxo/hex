@@ -74,7 +74,9 @@ internal sealed partial class DawnScene
     /// </summary>
     private void RunOrPlay()
     {
-        if (!debugger.DebugStopped && !LayoutTools && RunChosen(debug: true))
+        // A layout is played in its designer whichever of its views is up, its code goes over to the designer first
+        bool playsLayout = InDawnDesigner || (InDawnCode && LayoutShown);
+        if (!debugger.DebugStopped && !playsLayout && RunChosen(debug: true))
             return;
         if (HexDebugging.IsDebuggerSourcePath(document.Path))
         {
@@ -89,15 +91,22 @@ internal sealed partial class DawnScene
         // it and goes on into the debug session (HexDebugging.InstallingFirst), and only where it can't be installed does F5
         // build and run C# the way any other program is, saying once that it isn't being debugged
         bool debuggable = debugger.CanDebug(document.Path);
-        if (!LayoutTools && HexDebugging.IsCSharp(document.Path) && !debuggable && !debugger.DebugStopped)
+        if (!playsLayout && HexDebugging.IsCSharp(document.Path) && !debuggable && !debugger.DebugStopped)
         {
             if (debugger.InstallingFirst(RunOrPlay))
                 return;
             debugger.SayRunWithoutDebugger();
         }
 
-        if (debugger.DebugStopped || (!LayoutTools && (debuggable || HexDebugging.IsPython(document.Path)))) debugger.DebugOrContinue();
-        else if (LayoutTools) designer.PlayIntros();
+        if (debugger.DebugStopped || (!playsLayout && (debuggable || HexDebugging.IsPython(document.Path)))) debugger.DebugOrContinue();
+        else if (playsLayout)
+        {
+            // Code that doesn't build stays up with what's wrong with it said, there is nothing to play yet
+            if (!InDawnDesigner)
+                SwitchView(HexView.Design);
+            if (InDawnDesigner)
+                designer?.PlayIntros();
+        }
         else if (document.IsText && document.Path is { } path && !IsHidl(path))
         {
             if (tasks.RunTaskFor(path) is { } task) tasks.Run(task);
@@ -112,7 +121,7 @@ internal sealed partial class DawnScene
     /// </summary>
     private void RunWithoutDebugging()
     {
-        if (LayoutTools || RunChosen(debug: false))
+        if (InDawnDesigner || RunChosen(debug: false))
             return;
         if (HexDebugging.IsDebuggerSourcePath(document.Path)) { Say(Said("debugging.source_cannot_run")); return; }
 
@@ -197,8 +206,8 @@ internal sealed partial class DawnScene
         commands.Add("View/sides", Said("menus.explorer"), explorer.ShowExplorer, "Ctrl+Shift+E", "files", UIKeyUse.BoundWhileTyping);
         commands.Add("View/sides", Said("menus.search"), () => ShowSide(HexSide.Search), icon: "search");
         commands.Add("View/sides", Said("menus.debug"), () => ShowSide(HexSide.Debug), icon: "debug-alt");
-        commands.Add("View/sides", Said("menus.outline"), explorer.ShowOutline, "Ctrl+Shift+O", "list-tree", UIKeyUse.BoundWhileTyping).IsVisible = () => !LayoutTools;
-        commands.Add("View/sides", Said("menus.toolbox"), explorer.ShowOutline, "Ctrl+Shift+O", "layout").IsVisible = () => LayoutTools;
+        commands.Add("View/sides", Said("menus.outline"), explorer.ShowOutline, "Ctrl+Shift+O", "list-tree", UIKeyUse.BoundWhileTyping).IsVisible = () => InDawn && !InDawnDesigner;
+        commands.Add("View/sides", Said("menus.toolbox"), explorer.ShowOutline, "Ctrl+Shift+O", "layout").IsVisible = () => InDawnDesigner;
         commands.Add("View/panels", Said("menus.problems"), () => ShowPanelAsked(PROBLEMS_PAGE), icon: "error");
         commands.Add("View/panels", Said("menus.output"), () => ShowPanelAsked(OUTPUT_PAGE), icon: "output");
 
@@ -208,25 +217,32 @@ internal sealed partial class DawnScene
         // VS Code's chord for Zen Mode, F11 was Step Into's too and the keys window had the two in conflict out of the box.
         // F11 still goes quiet when nothing is being debugged, see BuildQuiet
         commands.Add("View/appearance/look:screen", Said("menus.zen_mode"), ToggleQuiet, "Ctrl+K Z", "screen-full", UIKeyUse.BoundWhileTyping).IsChecked = () => Quiet;
-        commands.Add("View/appearance/look:parts", Said("menus.side_bar"), ToggleSideBar, "Ctrl+B", "layout-sidebar-left", UIKeyUse.BoundWhileTyping).IsChecked = () => left.Shown;
+        MenuItem sideBarToggle = commands.Add("View/appearance/look:parts", Said("menus.side_bar"), ToggleSideBar, "Ctrl+B", "layout-sidebar-left", UIKeyUse.BoundWhileTyping);
+        sideBarToggle.IsChecked = () => left.Shown;
+        sideBarToggle.IsEnabled = () => InDawn;
         MenuItem panelToggle = commands.Add("View/appearance/look:parts", Said(HexWhatsChanged.PanelCommand), TogglePanel, "Ctrl+J", "layout-panel", UIKeyUse.BoundWhileTyping);
         panelToggle.IsChecked = () => PanelOpen;
+        panelToggle.IsEnabled = () => InDawn;
         releaseCommands.Add(HexWhatsChanged.PanelCommand, panelToggle);
         // Not in Agentic, which covers the body and has Ctrl+Alt+B for its fleet: the two share the key, each in its face
         MenuItem properties = commands.Add("View/appearance/look:parts", Said("menus.properties"), ToggleProperties, "Ctrl+Alt+B", "layout-sidebar-right", UIKeyUse.BoundWhileTyping);
         properties.IsChecked = () => right.Shown;
-        properties.IsEnabled = () => Face != HexFace.Noon;
+        properties.IsEnabled = () => InDawn;
 
-        commands.Add("View/editor", Said("menus.word_wrap"), ToggleWrap, "Alt+Z", "word-wrap", UIKeyUse.BoundWhileTyping).IsChecked = () => settings.WrapCode;
+        MenuItem wordWrap = commands.Add("View/editor", Said("menus.word_wrap"), ToggleWrap, "Alt+Z", "word-wrap", UIKeyUse.BoundWhileTyping);
+        wordWrap.IsChecked = () => settings.WrapCode;
+        wordWrap.IsEnabled = () => InDawn;
         commands.Add("View/editor", Said("menus.code_in_hack"), codeEditing.ToggleCodeFont, string.Empty, "text-size").IsChecked = () => settings.CodeFont.Length > 0;
-        commands.Add("View/editor", Said("menus.split_editor"), ToggleSplit, "Ctrl+\\", "split-horizontal", UIKeyUse.BoundWhileTyping).IsChecked = () => Split;
+        MenuItem splitEditor = commands.Add("View/editor", Said("menus.split_editor"), ToggleSplit, "Ctrl+\\", "split-horizontal", UIKeyUse.BoundWhileTyping);
+        splitEditor.IsChecked = () => Split;
+        splitEditor.IsEnabled = () => InDawn;
 
         // Tab out of the code to the rest of the window, see DawnScene.TabFocus
         commands.Add("View/editor", Said("menus.tab_moves_focus"), ToggleTabMovesFocus, "Ctrl+M", "arrow-right", UIKeyUse.BoundWhileTyping).IsChecked = () => tabMovesFocus;
 
         // F7 flips a layout between its designer and its code, the way Visual Studio's designers go
         commands.Add("View/editor", Said("menus.toggle_designer_code"), ToggleView, "F7", "layout", UIKeyUse.BoundWhileTyping).IsEnabled =
-            () => !document.IsText || IsNotebook(document) || IsMarkdown(document) || running.HasTable || ViewsFor(document).Any();
+            () => InDawn && (!document.IsText || IsNotebook(document) || IsMarkdown(document) || running.HasTable || ViewsFor(document).Any());
 
         // The size of everything, beside Appearance rather than inside it, a menu in a menu in a menu is a long way down
         Menu size = commands.AddMenu("View/appearance", Said("menus.interface_size"), "zoom-in");
@@ -236,7 +252,7 @@ internal sealed partial class DawnScene
         // The layout debugger and layout skin menu belong to the Designer module
         if (HexModules.IsEnabled(HexModuleId.Designer))
         {
-            layoutDebugger.AddTo(commands, "Layout/skin/debugger:switch", "Layout/skin/debugger:options",
+            layoutDebugger?.AddTo(commands, "Layout/skin/debugger:switch", "Layout/skin/debugger:options",
                 () => Say(layoutDebugger.IsOn ? Said("menus.layout_debugger_on") : Said("menus.layout_debugger_off")));
 
             // The skin the layouts are shown in, every one there is under Assets/uix and every theme of each, a menu a skin.
@@ -245,10 +261,10 @@ internal sealed partial class DawnScene
             AddSkins(commands.AddMenu("Layout/skin", Said("menus.layout_skin"), "paintcan"));
         }
 
-        // The canvas in the designer, the code in code, each with a zoom of its own. These go while typing, the code is typed into
-        commands.Bind(Key.Number0, () => { if (LayoutTools) designer.ZoomToFit(); else ZoomCode(0.0f); }, control: true, whileTyping: true);
-        commands.Bind(Key.Equal, () => { if (LayoutTools) designer.ZoomCanvasIn(); else ZoomCode(CODE_ZOOM_STEP); }, control: true, whileTyping: true);
-        commands.Bind(Key.Minus, () => { if (LayoutTools) designer.ZoomCanvasOut(); else ZoomCode(1.0f / CODE_ZOOM_STEP); }, control: true, whileTyping: true);
+        // The canvas in the designer, the code in code, each with a zoom of its own. Strictly scoped to Dawn so zooming in Noon doesn't mutate hidden Dawn views.
+        commands.Bind(Key.Number0, () => { if (!InDawn) return; if (InDawnDesigner) designer?.ZoomToFit(); else if (InDawnCode || InDawnNotebook) ZoomCode(0.0f); }, control: true, whileTyping: true);
+        commands.Bind(Key.Equal, () => { if (!InDawn) return; if (InDawnDesigner) designer?.ZoomCanvasIn(); else if (InDawnCode || InDawnNotebook) ZoomCode(CODE_ZOOM_STEP); }, control: true, whileTyping: true);
+        commands.Bind(Key.Minus, () => { if (!InDawn) return; if (InDawnDesigner) designer?.ZoomCanvasOut(); else if (InDawnCode || InDawnNotebook) ZoomCode(1.0f / CODE_ZOOM_STEP); }, control: true, whileTyping: true);
 
         // Nothing types an F5, so it plays the entrances from a text box as well, see RunOrPlay
         commands.Bind(Key.F5, RunOrPlay, whileTyping: true, shift: false);

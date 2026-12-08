@@ -13,7 +13,7 @@ internal sealed partial class HexCodeIndex
 
     /// <summary>hex_read, a symbol's lines (or a range of them) with their numbers in front.</summary>
     public HexAnswer Read(string? path, string? symbol, int? start, int? end, bool numbers, int budget) =>
-        Ask("hex_read", $"{path}\n{symbol}\n{start}\n{end}\n{numbers}\n{budget}", index =>
+        AskStamped("hex_read", $"{path}\n{symbol}\n{start}\n{end}\n{numbers}\n{budget}", index =>
         {
             Dictionary<string, HexLinkAllowed.HeldRead>? held = null;
             if (HexLinkAllowed.RemoteHeldRead.Value is { } project)
@@ -23,7 +23,7 @@ internal sealed partial class HexCodeIndex
                 {
                     if (project(each.Path) is not { } published)
                         return each;
-                    held.Add(each.Path, published);
+                    held[each.Path] = published;
                     string[] visible = published.Text is { } text ? HexSearch.SplitLines(text) : [];
                     return new HexIndexedFile(each.Path, each.Relative, published.Text?.Length ?? 0, each.Written, visible);
                 })];
@@ -32,22 +32,20 @@ internal sealed partial class HexCodeIndex
 
             HexIndexedFile? file = path is { Length: > 0 } ? FileOf(index, path) : null;
             if (path is { Length: > 0 } && file is null)
-                return ReadUnindexed(index, path, start, end, numbers, budget) ?? HexAnswer.Wrong(NoFile(index, path));
+                return ReadUnindexed(index, path, start, end, numbers, budget) ?? (HexAnswer.Wrong(NoFile(index, path)), null);
 
             string? also = null;
             int first, last;
             HexSymbol? found = null;
             HexLinkAllowed.HeldRead? projected = file is null ? null : held?.GetValueOrDefault(file.Path);
             if (projected is { Text: null })
-                return HeldWithoutText(projected, file!.Relative);
+                return (HeldWithoutText(projected, file!.Relative), null);
             if (symbol is { Length: > 0 })
             {
-                List<(HexIndexedFile File, HexSymbol Symbol, int Score)> fits = file is null
-                    ? FindSymbols(index, symbol)
-                    : [.. FindSymbols(index, symbol).Where(each => ReferenceEquals(each.File, file))];
+                List<(HexIndexedFile File, HexSymbol Symbol, int Score)> fits = FindSymbols(index, symbol, kind: null, under: null, exactOnly: true, onlyFile: file);
                 fits = [.. fits.Where(each => each.Score >= 90)];
                 if (fits.Count == 0)
-                    return HexAnswer.Wrong($"{(projected is null ? "" : projected.Note + "\n")}Nothing called {symbol} is declared{(file is null ? string.Empty : $" in {file.Relative}")}. hex_symbols finds names by part of them.");
+                    return (HexAnswer.Wrong($"{(projected is null ? "" : projected.Note + "\n")}Nothing called {symbol} is declared{(file is null ? string.Empty : $" in {file.Relative}")}. hex_symbols finds names by part of them."), null);
 
                 (file, found) = (fits[0].File, fits[0].Symbol);
                 projected = held?.GetValueOrDefault(file.Path);
@@ -73,12 +71,12 @@ internal sealed partial class HexCodeIndex
             }
             else
             {
-                return HexAnswer.Wrong("Say a path, a symbol, or both.");
+                return (HexAnswer.Wrong("Say a path, a symbol, or both."), null);
             }
 
             string[] lines = file.Lines;
             if (lines.Length == 0)
-                return HexAnswer.Wrong($"{file.Relative} has no text Hex reads (it's empty, too big, or not text).");
+                return (HexAnswer.Wrong($"{file.Relative} has no text Hex reads (it's empty, too big, or not text)."), null);
             first = Math.Clamp(first, 0, lines.Length - 1);
             last = Math.Clamp(last, first, lines.Length - 1);
 
@@ -106,7 +104,7 @@ internal sealed partial class HexCodeIndex
             // The plain way reads the whole file, Read's own numbers in front of every line
             // Made from this file alone when it was named, still good after edits elsewhere. A symbol looked for across the
             // workspace could be declared somewhere new, so that one isn't
-            return new HexAnswer(said.Finish($"read on with start_line {stop + 2}"), file.Length + 7L * lines.Length) { From = path is { Length: > 0 } ? [file] : null };
+            return (new HexAnswer(said.Finish($"read on with start_line {stop + 2}"), file.Length + 7L * lines.Length) { From = path is { Length: > 0 } ? [file] : null }, null);
         });
 
     // The most of a file the index leaves out that's read from the disk, past it the file isn't taken as text to read
@@ -117,7 +115,7 @@ internal sealed partial class HexCodeIndex
     /// inside the workspace, a file just made), by range, since nothing of it is known to find a symbol by. An agent kept
     /// to Hex's tools could read it no other way. Null when there's no such file to read.
     /// </summary>
-    private static HexAnswer? ReadUnindexed(HexIndexSnapshot index, string path, int? start, int? end, bool numbers, int budget)
+    private static (HexAnswer Answer, (string Path, long Length, long Written)? Unindexed)? ReadUnindexed(HexIndexSnapshot index, string path, int? start, int? end, bool numbers, int budget)
     {
         string? found = null;
         if (Path.IsPathRooted(path))
@@ -140,9 +138,10 @@ internal sealed partial class HexCodeIndex
             return null;
 
         string[] lines;
+        (string Path, long Length, long Written)? stamp = null;
         var projected = HexLinkAllowed.RemoteHeldRead.Value?.Invoke(found);
         if (projected is { Text: null })
-            return HeldWithoutText(projected, found);
+            return (HeldWithoutText(projected, found), null);
 
         try
         {
@@ -150,20 +149,22 @@ internal sealed partial class HexCodeIndex
                 lines = HexSearch.SplitLines(published);
             else
             {
-                if (!File.Exists(found))
+                var info = new FileInfo(found);
+                if (!info.Exists)
                     return null;
-                if (new FileInfo(found).Length > MOST_UNINDEXED)
-                    return HexAnswer.Wrong($"{found} is too big to read through Hex, past {MOST_UNINDEXED / (1024 * 1024)} MB.");
+                stamp = (found, info.Length, info.LastWriteTimeUtc.Ticks);
+                if (info.Length > MOST_UNINDEXED)
+                    return (HexAnswer.Wrong($"{found} is too big to read through Hex, past {MOST_UNINDEXED / (1024 * 1024)} MB."), stamp);
                 lines = File.ReadAllLines(found);
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            return HexAnswer.Wrong($"{found} couldn't be read, {e.Message}");
+            return (HexAnswer.Wrong($"{found} couldn't be read, {e.Message}"), null);
         }
 
         if (lines.Length == 0)
-            return HexAnswer.Wrong($"{found} is empty.");
+            return (HexAnswer.Wrong($"{found} is empty."), stamp);
 
         int first = Math.Clamp(Math.Max(1, start ?? 1) - 1, 0, lines.Length - 1);
         int last = Math.Clamp(Math.Min(lines.Length, end ?? first + MOST_LINES) - 1, first, lines.Length - 1);
@@ -185,7 +186,7 @@ internal sealed partial class HexCodeIndex
 
         if (stop < last)
             said.Line($"... cut at line {stop + 1}, the rest with start_line {stop + 2} and end_line {last + 1}.");
-        return new HexAnswer(said.Finish($"read on with start_line {stop + 2}"), lines.Sum(line => (long)line.Length + 8));
+        return (new HexAnswer(said.Finish($"read on with start_line {stop + 2}"), lines.Sum(line => (long)line.Length + 8)), stamp);
     }
 
     private static HexAnswer HeldWithoutText(HexLinkAllowed.HeldRead held, string path) =>

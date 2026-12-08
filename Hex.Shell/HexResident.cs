@@ -17,14 +17,21 @@ internal sealed class HexResident : IDisposable
     private readonly WindowManager? window;
     private readonly HexResidentPolicy? policy;
     private readonly ConcurrentQueue<string> heard = new();
-    private readonly Dictionary<string, Action<string>> verbs = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Action<string>> verbs = new(StringComparer.Ordinal);
     private readonly CancellationTokenSource stop = new();
+    private readonly Lock stateLock = new();
+    private readonly Lock stopLock = new();
+    private Thread? listenThread;
     private Func<bool>? requested;
-    private volatile bool ownsPipe;
-    private volatile bool persistent;
-    private volatile bool quitting;
-    private volatile bool sleepAsked;
+    private bool ownsPipe;
+    private bool persistent;
+    private bool quitting;
+    private bool sleepAsked;
+    private volatile bool asleep;
+    private volatile bool fallingAsleep;
     private float fallingFor;
+    private int disposed;
+    private bool stopDisposed;
 
     internal HexResident(string pipe, Action wake, string? threadName = null)
     {
@@ -40,18 +47,24 @@ internal sealed class HexResident : IDisposable
         this.policy = policy;
     }
 
-    internal bool Asleep { get; private set; }
-    internal bool FallingAsleep { get; private set; }
+    internal bool Asleep => asleep;
+    internal bool FallingAsleep => fallingAsleep;
 
     internal static bool WantsToStay(bool persistentProcess, string? persistentVariable) =>
         persistentProcess || persistentVariable == "1";
 
     /// <summary>The handler receives the original line on the simulation thread.</summary>
-    internal void OnVerb(string verb, Action<string> receive) => verbs.Add(verb, receive);
+    internal void OnVerb(string verb, Action<string> receive)
+    {
+        if (!verbs.TryAdd(verb, receive))
+            throw new ArgumentException($"An item with the same key has already been added. Key: {verb}", nameof(verb));
+    }
 
     internal void Start()
     {
-        new Thread(Listen) { IsBackground = true, Name = threadName }.Start();
+        CancellationToken token = stop.Token;
+        listenThread = new Thread(() => Listen(token)) { IsBackground = true, Name = threadName };
+        listenThread.Start();
         if (window is not null)
         {
             requested = MayClose;
@@ -59,22 +72,46 @@ internal sealed class HexResident : IDisposable
         }
     }
 
-    private void Listen()
+    private void Listen(CancellationToken token)
     {
-        HexInstance.Serve(pipe, line =>
+        try
         {
-            heard.Enqueue(line);
-            wake();
-        }, stop.Token, () => ownsPipe = true);
-        ownsPipe = false;
+            HexInstance.Serve(pipe, line =>
+            {
+                heard.Enqueue(line);
+                wake();
+            }, token, () =>
+            {
+                lock (stateLock)
+                    ownsPipe = true;
+            });
+        }
+        finally
+        {
+            lock (stateLock)
+                ownsPipe = false;
+
+            lock (stopLock)
+            {
+                if (Volatile.Read(ref disposed) != 0 && !stopDisposed)
+                {
+                    stopDisposed = true;
+                    stop.Dispose();
+                }
+            }
+        }
     }
 
     private bool MayClose()
     {
-        if (quitting || !ownsPipe || !persistent)
-            return true;
+        lock (stateLock)
+        {
+            if (quitting || !ownsPipe || !persistent)
+                return true;
 
-        sleepAsked = true;
+            sleepAsked = true;
+        }
+
         wake();
         return false;
     }
@@ -98,25 +135,49 @@ internal sealed class HexResident : IDisposable
         if (window is null || policy is null)
             return;
 
-        if (sleepAsked)
+        bool startSleep = false;
+        lock (stateLock)
         {
-            sleepAsked = false;
-            window.Hide();
-            policy.DropResources();
-            FallingAsleep = true;
-            fallingFor = 0.0f;
+            if (sleepAsked)
+            {
+                sleepAsked = false;
+                if (persistent && !quitting)
+                {
+                    fallingAsleep = true;
+                    fallingFor = 0.0f;
+                    startSleep = true;
+                }
+            }
         }
 
-        if (!FallingAsleep)
+        if (startSleep)
+        {
+            window.Hide();
+            policy.DropResources();
+        }
+
+        if (!fallingAsleep)
             return;
 
         fallingFor += dt;
         if (policy.ResourcesReleased() || fallingFor >= policy.ReleaseTimeoutSeconds)
         {
-            FallingAsleep = false;
-            Asleep = true;
-            policy.Sleeping?.Invoke();
-            window.Sleep();
+            bool enterSleep = false;
+            lock (stateLock)
+            {
+                if (fallingAsleep && persistent && !quitting)
+                {
+                    fallingAsleep = false;
+                    asleep = true;
+                    enterSleep = true;
+                }
+            }
+
+            if (enterSleep)
+            {
+                policy.Sleeping?.Invoke();
+                window.Sleep();
+            }
         }
         else
         {
@@ -126,8 +187,16 @@ internal sealed class HexResident : IDisposable
 
     internal void ApplySettings(bool persistentProcess, bool moduleEnabled)
     {
-        persistent = moduleEnabled && WantsToStay(persistentProcess, Environment.GetEnvironmentVariable("HEX_PERSISTENT"));
-        if (!persistent && (Asleep || FallingAsleep || sleepAsked))
+        bool shouldLeave = false;
+        bool stays = moduleEnabled && WantsToStay(persistentProcess, Environment.GetEnvironmentVariable("HEX_PERSISTENT"));
+        lock (stateLock)
+        {
+            persistent = stays;
+            if (!persistent && (asleep || fallingAsleep || sleepAsked))
+                shouldLeave = true;
+        }
+
+        if (shouldLeave)
         {
             policy?.Leaving?.Invoke(moduleEnabled);
             Quit();
@@ -136,26 +205,54 @@ internal sealed class HexResident : IDisposable
 
     internal void Resume()
     {
-        FallingAsleep = false;
-        if (!Asleep)
-            return;
+        bool wasAsleep;
+        lock (stateLock)
+        {
+            fallingAsleep = false;
+            wasAsleep = asleep;
+            asleep = false;
+        }
 
-        Asleep = false;
-        window?.Resume();
+        if (wasAsleep)
+            window?.Resume();
     }
 
     internal void Quit()
     {
-        quitting = true;
-        sleepAsked = false;
+        lock (stateLock)
+        {
+            quitting = true;
+            sleepAsked = false;
+        }
+
         Resume();
         window?.Close();
     }
 
     public void Dispose()
     {
-        stop.Cancel();
+        if (Interlocked.Exchange(ref disposed, 1) != 0)
+            return;
+
         if (window is not null && window.CloseRequested == requested)
             window.CloseRequested = null;
+
+        lock (stopLock)
+        {
+            if (!stopDisposed)
+                stop.Cancel();
+        }
+
+        if (listenThread is { } thread && Thread.CurrentThread != thread && thread.IsAlive)
+            thread.Join(TimeSpan.FromSeconds(2));
+
+        lock (stopLock)
+        {
+            if ((listenThread is null || !listenThread.IsAlive) && !stopDisposed)
+            {
+                stopDisposed = true;
+                stop.Dispose();
+            }
+        }
     }
 }

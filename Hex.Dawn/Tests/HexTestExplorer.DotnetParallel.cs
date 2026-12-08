@@ -57,6 +57,7 @@ internal sealed partial class HexTestExplorer
 
     private void LaunchParallelDotnet(DotnetExecution run)
     {
+        if (!Current(run)) return;
         if (run.Prepared.Count == 0) { CompleteDotnet(run); return; }
         // Restore may have introduced package props that change output paths. Check the final evaluated contexts too.
         bool isolated = false;

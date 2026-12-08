@@ -2,3 +2,7 @@
 	path = hex-extensions
 	url = https://github.com/bogzxo/hex-extensions
 	branch = main
+[submodule "Hex.Modules"]
+	path = Hex.Modules
+	url = https://github.com/bogzxo/hex-modules
+	branch = development

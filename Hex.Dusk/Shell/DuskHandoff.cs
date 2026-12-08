@@ -23,7 +23,7 @@ namespace Hex.Dusk;
 [SupportedOSPlatform("windows")]
 internal static unsafe partial class DuskHandoff
 {
-    private const int S_OK = 0, E_POINTER = unchecked((int)0x80004003), CLASS_E_NOAGGREGATION = unchecked((int)0x80040110);
+    private const int S_OK = 0, S_FALSE = 1, E_POINTER = unchecked((int)0x80004003), CLASS_E_NOAGGREGATION = unchecked((int)0x80040110);
     private const uint CLSCTX_LOCAL_SERVER = 0x4, REGCLS_MULTIPLEUSE = 1, COINIT_MULTITHREADED = 0;
     private const uint DUPLICATE_SAME_ACCESS = 0x2, SYNCHRONIZE = 0x00100000, PROCESS_TERMINATE = 0x1, PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 
@@ -47,28 +47,52 @@ internal static unsafe partial class DuskHandoff
             if (listener is not null)
                 return;
 
-            var ready = new ManualResetEventSlim(false);
+            using var ready = new ManualResetEventSlim(false);
             var stopping = new ManualResetEventSlim(false);
             stop = stopping;
             listener = new Thread(() =>
             {
-                CoInitializeEx(0, COINIT_MULTITHREADED);
-                nint factory = wrappers.GetOrCreateComInterfaceForObject(new HandoffFactory(), CreateComInterfaceFlags.None);
-                Guid dusk = Hex.Shell.HexDefaultTerminal.DuskClass;
-                int registered = CoRegisterClassObject(&dusk, factory, CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE, out uint cookie);
-                Listening = registered == S_OK;
-                if (!Listening)
-                    Console.WriteLine($"[Dusk] The default terminal's class couldn't be registered, 0x{registered:X8}");
-                ready.Set();
+                int com = CoInitializeEx(0, COINIT_MULTITHREADED);
+                bool comInitialized = com is S_OK or S_FALSE;
+                nint factory = 0;
+                uint cookie = 0;
+                try
+                {
+                    factory = wrappers.GetOrCreateComInterfaceForObject(new HandoffFactory(), CreateComInterfaceFlags.None);
+                    Guid dusk = Hex.Shell.HexDefaultTerminal.DuskClass;
+                    int registered = CoRegisterClassObject(&dusk, factory, CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE, out cookie);
+                    Listening = registered == S_OK;
+                    if (!Listening)
+                        Console.WriteLine($"[Dusk] The default terminal's class couldn't be registered, 0x{registered:X8}");
+                    SignalReady(ready);
 
-                stopping.Wait();
-                if (Listening)
-                    CoRevokeClassObject(cookie);
-                Listening = false;
-                Marshal.Release(factory);
+                    stopping.Wait();
+                }
+                finally
+                {
+                    SignalReady(ready);
+                    if (Listening)
+                        CoRevokeClassObject(cookie);
+                    Listening = false;
+                    if (factory != 0)
+                        Marshal.Release(factory);
+                    if (comInitialized)
+                        CoUninitialize();
+                }
             }) { IsBackground = true, Name = "dusk handoff" };
             listener.Start();
             ready.Wait(TimeSpan.FromSeconds(5));
+        }
+    }
+
+    private static void SignalReady(ManualResetEventSlim ready)
+    {
+        try
+        {
+            ready.Set();
+        }
+        catch (ObjectDisposedException)
+        {
         }
     }
 
@@ -78,10 +102,19 @@ internal static unsafe partial class DuskHandoff
         lock (gate)
         {
             stop?.Set();
-            listener?.Join(TimeSpan.FromSeconds(2));
+            bool joined = listener?.Join(TimeSpan.FromSeconds(2)) ?? true;
+            if (joined)
+                stop?.Dispose();
             listener = null;
             stop = null;
         }
+    }
+
+    /// <summary>Disposes any handed-over consoles that were not yet adopted by a Dusk scene.</summary>
+    public static void Drain()
+    {
+        while (TryTake(out PseudoTerminal console, out _))
+            console.Dispose();
     }
 
     /// <summary>A console that was passed on and isn't a tab yet, with what it's called. Dusk's own thread, every tick.</summary>
@@ -108,29 +141,39 @@ internal static unsafe partial class DuskHandoff
         if (input is null || output is null)
             return E_POINTER;
 
+        SafeFileHandle? ownSignal = null, ownReference = null, ownServer = null, ownClient = null;
+        SafeFileHandle? duskWritesHandle = null, duskReadsHandle = null;
+        nint consoleReads = 0, consoleWrites = 0;
+        bool transferred = false, assignedToCaller = false;
         try
         {
-            SafeFileHandle ownSignal = Copy(signal), ownReference = Copy(reference), ownServer = Copy(server);
-            SafeFileHandle ownClient = Copy(client, SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION);
+            ownSignal = Copy(signal);
+            ownReference = Copy(reference);
+            ownServer = Copy(server);
+            ownClient = Copy(client, SYNCHRONIZE | PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION);
 
-            if (!CreatePipe(out nint consoleReads, out nint duskWrites, 0, 0))
+            if (!CreatePipe(out nint reads1, out nint duskWrites, 0, 0))
                 return Marshal.GetHRForLastWin32Error();
-            if (!CreatePipe(out nint duskReads, out nint consoleWrites, 0, 0))
-            {
-                CloseHandle(consoleReads);
-                CloseHandle(duskWrites);
+            consoleReads = reads1;
+            duskWritesHandle = new SafeFileHandle(duskWrites, true);
+
+            if (!CreatePipe(out nint duskReads, out nint writes2, 0, 0))
                 return Marshal.GetHRForLastWin32Error();
-            }
+            consoleWrites = writes2;
+            duskReadsHandle = new SafeFileHandle(duskReads, true);
 
             string title = startup is not null && startup->Title != 0 ? Marshal.PtrToStringBSTR(startup->Title) : string.Empty;
             if (title.Length == 0)
                 title = ProgramOf(ownClient) ?? "console";
 
-            PseudoTerminal console = PseudoTerminal.HandedOver(new SafeFileHandle(duskWrites, true), new SafeFileHandle(duskReads, true),
+            transferred = true;
+            PseudoTerminal console = PseudoTerminal.HandedOver(duskWritesHandle, duskReadsHandle,
                 ownSignal, ownReference, ownServer, ownClient, title);
             *input = consoleReads;
             *output = consoleWrites;
+            assignedToCaller = true;
             arrived.Enqueue((console, title));
+            WakeWindow();
             Console.WriteLine($"[Dusk] A console was passed on, {title}");
             return S_OK;
         }
@@ -138,6 +181,36 @@ internal static unsafe partial class DuskHandoff
         {
             Console.WriteLine($"[Dusk] A console passed on couldn't be taken, {problem.Message}");
             return problem.HResult != 0 ? problem.HResult : unchecked((int)0x80004005);
+        }
+        finally
+        {
+            if (!assignedToCaller)
+            {
+                if (consoleReads != 0)
+                    CloseHandle(consoleReads);
+                if (consoleWrites != 0)
+                    CloseHandle(consoleWrites);
+            }
+            if (!transferred)
+            {
+                duskWritesHandle?.Dispose();
+                duskReadsHandle?.Dispose();
+                ownSignal?.Dispose();
+                ownReference?.Dispose();
+                ownServer?.Dispose();
+                ownClient?.Dispose();
+            }
+        }
+    }
+
+    private static void WakeWindow()
+    {
+        try
+        {
+            Horizon.Engine.GameEngine.Instance?.WindowManager?.Wake();
+        }
+        catch (ObjectDisposedException)
+        {
         }
     }
 
@@ -221,6 +294,9 @@ internal static unsafe partial class DuskHandoff
 
     [LibraryImport("ole32.dll")]
     private static partial int CoInitializeEx(nint reserved, uint model);
+
+    [LibraryImport("ole32.dll")]
+    private static partial void CoUninitialize();
 
     [LibraryImport("ole32.dll")]
     private static partial int CoRegisterClassObject(Guid* clsid, nint unknown, uint context, uint flags, out uint cookie);

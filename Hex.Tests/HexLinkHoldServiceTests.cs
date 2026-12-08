@@ -1,5 +1,6 @@
 using System.Text;
 using Hex.Core;
+using Hex.Module.Link;
 using Hex.Core.Merge;
 
 namespace Hex.Tests;
@@ -98,7 +99,7 @@ public sealed class HexLinkHoldServiceTests : IDisposable
         Assert.Equal(["mine"], region.MineLines);
         Assert.Equal(["theirs"], region.TheirsLines);
         Assert.Equal(["base"], region.BaseLines);
-        var shown = Hex.Dawn.DawnScene.LinkHoldConflictJson(waiting);
+        var shown = LinkController.LinkHoldConflictJson(waiting);
         Assert.Equal("mine", shown["regions"]![0]!["mine"]![0]!["text"]!.GetValue<string>());
         Assert.Equal(1, shown["regions"]![0]!["mine"]![0]!["line"]!.GetValue<int>());
 
@@ -131,15 +132,15 @@ public sealed class HexLinkHoldServiceTests : IDisposable
         File.WriteAllText(Path.Combine(Path.GetDirectoryName(second)!, "Both.cs"), "x");
         var workspace = new HexLinkWorkspace("Test", [new("first", first), new("second", Path.GetDirectoryName(second)!)], []);
 
-        Assert.Equal("second", Hex.Dawn.DawnScene.LinkHoldFolderFor(workspace, _ => null, ["UI/Hud.cs"], out _)!.Name);
-        Assert.Equal("second", Hex.Dawn.DawnScene.LinkHoldFolderFor(workspace, _ => null, ["second/UI/Hud.cs"], out _)!.Name);
-        Assert.Equal("second", Hex.Dawn.DawnScene.LinkHoldFolderFor(workspace, _ => null, [Path.Combine(second, "Hud.cs")], out _)!.Name);
+        Assert.Equal("second", LinkController.LinkHoldFolderFor(workspace, _ => null, ["UI/Hud.cs"], out _)!.Name);
+        Assert.Equal("second", LinkController.LinkHoldFolderFor(workspace, _ => null, ["second/UI/Hud.cs"], out _)!.Name);
+        Assert.Equal("second", LinkController.LinkHoldFolderFor(workspace, _ => null, [Path.Combine(second, "Hud.cs")], out _)!.Name);
 
-        Assert.Null(Hex.Dawn.DawnScene.LinkHoldFolderFor(workspace, _ => null, ["Missing.cs"], out string? missing));
+        Assert.Null(LinkController.LinkHoldFolderFor(workspace, _ => null, ["Missing.cs"], out string? missing));
         Assert.Contains("none of the workspace's folders", missing);
-        Assert.Null(Hex.Dawn.DawnScene.LinkHoldFolderFor(workspace, _ => null, ["Both.cs"], out string? ambiguous));
+        Assert.Null(LinkController.LinkHoldFolderFor(workspace, _ => null, ["Both.cs"], out string? ambiguous));
         Assert.Contains("first, second", ambiguous);
-        Assert.Null(Hex.Dawn.DawnScene.LinkHoldFolderFor(workspace, _ => null, ["UI/Hud.cs", "first/Both.cs"], out string? apart));
+        Assert.Null(LinkController.LinkHoldFolderFor(workspace, _ => null, ["UI/Hud.cs", "first/Both.cs"], out string? apart));
         Assert.Contains("different folders", apart);
     }
 
