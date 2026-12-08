@@ -571,6 +571,7 @@ internal sealed partial class DawnScene
         ("link-talk", "messages between two Link peers, the editor's chat panel, unread count and keyboard", test => linkTests!.RunSelfTest("link-talk", test)),
         ("link-claims", "two linked editors coordinate claims, then merge disjoint edits and settle overlaps", test => linkTests!.RunSelfTest("link-claims", test)),
         ("merge-editor", "three-way conflict resolution, manual edits, undo, cancellation, and binary choices", TestMergeEditor),
+        ("local-ai", "Local AI window, Simple to Models handoff, Hugging Face URL model discovery, vision projector details and dialogs", TestLocalAiDialogs),
         ("link-peer", "the other end of the link part, or a Hex to link to from another machine (HEX_LINK_TEST_DIAL or HEX_LINK_TEST_LISTEN)", test => linkTests!.RunSelfTest("link-peer", test)),
         ("link-cross", "Hex Link across two machines, one command a side (HEX_LINK_TEST_LISTEN on one, HEX_LINK_TEST_DIAL on the other): each pairs, watches and steers the other, writes into its workspace, has its rights dropped, and the listener forgets the dialler", test => linkTests!.RunSelfTest("link-cross", test)),
         ("link-nearby", "Hex Link's discovery on the real LAN, run on two machines at once: Link up with link_discoverable on, passing once another Hex is heard", test => linkTests!.RunSelfTest("link-nearby", test)),

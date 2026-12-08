@@ -97,7 +97,7 @@ func say_who(hex) {
             stdin: true,
             options: options_now(),
             arguments: (prompt, chat) => arguments_for(hex, chat),
-            message: (text, chat) => message_of(text),
+            message: (text, chat) => message_of(text, chat),
             // Stop ends its turn; Hex --local-agent leaves, the conversation kept to go on from when asked again
             stop: chat => stop_of(chat),
             compact: "/compact",
@@ -107,8 +107,18 @@ func say_who(hex) {
     });
 }
 
-// A turn's message as a line of Hex --local-agent's stdin
-func message_of(text) {
+// A turn's message as a line of Hex --local-agent's stdin, with any pasted/attached raster images
+func message_of(text, chat) {
+    let images = [];
+    if (chat != null && chat.images != null) {
+        for (image in chat.images()) {
+            let mime = image.media_type ?? "image/png";
+            if (mime == "image/png" || mime == "image/jpeg" || mime == "image/gif" || mime == "image/webp")
+                images.push({ media_type: mime, data: image.data, path: image.path });
+        }
+    }
+    if (len(images) > 0)
+        return { type: "message", text: text, images: images };
     return { type: "message", text: text };
 }
 
