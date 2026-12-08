@@ -107,12 +107,12 @@ internal sealed partial class DawnScene
             });
             test.WaitFor(() =>
                 LocalAiWindow() is { } win
-                && HasLabelContaining(win, "Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf")
+                && HasLabelContaining(win, "Qwen3.5-9B-abliterated-Q4_K_M.gguf")
                 && HasLabelContaining(win, "lukey03/qwen3.5-9b-abliterated-vision"), 25.0f);
 
             test.Check("local-ai: HF lookup on lukey03/Qwen3.5-9B-abliterated finds GGUF vision + Ollama models", () =>
                 LocalAiWindow() is { } win
-                && HasLabelContaining(win, "Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf")
+                && HasLabelContaining(win, "Qwen3.5-9B-abliterated-Q4_K_M.gguf")
                 && HasLabelContaining(win, "lukey03/qwen3.5-9b-abliterated-vision")
                 && HasLabelContaining(win, "lukey03/qwen3.5-9b-abliterated")
                 && ButtonIn(win, Said("local_ai.hf_pull_ollama")) is not null);
@@ -169,7 +169,7 @@ internal sealed partial class DawnScene
         test.Check("local-ai: native Qwythos, Abliterated, and Mellum2.1 Instruct catalog models are listed", () =>
             LocalAiWindow() is { } win
             && ButtonIn(win, "Qwythos 9B Claude Mythos 5 (1M)") is not null
-            && ButtonIn(win, "Qwen3.5 9B Abliterated (Vision)") is not null
+            && ButtonIn(win, "Qwen3.5 9B Abliterated") is not null
             && ButtonIn(win, "Mellum2.1 12B-A2.5B Instruct") is not null
             && ButtonIn(win, Said("local_ai.move_models")) is not null);
 

@@ -296,14 +296,13 @@ public sealed class LocalAiVisionAndHuggingFaceTests : IDisposable
         Assert.True(qwen.Caps.HasFlag(LocalModelCaps.Vision));
         Assert.Matches("^[0-9a-f]{64}$", qwen.MmprojSha256);
 
-        LlamaCppModel ablitVision = LlamaCppModels.Find("qwen3.5-9b-abliterated-vision")!;
-        Assert.Equal("lukey03/Qwen3.5-9B-abliterated-GGUF", ablitVision.Repository);
-        Assert.Equal("lukey03/qwen3.5-9b-abliterated-vision", ablitVision.OllamaName);
-        Assert.True(ablitVision.HasMmproj);
-        Assert.True(ablitVision.Caps.HasFlag(LocalModelCaps.Vision));
-
-        LlamaCppModel ablitText = LlamaCppModels.Find("qwen3.5-9b-abliterated")!;
-        Assert.Equal("lukey03/qwen3.5-9b-abliterated", ablitText.OllamaName);
+        LlamaCppModel ablit = LlamaCppModels.Find("qwen3.5-9b-abliterated")!;
+        Assert.Equal("lukey03/Qwen3.5-9B-abliterated-GGUF", ablit.Repository);
+        Assert.Equal("Qwen3.5-9B-abliterated-Q4_K_M.gguf", ablit.File);
+        Assert.Equal("lukey03/qwen3.5-9b-abliterated-vision", ablit.OllamaName);
+        Assert.True(ablit.HasMmproj);
+        Assert.True(ablit.Caps.HasFlag(LocalModelCaps.Vision));
+        Assert.Null(LlamaCppModels.Find("qwen3.5-9b-abliterated-vision"));
 
         LlamaCppModel qwythos = LlamaCppModels.Find("qwythos-9b-mythos-5-1m")!;
         Assert.Equal("empero-ai/Qwythos-9B-Claude-Mythos-5-1M-GGUF", qwythos.Repository);
@@ -376,21 +375,48 @@ public sealed class LocalAiVisionAndHuggingFaceTests : IDisposable
         HuggingFaceInspection result = await HuggingFaceModels.InspectAsync("https://huggingface.co/lukey03/Qwen3.5-9B-abliterated", new HttpClient(server));
 
         Assert.Equal(["lukey03/Qwen3.5-9B-abliterated", "lukey03/Qwen3.5-9B-abliterated-GGUF"], result.InspectedRepos);
-        Assert.Equal(4, result.Options.Count);
+        Assert.Equal(3, result.Options.Count);
 
-        HuggingFaceInstallOption visionGguf = Assert.Single(result.Options, o => o.Kind == HuggingFaceOptionKind.Gguf && o.Title == "Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf");
-        Assert.True(visionGguf.HasVision);
-        Assert.NotNull(visionGguf.Projector);
-        Assert.Equal("mmproj-Qwen3.5-9B-F16.gguf", visionGguf.Projector!.LocalFileName);
-
-        HuggingFaceInstallOption textGguf = Assert.Single(result.Options, o => o.Kind == HuggingFaceOptionKind.Gguf && o.Title == "Qwen3.5-9B-abliterated-Q4_K_M.gguf");
-        Assert.False(textGguf.HasVision);
+        // Standard Q4_K_M GGUF is paired with Qwen3.5-9B mmproj for llama.cpp vision; Ollama-only merged *-vision-* GGUF is skipped
+        HuggingFaceInstallOption gguf = Assert.Single(result.Options, o => o.Kind == HuggingFaceOptionKind.Gguf && o.Title == "Qwen3.5-9B-abliterated-Q4_K_M.gguf");
+        Assert.True(gguf.HasVision);
+        Assert.NotNull(gguf.Projector);
+        Assert.Equal("mmproj-Qwen3.5-9B-F16.gguf", gguf.Projector!.LocalFileName);
+        Assert.DoesNotContain(result.Options, o => o.Title == "Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf");
 
         HuggingFaceInstallOption ollamaVision = Assert.Single(result.Options, o => o.Kind == HuggingFaceOptionKind.Ollama && o.OllamaModel == "lukey03/qwen3.5-9b-abliterated-vision");
         Assert.True(ollamaVision.HasVision);
 
         HuggingFaceInstallOption ollamaText = Assert.Single(result.Options, o => o.Kind == HuggingFaceOptionKind.Ollama && o.OllamaModel == "lukey03/qwen3.5-9b-abliterated");
         Assert.False(ollamaText.HasVision);
+    }
+
+    [Fact]
+    public void GgufReader_flags_ollama_merged_qwen35_with_3_rope_sections_as_llamacpp_incompatible()
+    {
+        byte[] MakeRopeGguf(int sections)
+        {
+            using var kv = new MemoryStream();
+            using var w = new BinaryWriter(kv, Encoding.UTF8, true);
+            void Str(string s) { byte[] b = Encoding.UTF8.GetBytes(s); w.Write((ulong)b.Length); w.Write(b); }
+            Str("general.architecture"); w.Write(8u); Str("qwen35");
+            Str("qwen35.rope.dimension_sections"); w.Write(9u); w.Write(4u); w.Write((ulong)sections);
+            for (int i = 0; i < sections; i++) w.Write((uint)(i + 1));
+            using var ms = new MemoryStream();
+            using var o = new BinaryWriter(ms);
+            o.Write(Encoding.ASCII.GetBytes("GGUF"));
+            o.Write(3u); o.Write(0UL); o.Write(2UL);
+            w.Flush(); o.Write(kv.ToArray()); o.Flush();
+            return ms.ToArray();
+        }
+
+        string bad = Path.Combine(_dir, "ollama-merged.gguf");
+        string good = Path.Combine(_dir, "standard-qwen35.gguf");
+        File.WriteAllBytes(bad, MakeRopeGguf(3));
+        File.WriteAllBytes(good, MakeRopeGguf(4));
+
+        Assert.True(GgufReader.Read(bad)!.LlamaCppIncompatible);
+        Assert.False(GgufReader.Read(good)!.LlamaCppIncompatible);
     }
 
     [Fact]
