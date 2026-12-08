@@ -31,7 +31,8 @@ internal sealed record GgufInfo(
     bool IsZeta,
     bool TemplateTools = false,
     bool TemplateThinking = false,
-    bool HasVision = false);
+    bool HasVision = false,
+    bool LlamaCppIncompatible = false);
 
 internal sealed record LocalModel(
     string Id,

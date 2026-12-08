@@ -296,14 +296,13 @@ public sealed class LocalAiVisionAndHuggingFaceTests : IDisposable
         Assert.True(qwen.Caps.HasFlag(LocalModelCaps.Vision));
         Assert.Matches("^[0-9a-f]{64}$", qwen.MmprojSha256);
 
-        LlamaCppModel ablitVision = LlamaCppModels.Find("qwen3.5-9b-abliterated-vision")!;
-        Assert.Equal("lukey03/Qwen3.5-9B-abliterated-GGUF", ablitVision.Repository);
-        Assert.Equal("lukey03/qwen3.5-9b-abliterated-vision", ablitVision.OllamaName);
-        Assert.True(ablitVision.HasMmproj);
-        Assert.True(ablitVision.Caps.HasFlag(LocalModelCaps.Vision));
-
-        LlamaCppModel ablitText = LlamaCppModels.Find("qwen3.5-9b-abliterated")!;
-        Assert.Equal("lukey03/qwen3.5-9b-abliterated", ablitText.OllamaName);
+        LlamaCppModel ablit = LlamaCppModels.Find("qwen3.5-9b-abliterated")!;
+        Assert.Equal("lukey03/Qwen3.5-9B-abliterated-GGUF", ablit.Repository);
+        Assert.Equal("Qwen3.5-9B-abliterated-Q4_K_M.gguf", ablit.File);
+        Assert.Equal("lukey03/qwen3.5-9b-abliterated-vision", ablit.OllamaName);
+        Assert.True(ablit.HasMmproj);
+        Assert.True(ablit.Caps.HasFlag(LocalModelCaps.Vision));
+        Assert.Null(LlamaCppModels.Find("qwen3.5-9b-abliterated-vision"));
 
         LlamaCppModel qwythos = LlamaCppModels.Find("qwythos-9b-mythos-5-1m")!;
         Assert.Equal("empero-ai/Qwythos-9B-Claude-Mythos-5-1M-GGUF", qwythos.Repository);
@@ -376,21 +375,48 @@ public sealed class LocalAiVisionAndHuggingFaceTests : IDisposable
         HuggingFaceInspection result = await HuggingFaceModels.InspectAsync("https://huggingface.co/lukey03/Qwen3.5-9B-abliterated", new HttpClient(server));
 
         Assert.Equal(["lukey03/Qwen3.5-9B-abliterated", "lukey03/Qwen3.5-9B-abliterated-GGUF"], result.InspectedRepos);
-        Assert.Equal(4, result.Options.Count);
+        Assert.Equal(3, result.Options.Count);
 
-        HuggingFaceInstallOption visionGguf = Assert.Single(result.Options, o => o.Kind == HuggingFaceOptionKind.Gguf && o.Title == "Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf");
-        Assert.True(visionGguf.HasVision);
-        Assert.NotNull(visionGguf.Projector);
-        Assert.Equal("mmproj-Qwen3.5-9B-F16.gguf", visionGguf.Projector!.LocalFileName);
-
-        HuggingFaceInstallOption textGguf = Assert.Single(result.Options, o => o.Kind == HuggingFaceOptionKind.Gguf && o.Title == "Qwen3.5-9B-abliterated-Q4_K_M.gguf");
-        Assert.False(textGguf.HasVision);
+        // Standard Q4_K_M GGUF is paired with Qwen3.5-9B mmproj for llama.cpp vision; Ollama-only merged *-vision-* GGUF is skipped
+        HuggingFaceInstallOption gguf = Assert.Single(result.Options, o => o.Kind == HuggingFaceOptionKind.Gguf && o.Title == "Qwen3.5-9B-abliterated-Q4_K_M.gguf");
+        Assert.True(gguf.HasVision);
+        Assert.NotNull(gguf.Projector);
+        Assert.Equal("mmproj-Qwen3.5-9B-F16.gguf", gguf.Projector!.LocalFileName);
+        Assert.DoesNotContain(result.Options, o => o.Title == "Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf");
 
         HuggingFaceInstallOption ollamaVision = Assert.Single(result.Options, o => o.Kind == HuggingFaceOptionKind.Ollama && o.OllamaModel == "lukey03/qwen3.5-9b-abliterated-vision");
         Assert.True(ollamaVision.HasVision);
 
         HuggingFaceInstallOption ollamaText = Assert.Single(result.Options, o => o.Kind == HuggingFaceOptionKind.Ollama && o.OllamaModel == "lukey03/qwen3.5-9b-abliterated");
         Assert.False(ollamaText.HasVision);
+    }
+
+    [Fact]
+    public void GgufReader_flags_ollama_merged_qwen35_with_3_rope_sections_as_llamacpp_incompatible()
+    {
+        byte[] MakeRopeGguf(int sections)
+        {
+            using var kv = new MemoryStream();
+            using var w = new BinaryWriter(kv, Encoding.UTF8, true);
+            void Str(string s) { byte[] b = Encoding.UTF8.GetBytes(s); w.Write((ulong)b.Length); w.Write(b); }
+            Str("general.architecture"); w.Write(8u); Str("qwen35");
+            Str("qwen35.rope.dimension_sections"); w.Write(9u); w.Write(4u); w.Write((ulong)sections);
+            for (int i = 0; i < sections; i++) w.Write((uint)(i + 1));
+            using var ms = new MemoryStream();
+            using var o = new BinaryWriter(ms);
+            o.Write(Encoding.ASCII.GetBytes("GGUF"));
+            o.Write(3u); o.Write(0UL); o.Write(2UL);
+            w.Flush(); o.Write(kv.ToArray()); o.Flush();
+            return ms.ToArray();
+        }
+
+        string bad = Path.Combine(_dir, "ollama-merged.gguf");
+        string good = Path.Combine(_dir, "standard-qwen35.gguf");
+        File.WriteAllBytes(bad, MakeRopeGguf(3));
+        File.WriteAllBytes(good, MakeRopeGguf(4));
+
+        Assert.True(GgufReader.Read(bad)!.LlamaCppIncompatible);
+        Assert.False(GgufReader.Read(good)!.LlamaCppIncompatible);
     }
 
     [Fact]
@@ -563,5 +589,208 @@ public sealed class LocalAiVisionAndHuggingFaceTests : IDisposable
         Assert.Equal(movedQwen, settings.LlamaCppModel);
         Assert.Equal(LocalModelLibrary.FileId(movedQwen), settings.LocalAiChatModel);
         Assert.Contains(LocalAiStorageMover.NormalizeFolder(dst1), settings.LocalAiModelFolders);
+    }
+
+    // ---- 5. Vision screenshot tools, MCP image results & abliterated-vision auto-healing ----
+
+    [Fact]
+    public void LocalAgentTools_exposes_screenshot_tools_only_for_vision_models_as_read_only()
+    {
+        ToolSpec[] all =
+        [
+            new("hex_read", "Read", "{}"),
+            new("hex_edit", "Edit", "{}"),
+            new("hex_screenshot", "Screenshot", "{}"),
+            new("hex_game_screenshot", "Game screenshot", "{}"),
+            new("hex_debug_screenshot", "Debug screenshot", "{}"),
+        ];
+
+        IReadOnlyList<ToolSpec> textOnly = LocalAgentTools.Choose(all, vision: false);
+        Assert.DoesNotContain(textOnly, t => t.Name is "hex_screenshot" or "hex_game_screenshot" or "hex_debug_screenshot");
+
+        IReadOnlyList<ToolSpec> vision = LocalAgentTools.Choose(all, vision: true);
+        Assert.Contains(vision, t => t.Name == "hex_screenshot");
+        Assert.Contains(vision, t => t.Name == "hex_game_screenshot");
+        Assert.Contains(vision, t => t.Name == "hex_debug_screenshot");
+        Assert.True(LocalAgentTools.ReadsOnly("hex_screenshot"));
+        Assert.True(LocalAgentTools.ReadsOnly("hex_game_screenshot"));
+        Assert.True(LocalAgentTools.ReadsOnly("hex_debug_screenshot"));
+
+        // Ask (read-only) profile still keeps screenshot tools for vision models
+        IReadOnlyList<ToolSpec> askTools = LocalAgentTools.ForProfile(vision, LocalAgentOptions.READ_ONLY);
+        Assert.Contains(askTools, t => t.Name == "hex_screenshot");
+        Assert.DoesNotContain(askTools, t => t.Name == "hex_edit");
+
+        string promptWithShots = LocalAgentLoop.SystemPrompt("C:/repo", vision, true, LocalAgentOptions.WRITE);
+        string promptWithoutShots = LocalAgentLoop.SystemPrompt("C:/repo", textOnly, true, LocalAgentOptions.WRITE);
+        Assert.Contains("hex_screenshot", promptWithShots);
+        Assert.DoesNotContain("hex_screenshot", promptWithoutShots);
+    }
+
+    [Fact]
+    public async Task McpClient_extracts_image_content_blocks_from_tool_results()
+    {
+        string pngB64 = Convert.ToBase64String([0x89, 0x50, 0x4E, 0x47]);
+        string responseJson = new JsonObject
+        {
+            ["jsonrpc"] = "2.0",
+            ["id"] = 1,
+            ["result"] = new JsonObject
+            {
+                ["isError"] = false,
+                ["content"] = new JsonArray
+                {
+                    new JsonObject { ["type"] = "text", ["text"] = "Hex's window is 1280x720." },
+                    new JsonObject { ["type"] = "image", ["data"] = pngB64, ["mimeType"] = "image/png" },
+                },
+            },
+        }.ToJsonString() + "\n";
+
+        using var fromServer = new MemoryStream(Encoding.UTF8.GetBytes(responseJson));
+        using var toServer = new MemoryStream();
+        await using var client = new McpClient(fromServer, toServer);
+
+        AgentToolResult result = await client.CallAsync("hex_screenshot", "{}", CancellationToken.None);
+        Assert.False(result.IsError);
+        Assert.Equal("Hex's window is 1280x720.", result.Text);
+        AgentImage img = Assert.Single(result.Images!);
+        Assert.Equal("image/png", img.MediaType);
+        Assert.Equal(pngB64, img.Data);
+    }
+
+    private sealed class ScreenshotFakeChat : IAgentChat
+    {
+        public List<List<AgentMessage>> Seen { get; } = [];
+
+        public async IAsyncEnumerable<AgentDelta> Chat(IReadOnlyList<AgentMessage> messages, IReadOnlyList<ToolSpec> tools,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancel)
+        {
+            Seen.Add([.. messages]);
+            await Task.Yield();
+            if (Seen.Count == 1)
+            {
+                yield return new AgentDelta.Call(new ToolCall("c1", "hex_screenshot", "{}"));
+                yield return new AgentDelta.Call(new ToolCall("c2", "hex_read", "{\"path\":\"a.cs\"}"));
+                yield return new AgentDelta.Done("tool_calls");
+            }
+            else
+            {
+                yield return new AgentDelta.Text("I see the Hex editor window.");
+                yield return new AgentDelta.Done("stop");
+            }
+        }
+    }
+
+    private sealed class ScreenshotFakeHost(string pngB64) : IToolHost
+    {
+        public IReadOnlyList<ToolSpec> Tools => [new("hex_screenshot", "Screenshot", "{}"), new("hex_read", "Read", "{}")];
+
+        public Task<AgentToolResult> CallAsync(string name, string argumentsJson, CancellationToken cancel) =>
+            Task.FromResult(name == "hex_screenshot"
+                ? new AgentToolResult("", false, [new AgentImage("image/png", pngB64)])
+                : new AgentToolResult("file contents", false));
+    }
+
+    [Fact]
+    public async Task LocalAgentLoop_forwards_tool_screenshot_images_after_contiguous_tool_messages()
+    {
+        string pngB64 = Convert.ToBase64String([0x89, 0x50, 0x4E, 0x47]);
+        var chat = new ScreenshotFakeChat();
+        var host = new ScreenshotFakeHost(pngB64);
+        var options = new LocalAgentOptions(PredictionProviders.LLAMACPP, "http://127.0.0.1:8080/v1", "qwen3.5-9b", null,
+            PredictionTuning.Usual, 32768, 4096, LocalAgentOptions.EDITS, _dir, 1, null);
+        var lines = new List<string>();
+        var loop = new LocalAgentLoop(chat, host, options, lines.Add, (_, _, _, _) => Task.FromResult(false));
+
+        await loop.RunTurnAsync("Take a screenshot and check a.cs", CancellationToken.None);
+
+        Assert.Equal(2, chat.Seen.Count);
+        List<AgentMessage> secondCall = chat.Seen[1];
+        // Order MUST be: system, user, assistant(calls), tool(c1), tool(c2), user(screenshot image)
+        Assert.Equal(["system", "user", "assistant", "tool", "tool", "user"], secondCall.Select(m => m.Role).ToArray());
+        Assert.Equal("Captured image.", secondCall[3].Content);
+        Assert.Equal("c1", secondCall[3].CallId);
+        Assert.Equal("c2", secondCall[4].CallId);
+        Assert.Contains("hex_screenshot", secondCall[5].Content);
+        AgentImage forwarded = Assert.Single(secondCall[5].Images!);
+        Assert.Equal(pngB64, forwarded.Data);
+    }
+
+    [Fact]
+    public async Task BuildLlamaCppConfig_and_PickModel_auto_heal_incompatible_abliterated_vision_gguf()
+    {
+        byte[] MakeRopeGguf(int sections)
+        {
+            using var kv = new MemoryStream();
+            using var w = new BinaryWriter(kv, Encoding.UTF8, true);
+            void Str(string s) { byte[] b = Encoding.UTF8.GetBytes(s); w.Write((ulong)b.Length); w.Write(b); }
+            Str("general.architecture"); w.Write(8u); Str("qwen35");
+            Str("qwen35.rope.dimension_sections"); w.Write(9u); w.Write(4u); w.Write((ulong)sections);
+            for (int i = 0; i < sections; i++) w.Write((uint)(i + 1));
+            using var ms = new MemoryStream();
+            using var o = new BinaryWriter(ms);
+            o.Write(Encoding.ASCII.GetBytes("GGUF"));
+            o.Write(3u); o.Write(0UL); o.Write(2UL);
+            w.Flush(); o.Write(kv.ToArray()); o.Flush();
+            return ms.ToArray();
+        }
+
+        string modelsDir = Path.Combine(_dir, "heal-models");
+        Directory.CreateDirectory(modelsDir);
+        string server = Path.Combine(_dir, "llama-server.exe");
+        string bad = Path.Combine(modelsDir, "Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf");
+        string good = Path.Combine(modelsDir, "Qwen3.5-9B-abliterated-Q4_K_M.gguf");
+        string mmproj = Path.Combine(modelsDir, "mmproj-Qwen3.5-9B-F16.gguf");
+        File.WriteAllText(server, "stub");
+        File.WriteAllBytes(bad, MakeRopeGguf(3));
+        File.WriteAllBytes(good, MakeRopeGguf(4));
+        File.WriteAllBytes(mmproj, MakeGguf("clip", "Qwen3.5-9B"));
+
+        var settings = new HexSettings(null)
+        {
+            EditPredictionsProvider = HexSettings.LLAMACPP,
+            LlamaCppServer = server,
+            LlamaCppModels = modelsDir,
+            LlamaCppModel = bad,
+            LlamaCppAlias = "qwen3.5-9b-abliterated-vision",
+            AiEditModel = "qwen3.5-9b-abliterated-vision",
+        };
+
+        LlamaCppServerConfig? config = settings.LlamaCppConfig;
+        Assert.NotNull(config);
+        Assert.Equal(good, config!.Model);
+        Assert.Equal("qwen3.5-9b-abliterated", config.Alias);
+        Assert.Equal(Path.GetFullPath(mmproj), config.MmprojOf("qwen3.5-9b-abliterated"));
+
+        // Saved chat requesting the old "qwen3.5-9b-abliterated-vision" alias remaps cleanly
+        AiEditModel? picked = LocalAgentProgram.PickModel(settings, "qwen3.5-9b-abliterated-vision", out string? instead);
+        Assert.NotNull(picked);
+        Assert.Equal("qwen3.5-9b-abliterated", picked!.Model);
+        Assert.NotNull(instead);
+        Assert.Contains("mmproj", instead!, StringComparison.OrdinalIgnoreCase);
+
+        // Vision detection reports true when mmproj is wired and false when removed
+        Assert.True(await LocalAgentProgram.ModelSupportsVisionAsync(settings, picked, CancellationToken.None));
+        File.Delete(mmproj);
+        Assert.False(await LocalAgentProgram.ModelSupportsVisionAsync(settings, picked, CancellationToken.None));
+
+        // Legacy gguf-cache.json entries written before llama_incompatible existed are re-read so bad GGUFs aren't cached as compatible
+        string cacheFile = Path.Combine(_dir, "legacy-gguf-cache.json");
+        var fi = new FileInfo(bad);
+        File.WriteAllText(cacheFile, new JsonObject
+        {
+            [bad] = new JsonObject
+            {
+                ["size"] = fi.Length,
+                ["mtime"] = fi.LastWriteTimeUtc.Ticks,
+                ["bytes"] = fi.Length,
+                ["arch"] = "qwen35",
+                ["name"] = "Qwen3.5-9B-abliterated-vision",
+            }
+        }.ToJsonString());
+        var lib = new LocalModelLibrary(() => [modelsDir], cacheFile, null, () => 12 * GIB, () => null) { OllamaEnabled = false };
+        lib.RefreshNow();
+        LocalModel badModel = Assert.Single(lib.Models, m => m.Path == bad);
+        Assert.True(badModel.Gguf?.LlamaCppIncompatible);
     }
 }

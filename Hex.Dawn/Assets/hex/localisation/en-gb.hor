@@ -4079,6 +4079,7 @@ local_ai: {
     move_empty_text: "There are no files to move yet. Hex will switch the folder to {to}.",
     move_go: "Move",
     move_progress: "Moving {file} ({gb} of {of} GB)",
+    llama_incompatible: "This GGUF uses Ollama's merged vision format (rope.dimension_sections length 3), which llama.cpp cannot load. Use the standard GGUF + vision projector for llama.cpp, or pull the model in Ollama.",
     add_folder_help: "Look for models in another folder too, such as the one LM Studio or a download tool keeps them in.",
     refresh_help: "Look in the folders again, after you downloaded or moved a model by hand.",
     models_hint: "Click a model to see what it is and to use it for predictions or chat. A tick marks the models in use.",

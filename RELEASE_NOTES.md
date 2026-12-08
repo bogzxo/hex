@@ -1,3 +1,18 @@
+# Hex 4.0.2 Adderall
+
+Screenshot tools for Local AI vision models and automatic recovery for Ollama-merged Qwen3.5 vision GGUFs in llama.cpp.
+
+## Vision Screenshot Tools
+
+- Vision-capable Local AI models (llama.cpp models with a loaded `mmproj` vision projector, Ollama vision models, and vision-capable OpenAI-compatible/linked models) now receive `hex_screenshot`, `hex_game_screenshot`, and `hex_debug_screenshot` as read-only tools in both Write and Ask modes.
+- Hex's Local agent MCP client now extracts returned MCP `image` blocks alongside text and forwards screenshots into the model's conversation (after contiguous `tool` responses) so local vision models can take and inspect screenshots directly.
+
+## llama.cpp Qwen3.5 Abliterated Vision Fix
+
+- Detected Ollama-merged Qwen3.5 GGUFs (3-element `qwen35.rope.dimension_sections`, such as `Qwen3.5-9B-abliterated-vision-Q4_K_M.gguf`) as incompatible with `llama.cpp`, excluding them from `llama-server` presets, disabling `llama.cpp` role assignment with a warning, and automatically invalidating stale `gguf-cache.json` entries written by earlier Hex versions.
+- Auto-healed existing `llama.cpp` settings and saved chats referencing `qwen3.5-9b-abliterated-vision` to use the standard `Qwen3.5-9B-abliterated-Q4_K_M.gguf` paired with `mmproj-Qwen3.5-9B-F16.gguf` for full `llama.cpp` vision support.
+- Updated the Hugging Face installer to skip Ollama-only merged `*-vision-*` GGUFs when a standard GGUF + `mmproj` pair is available.
+
 # Hex 4.0.1 Adderall
 
 Multimodal vision for Local AI models, a Hugging Face URL model installer, Ollama pull, and moving llama.cpp and models to custom folders.
