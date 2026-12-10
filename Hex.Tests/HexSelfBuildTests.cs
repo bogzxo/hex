@@ -6,6 +6,7 @@ namespace Hex.Tests;
 /// Hex building itself, the locked files of a folder moved aside and cleaned up, a command line read for where it builds
 /// to, and the solutions and startup project of a folder that the tasks template is written from.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class HexSelfBuildTests : IDisposable
 {
     private readonly string folder = Directory.CreateTempSubdirectory("hex-selfbuild-").FullName;

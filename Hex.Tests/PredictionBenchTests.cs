@@ -10,6 +10,7 @@ namespace Hex.Tests;
 /// set (HEX_TEST_MODELS names the models, comma separated), and then it prints the time to the first piece, the total time
 /// and what the model would change. Otherwise it passes without asking anything.
 /// </summary>
+[Trait("Category", "Perf")]
 public sealed class PredictionBenchTests(ITestOutputHelper output)
 {
     private const string ZETA = "hf.co/bartowski/zed-industries_zeta-2-GGUF:Q4_K_M";

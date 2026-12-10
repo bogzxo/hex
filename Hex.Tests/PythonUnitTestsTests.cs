@@ -1,7 +1,8 @@
-﻿using Hex.Core;
+using Hex.Core;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class PythonUnitTestsTests
 {
     [Theory]

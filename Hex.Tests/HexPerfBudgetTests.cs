@@ -14,6 +14,7 @@ namespace Hex.Tests;
 /// and no sleep, so a result is the same on a slow machine. The budgets are a few times what the code allocates when this
 /// was written; a change that goes past one made a hot path allocate, which on a 240 Hz idle loop is megabytes a second.
 /// </summary>
+[Trait("Category", "Perf")]
 public sealed class HexPerfBudgetTests(ITestOutputHelper output)
 {
     private static readonly HexLinkRights EDIT = HexLinkRights.View | HexLinkRights.Edit;

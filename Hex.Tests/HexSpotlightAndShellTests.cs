@@ -6,6 +6,7 @@ using Hex.Shell;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexSpotlightAndShellTests
 {
     [Fact]

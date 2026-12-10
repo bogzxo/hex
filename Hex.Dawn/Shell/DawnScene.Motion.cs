@@ -16,11 +16,11 @@ namespace Hex.Dawn;
 /// </summary>
 internal struct PanelDropState
 {
-    public const float DROP_OFFSET_Y = 8.0f;
-    public const float START_SCALE = 0.98f;
-    public const float FADE_SECONDS = 0.065f;
-    public const float SPRING_RESPONSE = 0.135f;
-    public const float SPRING_DAMPING = 0.82f;
+    public const float DROP_OFFSET_Y = 6.0f;
+    public const float START_SCALE = 0.985f;
+    public const float FADE_SECONDS = 0.16f;
+    public const float SPRING_RESPONSE = 0.26f;
+    public const float SPRING_DAMPING = 1.0f;
 
     public bool Active;
     public UISpring OffsetY;
@@ -120,9 +120,8 @@ internal sealed partial class DawnScene
     // Starting opacity for code arriving on file switch
     private const float CODE_FROM = 0.94f;
 
-    // How long the editor takes to open out as its window appears, and from how flat. The terminal's tab folding away
-    // as it closes (TerminalPanel) the other way round: unfolding from the middle as it fades up, out of a cubic
-    private const float OPEN_TIME = 0.16f, OPEN_FROM = 0.92f;
+    // How long the editor takes to fade and lift smoothly into its window as it first appears
+    private const float OPEN_TIME = 0.22f;
 
     // Coalesce simultaneous detent triggers within a single frame so one click plays one crisp detent.
     private const long PANEL_FEEDBACK_DEBOUNCE_MS = 25;
@@ -180,7 +179,9 @@ internal sealed partial class DawnScene
     /// </summary>
     private void Opening(float eased)
     {
-        root.VisualScale = new Vector2(1.0f, OPEN_FROM + (1.0f - OPEN_FROM) * eased);
+        // Keep root scale at 1:1 so opening text never drops out of hinted glyph rendering into anisotropic SDF.
+        root.VisualScale = Vector2.One;
+        root.VisualOffset = new Vector2(0.0f, -6.0f * (1.0f - eased));
         if (stage.Enabled)
         {
             foreach (UIModule module in stage.Modules)

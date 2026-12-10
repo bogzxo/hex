@@ -22,6 +22,7 @@ internal sealed class LinkGitFactAttribute : FactAttribute
 /// bringing only what's new; a patch of the working tree offered and applied. And the working-tree sync's manifest and
 /// watch. Each passes over quietly where git isn't installed.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class HexLinkGitTests
 {
     private static bool NoGit => HexLinkGit.Why() is not null;

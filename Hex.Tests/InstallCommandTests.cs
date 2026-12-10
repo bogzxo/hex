@@ -4,6 +4,7 @@ using Horizon.Core.Processes;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public class InstallCommandTests
 {
     [Fact]

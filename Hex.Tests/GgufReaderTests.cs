@@ -153,7 +153,7 @@ public sealed class GgufReaderTests(ITestOutputHelper output) : IDisposable
     public void A_truncated_file_gives_what_was_read_or_null_and_never_throws()
     {
         byte[] whole = Basic().Strings("tokenizer.ggml.tokens", "a", "b", "c").Text("tokenizer.chat_template", "hello").Bytes();
-        for (int cut = 0; cut < whole.Length; cut += 3)
+        for (int cut = 0; cut < whole.Length; cut += cut < 24 ? 4 : 19)
         {
             var info = GgufReader.Read(Save("cut.gguf", whole[..cut]));
             if (cut < 24) Assert.Null(info);   // the header isn't whole

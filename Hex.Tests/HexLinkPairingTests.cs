@@ -9,6 +9,7 @@ namespace Hex.Tests;
 /// on either side storing nothing on both, a joiner that breaks its commitment refused, one try a window, and the
 /// code's arithmetic on its own.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class HexLinkPairingTests : IDisposable
 {
     private readonly HexLinkTestMachine host = new("Host");

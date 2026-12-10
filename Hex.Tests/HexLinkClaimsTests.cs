@@ -5,6 +5,7 @@ using static Hex.Tests.HexLinkTestKit;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexLinkClaimsTests
 {
     private static readonly HexLinkClaimScope Scope = new("work", new string('D', 64));

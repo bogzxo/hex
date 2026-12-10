@@ -6,6 +6,7 @@ using static Hex.Tests.HexLinkTestKit;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexLinkWatchAndTreeTests : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "hexlink-watch-tree", Guid.NewGuid().ToString("N"));

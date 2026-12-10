@@ -55,6 +55,7 @@ public class ExtensionCatalogTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task A_git_repository_is_cloned_and_its_extensions_kept()
     {
         string repo = Path.Combine(root, "repo");

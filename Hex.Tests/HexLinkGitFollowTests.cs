@@ -11,6 +11,7 @@ internal sealed partial class LinkServices : IHexLinkGitFollowing
     public bool GitFollows(HexLinkFolder folder, HexLinkDevice peer) => FollowGit;
 }
 
+[Trait("Category", "Integration")]
 public sealed class HexLinkGitFollowTests
 {
     [Fact]

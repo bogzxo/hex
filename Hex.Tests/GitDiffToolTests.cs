@@ -4,6 +4,7 @@ using Hex.Dawn;
 namespace Hex.Tests;
 
 /// <summary>hex_git_diff's diff, staged and unstaged edits to one file each as git says them, and its bound.</summary>
+[Trait("Category", "Integration")]
 public sealed class GitDiffToolTests : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "hex-gitdiff-" + Guid.NewGuid().ToString("N"));

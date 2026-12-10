@@ -6,6 +6,7 @@ namespace Hex.Tests;
 /// The project model on real projects in a temp folder, evaluated by the SDK, changed the way the properties panel
 /// changes them and built with dotnet, so a file set to Copy if newer is proved to land next to the program.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class DotnetProjectsTests : IDisposable
 {
     private readonly string folder = Directory.CreateTempSubdirectory("hex-projects-").FullName;

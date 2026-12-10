@@ -14,6 +14,7 @@ namespace Hex.Tests;
 /// qwen3:14b. Its chat with thinking on and off, a prediction it thinks before, and Link Chat's question and answer
 /// across a link in memory. Otherwise they pass without asking anything.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class ThinkingOllamaTests(ITestOutputHelper output)
 {
     private const string URL = "http://localhost:11434";

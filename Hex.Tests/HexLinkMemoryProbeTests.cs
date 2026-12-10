@@ -10,6 +10,7 @@ namespace Hex.Tests;
 /// the least of three scans so a stray background allocation can't be the number.
 /// </summary>
 [Collection(Timed.NAME)]
+[Trait("Category", "Perf")]
 public sealed class HexLinkMemoryProbeTests(ITestOutputHelper output)
 {
     private const int FILES = 10_000;

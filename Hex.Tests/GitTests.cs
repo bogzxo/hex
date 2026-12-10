@@ -10,6 +10,7 @@ namespace Hex.Tests;
 /// against a real repository made for the test, when there's a git to make one with.
 /// </summary>
 [Collection(Timed.NAME)]
+[Trait("Category", "Integration")]
 public sealed class GitTests : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "hex-git-" + Guid.NewGuid().ToString("N"));

@@ -73,13 +73,49 @@ internal sealed partial class DawnScene : INotebookHost
             session.Engine.History.Closed(path);
     }
 
-    private void InitNotebooks() => notebooks = DawnModuleRegistry.CreateNotebooks(this);
+    private bool notebookViewBuilt;
+    private bool markdownPreviewBuilt;
+
+    private void InitNotebooks()
+    {
+        if (!HexModules.IsEnabled(HexModuleId.Notebooks))
+            return;
+
+        HexModules.RegisterHost(HexModuleId.Notebooks, () => new DawnLazyModuleHost(
+            HexModuleId.Notebooks,
+            onActivate: () =>
+            {
+                notebooks ??= DawnModuleRegistry.CreateNotebooks(this);
+                if (notebooks is not null)
+                {
+                    if (!notebookViewBuilt)
+                    {
+                        notebookViewBuilt = true;
+                        notebooks.BuildNotebookView(layout.Get<Panel>("notebook_view"), layout.Get<Button>("notebook_button"));
+                    }
+                    if (!markdownPreviewBuilt)
+                    {
+                        markdownPreviewBuilt = true;
+                        notebooks.BuildMarkdownPreview(layout.Get<Panel>("markdown_preview"), layout.Get<Button>("markdown_button"));
+                    }
+                }
+            }));
+    }
+
+    private INotebookModuleService? EnsureNotebooks()
+    {
+        if (!HexModules.IsEnabled(HexModuleId.Notebooks))
+            return null;
+        if (notebooks is null)
+            HexModules.ActivateHost(HexModuleId.Notebooks);
+        return notebooks;
+    }
 
     /// <summary>Whether a file is a Jupyter notebook, by its name.</summary>
     internal static bool IsNotebookFile(string? path) => path is not null && path.EndsWith(".ipynb", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Whether a document is a notebook that can be shown as its cells (not a diff of one, not a picture, and Notebooks module enabled).</summary>
-    private bool IsNotebook(HexDocument of) => notebooks is not null && HexModules.IsEnabled(HexModuleId.Notebooks) && of.IsText && of.Picture is null && of.DiffOf is null && IsNotebookFile(of.Path);
+    private bool IsNotebook(HexDocument of) => HexModules.IsEnabled(HexModuleId.Notebooks) && of.IsText && of.Picture is null && of.DiffOf is null && IsNotebookFile(of.Path);
 
     /// <summary>Whether a file is a Markdown document, by its extension.</summary>
     internal static bool IsMarkdownFile(string? path) => path is not null && Path.GetExtension(path).ToLowerInvariant() is ".md" or ".markdown";
@@ -96,7 +132,11 @@ internal sealed partial class DawnScene : INotebookHost
         Button button = layout.Get<Button>("notebook_button");
         view.Visible = false;
         button.Visible = false;
-        notebooks?.BuildNotebookView(view, button);
+        if (HexModules.IsEnabled(HexModuleId.Notebooks) && notebooks is not null && !notebookViewBuilt)
+        {
+            notebookViewBuilt = true;
+            notebooks.BuildNotebookView(view, button);
+        }
     }
 
     private void BuildMarkdownPreview()
@@ -105,12 +145,18 @@ internal sealed partial class DawnScene : INotebookHost
         Button button = layout.Get<Button>("markdown_button");
         preview.Visible = false;
         button.Visible = false;
-        notebooks?.BuildMarkdownPreview(preview, button);
+        if (HexModules.IsEnabled(HexModuleId.Notebooks) && notebooks is not null && !markdownPreviewBuilt)
+        {
+            markdownPreviewBuilt = true;
+            notebooks.BuildMarkdownPreview(preview, button);
+        }
     }
 
     private void ApplyNotebookView(bool shown)
     {
-        if (notebooks is not null)
+        if (shown && EnsureNotebooks() is { } active)
+            active.ApplyNotebookView(true);
+        else if (notebooks is not null)
             notebooks.ApplyNotebookView(shown);
         else
             layout.Get<Button>("notebook_button").Visible = false;
@@ -118,7 +164,9 @@ internal sealed partial class DawnScene : INotebookHost
 
     private void ApplyMarkdownPreview()
     {
-        if (notebooks is not null)
+        if (IsMarkdown(document) && EnsureNotebooks() is { } active)
+            active.ApplyMarkdownPreview();
+        else if (notebooks is not null)
             notebooks.ApplyMarkdownPreview();
         else
             layout.Get<Button>("markdown_button").Visible = false;
@@ -132,9 +180,9 @@ internal sealed partial class DawnScene : INotebookHost
 
     private void WriteMarkdown(StackPanel into, string markdown, string language, List<NotebookPicture>? pictures = null, JsonObject? attachments = null, bool tools = true, bool append = false)
     {
-        if (notebooks is not null)
+        if (EnsureNotebooks() is { } nb)
         {
-            notebooks.WriteMarkdown(into, markdown, language, pictures, attachments, tools, append);
+            nb.WriteMarkdown(into, markdown, language, pictures, attachments, tools, append);
             return;
         }
         if (!append)

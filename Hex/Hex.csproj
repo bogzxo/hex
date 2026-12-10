@@ -24,6 +24,13 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <HorizonRoot Condition="'$(HorizonRoot)' == ''">$(MSBuildThisFileDirectory)..\horizon\</HorizonRoot>
     <HexModulesRoot Condition="'$(HexModulesRoot)' == ''">$(MSBuildThisFileDirectory)..\Hex.Modules\</HexModulesRoot>
+
+    <!-- Modular build (default for non-AOT/Debug builds) stages Hex.Module.* + module.json into modules/<id>/
+         so Hex.exe loads only enabled modules dynamically via HexManagedModuleLoader.
+         Static fallback (HexStaticModules=true or NativeAOT publish) compiles modules in while still gating Register(). -->
+    <HexStaticModules Condition="'$(HexStaticModules)' == '' and '$(_IsPublishing)' == 'true' and '$(PublishAot)' == 'true'">true</HexStaticModules>
+    <HexModularBuild Condition="'$(HexModularBuild)' == '' and '$(HexStaticModules)' != 'true'">true</HexModularBuild>
+    <DefineConstants Condition="'$(HexStaticModules)' == 'true'">$(DefineConstants);HEX_STATIC_MODULES</DefineConstants>
   </PropertyGroup>
 
   <!--
@@ -84,6 +91,13 @@
     <ProjectReference Include="..\Hex.Dawn\Hex.Dawn.csproj" />
     <ProjectReference Include="..\Hex.Dusk\Hex.Dusk.csproj" />
     <ProjectReference Include="$(HexModulesRoot)Hex.Photos\Hex.Photos.csproj" />
+    <ProjectReference Include="$(HorizonRoot)Horizon\Horizon.csproj" />
+    <ProjectReference Include="$(HorizonRoot)Horizon.Platform.Desktop\Horizon.Platform.Desktop.csproj" />
+    <ProjectReference Include="$(HorizonRoot)Horizon.HIDL\Horizon.HIDL.csproj" />
+  </ItemGroup>
+
+  <!-- Static fallback: link Hex.Module.* directly into Hex.exe (NativeAOT publish / -p:HexStaticModules=true). -->
+  <ItemGroup Condition="'$(HexStaticModules)' == 'true'">
     <ProjectReference Include="$(HexModulesRoot)Hex.Module.Horizon\Hex.Module.Horizon.csproj" />
     <ProjectReference Include="$(HexModulesRoot)Hex.Module.Graphics\Hex.Module.Graphics.csproj" />
     <ProjectReference Include="$(HexModulesRoot)Hex.Module.Designer\Hex.Module.Designer.csproj" />
@@ -91,10 +105,48 @@
     <ProjectReference Include="$(HexModulesRoot)Hex.Module.LocalAi\Hex.Module.LocalAi.csproj" />
     <ProjectReference Include="$(HexModulesRoot)Hex.Module.Agentic\Hex.Module.Agentic.csproj" />
     <ProjectReference Include="$(HexModulesRoot)Hex.Module.Link\Hex.Module.Link.csproj" />
-    <ProjectReference Include="$(HorizonRoot)Horizon\Horizon.csproj" />
-    <ProjectReference Include="$(HorizonRoot)Horizon.Platform.Desktop\Horizon.Platform.Desktop.csproj" />
-    <ProjectReference Include="$(HorizonRoot)Horizon.HIDL\Horizon.HIDL.csproj" />
   </ItemGroup>
+
+  <!-- Modular build: build each Hex.Module.* as an independent library and stage it under modules/<id>/ with module.json. -->
+  <ItemGroup Condition="'$(HexModularBuild)' == 'true'">
+    <_HexModularProject Include="$(HexModulesRoot)Hex.Module.Horizon\Hex.Module.Horizon.csproj" ModuleId="horizon" ModuleBin="$(HexModulesRoot)Hex.Module.Horizon\bin\$(Configuration)\$(TargetFramework)\" ModuleName="Hex.Module.Horizon" />
+    <_HexModularProject Include="$(HexModulesRoot)Hex.Module.Graphics\Hex.Module.Graphics.csproj" ModuleId="graphics" ModuleBin="$(HexModulesRoot)Hex.Module.Graphics\bin\$(Configuration)\$(TargetFramework)\" ModuleName="Hex.Module.Graphics" />
+    <_HexModularProject Include="$(HexModulesRoot)Hex.Module.Designer\Hex.Module.Designer.csproj" ModuleId="designer" ModuleBin="$(HexModulesRoot)Hex.Module.Designer\bin\$(Configuration)\$(TargetFramework)\" ModuleName="Hex.Module.Designer" />
+    <_HexModularProject Include="$(HexModulesRoot)Hex.Module.Notebooks\Hex.Module.Notebooks.csproj" ModuleId="notebooks" ModuleBin="$(HexModulesRoot)Hex.Module.Notebooks\bin\$(Configuration)\$(TargetFramework)\" ModuleName="Hex.Module.Notebooks" />
+    <_HexModularProject Include="$(HexModulesRoot)Hex.Module.LocalAi\Hex.Module.LocalAi.csproj" ModuleId="local_ai" ModuleBin="$(HexModulesRoot)Hex.Module.LocalAi\bin\$(Configuration)\$(TargetFramework)\" ModuleName="Hex.Module.LocalAi" />
+    <_HexModularProject Include="$(HexModulesRoot)Hex.Module.Agentic\Hex.Module.Agentic.csproj" ModuleId="agentic" ModuleBin="$(HexModulesRoot)Hex.Module.Agentic\bin\$(Configuration)\$(TargetFramework)\" ModuleName="Hex.Module.Agentic" />
+    <_HexModularProject Include="$(HexModulesRoot)Hex.Module.Link\Hex.Module.Link.csproj" ModuleId="link" ModuleBin="$(HexModulesRoot)Hex.Module.Link\bin\$(Configuration)\$(TargetFramework)\" ModuleName="Hex.Module.Link" />
+    <ProjectReference Include="@(_HexModularProject)" ReferenceOutputAssembly="false" Private="false" />
+  </ItemGroup>
+
+  <Target Name="StageModularHexModules" AfterTargets="Build" Condition="'$(HexModularBuild)' == 'true'">
+    <ItemGroup>
+      <_StageHorizon Include="$(HexModulesRoot)Hex.Module.Horizon\bin\$(Configuration)\$(TargetFramework)\Hex.Module.Horizon.*" />
+      <_StageHorizon Include="$(HexModulesRoot)Hex.Module.Horizon\bin\$(Configuration)\$(TargetFramework)\module.json" />
+      <_StageGraphics Include="$(HexModulesRoot)Hex.Module.Graphics\bin\$(Configuration)\$(TargetFramework)\Hex.Module.Graphics.*" />
+      <_StageGraphics Include="$(HexModulesRoot)Hex.Module.Graphics\bin\$(Configuration)\$(TargetFramework)\module.json" />
+      <_StageDesigner Include="$(HexModulesRoot)Hex.Module.Designer\bin\$(Configuration)\$(TargetFramework)\Hex.Module.Designer.*" />
+      <_StageDesigner Include="$(HexModulesRoot)Hex.Module.Designer\bin\$(Configuration)\$(TargetFramework)\module.json" />
+      <_StageNotebooks Include="$(HexModulesRoot)Hex.Module.Notebooks\bin\$(Configuration)\$(TargetFramework)\Hex.Module.Notebooks.*" />
+      <_StageNotebooks Include="$(HexModulesRoot)Hex.Module.Notebooks\bin\$(Configuration)\$(TargetFramework)\module.json" />
+      <_StageLocalAi Include="$(HexModulesRoot)Hex.Module.LocalAi\bin\$(Configuration)\$(TargetFramework)\Hex.Module.LocalAi.*" />
+      <_StageLocalAi Include="$(HexModulesRoot)Hex.Module.LocalAi\bin\$(Configuration)\$(TargetFramework)\module.json" />
+      <_StageAgentic Include="$(HexModulesRoot)Hex.Module.Agentic\bin\$(Configuration)\$(TargetFramework)\Hex.Module.Agentic.*" />
+      <_StageAgentic Include="$(HexModulesRoot)Hex.Module.Agentic\bin\$(Configuration)\$(TargetFramework)\module.json" />
+      <_StageLink Include="$(HexModulesRoot)Hex.Module.Link\bin\$(Configuration)\$(TargetFramework)\Hex.Module.Link.*" />
+      <_StageLink Include="$(HexModulesRoot)Hex.Module.Link\bin\$(Configuration)\$(TargetFramework)\Hex.Link.Transport.*" />
+      <_StageLink Include="$(HexModulesRoot)Hex.Module.Link\bin\$(Configuration)\$(TargetFramework)\module.json" />
+      <_StageNotebooksRender Include="$(HexModulesRoot)Hex.Notebooks.Render\bin\$(Configuration)\$(TargetFramework)\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_StageHorizon)" DestinationFolder="$(OutDir)modules\horizon\" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_StageGraphics)" DestinationFolder="$(OutDir)modules\graphics\" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_StageDesigner)" DestinationFolder="$(OutDir)modules\designer\" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_StageNotebooks)" DestinationFolder="$(OutDir)modules\notebooks\" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_StageLocalAi)" DestinationFolder="$(OutDir)modules\local_ai\" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_StageAgentic)" DestinationFolder="$(OutDir)modules\agentic\" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_StageLink)" DestinationFolder="$(OutDir)modules\link\" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_StageNotebooksRender)" DestinationFiles="@(_StageNotebooksRender->'$(OutDir)modules\Hex.Notebooks.Render\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
 
   <PropertyGroup>
     <ConPtyArchitecture Condition="'$(RuntimeIdentifier)' == 'win-x64'">x64</ConPtyArchitecture>

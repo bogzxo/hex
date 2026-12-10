@@ -32,8 +32,21 @@ internal sealed partial class DawnScene : IAgenticHost, IAgents
 
     private void InitAgentic()
     {
-        if (AgenticEnabled)
-            agentic = DawnModuleRegistry.CreateAgentic(this);
+        if (!AgenticEnabled)
+            return;
+
+        HexModules.RegisterHost(HexModuleId.Agentic, () => new DawnLazyModuleHost(
+            HexModuleId.Agentic,
+            onActivate: () => agentic ??= DawnModuleRegistry.CreateAgentic(this)));
+    }
+
+    private IAgenticModuleService? EnsureAgentic()
+    {
+        if (!AgenticEnabled)
+            return null;
+        if (agentic is null)
+            HexModules.ActivateHost(HexModuleId.Agentic);
+        return agentic;
     }
 
     // ---- IAgents (exposed through DawnContext.Agents) ----
@@ -432,10 +445,10 @@ internal sealed partial class DawnScene : IAgenticHost, IAgents
     private bool AgentRunBusy(HexAgentChat chat) => agenticTests?.IsAgentRunBusy(chat) ?? false;
     private const long NOT_DRAWN = long.MinValue;
 
-    private void RegisterAgenticCommands() => agentic?.RegisterCommands();
-    private void BuildAgent() => agentic?.BuildAgent();
-    private void BuildAgentsItem() => agentic?.BuildAgentsItem();
-    private void EnsureAgentsPanel() => agentic?.EnsureAgentsPanel();
+    private void RegisterAgenticCommands() => EnsureAgentic()?.RegisterCommands();
+    private void BuildAgent() => EnsureAgentic()?.BuildAgent();
+    private void BuildAgentsItem() => EnsureAgentic()?.BuildAgentsItem();
+    private void EnsureAgentsPanel() => EnsureAgentic()?.EnsureAgentsPanel();
     private void ApplyAgenticModule() => agentic?.ApplyAgenticModule();
     private void UpdateAgent() => agentic?.UpdateAgent();
     private void UpdateAgentsPanel(float dt) => agentic?.UpdateAgentsPanel(dt);
@@ -444,14 +457,14 @@ internal sealed partial class DawnScene : IAgenticHost, IAgents
     private void UpdateAgentData(float dt) => agentic?.UpdateAgentData(dt);
     private void KeepChats() => agentic?.KeepChats();
     private void FlushChatsKept() => agentic?.FlushChatsKept();
-    internal void ShowAgentsPanel() => agentic?.ShowAgentsPanel();
-    private void EnsureNoon() => agentic?.EnsureNoon();
-    private void ShowNoon() => agentic?.ShowNoon();
+    internal void ShowAgentsPanel() => EnsureAgentic()?.ShowAgentsPanel();
+    private void EnsureNoon() => EnsureAgentic()?.EnsureNoon();
+    private void ShowNoon() => EnsureAgentic()?.ShowNoon();
     private void HideNoon() => agentic?.HideNoon();
     private void DressNoon(UISkin skin, Vector4 card, float inset, float radius, bool glassy) => agentic?.DressNoon(skin, card, inset, radius, glassy);
     private void DressNoonAcrylic(Vector4 card, Vector4 navigation, bool acrylic) => agentic?.DressNoonAcrylic(card, navigation, acrylic);
     private void DressNoonBackdrop(Vector4 side, Vector4 card, float fallback) => agentic?.DressNoonBackdrop(side, card, fallback);
-    private void BringBackChats() => agentic?.BringBackChats();
+    private void BringBackChats() => EnsureAgentic()?.BringBackChats();
     private void FitNoon() => agentic?.FitNoon();
     private void NextNeedingMe() => agentic?.NextNeedingMe();
     private int AgentsWanting() => agentic?.AgentsWanting() ?? 0;

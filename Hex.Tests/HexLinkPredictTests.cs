@@ -15,6 +15,7 @@ namespace Hex.Tests;
 /// the link closing ends the stream, B's ServesPredictions follows A's rights and setting as they change, and a slow
 /// request in flight doesn't hold a prediction up.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class HexLinkPredictTests
 {
     /// <summary>

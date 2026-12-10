@@ -18,6 +18,7 @@ public sealed class PhotoViewerTests
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public void ALoaderLetGoOfMidDecodeStopsItsWorkersAndTellsNobodyAfter()
     {
         string folder = Path.Combine(Path.GetTempPath(), "hex-photo-dispose-" + Guid.NewGuid().ToString("N"));

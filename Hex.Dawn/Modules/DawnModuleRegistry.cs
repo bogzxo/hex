@@ -16,6 +16,7 @@ internal static class DawnModuleRegistry
     private static Func<INotebookHost, INotebookModuleService>? notebooksFactory;
     private static Func<ILocalAiHost, ILocalAiModuleService>? localAiFactory;
     private static ILocalAiStaticOps? localAiOps;
+    private static Func<string[], int>? localAgentRunner;
     private static Func<IAgenticHost, IAgenticModuleService>? agenticFactory;
     private static IAgenticStaticOps? agenticOps;
     private static Func<ILinkHost, ILinkModuleService>? linkFactory;
@@ -23,6 +24,7 @@ internal static class DawnModuleRegistry
 
     public static IGraphicsService? Graphics => graphics;
     public static ILocalAiStaticOps? LocalAiOps => localAiOps;
+    public static Func<string[], int>? LocalAgentRunner => localAgentRunner;
     public static IAgenticStaticOps? AgenticOps => agenticOps;
 
     public static void RegisterHorizon(Func<HorizonHostContext, IHorizonPreviewService> factory) =>
@@ -31,10 +33,12 @@ internal static class DawnModuleRegistry
     public static void RegisterNotebooks(Func<INotebookHost, INotebookModuleService> factory) =>
         notebooksFactory = factory;
 
-    public static void RegisterLocalAi(Func<ILocalAiHost, ILocalAiModuleService> factory, ILocalAiStaticOps? ops = null)
+    public static void RegisterLocalAi(Func<ILocalAiHost, ILocalAiModuleService> factory, ILocalAiStaticOps? ops = null, Func<string[], int>? agentRunner = null)
     {
         localAiFactory = factory;
         localAiOps = ops;
+        if (agentRunner is not null)
+            localAgentRunner = agentRunner;
     }
 
     public static void RegisterAgentic(Func<IAgenticHost, IAgenticModuleService> factory, IAgenticStaticOps? ops = null)

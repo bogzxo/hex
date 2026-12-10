@@ -12,6 +12,7 @@ namespace Hex.Tests;
 /// case tricks, Windows' device and short names), reading and writing that keep every byte and mark, the conflict
 /// rule, too big, a watched file changing, and a file deleted only if it's what was read.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class HexLinkFilesTests : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "hexlink-files", Guid.NewGuid().ToString("N"));

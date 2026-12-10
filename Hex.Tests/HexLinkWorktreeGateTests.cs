@@ -4,6 +4,7 @@ using Hex.Core;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexLinkWorktreeGateTests : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "link-gate-" + Guid.NewGuid().ToString("N")[..12]);

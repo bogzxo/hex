@@ -7,6 +7,7 @@ namespace Hex.Tests;
 /// Correctness and allocation tests for <see cref="HexOutline.Fresh"/> across supported non-HIDL languages,
 /// ensuring non-declaration lines pass span pre-guards without allocating per-line strings.
 /// </summary>
+[Trait("Category", "Perf")]
 public sealed class HexOutlinePerfTests
 {
     [Fact]

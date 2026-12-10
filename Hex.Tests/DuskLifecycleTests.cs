@@ -9,6 +9,7 @@ using Horizon.Core.Processes;
 namespace Hex.Tests;
 
 [Collection("default terminal")]
+[Trait("Category", "Integration")]
 public sealed unsafe class DuskLifecycleTests
 {
     [DllImport("kernel32.dll", SetLastError = true)]

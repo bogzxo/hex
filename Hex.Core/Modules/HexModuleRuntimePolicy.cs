@@ -104,7 +104,8 @@ public static partial class HexModules
         Configured.GetValueOrDefault(id, HexModuleCatalog.ConfiguredDefault(id));
 
     private static bool SessionSelected(string id) =>
-        EnabledMap.TryGetValue(id, out bool enabled) ? enabled : HexModuleCatalog.Graph.Find(id)?.DefaultEnabled ?? true;
+        IsForcedOn(id)
+        || (EnabledMap.TryGetValue(id, out bool enabled) ? enabled : HexModuleCatalog.Graph.Find(id)?.DefaultEnabled ?? true);
 
     private static bool ForcedByRun(string id) => IsForcedOff(id)
         || HexAi.Off && (id.Equals(HexModuleId.Agentic, StringComparison.OrdinalIgnoreCase)

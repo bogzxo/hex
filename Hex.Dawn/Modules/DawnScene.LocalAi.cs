@@ -1,3 +1,4 @@
+using Hex.Core.Modules;
 using Horizon.UI;
 using Horizon.UI.Components;
 
@@ -27,22 +28,40 @@ internal sealed partial class DawnScene : ILocalAiHost
     void ILocalAiHost.OpenAiEdit() => OpenAiEdit();
     void ILocalAiHost.ShowAgentsPanel() => ShowAgentsPanel();
 
-    private void InitLocalAi() => localAi = DawnModuleRegistry.CreateLocalAi(this);
+    private void InitLocalAi()
+    {
+        if (!HexModules.IsEnabled(HexModuleId.LocalAi))
+            return;
+
+        HexModules.RegisterHost(HexModuleId.LocalAi, () => new DawnLazyModuleHost(
+            HexModuleId.LocalAi,
+            onActivate: () => localAi ??= DawnModuleRegistry.CreateLocalAi(this),
+            onDeactivate: () => localAi?.ShutDownLlamaServer()));
+    }
+
+    private ILocalAiModuleService? EnsureLocalAi()
+    {
+        if (!HexModules.IsEnabled(HexModuleId.LocalAi))
+            return null;
+        if (localAi is null)
+            HexModules.ActivateHost(HexModuleId.LocalAi);
+        return localAi;
+    }
 
     /// <summary>Where the Predictions item is in the status bar, null while it isn't shown: what a menu or the picker hangs from.</summary>
     internal UIRect? PredictionItemAnchor() => statusBar.ItemBounds(predictionItem) is { IsEmpty: false } bounds ? bounds : null;
 
-    internal void OpenLocalAiWindow() => localAi?.OpenWindow(null);
-    internal void OpenLocalAiWindow(string? page) => localAi?.OpenWindow(page);
-    internal void OpenLocalAiSetup() => localAi?.OpenSetup();
-    internal void OpenLlamaSetup() => localAi?.OpenSetup();
-    internal void StartLlamaServer(bool byHand = true) => localAi?.StartLlamaServer(byHand);
+    internal void OpenLocalAiWindow() => EnsureLocalAi()?.OpenWindow(null);
+    internal void OpenLocalAiWindow(string? page) => EnsureLocalAi()?.OpenWindow(page);
+    internal void OpenLocalAiSetup() => EnsureLocalAi()?.OpenSetup();
+    internal void OpenLlamaSetup() => EnsureLocalAi()?.OpenSetup();
+    internal void StartLlamaServer(bool byHand = true) => EnsureLocalAi()?.StartLlamaServer(byHand);
     internal void StopLlamaServer() => localAi?.StopLlamaServer();
     private void ShutDownLlamaServer() => localAi?.ShutDownLlamaServer();
-    private void UpdateLlamaServer() => localAi?.UpdateLlamaServer();
-    private void AddPickerCommands() => localAi?.AddPickerCommands();
-    internal void PickModelFor(LocalAiRole role, UIRect? anchor = null, Action? back = null) => localAi?.PickModelFor(role, anchor, back);
-    private string RoleModelName(LocalAiRole role) => localAi?.RoleModelName(role) ?? Said("local_ai_picker.none");
+    private void UpdateLlamaServer() => EnsureLocalAi()?.UpdateLlamaServer();
+    private void AddPickerCommands() => EnsureLocalAi()?.AddPickerCommands();
+    internal void PickModelFor(LocalAiRole role, UIRect? anchor = null, Action? back = null) => EnsureLocalAi()?.PickModelFor(role, anchor, back);
+    private string RoleModelName(LocalAiRole role) => EnsureLocalAi()?.RoleModelName(role) ?? Said("local_ai_picker.none");
     private bool LocalAiKeyPressed() => localAi?.KeyPressed() ?? false;
-    private static ILocalAiModuleService? LocalAiServiceOf(DawnScene? scene) => scene?.localAi;
+    private static ILocalAiModuleService? LocalAiServiceOf(DawnScene? scene) => scene?.EnsureLocalAi();
 }

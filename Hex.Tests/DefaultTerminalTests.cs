@@ -21,6 +21,7 @@ namespace Hex.Tests;
 /// read, its input written, its size sent down the signal pipe and its end heard.
 /// </summary>
 [Collection("default terminal")]
+[Trait("Category", "Integration")]
 public sealed unsafe class DefaultTerminalTests : IDisposable
 {
     private readonly string folder = Path.Combine(Path.GetTempPath(), $"hex-default-terminal-{Guid.NewGuid():N}");

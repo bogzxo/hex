@@ -6,6 +6,7 @@ using Hex.Core.Merge;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class GitUnmergedTests : IDisposable
 {
     private const string Name = "file [1].txt";

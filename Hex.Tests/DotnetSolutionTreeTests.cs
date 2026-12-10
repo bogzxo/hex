@@ -7,6 +7,7 @@ namespace Hex.Tests;
 /// The Solution view's reading of a .sln and an .slnx in a temp folder, its folders, its projects and what they depend
 /// on, and a project that wasn't written since kept as it was read.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class DotnetSolutionTreeTests : IDisposable
 {
     private readonly string folder = Directory.CreateTempSubdirectory("hex-solution-").FullName;

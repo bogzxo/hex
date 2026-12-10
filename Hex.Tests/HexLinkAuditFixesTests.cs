@@ -8,6 +8,7 @@ using Hex.Module.Link;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexLinkAuditFixesTests : IDisposable
 {
     private readonly string folder = Path.Combine(Path.GetTempPath(), "hex-link-audit-fixes-" + Guid.NewGuid().ToString("N"));

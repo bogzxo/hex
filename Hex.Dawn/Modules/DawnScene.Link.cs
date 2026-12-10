@@ -26,8 +26,22 @@ internal sealed partial class DawnScene : ILinkHost
 
     private void InitLink()
     {
-        if (HexModules.IsEnabled(HexModuleId.Link))
-            linkModule = DawnModuleRegistry.CreateLink(this);
+        if (!HexModules.IsEnabled(HexModuleId.Link))
+            return;
+
+        HexModules.RegisterHost(HexModuleId.Link, () => new DawnLazyModuleHost(
+            HexModuleId.Link,
+            onActivate: () => linkModule ??= DawnModuleRegistry.CreateLink(this),
+            onDeactivate: () => linkModule?.StopLink()));
+    }
+
+    private ILinkModuleService? EnsureLink()
+    {
+        if (!HexModules.IsEnabled(HexModuleId.Link))
+            return null;
+        if (linkModule is null)
+            HexModules.ActivateHost(HexModuleId.Link);
+        return linkModule;
     }
 
     // ---- ILinkHost ----
@@ -305,8 +319,8 @@ internal sealed partial class DawnScene : ILinkHost
         set { if (linkModule is not null) linkModule.LinkAiQueuedAt = value; }
     }
 
-    private void BuildLink() => linkModule?.BuildLink();
-    internal void ApplyLink(bool restart = false) => linkModule?.ApplyLink(restart);
+    private void BuildLink() => EnsureLink()?.BuildLink();
+    internal void ApplyLink(bool restart = false) => EnsureLink()?.ApplyLink(restart);
     private void UpdateLink(float dt) => linkModule?.UpdateLink(dt);
     internal void StopLink() => linkModule?.StopLink();
     internal void PostLink(Action action) => linkModule?.PostLink(action);

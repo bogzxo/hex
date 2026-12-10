@@ -8,6 +8,7 @@ namespace Hex.Tests;
 /// One device managing another's agents over a link: the chats it started there take Steer, the rest take Manage, deleting
 /// takes confirm, and every call is audited and noticed on the device that has the chats. B calls, A has the chats.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class HexLinkAgentManageTests
 {
     private static readonly HexLinkRights Steer = HexLinkRights.View | HexLinkRights.Steer;

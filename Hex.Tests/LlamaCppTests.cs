@@ -13,6 +13,7 @@ namespace Hex.Tests;
 /// fitted to memory, llama-server's arguments, downloads carried on and checked, archives unpacked safely, and the
 /// provider's address and name.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class LlamaCppTests
 {
     // Every file of llama.cpp's release b12651, as GitHub lists them

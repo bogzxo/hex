@@ -4,6 +4,7 @@ using Horizon.UI.Scripting;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class CMakePresetTests
 {
     [Theory]

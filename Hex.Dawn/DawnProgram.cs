@@ -165,10 +165,11 @@ public static partial class DawnProgram
         if (!selfTest && check.Length == 0)
             Hex.Core.HexData.MoveOld();
 
-        // What the editor's first moments wait on, started on the pool while the engine, the device and the window are made:
-        // WSL's distributions for the terminal's shells, and the editor's own layouts read (and the reader's code compiled)
-        // before the editor loads them on the thread that's holding the window back
-        Horizon.UI.Components.TerminalProfiles.Prefetch();
+        // Defer terminal profile discovery (WSL/shell probing) off the first-frame critical path.
+        if (selfTest)
+            Horizon.UI.Components.TerminalProfiles.Prefetch();
+        else
+            _ = Task.Delay(250).ContinueWith(static _ => Horizon.UI.Components.TerminalProfiles.Prefetch(), TaskScheduler.Default);
         // The editor's statics (its strings read, the settings' catalog made), a tenth of a second the editor's making
         // started with, run on the pool while the engine is made. The editor waits for them only if they aren't done
         _ = Task.Run(() => System.Runtime.CompilerServices.RuntimeHelpers.RunClassConstructor(typeof(DawnScene).TypeHandle));

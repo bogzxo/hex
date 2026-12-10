@@ -23,6 +23,7 @@ using Horizon.UI.Drawing;
 namespace Hex.Tests;
 
 [Collection("HexModules")]
+[Trait("Category", "Integration")]
 public sealed class HorizonModuleAuditFixesTests : IDisposable
 {
     public HorizonModuleAuditFixesTests() => HexModules.ResetForTests();

@@ -9,6 +9,7 @@ using Horizon.UI.Scripting;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class MergeResultLanguageTests
 {
     private static readonly TimeSpan ProtocolTimeout = TimeSpan.FromSeconds(10);

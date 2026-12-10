@@ -60,11 +60,33 @@ internal static partial class Program
         // A terminal nobody picked a theme for is Solstice's own of Dusk, before any settings are read
         Horizon.UI.Components.TerminalSettings.UsualTheme = Hex.Core.HexSettings.USUAL_TERMINAL_THEME;
 
+        // Apply --no-ai, persisted settings.hor module flags, and CLI --enable-module/--disable-module/--no-module
+        // overrides BEFORE loading or registering any module assembly so disabled modules load zero DLLs.
+        if (args.Contains(Hex.Core.HexAi.ARGUMENT, StringComparer.OrdinalIgnoreCase))
+            Hex.Core.HexAi.Force();
+        Hex.Core.HexSettings.PrepareModulesFromSettings();
+        Hex.Core.Modules.HexModules.ApplyArguments(args);
+
+        // --modules: list installed/enabled/versioned modules and exit without creating a window or loading heavy modules
+        if (args.Any(arg => arg.Equals("--modules", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (OperatingSystem.IsWindows())
+                ToTheParentConsole();
+            PrintModules();
+            Console.Out.Flush();
+            return 0;
+        }
+
         // The local model as an agent of the Agents panel, JSON lines on stdin and stdout, no window: before the desktop's
         // platform (windows, keys, clipboard) and the clean-up of old files are set up, which it has no use for
-        Hex.Module.LocalAi.LocalAiModulePlugin.Register();
-        if (LocalAgentProgram.IsLocalAgentMode(args))
-            return LocalAgentProgram.Run(args);
+        if (args.Contains("--local-agent", StringComparer.Ordinal))
+        {
+            LoadModules([Hex.Core.Modules.HexModuleId.LocalAi]);
+            if (DawnModuleRegistry.LocalAgentRunner is { } runLocalAgent)
+                return runLocalAgent(args);
+            Console.Error.WriteLine("Local AI module is disabled or not installed.");
+            return 1;
+        }
 
         // Hex is a desktop program, its windows, keys and clipboard are the desktop's
         Horizon.Platform.Desktop.DesktopPlatform.Install();
@@ -97,14 +119,73 @@ internal static partial class Program
         using var desktopUpdate = args.Contains("--selftest", StringComparer.OrdinalIgnoreCase) ? null :
             ListenForUpdate(static () => Horizon.Engine.GameEngine.Instance?.WindowManager?.Wake());
 
-        Hex.Module.Horizon.HorizonModulePlugin.Register();
-        Hex.Module.Graphics.GraphicsModulePlugin.Register();
-        Hex.Module.Designer.DesignerModulePlugin.Register();
-        Hex.Module.Notebooks.NotebooksModulePlugin.Register();
-        Hex.Module.Agentic.AgenticModulePlugin.Register();
-        Hex.Module.Link.LinkModulePlugin.Register();
+        LoadModules();
 
         return HexAppHost.Run(new(args, Environment.ProcessPath), DesktopFaces.Routes, InitializeLegacyFaces);
+    }
+
+    private static void LoadModules(IEnumerable<string>? onlyIds = null)
+    {
+        string? dataDir = null;
+        try { dataDir = Hex.Core.HexData.Root; } catch { }
+        Hex.Core.Modules.HexManagedModuleLoader.LoadEnabledModules(AppContext.BaseDirectory, dataDir, RegisterStaticModule, onlyIds);
+    }
+
+#if HEX_STATIC_MODULES
+    private static bool RegisterStaticModule(string id)
+    {
+        if (!Hex.Core.Modules.HexModules.IsEnabled(id))
+            return false;
+
+        switch (id)
+        {
+            case Hex.Core.Modules.HexModuleId.Horizon: Hex.Module.Horizon.HorizonModulePlugin.Register(); return true;
+            case Hex.Core.Modules.HexModuleId.Graphics: Hex.Module.Graphics.GraphicsModulePlugin.Register(); return true;
+            case Hex.Core.Modules.HexModuleId.Designer: Hex.Module.Designer.DesignerModulePlugin.Register(); return true;
+            case Hex.Core.Modules.HexModuleId.Notebooks: Hex.Module.Notebooks.NotebooksModulePlugin.Register(); return true;
+            case Hex.Core.Modules.HexModuleId.LocalAi: Hex.Module.LocalAi.LocalAiModulePlugin.Register(); return true;
+            case Hex.Core.Modules.HexModuleId.Agentic: Hex.Module.Agentic.AgenticModulePlugin.Register(); return true;
+            case Hex.Core.Modules.HexModuleId.Link: Hex.Module.Link.LinkModulePlugin.Register(); return true;
+            default: return false;
+        }
+    }
+#else
+    private static bool RegisterStaticModule(string id) => false;
+#endif
+
+    private static void PrintModules()
+    {
+        string? dataDir = null;
+        try { dataDir = Hex.Core.HexData.Root; } catch { }
+        var discovered = Hex.Core.Modules.HexModuleDiscovery.Discover(AppContext.BaseDirectory, dataDir)
+            .ToDictionary(m => m.Id, StringComparer.OrdinalIgnoreCase);
+
+        Console.WriteLine($"Hex {HexVersion.Label} modules (ABI {Hex.Core.Modules.HexModuleManifest.CURRENT_HOST_ABI}):");
+        Console.WriteLine($"  {"ID",-14} {"STATE",-10} {"VERSION",-10} {"KIND",-9} {"SOURCE",-10} LOCATION");
+
+        var printed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (Hex.Core.Modules.HexModuleDescriptor descriptor in Hex.Core.Modules.HexModuleCatalog.All)
+        {
+            printed.Add(descriptor.Id);
+            PrintRow(descriptor.Id, discovered.GetValueOrDefault(descriptor.Id));
+        }
+
+        foreach (Hex.Core.Modules.HexDiscoveredModule extra in discovered.Values)
+        {
+            if (printed.Add(extra.Id))
+                PrintRow(extra.Id, extra);
+        }
+
+        static void PrintRow(string id, Hex.Core.Modules.HexDiscoveredModule? pkg)
+        {
+            bool enabled = Hex.Core.Modules.HexModules.IsEnabled(id);
+            string state = enabled ? "enabled" : "disabled";
+            string version = pkg?.Version ?? HexVersion.Label;
+            string kind = pkg is not null ? Hex.Core.Modules.HexModuleManifest.KindToString(pkg.Manifest.Kind) : "builtin";
+            string source = pkg is null ? "builtin" : pkg.IsUserInstalled ? "user" : "bundled";
+            string location = pkg?.ModuleDirectory ?? "(built-in)";
+            Console.WriteLine($"  {id,-14} {state,-10} {version,-10} {kind,-9} {source,-10} {location}");
+        }
     }
 
     private static IDisposable? ListenForUpdate(Action wake) =>
@@ -235,6 +316,8 @@ internal static partial class Program
           --view <design|code|table>  which view a file comes up in
           --face <dawn|noon>       start in the editor or in Agentic, the agents' face (the one the workspace was left in otherwise)
           --no-ai                  this run without any of the agents, No AI whatever the settings say
+          --modules                list installed, enabled, and versioned modules and exit
+          --enable-module <id[,...]>   enable optional modules for this run
           --no-module <id[,...]>   disable optional modules and their dependents for this run (alias: --disable-module)
           --link                   Hex Link on for this run whatever the settings say, this Hex linked to the ones it paired with
           --link-port <n>          the port Link listens on for this run, the link_port setting's otherwise

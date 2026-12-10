@@ -5,6 +5,7 @@ using Hex.Core.Git;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed partial class HexLinkWorktreeTests : IDisposable
 {
     private readonly string scratch = Path.Combine(Path.GetTempPath(), "hwt-" + Guid.NewGuid().ToString("N")[..12]);

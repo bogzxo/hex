@@ -8,6 +8,7 @@ namespace Hex.Tests;
 /// Equivalence, edge-case, coalescing, and allocation tests for the Span-based Git parsers and query coalescing in
 /// <c>Hex.Core.Git</c>.
 /// </summary>
+[Trait("Category", "Perf")]
 public sealed class GitPerfTests
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "hex-git-perf-" + Guid.NewGuid().ToString("N"));

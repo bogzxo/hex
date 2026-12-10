@@ -11,6 +11,7 @@ namespace Hex.Tests;
 /// server's and back, cancelling, a crash failing the calls and the next call starting it again, the idle stop, and
 /// worktrees never sharing.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class McpSharedServerTests : IDisposable
 {
     private const int WAIT_MS = 5_000;

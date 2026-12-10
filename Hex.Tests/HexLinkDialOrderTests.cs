@@ -5,6 +5,7 @@ using Xunit;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexLinkDialOrderTests
 {
     private static IPAddress Ip(string text) => IPAddress.Parse(text);

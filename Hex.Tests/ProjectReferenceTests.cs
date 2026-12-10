@@ -3,6 +3,7 @@ using Hex.Core.Projects;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class ProjectReferenceTests
 {
     [Fact]

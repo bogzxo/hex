@@ -9,6 +9,7 @@ namespace Hex.Tests;
 /// Unit and allocation tests for agentic streaming append/coalescing, incremental markdown splitting,
 /// placeholder pooling, and zero-allocation status/duration formatting helpers.
 /// </summary>
+[Trait("Category", "Perf")]
 public sealed class AgenticStreamPerfTests
 {
     [Fact]

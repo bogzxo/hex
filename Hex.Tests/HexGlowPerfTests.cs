@@ -10,6 +10,7 @@ using Horizon.UI.Skinning;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Perf")]
 public class HexGlowPerfTests
 {
     private static readonly UIFont Font = new(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");

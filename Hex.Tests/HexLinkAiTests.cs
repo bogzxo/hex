@@ -17,6 +17,7 @@ namespace Hex.Tests;
 /// are told their place), a request is bounded, linked models group in the picker, the one device serving AI is the
 /// effective chat model when there is none here, and the loopback endpoint answers only with its token.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class HexLinkAiTests
 {
     private static string Chunk(string delta, string? finish = null) =>

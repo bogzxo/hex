@@ -4,6 +4,7 @@ using Hex.Core.Projects;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class GitAndProjectsFixesTests : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "hex-fixes-" + Guid.NewGuid().ToString("N"));

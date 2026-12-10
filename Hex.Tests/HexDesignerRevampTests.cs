@@ -17,7 +17,7 @@ public sealed class HexDesignerRevampTests
 {
     private static UISkin CreateTestSkin()
     {
-        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var font = TestFonts.CascadiaMono;
         return new UISkin(font);
     }
 

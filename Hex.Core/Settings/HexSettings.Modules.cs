@@ -95,4 +95,46 @@ internal sealed partial class HexSettings
 
     /// <summary>Applies the configured module flags at startup.</summary>
     public void ApplyModules() => HexModules.InitializeSettings(this);
+
+    /// <summary>
+    /// Reads <c>settings.hor</c> (reusing or populating the startup read cache) and seeds <see cref="HexModules"/>
+    /// and <see cref="HexAi"/> before any module library is loaded or registered.
+    /// </summary>
+    public static void PrepareModulesFromSettings()
+    {
+        string path = Horizon.UI.Components.TerminalFiles.Settings();
+        string old = Path.Combine(HexHost.ProgramFolder, FILE);
+        try
+        {
+            Dictionary<string, Horizon.HIDL.Runtime.IRuntimeValue>? values;
+            if (startupRead is { } prepared && prepared.Path == path && prepared.Old == old)
+            {
+                values = prepared.Values;
+            }
+            else
+            {
+                DateTime written = File.GetLastWriteTimeUtc(path);
+                DateTime oldWritten = File.GetLastWriteTimeUtc(old);
+                var sections = Horizon.UI.Components.SettingsSections.Read(path);
+                values = ReadEditorSection(sections, old);
+                startupRead = new StartupRead(path, old, written, oldWritten, sections, values);
+            }
+
+            if (values is not null)
+            {
+                if (Flag(values, "no_ai", false))
+                    HexAi.Decide(true);
+
+                foreach (HexModule module in HexModuleCatalog.Definitions)
+                {
+                    bool enabled = Flag(values, module.SettingKey, module.DefaultEnabled);
+                    HexModules.SetEnabled(module.Id, enabled);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            Horizon.Logging.Log.Warning($"[Hex] Could not pre-read module settings: {ex.Message}");
+        }
+    }
 }

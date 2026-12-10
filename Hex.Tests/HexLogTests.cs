@@ -3,6 +3,7 @@ using Horizon.Logging.Loggers;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexLogTests : IDisposable
 {
     private readonly string folder = Directory.CreateTempSubdirectory("hex-log-test-").FullName;

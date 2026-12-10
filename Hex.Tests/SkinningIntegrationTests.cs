@@ -24,7 +24,7 @@ public sealed class SkinningIntegrationTests : IDisposable
 
     private static UISkin CreateDarkSkin()
     {
-        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var font = TestFonts.CascadiaMono;
         var skin = new UISkin(font);
         skin.Palette.Text = new Vector4(0.92f, 0.94f, 0.97f, 1.0f);
         skin.Palette.DimText = new Vector4(0.66f, 0.70f, 0.78f, 1.0f);
@@ -38,7 +38,7 @@ public sealed class SkinningIntegrationTests : IDisposable
 
     private static UISkin CreateLightSkin()
     {
-        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var font = TestFonts.CascadiaMono;
         var skin = new UISkin(font);
         skin.Palette.Text = new Vector4(0.08f, 0.09f, 0.13f, 1.0f);
         skin.Palette.DimText = new Vector4(0.35f, 0.39f, 0.46f, 1.0f);

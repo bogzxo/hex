@@ -14,6 +14,7 @@ namespace Hex.Tests;
 /// right it takes and allowed with it, rights changed mid-link taking hold at the next request, the tool allow list,
 /// and a peer sending garbage.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class HexLinkProtocolTests
 {
     [Fact]

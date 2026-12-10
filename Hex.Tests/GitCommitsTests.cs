@@ -6,6 +6,7 @@ namespace Hex.Tests;
 /// The last commit read, amended and undone, and the message a merge leaves, against a real repository made for each
 /// test when there's a git to make one with.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class GitCommitsTests : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "hex-commits-" + Guid.NewGuid().ToString("N"));

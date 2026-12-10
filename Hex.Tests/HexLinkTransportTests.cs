@@ -16,6 +16,7 @@ namespace Hex.Tests;
 /// Link's door over loopback: two known devices link and talk, and everything that isn't let in isn't, an unknown key,
 /// no certificate, the wrong device at an address, a forgotten one, a second link, an address that isn't private.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class HexLinkTransportTests(ITestOutputHelper output) : IDisposable
 {
     private readonly HexLinkTestMachine pc = new("PC");

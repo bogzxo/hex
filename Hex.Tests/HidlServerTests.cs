@@ -12,6 +12,7 @@ namespace Hex.Tests;
 /// of pipes: what it says it can do, the diagnostics it sends of an opened file, completion, hovers, where a name is
 /// declared, the outline, and that it goes when it's told to.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class HidlServerTests : IDisposable
 {
     private const int WAIT_MS = 10_000;

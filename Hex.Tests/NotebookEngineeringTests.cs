@@ -17,6 +17,7 @@ internal sealed class PythonKernelFactAttribute : FactAttribute
 }
 
 [Collection(Timed.NAME)]
+[Trait("Category", "Integration")]
 public class NotebookEngineeringTests
 {
     [PythonKernelFact]
