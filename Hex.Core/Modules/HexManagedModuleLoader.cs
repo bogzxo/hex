@@ -31,6 +31,17 @@ public static class HexManagedModuleLoader
     private static readonly ConcurrentDictionary<string, HexModuleLoadResult> Results = new(StringComparer.OrdinalIgnoreCase);
     private static readonly Lock LoadGate = new();
 
+    /// <summary>
+    /// Whether this process can dynamically load managed module assemblies from disk.
+    /// <c>PublishAot=true</c> sets <see cref="RuntimeFeature.IsDynamicCodeSupported"/> to <c>false</c> in
+    /// <c>Hex.runtimeconfig.json</c> even for JIT builds; checking <c>typeof(object).Assembly.Location</c>
+    /// accurately distinguishes a JIT host from a true NativeAOT binary (where assembly locations are empty).
+    /// </summary>
+    [UnconditionalSuppressMessage("SingleFile", "IL3000",
+        Justification = "Intentionally checks whether Assembly.Location is empty to distinguish NativeAOT/single-file from JIT.")]
+    private static bool CanLoadManagedModules =>
+        RuntimeFeature.IsDynamicCodeSupported || !string.IsNullOrEmpty(typeof(object).Assembly.Location);
+
     /// <summary>Snapshot of all module load outcomes recorded in this process.</summary>
     public static IReadOnlyDictionary<string, HexModuleLoadResult> LoadedResults => Results;
 
@@ -92,7 +103,7 @@ public static class HexManagedModuleLoader
             }
 
             HexModuleLoadResult outcome;
-            if (RuntimeFeature.IsDynamicCodeSupported
+            if (CanLoadManagedModules
                 && byId.TryGetValue(id, out HexDiscoveredModule? package)
                 && package.Manifest.Kind == HexModuleKind.Managed
                 && package.EntryAssemblyPath is { Length: > 0 } asmPath
@@ -137,7 +148,7 @@ public static class HexManagedModuleLoader
             return new HexModuleLoadResult(module.Id, false, false, module.Version, 0, msg);
         }
 
-        if (!RuntimeFeature.IsDynamicCodeSupported)
+        if (!CanLoadManagedModules)
             return new HexModuleLoadResult(module.Id, false, false, module.Version, 0, "Dynamic assembly loading is unavailable in NativeAOT.");
 
         string? entryPath = module.EntryAssemblyPath;
