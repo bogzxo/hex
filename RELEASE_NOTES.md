@@ -1,3 +1,21 @@
+# Hex 4.0.9 Adderall
+
+Fluid Apple-style motion across the editor, crisp pixel-aligned smooth scrolling with zero text aliasing, single-bounce macOS overscroll, and manifest-driven modular loading.
+
+## Smooth Motion & Crisp Code Scrolling
+
+- Unified screen-pixel rounding in `UIInBetween` and single-pass baseline snapping with screen/texel glyph cropping in `UIDrawList` eliminate line warbling, edge popping, and sub-pixel shimmer during smooth scrolling.
+- Snapped `CodeEditor` line heights and scroll targets to screen pixels and tightened scroll settling so smooth scrolls land cleanly without stalling on the final pixel.
+- Brought SDF (`FIELD_FLAG`) text into visual parity with rasterized glyphs via luminance-aware `glyphInk` gamma and wider anti-aliasing, and removed unnecessary scale kicks on button hover, dialogs, and startup opening so text stays razor-sharp through every animation.
+- Recalibrated springs, hovers, drawers, window panels, popups, scrollbar fades, Dawn panel drops, and the Activity Dock pill for fluid, critically damped motion.
+- Fixed macOS overscroll multi-respringing by absorbing trailing native momentum events after a boundary bounce or pull-release and extending the fallback glide handoff window.
+
+## Independent Modular Architecture
+
+- Added manifest-driven module discovery (`module.json`, ABI `hex-module-v1`) and isolated dynamic loading via `HexManagedModuleLoader` so optional `Hex.Module.*` libraries ship, load, enable, and disable independently without touching `Hex.exe`.
+- Added `ModulePackageInstaller` with SHA-256 verification, side-by-side versioned staging, atomic version switching, rollback, and clean uninstall.
+- Added `--modules`, `--enable-module <id>`, and `--disable-module <id>` CLI flags, lazy on-demand host activation, and deferred non-critical startup work so disabled modules add zero startup cost.
+
 # Hex 4.0.2 Adderall
 
 Screenshot tools for Local AI vision models and automatic recovery for Ollama-merged Qwen3.5 vision GGUFs in llama.cpp.
