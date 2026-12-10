@@ -13,6 +13,7 @@ namespace Hex.Tests;
 /// describes it, addresses as somebody types them, a link listed only once it said hello, and the hex_link tools'
 /// devices and the device a tool names.
 /// </summary>
+[Trait("Category", "Integration")]
 public class HexLinkWiringTests : IDisposable
 {
     private readonly string folder = Path.Combine(Path.GetTempPath(), "hex-link-wiring-" + Guid.NewGuid().ToString("N"));

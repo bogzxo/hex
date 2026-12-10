@@ -11,6 +11,7 @@ namespace Hex.Tests;
 /// Run after the rest on their own, a kernel started while every other class was busy failed now and then.
 /// </summary>
 [Collection(Timed.NAME)]
+[Trait("Category", "Integration")]
 public class NotebookTests
 {
     private const string JUPYTER_WRITTEN = """

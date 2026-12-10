@@ -13,6 +13,7 @@ using Horizon.UI;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public class NotebookAuditFixesTests
 {
     [Fact]

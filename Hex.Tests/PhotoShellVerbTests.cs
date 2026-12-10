@@ -11,6 +11,7 @@ namespace Hex.Tests;
 /// background are done for real when HEX_TEST_SHELL=1: Explorer's window is closed again and the background put back as
 /// it was on every monitor.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed unsafe partial class PhotoShellVerbTests
 {
     [Fact]

@@ -11,6 +11,7 @@ using Horizon.Input;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexAgenticUpgradesTests : IDisposable
 {
     private readonly string tempFolder = Path.Combine(Path.GetTempPath(), "hex-agentic-upgrades-" + Guid.NewGuid().ToString("N")[..8]);

@@ -574,7 +574,7 @@ public sealed class HorizonPhase6Tests : IDisposable
     [Fact]
     public void Viewport_and_all_horizon_panels_arrange_to_non_zero_bounds()
     {
-        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var font = TestFonts.CascadiaMono;
         var skin = new UISkin(font);
 
         using var host = new HorizonSessionHost();
@@ -671,7 +671,7 @@ public sealed class HorizonPhase6Tests : IDisposable
     [Fact]
     public void Viewport_toolbar_applies_semantic_tones_and_tinted_pills()
     {
-        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var font = TestFonts.CascadiaMono;
         var skin = new UISkin(font);
 
         using var host = new HorizonSessionHost();
@@ -766,7 +766,7 @@ public sealed class HorizonPhase6Tests : IDisposable
     [Fact]
     public void Toolbar_status_collapses_gracefully_and_narrow_viewport_preserves_center()
     {
-        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var font = TestFonts.CascadiaMono;
         var skin = new UISkin(font);
         Func<string, float> measure = text => font.MeasureLine(text, 0.125f, UITextStyle.None, default);
 
@@ -848,7 +848,7 @@ public sealed class HorizonPhase6Tests : IDisposable
     [Fact]
     public void Crash_card_and_console_and_agent_contrast_respect_themes()
     {
-        var font = new UIFont(Path.Combine(AppContext.BaseDirectory, "Assets", "fonts", "cascadia_mono"), "cascadia_mono.ttf");
+        var font = TestFonts.CascadiaMono;
         var darkSkin = new UISkin(font);
         darkSkin.Palette.Text = new Vector4(0.92f, 0.94f, 0.97f, 1.0f);
         darkSkin.Palette.Panel = new Vector4(0.10f, 0.12f, 0.17f, 1.0f);

@@ -4,6 +4,7 @@ using System.Diagnostics;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class PythonDebugSessionTests
 {
     [Fact]

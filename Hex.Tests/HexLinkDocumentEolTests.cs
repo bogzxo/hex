@@ -5,6 +5,7 @@ using static Hex.Tests.HexLinkTestKit;
 namespace Hex.Tests;
 
 /// <summary>A shared document's save writes every line's own ending, on the authority and on the device it relays to.</summary>
+[Trait("Category", "Integration")]
 public sealed class HexLinkDocumentEolTests
 {
     private const string WIRE = "work/note.txt";

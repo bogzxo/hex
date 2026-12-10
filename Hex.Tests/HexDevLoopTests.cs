@@ -6,6 +6,7 @@ using Hex.Dawn;
 namespace Hex.Tests;
 
 // Hex restarting into a build of itself, what it hands the new Hex and how it gets a running Hex's files out of the way
+[Trait("Category", "Integration")]
 public sealed class HexDevLoopTests : IDisposable
 {
     private readonly string folder = Path.Combine(Path.GetTempPath(), "hex-dev-loop-" + Guid.NewGuid().ToString("N"));

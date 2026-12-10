@@ -10,6 +10,7 @@ namespace Hex.Tests;
 /// however it went, takes every run with it. On Windows a job holds a run (HexAgentJob), on Linux and macOS a session
 /// and group of its own and a watcher of Hex's (HexAgentGroup).
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class HexAgentJobTests
 {
     [Fact]

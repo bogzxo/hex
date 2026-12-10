@@ -5,6 +5,7 @@ using Hex.Core;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexLinkTailscaleTests
 {
     // What `tailscale status --json` prints, cut down to what matters: this machine, a Mac up with both address families

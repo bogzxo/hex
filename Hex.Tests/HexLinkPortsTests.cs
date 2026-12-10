@@ -7,6 +7,7 @@ using Xunit;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public class HexLinkPortsTests
 {
     private static readonly HexLinkRights Ports = HexLinkRights.View | HexLinkRights.Ports;

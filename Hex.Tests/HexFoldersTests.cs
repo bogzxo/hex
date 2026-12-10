@@ -2,6 +2,7 @@ using Hex.Dawn;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexFoldersTests
 {
     // How long the watcher is given to say what happened

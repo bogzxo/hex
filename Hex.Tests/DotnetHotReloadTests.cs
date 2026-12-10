@@ -17,6 +17,7 @@ using Xunit.Abstractions;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class DotnetHotReloadTests(ITestOutputHelper output)
 {
     [Fact]

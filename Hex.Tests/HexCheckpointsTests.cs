@@ -6,6 +6,7 @@ namespace Hex.Tests;
 /// A checkpoint of a working copy taken before an agent's turn and files put back from it, in a repository made for the
 /// test. Skipped quietly where there's no git, as the other git tests are.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class HexCheckpointsTests
 {
     [Fact]

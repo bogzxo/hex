@@ -6,6 +6,7 @@ namespace Hex.Tests;
 /// Unit and allocation tests for <see cref="HexAgentChat"/> reply joining/truncation, mail eviction and reading,
 /// ANSI escape stripping, and low-allocation streaming append and tool tracking paths.
 /// </summary>
+[Trait("Category", "Perf")]
 public sealed class HexAgentChatPerfTests
 {
     private static double MeasurePerStep(int repeats, Action<int> step, int warm = 32)

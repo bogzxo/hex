@@ -13,6 +13,7 @@ using Horizon.UI.Scripting;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HarnessAndNotebooksFixesTests : IDisposable
 {
     private readonly string folder = Path.Combine(Path.GetTempPath(), "hex-fixes-" + Guid.NewGuid().ToString("N")[..8]);

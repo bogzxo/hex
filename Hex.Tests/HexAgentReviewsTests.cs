@@ -2,6 +2,7 @@ using Hex.Core;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexAgentReviewsTests
 {
     private const string BEFORE = "one\ntwo\nthree\nfour\nfive\n";

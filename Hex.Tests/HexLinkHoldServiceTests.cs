@@ -5,6 +5,7 @@ using Hex.Core.Merge;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexLinkHoldServiceTests : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), $"hex-hold-service-{Guid.NewGuid():N}");

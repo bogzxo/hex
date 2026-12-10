@@ -5,6 +5,7 @@ using Hex.Core.Git;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexLinkTreeCacheTests
 {
     [Fact]

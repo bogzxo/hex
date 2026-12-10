@@ -8,6 +8,7 @@ using Hex.Core;
 namespace Hex.Tests;
 
 /// <summary>Discord's IPC client against a fake Discord: frames, the handshake, SET_ACTIVITY, pings, and the real transports.</summary>
+[Trait("Category", "Integration")]
 public class DiscordIpcTests
 {
     private static readonly DiscordActivity Sample = new("Editing a.cs", "in hex", 1_700_000_000, "cs", "C#", "hex", "Hex 3.4.7", "Get Hex", HexDiscord.Website);

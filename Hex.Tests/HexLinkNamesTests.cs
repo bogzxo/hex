@@ -9,6 +9,7 @@ namespace Hex.Tests;
 /// winning over what it calls itself and kept across a restart and its own renames, and a device renaming itself
 /// while linked heard by the other at once.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class HexLinkNamesTests
 {
     [Theory]

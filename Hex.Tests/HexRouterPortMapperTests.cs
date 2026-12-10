@@ -7,6 +7,7 @@ using Hex.Core;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexRouterPortMapperTests
 {
     private const int ListenerPort = 47777;

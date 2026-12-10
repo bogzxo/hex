@@ -15,6 +15,7 @@ namespace Hex.Tests;
 /// the way the editor asks, asked a question the way Link Chat does across a link, and stopped. Otherwise it passes
 /// without starting anything.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class LlamaCppLiveTests(ITestOutputHelper output)
 {
     [Fact]

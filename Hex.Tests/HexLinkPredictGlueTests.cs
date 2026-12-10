@@ -17,6 +17,7 @@ namespace Hex.Tests;
 /// static, so these share the relay tests' collection and run one at a time.
 /// </summary>
 [Collection(PredictionRelayTests.NAME)]
+[Trait("Category", "Integration")]
 public sealed class HexLinkPredictGlueTests : IDisposable
 {
     private static readonly PredictionWireRequest ASKED = new("fn main() {", "\n}", 64, ["\n\n"], "qwen");

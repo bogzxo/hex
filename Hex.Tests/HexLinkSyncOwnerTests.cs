@@ -4,6 +4,7 @@ using Hex.Module.Link;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexLinkSyncOwnerTests
 {
     [Fact]

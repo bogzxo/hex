@@ -11,6 +11,7 @@ namespace Hex.Tests;
 /// mirrored row by row as they stream, start and finish tools, grow past what a chat keeps, change their plan and
 /// have rows taken out of the middle, the mirror always equal to the chat it mirrors, and its cards answering there.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class HexLinkPeerTests
 {
     // What a row shows, the same for a chat and its mirror

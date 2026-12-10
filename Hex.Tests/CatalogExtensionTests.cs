@@ -276,6 +276,7 @@ public class CatalogExtensionTests
     }
 
     [Fact]
+    [Trait("Category", "Perf")]
     public void A_big_file_formats_well_inside_the_second_an_extension_gets()
     {
         var text = new StringBuilder("[");

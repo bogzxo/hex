@@ -4,6 +4,7 @@ using Hex.Core;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed partial class HexLinkSyncTests
 {
     private static string Lines(string five) =>

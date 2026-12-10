@@ -332,6 +332,7 @@ public class NotebookHtmlExportTests
     }
 
     [Fact]
+    [Trait("Category", "Perf")]
     public void A_large_notebook_exports_quickly()
     {
         var notebook = new Notebook();

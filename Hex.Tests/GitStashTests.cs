@@ -6,6 +6,7 @@ namespace Hex.Tests;
 /// The stash and what git is in the middle of, read out of git's own words first, then against real repositories made
 /// for the test when there's a git to make them with.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class GitStashTests : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "hex-stash-" + Guid.NewGuid().ToString("N"));

@@ -27,6 +27,7 @@ internal sealed partial class LinkServices : IHexLinkHeldSubmission
         HoldStore is not null && PlatformPaths.Same(folder.Path, Work) ? HoldStore : null;
 }
 
+[Trait("Category", "Integration")]
 public sealed class HexLinkHoldSyncTests
 {
     private const HexLinkRights Edit = HexLinkRights.View | HexLinkRights.Edit;

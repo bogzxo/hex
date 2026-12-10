@@ -5,6 +5,7 @@ using static Hex.Tests.HexLinkTestKit;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexLinkProvisionBulkTests
 {
     [Fact]

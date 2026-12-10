@@ -7,6 +7,7 @@ using Hex.Core;
 namespace Hex.Tests;
 
 /// <summary>The local agent's MCP client against an in-memory fake server, and its tool choice and output cutting.</summary>
+[Trait("Category", "Integration")]
 public sealed class LocalAgentMcpTests
 {
     /// <summary>The server's end of two in-memory pipes, one JSON message a line.</summary>

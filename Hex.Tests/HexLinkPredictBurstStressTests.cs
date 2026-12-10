@@ -1,5 +1,6 @@
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexLinkPredictBurstStressTests
 {
     [Fact]

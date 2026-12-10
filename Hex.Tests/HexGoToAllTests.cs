@@ -10,6 +10,7 @@ namespace Hex.Tests;
 /// and a workspace the size of the engine's searched in well under a frame or two.
 /// </summary>
 [Collection(Timed.NAME)]
+[Trait("Category", "Perf")]
 public sealed class HexGoToAllTests : IDisposable
 {
     private readonly string folder = Path.Combine(Path.GetTempPath(), "hex-gotoall-" + Guid.NewGuid().ToString("N")[..8]);

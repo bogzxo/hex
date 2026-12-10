@@ -11,6 +11,7 @@ namespace Hex.Tests;
 /// in the chat and answered in order, and one past what may wait is told the model is busy rather than let go in silence.
 /// Also the pairing dialog's switches: every one of them is in what it grants.
 /// </summary>
+[Trait("Category", "Integration")]
 public sealed class HexLinkAiQueueTests
 {
     private static HexLinkTalk Said(string text) => new(Guid.NewGuid(), DeviceB, text, DateTimeOffset.UtcNow);

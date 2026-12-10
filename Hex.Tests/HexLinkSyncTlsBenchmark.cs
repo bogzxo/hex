@@ -11,6 +11,7 @@ using Xunit.Abstractions;
 namespace Hex.Tests;
 
 /// <summary>Opt-in working-tree benchmark. The two fixture workspaces are private clones, linked over pinned loopback TLS.</summary>
+[Trait("Category", "Perf")]
 public sealed partial class HexLinkSyncTlsBenchmark(ITestOutputHelper output)
 {
     private static readonly HexLinkRights Rights = HexLinkRights.View | HexLinkRights.Edit;

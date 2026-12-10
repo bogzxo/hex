@@ -6,6 +6,7 @@ using Hex.Core;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexLinkInviteTests : IDisposable
 {
     private readonly HexLinkTestMachine host = new("Host");

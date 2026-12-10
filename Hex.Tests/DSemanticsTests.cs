@@ -6,6 +6,7 @@ namespace Hex.Tests;
 
 /// <summary>D's names told apart by Hex itself, for while no server says what they are.</summary>
 [Collection(Timed.NAME)]
+[Trait("Category", "Perf")]
 public sealed class DSemanticsTests
 {
     /// <summary>A D file with a bit of everything in it, a line a thing.</summary>

@@ -12,6 +12,7 @@ using Horizon.UI.Components;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class LinkPairingBiometricsTests
 {
     [Theory]

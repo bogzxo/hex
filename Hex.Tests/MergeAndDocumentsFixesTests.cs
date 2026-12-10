@@ -21,6 +21,7 @@ public sealed class MergeAndDocumentsFixesTests
     }
 
     [Fact]
+    [Trait("Category", "Integration")]
     public async Task HexDiskWatch_enqueues_before_wake_handles_rename_and_clears_on_dispose()
     {
         string folder = Path.Combine(Path.GetTempPath(), "hex-diskwatch-test-" + Guid.NewGuid().ToString("N"));

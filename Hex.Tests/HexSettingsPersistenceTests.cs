@@ -8,6 +8,7 @@ using Horizon.UI.Components;
 
 namespace Hex.Tests;
 
+[Trait("Category", "Integration")]
 public sealed class HexSettingsPersistenceTests : IDisposable
 {
     private readonly string folder = Directory.CreateTempSubdirectory("hex-settings-save-").FullName;
