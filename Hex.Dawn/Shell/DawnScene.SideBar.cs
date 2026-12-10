@@ -336,9 +336,8 @@ internal sealed partial class DawnScene
 internal sealed class ActivityDockPill(StackPanel activity, IReadOnlySet<Button>? sidebarButtons = null) : UIComponent
 {
     private const float INDICATOR_WIDTH = 3.0f;
-    private const float HAPTIC_DROP_APPROACH = 8.0f;
-    private const float PILL_SPRING_RESPONSE = 0.14f;
-    private const float PILL_SPRING_DAMPING = 0.84f;
+    private const float PILL_SPRING_RESPONSE = 0.26f;
+    private const float PILL_SPRING_DAMPING = 0.96f;
 
     private readonly StackPanel activity = activity;
     private UISpring pillY;
@@ -434,13 +433,6 @@ internal sealed class ActivityDockPill(StackPanel activity, IReadOnlySet<Button>
         if (!ReferenceEquals(active, lastActiveButton))
         {
             lastActiveButton = active;
-            float distance = MathF.Abs(targetY - pillY.Value);
-            float jumpThreshold = MathF.Max(1.0f, pillHeight.Value) * 1.25f;
-            if (distance > jumpThreshold)
-            {
-                float approachSign = MathF.Sign(pillY.Value - targetY);
-                pillY.Snap(targetY + approachSign * HAPTIC_DROP_APPROACH);
-            }
             if (sidebarButtons?.Contains(active) != true)
                 DawnScene.PlayPanelFeedback();
         }
