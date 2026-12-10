@@ -199,7 +199,6 @@ internal sealed partial class DawnScene : Scene
         palette = layout.Get<UIComponent>("palette");
         paletteScroll = layout.Get<ScrollPanel>("palette_scroll");
 
-        layoutDebugger = DawnModuleRegistry.CreateLayoutDebugger(stage);
         LoadSettings();
 
         Horizon.Core.Diagnostics.StartupTrace.Mark("editor: settings");
@@ -210,6 +209,7 @@ internal sealed partial class DawnScene : Scene
         else
             HexAi.Decide(settings.NoAi);
         settings.ApplyModules();
+        layoutDebugger = HexModules.IsEnabled(HexModuleId.Designer) ? DawnModuleRegistry.CreateLayoutDebugger(stage) : null;
         BuildRenderScale();
         ReadBackdropAhead();
         DeclareMenus();
@@ -221,7 +221,7 @@ internal sealed partial class DawnScene : Scene
         BuildGit();
         explorer.FoldersChanged += codeEditing.ForgetVocabulary;
         running = new HexRunning(Context);
-        designer = DawnModuleRegistry.CreateDesigner(Context);
+        designer = HexModules.IsEnabled(HexModuleId.Designer) ? DawnModuleRegistry.CreateDesigner(Context) : null;
         running.Ran += path => extensions.Raise("on_run", new StringValue(path));
         extensions = new HexExtensions(Context, this);
         AddExtensionsSettings();
@@ -249,7 +249,10 @@ internal sealed partial class DawnScene : Scene
         BuildTerminal();
         // Agentic's commands and wakeups are registered lightweight; its panel widgets and Markdown grammar wait until Agents or Noon is opened
         if (HexModules.IsEnabled(HexModuleId.Agentic))
+        {
+            InitAgentic();
             RegisterAgenticCommands();
+        }
         Horizon.Core.Diagnostics.StartupTrace.Mark("editor: terminal and agents");
         StartRemote();
         BuildSideTree();
@@ -301,14 +304,24 @@ internal sealed partial class DawnScene : Scene
         WireRefresh();
         WireExplorerHead();
         BuildImageView();
-        BuildHorizonPreview();
-        InitNotebooks();
-        InitLocalAi();
-        InitAgentic();
-        InitLink();
+        if (HexModules.IsEnabled(HexModuleId.Horizon))
+        {
+            HexModules.RegisterHost(HexModuleId.Horizon, () => new DawnLazyModuleHost(HexModuleId.Horizon, BuildHorizonPreview));
+            if (options.SelfTest)
+                HexModules.ActivateHost(HexModuleId.Horizon);
+            else
+                AfterStart(() => HexModules.ActivateHost(HexModuleId.Horizon));
+        }
+        if (HexModules.IsEnabled(HexModuleId.Notebooks))
+            InitNotebooks();
+        if (HexModules.IsEnabled(HexModuleId.LocalAi))
+            InitLocalAi();
+        if (HexModules.IsEnabled(HexModuleId.Link))
+            InitLink();
         BuildNotebookView();
         BuildMarkdownPreview();
-        AddModuleContributions(ModuleCommandSlot.Notebooks);
+        if (HexModules.IsEnabled(HexModuleId.Notebooks))
+            AddModuleContributions(ModuleCommandSlot.Notebooks);
         BuildDiffs();
         BuildHistory();
         BuildConflicts();
@@ -353,7 +366,8 @@ internal sealed partial class DawnScene : Scene
         };
 
         Horizon.Core.Diagnostics.StartupTrace.Mark("editor: views, keys, scale");
-        extensions.Find();
+        if (options.SelfTest)
+            extensions.Find();
         Show(NewDocument());
         startedWith = document;
 
@@ -405,25 +419,29 @@ internal sealed partial class DawnScene : Scene
             RestoreBackups();
 
         Horizon.Core.Diagnostics.StartupTrace.Mark("editor: files and backups");
-        // Last, an extension's on_start finds the editor up and a file open
-        extensions.StartAll();
+        // Defer extension discovery & startup off the first-frame critical path in normal launches; self-tests run synchronously.
         explorer.FoldersChanged += () => extensions.Raise("on_workspace_changed");
-        // Watching the extensions' folders and reading the catalog are nothing the first frame needs
         if (options.SelfTest)
         {
+            extensions.StartAll();
             extensions.WatchFolders();
             extensions.StartCatalog();
+            if (document.IsText)
+                OpenOnExtensionView(document);
         }
         else
         {
+            AfterStart(() =>
+            {
+                extensions.Find();
+                extensions.StartAll();
+                if (document.IsText)
+                    OpenOnExtensionView(document);
+            });
             AfterStart(extensions.WatchFolders);
             AfterStart(extensions.StartCatalog);
             AfterStart(MaybeShowWhatsChanged);
         }
-
-        // The file open by now was opened before any extension said what views it has, so it's asked again
-        if (document.IsText)
-            OpenOnExtensionView(document);
 
         // The door for agents, once the workspace's folders are known for the bridge to pick this Hex by
         BuildMcp();
