@@ -2568,6 +2568,8 @@ impl HexApp {
 
     fn sync_editor_tabs(&mut self) {
         let (summaries, active) = self.with_editor(|ed| (ed.tab_summaries(), ed.active_index()));
+        let unsaved = summaries.iter().filter(|tab| tab.dirty).map(|tab| tab.id);
+        self.documents_state.shown_unsaved = unsaved.collect();
         // Picture tabs show the preview's name; resolved before the Ui is borrowed.
         let summaries: Vec<_> = summaries
             .into_iter()

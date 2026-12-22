@@ -70,6 +70,8 @@ struct AppliedLayout {
 pub(super) struct DocumentsState {
     /// The tab and text version last seen in each pane, for `documents_follow_typing`.
     typed: [Option<(TabId, u64)>; 2],
+    /// The tabs that were unsaved when the strip was last made.
+    pub(super) shown_unsaved: Vec<TabId>,
     diff_slot: Option<WidgetId>,
     mounted_diff: Option<TabId>,
     secondary_slot: Option<WidgetId>,
@@ -757,6 +759,7 @@ impl super::HexApp {
             if seen.is_none_or(|(was, at)| was != tab || at == version) {
                 continue;
             }
+            self.documents_follow_unsaved(slot, tab);
             let Some(path) = self
                 .editor
                 .tab_by_id(tab)
@@ -784,6 +787,29 @@ impl super::HexApp {
             if extensions {
                 self.notify_extension_change(&path);
             }
+        }
+    }
+
+    /// The first letter of a change puts the unsaved mark on the tab, and undoing it takes it away.
+    fn documents_follow_unsaved(&mut self, slot: WidgetId, id: TabId) {
+        let Some(wb) = self
+            .workbench_host
+            .and_then(|host| self.ui.get_mut::<DockWorkbenchHost>(host))
+        else {
+            return;
+        };
+        let Some(code) = wb
+            .center_ui_mut()
+            .and_then(|center| center.get::<CodeEditor>(slot))
+        else {
+            return;
+        };
+        let unsaved = self
+            .editor
+            .tab_by_id(id)
+            .is_some_and(|(_, tab)| !tab.is_diff() && tab.is_dirty_in(code));
+        if unsaved != self.documents_state.shown_unsaved.contains(&id) {
+            self.tabs_dirty = true;
         }
     }
 
