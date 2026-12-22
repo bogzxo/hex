@@ -257,9 +257,12 @@ impl Window {
         timed
     }
 
-    fn holding(&mut self, control: bool) {
+    /// The key that shortcuts are held with here, Command on macOS and Control elsewhere.
+    fn holding(&mut self, down: bool) {
+        let mac = cfg!(target_os = "macos");
         self.engine.push_input(InputEvent::Modifiers(Modifiers {
-            control,
+            control: down && !mac,
+            super_key: down && mac,
             ..Modifiers::default()
         }));
         self.frame();
@@ -540,8 +543,11 @@ fn typing(report: &mut Report, mut card: Option<Card>, name: &str, path: &Path) 
             report.frames(&format!("type/{name} with suggestions"), &frames);
 
             window.holding(true);
+            let typed = window.app().measure_editor(|editor| editor.document().version());
             let frames: Vec<_> = (0..20).map(|_| window.press(Key::Z, None)).collect();
             window.holding(false);
+            let undone = window.app().measure_editor(|editor| editor.document().version());
+            assert_ne!(typed, undone, "the keys undo something");
             report.frames(&format!("undo/{name}"), &frames);
         }
         card = window.quit();
