@@ -1109,8 +1109,12 @@ impl super::HexApp {
                     }
                 }
                 SettingsPanelEvent::CloseRequested => {
-                    self.queue
-                        .push(AppAction::ShowSidebarView(SidebarView::Explorer));
+                    // In its window Escape closes that window. In the side bar it goes back to
+                    // the Explorer.
+                    if !self.subwindows_close_settings() {
+                        self.queue
+                            .push(AppAction::ShowSidebarView(SidebarView::Explorer));
+                    }
                 }
             }
         }
@@ -1542,6 +1546,28 @@ mod tests {
         assert_eq!(whitespace_of("all"), WhitespaceMode::All);
         assert_eq!(whitespace_of("selection"), WhitespaceMode::Selection);
         assert_eq!(whitespace_of("anything else"), WhitespaceMode::Selection);
+    }
+
+    #[test]
+    fn escape_closes_the_settings_window_and_leaves_the_side_bar_alone() {
+        use horizon_input::{InputEvent, InputState, Key};
+
+        let view = horizon_core::Rect::new(0.0, 0.0, 1440.0, 900.0);
+        let mut app = crate::HexApp::new(crate::app::args::LaunchOptions::default());
+        app.sidebar_visible = false;
+        app.subwindows_open_settings();
+        app.ui.update(&InputState::default(), view, 1.0 / 60.0);
+        let mut escape = InputState::default();
+        escape.push(InputEvent::Key {
+            key: Key::Escape,
+            down: true,
+            repeat: false,
+        });
+        app.ui.update(&escape, view, 1.0 / 60.0);
+        app.preferences_poll_panel();
+        assert!(app.windows_front().is_none(), "Settings is still open");
+        assert!(app.queue.is_empty(), "Escape asked for something else");
+        assert!(!app.sidebar_visible);
     }
 
     #[test]

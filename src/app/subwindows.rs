@@ -815,6 +815,18 @@ impl HexApp {
         self.subwindows_state.settings.map(|window| window.body)
     }
 
+    /// Closes the Settings window. `false` when it isn't open.
+    pub(in crate::app) fn subwindows_close_settings(&mut self) -> bool {
+        let Some(window) = self.subwindows_state.settings else {
+            return false;
+        };
+        if !self.window_is_open(window) {
+            return false;
+        }
+        self.window_hide(window);
+        true
+    }
+
     /// Opens the floating Settings subwindow at the setting `key`.
     pub(in crate::app) fn subwindows_open_setting(&mut self, key: &str) {
         self.subwindows_open_settings();

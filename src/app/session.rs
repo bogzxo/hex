@@ -362,6 +362,12 @@ impl super::HexApp {
             let s = self.settings.borrow();
             self.sidebar_visible = !s.side_bar_hidden;
             self.bottom_visible = !s.panel_hidden;
+            drop(s);
+            // The rail and the strip draw from these two, the panels from the dock.
+            self.dock
+                .set_tool_panel_visible(SIDEBAR_ID, self.sidebar_visible);
+            self.dock
+                .set_tool_panel_visible(BOTTOM_ID, self.bottom_visible);
         }
         // The side bar view and the bottom panel tab the last run ended on (the Settings page is a
         // place to visit, never to start on).
@@ -400,7 +406,7 @@ impl super::HexApp {
             && self.bottom_tab == BottomTab::Terminal
             && self
                 .terminal_with(|term| term.tab_count())
-                .is_some_and(|count| count == 0)
+                .is_none_or(|count| count == 0)
         {
             self.bottom_visible = false;
             self.dock.set_tool_panel_visible(BOTTOM_ID, false);
