@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::SystemTime;
@@ -731,8 +731,6 @@ fn walk_files(
     cancel: Option<&AtomicBool>,
     include_media: bool,
 ) -> Vec<WalkedFile> {
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut out = Vec::new();
     let open_names: HashSet<String> = roots
         .iter()
         .filter_map(|r| {
@@ -740,23 +738,135 @@ fn walk_files(
                 .map(|n| n.to_string_lossy().to_ascii_lowercase())
         })
         .collect();
+    let walk = Walk {
+        excludes,
+        open_names: &open_names,
+        cancel,
+        include_media,
+    };
+    let folders = Folders::new(roots.iter().rev().map(|root| Folder {
+        path: root.clone(),
+        relative: String::new(),
+        ignores: Arc::default(),
+        is_root: true,
+    }));
 
-    for root in roots {
-        if is_cancelled(cancel) {
-            break;
-        }
-        walk_root(
-            root,
-            excludes,
-            &open_names,
-            cancel,
-            include_media,
-            &mut seen,
-            &mut out,
-        );
+    let workers = background_workers();
+    let mut found: Vec<(String, WalkedFile)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut files = Vec::new();
+                    while let Some(turn) = folders.next() {
+                        let inner = walk.list(&turn.folder, &mut files);
+                        folders.add(inner);
+                    }
+                    let mut files: Vec<_> = files
+                        .into_iter()
+                        .map(|f: WalkedFile| (f.path.to_string_lossy().to_ascii_lowercase(), f))
+                        .collect();
+                    files.sort_unstable_by(by_path);
+                    files
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .flatten()
+            .collect()
+    });
+    // What the workers sorted are runs to this sort, it only merges them.
+    found.sort_by(by_path);
+    if roots.len() > 1 {
+        let mut seen: HashSet<String> = HashSet::new();
+        found.retain(|(_, f)| seen.insert(normalize_path_key(&f.path)));
     }
-    out.sort_by_cached_key(|f| f.path.to_string_lossy().to_ascii_lowercase());
-    out
+    found.into_iter().map(|(_, f)| f).collect()
+}
+
+/// How many threads read a folder in the background. Half the cores are nearly as fast as all of
+/// them, since the disk's directory is one for all, and leave the others to who is typing.
+pub(crate) fn background_workers() -> usize {
+    std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(2, 8))
+}
+
+fn by_path(a: &(String, WalkedFile), b: &(String, WalkedFile)) -> std::cmp::Ordering {
+    a.0.cmp(&b.0).then_with(|| a.1.path.cmp(&b.1.path))
+}
+
+/// A folder that is still to be listed.
+struct Folder {
+    path: PathBuf,
+    /// Its place inside its root, with forward slashes, empty for the root.
+    relative: String,
+    /// The ignore files of the folders above it, up to its repository.
+    ignores: Arc<Vec<IgnoreFile>>,
+    is_root: bool,
+}
+
+/// The folders still to be listed, which the listing of others adds to.
+struct Folders {
+    /// With how many are being listed right now.
+    open: Mutex<(Vec<Folder>, usize)>,
+    changed: Condvar,
+}
+
+/// A folder being listed. The walk is over when none is and none is left.
+struct Turn<'a> {
+    folder: Folder,
+    folders: &'a Folders,
+}
+
+impl Folders {
+    fn new(roots: impl Iterator<Item = Folder>) -> Self {
+        Self {
+            open: Mutex::new((roots.collect(), 0)),
+            changed: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, (Vec<Folder>, usize)> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next folder, waiting for one while others are being listed.
+    fn next(&self) -> Option<Turn<'_>> {
+        let mut open = self.lock();
+        loop {
+            if let Some(folder) = open.0.pop() {
+                open.1 += 1;
+                return Some(Turn {
+                    folder,
+                    folders: self,
+                });
+            }
+            if open.1 == 0 {
+                return None;
+            }
+            open = self
+                .changed
+                .wait(open)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn add(&self, folders: Vec<Folder>) {
+        if !folders.is_empty() {
+            self.lock().0.extend(folders);
+            self.changed.notify_all();
+        }
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let mut open = self.folders.lock();
+        open.1 -= 1;
+        if open.1 == 0 {
+            self.folders.changed.notify_all();
+        }
+    }
 }
 
 fn is_heavy_ignored_dir(name: &str) -> bool {
@@ -773,38 +883,47 @@ fn is_quick_open_media_file(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("ico") || crate::preview::is_picture_path(path))
 }
 
-fn walk_root(
-    root: &Path,
-    excludes: &Excludes,
-    open_names: &HashSet<String>,
-    cancel: Option<&AtomicBool>,
+/// What every folder of a walk is listed by.
+struct Walk<'a> {
+    excludes: &'a Excludes,
+    /// The names of the open folders. A linked worktree of the same name inside one is a copy.
+    open_names: &'a HashSet<String>,
+    cancel: Option<&'a AtomicBool>,
     include_media: bool,
-    seen: &mut HashSet<String>,
-    out: &mut Vec<WalkedFile>,
-) {
-    let mut stack: Vec<(PathBuf, String, Vec<IgnoreFile>)> =
-        vec![(root.to_path_buf(), String::new(), Vec::new())];
+}
 
-    while let Some((folder, relative, mut ignores)) = stack.pop() {
-        if is_cancelled(cancel) {
-            return;
+impl Walk<'_> {
+    /// Adds the files of `folder` to `out` and returns the folders in it to go on with.
+    fn list(&self, folder: &Folder, out: &mut Vec<WalkedFile>) -> Vec<Folder> {
+        let excludes = self.excludes;
+        let relative = &folder.relative;
+        if is_cancelled(self.cancel) {
+            return Vec::new();
         }
-        let Ok(read_dir) = fs::read_dir(&folder) else {
-            continue;
+        let Ok(read_dir) = fs::read_dir(&folder.path) else {
+            return Vec::new();
         };
 
         let mut files: Vec<(fs::DirEntry, PathBuf, String)> = Vec::new();
         let mut dirs: Vec<(PathBuf, String)> = Vec::new();
         let mut has_gitignore = false;
+        let mut git = None;
 
         for entry in read_dir.flatten() {
             let Ok(ft) = entry.file_type() else {
                 continue;
             };
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.eq_ignore_ascii_case(".git") {
+                git = if ft.is_symlink() {
+                    fs::metadata(entry.path()).ok().map(|m| m.file_type())
+                } else {
+                    Some(ft)
+                };
+            }
             if ft.is_symlink() {
                 continue;
             }
-            let name = entry.file_name().to_string_lossy().into_owned();
             if ft.is_dir() {
                 if is_heavy_ignored_dir(&name) && excludes.skipped(&name, true) {
                     continue;
@@ -819,7 +938,7 @@ fn walk_root(
                 }
                 let path = entry.path();
                 if !is_text_file(&path, &name)
-                    && !(include_media && is_quick_open_media_file(&path))
+                    && !(self.include_media && is_quick_open_media_file(&path))
                 {
                     continue;
                 }
@@ -827,63 +946,76 @@ fn walk_root(
             }
         }
 
-        if excludes.use_ignore_files()
-            && has_gitignore
-            && let Some(own) = IgnoreFile::load_in(&folder, &relative)
-        {
-            ignores.push(own);
+        let is_repository = git.is_some_and(|t| t.is_dir());
+        if !folder.is_root {
+            let is_git_file = git.is_some_and(|t| t.is_file());
+            let name = folder
+                .path
+                .file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default();
+            if is_repository_copy(&folder.path, &name, is_repository, is_git_file)
+                || (is_git_file && self.open_names.contains(&name.to_ascii_lowercase()))
+            {
+                return Vec::new();
+            }
         }
 
-        for (entry, path, name) in files {
-            let inside = if relative.is_empty() {
-                name
+        let mut ignores = if is_repository && !folder.is_root {
+            Arc::default()
+        } else {
+            Arc::clone(&folder.ignores)
+        };
+        if excludes.use_ignore_files()
+            && has_gitignore
+            && let Some(own) = IgnoreFile::load_in(&folder.path, relative)
+        {
+            Arc::make_mut(&mut ignores).push(own);
+        }
+
+        let inside = |name: &str| {
+            if relative.is_empty() {
+                name.to_owned()
             } else {
                 format!("{relative}/{name}")
-            };
+            }
+        };
+        for (entry, path, name) in files {
+            let inside = inside(&name);
             if excludes.skipped(&inside, false)
                 || (!ignores.is_empty() && IgnoreFile::ignored(&ignores, &inside, false))
             {
                 continue;
             }
-            let key = normalize_path_key(&path);
-            if seen.insert(key) {
-                let meta = entry.metadata().ok();
-                let length = meta.as_ref().map_or(0, fs::Metadata::len);
-                let modified = meta.and_then(|m| m.modified().ok());
-                out.push(WalkedFile {
-                    path,
-                    length,
-                    modified,
-                });
-            }
+            let meta = entry.metadata().ok();
+            out.push(WalkedFile {
+                path,
+                length: meta.as_ref().map_or(0, fs::Metadata::len),
+                modified: meta.and_then(|m| m.modified().ok()),
+            });
         }
 
+        let mut inner = Vec::new();
         for (path, name) in dirs {
-            let under = if relative.is_empty() {
-                name.clone()
-            } else {
-                format!("{relative}/{name}")
-            };
+            let under = inside(&name);
             if excludes.skipped(&under, true) {
                 continue;
             }
-            let git_path = path.join(".git");
-            let git_meta = fs::metadata(&git_path).ok();
-            let is_repo_dir = git_meta.as_ref().is_some_and(fs::Metadata::is_dir);
-            let is_git_file = git_meta.as_ref().is_some_and(fs::Metadata::is_file);
-            if (!is_repo_dir && !ignores.is_empty() && IgnoreFile::ignored(&ignores, &under, true))
-                || is_repository_copy(&path, &name, is_repo_dir, is_git_file)
-                || (is_git_file && open_names.contains(&name.to_ascii_lowercase()))
+            // A repository of its own is listed though the one around it ignores it.
+            if !ignores.is_empty()
+                && IgnoreFile::ignored(&ignores, &under, true)
+                && !path.join(".git").is_dir()
             {
                 continue;
             }
-            let child_ignores = if is_repo_dir {
-                Vec::new()
-            } else {
-                ignores.clone()
-            };
-            stack.push((path, under, child_ignores));
+            inner.push(Folder {
+                path,
+                relative: under,
+                ignores: Arc::clone(&ignores),
+                is_root: false,
+            });
         }
+        inner
     }
 }
 
@@ -1792,6 +1924,85 @@ mod tests {
         utf16[0] = 0xFE;
         utf16[1] = 0xFF;
         assert!(!is_binary_prefix(&utf16));
+    }
+
+    /// Writes `files` below a folder of its own and lists it as Find in Files does.
+    fn listed(name: &str, files: &[(&str, &str)], roots: &[&str]) -> Vec<String> {
+        let top = std::env::temp_dir().join(format!("hex_walk_{name}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&top);
+        for (path, text) in files {
+            let path = top.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let roots: Vec<PathBuf> = roots
+            .iter()
+            .map(|root| root.split('/').fold(top.clone(), |at, part| at.join(part)))
+            .collect();
+        let found = walk_text_files(&roots, &Excludes::usual(), None);
+        let found = found
+            .iter()
+            .map(|f| Excludes::relative(&top, &f.path))
+            .collect();
+        fs::remove_dir_all(&top).unwrap();
+        found
+    }
+
+    #[test]
+    fn a_walk_keeps_to_the_ignore_files_and_leaves_out_copies_of_a_repository() {
+        let worktree = "gitdir: C:/somewhere/.git/worktrees/one\n";
+        let files = [
+            (".git/config", ""),
+            (".gitignore", "/inner\n/lost\n*.log.txt\n"),
+            ("a.rs", ""),
+            ("b.log.txt", ""),
+            // Ignored, but a repository of its own, which the rules around it do not reach into.
+            ("inner/.git/config", ""),
+            ("inner/kept.log.txt", ""),
+            ("lost/gone.rs", ""),
+            ("lost/deep/gone.rs", ""),
+            // Linked worktrees and hidden repositories are copies, a submodule is not.
+            ("copy/.git", worktree),
+            ("copy/gone.rs", ""),
+            (".hidden/.git/config", ""),
+            (".hidden/gone.rs", ""),
+            ("module/.git", "gitdir: ../.git/modules/module\n"),
+            ("module/kept.rs", ""),
+            // A rule of a folder below takes back one from above, there only.
+            ("own/.gitignore", "!c.log.txt\n*.md\n"),
+            ("own/c.log.txt", ""),
+            ("own/d.md", ""),
+            ("own/deep/d.md", ""),
+            ("own/deep/e.rs", ""),
+            ("node_modules/gone.rs", ""),
+            ("z.md", ""),
+        ];
+        assert_eq!(
+            listed("rules", &files, &[""]),
+            [
+                ".gitignore",
+                "a.rs",
+                "inner/kept.log.txt",
+                "module/kept.rs",
+                "own/.gitignore",
+                "own/c.log.txt",
+                "own/deep/e.rs",
+                "z.md",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_walk_of_many_folders_finds_every_file_once_and_in_order() {
+        let paths: Vec<String> = (0..600)
+            .map(|n| format!("one/{:02}/{:02}/file_{n:03}.rs", n % 7, n % 31))
+            .collect();
+        let files: Vec<(&str, &str)> = paths.iter().map(|p| (p.as_str(), "")).collect();
+        let mut wanted = paths.clone();
+        wanted.sort();
+        assert_eq!(listed("many", &files, &["one"]), wanted);
+        // Folders open inside each other share their files.
+        assert_eq!(listed("shared", &files, &["one", "one/03", "one"]), wanted);
     }
 
     #[test]
