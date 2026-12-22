@@ -8,10 +8,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
-use glam::vec2;
+use glam::{Vec2, vec2};
 use horizon::ui::editor::CodeEditor;
 use horizon_core::{Insets, Origin, Rect};
-use horizon_graphics::Image;
 use horizon_text::TextPosition;
 use horizon_ui::floating_window::WINDOW_CLOSING;
 use horizon_ui::{Action, FloatingWindow, WidgetId, WindowSize};
@@ -71,6 +70,8 @@ pub(super) struct EngineState {
     /// The tab and text version the picture was made from, and the caret line it shows.
     side_seen: Option<(TabId, u64)>,
     side_line: usize,
+    /// The tab and revision of the pictures in the editor's margin.
+    side_pictures: Option<(TabId, u64)>,
     /// Where the picture is, while it is on show.
     side_area: Option<Rect>,
     /// The editor camera the game was last given, while the view is ejected.
@@ -588,7 +589,7 @@ impl super::HexApp {
     fn engine_side_toggle(&mut self) {
         self.engine_state.side_on = !self.engine_state.side_on;
         if !self.engine_state.side_on {
-            self.engine_side_hide();
+            self.engine_side_hide_view();
         } else if self.engine_side_tab().is_none() {
             self.set_status(
                 "The live preview shows beside a .scene.hor or .prefab.hor file",
@@ -598,9 +599,10 @@ impl super::HexApp {
         self.ui.request_redraw();
     }
 
-    /// The tab the live picture stands beside, while it is to be shown.
+    /// The tab of the scene or prefab text on show, which has margin pictures and can have the
+    /// live view beside it.
     fn engine_side_tab(&self) -> Option<TabId> {
-        if !self.engine_state.side_on || self.dusk_active() || self.mode_covers_workbench() {
+        if self.dusk_active() || self.mode_covers_workbench() {
             return None;
         }
         let tab = self.editor.active_tab()?;
@@ -610,8 +612,16 @@ impl super::HexApp {
         .then(|| tab.id())
     }
 
+    /// No scene or prefab is on show: the margin pictures and the live view both go.
     fn engine_side_hide(&mut self) {
         self.engine_state.side_seen = None;
+        if self.engine_state.side_pictures.take().is_some() {
+            self.with_mounted_editor(|code| code.set_line_pictures(&[]));
+        }
+        self.engine_side_hide_view();
+    }
+
+    fn engine_side_hide_view(&mut self) {
         if self.engine_state.side_area.take().is_some()
             && let Some(id) = self.engine_state.side
         {
@@ -620,8 +630,9 @@ impl super::HexApp {
         }
     }
 
-    /// Puts the live picture in the editor's top right corner and keeps it on the editor's text
-    /// and caret. Costs nothing while it is off and allocates nothing while nothing changes.
+    /// Keeps the margin pictures of a scene or prefab's text up to date and, while it is turned
+    /// on, puts the live view in the editor's top right corner and keeps it on the text and
+    /// caret. Allocates nothing while nothing changes.
     fn engine_side_sync(&mut self) {
         let seen = self.engine_side_tab().and_then(|tab| {
             let slot = self.editor_slot?;
@@ -637,14 +648,6 @@ impl super::HexApp {
             self.engine_side_hide();
             return;
         };
-        let size = vec2(
-            (editor.width * 0.42).min(SIDE_PREVIEW_SIZE.0),
-            (editor.height * 0.6).min(SIDE_PREVIEW_SIZE.1),
-        );
-        if size.x < 160.0 || size.y < 120.0 {
-            self.engine_side_hide();
-            return;
-        }
         let id = match self.engine_state.side {
             Some(id) => id,
             None => {
@@ -654,28 +657,14 @@ impl super::HexApp {
                 id
             }
         };
-        // Clear of the editor's scrollbar.
-        let area = Rect::new(
-            editor.right() - size.x - 16.0,
-            editor.y + 8.0,
-            size.x,
-            size.y,
+        let size = vec2(
+            (editor.width * 0.42).min(SIDE_PREVIEW_SIZE.0),
+            (editor.height * 0.6).min(SIDE_PREVIEW_SIZE.1),
         );
-        if self.engine_state.side_area != Some(area) {
-            let appearing = self.engine_state.side_area.is_none();
-            self.engine_state.side_area = Some(area);
-            if let Some(style) = self.ui.style_mut(id) {
-                style.anchor = Origin::TopLeft;
-                style.pivot = Some(Origin::TopLeft);
-                style.position = vec2(area.x, area.y);
-                style.size = size;
-            }
-            if appearing {
-                let z = self.popup_next_z();
-                self.ui.set_z(id, z);
-                self.ui.set_visible(id, true);
-            }
-            self.ui.request_redraw();
+        if self.engine_state.side_on && size.x >= 160.0 && size.y >= 120.0 {
+            self.engine_side_place(id, editor, size);
+        } else {
+            self.engine_side_hide_view();
         }
         if self.engine_state.side_seen != Some((tab, version)) {
             let Some(slot) = self.editor_slot else {
@@ -709,6 +698,7 @@ impl super::HexApp {
                 self.ui.request_redraw();
             }
         }
+        self.engine_side_pictures(id, tab);
     }
 
     /// An entity was picked in the live picture: the caret goes to it.
@@ -762,13 +752,55 @@ impl super::HexApp {
         self.ui.request_redraw();
     }
 
-    /// The picture of each entity line of the text the live preview shows, for margin badges.
-    #[allow(dead_code)] // for the editor's margin, which takes no pictures yet
-    pub(super) fn engine_scene_line_icons(
-        &self,
-    ) -> Option<std::cell::Ref<'_, Vec<(usize, Image)>>> {
-        let preview = self.ui.get::<SidePreview>(self.engine_state.side?)?;
-        Some(preview.line_icons())
+    fn engine_side_place(&mut self, id: WidgetId, editor: Rect, size: Vec2) {
+        // Clear of the editor's scrollbar.
+        let area = Rect::new(
+            editor.right() - size.x - 16.0,
+            editor.y + 8.0,
+            size.x,
+            size.y,
+        );
+        if self.engine_state.side_area != Some(area) {
+            let appearing = self.engine_state.side_area.is_none();
+            self.engine_state.side_area = Some(area);
+            if let Some(style) = self.ui.style_mut(id) {
+                style.anchor = Origin::TopLeft;
+                style.pivot = Some(Origin::TopLeft);
+                style.position = vec2(area.x, area.y);
+                style.size = size;
+            }
+            if appearing {
+                let z = self.popup_next_z();
+                self.ui.set_z(id, z);
+                self.ui.set_visible(id, true);
+            }
+            self.ui.request_redraw();
+        }
+    }
+
+    /// Puts each entity's small picture in the margin of its line, when there is a new one.
+    fn engine_side_pictures(&mut self, id: WidgetId, tab: TabId) {
+        let Some(preview) = self.ui.get::<SidePreview>(id) else {
+            return;
+        };
+        let icons = preview.line_icons();
+        let revision = preview.icons_revision();
+        let pending = preview.icons_pending();
+        let fresh =
+            (self.engine_state.side_pictures != Some((tab, revision))).then(|| icons.to_vec());
+        drop(icons);
+        if let Some(pictures) = fresh {
+            let shown = self
+                .with_mounted_editor(|code| code.set_line_pictures(&pictures))
+                .is_some();
+            if shown {
+                self.engine_state.side_pictures = Some((tab, revision));
+                self.ui.request_redraw();
+            }
+        }
+        if pending {
+            self.ui.request_redraw();
+        }
     }
 
     fn engine_refresh_workspace_data(&mut self) {
@@ -1557,5 +1589,70 @@ mod tests {
         assert_eq!(name("project.hor"), None);
         assert_eq!(name("assets/hero.png"), None);
         assert_eq!(script_name(root, Path::new("other/player.hor")), None);
+    }
+}
+
+#[cfg(test)]
+mod margin_tests {
+    use horizon::ui::editor::CodeEditor;
+    use horizon_core::Rect;
+    use horizon_input::InputState;
+
+    use crate::HexApp;
+    use crate::app::args::LaunchOptions;
+
+    /// A PNG of one opaque pixel.
+    const ONE_PIXEL: &[u8] = &[
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f,
+        0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x38,
+        0x91, 0x62, 0xf4, 0x1f, 0x00, 0x05, 0xb4, 0x02, 0x5e, 0x1f, 0x3a, 0xfb, 0xcb, 0x00, 0x00,
+        0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    ];
+
+    #[test]
+    fn a_scene_gets_margin_pictures_and_the_live_view_only_when_asked() {
+        let dir = std::env::temp_dir().join(format!("hex-margin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temporary folder");
+        let picture = dir.join("block.png");
+        std::fs::write(&picture, ONE_PIXEL).expect("picture written");
+        let project = dir.join("project.hor");
+        std::fs::write(&project, "").expect("project written");
+        let scene = dir.join("level.scene.hor");
+        std::fs::write(
+            &scene,
+            "scene 2d\nentity Block {\n  Sprite2D sprite {\n    asset_path: \"block.png\"\n  }\n}\n",
+        )
+        .expect("scene written");
+
+        let mut app = HexApp::new(LaunchOptions::default());
+        app.build_ui();
+        app.open_file_at(scene.clone(), None, None);
+        app.sync_editor_tabs();
+        app.mount_active_editor();
+        let view = Rect::new(0.0, 0.0, 1440.0, 900.0);
+        let mut pictures = 0;
+        for _ in 0..200 {
+            app.ui.update(&InputState::default(), view, 1.0 / 60.0);
+            app.engine_side_sync();
+            pictures = app
+                .with_mounted_editor(|code: &mut CodeEditor| code.line_pictures().len())
+                .unwrap_or(0);
+            if pictures > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(pictures, 1, "the entity's sprite is in the margin");
+        assert!(app.engine_state.side_area.is_none(), "no live view unasked");
+
+        app.engine_side_toggle();
+        app.engine_side_sync();
+        assert!(app.engine_state.side_area.is_some(), "the live view shows");
+
+        let _ = std::fs::remove_file(picture);
+        let _ = std::fs::remove_file(scene);
+        let _ = std::fs::remove_file(project);
+        let _ = std::fs::remove_dir(dir);
     }
 }

@@ -44,6 +44,9 @@ pub(crate) struct SidePreview {
     /// The picture of each entity's line, counted from 0, for margin badges.
     icons: RefCell<Vec<(usize, Image)>>,
     icons_stale: Cell<bool>,
+    /// Goes up each time the pictures may differ from what was last handed out.
+    icons_revision: Cell<u64>,
+    icons_changed: Cell<bool>,
 }
 
 impl SidePreview {
@@ -62,6 +65,8 @@ impl SidePreview {
             title: String::new(),
             icons: RefCell::new(Vec::new()),
             icons_stale: Cell::new(true),
+            icons_revision: Cell::new(0),
+            icons_changed: Cell::new(true),
         }
     }
 
@@ -104,6 +109,7 @@ impl SidePreview {
         }
         self.document = Some(document);
         self.icons_stale.set(true);
+        self.icons_changed.set(true);
     }
 
     /// Lights up the entity the caret is in. `line` counts from 0.
@@ -138,7 +144,9 @@ impl SidePreview {
         if !self.icons_stale.replace(false) {
             return;
         }
+        self.thumbs.poll();
         let mut icons = self.icons.borrow_mut();
+        let before = icons.len();
         icons.clear();
         let (Some(doc), Some(root)) = (&self.document, self.project.as_deref()) else {
             return;
@@ -161,6 +169,19 @@ impl SidePreview {
                 Thumb::Icon | Thumb::Missing(_) => {}
             }
         }
+        if self.icons_changed.replace(false) || icons.len() != before {
+            self.icons_revision.set(self.icons_revision.get() + 1);
+        }
+    }
+
+    /// Changes when [`Self::line_icons`] has something new, once that has been called.
+    pub(crate) fn icons_revision(&self) -> u64 {
+        self.icons_revision.get()
+    }
+
+    /// Whether a picture is still being made.
+    pub(crate) fn icons_pending(&self) -> bool {
+        self.icons_stale.get()
     }
 
     fn view(bounds: Rect) -> Rect {
