@@ -8,8 +8,8 @@ component DungeonHealth {
 
 // Top-down 8-way player controller with dash i-frames, melee slash, bolt spawn & knockback.
 behaviour HeroTopDown(
-    @range(60, 400) speed: f32 = 175,
-    @range(200, 700) dash_speed: f32 = 420,
+    @range(120, 800) speed: f32 = 350,
+    @range(400, 1400) dash_speed: f32 = 840,
 ) for prefabs.hero {
     expects {
         body: CharacterBody2D,
@@ -151,7 +151,7 @@ behaviour HeroTopDown(
         if (this.invuln_frames > 0) return;
         this.invuln_frames = 24;
         me.health.current = max(0, me.health.current - amount);
-        this.knock_vx = dir_x * 260.0;
-        this.knock_vy = dir_y * 260.0;
+        this.knock_vx = dir_x * 520.0;
+        this.knock_vy = dir_y * 520.0;
     }
 }

@@ -14,7 +14,7 @@ thread func build_bonus_sky_coins(seed: int): list<vec2> {
 
 // Patrolling ground enemy that reverses at walls/ledges and squashes for 14fr when stomped.
 behaviour EnemyPatrol(
-    @range(20, 220) speed: f32 = 62,
+    @range(40, 440) speed: f32 = 124,
     direction: f32 = -1.0,
 ) for prefabs.stomper {
     expects {
@@ -103,7 +103,7 @@ behaviour QuestionBlock(
 
 // Bouncing fireball projectile launched by MarioController when fire_power is active.
 behaviour FireballBounce(
-    @range(140, 480) speed: f32 = 310,
+    @range(280, 960) speed: f32 = 620,
     @range(120, 340) bounce_velocity: f32 = 220,
 ) for prefabs.fireball {
     expects {
@@ -111,7 +111,7 @@ behaviour FireballBounce(
     }
 
     var life_frames: int = 120;
-    var vx: f32 = 310.0;
+    var vx: f32 = 620.0;
 
     on ready {
         this.vx = this.speed;

@@ -22,6 +22,7 @@ entity MagicBolt {
   }
   Collider2D body {
     size: (10, 10)
+    sensor: true
   }
   MagicBoltFlight flight {
     speed: 280

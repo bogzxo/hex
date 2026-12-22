@@ -24,7 +24,7 @@ entity Stomper {
     offset: (0, -3)
   }
   EnemyPatrol ai {
-    speed: 62
+    speed: 124
     direction: -1
   }
 }

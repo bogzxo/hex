@@ -11,8 +11,8 @@ component PlatformerStats {
 // Snappy Mario-style platformer controller featuring coyote time, jump buffering,
 // variable jump height, skid braking, stomp bounce combos, and fireballs.
 behaviour MarioController(
-    @range(80, 260) walk_speed: f32 = 145,
-    @range(140, 380) run_speed: f32 = 230,
+    @range(160, 520) walk_speed: f32 = 290,
+    @range(280, 760) run_speed: f32 = 460,
     @range(240, 620) jump_velocity: f32 = 420,
 ) for prefabs.player {
     expects {
@@ -60,12 +60,12 @@ behaviour MarioController(
 
         if (abs(move_x) > 0.05) {
             let desired = move_x * target_speed;
-            let skidding = vx * move_x < -12.0;
-            let accel = if (skidding) { 1850.0 } else if (this.grounded) { 1100.0 } else { 720.0 };
+            let skidding = vx * move_x < -24.0;
+            let accel = if (skidding) { 3700.0 } else if (this.grounded) { 2200.0 } else { 1440.0 };
             vx = move_toward(vx, desired, accel * dt);
             this.facing = if (move_x > 0.0) { 1.0 } else { -1.0 };
         } else {
-            let friction = if (this.grounded) { 980.0 } else { 180.0 };
+            let friction = if (this.grounded) { 1960.0 } else { 360.0 };
             vx = move_toward(vx, 0.0, friction * dt);
         }
 
@@ -77,13 +77,10 @@ behaviour MarioController(
             this.grounded = false;
         }
 
-        // Variable-height jump: holding jump softens upward gravity; releasing early cuts vy.
-        if (!this.grounded && vy > 0.0) {
-            if (input.held("jump")) {
-                vy += 320.0 * dt;
-            } else {
-                vy *= 0.84;
-            }
+        // Variable-height jump: held to the top it is the arc of jump_velocity under the world's gravity; releasing
+        // early cuts vy.
+        if (!this.grounded && vy > 0.0 && !input.held("jump")) {
+            vy *= 0.84;
         }
 
         me.body.velocity = (vx, vy);
@@ -92,7 +89,7 @@ behaviour MarioController(
         me.sprite.flip_x = this.facing < 0.0;
         if (!this.grounded) {
             me.sprite.asset_path = "assets/sprites/hero_jump.png";
-        } else if (abs(vx) > 20.0) {
+        } else if (abs(vx) > 40.0) {
             me.sprite.asset_path = "assets/sprites/hero_run.png";
         } else {
             me.sprite.asset_path = "assets/sprites/hero_idle.png";

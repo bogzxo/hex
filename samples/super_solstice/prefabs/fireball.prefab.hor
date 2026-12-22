@@ -27,7 +27,7 @@ entity Fireball {
     size: (10, 10)
   }
   FireballBounce flight {
-    speed: 310
+    speed: 620
     bounce_velocity: 220
   }
 }

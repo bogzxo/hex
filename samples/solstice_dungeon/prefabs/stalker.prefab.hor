@@ -27,7 +27,7 @@ entity Stalker {
     current: 3
   }
   StalkerAi ai {
-    speed: 88
+    speed: 176
     aggro_range: 240
   }
 }

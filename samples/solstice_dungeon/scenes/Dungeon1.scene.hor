@@ -213,7 +213,7 @@ entity EliteStalker : prefabs.stalker {
   sprite.tint: 0xff6b8b
   health.max: 6
   health.current: 6
-  ai.speed: 108
+  ai.speed: 216
 }
 
 entity TreasureChest {

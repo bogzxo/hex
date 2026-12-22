@@ -234,7 +234,7 @@ entity RedTroopa : prefabs.stomper {
   sprite.normal_path: "assets/sprites/shell_troopa_n.png"
   sprite.orm_path: "assets/sprites/shell_troopa_orm.png"
   sprite.tint: 0xff5252
-  ai.speed: 110
+  ai.speed: 220
 }
 
 entity StomperEnd : prefabs.stomper {

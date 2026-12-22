@@ -12,5 +12,6 @@ entity KeyPickup {
   }
   Collider2D sensor {
     size: (14, 14)
+    sensor: true
   }
 }

@@ -2,7 +2,7 @@ namespace SolsticeDungeon;
 
 // Chasing enemy AI that periodically dispatches off-thread A* pathfinding via `thread func`.
 behaviour StalkerAi(
-    @range(30, 260) speed: f32 = 88,
+    @range(60, 520) speed: f32 = 176,
     @range(80, 480) aggro_range: f32 = 240,
 ) for prefabs.stalker {
     expects {

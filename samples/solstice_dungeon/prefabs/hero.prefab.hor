@@ -37,8 +37,8 @@ entity Hero {
     current: 6
   }
   HeroTopDown controller {
-    speed: 175
-    dash_speed: 420
+    speed: 350
+    dash_speed: 840
   }
   entity AimOrigin {
     at: (14, 0)

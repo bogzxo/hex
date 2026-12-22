@@ -11,5 +11,6 @@ entity Flagpole {
   }
   Collider2D finish_sensor {
     size: (14, 96)
+    sensor: true
   }
 }
