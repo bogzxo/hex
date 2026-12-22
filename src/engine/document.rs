@@ -767,15 +767,12 @@ impl Document {
         Self::parse(path.to_owned(), source)
     }
 
-    pub fn new_file(root: &Path, prefab: bool) -> Result<Self, String> {
-        let (stem, suffix, source) = if prefab {
-            (
-                "New Prefab",
-                "prefab.hor",
-                "prefab\nentity Root {\n  at: (0, 0)\n}\n",
-            )
-        } else {
-            ("New Scene", "scene.hor", "scene 2d\n")
+    pub fn new_file(root: &Path, prefab: bool, solid: bool) -> Result<Self, String> {
+        let (stem, suffix, source) = match (prefab, solid) {
+            (true, false) => ("New Prefab", "prefab.hor", "prefab\nentity Root {\n  at: (0, 0)\n}\n"),
+            (true, true) => ("New Prefab", "prefab.hor", "prefab 3d\nentity Root {\n  at: (0, 0, 0)\n}\n"),
+            (false, false) => ("New Scene", "scene.hor", "scene 2d\n"),
+            (false, true) => ("New Scene", "scene.hor", "scene 3d\n"),
         };
         for index in 1..=1000 {
             let name = if index == 1 {
@@ -1713,6 +1710,65 @@ mod tests {
         assert!(document.world(1).translation.distance(Vec2::new(7.0, 5.0)) < 0.001);
         document.undo();
         assert_eq!(document.entities[0].parent, None);
+    }
+
+    #[test]
+    fn a_place_in_3d_is_written_as_little_as_it_changed_and_undone() {
+        let input = "scene 3d\n\n// the hall\nentity Box {\n  at: (1, 2, 3) // here\n  PrototypeBlock3D block { }\n}\n";
+        let mut document = doc(input);
+        assert!(document.is_3d());
+        let mut place = document.entities[0].place(&document.source);
+        assert_eq!(place.position, Vec3::new(1.0, 2.0, 3.0));
+        place.position.y = 2.5;
+        document.set_place(0, place, true).unwrap();
+        assert_eq!(document.source, input.replace("(1, 2, 3)", "(1, 2.5, 3)"));
+        place.scale = Vec3::splat(2.0);
+        document.set_place(0, place, true).unwrap();
+        assert_eq!(document.entities[0].place(&document.source), place);
+        document.undo();
+        document.undo();
+        assert_eq!(document.source, input);
+    }
+
+    #[test]
+    fn reparenting_in_3d_keeps_the_place_in_the_world() {
+        let input = "scene 3d\nentity Child {\n  at: (7, 5, -2)\n  rotation: (10, 20, 30)\n}\nentity Parent {\n  at: (3, 2, 1)\n  rotation: (0, 90, 0)\n  scale: (2, 2, 2)\n}\n";
+        let mut document = doc(input);
+        let before = document.world3(0);
+        document.reparent(0, Some(1), None, false).unwrap();
+        let child = document.entities.iter().position(|node| node.name == "Child").unwrap();
+        assert!(document.entities[child].parent.is_some());
+        let after = document.world3(child);
+        assert!(before.abs_diff_eq(after, 1e-3), "{before} became {after}");
+        document.undo();
+        assert_eq!(document.source, input);
+    }
+
+    #[test]
+    fn what_is_made_in_3d_has_a_name_of_its_own() {
+        let mut document = doc("scene 3d\n");
+        for _ in 0..3 {
+            document.create_3d(None, "Block", Some(("PrototypeBlock3D", "")), Vec3::Y, None).unwrap();
+        }
+        let names: Vec<_> = document.entities.iter().map(|node| node.name.as_str()).collect();
+        assert_eq!(names, ["Block", "Block2", "Block3"]);
+        assert_eq!(document.entities[2].place(&document.source).position, Vec3::Y);
+        document.duplicate(0).unwrap();
+        let mut names: Vec<_> = document.entities.iter().map(|node| node.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), 4);
+    }
+
+    #[test]
+    fn a_new_3d_scene_and_prefab_are_3d() {
+        let root = std::env::temp_dir().join(format!("hex-new-3d-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        for prefab in [false, true] {
+            assert!(Document::new_file(&root, prefab, true).unwrap().is_3d());
+            assert!(!Document::new_file(&root, prefab, false).unwrap().is_3d());
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

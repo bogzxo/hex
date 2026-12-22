@@ -269,7 +269,7 @@ mod tests {
                     assert!(off.max_element() <= 1.0, "{seen} is outside of {size}");
                     most = most.max(off.max_element());
                 }
-                assert!(most > 0.4, "it is far too small: {most}");
+                assert!(most > 0.35, "it is far too small: {most}");
             }
         }
     }

@@ -220,6 +220,17 @@ impl DocumentWorld3D {
         }
     }
 
+    /// An entity of the document and everything below it, prefabs included.
+    pub fn family(&self, index: usize) -> Vec<EntityId> {
+        let mut family: Vec<_> = self.id_of(index).into_iter().collect();
+        let mut at = 0;
+        while let Some(id) = family.get(at).copied() {
+            family.extend_from_slice(self.world.children_of(id).unwrap_or_default());
+            at += 1;
+        }
+        family
+    }
+
     pub fn light(&self) -> Light {
         self.light
     }

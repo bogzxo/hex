@@ -64,7 +64,7 @@ enum Hit {
     PipelineMenu,
     /// The render preset with this word.
     Preset(&'static str),
-    NewFile(bool),
+    NewFile { prefab: bool, solid: bool },
     AddEntity,
     Create(Option<String>),
     Entity(usize),
@@ -104,6 +104,8 @@ enum Hit {
     ClipSave,
     ClipApply,
     Timeline,
+    /// A button over the 3D view.
+    View3D(viewport3d::Chip),
 }
 
 /// The tooltip of a region, without copying text that is kept elsewhere.
@@ -794,7 +796,11 @@ impl EngineWorkspaceView {
         let (Some(document), Some(id)) = (&self.document, self.selected) else {
             return middle;
         };
-        let on_screen = self.viewport.screen_rect(view, document, id);
+        let on_screen = if document.is_3d() {
+            self.place_3d(view, document, id).unwrap_or(middle)
+        } else {
+            self.viewport.screen_rect(view, document, id)
+        };
         if on_screen.width >= ICON_MIN
             && on_screen.height >= ICON_MIN
             && view.contains(on_screen.center())
@@ -900,7 +906,7 @@ impl EngineWorkspaceView {
         }
     }
 
-    fn create_document(&mut self, prefab: bool) {
+    fn create_document(&mut self, prefab: bool, solid: bool) {
         if self.running {
             self.push_console("Stop the preview before creating a document.".into(), true);
             return;
@@ -908,7 +914,7 @@ impl EngineWorkspaceView {
         let Some(root) = self.root.clone() else {
             return;
         };
-        match Document::new_file(&root, prefab) {
+        match Document::new_file(&root, prefab, solid) {
             Ok(document) => {
                 let path = document.path.clone();
                 self.refresh_files();
@@ -1377,8 +1383,10 @@ impl EngineWorkspaceView {
         match popup {
             Popup::Scenes => {
                 let mut items = vec![
-                    ("+ New 2D Scene".into(), Hit::NewFile(false)),
-                    ("+ New Prefab".into(), Hit::NewFile(true)),
+                    ("+ New 2D Scene".into(), Hit::NewFile { prefab: false, solid: false }),
+                    ("+ New 3D Scene".into(), Hit::NewFile { prefab: false, solid: true }),
+                    ("+ New Prefab".into(), Hit::NewFile { prefab: true, solid: false }),
+                    ("+ New 3D Prefab".into(), Hit::NewFile { prefab: true, solid: true }),
                 ];
                 items.extend(
                     self.scenes
@@ -1810,6 +1818,7 @@ impl EngineWorkspaceView {
                 _ => ctx.emit(Action::Custom(action.to_owned())),
             },
             Hit::Tool(tool) => self.viewport.tool = tool,
+            Hit::View3D(chip) => self.press_3d(chip),
             Hit::Split(which) => self.drag = Some(Drag::Split(which)),
             Hit::SceneMenu => self.popup = Some(Popup::Scenes),
             Hit::SamplesMenu => {
@@ -1843,8 +1852,8 @@ impl EngineWorkspaceView {
                 }
                 self.popup = None;
             }
-            Hit::NewFile(prefab) => {
-                self.create_document(prefab);
+            Hit::NewFile { prefab, solid } => {
+                self.create_document(prefab, solid);
                 self.popup = None;
             }
             Hit::AddEntity => self.popup = Some(Popup::Create),
@@ -2713,7 +2722,7 @@ impl Widget for EngineWorkspaceView {
             arc_before: self.play.arc_before.as_ref().filter(|_| tuning),
         };
         if self.is_3d() {
-            self.paint_3d(ctx, layout.view);
+            self.paint_3d(ctx, layout.view, &mut hits);
         } else {
             self.viewport.paint(
                 ctx,
