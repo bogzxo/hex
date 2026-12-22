@@ -86,6 +86,8 @@ pub(super) struct ShellState {
     /// Paste was asked for by a menu; the host reads the clipboard and calls
     /// [`HexApp::shell_paste_text`].
     paste_requested: bool,
+    /// The key that started a command which goes on while it is held, and the command.
+    held: Option<(Key, AppAction)>,
     /// What the keys would have started, kept instead of started while a test listens.
     #[cfg(test)]
     pub(super) heard: Option<Vec<AppAction>>,
@@ -288,17 +290,20 @@ impl HexApp {
 
         self.shell_state.router.tick(ctx.now_seconds);
         if ctx.blocks_commands() {
+            self.shell_state.held = None;
             self.shell_state.router.cancel_chord();
             self.shell_state.ext_pending = None;
             return;
         }
 
+        self.shell_repeat_held(input);
         let keybindings = Rc::clone(&self.keybindings);
         let keybindings = keybindings.borrow();
         let can_pick = |id: &str| is_command_available(ctx, id);
         let typing = ctx.is_typing();
         let mut extensions: Option<Vec<ExtensionCommandInfo>> = None;
         let mut fired: Option<AppAction> = None;
+        let mut fired_by = None;
 
         for stroke in key_strokes(input) {
             let outcome = self.shell_state.router.handle_stroke(
@@ -316,6 +321,7 @@ impl HexApp {
                 CommandOutcome::Action(action) => {
                     self.shell_state.ext_pending = None;
                     fired = Some(action);
+                    fired_by = Some(stroke.key);
                     break;
                 }
                 // The second key of a chord can come in the same frame.
@@ -340,8 +346,10 @@ impl HexApp {
                         fired = Some(AppAction::ToggleCommandPalette);
                         break;
                     }
-                    // Plain characters belong to the focused input, never to extension shortcuts.
-                    if typing && !stroke.control && !stroke.alt {
+                    // Plain characters belong to the focused input, never to extension shortcuts. Extensions
+                    // work on the file, so in a box none of their shortcuts are meant.
+                    let in_a_box = ctx.find_bar_focused || ctx.text_focused;
+                    if in_a_box || typing && !stroke.control && !stroke.alt {
                         self.shell_state.ext_pending = None;
                         continue;
                     }
@@ -372,6 +380,9 @@ impl HexApp {
         drop(keybindings);
 
         if let Some(mut action) = fired {
+            self.shell_state.held = fired_by
+                .filter(|_| goes_on_while_held(&action))
+                .map(|key| (key, action.clone()));
             // F7 is the Markdown preview in Markdown files and the execution heatmap in code
             if matches!(&action, AppAction::RunCommand(id) if id == "preview.toggle")
                 && self.tools_f7_is_heatmap()
@@ -384,6 +395,30 @@ impl HexApp {
                 return;
             }
             self.queue.push(action);
+        }
+    }
+
+    /// Starts the command of a held key again for every repeat the system sends.
+    fn shell_repeat_held(&mut self, input: &InputState) {
+        for event in input.events() {
+            let InputEvent::Key { key, down, repeat } = event.event else {
+                continue;
+            };
+            let Some((held, action)) = &self.shell_state.held else {
+                return;
+            };
+            if down && repeat && key == *held {
+                let action = action.clone();
+                #[cfg(test)]
+                if let Some(heard) = &mut self.shell_state.heard {
+                    heard.push(action);
+                    continue;
+                }
+                self.queue.push(action);
+            } else if !repeat {
+                // Let go, or something else is pressed, a modifier too.
+                self.shell_state.held = None;
+            }
         }
     }
 
@@ -1147,6 +1182,37 @@ fn key_strokes(input: &InputState) -> impl Iterator<Item = KeyStroke> + '_ {
 /// The keys that macOS takes for itself together with Command. Every editor there has them with Control.
 fn stays_with_control(key: Key) -> bool {
     matches!(key, Key::Space | Key::Tab | Key::GraveAccent)
+}
+
+/// Commands that take one step and are held to take many. Everything else starts once per press.
+fn goes_on_while_held(action: &AppAction) -> bool {
+    const STEPS: &[&str] = &[
+        "dawn.next_problem",
+        "dawn.prev_problem",
+        "edit.add_caret_above",
+        "edit.add_caret_below",
+        "edit.add_next_occurrence",
+        "edit.copy_line_down",
+        "edit.copy_line_up",
+        "edit.delete_line",
+        "edit.delete_word_backward",
+        "edit.delete_word_forward",
+        "edit.duplicate_line",
+        "edit.expand_selection",
+        "edit.indent",
+        "edit.join_lines",
+        "edit.move_line_down",
+        "edit.move_line_up",
+        "edit.open_line_below",
+        "edit.outdent",
+        "places.back",
+        "places.forward",
+    ];
+    match action {
+        AppAction::NextTab | AppAction::PrevTab => true,
+        AppAction::RunCommand(id) => STEPS.contains(&id.as_str()),
+        _ => false,
+    }
 }
 
 /// `Ctrl+Shift+P` or `F1`: the keys that toggle the palette.

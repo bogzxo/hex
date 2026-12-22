@@ -421,3 +421,57 @@ fn escape_closes_the_suggestions_before_it_gives_up_the_carets() {
         ]
     );
 }
+
+#[test]
+fn a_held_key_goes_on_until_it_is_let_go() {
+    let (mut window, folder) = with_a_file("held");
+    begin_again(&mut window);
+    let alt = InputEvent::Modifiers(Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    });
+    let key = |down, repeat| InputEvent::Key {
+        key: Key::Up,
+        down,
+        repeat,
+    };
+    let line = |window: &mut Window| {
+        window.frame();
+        app(window).with_mounted_editor(|code| code.document().caret().line)
+    };
+    window.0.push_input(alt.clone());
+    window.0.push_input(key(true, false));
+    assert_eq!(line(&mut window), Some(1));
+    window.0.push_input(key(true, true));
+    assert_eq!(line(&mut window), Some(0));
+    let text = "    two(2);\nfn main() {\n    one(1);\n    three(3);\n}\n";
+    let now = app(&mut window).with_mounted_editor(|code| code.document().text());
+    assert_eq!(now.as_deref(), Some(text));
+    // Let go, a repeat belongs to nobody here any more.
+    window.0.push_input(key(false, false));
+    window.frame();
+    app(&mut window).shell_state.heard = Some(Vec::new());
+    window.0.push_input(key(true, true));
+    window.frame();
+    let heard = app(&mut window).shell_state.heard.take();
+    let _ = fs::remove_dir_all(&folder);
+    assert_eq!(heard, Some(Vec::new()));
+}
+
+#[test]
+fn the_unsaved_mark_comes_with_the_first_letter_and_goes_with_undo() {
+    let (mut window, folder) = with_a_file("mark");
+    begin_again(&mut window);
+    let marked = |window: &mut Window| {
+        window.frame();
+        let app = app(window);
+        assert!(!app.tabs_dirty, "the strip is made in the same frame");
+        !app.documents_state.shown_unsaved.is_empty()
+    };
+    assert!(!marked(&mut window));
+    window.0.push_input(InputEvent::Text("x".to_owned()));
+    assert!(marked(&mut window));
+    app(&mut window).with_mounted_editor(|code| code.document_mut().undo());
+    assert!(!marked(&mut window));
+    let _ = fs::remove_dir_all(&folder);
+}
