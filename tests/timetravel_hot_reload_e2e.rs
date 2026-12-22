@@ -38,7 +38,7 @@ fn in_sandbox(test: &str, body: fn(&Path)) {
     let dir =
         PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{test}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create sandbox");
-    let status = Command::new(std::env::current_exe().expect("test executable"))
+    let status = Command::new(beside_own_hidl(&dir))
         .args([test, "--exact", "--nocapture", "--test-threads=1"])
         .env(SANDBOX, &dir)
         .env("HEX_RUST_DATA_DIR", dir.join("data"))
@@ -53,6 +53,35 @@ fn in_sandbox(test: &str, body: fn(&Path)) {
         dir.display()
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The test executable to run in the sandbox. Hex takes a `hidl` beside itself before one of the
+/// system, so when this build made one, the test goes into a folder next to it. Without one it
+/// runs where it is, and Hex looks where it always does.
+fn beside_own_hidl(dir: &Path) -> PathBuf {
+    let test = std::env::current_exe().expect("test executable");
+    let name = format!("hidl{}", std::env::consts::EXE_SUFFIX);
+    // target/<profile>/deps/<test>, with the sibling repository's own target folder as well.
+    let Some(profile) = test.parent().and_then(Path::parent) else {
+        return test;
+    };
+    let sibling = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hidl/rust/target");
+    let built = [
+        Some(profile.join(&name)),
+        profile.file_name().map(|p| sibling.join(p).join(&name)),
+    ];
+    let Some(hidl) = built.into_iter().flatten().find(|path| path.is_file()) else {
+        return test;
+    };
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).expect("create the bin folder");
+    let copy = bin.join(test.file_name().expect("test name"));
+    for (from, to) in [(&test, &copy), (&hidl, &bin.join(&name))] {
+        if std::fs::hard_link(from, to).is_err() {
+            std::fs::copy(from, to).expect("copy into the sandbox");
+        }
+    }
+    copy
 }
 
 /// Hex running windowless: the real scene, stepped frame by frame.

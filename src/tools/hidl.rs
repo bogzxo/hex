@@ -223,6 +223,52 @@ pub fn resolve_hidl_binary_from(configured: Option<&str>, exe: Option<&Path>) ->
         .filter(|found| exe.is_none_or(|self_exe| !is_embedded_hidl_for(found, self_exe)))
 }
 
+/// What to say when there is no `hidl` to run: where [`resolve_hidl_binary`] looked, and what to
+/// do about it, in the paths and file names of this system.
+pub fn missing_hidl(configured: Option<&str>) -> (String, String) {
+    let exe = std::env::current_exe().ok();
+    missing_hidl_from(
+        configured,
+        exe.as_deref().and_then(Path::parent),
+        crate::modules::modules_root_dir().as_deref(),
+    )
+}
+
+fn missing_hidl_from(
+    configured: Option<&str>,
+    exe_dir: Option<&Path>,
+    modules: Option<&Path>,
+) -> (String, String) {
+    const SETTING: &str = "under Editor, Language servers";
+    if let Some(path) = configured {
+        return (
+            path.to_owned(),
+            format!(
+                "That is the path set {SETTING}. Correct it, or clear it to have Hex look itself."
+            ),
+        );
+    }
+    let file = format!("{HIDL_COMMAND}{}", std::env::consts::EXE_SUFFIX);
+    let mut places: Vec<String> = modules
+        .into_iter()
+        .map(|root| root.join(HIDL_COMMAND))
+        .chain(exe_dir.map(Path::to_path_buf))
+        .map(|dir| dir.display().to_string())
+        .collect();
+    if cfg!(windows) {
+        places.push(r"D:\Dev\rust\bin".to_owned());
+    }
+    places.push("the folders on PATH".to_owned());
+    let beside = match exe_dir {
+        Some(dir) => format!("into {}", dir.display()),
+        None => "beside Hex".to_owned(),
+    };
+    (
+        format!("{file} in {}", places.join(", ")),
+        format!("Build hidl-cli, then put {file} {beside} or on PATH, or set its path {SETTING}."),
+    )
+}
+
 /// Decides the dialect of a `.hor` file.
 ///
 /// `association` is the language a user or the editor chose (`file_associations`, or a language set
@@ -272,5 +318,29 @@ pub fn initialization_options(overlay: Option<&Value>) -> Value {
     match overlay {
         Some(Value::Object(map)) => Value::Object(map.clone()),
         _ => json!({}),
+    }
+}
+
+#[cfg(test)]
+mod missing_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_hidl_names_the_folders_of_this_system_and_what_to_do() {
+        let beside = std::env::temp_dir().join("hex-app");
+        let modules = std::env::temp_dir().join("hex-modules");
+        let (looked, hint) = missing_hidl_from(None, Some(&beside), Some(&modules));
+        for place in [&beside, &modules.join("hidl")] {
+            assert!(looked.contains(&place.display().to_string()), "{looked}");
+        }
+        assert!(looked.contains("PATH"), "{looked}");
+        assert!(hint.contains(&beside.display().to_string()), "{hint}");
+        assert!(hint.contains("Language servers"), "{hint}");
+        // Windows' file names and drives stay on Windows.
+        assert_eq!(looked.contains("hidl.exe"), cfg!(windows), "{looked}");
+
+        let (looked, hint) = missing_hidl_from(Some("/opt/hidl"), Some(&beside), None);
+        assert_eq!(looked, "/opt/hidl");
+        assert!(hint.contains("clear it"), "{hint}");
     }
 }

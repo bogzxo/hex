@@ -946,17 +946,18 @@ impl Tools {
                 Ok(spec)
             }
             None => {
-                let looked_for = if spec.id == HIDL_ADAPTER_ID {
-                    self.hidl_status()
-                        .configured
-                        .unwrap_or_else(|| format!("{HIDL_COMMAND} beside the editor or on PATH"))
+                let (looked_for, hint) = if spec.id == HIDL_ADAPTER_ID {
+                    crate::tools::hidl::missing_hidl(self.hidl_status().configured.as_deref())
                 } else {
-                    configured.unwrap_or(spec.command.clone())
+                    (
+                        configured.unwrap_or(spec.command.clone()),
+                        spec.install_hint,
+                    )
                 };
                 Err(LaunchRefusal::AdapterMissing {
                     adapter: spec.display_name,
                     looked_for,
-                    hint: spec.install_hint,
+                    hint,
                 })
             }
         }
@@ -1150,21 +1151,15 @@ impl Tools {
         if let Ok(config) = &chosen
             && config.kind == ProjectKind::Hidl
         {
-            let binary =
-                self.hidl_status()
-                    .binary
-                    .ok_or_else(|| {
-                        LaunchRefusal::AdapterMissing {
+            let binary = self.hidl_status().binary.ok_or_else(|| {
+                let (looked_for, hint) =
+                    crate::tools::hidl::missing_hidl(self.hidl_status().configured.as_deref());
+                LaunchRefusal::AdapterMissing {
                     adapter: "HIDL".to_owned(),
-                    looked_for: self
-                        .hidl_status()
-                        .configured
-                        .unwrap_or_else(|| format!("{HIDL_COMMAND} beside the editor or on PATH")),
-                    hint:
-                        "Build hidl-cli (hidl.exe) next to the editor, or set the HIDL server path."
-                            .to_owned(),
+                    looked_for,
+                    hint,
                 }
-                    })?;
+            })?;
             let args = crate::tools::hidl::with_embedded_prefix(&binary, {
                 let mut a = vec![
                     "run".to_owned(),
