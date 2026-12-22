@@ -8,8 +8,9 @@ use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
 use horizon_input::InputState;
 
 use crate::HexApp;
-use crate::app::args::LaunchOptions;
+use crate::app::args::{FileArg, LaunchOptions};
 use crate::app::reveal::Feature;
+use crate::bridge::AppAction;
 
 /// A folder under the system's temporary one, removed again when the test ends.
 struct Folder(PathBuf);
@@ -252,4 +253,37 @@ fn a_plain_restart_reopens_the_last_folder_and_its_tabs() {
     let after = run(LaunchOptions::default());
     assert!(tabs(&after).is_empty());
     assert!(after.workspace_folders().is_empty());
+}
+
+#[test]
+fn a_binary_file_on_the_command_line_is_asked_about() {
+    let folder = Folder::new("binary-argument");
+    let data = folder.path().join("data");
+    let blob = folder.path().join("blob.dat");
+    fs::write(&blob, b"a\0b\n").expect("a binary file");
+
+    let dialogs = Arc::new(InjectableDialogs::default());
+    let _scope = PlatformDialogs::use_scoped(Some(dialogs.clone()));
+    dialogs.push_confirm(true);
+    let mut app = HexApp::new(LaunchOptions {
+        files: vec![FileArg {
+            path: blob.clone(),
+            line: None,
+            column: None,
+        }],
+        ..LaunchOptions::default()
+    });
+    app.test_data_dir = Some(data);
+    app.build_ui();
+    assert!(
+        app.editor.active_path().is_none(),
+        "nothing before the answer"
+    );
+
+    let asked: Vec<AppAction> = app.queue.drain().collect();
+    assert!(asked.contains(&AppAction::OpenFile(blob.clone())));
+    for action in asked {
+        app.dispatch(action);
+    }
+    assert_eq!(app.editor.active_path(), Some(blob.as_path()));
 }

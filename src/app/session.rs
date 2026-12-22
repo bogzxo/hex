@@ -18,7 +18,7 @@ use horizon_ui::settings::{DiskStorage, SettingsStorage};
 
 use horizon::ui::lists::TabStripView;
 
-use crate::bridge::{BottomTab, SidebarView};
+use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::dock::{BOTTOM_ID, SIDEBAR_ID};
 use crate::editor::TabId;
 use crate::settings::{
@@ -452,6 +452,19 @@ impl super::HexApp {
 
         // Theme, scale, editor options, key layer, excludes, git: everything the settings say.
         self.preferences_startup();
+
+        // Asked about on the first frame, when there is a window to ask over.
+        for (path, line, column) in &report.binary_files {
+            let path = path.clone();
+            self.queue.push(match line {
+                Some(line) => AppAction::OpenFileAt {
+                    path,
+                    line: line.saturating_sub(1),
+                    column: column.map_or(0, |column| column.saturating_sub(1)),
+                },
+                None => AppAction::OpenFile(path),
+            });
+        }
 
         // Surface concise non-secret startup notices.
         if !report.restored_backups.is_empty() {

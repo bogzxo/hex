@@ -16,7 +16,7 @@ use super::persistence::{load_with_legacy, save_to_with_store};
 use super::text::load_texts;
 use crate::bridge::{AppSnapshot, BottomTab, SidebarView};
 use crate::dock::Dock;
-use crate::editor::{Editor, TabId};
+use crate::editor::{Editor, EditorError, TabId};
 use horizon_hidl::{HidlDocument, HidlObject, Value, run_with_host};
 use horizon_ui::settings::{OnMalformed, SettingsStorage};
 use serde::{Deserialize, Serialize};
@@ -1146,6 +1146,9 @@ pub struct StartupReport {
     /// Files a preview shows (pictures) that were open: the host opens them as picture tabs, in
     /// this order, then puts the active tab back with [`Self::active_path`].
     pub placeholders: Vec<PathBuf>,
+    /// Command line files that are not text, with their line and column counted from one. The host
+    /// opens them as it opens any file, which asks first.
+    pub binary_files: Vec<(PathBuf, Option<usize>, Option<usize>)>,
     /// Path of the tab that was active in the last run, whatever kind of tab it was.
     pub active_path: Option<PathBuf>,
     pub ui_scale: f32,
@@ -1626,11 +1629,20 @@ impl SessionController {
 
         // 8. Explicit CLI files open last so they stay active in front of restored tabs.
         for (path, line_1based, col_1based) in cli_files {
-            if let Err(err) = editor.open(path) {
-                report
-                    .warnings
-                    .push(format!("could not open '{}': {err}", path.display()));
-                continue;
+            match editor.open(path) {
+                Ok(_) => {}
+                Err(EditorError::BinaryFile { .. }) => {
+                    report
+                        .binary_files
+                        .push((path.clone(), *line_1based, *col_1based));
+                    continue;
+                }
+                Err(err) => {
+                    report
+                        .warnings
+                        .push(format!("could not open '{}': {err}", path.display()));
+                    continue;
+                }
             }
             if let Some(line) = line_1based {
                 let col = col_1based.unwrap_or(1).saturating_sub(1);
