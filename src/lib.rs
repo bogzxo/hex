@@ -19,6 +19,7 @@ pub mod multibuffer;
 pub mod notebooks;
 pub mod palette;
 pub mod preview;
+mod profile;
 pub mod search;
 pub mod settings;
 pub mod terminal;

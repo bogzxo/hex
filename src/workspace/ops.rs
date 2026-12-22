@@ -361,7 +361,9 @@ pub(crate) fn restore_from_trash(record: &TrashRecord) -> io::Result<()> {
 
 fn trash_directories() -> io::Result<(PathBuf, Option<PathBuf>)> {
     if cfg!(windows) {
+        // A test that deletes files must not fill the user's trash.
         let base = std::env::var_os("LOCALAPPDATA")
+            .filter(|_| !crate::profile::in_test_run())
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::temp_dir().join("hex-trash"))
             .join("Hex")

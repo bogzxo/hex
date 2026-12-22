@@ -90,7 +90,7 @@ pub(super) fn rust_hex_data_dir() -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("HEX_RUST_DATA_DIR") {
         let trimmed = explicit.trim();
         if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed));
+            return Some(crate::profile::guard(PathBuf::from(trimmed)));
         }
     }
     if let Ok(hex_home) = std::env::var("HEX_HOME") {
@@ -98,57 +98,21 @@ pub(super) fn rust_hex_data_dir() -> Option<PathBuf> {
         if !trimmed.is_empty() {
             let root = PathBuf::from(trimmed);
             let data = root.join("data");
-            return Some(if data.is_dir() { data } else { root });
+            return Some(crate::profile::guard(if data.is_dir() {
+                data
+            } else {
+                root
+            }));
         }
     }
-    // Tests start the whole app, so without this they would write into the user's own folder.
-    if cfg!(test) {
-        let name = format!("hex-test-data-{}", std::process::id());
-        return Some(std::env::temp_dir().join(name));
-    }
-    if let Ok(exe) = std::env::current_exe()
+    if !crate::profile::in_test_run()
+        && let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
         && (dir.join("settings").is_dir() || dir.join("data").is_dir())
     {
         return Some(dir.join("data"));
     }
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(local) = std::env::var("LOCALAPPDATA")
-            && !local.trim().is_empty()
-        {
-            return Some(PathBuf::from(local).join("HexRust"));
-        }
-        None
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(home) = std::env::var("HOME")
-            && !home.trim().is_empty()
-        {
-            return Some(
-                PathBuf::from(home)
-                    .join("Library")
-                    .join("Application Support")
-                    .join("HexRust"),
-            );
-        }
-        None
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
-            && !xdg.trim().is_empty()
-        {
-            return Some(PathBuf::from(xdg).join("hex-rust"));
-        }
-        if let Ok(home) = std::env::var("HOME")
-            && !home.trim().is_empty()
-        {
-            return Some(PathBuf::from(home).join(".local/share/hex-rust"));
-        }
-        None
-    }
+    crate::profile::user_root()
 }
 
 /// Public data root directory for `main.rs` (`BoundsStore`) so window bounds stay unified

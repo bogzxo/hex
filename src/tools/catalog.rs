@@ -698,8 +698,10 @@ fn list_toolchain_dirs() -> Vec<PathBuf> {
         }
         if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
             dirs.push(local.join("Microsoft").join("WinGet").join("Links"));
-            dirs.push(local.join("HexRust").join("toolchains").join("bin"));
-            dirs.push(local.join("HexRust").join("toolchains").join("serve-d"));
+            if let Some(root) = crate::profile::user_root() {
+                dirs.push(root.join("toolchains").join("bin"));
+                dirs.push(root.join("toolchains").join("serve-d"));
+            }
             let py_root = local.join("Programs").join("Python");
             if let Ok(entries) = std::fs::read_dir(&py_root) {
                 let mut py_dirs: Vec<PathBuf> = entries

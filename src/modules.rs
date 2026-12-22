@@ -427,34 +427,10 @@ pub fn modules_root_dir() -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("HEX_RUST_MODULES_DIR") {
         let trimmed = explicit.trim();
         if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed));
+            return Some(crate::profile::guard(PathBuf::from(trimmed)));
         }
     }
-    #[cfg(target_os = "windows")]
-    {
-        let local = std::env::var("LOCALAPPDATA").ok()?;
-        let trimmed = local.trim();
-        (!trimmed.is_empty()).then(|| PathBuf::from(trimmed).join("HexRust").join("modules"))
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let home = std::env::var("HOME").ok()?;
-        let trimmed = home.trim();
-        (!trimmed.is_empty())
-            .then(|| PathBuf::from(trimmed).join("Library/Application Support/HexRust/modules"))
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-            let trimmed = xdg.trim();
-            if !trimmed.is_empty() {
-                return Some(PathBuf::from(trimmed).join("hex-rust").join("modules"));
-            }
-        }
-        let home = std::env::var("HOME").ok()?;
-        let trimmed = home.trim();
-        (!trimmed.is_empty()).then(|| PathBuf::from(trimmed).join(".local/share/hex-rust/modules"))
-    }
+    Some(crate::profile::user_root()?.join("modules"))
 }
 
 fn exe_filename(stem: &str) -> String {

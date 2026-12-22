@@ -31,7 +31,7 @@ mod previews;
 mod readiness;
 mod reveal;
 mod rooms;
-mod session;
+pub(crate) mod session;
 mod shell;
 pub mod single_instance;
 mod subwindows;
