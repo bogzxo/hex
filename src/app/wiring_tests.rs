@@ -260,7 +260,9 @@ fn a_binary_file_on_the_command_line_is_asked_about() {
     let folder = Folder::new("binary-argument");
     let data = folder.path().join("data");
     let blob = folder.path().join("blob.dat");
-    fs::write(&blob, b"a\0b\n").expect("a binary file");
+    // Not text in any encoding, as a real binary is not.
+    let bytes = [0x4d, 0x5a, 0x00, 0x80, 0xff, 0x0a];
+    fs::write(&blob, bytes).expect("a binary file");
 
     let dialogs = Arc::new(InjectableDialogs::default());
     let _scope = PlatformDialogs::use_scoped(Some(dialogs.clone()));
@@ -280,10 +282,18 @@ fn a_binary_file_on_the_command_line_is_asked_about() {
         "nothing before the answer"
     );
 
-    let asked: Vec<AppAction> = app.queue.drain().collect();
+    // Held back until the window has drawn, or the question would not be seen.
+    let asked = std::mem::take(&mut app.ask_once_shown);
     assert!(asked.contains(&AppAction::OpenFile(blob.clone())));
     for action in asked {
         app.dispatch(action);
     }
     assert_eq!(app.editor.active_path(), Some(blob.as_path()));
+
+    // The text does not hold the file's bytes, so saving must leave them alone.
+    app.with_editor(|editor| editor.go_to_position(0, 0));
+    app.mount_active_editor();
+    app.with_mounted_editor(|editor| editor.document_mut().replace("changed"));
+    app.save_active(false);
+    assert_eq!(fs::read(&blob).expect("the file"), bytes);
 }

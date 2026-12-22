@@ -485,6 +485,25 @@ pub fn read_document_file(path: &Path) -> Result<LoadedFile, EditorError> {
     })
 }
 
+/// A file with NUL bytes that is no text in any encoding Hex reads, for opening it anyway: what
+/// cannot be read is replaced, so the text no longer holds the file's bytes. `None` for any
+/// other file.
+pub fn read_binary_lossy(path: &Path) -> Option<LoadedFile> {
+    let bytes = fs::read(path).ok()?;
+    if !bytes.contains(&0) || decode_bytes(&bytes, path).is_ok() {
+        return None;
+    }
+    let disk_text = String::from_utf8_lossy(&bytes).into_owned();
+    Some(LoadedFile {
+        line_ending: detect_line_ending(&disk_text),
+        text: normalize_to_lf(&disk_text),
+        disk_text,
+        encoding: TextEncoding::Utf8,
+        contains_nul: true,
+        stamp: FileStamp::from_path(path),
+    })
+}
+
 /// Atomically writes `bytes` to `path` via a synced temp file in the destination directory.
 /// Follows symbolic links so saves replace the link target rather than the link itself.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), EditorError> {

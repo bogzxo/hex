@@ -38,7 +38,8 @@ pub use self::diff::{
 pub use self::file_io::{
     EditorError, FileStamp, LoadedFile, NUL_DISPLAY_CHAR, TextEncoding, decode_bytes,
     detect_encoding, detect_line_ending, encode_text, has_mixed_line_endings, line_ending_label,
-    normalize_to_lf, paths_equal, read_document_file, with_line_endings, write_atomic,
+    normalize_to_lf, paths_equal, read_binary_lossy, read_document_file, with_line_endings,
+    write_atomic,
 };
 pub use self::nav::{NavLocation, NavigationHistory};
 pub use self::split::{SPLIT_GAP, SplitDrag, SplitHandle};
@@ -227,6 +228,8 @@ pub struct EditorTab {
     external_change: ExternalChangeState,
     language_override: Option<String>,
     contains_nul_lossy: bool,
+    /// The text lost bytes of its file when it was read, so it is not written back over it.
+    bytes_lost: bool,
     diagnostics: Vec<DiagnosticItem>,
     diff: Option<Box<SideBySideDiff>>,
     /// A path-bound read-only stand-in for a file shown by something other than the text editor (a
@@ -303,6 +306,10 @@ impl EditorTab {
 
     pub fn saved_line_ending(&self) -> LineEnding {
         self.saved_line_ending
+    }
+
+    pub fn bytes_lost(&self) -> bool {
+        self.bytes_lost
     }
 
     pub fn contains_nul_lossy(&self) -> bool {
@@ -709,6 +716,7 @@ impl Editor {
             external_change: ExternalChangeState::Clean,
             language_override: Some(PLAIN_TEXT.to_owned()),
             contains_nul_lossy: false,
+            bytes_lost: false,
             diagnostics: Vec::new(),
             diff: None,
             placeholder: false,
@@ -757,6 +765,7 @@ impl Editor {
             external_change: ExternalChangeState::Clean,
             language_override: Some(PLAIN_TEXT.to_owned()),
             contains_nul_lossy: false,
+            bytes_lost: false,
             diagnostics: Vec::new(),
             diff: None,
             placeholder: true,
@@ -787,7 +796,15 @@ impl Editor {
             return Ok(OpenOutcome::AlreadyOpen(self.tabs[existing].id));
         }
 
-        let loaded = read_document_file(path)?;
+        let loaded = match read_document_file(path) {
+            Err(_) if read_binary_lossy(path).is_some() => {
+                return Ok(OpenOutcome::BinaryPrompt {
+                    path: path.to_path_buf(),
+                    encoding: TextEncoding::Utf8,
+                });
+            }
+            loaded => loaded?,
+        };
         if loaded.contains_nul {
             return Ok(OpenOutcome::BinaryPrompt {
                 path: path.to_path_buf(),
@@ -819,12 +836,19 @@ impl Editor {
             return Ok(self.tabs[existing].id);
         }
 
-        let mut loaded = read_document_file(path)?;
+        let (mut loaded, bytes_lost) = match read_document_file(path) {
+            Ok(loaded) => (loaded, false),
+            Err(error) => (read_binary_lossy(path).ok_or(error)?, true),
+        };
         let lossy = loaded.contains_nul;
         if lossy {
             loaded.text = loaded.text.replace('\0', &NUL_DISPLAY_CHAR.to_string());
         }
-        Ok(self.insert_loaded_tab(path, loaded, lossy))
+        let id = self.insert_loaded_tab(path, loaded, lossy);
+        if let Some(tab) = self.tabs.last_mut() {
+            tab.bytes_lost = bytes_lost;
+        }
+        Ok(id)
     }
 
     /// Opens `path` and moves the caret to the requested 0-based `line` and `column`.
@@ -1154,6 +1178,7 @@ impl Editor {
                 external_change: ExternalChangeState::Clean,
                 language_override: None,
                 contains_nul_lossy: false,
+                bytes_lost: false,
                 diagnostics: Vec::new(),
                 diff: Some(Box::new(diff_view)),
                 placeholder: false,
@@ -2400,6 +2425,7 @@ impl Editor {
             external_change: ExternalChangeState::Clean,
             language_override,
             contains_nul_lossy: lossy,
+            bytes_lost: false,
             diagnostics: diags,
             diff: None,
             placeholder: false,
@@ -2648,6 +2674,9 @@ impl Editor {
             .path
             .as_deref()
             .is_some_and(|existing| paths_equal(existing, &target));
+        if tab.bytes_lost && same_path {
+            return Ok(SaveOutcome::ReadOnly);
+        }
 
         if !force
             && same_path
@@ -2692,6 +2721,7 @@ impl Editor {
         write_atomic(&target, &bytes)?;
 
         let stamp = FileStamp::from_path(&target);
+        tab.bytes_lost = false;
         tab.path = Some(target.clone());
         tab.name = target
             .file_name()

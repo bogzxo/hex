@@ -213,6 +213,9 @@ pub struct HexApp {
     /// The restored workspace and documents still have to be told to the tools.
     restored_tools_pending: bool,
     startup_frames: u8,
+    /// Actions that ask the user something, held until the window has drawn a frame. A
+    /// question asked before that is never shown.
+    ask_once_shown: Vec<AppAction>,
 
     // Top-level chrome & workbench host
     title_bar: Option<WidgetId>,
@@ -398,6 +401,7 @@ impl HexApp {
             deferred_startup_done: false,
             restored_tools_pending: false,
             startup_frames: 0,
+            ask_once_shown: Vec::new(),
 
             title_bar: None,
             menu_bar: None,
@@ -1877,7 +1881,15 @@ impl HexApp {
                 self.set_status(format!("No changes in {}", p.display()), false);
             }
             Ok(SaveOutcome::ReadOnly) => {
-                self.set_status("Buffer is read-only", true);
+                let lost = self.editor.active_tab().is_some_and(EditorTab::bytes_lost);
+                self.set_status(
+                    if lost {
+                        "Not saved: this text does not hold the binary file's bytes. Use Save As."
+                    } else {
+                        "Buffer is read-only"
+                    },
+                    true,
+                );
             }
             Ok(SaveOutcome::NeedsPath) => {
                 self.save_active(true);
@@ -3327,6 +3339,9 @@ impl Scene for HexApp {
         let after_first_frame = self.startup_frames >= 2;
         if after_first_frame && !self.deferred_startup_done {
             self.deferred_startup_done = true;
+            for action in std::mem::take(&mut self.ask_once_shown) {
+                self.queue.push(action);
+            }
             self.announce_restored_tools();
             self.modules.discover();
             if self.dawn_core_mounted && !self.extensions_started {

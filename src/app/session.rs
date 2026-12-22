@@ -453,10 +453,10 @@ impl super::HexApp {
         // Theme, scale, editor options, key layer, excludes, git: everything the settings say.
         self.preferences_startup();
 
-        // Asked about on the first frame, when there is a window to ask over.
+        // Asked about once a frame is on screen, when there is a window to ask over.
         for (path, line, column) in &report.binary_files {
             let path = path.clone();
-            self.queue.push(match line {
+            self.ask_once_shown.push(match line {
                 Some(line) => AppAction::OpenFileAt {
                     path,
                     line: line.saturating_sub(1),
