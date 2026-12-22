@@ -1448,9 +1448,9 @@ dependencies = [
  "horizon-core",
  "horizon-mesh3d",
  "meshopt",
- "parry3d",
  "serde",
  "thiserror 2.0.21",
+ "wide",
 ]
 
 [[package]]
