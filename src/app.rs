@@ -3532,6 +3532,7 @@ impl Scene for HexApp {
             self.ui.theme.ground()
         };
         f.draw_ui(&mut self.ui);
+        self.engine_draw_3d(f);
     }
 
     fn file_dropped(&mut self, c: &mut SceneContext<'_>, path: PathBuf) {

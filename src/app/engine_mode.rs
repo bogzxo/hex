@@ -342,6 +342,17 @@ impl super::HexApp {
         self.engine_state.active
     }
 
+    /// Gives the frame the world of the 3D document that is on show, after the interface was painted.
+    pub(super) fn engine_draw_3d(&self, frame: &mut horizon::Frame) {
+        if self.engine_state.active
+            && let Some(id) = self.engine_state.widget
+            && self.ui.is_visible(id)
+            && let Some(view) = self.ui.get::<EngineWorkspaceView>(id)
+        {
+            view.draw_3d(frame);
+        }
+    }
+
     /// Mounts the Engine workspace widget on first use and returns its `WidgetId`.
     #[allow(dead_code)] // for `fit_layout` in `app.rs`
     pub(super) fn engine_state_widget(&self) -> Option<WidgetId> {

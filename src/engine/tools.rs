@@ -141,6 +141,13 @@ impl EngineWorkspaceView {
             Some(Category::Prefabs) => (None, ("prefab", &*relative)),
             _ => return,
         };
+        if self.is_3d() {
+            // A picture is nothing by itself there.
+            if kind.is_none() {
+                self.create_3d(parent, None, Some(reference));
+            }
+            return;
+        }
         let name = self.free_name(&path);
         let Some(doc) = &mut self.document else {
             return;

@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use glam::{Affine2, Vec2};
+use glam::{Affine2, Affine3A, EulerRot, Quat, Vec2, Vec3};
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const UNDO_LIMIT: usize = 80;
@@ -97,12 +97,67 @@ impl Entity {
         }
     }
 
+    pub fn place(&self, source: &str) -> Place3 {
+        let value = |keys: &[&str]| field_value(&self.fields, source, keys).and_then(vector3);
+        let none = Place3::default();
+        Place3 {
+            position: value(PLACE_KEYS[0]).unwrap_or(none.position),
+            rotation: value(PLACE_KEYS[1]).unwrap_or(none.rotation),
+            scale: value(PLACE_KEYS[2]).unwrap_or(none.scale),
+        }
+    }
+
     pub fn visible(&self, source: &str) -> bool {
         field_value(&self.fields, source, &["enabled", "visible"]) != Some("false")
     }
 
     pub fn locked(&self, source: &str) -> bool {
         field_value(&self.fields, source, &["locked"]) == Some("true")
+    }
+}
+
+/// Where an entity of a 3D document is in its parent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Place3 {
+    pub position: Vec3,
+    /// Pitch, yaw and roll in degrees, as the file has them.
+    pub rotation: Vec3,
+    pub scale: Vec3,
+}
+
+impl Default for Place3 {
+    fn default() -> Self {
+        Self {
+            position: Vec3::ZERO,
+            rotation: Vec3::ZERO,
+            scale: Vec3::ONE,
+        }
+    }
+}
+
+impl Place3 {
+    pub fn turn(self) -> Quat {
+        let [x, y, z] = self.rotation.to_array().map(f32::to_radians);
+        Quat::from_euler(EulerRot::YXZ, y, x, z)
+    }
+
+    pub fn matrix(self) -> Affine3A {
+        Affine3A::from_scale_rotation_translation(self.scale, self.turn(), self.position)
+    }
+
+    /// The nearest place to a matrix. What is sheared by it has none that is the same.
+    pub fn of(matrix: Affine3A) -> Self {
+        let (scale, turn, position) = matrix.to_scale_rotation_translation();
+        Self {
+            position,
+            rotation: Self::angles(turn),
+            scale,
+        }
+    }
+
+    pub fn angles(turn: Quat) -> Vec3 {
+        let (y, x, z) = turn.normalize().to_euler(EulerRot::YXZ);
+        Vec3::new(x, y, z).map(f32::to_degrees)
     }
 }
 
@@ -137,6 +192,29 @@ pub(super) fn vector(value: &str) -> Option<Vec2> {
     let (_, value) = value.split_once('(').or_else(|| value.split_once('['))?;
     let (a, b) = value.trim_end_matches([')', ']']).split_once(',')?;
     Some(Vec2::new(number(a)?, number(b)?))
+}
+
+/// The names the engine takes for the position, rotation and scale in a 3D document.
+const PLACE_KEYS: [&[&str]; 3] = [&["at", "pos", "position"], &["rotation"], &["scale"]];
+
+pub(super) fn vector3(value: &str) -> Option<Vec3> {
+    let (_, value) = value.split_once('(').or_else(|| value.split_once('['))?;
+    let mut parts = value.trim_end().trim_end_matches([')', ']']).split(',');
+    let numbers = [parts.next()?, parts.next()?, parts.next()?].map(number);
+    match (numbers, parts.next()) {
+        ([Some(x), Some(y), Some(z)], None) => Some(Vec3::new(x, y, z)),
+        _ => None,
+    }
+}
+
+/// Three numbers without the noise that arithmetic leaves behind the fourth place.
+pub(super) fn triple(value: Vec3) -> String {
+    let [x, y, z] = value.to_array().map(|v| {
+        let v = (f64::from(v) * 1e4).round() / 1e4;
+        // No minus before a nought.
+        if v == 0.0 { 0.0 } else { v }
+    });
+    format!("({x}, {y}, {z})")
 }
 
 pub(super) fn unquote(value: &str) -> String {
@@ -454,7 +532,8 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn parse(mut self) -> Result<(Format, usize, Vec<Entity>), String> {
+    /// The format, whether it is of a 3D scene, where new entities go, and those there are.
+    fn parse(mut self) -> Result<(Format, bool, usize, Vec<Entity>), String> {
         let mut header = None;
         let mut cursor = 0;
         while cursor < self.tokens.len() {
@@ -463,7 +542,7 @@ impl<'a> Parser<'a> {
                 break;
             }
             if token == "prefab" && self.text(cursor + 1) != "="
-                || token == "scene" && matches!(self.text(cursor + 1), "2d" | "{")
+                || token == "scene" && matches!(self.text(cursor + 1), "2d" | "3d" | "{")
             {
                 header = Some(cursor);
                 break;
@@ -505,6 +584,7 @@ impl<'a> Parser<'a> {
                 } else {
                     Format::LegacyScene
                 },
+                false,
                 self.tokens[self.close(list)].range.start,
                 self.entities,
             ))
@@ -514,7 +594,8 @@ impl<'a> Parser<'a> {
             // `scene 2d` and `prefab` may carry a title, then a `;`, then the entities, either
             // loose or inside one pair of braces.
             let mut start = head + 1;
-            if self.text(start) == "2d" {
+            let solid = self.text(start) == "3d";
+            if solid || self.text(start) == "2d" {
                 start += 1;
             }
             while start < self.tokens.len()
@@ -541,6 +622,7 @@ impl<'a> Parser<'a> {
                 } else {
                     Format::Scene
                 },
+                solid,
                 insert,
                 self.entities,
             ))
@@ -633,6 +715,8 @@ pub(super) struct Document {
     pub format: Format,
     /// Changes whenever `source` does, so what was worked out from the text can be kept.
     revision: u64,
+    /// A place has three numbers.
+    solid: bool,
     insert: usize,
     saved: String,
     undo: Vec<String>,
@@ -663,7 +747,7 @@ impl Document {
     }
 
     pub fn parse(path: PathBuf, source: String) -> Result<Self, String> {
-        let (format, insert, entities) = Parser::new(&source)?.parse()?;
+        let (format, solid, insert, entities) = Parser::new(&source)?.parse()?;
         Ok(Self {
             path,
             saved: source.clone(),
@@ -671,6 +755,7 @@ impl Document {
             entities,
             format,
             revision: next_revision(),
+            solid,
             insert,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -719,6 +804,11 @@ impl Document {
         self.revision
     }
 
+    /// Whether it is a `scene 3d` or a `prefab 3d`, whose places have three numbers.
+    pub fn is_3d(&self) -> bool {
+        self.solid
+    }
+
     pub fn dirty(&self) -> bool {
         self.source != self.saved
     }
@@ -754,7 +844,8 @@ impl Document {
     }
 
     fn replace_source(&mut self, source: String) -> Result<(), String> {
-        let (format, insert, entities) = Parser::new(&source)?.parse()?;
+        let (format, solid, insert, entities) = Parser::new(&source)?.parse()?;
+        self.solid = solid;
         self.source = source;
         self.revision = next_revision();
         self.format = format;
@@ -817,6 +908,43 @@ impl Document {
         let local = node.transform(&self.source).affine();
         node.parent
             .map_or(local, |parent| self.world(parent) * local)
+    }
+
+    /// Where an entity of a 3D document is in the world.
+    pub fn world3(&self, index: usize) -> Affine3A {
+        let node = &self.entities[index];
+        let local = node.place(&self.source).matrix();
+        node.parent.map_or(local, |parent| self.world3(parent) * local)
+    }
+
+    /// Writes what differs of where an entity of a 3D document is.
+    pub fn set_place(&mut self, index: usize, value: Place3, record: bool) -> Result<(), String> {
+        let node = &self.entities[index];
+        let old = node.place(&self.source);
+        let values = [
+            (old.position, value.position),
+            (old.rotation, value.rotation),
+            (old.scale, value.scale),
+        ];
+        let (mut edits, mut insertions) = (Vec::new(), String::new());
+        for (keys, (old, new)) in PLACE_KEYS.iter().zip(values) {
+            if !new.is_finite() {
+                return Err("This place is not a number".into());
+            }
+            if triple(old) == triple(new) {
+                continue;
+            }
+            let edit = self.value_patch(&node.fields, node.insert, keys, triple(new));
+            if edit.0.is_empty() {
+                insertions.push_str(&format!("\n    {}: {}", keys[0], triple(new)));
+            } else {
+                edits.push(edit);
+            }
+        }
+        if !insertions.is_empty() {
+            edits.push((node.insert..node.insert, insertions + "\n"));
+        }
+        self.patch(edits, record)
     }
 
     pub fn depth(&self, index: usize) -> usize {
@@ -906,6 +1034,9 @@ impl Document {
         value: Transform,
         record: bool,
     ) -> Result<(), String> {
+        if self.solid {
+            return Err("A place in a 3D document has three numbers".into());
+        }
         let node = &self.entities[index];
         let before = node.transform(&self.source);
         let (fields, insert) = node
@@ -1021,6 +1152,9 @@ impl Document {
         position: Vec2,
         reference: Option<(&str, &str)>,
     ) -> Result<(), String> {
+        if self.solid {
+            return self.create_3d(parent, name, kind.map(|kind| (kind, "")), Vec3::ZERO, reference);
+        }
         let node = if self.format.legacy() {
             if self.format.prefab() && parent.is_none() {
                 return Err("Add children beneath the prefab root".into());
@@ -1053,6 +1187,46 @@ impl Document {
             format!("{header} {{\n    at: {}{component}\n  }}", tuple(position))
         };
         self.patch(vec![self.insertion(parent, &node)], true)
+    }
+
+    /// A new entity of a 3D document, with a component and its fields, or with a prefab.
+    pub fn create_3d(
+        &mut self,
+        parent: Option<usize>,
+        name: &str,
+        component: Option<(&str, &str)>,
+        position: Vec3,
+        reference: Option<(&str, &str)>,
+    ) -> Result<(), String> {
+        let mut text = format!("entity {}", entity_label(&self.free_name(parent, name)));
+        if let Some(("prefab", path)) = reference {
+            text.push_str(&format!(" : {}", quoted(path)));
+        }
+        text.push_str(&format!(" {{\n    at: {}", triple(position)));
+        if let Some((kind, fields)) = component {
+            let asset = reference
+                .filter(|(key, _)| *key != "prefab")
+                .map_or_else(String::new, |(key, path)| format!("{key}: {} ", quoted(path)));
+            text.push_str(&format!("\n    {kind} {} {{ {asset}{fields} }}", instance_name(kind, &[])));
+        }
+        text.push_str("\n  }");
+        self.patch(vec![self.insertion(parent, &text)], true)
+    }
+
+    /// `name`, or with a number behind it when a sibling has it. The world is matched to the text by names.
+    pub fn free_name(&self, parent: Option<usize>, name: &str) -> String {
+        let taken = |name: &str| {
+            let mut siblings = self.entities.iter().filter(|node| node.parent == parent);
+            siblings.any(|node| node.name == name)
+        };
+        if !taken(name) {
+            return name.to_owned();
+        }
+        let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+        (2..)
+            .map(|number| format!("{stem}{number}"))
+            .find(|name| !taken(name))
+            .unwrap_or_default()
     }
 
     fn removal(&self, range: Range<usize>) -> Range<usize> {
@@ -1089,7 +1263,11 @@ impl Document {
         let mut copy = self.source[node.range.clone()].to_owned();
         copy.replace_range(
             node.name_range.start - node.range.start..node.name_range.end - node.range.start,
-            &quoted(&format!("{} Copy", node.name)),
+            &quoted(&if self.solid {
+                self.free_name(node.parent, &node.name)
+            } else {
+                format!("{} Copy", node.name)
+            }),
         );
         self.patch(vec![self.insertion(node.parent, &copy)], true)
     }
@@ -1116,7 +1294,16 @@ impl Document {
             return Ok(());
         }
         let mut copy = self.source[node.range.clone()].to_owned();
-        if !keep_local && node.parent != parent {
+        if !keep_local && node.parent != parent && self.solid {
+            let above = parent.map_or(Affine3A::IDENTITY, |parent| self.world3(parent));
+            if above.matrix3.determinant().abs() < 1e-9 {
+                return Err("Cannot reparent under a zero-scale transform".into());
+            }
+            let place = Place3::of(above.inverse() * self.world3(index));
+            let mut temp = Self::parse(PathBuf::new(), format!("scene 3d\n{copy}\n"))?;
+            temp.set_place(0, place, false)?;
+            copy = temp.source[temp.entities[0].range.clone()].to_owned();
+        } else if !keep_local && node.parent != parent {
             let world = self.world(index).translation;
             let parent_world = parent.map_or(Affine2::IDENTITY, |parent| self.world(parent));
             if parent_world.matrix2.determinant().abs() < 0.00001 {
@@ -1222,7 +1409,7 @@ impl Document {
                 quoted(&entity.name)
             )
         } else {
-            format!("prefab\n{body}\n")
+            format!("prefab{}\n{body}\n", if self.solid { " 3d" } else { "" })
         }
     }
 
@@ -1327,7 +1514,11 @@ impl Document {
             let text = &self.source[child.range.clone()];
             merged.patch(vec![merged.insertion(Some(0), text)], false)?;
         }
-        merged.transform(0, node.transform(&self.source), false)?;
+        if self.solid {
+            merged.set_place(0, node.place(&self.source), false)?;
+        } else {
+            merged.transform(0, node.transform(&self.source), false)?;
+        }
         let root = &merged.entities[0];
         let mut fragment = merged.source[root.range.clone()].to_owned();
         if let Some(base) = &root.base_range {
