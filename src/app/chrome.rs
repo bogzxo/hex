@@ -804,6 +804,17 @@ impl HexApp {
         self.chrome.strip_shown = shown;
     }
 
+    /// How far above the window's bottom edge a floating card ends, so it clears the status bar
+    /// and the strip the closed bottom panel leaves.
+    pub(super) fn chrome_float_floor(&self) -> f32 {
+        let strip = if self.chrome.strip_shown {
+            STRIP_H
+        } else {
+            0.0
+        };
+        self.shell_frame_insets().bottom + STATUS_BAR_H + strip
+    }
+
     /// Lays the welcome page out in the centre body: `WelcomeView::layout` sizes the mark and
     /// places every label and button relative to its root, which then goes where the body is.
     pub(super) fn chrome_layout_welcome(&mut self, body: Rect) {

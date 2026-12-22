@@ -12,7 +12,7 @@ use horizon_ui::editor::CodeEditor;
 use horizon_ui::panels::Panel;
 use horizon_ui::{Action, WidgetId};
 
-use super::super::{HexApp, STATUS_BAR_H};
+use super::super::HexApp;
 use super::data_folder;
 
 /// How long the typing has to stop before the note is written.
@@ -66,7 +66,7 @@ impl HexApp {
                 .with_radius(12.0)
                 .with_outline(Color::rgba(1.0, 1.0, 1.0, 0.16)),
         );
-        let bottom = self.shell_frame_insets().bottom + STATUS_BAR_H + BOTTOM_MARGIN;
+        let bottom = self.chrome_float_floor() + BOTTOM_MARGIN;
         self.ui.set_style(
             panel,
             Style {
@@ -229,7 +229,7 @@ impl HexApp {
         let mut btn = Button::new("Quick Note");
         btn.primary = true;
         let id = self.ui.add(btn);
-        let bottom = self.shell_frame_insets().bottom + STATUS_BAR_H + 8.0;
+        let bottom = self.chrome_float_floor() + 8.0;
         self.ui.set_style(
             id,
             Style {
@@ -278,7 +278,7 @@ impl HexApp {
             self.dawn_note_hide();
             return;
         }
-        let bottom = self.shell_frame_insets().bottom + STATUS_BAR_H + BOTTOM_MARGIN;
+        let bottom = self.chrome_float_floor() + BOTTOM_MARGIN;
         if let Some(mut style) = self.ui.style(panel).cloned() {
             style.position = vec2(-16.0, -bottom);
             self.ui.set_style(panel, style);

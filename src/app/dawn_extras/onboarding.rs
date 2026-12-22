@@ -14,7 +14,7 @@ use horizon_ui::editor::InlineLineValue;
 use horizon_ui::panels::Panel;
 use horizon_ui::{Action, WidgetId};
 
-use super::super::{HexApp, STATUS_BAR_H};
+use super::super::HexApp;
 use super::data_folder;
 use super::lessons::{
     self, JumpLesson, LESSON_FIELD, LESSON_SCRIPT, LessonObservation, LessonStep, STEPS,
@@ -30,6 +30,7 @@ const RUN_FIRST_COMMAND: &str = "welcome.run_first";
 const CARD_W: f32 = 320.0;
 const CARD_H: f32 = 236.0;
 const CARD_Z: i32 = 71;
+const CARD_GAP: f32 = 16.0;
 const ROW_H: f32 = 26.0;
 /// The command ids that run the program at hand.
 const RUN_COMMANDS: [&str; 4] = [
@@ -218,6 +219,7 @@ impl HexApp {
         if self.dawn_state.onboarding.lesson.is_none() {
             return;
         }
+        self.dawn_lesson_place_card();
         let running = self.engine_has_child();
         let tab = self.editor.active_tab().map(|t| t.id());
         let saved = self.editor.active_tab().map_or((0, 0), |t| {
@@ -308,7 +310,7 @@ impl HexApp {
                     .with_radius(12.0)
                     .with_outline(colors.border),
             );
-            let bottom = self.shell_frame_insets().bottom + STATUS_BAR_H + 16.0;
+            let bottom = self.chrome_float_floor() + CARD_GAP;
             self.ui.set_style(
                 panel,
                 Style {
@@ -364,6 +366,20 @@ impl HexApp {
             });
         }
         self.dawn_lesson_refresh_card();
+    }
+
+    /// Keeps the card above the bottom panel's strip, which comes and goes with the panel.
+    fn dawn_lesson_place_card(&mut self) {
+        let Some(panel) = self.dawn_state.onboarding.card.as_ref().map(|c| c.panel) else {
+            return;
+        };
+        let lift = -(self.chrome_float_floor() + CARD_GAP);
+        if let Some(mut style) = self.ui.style(panel).cloned()
+            && style.position.y != lift
+        {
+            style.position.y = lift;
+            self.ui.set_style(panel, style);
+        }
     }
 
     fn dawn_lesson_refresh_card(&mut self) {

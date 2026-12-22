@@ -13,7 +13,7 @@ use horizon_ui::controls::{Button, Label};
 use horizon_ui::panels::Panel;
 use horizon_ui::{Action, Elevation, Paint, Widget, WidgetId, paint_elevation};
 
-use super::super::{HexApp, STATUS_BAR_H};
+use super::super::HexApp;
 use crate::bridge::AppAction;
 use crate::palette::{CommandSource, PaletteCommand};
 
@@ -424,7 +424,7 @@ impl HexApp {
         let px = self.theme.typography().body_px(&font);
         let width = TOAST_W.min((viewport.width - MARGIN * 2.0).max(200.0));
         let text_w = (width - EDGE - PAD * 2.0 - GLYPH * 2.0 - 8.0).max(80.0);
-        let mut from_bottom = self.shell_frame_insets().bottom + STATUS_BAR_H + MARGIN;
+        let mut from_bottom = self.chrome_float_floor() + MARGIN;
 
         // The newest at the bottom, the older ones above it.
         type Placed = (
