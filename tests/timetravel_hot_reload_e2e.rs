@@ -61,16 +61,14 @@ fn in_sandbox(test: &str, body: fn(&Path)) {
 fn beside_own_hidl(dir: &Path) -> PathBuf {
     let test = std::env::current_exe().expect("test executable");
     let name = format!("hidl{}", std::env::consts::EXE_SUFFIX);
-    // target/<profile>/deps/<test>, with the sibling repository's own target folder as well.
-    let Some(profile) = test.parent().and_then(Path::parent) else {
-        return test;
-    };
+    // The test lies in target/<profile>/deps, or some folders further down with the layout newer
+    // versions of cargo use. The sibling repository's own target folder counts as well.
     let sibling = Path::new(env!("CARGO_MANIFEST_DIR")).join("../hidl/rust/target");
-    let built = [
-        Some(profile.join(&name)),
-        profile.file_name().map(|p| sibling.join(p).join(&name)),
-    ];
-    let Some(hidl) = built.into_iter().flatten().find(|path| path.is_file()) else {
+    let built = test.ancestors().skip(1).take(6).flat_map(|folder| {
+        let same_profile = folder.file_name().map(|p| sibling.join(p).join(&name));
+        [Some(folder.join(&name)), same_profile]
+    });
+    let Some(hidl) = built.flatten().find(|path| path.is_file()) else {
         return test;
     };
     let bin = dir.join("bin");
