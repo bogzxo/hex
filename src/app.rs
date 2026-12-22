@@ -1567,6 +1567,14 @@ impl HexApp {
         }
     }
 
+    fn move_tab(&mut self, from: usize, to: usize) {
+        if self.with_editor(|ed| ed.move_tab(from, to)) {
+            self.session_state.controller.mark_dirty();
+        }
+        // The strip has moved it already, and a pinned tab may have to go back.
+        self.tabs_dirty = true;
+    }
+
     fn resolve_dirty_prompt(&mut self, prompt: PendingClosePrompt) -> bool {
         let title = if prompt.closing_all {
             "Unsaved Changes"
@@ -2052,6 +2060,7 @@ impl HexApp {
             AppAction::CloseActiveTab => self.close_active_tab(),
             AppAction::CloseTab(idx) => self.close_tab(idx),
             AppAction::SelectTab(idx) => self.select_tab(idx),
+            AppAction::MoveTab(from, to) => self.move_tab(from, to),
             AppAction::NextTab => {
                 if self.with_editor(|ed| ed.next_tab()) {
                     self.mount_active_editor();
@@ -3121,6 +3130,12 @@ impl HexApp {
                         if let Ok(idx) = idx_str.parse::<usize>() {
                             self.queue.push(AppAction::CloseTab(idx));
                         }
+                    } else if let Some((from, to)) = raw
+                        .strip_prefix("tab-moved:")
+                        .and_then(|places| places.split_once("->"))
+                        && let (Ok(from), Ok(to)) = (from.parse(), to.parse())
+                    {
+                        self.queue.push(AppAction::MoveTab(from, to));
                     }
                 }
                 _ => {}

@@ -92,6 +92,8 @@ pub enum AppAction {
     CloseActiveTab,
     CloseTab(usize),
     SelectTab(usize),
+    /// The tab at the first place was dragged to the second.
+    MoveTab(usize, usize),
     NextTab,
     PrevTab,
     RefreshWorkspace,
