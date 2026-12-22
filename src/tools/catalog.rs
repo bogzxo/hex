@@ -5,7 +5,8 @@
 //!
 //! Nothing here spawns processes, probes versions by running binaries, or hits the network.
 
-use std::collections::{BTreeMap, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -505,9 +506,10 @@ impl ServerCatalog {
         summary.selected_solution = pick_solution(root, &summary.solutions);
 
         // Build server availability report (PATH existence check only — no execution).
+        let mut listed = ListedDirs::default();
         for spec in &self.servers {
             let cmd = self.command_for(spec);
-            let located_path = locate_on_path(cmd);
+            let located_path = listed.locate(cmd);
             let needs_satisfied =
                 spec.needs_patterns.is_empty() || visited_files.iter().any(|p| spec.needs_for(p));
             summary.available_servers.push(ServerAvailability {
@@ -906,6 +908,69 @@ fn expand_windows_env(raw: &str) -> String {
 /// Locates an executable in `dirs` (prioritizing Windows `PATHEXT` `.exe`/`.cmd`/`.bat`/`.com`
 /// shims BEFORE extensionless POSIX npm scripts so Win32 `CreateProcess` never picks a shell script).
 pub fn locate_in_dirs(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    locate_where(command, dirs, |dir, name| dir.join(name).is_file())
+}
+
+/// The files of the folders commands are looked for in, listed when first asked about. Asking the
+/// system for each command with each ending in each folder of `PATH` is ten thousands of files.
+#[derive(Default)]
+struct ListedDirs(HashMap<PathBuf, Listed>);
+
+enum Listed {
+    Names(HashSet<String>),
+    /// The folder is there but can't be listed, its files may still be opened by name.
+    Closed,
+}
+
+impl ListedDirs {
+    /// [`locate_on_path`] out of the lists.
+    fn locate(&mut self, command: &str) -> Option<PathBuf> {
+        let mut is_file = |dir: &Path, name: &str| {
+            let listed = match self.0.get(dir) {
+                Some(listed) => listed,
+                None => self.0.entry(dir.to_path_buf()).or_insert(Self::list(dir)),
+            };
+            match listed {
+                Listed::Names(names) => {
+                    names.contains(&*Self::key(name)) && dir.join(name).is_file()
+                }
+                Listed::Closed => dir.join(name).is_file(),
+            }
+        };
+        locate_on_path_where(command, &mut is_file)
+    }
+
+    fn list(dir: &Path) -> Listed {
+        match std::fs::read_dir(dir) {
+            Ok(entries) => Listed::Names(
+                entries
+                    .flatten()
+                    .map(|entry| Self::key(&entry.file_name().to_string_lossy()).into_owned())
+                    .collect(),
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Listed::Names(HashSet::new())
+            }
+            Err(_) => Listed::Closed,
+        }
+    }
+
+    /// A name as the file system compares it.
+    fn key(name: &str) -> Cow<'_, str> {
+        if cfg!(windows) {
+            Cow::Owned(name.to_lowercase())
+        } else {
+            Cow::Borrowed(name)
+        }
+    }
+}
+
+/// [`locate_in_dirs`] with the question whether a folder has a file of a name left to the caller.
+fn locate_where(
+    command: &str,
+    dirs: &[PathBuf],
+    mut is_file: impl FnMut(&Path, &str) -> bool,
+) -> Option<PathBuf> {
     if command.is_empty() {
         return None;
     }
@@ -937,26 +1002,24 @@ pub fn locate_in_dirs(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     for dir in dirs {
         #[cfg(windows)]
         {
-            let candidate = dir.join(command);
-            let has_ext = candidate.extension().is_some();
+            let has_ext = Path::new(command).extension().is_some();
             if !has_ext {
                 // Check executable Windows extensions BEFORE extensionless POSIX shims (e.g. npm).
                 for ext in &exts {
-                    let with_ext = dir.join(format!("{command}{ext}"));
-                    if with_ext.is_file() {
-                        return Some(with_ext);
+                    let with_ext = format!("{command}{ext}");
+                    if is_file(dir, &with_ext) {
+                        return Some(dir.join(with_ext));
                     }
                 }
             }
-            if candidate.is_file() {
-                return Some(candidate);
+            if is_file(dir, command) {
+                return Some(dir.join(command));
             }
         }
         #[cfg(not(windows))]
         {
-            let candidate = dir.join(command);
-            if candidate.is_file() {
-                return Some(candidate);
+            if is_file(dir, command) {
+                return Some(dir.join(command));
             }
         }
     }
@@ -966,6 +1029,13 @@ pub fn locate_in_dirs(command: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
 /// Locates an executable on `PATH` and standard non-PATH toolchain directories (respecting
 /// Windows `PATHEXT` priority over extensionless npm shims) without executing it.
 pub fn locate_on_path(command: &str) -> Option<PathBuf> {
+    locate_on_path_where(command, &mut |dir, name| dir.join(name).is_file())
+}
+
+fn locate_on_path_where(
+    command: &str,
+    is_file: &mut dyn FnMut(&Path, &str) -> bool,
+) -> Option<PathBuf> {
     if command.is_empty() {
         return None;
     }
@@ -977,7 +1047,8 @@ pub fn locate_on_path(command: &str) -> Option<PathBuf> {
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
     // `PATH` always wins, so the other folders are only listed for what is not on it.
-    locate_in_dirs(command, &on_path).or_else(|| locate_in_dirs(command, &extra_toolchain_dirs()))
+    locate_where(command, &on_path, &mut *is_file)
+        .or_else(|| locate_where(command, &extra_toolchain_dirs(), is_file))
 }
 
 /// Extracts the first version-like token (`0.13.0`, `19.1.2`, `2024-12-18`) from text.
@@ -1791,6 +1862,20 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[cfg(windows)]
+    #[test]
+    fn listed_folders_have_the_commands_the_system_finds() {
+        let mut listed = ListedDirs::default();
+        let catalog = ServerCatalog::default();
+        for command in catalog
+            .servers
+            .iter()
+            .map(|spec| catalog.command_for(spec))
+            .chain(["cargo", "git", "GIT", "git.exe", "cmd", "powershell", "sh", "", "no-such"])
+        {
+            assert_eq!(listed.locate(command), locate_on_path(command), "{command}");
+        }
+    }
+
     #[test]
     fn locate_in_dirs_prefers_windows_cmd_over_extensionless_npm_shim() {
         let nanos = SystemTime::now()
