@@ -38,6 +38,8 @@ mod subwindows;
 mod terminal;
 mod testing;
 mod tools;
+#[cfg(test)]
+mod typing_tests;
 mod vcs;
 mod vscode_import;
 mod windows;
