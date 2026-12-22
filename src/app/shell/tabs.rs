@@ -160,9 +160,8 @@ impl HexApp {
                     ..
                 } if self.shell_tab_menu_open() => self.shell_close_tab_menu(),
                 InputEvent::Pointer(p) if p.phase == Phase::Down => {
-                    // The menus, the strip and the editor are laid out in UI units; the pointer
-                    // is in the window's pixels, so a UI drawn bigger or smaller is hit where it is.
-                    let at = self.shell_ui_point(p.position);
+                    // The engine hands the pointer over in the units the UI is laid out in.
+                    let at = p.position;
                     let inside = menu_rects.iter().any(|rect| rect.contains(at));
                     if inside {
                         continue;
@@ -192,16 +191,6 @@ impl HexApp {
             }
         }
         self.shell_state.tabs.target = None;
-    }
-
-    /// A pointer position of the window's pixels in the UI's units (the live UI scale).
-    pub(super) fn shell_ui_point(&self, point: Vec2) -> Vec2 {
-        let scale = self.ui.scale();
-        if scale.is_finite() && scale > 0.0 {
-            point / scale
-        } else {
-            point
-        }
     }
 
     /// Which tab of the center strip is under `point` (in UI units), if any.

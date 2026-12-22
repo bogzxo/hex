@@ -540,7 +540,7 @@ impl HexApp {
                         style.size.x,
                         style.size.y,
                     )
-                    .contains(input.mouse / self.ui.scale().max(0.01))
+                    .contains(input.mouse)
                 })
             };
             if !inside(self.guidance.card) && !inside(self.guidance.mark) {

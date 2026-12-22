@@ -249,6 +249,9 @@ pub struct HexApp {
 
     // Layout / dirty tracking
     last_viewport: Vec2,
+    /// How large the interface is drawn, on top of the display's own scale. The engine takes it
+    /// up with the next frame.
+    interface_scale: f32,
     layout_dirty: bool,
     tabs_dirty: bool,
     diagnostics_dirty: bool,
@@ -428,6 +431,7 @@ impl HexApp {
             status: StatusInfo::default(),
 
             last_viewport: Vec2::ZERO,
+            interface_scale: 1.0,
             layout_dirty: true,
             tabs_dirty: true,
             diagnostics_dirty: false,
@@ -1096,8 +1100,7 @@ impl HexApp {
         // until after Frame 1 paints so Dawn and `--face=dusk` open immediately.
         self.theme.apply_to_ui(&mut self.ui);
         if let Some(scale) = self.options.ui_scale {
-            let display = self.ui.display_scale();
-            self.ui.set_scales(scale, display);
+            self.interface_scale = scale;
         }
 
         // Title bar (frameless desktop chrome, `44px` per `ThemeMetrics::TOP_BAR_H`)
@@ -3271,6 +3274,7 @@ impl Scene for HexApp {
         }
 
         self.mount_active_editor();
+        c.commands.set_interface_scale(self.interface_scale);
         self.fit_layout(c.viewport);
         // The editor takes `Ctrl+Z` and `Ctrl+Y` itself: the spot it changes still glows.
         if c.input.modifiers.primary() && (c.input.pressed(Key::Z) || c.input.pressed(Key::Y)) {

@@ -648,7 +648,7 @@ impl super::HexApp {
     // Applying the diff
     // ------------------------------------------------------------------------------------------
 
-    fn preferences_apply(&mut self) {
+    pub(super) fn preferences_apply(&mut self) {
         let previous = self.preferences_state.applied.take();
         let first = previous.is_none();
 
@@ -999,25 +999,21 @@ impl super::HexApp {
         self.tabs_dirty = true;
     }
 
-    /// Puts the interface size on the UI. `first` lets the command line (`--scale`) and the size
-    /// restored with the session win over the settings' own value, as at C# startup.
+    /// Puts the interface size on the UI. At startup the command line's `--scale` wins for that
+    /// run; the setting is what is kept, so the session's copy of it is not read back.
     fn preferences_apply_scale(&mut self, first: bool) {
         let interface = self.settings.borrow().interface_size;
-        let wanted = if first {
-            self.options
-                .ui_scale
-                .or(self.session_state.resolved_ui_scale)
-                .unwrap_or(interface)
-        } else {
-            interface
-        };
+        let wanted = self
+            .options
+            .ui_scale
+            .filter(|_| first)
+            .unwrap_or(interface);
         let scale = if wanted.is_finite() {
             wanted.clamp(LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE)
         } else {
             1.0
         };
-        let display = self.ui.display_scale();
-        self.ui.set_scales(scale, display);
+        self.interface_scale = scale;
         self.session_state.resolved_ui_scale = Some(scale);
         self.layout_dirty = true;
     }

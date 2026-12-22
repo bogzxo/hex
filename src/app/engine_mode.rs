@@ -7,7 +7,6 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
 use glam::vec2;
-use horizon::layout::{Fill, Style};
 use horizon::ui::editor::CodeEditor;
 use horizon_core::{Insets, Origin, Rect};
 use horizon_graphics::Image;

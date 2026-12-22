@@ -121,3 +121,43 @@ fn a_dismissed_save_question_keeps_the_window_and_the_edits() {
     assert!(saved.starts_with("new old"));
     assert!(folder.path().join("data/palette-recents.json").is_file());
 }
+
+#[test]
+fn the_scale_option_and_the_interface_size_reach_the_engine() {
+    let folder = Folder::new("scale");
+    let options = LaunchOptions {
+        ui_scale: Some(1.5),
+        ..LaunchOptions::default()
+    };
+    let mut app = HexApp::new(options);
+    app.session_startup(Some(folder.path().to_path_buf()), None, None);
+    app.build_ui();
+    app.preferences_apply();
+    assert_eq!(app.interface_scale, 1.5);
+
+    // A later edit of the setting wins over the command line.
+    app.settings.borrow_mut().interface_size = 1.25;
+    app.preferences_apply();
+    assert_eq!(app.interface_scale, 1.25);
+}
+
+#[test]
+fn a_saved_interface_size_applies_at_the_next_start() {
+    let folder = Folder::new("saved-scale");
+    drop(started(folder.path()).session_shutdown());
+    let file = folder.path().join("settings.hor");
+    let mut app = started(folder.path());
+    app.settings.borrow_mut().interface_size = 1.5;
+    app.preferences_apply();
+    drop(app.session_shutdown());
+    assert!(
+        fs::read_to_string(file)
+            .expect("saved")
+            .contains("interface_size")
+    );
+
+    let mut again = started(folder.path());
+    again.build_ui();
+    again.preferences_apply();
+    assert_eq!(again.interface_scale, 1.5);
+}

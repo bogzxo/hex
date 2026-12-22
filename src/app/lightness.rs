@@ -8,7 +8,6 @@
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use glam::{Vec2, vec2};
-use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_ui::{Action, Elevation, EventCtx, Paint, Widget, paint_elevation};
