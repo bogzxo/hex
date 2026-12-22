@@ -3473,6 +3473,9 @@ impl Scene for HexApp {
         if panes_moving || self.ui.needs_redraw() {
             c.request_redraw();
         }
+        if let Some(after) = self.engine_poll_delay() {
+            c.commands.request_redraw_after(after);
+        }
         self.guidance_frame(frame_started.elapsed().as_secs_f32() * 1000.0);
     }
 

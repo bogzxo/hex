@@ -26,6 +26,21 @@ use crate::engine::{EngineWorkspaceView, movement_override, runtime::Runtime};
 
 /// The most often a dragged number is replayed.
 const OVERRIDE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// How soon a running game is asked again while the Engine view shows it.
+const POLL_SHOWN: std::time::Duration = std::time::Duration::from_millis(33);
+/// The same while it is paused or out of sight, for its output and for noticing that it left.
+const POLL_QUIET: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// A game sends on its own time and nothing it sends wakes an idle window, so the window has to
+/// wake itself while one runs.
+fn poll_delay(running: bool, shown: bool, paused: bool) -> Option<std::time::Duration> {
+    running.then_some(if shown && !paused {
+        POLL_SHOWN
+    } else {
+        POLL_QUIET
+    })
+}
 use crate::engine::runtime::Ribbon;
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::ribbon::MarkKind;
@@ -1320,6 +1335,15 @@ impl super::HexApp {
         }
     }
 
+    /// When the next frame is owed to the running game. `None` while none runs.
+    pub(super) fn engine_poll_delay(&self) -> Option<std::time::Duration> {
+        poll_delay(
+            self.engine_state.child.is_some(),
+            self.engine_state.active,
+            self.engine_state.paused,
+        )
+    }
+
     fn engine_pause_file(&self) -> Option<PathBuf> {
         Some(
             self.engine_root()?
@@ -1654,5 +1678,15 @@ mod margin_tests {
         let _ = std::fs::remove_file(scene);
         let _ = std::fs::remove_file(project);
         let _ = std::fs::remove_dir(dir);
+    }
+
+    #[test]
+    fn a_running_game_wakes_an_idle_window() {
+        use super::{POLL_QUIET, POLL_SHOWN, poll_delay};
+
+        assert_eq!(poll_delay(false, true, false), None);
+        assert_eq!(poll_delay(true, true, false), Some(POLL_SHOWN));
+        assert_eq!(poll_delay(true, true, true), Some(POLL_QUIET));
+        assert_eq!(poll_delay(true, false, false), Some(POLL_QUIET));
     }
 }
