@@ -6,6 +6,7 @@
 use std::cell::{Cell, RefCell};
 
 use glam::Vec2;
+use horizon::ui::controls::ButtonFace;
 use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, MouseButton, Phase};
@@ -239,61 +240,11 @@ impl HidlBuildCenterWindow {
         hit: Hit,
         hits: &mut Vec<(Rect, Hit)>,
     ) {
-        let theme = ctx.theme;
-        let line = hairline(theme);
-        let hovered = self.hover == Some(hit);
-        let bg = if primary {
-            if hovered {
-                theme.accent.with_alpha(0.88)
-            } else {
-                theme.accent
-            }
-        } else if hovered {
-            theme.hover
-        } else {
-            theme.elevated
-        };
-        ctx.canvas.rounded_rect(rect, 6.0, bg);
-        ctx.canvas.stroke_rect(
-            rect,
-            6.0,
-            1.0,
-            if primary {
-                theme.accent.with_alpha(0.55)
-            } else {
-                line
-            },
-        );
-        let fg = if primary { theme.on_accent } else { theme.text };
-        let ui_font = Font::ui();
-        let icon_px = 13.0;
-        let icon_gap = 6.0;
-        let measured_icon_w = icon.and_then(|name| {
-            let font = self.icon_font.as_ref()?;
-            let ch = crate::theme::Theme::codicon(name)?;
-            let mut buf = [0u8; 4];
-            let s = ch.encode_utf8(&mut buf);
-            Some(font.measure(s, icon_px).x)
-        });
-        let icon_slot = if measured_icon_w.is_some() {
-            measured_icon_w.unwrap_or(icon_px) + icon_gap
-        } else {
-            0.0
-        };
-        let tw = ui_font.measure(label, SMALL_PX).x;
-        let sx = (rect.x + (rect.width - (icon_slot + tw)) * 0.5).round();
-        if let (Some(name), Some(font)) = (icon, self.icon_font.as_ref()) {
-            let iy = (rect.y + (rect.height - font.line_height(icon_px)) * 0.5).round();
-            self.draw_icon(ctx, name, Vec2::new(sx, iy), icon_px, fg);
-        }
-        let ty = (rect.y + (rect.height - ui_font.line_height(SMALL_PX)) * 0.5).round();
-        ctx.canvas.text(
-            &ui_font,
-            label,
-            Vec2::new((sx + icon_slot).round(), ty),
-            SMALL_PX,
-            fg,
-        );
+        ButtonFace::primary_if(label, primary)
+            .hovered(self.hover == Some(hit))
+            .icon(icon)
+            .px(SMALL_PX)
+            .paint(ctx.canvas, &Font::ui(), ctx.theme, rect);
         hits.push((rect, hit));
     }
 

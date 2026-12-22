@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use horizon::ui::controls::ListRow;
 use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::Font;
@@ -25,7 +26,7 @@ use crate::extensions::runtime::{
 };
 
 const HEADER_H: f32 = 30.0;
-const ROW_H: f32 = 24.0;
+const ROW_H: f32 = ListRow::HEIGHT;
 const PAD: f32 = 8.0;
 const LABEL_PX: f32 = 12.0;
 const SMALL_PX: f32 = 11.0;

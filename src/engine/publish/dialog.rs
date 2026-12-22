@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use glam::Vec2;
+use horizon::ui::controls::ButtonFace;
 use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
@@ -329,51 +330,11 @@ impl PublishDialog {
         hit: Hit,
         hits: &mut Vec<(Rect, Hit)>,
     ) {
-        let t = ctx.theme;
-        let hovered = enabled && self.hover == Some(hit);
-        let fill = if !enabled {
-            t.sunken()
-        } else if primary {
-            if hovered {
-                t.accent.with_alpha(0.88)
-            } else {
-                t.accent
-            }
-        } else if hovered {
-            t.hover
-        } else {
-            t.raised()
-        };
-        ctx.canvas.rounded_rect(rect, 6.0, fill);
-        ctx.canvas.stroke_rect(
-            rect,
-            6.0,
-            1.0,
-            if primary && enabled {
-                t.accent.with_alpha(0.55)
-            } else {
-                t.hairline()
-            },
-        );
-        let ink = if !enabled {
-            t.text_faint()
-        } else if primary {
-            t.on_accent
-        } else {
-            t.text
-        };
-        let font = Font::ui();
-        let width = font.measure(label, PX).x;
-        ctx.canvas.text(
-            &font,
-            label,
-            Vec2::new(
-                (rect.x + (rect.width - width) * 0.5).round(),
-                (rect.y + (rect.height - font.line_height(PX)) * 0.5).round(),
-            ),
-            PX,
-            ink,
-        );
+        ButtonFace::primary_if(label, primary)
+            .hovered(self.hover == Some(hit))
+            .enabled(enabled)
+            .px(PX)
+            .paint(ctx.canvas, &Font::ui(), ctx.theme, rect);
         if enabled {
             hits.push((rect, hit));
         }

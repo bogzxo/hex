@@ -14,6 +14,7 @@
 //! - [`HidlValuesPanel`]: a tab of the bottom panel or the sidebar.
 
 use glam::Vec2;
+use horizon::ui::controls::{ButtonFace, ButtonVariant};
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
@@ -110,25 +111,11 @@ fn small_button(
     enabled: bool,
     hovered: bool,
 ) {
-    if hovered && enabled {
-        canvas.rounded_rect(rect, 5.0, theme.hover);
-    }
-    let size = font.measure(label, SMALL_PX);
-    let fg = if enabled {
-        theme.text
-    } else {
-        theme.muted.with_alpha(0.45)
-    };
-    canvas.text(
-        font,
-        label,
-        Vec2::new(
-            rect.x + (rect.width - size.x) * 0.5,
-            rect.y + (rect.height - size.y) * 0.5,
-        ),
-        SMALL_PX,
-        fg,
-    );
+    ButtonFace::new(label, ButtonVariant::Ghost)
+        .hovered(hovered)
+        .enabled(enabled)
+        .px(SMALL_PX)
+        .paint(canvas, font, theme, rect);
 }
 
 // ===========================================================================

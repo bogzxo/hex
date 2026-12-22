@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -5,6 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::Vec2;
+use horizon::ui::EmptyState;
 use horizon_core::Rect;
 use horizon_graphics::Canvas;
 use horizon_ui::Paint;
@@ -16,6 +19,14 @@ use super::{Hit, Region, label, pill, pipeline, prefabs};
 
 /// How long what the disk said about the prefab of the selection is taken as it was.
 const RECHECK: Duration = Duration::from_millis(250);
+
+static NOTHING_SELECTED: LazyLock<EmptyState> = LazyLock::new(|| {
+    EmptyState::new(
+        "inspect",
+        "Nothing selected",
+        "Select an entity in the view or the scene tree.",
+    )
+});
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -722,14 +733,13 @@ impl Inspector {
             t.text,
         );
         let (Some(doc), Some(id)) = (doc, selected) else {
-            label(
-                ctx.canvas,
-                ctx.font,
-                "Select an entity",
-                bounds.x + 12.0,
-                bounds.y + 47.0,
-                t.readable_muted(),
+            let area = Rect::new(
+                bounds.x,
+                bounds.y + 35.0,
+                bounds.width,
+                (bounds.height - 35.0).max(0.0),
             );
+            NOTHING_SELECTED.paint_at(ctx.canvas, ctx.font, t, area, false, ctx.scale);
             return;
         };
         let items = self.items(doc, id, root);

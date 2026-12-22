@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -5,6 +7,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use glam::Vec2;
+use horizon::ui::EmptyState;
 use horizon_core::Rect;
 use horizon_ui::Paint;
 use horizon_ui::motion::ScrollEase;
@@ -12,6 +15,14 @@ use horizon_ui::motion::ScrollEase;
 use super::document::{Document, field_value, unquote};
 use super::thumbs::{self, Thumb, ThumbCache};
 use super::{Hit, Region, icon, label, pill};
+
+static NO_ENTITIES: LazyLock<EmptyState> = LazyLock::new(|| {
+    EmptyState::new(
+        "symbol-class",
+        "No entities",
+        "Drag an asset into the view to add one.",
+    )
+});
 
 pub(super) const ROW: f32 = 24.0;
 /// Siblings whose names differ only in a trailing number fold into one row from this many.
@@ -412,6 +423,9 @@ impl SceneTree {
         let Some(doc) = doc else { return };
         let list = Self::list(bounds);
         let rows = self.rows(doc);
+        if rows.is_empty() && self.filter.is_empty() {
+            NO_ENTITIES.paint_at(ctx.canvas, ctx.font, t, list, false, ctx.scale);
+        }
         let offset = self
             .offset
             .min((rows.len() as f32 * ROW - list.height).max(0.0));

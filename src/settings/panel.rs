@@ -22,6 +22,7 @@ use super::text::said;
 use super::ui::{BUILT_IN_PARTS, build_settings_page};
 use super::workspace::is_workspace_key;
 use glam::Vec2;
+use horizon::ui::controls::ButtonFace;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{
@@ -2876,38 +2877,10 @@ fn draw_button(
     primary: bool,
     enabled: bool,
 ) {
-    let bg = if !enabled {
-        theme.surface.with_alpha(0.5)
-    } else if primary {
-        theme.accent
-    } else if selected {
-        theme.selection
-    } else if hovered {
-        theme.hover
-    } else {
-        theme.elevated
-    };
-    let fg = if !enabled {
-        theme.muted.with_alpha(0.6)
-    } else if primary {
-        theme.on_accent
-    } else {
-        theme.text
-    };
-    let radius = theme.radius(4.0);
-    canvas.rounded_rect(rect, radius, bg);
-    if !primary {
-        canvas.stroke_rect(
-            rect,
-            radius,
-            1.0,
-            if selected { theme.accent } else { theme.border },
-        );
-    }
-    let text_w = font.measure(label, 12.0).x;
-    let tx = rect.x + ((rect.width - text_w) * 0.5).max(6.0);
-    let ty = rect.y + (rect.height - font.line_height(12.0)) * 0.5;
-    canvas.clipped(rect, |c| {
-        c.text(font, label, Vec2::new(tx, ty), 12.0, fg);
-    });
+    ButtonFace::primary_if(label, primary)
+        .selected(selected)
+        .hovered(hovered)
+        .enabled(enabled)
+        .px(12.0)
+        .paint(canvas, font, theme, rect);
 }

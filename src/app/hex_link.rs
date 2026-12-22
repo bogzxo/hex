@@ -446,8 +446,7 @@ impl super::HexApp {
         if let Some(window) = self.hex_link_state.window {
             return window;
         }
-        let mut devices = DevicesWindow::new();
-        devices.set_icon_font(self.theme.icon_font());
+        let devices = DevicesWindow::new();
         let frame = FloatingWindow::new("Devices")
             .with_icon("link")
             .with_size(WindowSize::Medium)

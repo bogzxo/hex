@@ -1003,11 +1003,7 @@ impl super::HexApp {
     /// run; the setting is what is kept, so the session's copy of it is not read back.
     fn preferences_apply_scale(&mut self, first: bool) {
         let interface = self.settings.borrow().interface_size;
-        let wanted = self
-            .options
-            .ui_scale
-            .filter(|_| first)
-            .unwrap_or(interface);
+        let wanted = self.options.ui_scale.filter(|_| first).unwrap_or(interface);
         let scale = if wanted.is_finite() {
             wanted.clamp(LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE)
         } else {

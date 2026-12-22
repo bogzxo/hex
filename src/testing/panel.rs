@@ -13,6 +13,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use glam::Vec2;
+use horizon::ui::EmptyState;
+use horizon::ui::controls::ListRow;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
@@ -24,7 +26,7 @@ use crate::theme::icon_char;
 /// The `Action::Custom` the panel emits when it has [`TestPanelAction`]s to drain.
 pub const ACTION_ID: &str = "test-explorer";
 
-const ROW_H: f32 = 22.0;
+const ROW_H: f32 = ListRow::HEIGHT;
 const HEADER_H: f32 = horizon_ui::theme::ThemeMetrics::PANE_HEADER_H;
 const FILTER_H: f32 = 28.0;
 const BUTTON: f32 = 28.0;
@@ -250,6 +252,8 @@ pub struct TestExplorerPanel {
     seen_projects: HashSet<String>,
     selected: Option<String>,
     rows: Vec<Row>,
+    /// What the tree shows while it has no tests.
+    empty: EmptyState,
     tally: Tally,
     scroll_y: f32,
     detail_scroll: f32,
@@ -281,6 +285,7 @@ impl TestExplorerPanel {
             seen_projects: HashSet::new(),
             selected: None,
             rows: Vec::new(),
+            empty: EmptyState::new("beaker", "No tests discovered", ""),
             tally: Tally::default(),
             scroll_y: 0.0,
             detail_scroll: 0.0,
@@ -522,6 +527,7 @@ impl TestExplorerPanel {
             } else {
                 "Press Refresh to look for the tests of this workspace."
             };
+            text.clone_into(&mut self.empty.description);
             rows.push(Row {
                 key: String::new(),
                 depth: 0,
@@ -1172,49 +1178,12 @@ impl Widget for TestExplorerPanel {
                 }
                 let rect = Rect::new(tree.x, y, tree.width, ROW_H);
                 if row.target == Target::Empty {
-                    let cx = tree.x + tree.width * 0.5;
-                    let cy = tree.y + (tree.height * 0.42).max(56.0).min(tree.height - 40.0);
-                    draw_icon(
-                        c,
-                        "beaker",
-                        Rect::new(cx - 16.0, cy - 46.0, 32.0, 32.0),
-                        theme.text_dim().with_alpha(0.65),
-                        scale,
-                    );
-                    let title_font = font.semibold();
-                    let title = "No tests discovered";
-                    let tw = title_font.measure(title, 15.0).x;
-                    c.text(
-                        &title_font,
-                        title,
-                        Vec2::new((cx - tw * 0.5).round(), (cy - 4.0).round()),
-                        15.0,
-                        theme.text,
-                    );
-                    let room = (tree.width - 2.0 * 20.0).max(40.0);
-                    let mut lines = Vec::new();
-                    wrap_into(font, &row.label, FONT_PX, room, &mut lines);
-                    for (n, line) in lines.iter().enumerate() {
-                        let lw = font.measure(line, FONT_PX).x;
-                        c.text(
-                            font,
-                            line,
-                            Vec2::new(
-                                (cx - lw * 0.5).round(),
-                                (cy + 20.0 + n as f32 * 18.0).round(),
-                            ),
-                            FONT_PX,
-                            theme.text_dim(),
-                        );
-                    }
+                    self.empty.paint_at(c, font, theme, tree, false, scale);
                     continue;
                 }
                 let selected = self.selected.as_deref() == Some(row.key.as_str());
-                if selected {
-                    c.fill_rect(rect, theme.selection);
-                } else if self.hover_row == Some(index) {
-                    c.fill_rect(rect, theme.hover);
-                }
+                let hovered = self.hover_row == Some(index);
+                ListRow::paint_state(c, theme, rect, selected, hovered);
                 let mut x = rect.x + PAD_X + row.depth as f32 * INDENT;
                 match row.expanded {
                     Some(open) => draw_icon(

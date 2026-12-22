@@ -7,6 +7,7 @@
 //! that [`HexTask::tab_id`] and running its plan (see [`TaskPicker::run_command_for`] and
 //! [`task_for_run_command`]).
 
+use horizon::ui::controls::ListRow;
 use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
@@ -233,7 +234,7 @@ fn matches_filter(filter: &str, entry: &TaskEntry) -> bool {
 // Widget
 // ===========================================================================
 
-const ROW_H: f32 = 22.0;
+const ROW_H: f32 = ListRow::HEIGHT;
 const FILTER_H: f32 = 28.0;
 const FONT_PX: f32 = 12.5;
 const SMALL_PX: f32 = 11.0;
@@ -438,11 +439,8 @@ impl Widget for TaskPickerPanel {
                             continue;
                         };
                         let chosen = *i == self.picker.selected_index();
-                        if chosen {
-                            c.fill_rect(rect, ctx.theme.selection);
-                        } else if self.hover_row == Some(idx) {
-                            c.fill_rect(rect, ctx.theme.hover);
-                        }
+                        let hovered = self.hover_row == Some(idx);
+                        ListRow::paint_state(c, ctx.theme, rect, chosen, hovered);
                         let name = if entry.task.is_default {
                             format!("{} *", entry.task.name)
                         } else {

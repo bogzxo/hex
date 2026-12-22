@@ -22,6 +22,7 @@ use glam::Vec2;
 use horizon::core::{Color, Rect};
 use horizon::graphics::Font;
 use horizon::input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
+use horizon::ui::controls::ButtonFace;
 use horizon::ui::{Action, Cursor, EventCtx, FloatingWindow, Paint, Widget, WidgetId, WindowSize};
 use horizon_ui::controls::ButtonVariant;
 
@@ -325,33 +326,10 @@ impl GuidedSetupWindow {
         hovered: bool,
         theme: &horizon::ui::Theme,
     ) {
-        let (bg, border, fg) = if primary {
-            let fill = if hovered {
-                theme.accent.with_alpha(0.88)
-            } else {
-                theme.accent
-            };
-            (fill, fill, theme.on_accent)
-        } else {
-            let fill = if hovered { theme.hover } else { theme.elevated };
-            (fill, theme.hairline_strong(), theme.text)
-        };
-        canvas.rounded_rect(rect, 5.0, bg);
-        if !primary {
-            canvas.stroke_rect(rect, 5.0, 1.0, border);
-        }
-        let px = 11.5;
-        let tw = font.measure(label, px).x;
-        canvas.text(
-            font,
-            label,
-            Vec2::new(
-                (rect.x + (rect.width - tw) * 0.5).round(),
-                (rect.y + (rect.height - font.line_height(px)) * 0.5).round(),
-            ),
-            px,
-            fg,
-        );
+        ButtonFace::primary_if(label, primary)
+            .hovered(hovered)
+            .px(11.5)
+            .paint(canvas, font, theme, rect);
     }
 
     fn paint_pill(

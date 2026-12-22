@@ -3,6 +3,7 @@
 //! virtualized scrolling (replacing plain ASCII `C / S / f / M` rows in a `ListBox<String>`).
 
 use glam::Vec2;
+use horizon::ui::controls::ListRow;
 use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, MouseButton, Phase, ScrollUnit};
@@ -10,7 +11,7 @@ use horizon_ui::{Action, Cursor, EventCtx, Paint, Theme, Widget};
 
 use crate::search::SymbolKind;
 
-const ROW_H: f32 = 24.0;
+const ROW_H: f32 = ListRow::HEIGHT;
 const INDENT_W: f32 = 14.0;
 const SIDE_PAD: f32 = 8.0;
 const ICON_PX: f32 = 13.0;
@@ -61,11 +62,6 @@ fn symbol_color(kind: SymbolKind, is_impl: bool, theme: &Theme) -> Color {
         SymbolKind::Module => theme.muted,
         _ => theme.text.with_alpha(0.82),
     }
-}
-
-fn is_dark_theme(theme: &Theme) -> bool {
-    let b = theme.background;
-    0.299 * b.r + 0.587 * b.g + 0.114 * b.b < 0.5
 }
 
 pub(super) struct OutlineList {
@@ -183,7 +179,6 @@ impl Widget for OutlineList {
         }
 
         let icons = Font::icons();
-        let dark = is_dark_theme(t);
         let first = (self.scroll_y / ROW_H).floor().max(0.0) as usize;
         let count = (b.height / ROW_H).ceil() as usize + 2;
         let last = (first + count).min(self.rows.len());
@@ -194,15 +189,8 @@ impl Widget for OutlineList {
                 let row = &self.rows[idx];
                 let y = (b.y + idx as f32 * ROW_H - self.scroll_y).round();
                 let pill = Rect::new(b.x + 6.0, y + 1.0, (b.width - 12.0).max(0.0), ROW_H - 2.0);
-                if self.selected == Some(idx) {
-                    c.rounded_rect(
-                        pill,
-                        5.0,
-                        t.accent.with_alpha(if dark { 0.20 } else { 0.14 }),
-                    );
-                } else if self.hover == Some(idx) {
-                    c.rounded_rect(pill, 5.0, t.text.with_alpha(0.06));
-                }
+                let selected = self.selected == Some(idx);
+                ListRow::paint_state(c, t, pill, selected, self.hover == Some(idx));
 
                 let mut x = b.x + SIDE_PAD + 4.0 + row.depth as f32 * INDENT_W;
                 if row.depth > 0 {

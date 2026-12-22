@@ -12,6 +12,7 @@
 use std::cell::{Cell, RefCell};
 
 use glam::Vec2;
+use horizon::ui::controls::ButtonFace;
 use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, MouseButton, Phase};
@@ -163,37 +164,10 @@ impl LocalAiWindow {
         hit: Hit,
         hits: &mut Vec<(Rect, Hit)>,
     ) {
-        let t = ctx.theme;
-        let hovered = self.hover == Some(hit);
-        let accent_fg = on_accent_fg(t);
-        let bg = if primary {
-            if hovered {
-                t.accent.lerp(accent_fg, 0.14)
-            } else {
-                t.accent
-            }
-        } else if hovered {
-            t.hover
-        } else {
-            t.elevated
-        };
-        ctx.canvas.rounded_rect(rect, 6.0, bg);
-        if !primary {
-            ctx.canvas.stroke_rect(rect, 6.0, 1.0, t.border);
-        }
-        let fg = if primary { accent_fg } else { t.text };
-        let label_px = FONT_PX - 0.5;
-        let tw = ctx.font.measure(label, label_px).x;
-        ctx.canvas.text(
-            ctx.font,
-            label,
-            Vec2::new(
-                (rect.x + (rect.width - tw) * 0.5).round(),
-                (rect.y + (rect.height - ctx.font.line_height(label_px)) * 0.5).round(),
-            ),
-            label_px,
-            fg,
-        );
+        ButtonFace::primary_if(label, primary)
+            .hovered(self.hover == Some(hit))
+            .px(FONT_PX - 0.5)
+            .paint(ctx.canvas, ctx.font, ctx.theme, rect);
         hits.push((rect, hit));
     }
 

@@ -14,6 +14,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use glam::Vec2;
+use horizon::ui::controls::{ButtonFace, ButtonVariant, ListRow};
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
@@ -30,7 +31,7 @@ use crate::tools::output::{
     OutputChannelId, OutputLine, OutputStream, count_diagnostics, extract_problems,
 };
 
-const ROW_H: f32 = 22.0;
+const ROW_H: f32 = ListRow::HEIGHT;
 const HEADER_H: f32 = 28.0;
 const FONT_PX: f32 = 12.5;
 const SMALL_PX: f32 = 11.0;
@@ -77,28 +78,11 @@ fn paint_button(
     enabled: bool,
     hovered: bool,
 ) {
-    let bg = if hovered && enabled {
-        theme.hover
-    } else {
-        theme.surface
-    };
-    canvas.rounded_rect(rect, 3.0, bg);
-    let size = font.measure(label, SMALL_PX);
-    let fg = if enabled {
-        theme.text
-    } else {
-        theme.muted.with_alpha(0.45)
-    };
-    canvas.text(
-        font,
-        label,
-        Vec2::new(
-            rect.x + (rect.width - size.x) * 0.5,
-            rect.y + (rect.height - size.y) * 0.5,
-        ),
-        SMALL_PX,
-        fg,
-    );
+    ButtonFace::new(label, ButtonVariant::Ghost)
+        .hovered(hovered)
+        .enabled(enabled)
+        .px(SMALL_PX)
+        .paint(canvas, font, theme, rect);
 }
 
 // ===========================================================================
@@ -894,9 +878,8 @@ impl Widget for DebugPanel {
                     continue;
                 }
                 let is_hovered = self.hover_row == Some(idx);
-                if is_hovered && !matches!(row, DebugRow::Note(_)) {
-                    c.fill_rect(row_rect, ctx.theme.hover);
-                }
+                let hovered = is_hovered && !matches!(row, DebugRow::Note(_));
+                ListRow::paint_state(c, ctx.theme, row_rect, false, hovered);
 
                 match row {
                     DebugRow::Note(text) => {
@@ -2157,11 +2140,9 @@ impl Widget for ProblemsPanel {
                 let rect = Rect::new(list.x, y, list.width, ROW_H);
                 // The "no problems" line is a message, not a row to pick.
                 let selectable = !matches!(row, ProblemRow::Empty(_));
-                if selectable && self.selected_index == Some(idx) {
-                    c.fill_rect(rect, ctx.theme.selection);
-                } else if selectable && self.hover_row == Some(idx) {
-                    c.fill_rect(rect, ctx.theme.hover);
-                }
+                let selected = selectable && self.selected_index == Some(idx);
+                let hovered = selectable && self.hover_row == Some(idx);
+                ListRow::paint_state(c, ctx.theme, rect, selected, hovered);
 
                 match row {
                     ProblemRow::Empty(msg) => {

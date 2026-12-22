@@ -35,6 +35,7 @@ pub use quick_open::{
 
 use crate::bridge::{ActionQueue, AppAction, DocumentLocation};
 use glam::Vec2;
+use horizon::ui::controls::ListRow;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
@@ -1369,7 +1370,7 @@ impl SearchPanel {
     }
 
     const PAD: f32 = 8.0;
-    const ROW_H: f32 = 24.0;
+    const ROW_H: f32 = ListRow::HEIGHT;
     const INPUT_H: f32 = 26.0;
     const GAP: f32 = 4.0;
     const FONT_PX: f32 = 13.0;
@@ -2233,9 +2234,7 @@ impl Widget for SearchPanel {
                 if header_y + Self::ROW_H >= tree.y {
                     let row_rect = Rect::new(tree.x, header_y, tree.width, Self::ROW_H);
                     let is_hover = self.hover_row == Some(idx);
-                    if is_hover {
-                        c.fill_rect(row_rect, ctx.theme.hover);
-                    }
+                    ListRow::paint_state(c, ctx.theme, row_rect, false, is_hover);
                     self.paint_chevron(
                         c,
                         Vec2::new(tree.x + Self::PAD, header_y + 4.0),
@@ -2294,11 +2293,7 @@ impl Widget for SearchPanel {
                     let row_rect = Rect::new(tree.x, row_y, tree.width, Self::ROW_H);
                     let is_hover = self.hover_row == Some(idx);
                     let selected = self.state.selected_index == Some(flat_idx);
-                    if selected {
-                        c.fill_rect(row_rect, ctx.theme.selection);
-                    } else if is_hover {
-                        c.fill_rect(row_rect, ctx.theme.hover);
-                    }
+                    ListRow::paint_state(c, ctx.theme, row_rect, selected, is_hover);
                     let line_num = fmt_uint(item.line + 1, ": ", &mut num_buf);
                     let x0 = tree.x + Self::PAD + 14.0;
                     let ln_w = ctx.font.measure(line_num, Self::SMALL_PX).x;

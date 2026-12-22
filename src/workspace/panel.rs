@@ -15,6 +15,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use glam::Vec2;
+use horizon::ui::controls::{ButtonFace, ListRow};
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, PointerKind, ScrollUnit};
@@ -33,7 +34,7 @@ use crate::workspace::watch::WorkspaceEvent;
 /// How many paths [`ExplorerPanel`] remembers git's word on before it starts over.
 const MAX_KNOWN_GIT_CHANGES: usize = 4096;
 
-const DEFAULT_ROW_HEIGHT: f32 = 24.0;
+const DEFAULT_ROW_HEIGHT: f32 = ListRow::HEIGHT;
 const HEADER_HEIGHT: f32 = horizon_ui::theme::ThemeMetrics::PANE_HEADER_H;
 const FILTER_HEIGHT: f32 = 32.0;
 const CONFIRM_BAR_HEIGHT: f32 = 54.0;
@@ -43,19 +44,14 @@ const ICON_SIZE: f32 = 16.0;
 const ICON_GAP: f32 = 8.0;
 /// Side inset and corner radius of the hover / selection pill of a tree row.
 const PILL_INSET: f32 = 6.0;
-const PILL_RADIUS: f32 = 5.0;
 
-fn is_dark_theme(theme: &Theme) -> bool {
-    let b = theme.background;
-    0.299 * b.r + 0.587 * b.g + 0.114 * b.b < 0.5
-}
 const BUTTON_SIZE: f32 = 28.0;
 /// Room before the header title and between the last header button and the panel edge.
 const HEADER_PAD_LEFT: f32 = 14.0;
 const HEADER_PAD_RIGHT: f32 = 8.0;
 const DOUBLE_CLICK_SECS: f64 = 0.5;
 const MENU_WIDTH: f32 = 212.0;
-const MENU_ROW_HEIGHT: f32 = 24.0;
+const MENU_ROW_HEIGHT: f32 = ListRow::HEIGHT;
 const MENU_SEP_HEIGHT: f32 = 9.0;
 const MENU_TAGS_HEIGHT: f32 = 28.0;
 const MENU_PAD_Y: f32 = 4.0;
@@ -2360,34 +2356,10 @@ impl ExplorerPanel {
                     self.empty_state_buttons(ctx.bounds).into_iter().enumerate()
                 {
                     let hovered = self.hovered_empty_btn == Some(idx);
-                    let primary = idx == 0;
-                    let fill = if primary {
-                        ctx.theme.accent
-                    } else if hovered {
-                        ctx.theme.hover
-                    } else {
-                        ctx.theme.elevated
-                    };
-                    let fg = if primary {
-                        ctx.theme.on_accent
-                    } else {
-                        ctx.theme.text
-                    };
-                    ctx.canvas.rounded_rect(rect, 6.0, fill);
-                    if !primary {
-                        ctx.canvas.stroke_rect(rect, 6.0, 1.0, ctx.theme.hairline());
-                    }
-                    let lw = ctx.font.measure(label, px).x;
-                    ctx.canvas.text(
-                        ctx.font,
-                        label,
-                        Vec2::new(
-                            (rect.x + (rect.width - lw) * 0.5).round(),
-                            (rect.y + (rect.height - ctx.font.line_height(px)) * 0.5).round(),
-                        ),
-                        px,
-                        fg,
-                    );
+                    ButtonFace::primary_if(label, idx == 0)
+                        .hovered(hovered)
+                        .px(px)
+                        .paint(ctx.canvas, ctx.font, ctx.theme, rect);
                 }
             }
             return;
@@ -2410,16 +2382,8 @@ impl ExplorerPanel {
                     (row_rect.height - 1.0).round(),
                 );
 
-                if row.is_selected {
-                    let sel = ctx.theme.accent.with_alpha(if is_dark_theme(ctx.theme) {
-                        0.20
-                    } else {
-                        0.14
-                    });
-                    canvas.rounded_rect(pill, PILL_RADIUS, sel);
-                } else if self.hovered_row == Some(idx) {
-                    canvas.rounded_rect(pill, PILL_RADIUS, ctx.theme.text.with_alpha(0.06));
-                }
+                let hovered = self.hovered_row == Some(idx);
+                ListRow::paint_state(canvas, ctx.theme, pill, row.is_selected, hovered);
 
                 // If renaming this row, render the inline text input instead of label.
                 if let Some(edit) = &self.edit {

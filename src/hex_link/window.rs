@@ -14,6 +14,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use glam::Vec2;
+use horizon::ui::controls::ButtonFace;
 use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
@@ -108,7 +109,6 @@ enum Hit {
 /// Draggable, resizable floating `Devices` subwindow for Hex Link.
 pub struct DevicesWindow {
     snap: DevicesSnapshot,
-    icon_font: Option<Font>,
     events: Vec<DevicesEvent>,
     /// Window origin offset relative to viewport (clamped on paint).
     hover: Option<Hit>,
@@ -135,7 +135,6 @@ impl DevicesWindow {
     pub fn new() -> Self {
         Self {
             snap: DevicesSnapshot::default(),
-            icon_font: None,
             events: Vec::new(),
             hover: None,
             hits: RefCell::new(Vec::new()),
@@ -150,10 +149,6 @@ impl DevicesWindow {
             port_text: String::new(),
             focus: None,
         }
-    }
-
-    pub fn set_icon_font(&mut self, font: Font) {
-        self.icon_font = Some(font);
     }
 
     pub fn set_snapshot(&mut self, snap: DevicesSnapshot) {
@@ -189,16 +184,6 @@ impl DevicesWindow {
         self.focus.is_some()
     }
 
-    fn draw_icon(&self, ctx: &mut Paint<'_>, name: &str, pos: Vec2, px: f32, color: Color) {
-        if let (Some(font), Some(ch)) =
-            (self.icon_font.as_ref(), crate::theme::Theme::codicon(name))
-        {
-            let mut buf = [0u8; 4];
-            let s = ch.encode_utf8(&mut buf);
-            ctx.canvas.text(font, s, pos, px, color);
-        }
-    }
-
     fn draw_button(
         &self,
         ctx: &mut Paint<'_>,
@@ -209,54 +194,11 @@ impl DevicesWindow {
         hit: Hit,
         hits: &mut Vec<(Rect, Hit)>,
     ) {
-        let t = ctx.theme;
-        let hovered = self.hover == Some(hit);
-        let accent_fg = on_accent_fg(t);
-        let bg = if primary {
-            if hovered {
-                t.accent.lerp(accent_fg, 0.14)
-            } else {
-                t.accent
-            }
-        } else if hovered {
-            t.hover
-        } else {
-            t.elevated
-        };
-        ctx.canvas.rounded_rect(rect, 6.0, bg);
-        if !primary {
-            ctx.canvas.stroke_rect(rect, 6.0, 1.0, t.border);
-        }
-        let fg = if primary { accent_fg } else { t.text };
-        let icon_px = 14.0;
-        let icon_gap = 6.0;
-        let label_px = FONT_PX - 0.5;
-        let measured_icon_w = icon.and_then(|name| {
-            let font = self.icon_font.as_ref()?;
-            let ch = crate::theme::Theme::codicon(name)?;
-            let mut buf = [0u8; 4];
-            let s = ch.encode_utf8(&mut buf);
-            Some(font.measure(s, icon_px).x)
-        });
-        let icon_slot = if measured_icon_w.is_some() {
-            measured_icon_w.unwrap_or(icon_px) + icon_gap
-        } else {
-            0.0
-        };
-        let text_w = ctx.font.measure(label, label_px).x;
-        let start_x = (rect.x + (rect.width - (icon_slot + text_w)) * 0.5).round();
-        if let (Some(name), Some(font)) = (icon, self.icon_font.as_ref()) {
-            let iy = (rect.y + (rect.height - font.line_height(icon_px)) * 0.5).round();
-            self.draw_icon(ctx, name, Vec2::new(start_x, iy), icon_px, fg);
-        }
-        let ty = (rect.y + (rect.height - ctx.font.line_height(label_px)) * 0.5).round();
-        ctx.canvas.text(
-            ctx.font,
-            label,
-            Vec2::new((start_x + icon_slot).round(), ty),
-            label_px,
-            fg,
-        );
+        ButtonFace::primary_if(label, primary)
+            .hovered(self.hover == Some(hit))
+            .icon(icon)
+            .px(FONT_PX - 0.5)
+            .paint(ctx.canvas, ctx.font, ctx.theme, rect);
         hits.push((rect, hit));
     }
 
