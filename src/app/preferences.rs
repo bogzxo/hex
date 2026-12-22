@@ -629,7 +629,7 @@ impl super::HexApp {
 
     /// The center paints with one font: the code font while an editor is on screen, the interface
     /// font while the page is prose only. A comparison of two font ids when nothing changes.
-    fn preferences_sync_center_face(&mut self) {
+    pub(super) fn preferences_sync_center_face(&mut self) {
         let prose = self.editor.active_tab().is_none() || self.previews_covers_editor();
         let Some(faces) = self.preferences_state.faces.as_ref() else {
             return;
