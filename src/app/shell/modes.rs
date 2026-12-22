@@ -480,6 +480,7 @@ impl HexApp {
                 );
             }
         }
+        moving |= self.engine_morph_step(dt);
         if moving {
             self.ui.request_redraw();
         }
@@ -722,6 +723,9 @@ impl HexApp {
             self.dusk_leave();
         }
         if mode != WorkspaceMode::Engine && self.engine_active() {
+            if mode == WorkspaceMode::Dawn {
+                self.engine_morph_start(false);
+            }
             self.engine_leave();
         }
         if mode != WorkspaceMode::Agentic && self.agentic_is_active() {

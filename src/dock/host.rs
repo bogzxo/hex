@@ -724,6 +724,21 @@ impl DockWorkbenchHost {
         Some(center)
     }
 
+    /// Where the active document tab is, while the center tab row is on show.
+    pub fn active_tab_rect(&mut self, font: &horizon_graphics::Font) -> Option<Rect> {
+        let (row, _) = self.center_rects();
+        if row.is_empty() {
+            return None;
+        }
+        let row = strip_rect(row, self.tab_trailing_reserve);
+        let view = self
+            .tabs_ui
+            .get_mut()
+            .get_mut::<TabStripView>(self.tabs_widget?)?;
+        let active = view.strip.active()?;
+        Some(view.strip.tab_bounds(font, row, active)).filter(|tab| !tab.is_empty())
+    }
+
     pub fn center_rects(&self) -> (Rect, Rect) {
         if self.fullscreen_pane.is_some() {
             return (Rect::ZERO, Rect::ZERO);

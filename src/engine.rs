@@ -6,6 +6,7 @@ mod color_popover;
 mod document;
 mod gizmos;
 mod inspector;
+pub(crate) mod morph;
 mod pipeline;
 mod play;
 pub(crate) use play::movement_override;
@@ -41,6 +42,9 @@ use play::PlayState;
 use scene_tree::{ROW, SceneTree};
 use thumbs::ThumbCache;
 use viewport::{Ghost, Overlay, Viewport};
+
+/// The smallest an entity can be on screen for the travelling picture to land on it.
+const ICON_MIN: f32 = 16.0;
 
 const TOOLBAR: f32 = 40.0;
 
@@ -728,6 +732,40 @@ impl EngineWorkspaceView {
         self.document
             .as_ref()
             .map(|document| document.path.as_path())
+    }
+
+    /// Where the travelling picture lands in a view laid out at `bounds`: on the picked entity,
+    /// or in the middle of the viewport.
+    pub(crate) fn morph_target(&self, bounds: Rect) -> Rect {
+        let view = self.layout(bounds).view;
+        let middle = Rect::from_min_size(view.center() - Vec2::splat(32.0), Vec2::splat(64.0));
+        let (Some(document), Some(id)) = (&self.document, self.selected) else {
+            return middle;
+        };
+        let on_screen = self.viewport.screen_rect(view, document, id);
+        if on_screen.width >= ICON_MIN
+            && on_screen.height >= ICON_MIN
+            && view.contains(on_screen.center())
+        {
+            on_screen
+        } else {
+            middle
+        }
+    }
+
+    /// The thumbnail that stands for the picked entity, as far as it has been made.
+    pub(crate) fn morph_picture(&self) -> Option<morph::Picture> {
+        let document = self.document.as_ref()?;
+        let base = self
+            .selected
+            .and_then(|id| document.entities.get(id))
+            .and_then(|entity| entity.base.as_deref())
+            .zip(self.project.as_deref())
+            .and_then(|(base, root)| prefabs::locate(root, base).ok());
+        self.thumbs.poll();
+        Some(morph::Picture(
+            self.thumbs.of(base.as_deref().unwrap_or(&document.path)),
+        ))
     }
 
     pub(crate) fn focus_document(&mut self, path: PathBuf, line: usize) {

@@ -1,5 +1,7 @@
 //! Host integration for the Engine workspace and the external game preview runner.
 
+mod morph;
+
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -73,6 +75,8 @@ pub(super) struct EngineState {
     side_area: Option<Rect>,
     /// The editor camera the game was last given, while the view is ejected.
     eject_camera: Option<([f32; 2], f32)>,
+    /// The picture on its way between an editor tab and the viewport.
+    morph: Option<morph::Morph>,
 }
 
 fn command(id: &'static str, label: &'static str, shortcut: &'static str) -> CommandDescriptor {
@@ -896,6 +900,7 @@ impl super::HexApp {
         if self.dusk_active() {
             self.dusk_leave();
         }
+        let from_dawn = !self.engine_state.active && !self.mode_covers_workbench();
         if !self.engine_state.active {
             // What Dawn has on show is read before the workspace takes over.
             self.engine_track_dawn_focus();
@@ -908,6 +913,9 @@ impl super::HexApp {
             self.ui.request_redraw();
         }
         self.engine_apply_dawn_focus();
+        if from_dawn {
+            self.engine_morph_start(true);
+        }
         let hint = if self.engine_state.child.is_some() {
             "Engine workspace: the game is running (Ctrl+Alt+R reloads assets, F8 pauses)"
         } else {
