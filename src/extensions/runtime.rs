@@ -75,7 +75,8 @@ pub struct ExtensionTextPos {
 #[derive(Debug, Clone, Default)]
 pub struct EditorContextSnapshot {
     pub file_path: Option<PathBuf>,
-    pub lines: Vec<String>,
+    /// Shared by all extensions, a long file is not copied for each of them.
+    pub lines: Arc<Vec<String>>,
     pub selection_text: String,
     pub selection_from: Option<ExtensionTextPos>,
     pub selection_to: Option<ExtensionTextPos>,

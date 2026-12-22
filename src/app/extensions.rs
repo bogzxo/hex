@@ -12,16 +12,18 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
 use horizon::ui::commands::Choice;
 use horizon::ui::{FloatingWindow, WidgetId, WindowSize};
-use horizon_text::{TextEdit, TextPosition};
+use horizon_text::{TextDocument, TextEdit, TextPosition};
 
 use super::windows::{Mounted, mount_window};
 use crate::bridge::DiagnosticItem;
 use crate::dock::DockWorkbenchHost;
+use crate::editor::TabId;
 use crate::extensions::{
     EditorContextSnapshot, ExtensionContributedView, ExtensionEditRequest, ExtensionManifestFormat,
     ExtensionNotice, ExtensionSource, ExtensionTextPos, ExtensionUiRequest,
@@ -40,6 +42,8 @@ pub(super) struct ExtensionsState {
     pub manager_dirty: bool,
     diagnostics_by_file: HashMap<String, Vec<DiagnosticItem>>,
     title_notes: HashMap<String, String>,
+    /// Which text, and which version of it, the extensions have the lines of.
+    snapshot_of: Option<(TabId, u64)>,
     notices: Vec<ExtensionNotice>,
     pending_ui_requests: Vec<ExtensionUiRequest>,
     /// Text extensions copied with `hex.copy`, waiting for the host to put it on the clipboard
@@ -342,12 +346,15 @@ impl super::HexApp {
 
     /// Snapshots the active editor document (1-based character columns) into extensions.
     pub(super) fn sync_extensions_snapshot(&mut self) {
-        let snapshot = self.with_editor(|ed| {
+        let kept = self.extensions.take_editor_lines();
+        let kept_of = self.extensions_state.snapshot_of.take();
+        let (snapshot, snapshot_of) = self.with_editor(|ed| {
             let Some(tab) = ed.active_tab() else {
-                return EditorContextSnapshot::default();
+                return (EditorContextSnapshot::default(), None);
             };
             let doc = tab.document();
-            let lines = doc.lines().to_vec();
+            let version = kept_of.and_then(|(id, version)| (id == tab.id()).then_some(version));
+            let lines = follow_lines(doc, kept, version);
             let (selection_from, selection_to) = if doc.has_selection() {
                 (
                     Some(text_pos_to_ext(&lines, doc.selection_start())),
@@ -358,7 +365,7 @@ impl super::HexApp {
             };
             let caret = Some(text_pos_to_ext(&lines, doc.caret()));
             let selection_text = doc.selected_text();
-            EditorContextSnapshot {
+            let snapshot = EditorContextSnapshot {
                 file_path: tab.path().map(Path::to_path_buf),
                 lines,
                 selection_text,
@@ -366,8 +373,10 @@ impl super::HexApp {
                 selection_to,
                 caret,
                 roots: Vec::new(),
-            }
+            };
+            (snapshot, Some((tab.id(), doc.version())))
         });
+        self.extensions_state.snapshot_of = snapshot_of;
         let snapshot = EditorContextSnapshot {
             roots: self.workspace_folders(),
             ..snapshot
@@ -940,6 +949,31 @@ fn normalize_diag_key(path: &Path) -> String {
     }
 }
 
+/// The lines of `doc` out of `kept`, which are its lines at `version`. After a single edit only the
+/// lines it touched are copied, since this runs for every key and a file can be long.
+fn follow_lines(
+    doc: &TextDocument,
+    mut kept: Arc<Vec<String>>,
+    version: Option<u64>,
+) -> Arc<Vec<String>> {
+    if version == Some(doc.version()) {
+        return kept;
+    }
+    let (known, count) = (kept.len(), doc.line_count());
+    if version.is_some_and(|version| version.wrapping_add(1) == doc.version())
+        && let Some(edit) = doc.recent_edit()
+        && edit.old_end_line < known
+        && edit.new_end_line < count
+        && known + edit.new_end_line == count + edit.old_end_line
+        && let Some(lines) = Arc::get_mut(&mut kept)
+    {
+        let new = &doc.lines()[edit.start_line..=edit.new_end_line];
+        lines.splice(edit.start_line..=edit.old_end_line, new.iter().cloned());
+        return kept;
+    }
+    Arc::new(doc.lines().to_vec())
+}
+
 fn text_pos_to_ext(lines: &[String], pos: TextPosition) -> ExtensionTextPos {
     let line_str = lines.get(pos.line).map(String::as_str).unwrap_or("");
     let mut end = pos.column.min(line_str.len());
@@ -1006,6 +1040,48 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/extensions");
         assert!(app.discover_extensions(Some(&root), None) > AGENTS.len());
         app
+    }
+
+    #[test]
+    fn the_lines_extensions_get_follow_every_edit() {
+        let mut doc = TextDocument::from_text(&"let a = 1;\n".repeat(50));
+        let mut lines = follow_lines(&doc, Arc::default(), None);
+        let mut in_place = 0;
+        for step in 0..400_usize {
+            let seen = doc.version();
+            let line = step * 7 % doc.line_count();
+            let at = TextPosition::new(line, 0);
+            match step % 8 {
+                0 => doc.undo(),
+                1 => doc.redo(),
+                2 => {
+                    doc.set_caret(
+                        at,
+                        TextPosition::new((line + 3).min(doc.line_count() - 1), 0),
+                    );
+                    doc.insert("one\ntwo ");
+                }
+                3 => {
+                    doc.set_caret(at, at);
+                    doc.insert("more\n");
+                }
+                4 => {
+                    doc.set_caret(at, at);
+                    doc.insert("x");
+                    doc.insert("y\n");
+                }
+                5 => doc.replace(&format!("{}\nend", doc.text())),
+                _ => {
+                    doc.set_caret(at, at);
+                    doc.insert("z");
+                }
+            }
+            let before = Arc::as_ptr(&lines);
+            lines = follow_lines(&doc, lines, Some(seen));
+            in_place += usize::from(Arc::as_ptr(&lines) == before);
+            assert_eq!(*lines, doc.lines(), "after step {step}");
+        }
+        assert!(in_place > 200, "{in_place}");
     }
 
     #[test]
