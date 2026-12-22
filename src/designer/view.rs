@@ -125,7 +125,29 @@ enum Button {
     Screen,
     Backdrop,
     Debug,
+    /// Opens the menu of the buttons the header has no room for.
+    More,
 }
+
+/// The order in which buttons leave a narrow header for the `More` menu: first what has a key or a
+/// gesture of its own or is seldom pressed, last adding a component and debugging.
+const LEAVE_ORDER: [Button; 15] = [
+    Button::Guides,
+    Button::Grid,
+    Button::Backdrop,
+    Button::Code,
+    Button::ZoomOut,
+    Button::ZoomIn,
+    Button::Fit,
+    Button::Trust,
+    Button::Screen,
+    Button::Duplicate,
+    Button::Delete,
+    Button::Redo,
+    Button::Undo,
+    Button::Debug,
+    Button::Add,
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pane {
@@ -151,6 +173,8 @@ enum MenuAction {
         height: f32,
     },
     Command(arranging::Command),
+    /// A button of the header that moved into the `More` menu, with where that menu hung.
+    Button(Button, Rect),
 }
 
 #[derive(Clone, Debug)]
@@ -797,14 +821,49 @@ impl DesignerView {
         }
     }
 
+    /// The buttons of the header with their places. The ones there is no room for are not
+    /// among them; `More` stands for those.
     fn buttons(&self, header: Rect, font: &Font) -> Vec<(Button, Rect, String, bool)> {
+        let gone = self.hidden_buttons(header, font);
+        self.place_buttons(header, font, &gone)
+    }
+
+    /// The buttons that left the header for the `More` menu, so that the rest do not overlap.
+    fn hidden_buttons(&self, header: Rect, font: &Font) -> Vec<Button> {
+        let mut gone = Vec::new();
+        for leaving in LEAVE_ORDER {
+            let placed = self.place_buttons(header, font, &gone);
+            if Self::buttons_fit(header, &placed) {
+                break;
+            }
+            gone.push(leaving);
+        }
+        gone
+    }
+
+    /// Whether no button covers another or leaves the header.
+    fn buttons_fit(header: Rect, placed: &[(Button, Rect, String, bool)]) -> bool {
+        let mut spans: Vec<(f32, f32)> = placed
+            .iter()
+            .map(|(_, rect, ..)| (rect.x, rect.x + rect.width))
+            .collect();
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        spans.iter().all(|&(from, to)| {
+            from >= header.x + TOOLBAR_PAD && to <= header.x + header.width - TOOLBAR_PAD
+        }) && spans
+            .windows(2)
+            .all(|pair| pair[0].1 + BUTTON_GAP <= pair[1].0)
+    }
+
+    /// Every button there is, in its usual order, with what it says and whether it can be pressed.
+    fn button_list(&self) -> [(Button, String, bool); 15] {
         let broken = self.session.is_broken();
         let selected = !self.session.selection().is_empty();
         let trust = match self.session.trust() {
             Trust::Untrusted => "Preview: data",
             Trust::Trusted => "Preview: live",
         };
-        let left = [
+        [
             (
                 Button::Add,
                 "+ Add".to_owned(),
@@ -823,8 +882,6 @@ impl DesignerView {
                 "Code".to_owned(),
                 self.session.primary().is_some(),
             ),
-        ];
-        let right = [
             (Button::Debug, "Debug (F5)".to_owned(), true),
             (Button::Trust, trust.to_owned(), true),
             (
@@ -846,7 +903,22 @@ impl DesignerView {
             (Button::Fit, "Fit".to_owned(), true),
             (Button::ZoomIn, "+".to_owned(), true),
             (Button::ZoomOut, "\u{2212}".to_owned(), true),
-        ];
+        ]
+    }
+
+    fn place_buttons(
+        &self,
+        header: Rect,
+        font: &Font,
+        gone: &[Button],
+    ) -> Vec<(Button, Rect, String, bool)> {
+        let mut left: Vec<_> = self.button_list().into();
+        let mut right = left.split_off(6);
+        left.retain(|(button, ..)| !gone.contains(button));
+        right.retain(|(button, ..)| !gone.contains(button));
+        if !gone.is_empty() {
+            right.insert(0, (Button::More, String::new(), true));
+        }
         let mut out = Vec::new();
         let mut x = header.x + TOOLBAR_PAD;
         let mut last_group = None;
@@ -876,7 +948,7 @@ impl DesignerView {
                 right_edge -= GROUP_GAP - BUTTON_GAP;
             }
             last_group = Some(Self::button_group(button));
-            let icon_only = matches!(button, Button::ZoomIn | Button::ZoomOut);
+            let icon_only = matches!(button, Button::ZoomIn | Button::ZoomOut | Button::More);
             let width = if icon_only {
                 header.height - 10.0
             } else {
@@ -907,6 +979,7 @@ impl DesignerView {
             Button::Code => 2,
             Button::Debug | Button::Trust => 3,
             Button::Screen | Button::Backdrop | Button::Guides | Button::Grid => 4,
+            Button::More => 6,
             _ => 5,
         }
     }
@@ -1304,20 +1377,70 @@ impl DesignerView {
         });
     }
 
+    /// The menu of what the header has no room for. What cannot be pressed now is left out.
+    fn open_more_menu(&mut self, header: Rect, font: &Font, anchor: Rect) {
+        let gone = self.hidden_buttons(header, font);
+        let items: Vec<MenuItem> = self
+            .button_list()
+            .into_iter()
+            .filter(|(button, _, enabled)| *enabled && gone.contains(button))
+            .map(|(button, label, _)| {
+                let (label, detail) = match button {
+                    Button::Add => ("Add Component".to_owned(), ""),
+                    Button::Duplicate => (label, "Ctrl+D"),
+                    Button::Delete => (label, "Del"),
+                    Button::Undo => (label, "Ctrl+Z"),
+                    Button::Redo => (label, "Ctrl+Y"),
+                    Button::Code => ("Show in Code".to_owned(), ""),
+                    Button::ZoomIn => ("Zoom In".to_owned(), ""),
+                    Button::ZoomOut => ("Zoom Out".to_owned(), ""),
+                    Button::Fit => ("Fit to Window".to_owned(), ""),
+                    Button::Debug => ("Debug".to_owned(), "F5"),
+                    _ => (label, ""),
+                };
+                MenuItem {
+                    label,
+                    detail: detail.to_owned(),
+                    action: Some(MenuAction::Button(button, anchor)),
+                    current: self.button_is_on(button),
+                }
+            })
+            .collect();
+        self.menu = Some(Menu {
+            anchor,
+            width: 240.0,
+            items,
+            scroll: 0.0,
+            hover: None,
+        });
+    }
+
+    /// Whether a button that switches something shows it as switched on.
+    fn button_is_on(&self, button: Button) -> bool {
+        match button {
+            Button::Trust => self.session.trust() == Trust::Trusted,
+            Button::Grid => self.grid.is_some(),
+            Button::Guides => self.smart_guides,
+            Button::Backdrop => self.backdrop != arranging::Backdrop::Dark,
+            _ => false,
+        }
+    }
+
     fn menu_rect(menu: &Menu, bounds: Rect) -> Rect {
         let height = (menu.items.len() as f32 * MENU_ROW_H)
             .min(360.0)
             .min(bounds.height - 8.0)
             .max(MENU_ROW_H);
+        let width = menu.width.min(bounds.width);
         let mut x = menu.anchor.x;
         let mut y = menu.anchor.y + menu.anchor.height + 2.0;
-        if x + menu.width > bounds.x + bounds.width {
-            x = (bounds.x + bounds.width - menu.width).max(bounds.x);
+        if x + width > bounds.x + bounds.width {
+            x = (bounds.x + bounds.width - width).max(bounds.x);
         }
         if y + height > bounds.y + bounds.height {
             y = (menu.anchor.y - height - 2.0).max(bounds.y);
         }
-        Rect::new(x, y, menu.width, height)
+        Rect::new(x, y, width, height)
     }
 
     fn run_menu(&mut self, action: MenuAction) {
@@ -1344,6 +1467,7 @@ impl DesignerView {
                 self.change(Change::SetStyle { owner, style });
             }
             MenuAction::Command(command) => self.run_command(command),
+            MenuAction::Button(button, anchor) => self.press_button(button, anchor),
             MenuAction::Screen { width, height } => {
                 let before = self.session.revision();
                 let _ = self.session.set_design_size(width, height);
@@ -1718,7 +1842,11 @@ impl DesignerView {
                 .into_iter()
                 .find(|(_, rect, _, enabled)| *enabled && rect.contains(point));
             if let Some((button, rect, ..)) = hit {
-                self.press_button(button, rect);
+                if button == Button::More {
+                    self.open_more_menu(frame.header, &ui_font, rect);
+                } else {
+                    self.press_button(button, rect);
+                }
             }
             return true;
         }
@@ -1979,6 +2107,8 @@ impl DesignerView {
             Button::Guides => self.toggle_smart_guides(),
             Button::Backdrop => self.cycle_backdrop(),
             Button::Debug => self.actions.push(DesignerAction::DebugLayout),
+            // Pressed with the header's place, which `on_press` has.
+            Button::More => {}
             Button::Trust => match self.session.trust() {
                 Trust::Untrusted => self.actions.push(DesignerAction::RequestTrust),
                 Trust::Trusted => self.session.set_trust(Trust::Untrusted),
@@ -2419,6 +2549,7 @@ impl DesignerView {
             Button::Fit => Some("screen-full"),
             Button::ZoomIn => Some("zoom-in"),
             Button::ZoomOut => Some("zoom-out"),
+            Button::More => Some("ellipsis"),
         }
     }
 
@@ -2473,7 +2604,7 @@ impl DesignerView {
             theme.text
         };
         if let Some(name) = icon {
-            let icon_only = label == "+" || label == "\u{2212}";
+            let icon_only = label.is_empty() || label == "+" || label == "\u{2212}";
             if icon_only {
                 Self::draw_codicon(canvas, name, rect.center(), 13.0, color);
                 return;
@@ -2511,13 +2642,7 @@ impl DesignerView {
         );
         let buttons = self.buttons(frame.header, font);
         for &(button, rect, ref label, enabled) in &buttons {
-            let active = match button {
-                Button::Trust => self.session.trust() == Trust::Trusted,
-                Button::Grid => self.grid.is_some(),
-                Button::Guides => self.smart_guides,
-                Button::Backdrop => self.backdrop != arranging::Backdrop::Dark,
-                _ => false,
-            };
+            let active = self.button_is_on(button);
             Self::paint_button(
                 canvas,
                 font,
@@ -2577,6 +2702,7 @@ impl DesignerView {
                     | Button::Guides
                     | Button::Screen
                     | Button::Backdrop
+                    | Button::More
             )
         };
         let left = buttons
@@ -3708,4 +3834,96 @@ fn c_filter_box(
         SMALL_PX,
         color,
     );
+}
+
+#[cfg(test)]
+mod toolbar_tests {
+    use super::*;
+
+    const LAYOUT: &str = "layout Menu {\n    stack root {\n        button play {\n            text: \"Play\"\n        }\n    }\n}\n";
+
+    fn view() -> DesignerView {
+        DesignerView::open(LAYOUT, None, Trust::Untrusted)
+    }
+
+    fn header(width: f32) -> Rect {
+        Rect::new(100.0, 40.0, width, HEADER_H)
+    }
+
+    /// Every width the toolbar can get, from a sliver of a split view to 4K. A scaled window hands the
+    /// view fewer of its own units, so 150 % and 200 % are the narrower ones of these.
+    fn widths() -> impl Iterator<Item = f32> {
+        (60..=3840).map(|width| width as f32)
+    }
+
+    #[test]
+    fn toolbar_buttons_never_overlap_or_leave_the_header() {
+        let view = view();
+        let font = Font::ui();
+        for width in widths() {
+            let header = header(width);
+            let mut rects: Vec<Rect> = view
+                .buttons(header, &font)
+                .into_iter()
+                .map(|(_, rect, ..)| rect)
+                .collect();
+            rects.sort_by(|a, b| a.x.total_cmp(&b.x));
+            for rect in &rects {
+                assert!(
+                    rect.x >= header.x && rect.x + rect.width <= header.x + header.width,
+                    "width {width}: {rect:?} leaves {header:?}"
+                );
+            }
+            for pair in rects.windows(2) {
+                assert!(
+                    pair[0].x + pair[0].width <= pair[1].x,
+                    "width {width}: {:?} covers {:?}",
+                    pair[0],
+                    pair[1]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_button_is_in_the_header_or_in_the_more_menu() {
+        let mut view = view();
+        view.session_mut().select(Some("play"));
+        let font = Font::ui();
+        let all: Vec<Button> = view.button_list().iter().map(|(b, ..)| *b).collect();
+        for width in widths() {
+            let header = header(width);
+            let placed = view.buttons(header, &font);
+            let more = placed.iter().find(|(b, ..)| *b == Button::More);
+            let mut shown: Vec<Button> = placed
+                .iter()
+                .map(|(b, ..)| *b)
+                .filter(|b| *b != Button::More)
+                .collect();
+            if let Some(&(_, rect, ..)) = more {
+                view.open_more_menu(header, &font, rect);
+                let menu = view.menu.take().expect("the menu");
+                shown.extend(menu.items.iter().map(|item| match item.action {
+                    Some(MenuAction::Button(button, _)) => button,
+                    _ => panic!("a row that is no button"),
+                }));
+            }
+            // A sliver has no room even for the menu's own button.
+            if width < TOOLBAR_PAD * 2.0 + HEADER_H {
+                continue;
+            }
+            for (button, _, enabled) in view.button_list() {
+                assert!(
+                    shown.contains(&button) || !enabled,
+                    "width {width}: {button:?} cannot be reached"
+                );
+            }
+            assert!(shown.len() <= all.len());
+        }
+        // Wide enough, everything is in the header as before.
+        let placed = view.buttons(header(1600.0), &font);
+        assert_eq!(placed.len(), all.len());
+        assert!(placed.iter().all(|(b, ..)| *b != Button::More));
+        assert!(horizon_ui::display::codicon_char("ellipsis").is_some());
+    }
 }
