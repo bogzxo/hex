@@ -381,7 +381,8 @@ impl super::super::HexApp {
         self.ensure_bottom_output();
     }
 
-    fn tools_refresh_launch_summary(&mut self) {
+    /// Reads what the open folder holds and which tools are installed, for a command that needs it.
+    pub(super) fn tools_refresh_launch_summary(&mut self) {
         if let Some(root) = self.tools.workspace_root().map(Path::to_path_buf) {
             self.tools_state.project_summary = Some(self.tools.discover_project(&root));
         }
@@ -792,6 +793,7 @@ impl super::super::HexApp {
             });
         }
 
+        self.tools_refresh_launch_summary();
         let active = self.editor.active_path().map(Path::to_path_buf);
         let root = self.tools.workspace_root().map(Path::to_path_buf);
         match self
