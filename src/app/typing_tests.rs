@@ -196,7 +196,6 @@ fn a_command_that_opens_a_side_panels_box_gives_it_the_keyboard() {
     assert!(searched(&mut window).0.contains('s'));
 
     // Find in Folder, with the search already showing, keeps it showing.
-    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
     window.click(800.0, 300.0);
     let app = window.0.top_scene_mut::<HexApp>().expect("the app");
     app.workspace_find_in_folder(&project, "sub/**");
@@ -210,7 +209,6 @@ fn a_command_that_opens_a_side_panels_box_gives_it_the_keyboard() {
     assert_eq!(include, "sub/**");
 
     // The test explorer's filter.
-    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
     window.click(800.0, 300.0);
     let app = window.0.top_scene_mut::<HexApp>().expect("the app");
     app.testing_run_command("test.filter");
@@ -230,5 +228,35 @@ fn a_command_that_opens_a_side_panels_box_gives_it_the_keyboard() {
         "the letter went into the file"
     );
 
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn typing_above_counted_lines_moves_their_counts() {
+    let folder = std::env::temp_dir().join(format!("hex-typing-heat-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).expect("a temporary folder");
+    let file = folder.join("paused.hor");
+    fs::write(&file, "var a = 0;\nvar b = 0;\n").expect("a script");
+
+    let mut app = HexApp::new(LaunchOptions::default());
+    app.test_data_dir = Some(folder.join("data"));
+    let mut window = Window(GameEngine::new(Default::default()));
+    window.0.set_scene(app);
+    window.frame();
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    app.open_file_at(file.clone(), None, None);
+    window.frame();
+    window.frame();
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    app.tools_take_debug_heat(&file, vec![horizon_ui::LineHeat::new(1, 7, 0)]);
+    app.focus_editor_slot();
+    window.frame();
+    window.key(Key::Enter, Some("\r"));
+    window.frame();
+    assert_eq!(window.text(), "\nvar a = 0;\nvar b = 0;\n");
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    let rows = app.tools_state.extras.line_heat(&file).expect("counts");
+    assert_eq!(rows[0].line, 2);
     let _ = fs::remove_dir_all(&folder);
 }

@@ -14,8 +14,7 @@
 //!   in the `mounted_tab == wanted` early return.
 //! - `focus_editor_slot`: `let slot_id = self.documents_focus_target().or(self.editor_slot);`.
 //! - `update`: after the final `self.mount_active_editor();` call `self.documents_tick(c.input);`.
-//! - The `Action::Changed` block in `drain_ui_actions`: use `self.documents_edit_snapshot()` instead
-//!   of reading the active tab (a diff tab has no language-server document).
+//! - `poll_background_modules`: `self.documents_follow_typing();` before the tools are polled.
 //! - The `poll_external_changes` result in `update`: `self.documents_handle_external(external);`.
 //! - `RunCommand`: try `self.documents_run_command(&cmd)` first; add
 //!   `commands.extend(HexApp::documents_commands())` to the catalog.
@@ -69,6 +68,8 @@ struct AppliedLayout {
 /// [`HexApp::documents_mount`].
 #[derive(Default)]
 pub(super) struct DocumentsState {
+    /// The tab and text version last seen in each pane, for `documents_follow_typing`.
+    typed: [Option<(TabId, u64)>; 2],
     diff_slot: Option<WidgetId>,
     mounted_diff: Option<TabId>,
     secondary_slot: Option<WidgetId>,
@@ -745,6 +746,65 @@ impl super::HexApp {
                 .collect();
             Some((path, lines))
         })
+    }
+
+    /// Once a frame: tells the language server, the extensions and the line counts about text the
+    /// editor changed by itself. The editor reports no action for it, so the document's version is
+    /// what shows it. Costs two comparisons while nothing is typed.
+    pub(super) fn documents_follow_typing(&mut self) {
+        let mounted = [
+            (self.editor_slot, self.mounted_tab),
+            (
+                self.documents_state.secondary_slot,
+                self.documents_state.mounted_secondary,
+            ),
+        ];
+        for (pane, (slot, tab)) in mounted.into_iter().enumerate() {
+            let (Some(slot), Some(tab)) = (slot, tab) else {
+                continue;
+            };
+            let Some(version) = self
+                .with_center_ui(|center| {
+                    center
+                        .get::<CodeEditor>(slot)
+                        .map(|e| e.document().version())
+                })
+                .flatten()
+            else {
+                continue;
+            };
+            let seen = self.documents_state.typed[pane].replace((tab, version));
+            if seen.is_none_or(|(was, at)| was != tab || at == version) {
+                continue;
+            }
+            let Some(path) = self
+                .editor
+                .tab_by_id(tab)
+                .filter(|(_, tab)| !tab.is_diff())
+                .and_then(|(_, tab)| tab.path().map(std::path::Path::to_path_buf))
+            else {
+                continue;
+            };
+            let extensions = self.extensions.list().iter().any(|rec| rec.is_active());
+            // The lines are copied only when somebody reads them.
+            if self.tools_follows_edits(&path) {
+                let lines = self.with_center_ui(|center| {
+                    center.get::<CodeEditor>(slot).map(|e| {
+                        e.document()
+                            .text()
+                            .lines()
+                            .map(ToOwned::to_owned)
+                            .collect::<Vec<String>>()
+                    })
+                });
+                if let Some(lines) = lines.flatten() {
+                    self.tools_on_document_edited(&path, lines);
+                }
+            }
+            if extensions {
+                self.notify_extension_change(&path);
+            }
+        }
     }
 
     // ------------------------------------------------------------------

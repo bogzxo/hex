@@ -123,7 +123,7 @@ impl HeatmapState {
 
 impl ExtrasState {
     /// The line heat of `path`: the debugger's first, else what a running game reported.
-    pub(super) fn line_heat(&self, path: &Path) -> Option<&Vec<horizon_ui::LineHeat>> {
+    pub(in crate::app) fn line_heat(&self, path: &Path) -> Option<&Vec<horizon_ui::LineHeat>> {
         self.debug_heat
             .of(path)
             .filter(|rows| !rows.is_empty())

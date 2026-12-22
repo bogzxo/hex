@@ -3131,7 +3131,6 @@ impl HexApp {
         let term_id = self.terminal_panel;
         let mut bottom_routed = Vec::new();
         let mut terminal_raw: Vec<String> = Vec::new();
-        let mut edited = false;
         for RoutedAction {
             origin,
             widget,
@@ -3169,37 +3168,16 @@ impl HexApp {
                 }
                 ActionOrigin::Pane(_) => {}
                 ActionOrigin::Center => {
-                    // The merge editor lives in the center Ui; its actions never reach the
-                    // document path below.
-                    if self.guidance_handle_center_action(widget, &action)
+                    // The merge editor lives in the center Ui.
+                    let _ = self.guidance_handle_center_action(widget, &action)
                         || self.previews_handle_center_action(widget, &action)
-                        || self.vcs_handle_center_action(widget, &action)
-                    {
-                        continue;
-                    }
-                    // Either half of a split view (or the single slot) reports edits.
-                    let is_doc_widget = self.editor_slot == Some(widget)
-                        || self.documents_focus_target() == Some(widget);
-                    if matches!(action, Action::Changed) && is_doc_widget {
-                        edited = true;
-                    }
+                        || self.vcs_handle_center_action(widget, &action);
                 }
             }
         }
         self.queue.extend(bottom_routed);
         if !terminal_raw.is_empty() {
             self.terminal_handle_actions(terminal_raw);
-        }
-
-        if edited {
-            self.tabs_dirty = true;
-            if let Some((path, lines)) = self.documents_edit_snapshot() {
-                self.tools_on_document_edited(&path, lines);
-                if self.extensions.list().iter().any(|rec| rec.is_active()) {
-                    self.notify_extension_change(&path);
-                }
-            }
-            self.mount_active_editor();
         }
     }
 
@@ -3255,6 +3233,9 @@ impl HexApp {
         // 3. SourceControl background Git worker: notices, real editor diffs, merge sessions,
         //    commit/stash previews, blame
         self.vcs_poll(dt);
+
+        // Typed text goes to whoever follows the buffer, ahead of anything that asks about it.
+        self.documents_follow_typing();
 
         // 4. Tools: LSP/DAP polling, gutter + execution line, clipboard flush, Debug/Problems/Output
         //    panels (each drained exactly once per frame)

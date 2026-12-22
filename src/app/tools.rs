@@ -173,6 +173,14 @@ impl super::HexApp {
         }
     }
 
+    /// Whether an edit of `path` has anybody to reach, a language server or counted lines.
+    pub(super) fn tools_follows_edits(&self, path: &Path) -> bool {
+        let extras = &self.tools_state.extras;
+        !extras.game_heat.is_empty()
+            || !extras.debug_heat.is_empty()
+            || self.tools.lsp.document_server_key(path).is_some()
+    }
+
     /// Schedules debounced LSP document sync (300ms) for an edited buffer.
     pub(super) fn tools_on_document_edited(&mut self, path: &Path, lines: Vec<String>) {
         // The counts of a running game and of the debugger stay with their lines.
