@@ -13,7 +13,7 @@ use horizon_core::Rect;
 use horizon_ui::{Action, EventCtx, LineHeat, Paint};
 use serde_json::Value;
 
-use super::document::{Document, field_value, unquote};
+use super::document::{Document, field_value, unquote, vector};
 use super::pipeline;
 use super::runtime::{History, Picked};
 use super::trails::{ARC, Pose, Trails, Tunables};
@@ -304,6 +304,16 @@ fn movement_line(
     best.map(|(_, line, column)| (line, column))
 }
 
+/// The game camera's zoom that shows at least what a view `area` pixels large shows at
+/// `scale` pixels a unit. A game camera's zoom is the part of its own view it shows, smaller
+/// being closer; a camera without a stated view draws one unit a pixel.
+fn game_zoom(area: Vec2, scale: f32, game_view: Option<Vec2>) -> f32 {
+    match game_view {
+        Some(game) => (area / (game * scale)).max_element(),
+        None => scale.recip(),
+    }
+}
+
 impl EngineWorkspaceView {
     /// The transforms to show in place of the document's, while a game runs.
     pub(super) fn live_transforms(&self) -> Option<&HashMap<usize, Affine2>> {
@@ -316,10 +326,27 @@ impl EngineWorkspaceView {
         let view = self.view_area.get();
         (self.eject && self.running && view.width > 1.0).then(|| {
             let center = self.viewport.to_world(view, view.center());
-            // The view's zoom is pixels per unit; a game camera's is how much of its view it
-            // shows, smaller being closer.
-            (center.to_array(), self.viewport.zoom.recip())
+            (
+                center.to_array(),
+                game_zoom(view.size(), self.viewport.zoom, self.game_view_size()),
+            )
         })
+    }
+
+    /// The size of the view the scene's own camera draws, when the scene has one that says.
+    fn game_view_size(&self) -> Option<Vec2> {
+        let doc = self.document.as_ref()?;
+        doc.entities
+            .iter()
+            .flat_map(|entity| &entity.components)
+            .filter(|component| component.kind.rsplit('.').next() == Some("Camera2D"))
+            .find(|component| {
+                field_value(&component.fields, &doc.source, &["active"]) != Some("false")
+            })
+            .and_then(|component| {
+                vector(field_value(&component.fields, &doc.source, &["viewport"])?)
+            })
+            .filter(|size| size.x > 0.0 && size.y > 0.0)
     }
 
     /// Takes the live entities and the tick from the game.
@@ -676,6 +703,19 @@ pub(crate) fn movement_override(edits: &[BridgeMessage]) -> Option<(String, &str
 #[cfg(test)]
 mod override_tests {
     use super::{BridgeMessage, movement_override};
+
+    #[test]
+    fn the_ejected_game_shows_what_the_view_shows() {
+        let area = glam::Vec2::new(960.0, 540.0);
+        // No stated view: a unit a pixel.
+        assert!((super::game_zoom(area, 2.0, None) - 0.5).abs() < 1e-6);
+        // A 480x270 view shows 480x270 units at zoom 1, just what 960x540 holds at 2 pixels a unit.
+        let game = Some(glam::Vec2::new(480.0, 270.0));
+        assert!((super::game_zoom(area, 2.0, game) - 1.0).abs() < 1e-6);
+        // A taller view still shows the whole of Hex's height.
+        let tall = glam::Vec2::new(480.0, 540.0);
+        assert!((super::game_zoom(tall, 1.0, game) - 2.0).abs() < 1e-6);
+    }
 
     #[test]
     fn a_dragged_jump_number_becomes_a_replay_override() {
