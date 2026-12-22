@@ -1040,21 +1040,25 @@ impl super::HexApp {
                         );
                     }
                     self.tools_state.output_panel_dirty = true;
-                    let lines: Vec<(PathBuf, usize)> = places
+                    let encoding = self
+                        .tools
+                        .lsp
+                        .position_encoding_of(Path::new(&places[0].path));
+                    let places = places
                         .iter()
-                        .map(|place| {
-                            (PathBuf::from(&place.path), place.range.start.line as usize)
+                        .map(|place| super::rooms::Reference {
+                            path: PathBuf::from(&place.path),
+                            line: place.range.start.line as usize,
+                            // A name is on one line; a longer range is marked at its start.
+                            columns: place.range.start.character as usize
+                                ..if place.range.end.line == place.range.start.line {
+                                    place.range.end.character as usize
+                                } else {
+                                    place.range.start.character as usize
+                                },
                         })
                         .collect();
-                    if !self.rooms_take_references(&lines) {
-                        let first = &places[0];
-                        self.queue.push(AppAction::OpenFileAt {
-                            path: PathBuf::from(&first.path),
-                            line: first.range.start.line as usize,
-                            column: first.range.start.character as usize,
-                        });
-                        self.set_status(format!("{count} reference(s) — see Output"), false);
-                    }
+                    self.rooms_list_references(places, encoding);
                 }
             }
             (LspRequestKind::Format | LspRequestKind::FormatRange, Answer::Edits(Some(edits))) => {

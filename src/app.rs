@@ -3507,6 +3507,7 @@ impl Scene for HexApp {
             self.sync_editor_tabs();
         }
         self.sync_status_bar();
+        self.rooms_choose(c.input);
         self.rooms_sync();
         self.shell_frame(dt);
         if self.module_enabled(crate::modules::ModuleId::Dusk) {
