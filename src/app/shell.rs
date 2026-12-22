@@ -495,7 +495,7 @@ impl HexApp {
         }
         // A top-level text field, prompt or dialog input (welcome page, rename box, ...) that
         // holds the keyboard keeps plain keys and Ctrl+Z/Ctrl+Y.
-        if self.ui.wants_text_input() {
+        if top_focus != Some(wb_id) && self.ui.wants_text_input() {
             probe.text = true;
         }
         probe
