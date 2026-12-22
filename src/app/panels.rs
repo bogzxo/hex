@@ -15,6 +15,7 @@ pub fn route_terminal_event(
     match event {
         TerminalEvent::Problem(p) => {
             terminal_problems.push(DiagnosticItem {
+                length: 0,
                 path: PathBuf::from(p.path),
                 // Already counted from 0, unlike the line and column of a link.
                 line: p.line,

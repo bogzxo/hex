@@ -320,6 +320,7 @@ pub fn extract_problems(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticIt
                 let lno = caps[2].parse::<usize>().unwrap_or(1).saturating_sub(1);
                 let col = caps[3].parse::<usize>().unwrap_or(1).saturating_sub(1);
                 out.push(DiagnosticItem {
+                    length: 0,
                     path,
                     line: lno,
                     column: col,
@@ -366,6 +367,7 @@ pub fn extract_problems(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticIt
                 }
                 if let Some((path, lno, _)) = pending_python.take() {
                     out.push(DiagnosticItem {
+                        length: 0,
                         path,
                         line: lno,
                         column: 0,
@@ -396,6 +398,7 @@ pub fn extract_problems(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticIt
                 _ => caps[6].trim().to_owned(),
             };
             out.push(DiagnosticItem {
+                length: 0,
                 path,
                 line: lno,
                 column: col,
@@ -426,6 +429,7 @@ pub fn extract_problems(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticIt
             let is_error =
                 sev.eq_ignore_ascii_case("error") || sev.eq_ignore_ascii_case("fatal error");
             out.push(DiagnosticItem {
+                length: 0,
                 path,
                 line: lno,
                 column: col,
@@ -437,6 +441,7 @@ pub fn extract_problems(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticIt
 
     if let Some((path, lno, Some(snippet))) = pending_python {
         out.push(DiagnosticItem {
+            length: 0,
             path,
             line: lno,
             column: 0,
@@ -578,6 +583,7 @@ mod merge_tests {
 
     fn item(path: &str, line: usize, column: usize, message: &str) -> DiagnosticItem {
         DiagnosticItem {
+            length: 0,
             path: PathBuf::from(path),
             line,
             column,

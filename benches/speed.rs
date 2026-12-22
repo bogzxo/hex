@@ -452,6 +452,7 @@ fn problems(path: &Path, lines: usize) -> Vec<DiagnosticItem> {
             path: path.to_path_buf(),
             line,
             column: 4,
+            length: 12,
             message: format!("cannot find value `chunk_{line}` in this scope [E0425]"),
             severity: if line % 3 == 0 {
                 Severity::Error

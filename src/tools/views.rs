@@ -2791,6 +2791,7 @@ mod tests {
     #[test]
     fn problems_panel_lists_information_under_its_own_filter() {
         let item = |message: &str, severity| DiagnosticItem {
+            length: 0,
             path: PathBuf::from("scripts/go.hor"),
             line: 0,
             column: 0,
