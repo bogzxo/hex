@@ -857,10 +857,11 @@ impl EngineWorkspaceView {
         }
     }
 
-    /// Takes hold of a handle of the selection, if one is under the pointer.
-    fn grab_3d(&mut self, point: Vec2, area: Rect) -> bool {
-        let Some(index) = self.selected() else { return false };
-        let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return false };
+    /// Takes hold of a handle of the selection, if one is under the pointer. With `copy` a copy goes with it and
+    /// the entity stays.
+    fn grab_3d(&mut self, point: Vec2, area: Rect, copy: bool) -> bool {
+        let Some(mut index) = self.selected() else { return false };
+        let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
         let node = &document.entities[index];
         if node.locked(&document.source) {
             return false;
@@ -881,11 +882,11 @@ impl EngineWorkspaceView {
                 grip,
                 stand,
                 ray: view.ray(point, area),
-                place: node.place(&document.source),
+                place,
                 parent,
                 size: stand.block.map_or(Vec3::ONE, |(_, half)| half * 2.0),
             },
-            before: document.source.clone(),
+            before,
             says: String::new(),
         });
         true
@@ -926,6 +927,23 @@ impl EngineWorkspaceView {
         &mut self,
         parent: Option<usize>,
         kind: Option<&str>,
+        let place = node.place(&document.source);
+        let before = document.source.clone();
+        if copy {
+            // Only what is moved leaves something behind. The other handles let the view turn.
+            if !matches!(grip, Grip::Move(_) | Grip::Plane(_)) {
+                return false;
+            }
+            match document.copy_to_drag(index) {
+                Ok(copy) => index = copy,
+                Err(error) => {
+                    document.cancel_edit(before);
+                    self.push_console(error, true);
+                    return true;
+                }
+            }
+        }
+        let node = &document.entities[index];
         reference: Option<(&str, &str)>,
         at: Option<Vec3>,
     ) {
@@ -940,6 +958,9 @@ impl EngineWorkspaceView {
             }
             (Some(kind), None) => kind.trim_end_matches("3D").to_owned(),
             (None, None) => "Entity".to_owned(),
+        if copy {
+            self.select(Some(index));
+        }
         };
         let name = document.free_name(parent, &name);
         let result = document.create_3d(parent, &name, kind.map(|kind| (kind, "")), place, reference);
@@ -963,9 +984,8 @@ impl EngineWorkspaceView {
                 let grabbed = bare
                     && free
                     && p.button == MouseButton::Left
-                    && !event.modifiers.alt
                     && !self.space
-                    && self.grab_3d(p.position, area);
+                    && self.grab_3d(p.position, area, event.modifiers.alt);
                 let hand = self.space || tool == super::Tool::Hand;
                 let Some(view) = self.view3d.get_mut() else { return false };
                 let hold = match p.button {
@@ -1221,6 +1241,35 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn a_drag_with_alt_leaves_the_original() {
+        let mut view = view();
+        let area = view.layout(BOUNDS).view;
+        view.select(Some(0));
+        view.viewport.tool = Tool::Move;
+        let (before, count) = (view.document.as_ref().unwrap().source.clone(), view.document.as_ref().unwrap().entities.len());
+        let handle = {
+            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
+            area.min() + eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size()).unwrap()
+        };
+        let to = {
+            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
+            area.min() + eye.on_screen(Vec3::new(2.8, 0.0, -5.0), area.size()).unwrap()
+        };
+        assert!(view.grab_3d(handle, area, true));
+        view.pull_3d(to, area, false, false);
+        view.release_3d(true);
+        let copy = view.selected().unwrap();
+        let document = view.document.as_mut().unwrap();
+        assert_eq!(document.entities.len(), count + 1);
+        assert_ne!(copy, 0);
+        let place = |index: usize| document.entities[index].place(&document.source).position;
+        assert!(place(0).distance(Vec3::new(0.0, 0.0, -5.0)) < 1e-3, "{}", place(0));
+        assert!(place(copy).distance(Vec3::new(2.0, 0.0, -5.0)) < 1e-3, "{}", place(copy));
+        document.undo();
+        assert_eq!(document.source, before);
+    }
+
     fn idle_viewport_requests_no_frames() {
         let mut view = view();
         let middle = view.layout(BOUNDS).view.center();
