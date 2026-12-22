@@ -178,6 +178,8 @@ struct Dropped {
 }
 
 const BLOCK: &str = "PrototypeBlock3D";
+/// The entry of the menu for new entities that makes a player.
+const PLAYER: &str = "Player with its own script";
 
 /// What a document was seen as when another one took its place.
 struct Kept {
@@ -760,11 +762,16 @@ impl EngineWorkspaceView {
         }
         let shapes = blockout::SHAPES.iter().map(|(name, ..)| format!("Block: {name}"));
         let seeds = blockout::SEEDS.iter().map(|seed| format!("Blockout: {}", seed.name));
-        shapes.chain(seeds).map(|name| (name.clone(), Hit::Create(Some(name)))).collect()
+        let all = shapes.chain(seeds).chain([PLAYER.to_owned()]);
+        all.map(|name| (name.clone(), Hit::Create(Some(name)))).collect()
     }
 
     /// Makes what an entry of [`block_menu`](Self::block_menu) stands for. `false` when it is none.
     pub(super) fn create_blocks(&mut self, entry: &str) -> bool {
+        if entry == PLAYER {
+            self.add_character();
+            return true;
+        }
         let Some((what, name)) = entry.split_once(": ") else { return false };
         let place = self.view3d.get_mut().as_ref().map_or(Vec3::ZERO, |view| view.free_place());
         let Some(document) = &mut self.document else { return false };
@@ -788,6 +795,47 @@ impl EngineWorkspaceView {
             self.select(added);
         }
         true
+    }
+
+    /// Copies the default character into the project and puts it into the open 3D scene, or into a new one.
+    pub(crate) fn add_character(&mut self) {
+        if self.running {
+            self.push_console("Stop the preview before adding a player.".into(), true);
+            return;
+        }
+        let Some(root) = self.project.clone().or_else(|| self.root.clone()) else {
+            self.push_console("Open a project first".into(), true);
+            return;
+        };
+        let made = match super::character::duplicate(&root) {
+            Ok(made) => made,
+            Err(error) => return self.push_console(error, true),
+        };
+        let mut at = None;
+        if !self.is_3d() {
+            self.create_document(false, true);
+            if !self.is_3d() {
+                return;
+            }
+            self.create_blocks("Blockout: Courtyard");
+            at = Some(Vec3::new(0.0, 0.05, 5.0));
+        }
+        self.refresh_files();
+        // The player brings a camera, and the first active one of a scene counts.
+        if let Some(document) = &mut self.document {
+            for index in 0..document.entities.len() {
+                let camera = document.entities[index].components.iter().position(|part| part.kind == "Camera3D");
+                if let Some(camera) = camera {
+                    let _ = document.write_field(index, Some(camera), "active", "false".into());
+                }
+            }
+        }
+        self.files_to_open.push((made.script, None));
+        let area = self.view_area.get();
+        match at {
+            None if self.view3d.get_mut().is_some() => self.drop_3d(made.prefab, area.center(), area),
+            _ => self.spawn_3d(&made.prefab, None, Some(at.unwrap_or(Vec3::Y * 0.05))),
+        }
     }
 
     /// Something from the assets was let go over the picture. It lands on the surface there.
@@ -1162,7 +1210,7 @@ mod tests {
     #[test]
     fn every_starting_point_can_be_read() {
         let mut view = view();
-        for (name, _) in view.block_menu() {
+        for (name, _) in view.block_menu().into_iter().filter(|(name, _)| name != PLAYER) {
             assert!(view.create_blocks(&name), "{name}");
         }
         let document = view.document.as_ref().unwrap();

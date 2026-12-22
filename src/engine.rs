@@ -6,6 +6,7 @@ mod camera3d;
 mod color_popover;
 mod document;
 mod blockout;
+mod character;
 mod gizmos;
 mod gizmos3d;
 mod models;

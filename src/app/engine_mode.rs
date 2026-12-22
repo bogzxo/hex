@@ -314,6 +314,11 @@ impl super::HexApp {
             ),
             command("engine.edit_curve", "Engine: Edit Curve (F9)", ""),
             command(
+                "engine.duplicate_character",
+                "Engine: Add a 3D Player with Its Own Script",
+                "",
+            ),
+            command(
                 "sample.open_super_solstice",
                 "Sample: Open Super Solstice (2D Side-Scroller)",
                 "",
@@ -867,6 +872,17 @@ impl super::HexApp {
                     } else {
                         view.history(id == "engine.redo_document");
                     }
+                    self.ui.request_redraw();
+                }
+            }
+            "engine.duplicate_character" => {
+                self.engine_enter();
+                if let Some(view) = self
+                    .engine_state
+                    .widget
+                    .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+                {
+                    view.add_character();
                     self.ui.request_redraw();
                 }
             }
