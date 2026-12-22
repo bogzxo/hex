@@ -224,6 +224,8 @@ impl super::HexApp {
         if !self.confirm_merge_choices_loss(false) {
             return false;
         }
+        // The panels of the side bar are built when first shown, and it may never have been.
+        self.ensure_sidebar_page_mounted(SidebarView::Explorer);
         let exp_id = self.explorer_panel;
         let open_res = self.with_sidebar_ui(|pane_ui| {
             let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
@@ -426,6 +428,7 @@ impl super::HexApp {
     /// Adds a folder to the workspace (the Explorer says why when it cannot) and lets Tools,
     /// Source Control, the terminal and the title follow through the `WorkspaceSwitched` event.
     pub(super) fn workspace_add_folder(&mut self, folder: PathBuf) -> bool {
+        self.ensure_sidebar_page_mounted(SidebarView::Explorer);
         let exp_id = self.explorer_panel;
         let added = self
             .with_sidebar_ui(|pane_ui| {

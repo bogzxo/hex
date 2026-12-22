@@ -238,13 +238,25 @@ impl HexApp {
         {
             self.guidance_reveal(Feature::TimeRibbon);
         }
-        if !self.guidance_is_visible(Feature::Outline)
-            && self
-                .read_active_editor(|_, widget| widget.document().lines().len())
-                .is_some_and(|lines| lines > LONG_FILE_LINES)
+        // Someone who switched the minimap off has met it.
+        if !self.settings.borrow().minimap {
+            self.guidance_reveal(Feature::Minimap);
+        }
+        const OF_A_LONG_FILE: [Feature; 3] =
+            [Feature::Outline, Feature::Minimap, Feature::Breadcrumbs];
+        if OF_A_LONG_FILE
+            .iter()
+            .any(|&feature| !self.guidance_is_visible(feature))
         {
-            self.guidance_reveal(Feature::Outline);
+            let long = self
+                .read_active_editor(|_, widget| widget.document().lines().len())
+                .is_some_and(|lines| lines > LONG_FILE_LINES);
             self.mount_active_editor();
+            if long {
+                for feature in OF_A_LONG_FILE {
+                    self.guidance_reveal(feature);
+                }
+            }
         }
     }
 
@@ -537,13 +549,17 @@ impl HexApp {
             }
         }
         let game = self.engine_child_id();
+        let (lsp, debug) = (&self.tools.lsp, &self.tools.debug);
         let changed = self.guidance.lightness.tick(dt, || {
-            game.map(|pid| Helper {
+            let helper = |name: &str, pid: u32| Helper {
                 pid,
-                name: "game".to_owned(),
-            })
-            .into_iter()
-            .collect()
+                name: name.to_owned(),
+            };
+            game.map(|pid| helper("game", pid))
+                .into_iter()
+                .chain(lsp.processes().map(|(name, pid)| helper(name, pid)))
+                .chain(debug.adapter_process().map(|pid| helper("debugger", pid)))
+                .collect()
         });
         if changed {
             self.guidance_fill_card();
@@ -609,33 +625,48 @@ impl HexApp {
         start: usize,
         end: usize,
     ) -> String {
-        let found = self
-            .guidance
-            .problems
-            .iter()
-            .zip(&self.guidance.explanations)
-            .find(|(item, explanation)| {
-                explanation.is_some()
-                    && item.line == line
-                    && item.column + 1 >= start
-                    && item.column <= end
-                    && crate::tools::debug::same_debug_source(&item.path, path)
-            });
-        let Some((item, Some(explanation))) = found else {
+        let Some((item, explanation)) = self.guidance_hover_problem(path, line, start, end) else {
             return String::new();
         };
-        let mut text = if self.guidance.prefs.raw_first {
+        if self.guidance.prefs.raw_first {
             format!("{}\n\n{}", item.message, explanation.plain)
         } else {
             format!("{}\n\n{}", explanation.plain, item.message)
-        };
-        if let Some(fix) = &explanation.fix {
-            text.push_str(&format!(
-                "\n\nFix it: {} (command \"Errors: Fix It\")",
-                fix.label
-            ));
         }
-        text
+    }
+
+    /// The button the hover over a problem offers, when its explanation has a sure fix: what it
+    /// does and the problem it does it to.
+    pub(super) fn guidance_hover_fix(
+        &self,
+        path: &Path,
+        line: usize,
+        start: usize,
+        end: usize,
+    ) -> Option<(String, DiagnosticItem)> {
+        let (item, explanation) = self.guidance_hover_problem(path, line, start, end)?;
+        let fix = explanation.fix.as_ref()?;
+        Some((format!("Fix it: {}", fix.label), item.clone()))
+    }
+
+    fn guidance_hover_problem(
+        &self,
+        path: &Path,
+        line: usize,
+        start: usize,
+        end: usize,
+    ) -> Option<(&DiagnosticItem, &Explanation)> {
+        self.guidance
+            .problems
+            .iter()
+            .zip(&self.guidance.explanations)
+            .filter_map(|(item, explanation)| Some((item, explanation.as_ref()?)))
+            .find(|(item, _)| {
+                item.line == line
+                    && item.column + 1 >= start
+                    && item.column <= end
+                    && crate::tools::debug::same_debug_source(&item.path, path)
+            })
     }
 
     /// Opens the file of `item` and applies the fix its explanation offers, as one undoable edit.

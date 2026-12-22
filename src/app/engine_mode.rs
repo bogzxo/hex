@@ -20,10 +20,17 @@ use super::windows::{Mounted, mount_window};
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::editor::TabId;
 use crate::engine::publish::{self, PublishDialog};
+use crate::engine::runtime::Picked;
 use crate::engine::side_preview::{self, SidePreview};
-use crate::engine::{EngineWorkspaceView, runtime::Runtime};
+use crate::engine::{EngineWorkspaceView, movement_override, runtime::Runtime};
+
+/// The most often a dragged number is replayed.
+const OVERRIDE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+use crate::engine::runtime::Ribbon;
 use crate::tools::output::{OutputChannelId, OutputStream};
+use crate::tools::ribbon::MarkKind;
 use horizon::bridge::{BridgeControlAction, BridgeMessage};
+use horizon::ui::platform::{PlatformDialogs, SaveChoice};
 
 const ENGINE_CARD_MARGIN: f32 = 8.0;
 /// The largest the live picture beside a scene's text gets.
@@ -49,6 +56,8 @@ pub(super) struct EngineState {
     pending_shortcut: Option<&'static str>,
     /// The Publish Game dialog, once it has been opened.
     publish: Option<Mounted>,
+    /// When a replay with a dragged number was last asked for.
+    override_asked: Option<Instant>,
     /// The scene or prefab Dawn has on show and the 0-based line its caret is on: the Engine
     /// workspace opens that document and selects the entity there.
     dawn_focus: Option<(PathBuf, usize)>,
@@ -126,6 +135,18 @@ fn runner_for(root: &Path) -> Option<Runner> {
 }
 
 /// Whether `path` is a scene or a prefab document. Asked every frame, so it does not allocate.
+/// The name a game gives the script at `path` below `root`, with forward slashes. Documents such
+/// as scenes and prefabs are `.hor` files too but are not scripts.
+fn script_name(root: &Path, path: &Path) -> Option<String> {
+    let name = path.strip_prefix(root).ok()?.to_str()?.replace('\\', "/");
+    let file = name.rsplit('/').next()?;
+    let document = matches!(file, "project.hor" | "project.lock.hor" | "settings.hor")
+        || [".scene.hor", ".prefab.hor", ".layout.hor"]
+            .iter()
+            .any(|suffix| file.ends_with(suffix));
+    (file.ends_with(".hor") && !document).then_some(name)
+}
+
 fn is_entity_document(path: &Path) -> bool {
     let Some(name) = path.file_name().map(|name| name.as_encoded_bytes()) else {
         return false;
@@ -171,9 +192,9 @@ fn position(text: &str, byte: usize) -> TextPosition {
 
 /// Resolves a writable per-user clone of a bundled sample and copies it when missing.
 fn writable_sample_dir(slug: &str, src: &Path) -> std::io::Result<PathBuf> {
-    let base = crate::modules::modules_root_dir()
-        .and_then(|p| p.parent().map(Path::to_path_buf))
-        .unwrap_or_else(|| std::env::temp_dir().join("HexRust"));
+    // Beside the rest of what this Hex keeps, so a run with its own data folder stays in it.
+    let base =
+        super::session::rust_hex_data_dir().unwrap_or_else(|| std::env::temp_dir().join("HexRust"));
     let dst = base.join("sample_workspaces").join(slug);
     if !dst.join("project.hor").is_file() {
         copy_dir_recursive(src, &dst)?;
@@ -400,6 +421,14 @@ impl super::HexApp {
                     self.engine_rewind(tick);
                 }
             }
+            other if other.starts_with("engine:pick:") => {
+                let mut parts = other["engine:pick:".len()..]
+                    .split(':')
+                    .filter_map(|part| part.parse::<f32>().ok());
+                if let (Some(x), Some(y)) = (parts.next(), parts.next()) {
+                    self.engine_pick(glam::vec2(x, y));
+                }
+            }
             "engine:shortcut-save" => {
                 self.engine_state.pending_shortcut = Some("engine.save_document")
             }
@@ -430,6 +459,51 @@ impl super::HexApp {
             .child
             .as_ref()
             .map(std::process::Child::id)
+    }
+
+    /// Puts the game's key presses and pinned values on the history ribbon. A debug session has
+    /// its own, so the game's are left out while one runs.
+    fn engine_take_ribbon(&mut self, ribbon: Ribbon) {
+        if self.tools.debug.is_debugging() {
+            return;
+        }
+        for tick in ribbon.pressed {
+            self.tools.debug.ribbon_mut().push(MarkKind::Key, tick);
+        }
+        self.tools.debug.pins_mut().record(ribbon.tick, |name| {
+            ribbon
+                .values
+                .iter()
+                .find(|(pinned, _)| pinned == name)
+                .map(|(_, value)| value.as_str())
+        });
+    }
+
+    /// Scenes and prefabs changed in the Engine workspace are asked about as files are. Returns
+    /// whether the window may close.
+    pub(super) fn confirm_engine_documents_for_exit(&mut self) -> bool {
+        let Some(view) = self
+            .engine_state
+            .widget
+            .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+        else {
+            return true;
+        };
+        let names = view.unsaved_documents();
+        if names.is_empty() {
+            return true;
+        }
+        let question = format!("Save changes to {} before closing?", names.join(", "));
+        match PlatformDialogs::ask_save_changes("Unsaved Changes", &question) {
+            SaveChoice::Save => {}
+            SaveChoice::Discard => return true,
+            SaveChoice::Cancel => return false,
+        }
+        let saved = view.save_unsaved_documents();
+        if let Err(error) = &saved {
+            self.set_status(format!("Could not save before closing: {error}"), true);
+        }
+        saved.is_ok()
     }
 
     /// The running game's `(oldest, newest, current)` tick, when it records its history.
@@ -794,7 +868,9 @@ impl super::HexApp {
             }
         };
         let scene = dir.join(sample.entry_scene);
-        let _ = self.workspace_open_path(dir.clone());
+        if !self.workspace_open_path(dir.clone()) {
+            return;
+        }
         self.engine_state.scanned_root = None;
         self.engine_enter();
         if scene.is_file()
@@ -984,6 +1060,57 @@ impl super::HexApp {
         self.window_show(window);
     }
 
+    /// What the running game calls the script at `path`: its path below the game's folder.
+    /// `None` when no game is connected or the file is not one of its scripts.
+    pub(super) fn engine_script_name(&self, path: &Path) -> Option<String> {
+        if !self
+            .engine_state
+            .runtime
+            .as_ref()
+            .is_some_and(Runtime::connected)
+        {
+            return None;
+        }
+        script_name(&self.engine_root()?, path)
+    }
+
+    /// Hot reloads one script of the running game from `text`. With `replay`, the path the
+    /// followed entity would have taken with the new code is asked for first.
+    pub(super) fn engine_reload_script(&mut self, name: &str, text: &str, replay: bool) {
+        let place = replay
+            .then(|| {
+                self.engine_state
+                    .widget
+                    .and_then(|id| self.ui.get::<EngineWorkspaceView>(id))
+                    .and_then(EngineWorkspaceView::followed_place)
+            })
+            .flatten();
+        if let Some(runtime) = &mut self.engine_state.runtime {
+            if let Some(place) = place {
+                runtime.preview_replay(&place, Some((name, text)), &[]);
+            }
+            runtime.reload_script(name, text);
+        }
+    }
+
+    /// Asks the running game what is at `world`; without a game to answer, the view goes by the
+    /// scene's text.
+    fn engine_pick(&mut self, world: glam::Vec2) {
+        let asked = self
+            .engine_state
+            .runtime
+            .as_mut()
+            .is_some_and(|runtime| runtime.pick_at(world));
+        if !asked
+            && let Some(view) = self
+                .engine_state
+                .widget
+                .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+        {
+            view.picked(Picked::default());
+        }
+    }
+
     fn engine_root(&self) -> Option<PathBuf> {
         self.primary_root()
     }
@@ -1099,6 +1226,10 @@ impl super::HexApp {
                 self.engine_state.runtime = runtime;
                 // The counts of the run before are not this game's
                 self.tools_take_game_heat(Vec::new());
+                if !self.tools.debug.is_debugging() {
+                    self.tools.debug.ribbon_mut().clear();
+                    self.tools.debug.pins_mut().clear_history();
+                }
                 self.engine_state.lines = Some(rx);
                 self.engine_state.paused = false;
                 self.engine_clear_pause_file();
@@ -1279,7 +1410,14 @@ impl super::HexApp {
                 self.queue.push(AppAction::RunCommand(command.into()));
             }
         }
-        let sample = self.engine_state.runtime.as_mut().map(Runtime::poll);
+        if let Some(runtime) = &mut self.engine_state.runtime {
+            let pins = self.tools.debug.pins().rows();
+            runtime.set_pinned(pins.iter().map(|pin| pin.name()));
+        }
+        let mut sample = self.engine_state.runtime.as_mut().map(Runtime::poll);
+        if let Some(ribbon) = sample.as_mut().and_then(|sample| sample.ribbon.take()) {
+            self.engine_take_ribbon(ribbon);
+        }
         // The editor's gutter and the Engine view both show how hot the lines are.
         if let Some(heat) = sample.as_ref().and_then(|sample| sample.heat.clone()) {
             self.tools_take_game_heat(heat);
@@ -1342,8 +1480,19 @@ impl super::HexApp {
             if let Some(runtime) = &mut self.engine_state.runtime
                 && runtime.connected()
             {
-                for edit in view.live_edits() {
-                    runtime.send(&edit);
+                let edits = view.live_edits();
+                for edit in &edits {
+                    runtime.send(edit);
+                }
+                // While a movement number is dragged, the game is asked where it would lead.
+                if self
+                    .engine_state
+                    .override_asked
+                    .is_none_or(|at| at.elapsed() >= OVERRIDE_EVERY)
+                    && let Some((entity, component, field, value)) = movement_override(&edits)
+                {
+                    self.engine_state.override_asked = Some(Instant::now());
+                    runtime.preview_replay(&entity, None, &[(component, field, value)]);
                 }
             }
             if wrote || refreshed {
@@ -1380,5 +1529,26 @@ impl super::HexApp {
             self.engine_sync_view();
             self.set_status(format!("The game ended ({status})"), !status.success());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::script_name;
+
+    #[test]
+    fn only_scripts_below_the_game_folder_are_reloaded() {
+        let root = Path::new("game");
+        let name = |file: &str| script_name(root, &root.join(file));
+        assert_eq!(
+            name("scripts/player.hor").as_deref(),
+            Some("scripts/player.hor")
+        );
+        assert_eq!(name("scenes/level.scene.hor"), None);
+        assert_eq!(name("project.hor"), None);
+        assert_eq!(name("assets/hero.png"), None);
+        assert_eq!(script_name(root, Path::new("other/player.hor")), None);
     }
 }

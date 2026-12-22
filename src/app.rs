@@ -21,7 +21,7 @@ mod hidl_build;
 mod hidl_project;
 mod intelligence;
 mod lightness;
-mod windows;
+mod live_edit;
 mod multibuffer;
 mod navigation;
 mod notebooks;
@@ -30,6 +30,7 @@ mod preferences;
 mod previews;
 mod readiness;
 mod reveal;
+mod rooms;
 mod session;
 mod shell;
 pub mod single_instance;
@@ -39,6 +40,9 @@ mod testing;
 mod tools;
 mod vcs;
 mod vscode_import;
+mod windows;
+#[cfg(test)]
+mod wiring_tests;
 mod workspace;
 
 use std::cell::RefCell;
@@ -55,7 +59,7 @@ use horizon::ui::editor::CodeEditor;
 use horizon::ui::file_browser::FileDialogRequest;
 use horizon::ui::lists::TabStripView;
 use horizon::ui::panels::{Panel, StatusBar, TitleBar, window_action};
-use horizon::ui::platform::{ConfirmAlertRequest, PlatformAppearance, PlatformDialogs};
+use horizon::ui::platform::{ConfirmAlertRequest, PlatformAppearance, PlatformDialogs, SaveChoice};
 use horizon::ui::{Action, Ui, WidgetId};
 use horizon_graphics::Font;
 use horizon_input::{InputState, Modifiers};
@@ -269,6 +273,8 @@ pub struct HexApp {
     chrome: chrome::ChromeState,
     /// The readiness line, tools that appear on first use, the lightness card and explanations.
     guidance: guidance::GuidanceState,
+    live_edit_state: live_edit::LiveEditState,
+    rooms_state: rooms::RoomsState,
 }
 
 impl HexApp {
@@ -438,6 +444,8 @@ impl HexApp {
 
             chrome: chrome::ChromeState::default(),
             guidance: guidance::GuidanceState::default(),
+            live_edit_state: live_edit::LiveEditState::default(),
+            rooms_state: rooms::RoomsState::default(),
         }
     }
 
@@ -659,6 +667,8 @@ impl HexApp {
                 if let Some(slot) = center_ui.get_mut::<CodeEditor>(slot_id) {
                     if self.editor.swap_tab_widget(tab_id, slot) {
                         slot.set_wrap_width_hint(None);
+                        // A press on a colour swatch opens the picker.
+                        slot.set_swatch_presses(true);
                         self.mounted_tab = Some(tab_id);
                         // A different tab's widget is now in the slot: its breakpoint marks and
                         // debug execution line must be re-synced by the tools host.
@@ -1508,13 +1518,11 @@ impl HexApp {
             "Close Unsaved File"
         };
         let list = prompt.names.join(", ");
-        let req =
-            ConfirmAlertRequest::new(title, format!("Save changes to {list} before closing?"))
-                .with_labels("Save", "Don't Save");
-        let choice = if PlatformDialogs::confirm_alert(&req) {
-            ClosePromptChoice::Save
-        } else {
-            ClosePromptChoice::DontSave
+        let question = format!("Save changes to {list} before closing?");
+        let choice = match PlatformDialogs::ask_save_changes(title, &question) {
+            SaveChoice::Save => ClosePromptChoice::Save,
+            SaveChoice::Discard => ClosePromptChoice::DontSave,
+            SaveChoice::Cancel => ClosePromptChoice::Cancel,
         };
         match self.with_editor(|ed| ed.resolve_close_prompt(choice)) {
             Ok(closed) => closed,
@@ -1703,7 +1711,7 @@ impl HexApp {
             .map(|t| (t.path().map(Path::to_path_buf), t.name().to_owned()))
             .collect();
         self.session_shutdown();
-        if !self.confirm_close_all_for_exit() {
+        if !self.confirm_close_all_for_exit() || !self.confirm_engine_documents_for_exit() {
             self.session_state.shutting_down = false;
             return false;
         }
@@ -2936,6 +2944,9 @@ impl HexApp {
             }
 
             // The Hex mark and the card it opens
+            if self.live_edit_handle_ui_action(widget, &action) {
+                continue;
+            }
             if self.guidance_handle_ui_action(widget, &action) {
                 continue;
             }
@@ -3266,6 +3277,7 @@ impl Scene for HexApp {
         }
         c.update_ui(&mut self.ui, dt);
         self.drain_ui_actions(c);
+        self.live_edit_frame(c.input);
         if c.input.scroll.y != 0.0 {
             self.preferences_take_wheel_zoom();
         }

@@ -8,12 +8,14 @@ use std::fmt::Write;
 use std::path::PathBuf;
 
 use glam::{Affine2, Vec2};
+use horizon::bridge::BridgeMessage;
 use horizon_core::Rect;
 use horizon_ui::{Action, EventCtx, LineHeat, Paint};
 use serde_json::Value;
 
 use super::document::{Document, field_value, unquote};
-use super::runtime::History;
+use super::pipeline;
+use super::runtime::{History, Picked};
 use super::trails::{ARC, Pose, Trails, Tunables};
 use super::{Drag, EngineWorkspaceView, Hit, Region, label, prefabs};
 
@@ -48,6 +50,8 @@ pub(super) struct LivePoses {
     ids: HashMap<u64, Option<usize>>,
     /// The text the ids were told against.
     revision: u64,
+    /// Where the game says each of its ids stands in the scene, `None` for one it made itself.
+    places: HashMap<u64, Option<String>>,
     /// The local transforms of the entities that differ from the document.
     pub local: HashMap<usize, Affine2>,
 }
@@ -55,7 +59,20 @@ pub(super) struct LivePoses {
 impl LivePoses {
     pub fn clear(&mut self) {
         self.ids.clear();
+        self.places.clear();
         self.local.clear();
+    }
+
+    /// Takes the game's own list of which entity of the scene each id is.
+    pub fn set_places(&mut self, places: Vec<(u64, Option<String>)>) {
+        let changed = places.len() != self.places.len()
+            || places
+                .iter()
+                .any(|(id, place)| self.places.get(id) != Some(place));
+        if changed {
+            self.places = places.into_iter().collect();
+            self.ids.clear();
+        }
     }
 
     /// Takes a list of runtime changes.
@@ -108,6 +125,12 @@ impl LivePoses {
         name: Option<&str>,
         pose: &LivePose,
     ) -> Option<usize> {
+        // The game's word comes first; the guesses below serve a game that gives none.
+        if let Some(place) = self.places.get(&id) {
+            let place = place.as_deref()?;
+            return (0..doc.entities.len())
+                .find(|&entity| pipeline::path(doc, entity).join("/") == place);
+        }
         let free = |entity: usize| !self.ids.values().any(|taken| *taken == Some(entity));
         if let Some(name) = name
             && let Some(found) = (0..doc.entities.len())
@@ -293,7 +316,9 @@ impl EngineWorkspaceView {
         let view = self.view_area.get();
         (self.eject && self.running && view.width > 1.0).then(|| {
             let center = self.viewport.to_world(view, view.center());
-            (center.to_array(), self.viewport.zoom)
+            // The view's zoom is pixels per unit; a game camera's is how much of its view it
+            // shows, smaller being closer.
+            (center.to_array(), self.viewport.zoom.recip())
         })
     }
 
@@ -508,8 +533,27 @@ impl EngineWorkspaceView {
         Some((path, place))
     }
 
-    /// `Alt` and a click: selects the entity and opens the line that moves it.
+    /// `Alt` and a click: selects the entity and opens the line that moves it. A running game is
+    /// asked which line last did; see [`Self::picked`].
     pub(super) fn jump_to_code(&mut self, point: Vec2, view: Rect, ctx: &mut EventCtx) {
+        if self.running {
+            let world = self.viewport.to_world(view, point);
+            self.pending_pick = Some((view, point));
+            if !self.paused {
+                self.paused = true;
+                ctx.emit(Action::Custom("engine:pause".into()));
+            }
+            ctx.emit(Action::Custom(format!(
+                "engine:pick:{}:{}",
+                world.x, world.y
+            )));
+            return;
+        }
+        self.jump_to_scene_entity(point, view, ctx);
+    }
+
+    /// The same for the scene as written, with no game to ask.
+    fn jump_to_scene_entity(&mut self, point: Vec2, view: Rect, ctx: &mut EventCtx) {
         let Some(doc) = &self.document else {
             return;
         };
@@ -521,20 +565,76 @@ impl EngineWorkspaceView {
         };
         self.select(Some(id));
         self.reveal(id);
-        if self.running && !self.paused {
-            self.paused = true;
-            ctx.emit(Action::Custom("engine:pause".into()));
+        if self.open_movement_of(id) {
+            // The host drains what is to be opened on its next frame.
+            ctx.emit(Action::Custom("engine:jump".into()));
         }
+    }
+
+    fn open_movement_of(&mut self, id: usize) -> bool {
         match self.movement_source(id) {
             Some((path, place)) => {
                 self.files_to_open.push((path, Some(place)));
-                // The host drains what is to be opened on its next frame.
-                ctx.emit(Action::Custom("engine:jump".into()));
+                true
             }
-            None => self.push_console(
-                "No script of this entity was found in the workspace.".into(),
-                false,
-            ),
+            None => {
+                self.push_console(
+                    "No script of this entity was found in the workspace.".into(),
+                    false,
+                );
+                false
+            }
+        }
+    }
+
+    /// The game's answer to an `Alt` click: the line that last moved what is there. The guess from
+    /// the scripts' text serves when the game knows of no line, or did not answer.
+    pub(crate) fn picked(&mut self, picked: Picked) {
+        let Some((view, point)) = self.pending_pick.take() else {
+            return;
+        };
+        let Some(doc) = &self.document else {
+            return;
+        };
+        let known = picked.scene_path.as_deref().and_then(|place| {
+            (0..doc.entities.len()).find(|&entity| pipeline::path(doc, entity).join("/") == place)
+        });
+        let id = known.or_else(|| {
+            self.viewport
+                .pick_live(view, doc, point, self.live_transforms())
+        });
+        if let Some(id) = id {
+            self.select(Some(id));
+            self.reveal(id);
+        }
+        match (picked.writer, self.project.as_deref(), id) {
+            (Some((script, line)), Some(root), _) => {
+                let place = Some((line.saturating_sub(1), 0));
+                self.files_to_open.push((root.join(script), place));
+            }
+            (_, _, Some(id)) => {
+                self.open_movement_of(id);
+            }
+            _ => {}
+        }
+    }
+
+    /// The followed entity, by the place in the scene the game knows it by.
+    pub(crate) fn followed_place(&self) -> Option<String> {
+        let id = self.followed()?;
+        let doc = self.document.as_ref()?;
+        Some(pipeline::path(doc, id).join("/"))
+    }
+
+    /// The path a replay of the recorded inputs takes takes the place of the run before.
+    pub(crate) fn show_replay(&mut self, poses: &[(u32, Vec2, f32)]) {
+        self.play.trails.ghost.clear();
+        for &(tick, position, rotation) in poses {
+            self.play.trails.ghost.push(Pose {
+                tick,
+                position,
+                rotation,
+            });
         }
     }
 
@@ -547,5 +647,55 @@ impl EngineWorkspaceView {
         let mut probe = Tunables::default();
         probe.take(&property.key, "1");
         probe != Tunables::default()
+    }
+}
+
+/// A number that shapes a jump among `edits`, as a replay takes it: the entity's place in the
+/// scene, the component, the field and the value.
+pub(crate) fn movement_override(edits: &[BridgeMessage]) -> Option<(String, &str, &str, f64)> {
+    edits.iter().find_map(|edit| {
+        let BridgeMessage::SetComponent {
+            entity,
+            component,
+            fields,
+        } = edit
+        else {
+            return None;
+        };
+        fields.lines().find_map(|line| {
+            let (field, value) = line.split_once(':')?;
+            let mut probe = Tunables::default();
+            probe.take(field, value);
+            (probe != Tunables::default()).then_some(())?;
+            let value = value.trim().parse().ok()?;
+            Some((entity.join("/"), component.as_str(), field.trim(), value))
+        })
+    })
+}
+
+#[cfg(test)]
+mod override_tests {
+    use super::{BridgeMessage, movement_override};
+
+    #[test]
+    fn a_dragged_jump_number_becomes_a_replay_override() {
+        let edit = |fields: &str| BridgeMessage::SetComponent {
+            entity: vec!["Level".into(), "Hero".into()],
+            component: "controller".into(),
+            fields: fields.into(),
+        };
+        let edits = [edit("colour: red"), edit("jump_speed: 420")];
+        let found =
+            movement_override(&edits).map(|(a, b, c, d)| (a, b.to_owned(), c.to_owned(), d));
+        assert_eq!(
+            found,
+            Some((
+                "Level/Hero".to_owned(),
+                "controller".to_owned(),
+                "jump_speed".to_owned(),
+                420.0
+            ))
+        );
+        assert!(movement_override(&[edit("colour: red")]).is_none());
     }
 }

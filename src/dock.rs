@@ -2331,8 +2331,10 @@ impl Dock {
     /// center tab strip, and embedded center document slot.
     #[must_use]
     pub fn build_workbench_host(&self) -> DockWorkbenchHost {
-        let dock_host = self.build_host();
+        let mut dock_host = self.build_host();
         let center_tabs = self.build_tab_strip_view(self.active_pane_id());
+        // Panes without the keyboard step back, so the one being worked in leads.
+        dock_host.set_quiet_neighbours(true);
         let mut wb = DockWorkbenchHost::new(dock_host, center_tabs);
         wb.dock_layout_revision = Some((self.layout_revision, self.bottom_maximized));
         wb

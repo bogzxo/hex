@@ -8,6 +8,7 @@ mod gizmos;
 mod inspector;
 mod pipeline;
 mod play;
+pub(crate) use play::movement_override;
 mod prefabs;
 pub(crate) mod publish;
 pub(crate) mod runtime;
@@ -458,6 +459,8 @@ pub(crate) struct EngineWorkspaceView {
     popover: Option<Popover>,
     /// What a dragged asset would look like, for as long as it is dragged over.
     ghost: Option<Ghost>,
+    /// Where an `Alt` click waits for the running game's answer.
+    pending_pick: Option<(Rect, Vec2)>,
     play: PlayState,
     /// Where the view and the tree were last painted.
     view_area: Cell<Rect>,
@@ -505,6 +508,7 @@ impl EngineWorkspaceView {
             located: RefCell::new(HashMap::new()),
             popover: None,
             ghost: None,
+            pending_pick: None,
             play: PlayState::default(),
             view_area: Cell::new(Rect::ZERO),
             tree_area: Cell::new(Rect::ZERO),
@@ -677,6 +681,15 @@ impl EngineWorkspaceView {
         if let Some(history) = sample.history {
             self.play.set_history(history);
         }
+        if let Some(places) = sample.entities {
+            self.play.live.set_places(places);
+        }
+        if let Some(replay) = &sample.replay {
+            self.show_replay(replay);
+        }
+        if let Some(picked) = sample.picked {
+            self.picked(picked);
+        }
         if let Some(changes) = &sample.changes {
             self.take_changes(changes);
         }
@@ -830,6 +843,35 @@ impl EngineWorkspaceView {
         {
             self.selected = None;
         }
+    }
+
+    /// The scenes and prefabs with changes that are not on disk. A preview's own changes count
+    /// only when they are being kept.
+    pub(crate) fn unsaved_documents(&self) -> Vec<String> {
+        let current = if self.running && !self.play_keep {
+            self.play_document.as_ref()
+        } else {
+            self.document.as_ref()
+        };
+        current
+            .into_iter()
+            .chain(self.open_documents.values())
+            .filter(|document| document.dirty())
+            .filter_map(|document| Some(document.path.file_name()?.to_string_lossy().into_owned()))
+            .collect()
+    }
+
+    /// Writes every document [`unsaved_documents`](Self::unsaved_documents) names.
+    pub(crate) fn save_unsaved_documents(&mut self) -> Result<(), String> {
+        let current = if self.running && !self.play_keep {
+            self.play_document.as_mut()
+        } else {
+            self.document.as_mut()
+        };
+        current
+            .into_iter()
+            .chain(self.open_documents.values_mut())
+            .try_for_each(Document::save)
     }
 
     pub(crate) fn save(&mut self) -> bool {

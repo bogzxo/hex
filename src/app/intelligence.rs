@@ -89,6 +89,7 @@ use horizon_tooling::{
 };
 
 use super::tools::{CodeActionsSession, CompletionSession, HoverSession};
+use crate::bridge::DiagnosticItem;
 use crate::editor::TabId;
 use crate::tools::Tools;
 use crate::tools::lifecycle::ServerSelection;
@@ -114,6 +115,8 @@ const EXTRAS_REST_MS: u64 = 600;
 /// The code action kind that applies every automatic HIDL fix in a file.
 const FIX_ALL_KIND: &str = "source.fixAll.hidl";
 
+/// How far outside the hover card the pointer may be and still keep it.
+const HOVER_REACH: f32 = 6.0;
 const PICKER_ROW_H: f32 = 28.0;
 const PICKER_MAX_ROWS: usize = 10;
 const RENAME_BODY: Vec2 = Vec2::new(340.0, 30.0);
@@ -133,6 +136,8 @@ pub(super) struct IntelligenceState {
     auto_completion: Option<RequestId>,
     hover_pending: Option<(RequestId, String, u64)>,
     hover_shown: Option<(TabId, u64, TextPosition)>,
+    /// The problem the button on the hover that is up would fix.
+    hover_fix: Option<DiagnosticItem>,
     signature_due: Option<Due>,
     signature_pending: Option<SignatureRequest>,
     signature_shown: Option<(TabId, usize)>,
@@ -319,6 +324,9 @@ impl super::HexApp {
             return;
         };
         let now = self.now_ms();
+        if self.intelligence_take_hover_fix() {
+            return;
+        }
 
         self.intelligence_follow_tab(&snap);
         self.intelligence_sync_completion(&snap);
@@ -562,6 +570,7 @@ impl super::HexApp {
         let span = (session.mark.at.line, start, start + word.len());
         let contents =
             self.intelligence_hover_contents(&snap.path, span, &word, &printable(&session.text));
+        let action = self.intelligence_hover_action(&snap.path, span);
         if contents.is_empty() {
             if self.intelligence_state.hover_shown.take().is_some() {
                 self.with_mounted_editor(|ed| ed.clear_hover());
@@ -573,17 +582,43 @@ impl super::HexApp {
             if ed
                 .services()
                 .hover()
-                .is_none_or(|hover| hover.contents != contents)
+                .is_none_or(|hover| hover.contents != contents || hover.action != action)
             {
                 ed.services_mut().set_hover(Some(HoverInfo {
                     range: None,
                     contents,
+                    action,
                 }));
             }
         });
         if shown.is_some() {
             self.intelligence_state.hover_shown = Some((snap.tab, snap.version, snap.caret));
         }
+    }
+
+    /// The label of the button the hover over `span` offers (empty for none), and remembers the
+    /// problem it fixes.
+    fn intelligence_hover_action(&mut self, path: &Path, span: (usize, usize, usize)) -> String {
+        let (line, start, end) = span;
+        let fix = self.guidance_hover_fix(path, line, start, end);
+        let (label, item) = fix.map_or_else(Default::default, |(label, item)| (label, Some(item)));
+        self.intelligence_state.hover_fix = item;
+        label
+    }
+
+    /// Applies the fix when the hover's button was pressed.
+    fn intelligence_take_hover_fix(&mut self) -> bool {
+        let pressed = self
+            .with_mounted_editor(|ed| ed.services_mut().take_hover_action())
+            .unwrap_or(false);
+        let Some(item) = pressed
+            .then(|| self.intelligence_state.hover_fix.take())
+            .flatten()
+        else {
+            return false;
+        };
+        self.guidance_fix(&item);
+        true
     }
 
     /// The text of the hover over `word`, which covers the byte columns `start` to `end` of
@@ -1503,6 +1538,7 @@ impl super::HexApp {
             self.set_status("Peek References: querying language server…", false);
         } else {
             self.tools_go_to_definition();
+            self.rooms_await_peek();
             self.set_status("Peek Definition: querying language server…", false);
         }
     }
@@ -1634,9 +1670,21 @@ impl super::HexApp {
             let still_over = !moved
                 || self
                     .with_mounted_editor(|ed| {
-                        ed.text_position_over(mouse)
-                            .and_then(|pos| ed.word_range_at(pos))
-                            == Some(range)
+                        // The pointer may also be on its way to the card's button.
+                        let on_card = ed.services().hover_card().is_some_and(|card| {
+                            Rect::new(
+                                card.x - HOVER_REACH,
+                                card.y - HOVER_REACH,
+                                card.width + 2.0 * HOVER_REACH,
+                                card.height + 2.0 * HOVER_REACH,
+                            )
+                            .contains(mouse)
+                        });
+                        on_card
+                            || ed
+                                .text_position_over(mouse)
+                                .and_then(|pos| ed.word_range_at(pos))
+                                == Some(range)
                     })
                     .unwrap_or(false);
             if here && still_over {
@@ -1717,6 +1765,7 @@ impl super::HexApp {
         let contents =
             self.intelligence_hover_contents(&snap.path, span, &target.word, &target.declaration);
         let (range, shown) = (target.range, target.shown);
+        let action = self.intelligence_hover_action(&snap.path, span);
         let visible = self
             .with_mounted_editor(|ed| {
                 if shown && ed.services().hover().is_none() {
@@ -1734,12 +1783,13 @@ impl super::HexApp {
                 if ed
                     .services()
                     .hover()
-                    .is_none_or(|hover| hover.contents != contents)
+                    .is_none_or(|hover| hover.contents != contents || hover.action != action)
                 {
                     ed.set_hover_at(
                         HoverInfo {
                             range: Some(range),
                             contents,
+                            action,
                         },
                         range.start,
                     );

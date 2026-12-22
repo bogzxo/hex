@@ -1,5 +1,6 @@
 //! The existing Horizon editor bridge, scoped to one preview process.
 
+use glam::Vec2;
 use std::collections::VecDeque;
 use std::io;
 use std::net::{Shutdown, TcpListener};
@@ -49,7 +50,53 @@ pub(crate) struct Sample {
     pub history: Option<History>,
     /// What differs now from when the preview was first seen, as the bridge lists it.
     pub changes: Option<Value>,
+    /// Which entity of the scene each id of the game is, `None` for one made while it ran.
+    pub entities: Option<Vec<(u64, Option<String>)>>,
+    /// The path a replay of the recorded inputs takes, oldest first, as tick, place and turn.
+    pub replay: Option<Vec<(u32, Vec2, f32)>>,
+    /// What the game found where it was asked to look.
+    pub picked: Option<Picked>,
+    pub ribbon: Option<Ribbon>,
 }
+
+/// An entity the game picked at a point.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Picked {
+    pub name: String,
+    pub scene_path: Option<String>,
+    /// The script and line, from one, that last moved it.
+    pub writer: Option<(String, usize)>,
+}
+
+/// What a time-travel message asked for, so that its answer is read as that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ask {
+    /// Asked on the game's own schedule: a failure is not worth telling.
+    Quiet,
+    /// Asked by the user.
+    User,
+    Entities,
+    Replay,
+    Pick,
+    Ribbon,
+}
+
+/// How often the key presses and pinned values are asked for while the game records.
+const RIBBON_EVERY: Duration = Duration::from_millis(250);
+
+/// What the running game says for the history ribbon.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Ribbon {
+    /// The tick the values are of.
+    pub tick: u64,
+    /// The ticks with a key press that were not told before.
+    pub pressed: Vec<u64>,
+    /// The pinned values, by the name they were pinned with.
+    pub values: Vec<(String, String)>,
+}
+
+/// How often the entities are matched to the scene again.
+const ENTITIES_EVERY: Duration = Duration::from_secs(2);
 
 /// How often the line heat is asked for while the game runs.
 const HEAT_EVERY: Duration = Duration::from_secs(1);
@@ -76,8 +123,15 @@ pub(crate) struct Runtime {
     history: Option<History>,
     /// The game is held by its time-travel ring, which its own resume has to let go.
     rewound: bool,
-    /// The time-travel messages not answered yet, oldest first: whether the user asked.
-    asked: VecDeque<bool>,
+    /// The time-travel messages not answered yet, oldest first.
+    asked: VecDeque<Ask>,
+    /// When the entities are asked for next.
+    entities_due: Instant,
+    ribbon_due: Instant,
+    /// The newest tick whose key presses were told.
+    ribbon_after: u64,
+    /// The names whose values the ribbon draws.
+    pinned: Vec<String>,
 }
 
 impl Runtime {
@@ -98,6 +152,10 @@ impl Runtime {
             history: None,
             rewound: false,
             asked: VecDeque::with_capacity(64),
+            entities_due: Instant::now(),
+            ribbon_due: Instant::now(),
+            ribbon_after: 0,
+            pinned: Vec::new(),
         })
     }
 
@@ -134,7 +192,7 @@ impl Runtime {
         self.heat_due = Instant::now();
         if self.connected && self.rewound && matches!(action, BridgeControlAction::Resume) {
             self.rewound = false;
-            self.travel("resume", Value::Null, false);
+            self.travel("resume", Value::Null, Ask::Quiet);
         }
         self.connected
             && self.send(&BridgeMessage::Control {
@@ -144,7 +202,7 @@ impl Runtime {
     }
 
     /// Sends a time-travel command and remembers whether its failure is worth telling.
-    fn travel(&mut self, op: &str, args: Value, asked: bool) -> bool {
+    fn travel(&mut self, op: &str, args: Value, asked: Ask) -> bool {
         let sent = self.send(&BridgeMessage::TimeTravel {
             op: op.to_owned(),
             args,
@@ -156,6 +214,13 @@ impl Runtime {
             self.asked.push_back(asked);
         }
         sent
+    }
+
+    /// Says which pinned values the game is to be asked for.
+    pub fn set_pinned<'a>(&mut self, names: impl Iterator<Item = &'a str> + Clone) {
+        if !self.pinned.iter().map(String::as_str).eq(names.clone()) {
+            self.pinned = names.map(str::to_owned).collect();
+        }
     }
 
     /// The tick and the kept ticks of the running game, when it keeps any.
@@ -182,16 +247,62 @@ impl Runtime {
         }
         let tick = tick.clamp(history.oldest, history.newest.max(history.oldest));
         if !self.rewound {
-            self.travel("pause", Value::Null, false);
+            self.travel("pause", Value::Null, Ask::Quiet);
             self.rewound = true;
         }
         self.heat_due = Instant::now();
-        let sent = self.travel("rewind_to_tick", json!({ "tick": tick }), true);
+        let sent = self.travel("rewind_to_tick", json!({ "tick": tick }), Ask::User);
         if sent {
             // Shown at once; the next status corrects it when the game refused.
             self.history = Some(History { tick, ..history });
         }
         sent
+    }
+
+    /// Swaps the script `name` of the running game for `text`, keeping what lives. A script
+    /// that does not compile is refused by the game, which keeps the one it runs.
+    pub fn reload_script(&mut self, name: &str, text: &str) -> bool {
+        self.connected
+            && self.travel(
+                "reload_scripts",
+                json!({ "sources": [{ "path": name, "text": text }] }),
+                Ask::Quiet,
+            )
+    }
+
+    /// Asks where `entity` (a scene path or a name) would have gone from `tick` with the script
+    /// `name` as `text`, or with `overrides` of its numbers. The game changes nothing.
+    pub fn preview_replay(
+        &mut self,
+        entity: &str,
+        script: Option<(&str, &str)>,
+        overrides: &[(&str, &str, f64)],
+    ) -> bool {
+        let Some(history) = self.history else {
+            return false;
+        };
+        let sources = script.map(|(name, text)| json!([{ "path": name, "text": text }]));
+        let overrides: Vec<Value> = overrides
+            .iter()
+            .map(|(instance, field, value)| {
+                json!({ "instance": instance, "field": field, "value": value })
+            })
+            .collect();
+        let mut args = json!({ "entity": entity, "tick": history.oldest, "overrides": overrides });
+        if let Some(sources) = sources {
+            args["sources"] = sources;
+        }
+        self.connected && self.travel("preview_replay", args, Ask::Replay)
+    }
+
+    /// Asks what is at a place of the game's world.
+    pub fn pick_at(&mut self, world: Vec2) -> bool {
+        self.connected
+            && self.travel(
+                "pick_at",
+                json!({ "world_x": world.x, "world_y": world.y }),
+                Ask::Pick,
+            )
     }
 
     pub fn step(&mut self) -> bool {
@@ -200,7 +311,7 @@ impl Runtime {
         }
         if self.rewound {
             self.heat_due = Instant::now();
-            return self.travel("step", Value::Null, true);
+            return self.travel("step", Value::Null, Ask::User);
         }
         if self.pending_step.is_some() {
             return true;
@@ -296,7 +407,26 @@ impl Runtime {
                 }
                 BridgeMessage::State(state) => sample.paused = Some(state.paused),
                 BridgeMessage::TimeTravelState { ok, state, error } => {
-                    let asked = self.asked.pop_front().unwrap_or(false);
+                    let asked = self.asked.pop_front().unwrap_or(Ask::Quiet);
+                    // An older game has no ribbon to tell of; nothing else is held up by it.
+                    if asked == Ask::Ribbon && !ok {
+                        self.ribbon_due = Instant::now() + HEAT_RETRY;
+                        continue;
+                    }
+                    match asked {
+                        Ask::Ribbon => {
+                            let ribbon = parse_ribbon(&state);
+                            if let Some(history) = parse_history(&state) {
+                                self.ribbon_after = history.newest;
+                            }
+                            sample.ribbon = Some(ribbon);
+                        }
+                        Ask::Entities if ok => sample.entities = Some(parse_entities(&state)),
+                        Ask::Replay if ok => sample.replay = Some(parse_trail(&state["after"])),
+                        // An older game answers with an error: an empty pick then falls back to the text.
+                        Ask::Pick => sample.picked = Some(parse_picked(&state).unwrap_or_default()),
+                        _ => {}
+                    }
                     if let Some(history) = parse_history(&state)
                         && self.history != Some(history)
                     {
@@ -309,7 +439,7 @@ impl Runtime {
                         // Nothing to say to the user unless they asked: the game has no scripts
                         self.heat_due = Instant::now() + HEAT_RETRY;
                         self.status_due = Instant::now() + HEAT_RETRY;
-                        if asked {
+                        if asked == Ask::User {
                             let why = error.unwrap_or_else(|| "The game could not rewind".into());
                             sample.logs.push((why, true));
                         }
@@ -398,13 +528,29 @@ impl Runtime {
         }
         if self.connected && Instant::now() >= self.heat_due {
             self.heat_due = Instant::now() + HEAT_EVERY;
-            self.travel("heatmap", Value::Null, false);
+            self.travel("heatmap", Value::Null, Ask::Quiet);
+        }
+        if self.connected && Instant::now() >= self.entities_due {
+            self.entities_due = Instant::now() + ENTITIES_EVERY;
+            self.travel("entities", Value::Null, Ask::Entities);
+        }
+        if let Some(history) = self.history
+            && self.connected
+            && Instant::now() >= self.ribbon_due
+        {
+            self.ribbon_due = Instant::now() + RIBBON_EVERY;
+            // A rewind gives up the ticks after it; they are recorded anew.
+            self.ribbon_after = self.ribbon_after.min(history.newest);
+            if history.newest > self.ribbon_after || !self.pinned.is_empty() {
+                let args = json!({ "after": self.ribbon_after, "names": &self.pinned });
+                self.travel("ribbon", args, Ask::Ribbon);
+            }
         }
         if self.connected && Instant::now() >= self.live_due {
             self.live_due = Instant::now() + LIVE_EVERY;
             self.send(&BridgeMessage::GetRuntimeChanges);
             if Instant::now() >= self.status_due {
-                self.travel("status", Value::Null, false);
+                self.travel("status", Value::Null, Ask::Quiet);
             }
         }
         sample
@@ -422,6 +568,25 @@ fn parse_history(state: &Value) -> Option<History> {
         oldest: end(0).unwrap_or(tick),
         newest: end(1).unwrap_or(tick),
     })
+}
+
+/// A `ribbon` answer: `{ "status": {..}, "pressed": [tick], "values": { name: text } }`.
+fn parse_ribbon(state: &Value) -> Ribbon {
+    Ribbon {
+        tick: parse_history(state).map_or(0, |history| history.tick),
+        pressed: state["pressed"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .collect(),
+        values: state["values"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+            .collect(),
+    }
 }
 
 /// The rows of a `heatmap` answer: `{ "lines": [{ "path", "line", "executions", "allocations" }] }`
@@ -541,9 +706,149 @@ pub(crate) fn parse_worker_tasks(value: &Value) -> Vec<WorkerTaskSpan> {
         .collect()
 }
 
+/// The entities of an `entities` answer, as id and place in the scene.
+fn parse_entities(state: &Value) -> Vec<(u64, Option<String>)> {
+    state["entities"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|entity| {
+                    let path = entity["scenePath"].as_str().map(str::to_owned);
+                    Some((entity["entityId"].as_u64()?, path))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_trail(trail: &Value) -> Vec<(u32, Vec2, f32)> {
+    trail
+        .as_array()
+        .map(|poses| {
+            poses
+                .iter()
+                .filter_map(|pose| {
+                    let number = |key: &str| pose[key].as_f64().map(|v| v as f32);
+                    let tick = u32::try_from(pose["tick"].as_u64()?).ok()?;
+                    let place = Vec2::new(number("x")?, number("y")?);
+                    Some((tick, place, number("rotation").unwrap_or(0.0)))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_picked(state: &Value) -> Option<Picked> {
+    let picked = state.get("picked").filter(|picked| !picked.is_null())?;
+    let writer = &picked["lastPoseWriter"];
+    Some(Picked {
+        name: picked["entityName"].as_str().unwrap_or_default().to_owned(),
+        scene_path: picked["scenePath"].as_str().map(str::to_owned),
+        writer: writer["path"].as_str().and_then(|path| {
+            let line = usize::try_from(writer["line"].as_u64()?).ok()?;
+            Some((path.to_owned(), line))
+        }),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A game at the other end of the bridge that answers each question about its recording.
+    fn fake_game(endpoint: String) -> std::thread::JoinHandle<Vec<Value>> {
+        std::thread::spawn(move || {
+            let mut game =
+                horizon::bridge::connect_endpoint(&endpoint).expect("the editor listens");
+            game.send_json(&json!({ "type": "hello", "protocolVersion": PROTOCOL_VERSION }))
+                .expect("hello");
+            let status = json!({ "tick": 10, "paused": false, "range": [0, 10] });
+            let mut asked = Vec::new();
+            while let Ok(Some(message)) = game.read_message() {
+                let BridgeMessage::TimeTravel { op, args } = message else {
+                    continue;
+                };
+                let state = match op.as_str() {
+                    "pick_at" => json!({ "status": status, "picked": {
+                        "entityName": "Player",
+                        "scenePath": "level/Player",
+                        "lastPoseWriter": { "path": "scripts/player.hor", "line": 7 },
+                    }}),
+                    "preview_replay" => json!({ "status": status,
+                        "after": [{ "tick": 4, "x": 1.5, "y": -2.0, "rotation": 0.5 }] }),
+                    "ribbon" => {
+                        json!({ "status": status, "pressed": [3], "values": { "hp": "4" } })
+                    }
+                    _ => json!({ "status": status }),
+                };
+                asked.push(json!({ "op": op, "args": args }));
+                let reply = BridgeMessage::TimeTravelState {
+                    ok: true,
+                    state,
+                    error: None,
+                };
+                if game.send(&reply).is_err() {
+                    break;
+                }
+            }
+            asked
+        })
+    }
+
+    #[test]
+    fn replay_pick_and_ribbon_go_to_the_game_and_back() {
+        let mut runtime = Runtime::listen().expect("a local port");
+        runtime.set_pinned(["hp"].into_iter());
+        let game = fake_game(runtime.endpoint().expect("an address"));
+        let (mut picked, mut replay, mut ribbon) = (None, None, None);
+        let mut asked = false;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while (picked.is_none() || replay.is_none() || ribbon.is_none())
+            && Instant::now() < deadline
+        {
+            let sample = runtime.poll();
+            picked = picked.or(sample.picked);
+            replay = replay.or(sample.replay);
+            ribbon = ribbon.or(sample.ribbon);
+            if !asked && runtime.history().is_some() {
+                asked = runtime.pick_at(Vec2::new(12.0, 34.0))
+                    && runtime.preview_replay("level/Player", None, &[("jump", "height", 90.0)]);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(runtime);
+        let requests = game.join().expect("the game ends with the link");
+
+        assert_eq!(
+            picked,
+            Some(Picked {
+                name: "Player".into(),
+                scene_path: Some("level/Player".into()),
+                writer: Some(("scripts/player.hor".into(), 7)),
+            })
+        );
+        assert_eq!(replay, Some(vec![(4, Vec2::new(1.5, -2.0), 0.5)]));
+        assert_eq!(
+            ribbon,
+            Some(Ribbon {
+                tick: 10,
+                pressed: vec![3],
+                values: vec![("hp".into(), "4".into())],
+            })
+        );
+        let args = |op: &str| {
+            requests
+                .iter()
+                .find(|request| request["op"] == op)
+                .map(|request| request["args"].clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(args("pick_at"), json!({ "world_x": 12.0, "world_y": 34.0 }));
+        assert_eq!(args("preview_replay")["entity"], "level/Player");
+        assert_eq!(args("preview_replay")["tick"], 0);
+        assert_eq!(args("preview_replay")["overrides"][0]["field"], "height");
+        assert_eq!(args("ribbon")["names"], json!(["hp"]));
+    }
 
     #[test]
     fn game_heat_lines_count_from_zero() {

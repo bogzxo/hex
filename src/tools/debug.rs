@@ -1212,6 +1212,14 @@ impl DebugManager {
     }
 
     /// Forgets the session and gives it out, for the caller to stop and dispose of.
+    /// The debug adapter's process, when one was started here.
+    pub fn adapter_process(&self) -> Option<u32> {
+        self.session
+            .as_ref()
+            .map(|session| session.process_id())
+            .filter(|&id| id != 0)
+    }
+
     pub fn take_session(&mut self) -> Option<Arc<DebugSession>> {
         let session = self.session.take();
         self.clear_runtime_state();

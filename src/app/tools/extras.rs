@@ -728,6 +728,7 @@ impl super::super::HexApp {
         let mut drag = None;
         let mut toolbar_visible = None;
         let mut timeline_visible = None;
+        let mut ribbon_met = false;
         if let Some(wb_id) = self.workbench_host
             && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
         {
@@ -760,6 +761,7 @@ impl super::super::HexApp {
                 if sync_bar {
                     bar.sync_from_tools(&self.tools);
                     timeline_visible = Some(bar.is_relevant() && !sidebar_timeline_visible);
+                    ribbon_met |= bar.is_relevant();
                 }
             }
             if let Some(id) = ids.toolbar {
@@ -794,6 +796,11 @@ impl super::super::HexApp {
                 center.set_visible(id, visible);
                 self.tools_state.panel_ids.last_timeline_visible = Some(visible);
             }
+        }
+
+        // The first time the ribbon has something to show, it says what it is for.
+        if ribbon_met {
+            self.guidance_reveal(crate::app::reveal::Feature::TimeRibbon);
         }
 
         // the bottom: console, values, picker

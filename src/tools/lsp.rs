@@ -487,6 +487,13 @@ impl LspManager {
         self.servers.drain().map(|(_, m)| m.server).collect()
     }
 
+    /// Each running server's name and process.
+    pub fn processes(&self) -> impl Iterator<Item = (&str, u32)> {
+        self.servers
+            .values()
+            .filter_map(|managed| Some((managed.server.name(), managed.server.process_id()?)))
+    }
+
     pub fn running_servers(&self) -> Vec<RunningServerInfo> {
         let mut out: Vec<RunningServerInfo> = self
             .servers

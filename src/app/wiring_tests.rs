@@ -1,0 +1,122 @@
+//! Tests of how the parts are joined inside the running app, with a data folder of their own.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
+use horizon_input::InputState;
+
+use crate::HexApp;
+use crate::app::args::LaunchOptions;
+use crate::app::reveal::Feature;
+
+/// A folder under the system's temporary one, removed again when the test ends.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let path = std::env::temp_dir().join(format!("hex-wiring-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("a temporary folder");
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn started(data: &Path) -> HexApp {
+    let mut app = HexApp::new(LaunchOptions::default());
+    app.session_startup(Some(data.to_path_buf()), None, None);
+    app
+}
+
+#[test]
+fn a_new_user_gets_the_minimap_with_the_first_long_file() {
+    let folder = Folder::new("reveal-new");
+    let data = folder.path().join("data");
+    let long = folder.path().join("long.txt");
+    fs::write(&long, "line\n".repeat(400)).expect("a long file");
+
+    let mut app = started(&data);
+    for feature in [Feature::Minimap, Feature::Breadcrumbs, Feature::Terminal] {
+        assert!(!app.guidance_is_visible(feature), "{}", feature.key());
+    }
+
+    app.open_file_at(long, None, None);
+    app.guidance_tick(&InputState::default(), 2.0);
+    for feature in [Feature::Outline, Feature::Minimap, Feature::Breadcrumbs] {
+        assert!(app.guidance_is_visible(feature), "{}", feature.key());
+    }
+    assert!(!app.guidance_is_visible(Feature::Remote));
+}
+
+#[test]
+fn someone_who_used_hex_before_keeps_every_tool() {
+    let folder = Folder::new("reveal-old");
+    // What an earlier run leaves behind, before there was anything to reveal.
+    drop(started(folder.path()).session_shutdown());
+    fs::remove_file(folder.path().join("reveal.txt")).expect("the first run's reveal file");
+
+    let app = started(folder.path());
+    for &feature in Feature::ALL {
+        assert!(app.guidance_is_visible(feature), "{}", feature.key());
+    }
+}
+
+#[test]
+fn a_folder_opens_while_the_side_bar_was_never_shown() {
+    let folder = Folder::new("open-folder");
+    let project = folder.path().join("project");
+    fs::create_dir_all(&project).expect("a folder to open");
+
+    let mut app = started(&folder.path().join("data"));
+    app.build_ui();
+    assert!(!app.sidebar_visible);
+    app.open_folder(project.clone());
+    assert!(app.sidebar_visible);
+    assert_eq!(app.workspace_folders(), vec![project]);
+}
+
+#[test]
+fn a_zoomed_editor_is_zoomed_again_after_a_restart() {
+    let folder = Folder::new("zoom");
+    let mut app = started(folder.path());
+    app.editor.set_zoom(1.5);
+    app.preferences_on_zoom_changed();
+    drop(app.session_shutdown());
+
+    let again = started(folder.path());
+    assert_eq!(again.settings.borrow().code_zoom, 1.5);
+    assert_eq!(again.editor.zoom(), 1.5);
+}
+
+#[test]
+fn a_dismissed_save_question_keeps_the_window_and_the_edits() {
+    let folder = Folder::new("quit-prompt");
+    let file = folder.path().join("note.txt");
+    fs::write(&file, "old\n").expect("a file to edit");
+
+    let dialogs = Arc::new(InjectableDialogs::default());
+    let _scope = PlatformDialogs::use_scoped(Some(dialogs.clone()));
+    let mut app = started(&folder.path().join("data"));
+    app.open_file_at(file.clone(), None, None);
+    app.with_editor(|editor| editor.insert_text("new "));
+
+    // Nothing queued answers as `Escape` does.
+    assert!(!app.confirm_and_shutdown());
+    assert!(app.editor.active_tab().expect("still open").is_dirty());
+
+    dialogs.push_save_choice(SaveChoice::Save);
+    assert!(app.confirm_and_shutdown());
+    let saved = fs::read_to_string(&file).expect("saved");
+    assert!(saved.starts_with("new old"));
+}

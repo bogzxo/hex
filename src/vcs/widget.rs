@@ -22,7 +22,7 @@ use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::display::{codicon_char, icon_clock, paint_icon_glyph};
 use horizon_ui::theme::{READABLE_CONTRAST, TextRole, composite, ensure_contrast};
-use horizon_ui::{Action, Cursor, EventCtx, Paint, Theme, Widget};
+use horizon_ui::{Action, Cursor, EventCtx, Paint, SidebarHeader, Theme, Widget};
 
 use super::SourceControl;
 use super::blame::{format_relative_time, now_unix_secs};
@@ -1639,38 +1639,14 @@ impl Widget for SourceControlView {
         ctx.canvas
             .stroke_rect(ctx.bounds, 0.0, 1.0, theme.border.with_alpha(0.35));
 
-        // Unified 36 px PaneHeader: 15 px semibold elided title + 28×28 icon buttons + hairline.
-        ctx.canvas.fill_rect(
-            Rect::new(
-                rects.header.x,
-                rects.header.bottom() - 1.0,
-                rects.header.width,
-                1.0,
-            ),
-            theme.hairline(),
-        );
-        let title_px = 15.0;
-        let title_font = font.semibold();
         let right_limit = rects
             .header_buttons
             .last()
             .map(|(r, _)| r.x - 8.0)
             .unwrap_or(rects.header.right() - 10.0);
-        let title_max_w = (right_limit - (rects.header.x + 14.0)).max(0.0);
-        let shown_title = fit_text(&title_font, "Source Control", title_px, title_max_w);
-        draw_text_centered_y(
-            ctx.canvas,
-            &title_font,
-            &shown_title,
-            rects.header.x + 14.0,
-            rects.header.center().y,
-            title_px,
-            theme.text,
-        );
-        if !active_branch.is_empty()
-            && title_max_w > title_font.measure(&shown_title, title_px).x + 48.0
-        {
-            let chip_x = rects.header.x + 14.0 + title_font.measure(&shown_title, title_px).x + 8.0;
+        let title_end = SidebarHeader::paint_bar(ctx, rects.header, "Source Control", right_limit);
+        if !active_branch.is_empty() && right_limit - title_end > 48.0 {
+            let chip_x = title_end + 8.0;
             let max_w = (right_limit - chip_x - 4.0).max(0.0);
             if max_w > 34.0 {
                 let chip_label = fit_text(font, &active_branch, caption_px, max_w - 16.0);

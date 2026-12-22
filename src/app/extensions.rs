@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
-use horizon::ui::{FloatingWindow, WidgetId, WindowSize};
 use horizon::ui::commands::Choice;
+use horizon::ui::{FloatingWindow, WidgetId, WindowSize};
 use horizon_text::{TextEdit, TextPosition};
 
 use super::windows::{Mounted, mount_window};
@@ -262,7 +262,11 @@ impl super::HexApp {
     }
 
     pub(super) fn close_extensions_manager(&mut self) {
-        let Some(window) = self.extensions_state.window.filter(|w| self.window_is_open(*w)) else {
+        let Some(window) = self
+            .extensions_state
+            .window
+            .filter(|w| self.window_is_open(*w))
+        else {
             return;
         };
         self.window_hide(window);

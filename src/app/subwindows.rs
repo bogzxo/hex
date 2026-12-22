@@ -124,30 +124,15 @@ impl KeybindingsWindow {
     }
 
     fn header_rect(bounds: Rect) -> Rect {
-        Rect::new(
-            bounds.x + 12.0,
-            bounds.y + 46.0,
-            bounds.width - 24.0,
-            26.0,
-        )
+        Rect::new(bounds.x + 12.0, bounds.y + 46.0, bounds.width - 24.0, 26.0)
     }
 
     fn search_rect(bounds: Rect) -> Rect {
-        Rect::new(
-            bounds.x + 12.0,
-            bounds.y + 10.0,
-            bounds.width - 130.0,
-            28.0,
-        )
+        Rect::new(bounds.x + 12.0, bounds.y + 10.0, bounds.width - 130.0, 28.0)
     }
 
     fn modified_pill_rect(bounds: Rect) -> Rect {
-        Rect::new(
-            bounds.right() - 108.0,
-            bounds.y + 10.0,
-            96.0,
-            28.0,
-        )
+        Rect::new(bounds.right() - 108.0, bounds.y + 10.0, 96.0, 28.0)
     }
 
     fn col_splits(header: Rect) -> [f32; 4] {
@@ -183,7 +168,6 @@ impl Widget for KeybindingsWindow {
         let c = &mut *ctx.canvas;
         let list = self.filtered();
         {
-
             let search = Self::search_rect(b);
             c.rounded_rect(search, 6.0, t.background);
             c.stroke_rect(
@@ -594,13 +578,11 @@ const WHATS_CHANGED_NOTES: &[(&str, &str)] = &[
     ),
 ];
 
-struct WhatsChangedWindow {
-}
+struct WhatsChangedWindow {}
 
 impl WhatsChangedWindow {
     fn new() -> Self {
-        Self {
-        }
+        Self {}
     }
 }
 
@@ -1036,4 +1018,3 @@ impl HexApp {
         true
     }
 }
-

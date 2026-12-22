@@ -450,6 +450,7 @@ impl super::HexApp {
 
     /// Requests go-to-definition at the active caret.
     pub(super) fn tools_go_to_definition(&mut self) {
+        self.rooms_forget_peek();
         let Some(mark) = self.tools_request_origin(None) else {
             return;
         };
@@ -969,11 +970,15 @@ impl super::HexApp {
                 Answer::Places(places),
             ) => {
                 if let Some(first) = places.into_iter().next() {
-                    self.queue.push(AppAction::OpenFileAt {
-                        path: PathBuf::from(first.path),
-                        line: first.range.start.line as usize,
-                        column: first.range.start.character as usize,
-                    });
+                    let path = PathBuf::from(first.path);
+                    let line = first.range.start.line as usize;
+                    if !self.rooms_take_definition(&path, line) {
+                        self.queue.push(AppAction::OpenFileAt {
+                            path,
+                            line,
+                            column: first.range.start.character as usize,
+                        });
+                    }
                 } else {
                     self.set_status("No definition found", false);
                 }

@@ -16,7 +16,7 @@ use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
-use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget};
+use horizon_ui::{Action, Cursor, EventCtx, Paint, SidebarHeader, Widget};
 
 use super::model::{StackFrame, TestKind, TestOutcome, format_duration};
 use crate::theme::icon_char;
@@ -1076,30 +1076,13 @@ impl Widget for TestExplorerPanel {
 
         // Unified 36 px PaneHeader: 15 px semibold elided title + 28×28 right-aligned buttons + hairline.
         let bar = Rect::new(bounds.x, bounds.y, bounds.width, HEADER_H);
-        ctx.canvas.fill_rect(bar, theme.surface);
-        ctx.canvas.fill_rect(
-            Rect::new(bounds.x, bounds.y + HEADER_H - 1.0, bounds.width, 1.0),
-            theme.hairline(),
-        );
         let buttons = self.buttons();
         let rects = self.button_rects(bounds);
         let right_limit = rects
             .first()
             .map(|r| r.x - 8.0)
             .unwrap_or(bounds.right() - 8.0);
-        let title_font = ctx.font.semibold();
-        let title_room = (right_limit - (bounds.x + 14.0)).max(0.0);
-        let title = fit(&title_font, "Testing", 15.0, title_room);
-        ctx.canvas.text(
-            &title_font,
-            &title,
-            Vec2::new(
-                bounds.x + 14.0,
-                (bar.y + (bar.height - title_font.line_height(15.0)) * 0.5).round(),
-            ),
-            15.0,
-            theme.text,
-        );
+        SidebarHeader::paint_bar(ctx, bar, "Testing", right_limit);
         for (i, ((button, icon, _, enabled), rect)) in buttons.iter().zip(&rects).enumerate() {
             if self.hover_button == Some(i) && *enabled {
                 ctx.canvas.rounded_rect(*rect, 6.0, theme.hover);

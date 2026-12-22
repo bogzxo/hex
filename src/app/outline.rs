@@ -615,6 +615,7 @@ impl HexApp {
             && !self.designer_covers_editor()
             && !self.dawn_chrome_hidden()
             && !self.mode_covers_workbench()
+            && self.guidance_is_visible(super::reveal::Feature::Breadcrumbs)
     }
 
     /// Builds the pieces for the active document's crumbs when they changed, and shows or hides

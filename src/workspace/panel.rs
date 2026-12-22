@@ -19,7 +19,7 @@ use horizon_core::{Color, Rect};
 use horizon_graphics::{Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, PointerKind, ScrollUnit};
 use horizon_ui::theme::TextRole;
-use horizon_ui::{Cursor, EventCtx, Paint, Theme, Widget};
+use horizon_ui::{Cursor, EventCtx, Paint, SidebarHeader, Theme, Widget};
 
 use crate::bridge::{ActionQueue, AppAction};
 use crate::theme::{icon_char, icon_names};
@@ -2188,12 +2188,6 @@ impl ExplorerPanel {
 
     fn paint_header(&self, ctx: &mut Paint<'_>) {
         let header = self.header_rect(ctx.bounds);
-        ctx.canvas.fill_rect(header, ctx.theme.surface);
-        ctx.canvas.fill_rect(
-            Rect::new(header.x, header.bottom() - 1.0, header.width, 1.0),
-            ctx.theme.hairline(),
-        );
-
         let title = match self.workspace.view_mode() {
             ExplorerViewMode::Folders => "Explorer",
             ExplorerViewMode::Solution => "Solution",
@@ -2204,18 +2198,7 @@ impl ExplorerPanel {
             .first()
             .map(|(_, r, _)| r.x - 8.0)
             .unwrap_or(header.right() - HEADER_PAD_RIGHT);
-        let px = 15.0;
-        let title_font = ctx.font.semibold();
-        let text_w = (max_title_right - (header.x + HEADER_PAD_LEFT)).max(0.0);
-        let shown = ellipsize(&title_font, title, px, text_w);
-        let y = (header.y + (header.height - title_font.line_height(px)) * 0.5).round();
-        ctx.canvas.text(
-            &title_font,
-            &shown,
-            Vec2::new(header.x + HEADER_PAD_LEFT, y),
-            px,
-            ctx.theme.text,
-        );
+        SidebarHeader::paint_bar(ctx, header, title, max_title_right);
 
         for (action, rect, icon) in buttons {
             if self.hovered_header == Some(action) {

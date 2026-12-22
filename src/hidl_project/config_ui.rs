@@ -110,10 +110,7 @@ impl HidlProjectConfigWindow {
             Rect::new(b.x, b.y, RAIL_W, b.height),
             t.background.with_alpha(0.55),
         );
-        c.fill_rect(
-            Rect::new(b.x + RAIL_W, b.y, 1.0, b.height),
-            hairline,
-        );
+        c.fill_rect(Rect::new(b.x + RAIL_W, b.y, 1.0, b.height), hairline);
         let sr = Self::source_rect(b);
         c.rounded_rect(sr, 6.0, t.surface);
         c.stroke_rect(sr, 6.0, 1.0, hairline);

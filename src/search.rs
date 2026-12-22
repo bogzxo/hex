@@ -38,7 +38,7 @@ use glam::Vec2;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
-use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget};
+use horizon_ui::{Action, Cursor, EventCtx, Paint, SidebarHeader, Widget};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -1967,32 +1967,7 @@ impl Widget for SearchPanel {
         // Unified 36 px PaneHeader: 15 px semibold title + 1 px hairline divider.
         let header_h = horizon_ui::theme::ThemeMetrics::PANE_HEADER_H;
         let header = Rect::new(bounds.x, bounds.y, bounds.width, header_h);
-        ctx.canvas.fill_rect(header, ctx.theme.surface);
-        ctx.canvas.fill_rect(
-            Rect::new(header.x, header.bottom() - 1.0, header.width, 1.0),
-            ctx.theme.hairline(),
-        );
-        let title_font = ctx.font.semibold();
-        ctx.canvas.clipped(
-            Rect::new(
-                header.x + 14.0,
-                header.y,
-                (header.width - 28.0).max(0.0),
-                header.height,
-            ),
-            |c| {
-                c.text(
-                    &title_font,
-                    "Search",
-                    Vec2::new(
-                        header.x + 14.0,
-                        (header.y + (header.height - title_font.line_height(15.0)) * 0.5).round(),
-                    ),
-                    15.0,
-                    ctx.theme.text,
-                );
-            },
-        );
+        SidebarHeader::paint_bar(ctx, header, "Search", header.right() - 12.0);
         let layout = self.layout_rects(bounds);
 
         // Expand/collapse replace chevron

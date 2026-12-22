@@ -72,36 +72,136 @@ pub mod cmd_id {
 /// the editor's own chords are here too, so the palette and the keybindings list them.
 pub fn dawn_catalog() -> Vec<CommandDescriptor> {
     const ROWS: &[(&str, &str, &str, &str)] = &[
-        ("dawn.outline", "View: Structure / Outline", "View", "Ctrl+Shift+O"),
-        ("dawn.outline_sort_position", "Outline: Sort by Position", "View", ""),
-        ("dawn.outline_sort_name", "Outline: Sort by Name", "View", ""),
-        ("dawn.outline_sort_kind", "Outline: Sort by Kind", "View", ""),
-        ("dawn.new_scratchpad", "File: New Scratchpad", "File", "Ctrl+N"),
-        ("dawn.new_scratchpad_in", "File: New Scratchpad in...", "File", "Ctrl+Alt+N"),
-        ("dawn.open_scratchpad", "File: Open Scratchpad...", "File", ""),
-        ("dawn.move_scratchpad", "File: Move Scratchpad into Workspace", "File", ""),
-        ("dawn.time_machine", "File: Time Machine (Local History)", "File", "Ctrl+Alt+H"),
-        ("dawn.time_machine_restore", "File: Restore Last Saved Version", "File", ""),
-        ("dawn.bookmark_toggle", "Go: Toggle Bookmark", "Go", "Ctrl+Alt+K"),
+        (
+            "dawn.outline",
+            "View: Structure / Outline",
+            "View",
+            "Ctrl+Shift+O",
+        ),
+        (
+            "dawn.outline_sort_position",
+            "Outline: Sort by Position",
+            "View",
+            "",
+        ),
+        (
+            "dawn.outline_sort_name",
+            "Outline: Sort by Name",
+            "View",
+            "",
+        ),
+        (
+            "dawn.outline_sort_kind",
+            "Outline: Sort by Kind",
+            "View",
+            "",
+        ),
+        (
+            "dawn.new_scratchpad",
+            "File: New Scratchpad",
+            "File",
+            "Ctrl+N",
+        ),
+        (
+            "dawn.new_scratchpad_in",
+            "File: New Scratchpad in...",
+            "File",
+            "Ctrl+Alt+N",
+        ),
+        (
+            "dawn.open_scratchpad",
+            "File: Open Scratchpad...",
+            "File",
+            "",
+        ),
+        (
+            "dawn.move_scratchpad",
+            "File: Move Scratchpad into Workspace",
+            "File",
+            "",
+        ),
+        (
+            "dawn.time_machine",
+            "File: Time Machine (Local History)",
+            "File",
+            "Ctrl+Alt+H",
+        ),
+        (
+            "dawn.time_machine_restore",
+            "File: Restore Last Saved Version",
+            "File",
+            "",
+        ),
+        (
+            "dawn.bookmark_toggle",
+            "Go: Toggle Bookmark",
+            "Go",
+            "Ctrl+Alt+K",
+        ),
         ("dawn.bookmark_next", "Go: Next Bookmark", "Go", ""),
         ("dawn.bookmark_prev", "Go: Previous Bookmark", "Go", ""),
         ("dawn.bookmark_list", "Go: List Bookmarks", "Go", ""),
         ("dawn.bookmark_clear", "Go: Clear Bookmarks", "Go", ""),
         ("dawn.next_problem", "Go: Next Problem", "Go", "F8"),
-        ("dawn.prev_problem", "Go: Previous Problem", "Go", "Shift+F8"),
-        ("dawn.clipboard_history", "Edit: Clipboard History", "Edit", "Ctrl+Shift+V"),
+        (
+            "dawn.prev_problem",
+            "Go: Previous Problem",
+            "Go",
+            "Shift+F8",
+        ),
+        (
+            "dawn.clipboard_history",
+            "Edit: Clipboard History",
+            "Edit",
+            "Ctrl+Shift+V",
+        ),
         ("dawn.clipboard_pin", "Edit: Pin a Copy", "Edit", ""),
-        ("dawn.clipboard_clear", "Edit: Clear Clipboard History", "Edit", ""),
-        ("dawn.macro_toggle", "Edit: Record / Stop Macro", "Edit", "Ctrl+Shift+R"),
-        ("dawn.macro_replay", "Edit: Replay Last Macro", "Edit", "Ctrl+Shift+E"),
-        ("dawn.macro_replay_10", "Edit: Replay Last Macro 10 Times", "Edit", ""),
+        (
+            "dawn.clipboard_clear",
+            "Edit: Clear Clipboard History",
+            "Edit",
+            "",
+        ),
+        (
+            "dawn.macro_toggle",
+            "Edit: Record / Stop Macro",
+            "Edit",
+            "Ctrl+Shift+R",
+        ),
+        (
+            "dawn.macro_replay",
+            "Edit: Replay Last Macro",
+            "Edit",
+            "Ctrl+Shift+E",
+        ),
+        (
+            "dawn.macro_replay_10",
+            "Edit: Replay Last Macro 10 Times",
+            "Edit",
+            "",
+        ),
         ("dawn.macro_list", "Edit: Replay Saved Macro...", "Edit", ""),
-        ("dawn.carets_line_ends", "Edit: Add Cursors to Line Ends", "Edit", "Shift+Alt+I"),
+        (
+            "dawn.carets_line_ends",
+            "Edit: Add Cursors to Line Ends",
+            "Edit",
+            "Shift+Alt+I",
+        ),
         ("dawn.quick_note", "View: Quick Note", "View", "Ctrl+K N"),
         ("dawn.zen", "View: Zen Mode", "View", "Ctrl+K Z"),
-        ("dawn.focus", "View: Stage Focus Mode", "View", "Shift+Alt+Z"),
+        (
+            "dawn.focus",
+            "View: Stage Focus Mode",
+            "View",
+            "Shift+Alt+Z",
+        ),
         ("dawn.word_wrap", "View: Toggle Word Wrap", "View", "Alt+Z"),
-        ("dawn.language_mode", "View: Change Language Mode", "View", "Ctrl+K M"),
+        (
+            "dawn.language_mode",
+            "View: Change Language Mode",
+            "View",
+            "Ctrl+K M",
+        ),
         ("dawn.switch_view", "View: Switch Editor View", "View", ""),
     ];
     ROWS.iter()
@@ -1396,6 +1496,9 @@ pub fn poll_global_shortcut(input: &InputState) -> Option<AppAction> {
             }
             if !shift && input.pressed(Key::F4) {
                 return Some(AppAction::Quit);
+            }
+            if !shift && input.pressed(Key::F12) {
+                return Some(AppAction::RunCommand("editor.peek_definition".to_string()));
             }
             return None;
         }

@@ -176,7 +176,7 @@ pub(super) fn set_preset(doc: &mut Document, word: &str) -> Result<usize, String
 }
 
 /// The names from the root down to an entity.
-fn path(doc: &Document, id: usize) -> Vec<String> {
+pub(super) fn path(doc: &Document, id: usize) -> Vec<String> {
     let mut names = vec![doc.entities[id].name.clone()];
     let mut parent = doc.entities[id].parent;
     while let Some(id) = parent {
@@ -232,7 +232,11 @@ fn changed(
         }
     }
     // A preset is written over what follows from it, so what the file says besides comes along.
-    if is_pipeline(now) && out.iter().any(|(key, _)| key.eq_ignore_ascii_case("preset")) {
+    if is_pipeline(now)
+        && out
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("preset"))
+    {
         out = now
             .fields
             .iter()
@@ -296,17 +300,24 @@ pub(super) fn live_edits(was: &Document, now: &Document) -> Vec<BridgeMessage> {
         }
         // `sprite.tint: ...` on an instance is a field of a component its prefab has, and
         // `Child.sprite.tint: ...` one of an entity in it.
-        for field in entity.fields.iter().filter(|field| field.name.contains('.')) {
+        for field in entity
+            .fields
+            .iter()
+            .filter(|field| field.name.contains('.'))
+        {
             let value = field_value(&entity.fields, &now.source, &[&field.name]);
-            let before =
-                old.and_then(|old| field_value(&old.fields, &was.source, &[&field.name]));
+            let before = old.and_then(|old| field_value(&old.fields, &was.source, &[&field.name]));
             let parts: Vec<_> = field.name.split('.').collect();
             if let (Some(value), [children @ .., component, key]) = (value, parts.as_slice())
                 && before != Some(value)
             {
                 let mut names = names.clone();
                 names.extend(children.iter().map(|name| (*name).to_owned()));
-                out.push(set(&names, component, &[((*key).to_owned(), value.to_owned())]));
+                out.push(set(
+                    &names,
+                    component,
+                    &[((*key).to_owned(), value.to_owned())],
+                ));
             }
         }
     }
@@ -340,8 +351,16 @@ entity Hero : prefabs.Hero {
         edits
             .iter()
             .map(|edit| match edit {
-                BridgeMessage::SetComponent { entity, component, fields } => {
-                    format!("{} {component} {}", entity.join("/"), fields.replace('\n', ", "))
+                BridgeMessage::SetComponent {
+                    entity,
+                    component,
+                    fields,
+                } => {
+                    format!(
+                        "{} {component} {}",
+                        entity.join("/"),
+                        fields.replace('\n', ", ")
+                    )
                 }
                 BridgeMessage::SpawnEntity { name, .. } => format!("spawn {name}"),
                 _ => "?".into(),
@@ -380,24 +399,36 @@ entity Hero : prefabs.Hero {
         assert!(is_component(&now, id, Some(0)));
         let edits = told(&live_edits(&was, &now));
         assert_eq!(edits[0], "spawn RenderPipeline");
-        assert_eq!(edits[2], "RenderPipeline RenderPipeline2D preset: \"pathtraced\"");
+        assert_eq!(
+            edits[2],
+            "RenderPipeline RenderPipeline2D preset: \"pathtraced\""
+        );
 
         // What the file says of the things a preset decides goes along with the next one.
-        now.write_field(id, Some(0), "lighting_mode", "\"pathtraced\"".into()).unwrap();
-        now.write_field(id, Some(0), "exposure", "1.5".into()).unwrap();
+        now.write_field(id, Some(0), "lighting_mode", "\"pathtraced\"".into())
+            .unwrap();
+        now.write_field(id, Some(0), "exposure", "1.5".into())
+            .unwrap();
         let was = now.clone();
         set_preset(&mut now, "Unlit").unwrap();
         assert_eq!(label(&now), Some("Unlit"));
         let edits = told(&live_edits(&was, &now));
         assert_eq!(edits.len(), 1);
-        for part in ["preset: \"unlit\"", "lighting_mode: \"unlit\"", "exposure: 1.5"] {
+        for part in [
+            "preset: \"unlit\"",
+            "lighting_mode: \"unlit\"",
+            "exposure: 1.5",
+        ] {
             assert!(edits[0].contains(part), "{edits:?}");
         }
         now.undo();
         assert_eq!(now.source, was.source);
 
         // The game goes back to the preset as well.
-        let edits = told(&live_edits(&doc(&was.source.replace("pathtraced", "unlit")), &now));
+        let edits = told(&live_edits(
+            &doc(&was.source.replace("pathtraced", "unlit")),
+            &now,
+        ));
         assert!(edits[0].contains("preset: \"pathtraced\""), "{edits:?}");
         assert!(set_preset(&mut doc("prefab\nentity A {}\n"), "pbr").is_err());
     }
@@ -413,7 +444,10 @@ entity Hero : prefabs.Hero {
         }
         for (key, field) in [("preset", "cinematic"), ("lighting_mode", "pathtraced")] {
             let words = choices(key).unwrap();
-            assert!(words.iter().any(|(_, word)| *word == quoted(field)), "{key}");
+            assert!(
+                words.iter().any(|(_, word)| *word == quoted(field)),
+                "{key}"
+            );
         }
     }
 }

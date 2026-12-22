@@ -658,11 +658,13 @@ impl super::HexApp {
             self.preferences_apply_look();
         }
 
-        let next = {
+        let mut next = {
             let s = self.settings.borrow();
             let base_px = self.theme.typography().code_height_px;
             Applied::of(&s, self.editor.config(), base_px)
         };
+        // A new user's window stays calm until a long file makes the minimap worth having.
+        next.editor.minimap &= self.guidance_is_visible(super::reveal::Feature::Minimap);
 
         // 2. Interface size: the command line wins at startup, a later edit wins over it.
         if previous

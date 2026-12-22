@@ -219,7 +219,6 @@ impl HidlBuildCenterWindow {
         std::mem::take(&mut self.events)
     }
 
-
     fn draw_icon(&self, ctx: &mut Paint<'_>, name: &str, pos: Vec2, px: f32, color: Color) {
         if let (Some(font), Some(ch)) =
             (self.icon_font.as_ref(), crate::theme::Theme::codicon(name))
