@@ -22,6 +22,7 @@ mod hidl_project;
 mod intelligence;
 mod lightness;
 mod live_edit;
+pub mod measure;
 mod multibuffer;
 mod navigation;
 mod notebooks;
@@ -3502,6 +3503,8 @@ impl Scene for HexApp {
         {
             self.designer_tick(dt);
         }
+        // A file opened in this frame is painted in it, in the code font.
+        self.preferences_sync_center_face();
         // Everything after `update_ui` can still change the picture: the mode fade, the pill, a
         // dialog that opens. `update_ui` told the host about the frames it needs before that, and
         // painting clears the flag, so without asking here an animation stops half way until the

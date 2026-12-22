@@ -14,6 +14,7 @@ use horizon_input::{InputEvent, Key, Modifiers, MouseButton, Phase, Pointer};
 
 use crate::HexApp;
 use crate::app::args::LaunchOptions;
+use crate::bridge::AppAction;
 
 struct Window(GameEngine);
 
@@ -149,7 +150,6 @@ fn what_is_typed_and_composed_reaches_the_editor() {
 
 #[test]
 fn a_command_that_opens_a_side_panels_box_gives_it_the_keyboard() {
-    use crate::bridge::AppAction;
     use crate::search::SearchPanel;
     use crate::testing::panel::TestExplorerPanel;
 
@@ -269,5 +269,32 @@ fn typing_above_counted_lines_moves_their_counts() {
     let app = window.0.top_scene_mut::<HexApp>().expect("the app");
     let rows = app.tools_state.extras.line_heat(&file).expect("counts");
     assert_eq!(rows[0].line, 2);
+    let _ = fs::remove_dir_all(&folder);
+}
+
+/// The page before an opened file is prose in the interface font. Painting the file once in that
+/// one shows it wrong for a frame and measures all its lines for nothing.
+#[test]
+fn the_first_frame_of_an_opened_file_is_in_the_code_font() {
+    let folder = std::env::temp_dir().join(format!("hex-first-frame-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).expect("a temporary folder");
+    let file = folder.join("first.rs");
+    fs::write(&file, "fn main() {}\n").expect("a file");
+
+    let mut app = HexApp::new(LaunchOptions::default());
+    app.test_data_dir = Some(folder.join("data"));
+    let mut window = Window(GameEngine::new(Default::default()));
+    window.0.set_scene(app);
+    for _ in 0..3 {
+        window.frame();
+    }
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    let code = app.theme.code_font_face().id();
+    assert_ne!(app.read_center_ui(|center| center.font.id()), Some(code));
+    app.enqueue(AppAction::OpenFile(file));
+    window.frame();
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    assert_eq!(app.read_center_ui(|center| center.font.id()), Some(code));
     let _ = fs::remove_dir_all(&folder);
 }

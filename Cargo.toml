@@ -40,6 +40,22 @@ web-time = "1.1.0"
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.18", default-features = false, features = ["common-controls-v6"] }
 
+[dev-dependencies]
+# The benchmark draws without a window, and asking for the graphics card is an async call.
+pollster = "1"
+
+[features]
+# Counts what each frame allocates, for `cargo bench --bench speed`.
+allocation-counts = ["horizon/allocation-counts"]
+
+[[bench]]
+name = "speed"
+harness = false
+
+[[bench]]
+name = "program"
+harness = false
+
 [lints.rust]
 unsafe_code = "forbid"
 

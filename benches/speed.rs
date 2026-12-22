@@ -1,0 +1,751 @@
+//! How fast Hex is to use: the whole app, frame by frame, with the picture drawn by the graphics
+//! card into a texture instead of a window.
+//!
+//! `cargo bench --bench speed -- [part of a name ...] [--runs 3] [--no-gpu] [--csv file]`
+//!
+//! Every number is the time of whole frames as the window loop runs them: input, update, layout,
+//! drawing, and handing the picture to the card. The folders it opens are this repository, its
+//! `super_solstice` sample, and a made-up one of 120,000 files that is written once under
+//! `target/tmp`. The user's own Hex folder is never touched: Hex sees that a Cargo test
+//! executable is asking and hands out a temporary one.
+//!
+//! With `--features allocation-counts` the last column says how often a frame allocates. The times
+//! of such a build are not to be compared with others.
+
+use std::fs;
+use std::hint::black_box;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use hex_ide::app::measure::Progress;
+use hex_ide::{AppAction, DiagnosticItem, HexApp, LaunchOptions, Severity};
+use horizon::graphics::{GraphicsDevice, RenderTarget};
+use horizon::pipeline2d::{FrameInput2D, Pipeline2D};
+use horizon::prelude::*;
+use horizon::ui::editor_services::{CompletionItem, TextRange};
+use horizon::{Typed, measure_thread_allocations};
+use horizon_input::{Modifiers, Scroll, ScrollPhase, ScrollUnit};
+use horizon_text::TextPosition;
+
+const SIZE: [u32; 2] = [1920, 1080];
+const FRAME: f32 = 1.0 / 60.0;
+/// Inside the editor whatever else is open.
+const OVER_CODE: Vec2 = Vec2::new(1100.0, 500.0);
+const BIG_FILES: usize = 120_000;
+const LONG_LINES: usize = 100_000;
+
+// -------------------------------------------------------------------------------------------------
+// Numbers
+// -------------------------------------------------------------------------------------------------
+
+struct Row {
+    name: String,
+    samples: Vec<f64>,
+    allocations: Option<f64>,
+}
+
+struct Report {
+    rows: Vec<Row>,
+    wanted: Vec<String>,
+    runs: usize,
+}
+
+impl Report {
+    fn wants(&self, name: &str) -> bool {
+        self.wanted.is_empty() || self.wanted.iter().any(|part| name.contains(part.as_str()))
+    }
+
+    /// Samples of the same name from several runs are one row.
+    fn add(&mut self, name: &str, samples: impl IntoIterator<Item = f64>) {
+        match self.rows.iter_mut().find(|row| row.name == name) {
+            Some(row) => row.samples.extend(samples),
+            None => self.rows.push(Row {
+                name: name.to_owned(),
+                samples: samples.into_iter().collect(),
+                allocations: None,
+            }),
+        }
+    }
+
+    fn frames(&mut self, name: &str, frames: &[Timed]) {
+        self.add(name, frames.iter().map(|f| f.total()));
+        self.add(&format!("{name} · app"), frames.iter().map(|f| f.app));
+        let counted: Vec<u64> = frames.iter().filter_map(|f| f.allocations).collect();
+        if !counted.is_empty()
+            && let Some(row) = self.rows.iter_mut().find(|row| row.name == name)
+        {
+            row.allocations = Some(counted.iter().sum::<u64>() as f64 / counted.len() as f64);
+        }
+    }
+
+    fn table(&self) -> (String, String) {
+        let mut shown = format!(
+            "{:<44} {:>6} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n",
+            "ms", "n", "best", "middle", "mean", "99 %", "worst", "allocs"
+        );
+        let mut csv = "name,n,best,middle,mean,p99,worst,allocations\n".to_owned();
+        for row in &self.rows {
+            let mut s = row.samples.clone();
+            s.sort_by(f64::total_cmp);
+            if s.is_empty() {
+                continue;
+            }
+            let at = |q: f64| s[((s.len() - 1) as f64 * q).round() as usize];
+            let mean = s.iter().sum::<f64>() / s.len() as f64;
+            let allocs = row.allocations.map_or(String::new(), |a| format!("{a:.0}"));
+            shown += &format!(
+                "{:<44} {:>6} {:>9.3} {:>9.3} {:>9.3} {:>9.3} {:>9.3} {:>9}\n",
+                row.name,
+                s.len(),
+                s[0],
+                at(0.5),
+                mean,
+                at(0.99),
+                s[s.len() - 1],
+                allocs
+            );
+            csv += &format!(
+                "{},{},{},{},{},{},{},{}\n",
+                row.name,
+                s.len(),
+                s[0],
+                at(0.5),
+                mean,
+                at(0.99),
+                s[s.len() - 1],
+                allocs
+            );
+        }
+        (shown, csv)
+    }
+}
+
+fn ms(since: Instant) -> f64 {
+    since.elapsed().as_secs_f64() * 1000.0
+}
+
+// -------------------------------------------------------------------------------------------------
+// The app without a window
+// -------------------------------------------------------------------------------------------------
+
+/// One frame: what the app took and what handing the picture to the card took.
+#[derive(Clone, Copy)]
+struct Timed {
+    app: f64,
+    submit: f64,
+    allocations: Option<u64>,
+}
+
+impl Timed {
+    fn total(self) -> f64 {
+        self.app + self.submit
+    }
+}
+
+struct Card {
+    gpu: GraphicsDevice,
+    target: RenderTarget,
+    pipeline: Pipeline2D,
+}
+
+impl Card {
+    fn new() -> Option<Self> {
+        let gpu = pollster::block_on(GraphicsDevice::headless()).ok()?;
+        let target = gpu.target(SIZE[0], SIZE[1]).ok()?;
+        let pipeline = Pipeline2D::new(&gpu, RenderTarget::FORMAT);
+        Some(Self {
+            gpu,
+            target,
+            pipeline,
+        })
+    }
+}
+
+struct Window {
+    engine: GameEngine,
+    card: Option<Card>,
+}
+
+impl Window {
+    fn new(options: LaunchOptions, card: Option<Card>) -> Self {
+        let mut engine = GameEngine::new(EngineConfig::new("Hex", SIZE[0], SIZE[1]).application());
+        engine.resize(SIZE, 1.0);
+        engine.set_scene(HexApp::new(options));
+        engine.push_input(InputEvent::Focus(true));
+        Self { engine, card }
+    }
+
+    fn frame(&mut self) -> Timed {
+        let began = Instant::now();
+        let engine = &mut self.engine;
+        let allocated = measure_thread_allocations(|| {
+            black_box(engine.tick(FRAME));
+        });
+        let app = ms(began);
+        let mut submit = 0.0;
+        if let Some(card) = &mut self.card {
+            let began = Instant::now();
+            let frame = self.engine.frame();
+            let mut input = FrameInput2D::new(&frame.canvas)
+                .with_clear(Some(frame.clear_color))
+                .with_timing(frame.dt, frame.time);
+            if !frame.ui_canvas.is_empty() {
+                input = input.with_ui(&frame.ui_canvas);
+            }
+            card.pipeline.apply_presentation(&frame.presentation);
+            card.pipeline
+                .render_target(&card.target, frame.scale_factor, input)
+                .expect("a frame");
+            submit = ms(began);
+            // The next frame does not queue behind this one.
+            let _ = card
+                .gpu
+                .device
+                .poll(horizon::graphics::wgpu::PollType::wait_indefinitely());
+        }
+        Timed {
+            app,
+            submit,
+            allocations: allocated.map(|a| a.count),
+        }
+    }
+
+    fn frames(&mut self, n: usize) -> Vec<Timed> {
+        (0..n).map(|_| self.frame()).collect()
+    }
+
+    fn app(&mut self) -> &mut HexApp {
+        self.engine.top_scene_mut::<HexApp>().expect("the app")
+    }
+
+    fn progress(&mut self) -> Progress {
+        self.app().measure_progress()
+    }
+
+    /// Frames until `done`, and the longest of them.
+    fn until(&mut self, what: &str, mut done: impl FnMut(&Progress) -> bool) -> (f64, f64) {
+        let began = Instant::now();
+        let mut longest = 0.0_f64;
+        loop {
+            longest = longest.max(self.frame().total());
+            if done(&self.progress()) {
+                return (ms(began), longest);
+            }
+            assert!(
+                began.elapsed() < Duration::from_secs(300),
+                "{what} never ended"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn press(&mut self, key: Key, text: Option<&str>) -> Timed {
+        self.engine.push_typed(Typed::Key {
+            key,
+            down: true,
+            repeat: false,
+            text,
+        });
+        let timed = self.frame();
+        self.engine.push_typed(Typed::Key {
+            key,
+            down: false,
+            repeat: false,
+            text: None,
+        });
+        self.frame();
+        timed
+    }
+
+    fn holding(&mut self, control: bool) {
+        self.engine.push_input(InputEvent::Modifiers(Modifiers {
+            control,
+            ..Modifiers::default()
+        }));
+        self.frame();
+    }
+
+    fn scroll(&mut self, lines: f32) {
+        self.engine.push_input(InputEvent::Scroll(Scroll {
+            delta: Vec2::new(0.0, lines),
+            unit: ScrollUnit::Lines,
+            phase: ScrollPhase::None,
+        }));
+    }
+
+    fn point(&mut self, at: Vec2) {
+        self.engine
+            .push_input(InputEvent::Pointer(horizon_input::Pointer::mouse(
+                horizon_input::Phase::Move,
+                at,
+                MouseButton::Left,
+            )));
+    }
+
+    /// Opens `path` with the caret on `line` and lets the page come to rest.
+    fn open(&mut self, path: &Path, line: usize) {
+        self.app().enqueue(AppAction::OpenFileAt {
+            path: path.to_path_buf(),
+            line,
+            column: 0,
+        });
+        self.frames(30);
+        self.app()
+            .measure_editor(|_| ())
+            .expect("the file is in the editor");
+    }
+
+    fn quit(self) -> Option<Card> {
+        self.card
+    }
+}
+
+fn options(folder: Option<&Path>) -> LaunchOptions {
+    LaunchOptions {
+        folder: folder.map(Path::to_path_buf),
+        no_ai: true,
+        ..LaunchOptions::default()
+    }
+}
+
+// -------------------------------------------------------------------------------------------------
+// What is opened
+// -------------------------------------------------------------------------------------------------
+
+fn made() -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("speed")
+}
+
+fn code(seed: usize, lines: usize) -> String {
+    let mut out = String::with_capacity(lines * 40);
+    let mut line = 0;
+    let mut item = seed;
+    while line < lines {
+        let block = format!(
+            "/// Moves the chunk {item} a step on and says how far it went.\n\
+             pub fn step_chunk_{item}(state: &mut State, delta: f32) -> Result<f32, Error> {{\n\
+             \x20   let speed = state.speed * {item}.5 + delta;\n\
+             \x20   if speed > MAX_SPEED && state.name != \"chunk {item}\" {{\n\
+             \x20       return Err(Error::TooFast {{ at: {item}, speed }});\n\
+             \x20   }}\n\
+             \x20   // Whatever is left over goes to the next one.\n\
+             \x20   state.moved += speed * delta;\n\
+             \x20   Ok(state.moved)\n\
+             }}\n\n"
+        );
+        line += 11;
+        item += 1;
+        out += &block;
+    }
+    out
+}
+
+/// 120,000 files in 6,000 folders, a tenth of them under a folder that is left out of searches.
+fn big_folder() -> PathBuf {
+    let root = made().join("big");
+    let done = root.join(".complete");
+    if done.exists() {
+        return root;
+    }
+    eprintln!("writing {BIG_FILES} files to {} once", root.display());
+    let kinds = ["rs", "rs", "hor", "json", "md", "ts"];
+    for n in 0..BIG_FILES {
+        let folder = n / 20;
+        let top = if folder % 10 == 9 {
+            "node_modules"
+        } else {
+            "src"
+        };
+        let dir = root.join(format!("{top}/area_{:02}/part_{folder:04}", folder % 60));
+        if n % 20 == 0 {
+            fs::create_dir_all(&dir).expect("a folder");
+        }
+        let kind = kinds[n % kinds.len()];
+        fs::write(dir.join(format!("module_{n:06}.{kind}")), code(n, 22)).expect("a file");
+    }
+    fs::write(done, "").expect("the mark");
+    root
+}
+
+fn long_file() -> PathBuf {
+    let path = made().join("long/long.rs");
+    if !path.exists() {
+        fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+        fs::write(&path, code(0, LONG_LINES)).expect("the long file");
+    }
+    path
+}
+
+fn short_file() -> PathBuf {
+    let path = made().join("short/short.rs");
+    if !path.exists() {
+        fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+        fs::write(&path, code(0, 300)).expect("the short file");
+    }
+    path
+}
+
+fn repository() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+// -------------------------------------------------------------------------------------------------
+// What is measured
+// -------------------------------------------------------------------------------------------------
+
+fn start(report: &mut Report, mut card: Option<Card>) -> Option<Card> {
+    if !report.wants("start/empty") {
+        return card;
+    }
+    for _ in 0..report.runs * 3 {
+        let began = Instant::now();
+        let mut window = Window::new(options(None), card.take());
+        window.frame();
+        report.add("start/empty · first frame", [ms(began)]);
+        let rest = window.frames(20);
+        report.add(
+            "start/empty · longest of the next 20",
+            [rest.iter().map(|f| f.total()).fold(0.0, f64::max)],
+        );
+        card = window.quit();
+    }
+    card
+}
+
+/// From naming the folder until the tree is listed and every file can be found by name.
+fn folder(report: &mut Report, mut card: Option<Card>, name: &str, root: &Path) -> Option<Card> {
+    let name = format!("folder/{name}");
+    if !report.wants(&name) {
+        return card;
+    }
+    for _ in 0..report.runs {
+        let mut window = Window::new(options(None), card.take());
+        window.frames(30);
+        window
+            .app()
+            .enqueue(AppAction::OpenFolder(root.to_path_buf()));
+        let began = Instant::now();
+        let (tree, longest) = window.until("the tree", |now| now.tree_rows > 1);
+        report.add(&format!("{name} · tree"), [tree]);
+        window.app().measure_index_files();
+        let (_, later) = window.until("the index", |now| now.indexed_files.is_some());
+        report.add(&format!("{name} · files found"), [ms(began)]);
+        let settle = window.frames(200);
+        let settle = settle.iter().map(|f| f.total()).fold(0.0, f64::max);
+        report.add(
+            &format!("{name} · longest frame"),
+            [longest.max(later).max(settle)],
+        );
+        card = window.quit();
+    }
+    card
+}
+
+/// Problems on every fiftieth line, as a build leaves them behind.
+fn problems(path: &Path, lines: usize) -> Vec<DiagnosticItem> {
+    (0..lines)
+        .step_by((lines / 500).max(10))
+        .map(|line| DiagnosticItem {
+            path: path.to_path_buf(),
+            line,
+            column: 4,
+            message: format!("cannot find value `chunk_{line}` in this scope [E0425]"),
+            severity: if line % 3 == 0 {
+                Severity::Error
+            } else {
+                Severity::Warning
+            },
+        })
+        .collect()
+}
+
+fn suggest(window: &mut Window, prefix: usize) {
+    window.app().measure_editor(|editor| {
+        let caret = editor.document().caret();
+        let start = TextPosition::new(caret.line, caret.column.saturating_sub(prefix));
+        let items = (0..400)
+            .map(|n| CompletionItem {
+                label: format!("step_chunk_{n}"),
+                detail: Some("fn(&mut State, f32) -> Result<f32, Error>".to_owned()),
+                documentation: Some("Moves the chunk a step on.".to_owned()),
+                insert_text: None,
+                kind: Some("function".to_owned()),
+            })
+            .collect();
+        editor.update_completions(items, Some(TextRange::new(start, caret)), Vec::new());
+    });
+}
+
+fn typing(report: &mut Report, mut card: Option<Card>, name: &str, path: &Path) -> Option<Card> {
+    if !["open", "type", "scroll", "still"]
+        .iter()
+        .any(|kind| report.wants(&format!("{kind}/{name}")))
+    {
+        return card;
+    }
+    let lines = fs::read_to_string(path).expect("the file").lines().count();
+    for _ in 0..report.runs {
+        let mut window = Window::new(options(path.parent()), card.take());
+        window.frames(30);
+        let began = Instant::now();
+        window
+            .app()
+            .enqueue(AppAction::OpenFile(path.to_path_buf()));
+        let first = window.frame().total().max(window.frame().total());
+        report.add(&format!("open/{name} · longest frame"), [first]);
+        window.app().measure_editor(|_| ()).expect("the file");
+        report.add(&format!("open/{name} · shown"), [ms(began)]);
+        window.app().measure_problems(problems(path, lines));
+        window.open(path, lines / 2);
+
+        if report.wants(&format!("still/{name}")) {
+            let frames = window.frames(300);
+            report.frames(&format!("still/{name}"), &frames);
+        }
+
+        if report.wants(&format!("scroll/{name}")) {
+            window.point(OVER_CODE);
+            window.frames(5);
+            let mut frames = Vec::new();
+            for turn in 0..400 {
+                window.scroll(if turn / 100 % 2 == 0 { -1.0 } else { 1.0 });
+                frames.push(window.frame());
+            }
+            report.frames(&format!("scroll/{name}"), &frames);
+            window.frames(60);
+        }
+
+        if report.wants(&format!("type/{name}")) {
+            window.open(path, lines / 2 + 2);
+            let mut frames = Vec::new();
+            for _ in 0..10 {
+                for c in "    let step = state.speed;".chars() {
+                    frames.push(window.press(Key::Unknown, Some(c.encode_utf8(&mut [0; 4]))));
+                }
+                frames.push(window.press(Key::Enter, None));
+            }
+            report.frames(&format!("type/{name}"), &frames);
+
+            let mut frames = Vec::new();
+            for _ in 0..10 {
+                window.press(Key::Unknown, Some("s"));
+                suggest(&mut window, 1);
+                window.frame();
+                for c in "tep_chu".chars() {
+                    frames.push(window.press(Key::Unknown, Some(c.encode_utf8(&mut [0; 4]))));
+                }
+                window.press(Key::Escape, None);
+                window.press(Key::Enter, None);
+            }
+            report.frames(&format!("type/{name} with suggestions"), &frames);
+
+            window.holding(true);
+            let frames: Vec<_> = (0..20).map(|_| window.press(Key::Z, None)).collect();
+            window.holding(false);
+            report.frames(&format!("undo/{name}"), &frames);
+        }
+        card = window.quit();
+    }
+    card
+}
+
+/// Find in Files, Go to File and Go to Symbol, from the key to the rows.
+fn finding(report: &mut Report, mut card: Option<Card>, name: &str, root: &Path) -> Option<Card> {
+    if !["search", "files", "symbols"]
+        .iter()
+        .any(|kind| report.wants(&format!("{kind}/{name}")))
+    {
+        return card;
+    }
+    for _ in 0..report.runs {
+        let mut window = Window::new(options(Some(root)), card.take());
+        window.frames(30);
+        window.app().measure_index_files();
+        window.until("the index", |now| now.indexed_files.is_some());
+
+        if report.wants(&format!("files/{name}")) {
+            window.app().enqueue(AppAction::OpenQuickOpen);
+            window.frames(3);
+            let mut frames = Vec::new();
+            for c in "modrs".chars() {
+                let began = Instant::now();
+                window.engine.push_typed(Typed::Key {
+                    key: Key::Unknown,
+                    down: true,
+                    repeat: false,
+                    text: Some(c.encode_utf8(&mut [0; 4])),
+                });
+                frames.push(window.frame());
+                while window.app().measure_picker_waits() {
+                    std::thread::sleep(Duration::from_micros(200));
+                    frames.push(window.frame());
+                }
+                report.add(&format!("files/{name} · key to rows"), [ms(began)]);
+            }
+            window.press(Key::Escape, None);
+            window.frames(30);
+        }
+
+        if report.wants(&format!("symbols/{name}")) {
+            let began = Instant::now();
+            window.app().enqueue(AppAction::GoToAll);
+            window.frames(2);
+            window.press(Key::Unknown, Some("s"));
+            window.until("symbols", |now| now.picker_rows.is_some_and(|n| n > 0));
+            report.add(&format!("symbols/{name} · first rows"), [ms(began)]);
+            window.press(Key::Escape, None);
+            window.frames(30);
+        }
+
+        if report.wants(&format!("search/{name}")) {
+            // Found everywhere, so the search ends at the most it lists, and found nowhere (this
+            // file is searched too, so it isn't written out here), so it reads every file.
+            let nowhere = ["zqxjkv", "nowhere"].join("_");
+            for (kind, text) in [("listed", "a"), ("read", nowhere.as_str())] {
+                window.app().enqueue(AppAction::OpenFindInFiles);
+                window.frames(10);
+                let began = Instant::now();
+                window.app().measure_search(text);
+                assert!(window.progress().searching, "the text starts a search");
+                let (_, longest) = window.until("the search", |now| !now.searching);
+                let found = window.progress();
+                report.add(&format!("search/{name} · all {kind}"), [ms(began)]);
+                report.add(
+                    &format!("search/{name} · all {kind}, longest frame"),
+                    [longest],
+                );
+                report.add(
+                    &format!("search/{name} · all {kind}, files"),
+                    [found.files_searched as f64],
+                );
+                assert_eq!(found.search_results == 0, kind == "read");
+            }
+        }
+        card = window.quit();
+    }
+    card
+}
+
+/// The memory of this process, in MB, as the system counts it.
+fn memory() -> f64 {
+    #[cfg(windows)]
+    {
+        let id = std::process::id();
+        let command = format!("(Get-Process -Id {id}).PrivateMemorySize64");
+        let said = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &command])
+            .output()
+            .expect("powershell");
+        let bytes: f64 = String::from_utf8_lossy(&said.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0.0);
+        bytes / 1_048_576.0
+    }
+    #[cfg(not(windows))]
+    {
+        let id = std::process::id().to_string();
+        let said = std::process::Command::new("ps")
+            .args(["-o", "rss=", "-p", &id])
+            .output()
+            .expect("ps");
+        let kilobytes: f64 = String::from_utf8_lossy(&said.stdout)
+            .trim()
+            .parse()
+            .unwrap_or(0.0);
+        kilobytes / 1024.0
+    }
+}
+
+/// What stays in memory: with the folder open, and after as many keys as an hour of typing has.
+fn staying(report: &mut Report, card: Option<Card>, name: &str, path: &Path) -> Option<Card> {
+    let title = format!("memory/{name}");
+    if !report.wants(&title) {
+        return card;
+    }
+    let mut window = Window::new(options(path.parent()), card);
+    window.frames(30);
+    window.open(path, 20);
+    window.frames(60);
+    report.add(&format!("{title} · opened, MB"), [memory()]);
+    let mut frames = Vec::new();
+    for turn in 0..560 {
+        // The editor indents the line itself. Typing spaces too moves every line further in.
+        for c in "let step = state.speed; ".chars() {
+            frames.push(window.press(Key::Unknown, Some(c.encode_utf8(&mut [0; 4]))));
+        }
+        frames.push(window.press(Key::Enter, None));
+        if turn % 5 == 4 {
+            window.holding(true);
+            window.press(Key::Z, None);
+            window.holding(false);
+        }
+        if turn % 140 == 139 {
+            let keys = frames.len();
+            report.add(&format!("{title} · after {keys} keys, MB"), [memory()]);
+        }
+    }
+    let last = frames.len() - 500;
+    report.frames(&format!("{title} · first 500 keys"), &frames[..500]);
+    report.frames(&format!("{title} · last 500 keys"), &frames[last..]);
+    window.quit()
+}
+
+fn main() {
+    let mut report = Report {
+        rows: Vec::new(),
+        wanted: Vec::new(),
+        runs: 3,
+    };
+    let (mut gpu, mut csv) = (true, None);
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--runs" => report.runs = args.next().and_then(|n| n.parse().ok()).unwrap_or(3),
+            "--no-gpu" => gpu = false,
+            "--csv" => csv = args.next(),
+            // Cargo says this to every benchmark.
+            "--bench" => {}
+            part => report.wanted.push(part.to_owned()),
+        }
+    }
+
+    // Only ever the folder that is made for a test run, whatever the environment says.
+    let data = HexApp::measure_data_dir().expect("a folder for the settings");
+    assert_eq!(
+        data,
+        std::env::temp_dir().join(format!("hex-test-data-{}", std::process::id())),
+        "unset HEX_RUST_DATA_DIR and HEX_HOME"
+    );
+    let mut card = gpu.then(Card::new).flatten();
+    if gpu && card.is_none() {
+        eprintln!("no graphics card, so without drawing");
+    }
+
+    card = start(&mut report, card);
+    let sample = repository().join("samples/super_solstice");
+    card = folder(&mut report, card, "sample", &sample);
+    card = folder(&mut report, card, "hex", &repository());
+    if report.wants("folder/big") || report.wants("search/big") || report.wants("files/big") {
+        card = folder(&mut report, card, "big", &big_folder());
+    }
+    card = typing(&mut report, card, "short", &short_file());
+    card = typing(&mut report, card, "long", &long_file());
+    card = finding(&mut report, card, "hex", &repository());
+    if ["search/big", "files/big", "symbols/big"]
+        .iter()
+        .any(|name| report.wants(name))
+    {
+        card = finding(&mut report, card, "big", &big_folder());
+    }
+    card = staying(&mut report, card, "short", &short_file());
+    card = staying(&mut report, card, "long", &long_file());
+    drop(card);
+
+    let (shown, table) = report.table();
+    println!("\n{shown}");
+    if let Some(path) = csv {
+        fs::write(&path, table).expect("the table");
+    }
+    let _ = fs::remove_dir_all(&data);
+}
