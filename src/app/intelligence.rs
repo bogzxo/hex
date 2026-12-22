@@ -1535,6 +1535,7 @@ impl super::HexApp {
     fn intelligence_request_peek(&mut self, references: bool) {
         if references {
             self.tools_find_references();
+            self.rooms_await_references();
             self.set_status("Peek References: querying language server…", false);
         } else {
             self.tools_go_to_definition();

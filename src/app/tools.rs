@@ -1008,13 +1008,21 @@ impl super::HexApp {
                         );
                     }
                     self.tools_state.output_panel_dirty = true;
-                    let first = &places[0];
-                    self.queue.push(AppAction::OpenFileAt {
-                        path: PathBuf::from(&first.path),
-                        line: first.range.start.line as usize,
-                        column: first.range.start.character as usize,
-                    });
-                    self.set_status(format!("{count} reference(s) — see Output"), false);
+                    let lines: Vec<(PathBuf, usize)> = places
+                        .iter()
+                        .map(|place| {
+                            (PathBuf::from(&place.path), place.range.start.line as usize)
+                        })
+                        .collect();
+                    if !self.rooms_take_references(&lines) {
+                        let first = &places[0];
+                        self.queue.push(AppAction::OpenFileAt {
+                            path: PathBuf::from(&first.path),
+                            line: first.range.start.line as usize,
+                            column: first.range.start.character as usize,
+                        });
+                        self.set_status(format!("{count} reference(s) — see Output"), false);
+                    }
                 }
             }
             (LspRequestKind::Format | LspRequestKind::FormatRange, Answer::Edits(Some(edits))) => {

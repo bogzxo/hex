@@ -1497,8 +1497,13 @@ pub fn poll_global_shortcut(input: &InputState) -> Option<AppAction> {
             if !shift && input.pressed(Key::F4) {
                 return Some(AppAction::Quit);
             }
-            if !shift && input.pressed(Key::F12) {
-                return Some(AppAction::RunCommand("editor.peek_definition".to_string()));
+            if input.pressed(Key::F12) {
+                let peek = if shift {
+                    "editor.peek_references"
+                } else {
+                    "editor.peek_definition"
+                };
+                return Some(AppAction::RunCommand(peek.to_string()));
             }
             if !shift && input.pressed(Key::F8) {
                 return Some(AppAction::RunCommand("editor.peek_problem".to_string()));

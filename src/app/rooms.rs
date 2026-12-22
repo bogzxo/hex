@@ -30,6 +30,8 @@ const WRAP_GUESS: usize = 90;
 pub(super) struct RoomsState {
     /// The file a peek was asked from, until the server answers.
     peek_from: Option<PathBuf>,
+    /// The same for a peek at references.
+    references_from: Option<PathBuf>,
     open: Option<OpenRoom>,
 }
 
@@ -94,6 +96,7 @@ impl HexApp {
     pub(super) fn rooms_commands() -> Vec<CommandDescriptor> {
         [
             ("editor.peek_definition", "Peek Definition", "Alt+F12"),
+            ("editor.peek_references", "Peek References", "Alt+Shift+F12"),
             ("editor.peek_change", "Peek Change at Caret", ""),
             ("editor.peek_problem", "Peek Problem at Caret", "Alt+F8"),
             ("editor.peek_test", "Peek Failed Test at Caret", ""),
@@ -183,6 +186,58 @@ impl HexApp {
                 false,
             );
         }
+        true
+    }
+
+    /// The next references the server answers with go into a room.
+    pub(super) fn rooms_await_references(&mut self) {
+        self.rooms_state.references_from = self.editor.active_path().map(Path::to_path_buf);
+    }
+
+    /// Lists `places` (file and 0-based line) with what each line says, in a room under the
+    /// caret. `false` when no peek asked for them.
+    pub(super) fn rooms_take_references(&mut self, places: &[(PathBuf, usize)]) -> bool {
+        let Some(from) = self.rooms_state.references_from.take() else {
+            return false;
+        };
+        if self.editor.active_path() != Some(from.as_path()) {
+            return true;
+        }
+        let root = self.primary_root();
+        let mut read: Option<(&Path, String)> = None;
+        let mut list = String::new();
+        for (path, line) in places {
+            if read.as_ref().is_none_or(|(at, _)| *at != path.as_path()) {
+                let text = self
+                    .rooms_on_path(path, |code| code.document().text())
+                    .or_else(|| std::fs::read_to_string(path).ok())
+                    .unwrap_or_default();
+                read = Some((path, text));
+            }
+            let said = read
+                .as_ref()
+                .and_then(|(_, text)| text.lines().nth(*line))
+                .unwrap_or_default();
+            let shown = root
+                .as_deref()
+                .and_then(|root| path.strip_prefix(root).ok())
+                .unwrap_or(path);
+            if !list.is_empty() {
+                list.push('\n');
+            }
+            list.push_str(&format!(
+                "{}:{}  {}",
+                shown.display(),
+                line + 1,
+                said.trim()
+            ));
+        }
+        let Some(caret) = self.with_mounted_editor(|code| code.caret_position().line) else {
+            return true;
+        };
+        let room = self.rooms_text(&list);
+        let count = places.len();
+        self.rooms_show(caret, &list, room, &format!("{count} reference(s)"));
         true
     }
 
