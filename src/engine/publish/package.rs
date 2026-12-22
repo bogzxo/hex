@@ -212,6 +212,37 @@ pub(super) fn bundle_mac(
     )
 }
 
+/// The shader compiler that DX12 needs for mesh shaders, with its licence.
+const COMPILER: [&str; 3] = ["dxcompiler.dll", "LICENSE.rtf", "ThirdPartyNotices.rtf"];
+
+/// Whether something in the pack is a 3D scene or prefab.
+pub(super) fn is_3d(project: &Entries) -> bool {
+    let first = |bytes: &[u8]| {
+        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).into_owned();
+        let line = text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("//"));
+        line.is_some_and(|line| matches!(line.split_whitespace().collect::<Vec<_>>()[..], ["scene" | "prefab", "3d", ..]))
+    };
+    project.iter().any(|(path, bytes)| path.ends_with(".hor") && first(bytes))
+}
+
+/// Puts the shader compiler beside a 3D game, from beside the player. `false` when there is none: the game
+/// then draws without mesh shaders.
+pub(super) fn add_compiler(folder: &Path, player: &Path) -> io::Result<bool> {
+    let beside = player.parent().unwrap_or(Path::new("."));
+    if !beside.join(COMPILER[0]).is_file() {
+        return Ok(false);
+    }
+    for file in COMPILER {
+        let from = beside.join(file);
+        if from.is_file() {
+            // The licences say whose they are, because they lie beside the game.
+            let to = if file == COMPILER[0] { file.to_owned() } else { format!("dxcompiler-{file}") };
+            fs::copy(from, folder.join(to))?;
+        }
+    }
+    Ok(true)
+}
+
 pub(super) fn bundle_native(
     folder: &Path,
     name: &str,

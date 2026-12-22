@@ -1281,6 +1281,21 @@ impl Document {
     }
 
     pub fn duplicate(&mut self, index: usize) -> Result<(), String> {
+        self.copy_entity(index, true)
+    }
+
+    /// A copy that is dragged away at once. It becomes a step of undo together with the drag. Answers with the
+    /// index of the copy.
+    pub fn copy_to_drag(&mut self, index: usize) -> Result<usize, String> {
+        let (parent, count) = (self.entities[index].parent, self.entities.len());
+        let name = self.free_name(parent, &self.entities[index].name);
+        self.copy_entity(index, false)?;
+        let copy = |node: &Entity| node.name == name && node.parent.is_none() == parent.is_none();
+        let found = self.entities.iter().rposition(copy).filter(|_| self.entities.len() > count);
+        found.ok_or_else(|| "The copy can't be found".into())
+    }
+
+    fn copy_entity(&mut self, index: usize, record: bool) -> Result<(), String> {
         let node = &self.entities[index];
         if self.format == Format::LegacyPrefab && node.parent.is_none() {
             return Err("Duplicate a child of the prefab root".into());
@@ -1294,7 +1309,7 @@ impl Document {
                 format!("{} Copy", node.name)
             }),
         );
-        self.patch(vec![self.insertion(node.parent, &copy)], true)
+        self.patch(vec![self.insertion(node.parent, &copy)], record)
     }
 
     pub fn reparent(

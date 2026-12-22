@@ -21,7 +21,7 @@ use super::EngineWorkspaceView;
 use super::assets_dock::Category;
 use super::camera3d::{Eye, Flight};
 use super::blockout;
-use super::document::{self, Document};
+use super::document::{self, Document, Place3};
 use super::gizmos::Tool;
 use super::models::{Models, News};
 use super::gizmos3d::{self, Grip, Pull, Stand};
@@ -177,6 +177,14 @@ struct Dropped {
     ray: (Vec3, Vec3),
 }
 
+/// A model that was let go, until its mesh is there and says how far below its origin it reaches.
+struct Landing {
+    index: usize,
+    name: String,
+    /// Where it was put.
+    at: Vec3,
+}
+
 const BLOCK: &str = "PrototypeBlock3D";
 /// The entry of the menu for new entities that makes a player.
 const PLAYER: &str = "Player with its own script";
@@ -209,6 +217,7 @@ pub(super) struct Viewport3D {
     pick: Option<PickTicket>,
     dragged: Option<Dragged>,
     dropped: Option<Dropped>,
+    landing: Option<Landing>,
     /// Metres.
     grid: Option<f32>,
     /// Whether handles follow the axes of the entity and not the world's.
@@ -270,6 +279,7 @@ impl Viewport3D {
             pick: None,
             dragged: None,
             dropped: None,
+            landing: None,
             grid: Some(0.25),
             own_axes: false,
             marked: None,
@@ -310,7 +320,7 @@ impl Viewport3D {
         }
         self.kept.insert(before_path, before);
         (self.pick, self.marked) = (None, None);
-        (self.dragged, self.dropped) = (None, None);
+        (self.dragged, self.dropped, self.landing) = (None, None, None);
         self.extractor.mark([]);
         self.let_go();
     }
@@ -392,6 +402,26 @@ impl Viewport3D {
         if let Some((low, high)) = boxed {
             self.eye.frame(low, high, size);
         }
+    }
+
+    /// Where a model that was let go belongs, so that it stands on the surface and isn't half inside it. Nothing
+    /// while its mesh isn't ready, and nothing any more once somebody moved it.
+    fn landed(&mut self, document: &Document) -> Option<(usize, Vec3)> {
+        let landing = self.landing.as_ref()?;
+        let node = document.entities.get(landing.index).filter(|node| node.name == landing.name);
+        let still = node.is_some_and(|node| node.place(&document.source).position.distance(landing.at) < 1e-3);
+        if !still || self.dragged.is_some() {
+            self.landing = None;
+            return None;
+        }
+        if !self.scene.is_up_to_date(document) {
+            return None;
+        }
+        let id = self.scene.id_of(landing.index)?;
+        let (low, _) = bounds_of(&self.scene.world, &self.extractor, id)?;
+        let landing = self.landing.take()?;
+        let lift = landing.at.y - low.y;
+        (lift.abs() > 1e-3).then_some((landing.index, landing.at + Vec3::Y * lift))
     }
 
     /// Where the handles of an entity stand.
@@ -710,10 +740,32 @@ impl EngineWorkspaceView {
             Some((view.dropped.take()?.path, at))
         });
         if let Some((path, at)) = landed {
+            let before = self.selected();
             self.spawn_3d(&path, None, Some(at));
+            // The origin of a prefab is where whoever made it wants it to stand.
+            if let (Some(Category::Models), Some(index)) = (Category::path(&path), self.selected())
+                && before != Some(index)
+                && let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut())
+            {
+                let name = document.entities[index].name.clone();
+                let at = document.entities[index].place(&document.source).position;
+                view.landing = Some(Landing { index, name, at });
+            }
             ctx.redraw();
         } else if self.view3d.get_mut().as_ref().is_some_and(|view| view.dropped.is_some()) {
             ctx.redraw();
+        }
+        if let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut())
+            && let Some((index, at)) = view.landed(document)
+        {
+            // It belongs to the drop, so one undo takes back both.
+            let place = Place3 { position: at, ..document.entities[index].place(&document.source) };
+            let result = document.set_place(index, place, false);
+            self.result(result);
+            ctx.redraw();
+        }
+        if self.view3d.get_mut().as_ref().is_some_and(|view| view.landing.is_some()) {
+            ctx.redraw_after(LOADING);
         }
         for problem in problems {
             self.push_console(problem, true);
@@ -857,10 +909,11 @@ impl EngineWorkspaceView {
         }
     }
 
-    /// Takes hold of a handle of the selection, if one is under the pointer.
-    fn grab_3d(&mut self, point: Vec2, area: Rect) -> bool {
-        let Some(index) = self.selected() else { return false };
-        let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return false };
+    /// Takes hold of a handle of the selection, if one is under the pointer. With `copy` a copy goes with it and
+    /// the entity stays.
+    fn grab_3d(&mut self, point: Vec2, area: Rect, copy: bool) -> bool {
+        let Some(mut index) = self.selected() else { return false };
+        let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
         let node = &document.entities[index];
         if node.locked(&document.source) {
             return false;
@@ -874,6 +927,23 @@ impl EngineWorkspaceView {
         if parent.matrix3.determinant().abs() < 1e-9 {
             return false;
         }
+        let place = node.place(&document.source);
+        let before = document.source.clone();
+        if copy {
+            // Only what is moved leaves something behind. The other handles let the view turn.
+            if !matches!(grip, Grip::Move(_) | Grip::Plane(_)) {
+                return false;
+            }
+            match document.copy_to_drag(index) {
+                Ok(copy) => index = copy,
+                Err(error) => {
+                    document.cancel_edit(before);
+                    self.push_console(error, true);
+                    return true;
+                }
+            }
+        }
+        let node = &document.entities[index];
         view.dragged = Some(Dragged {
             index,
             block: node.components.iter().position(|component| component.kind == BLOCK),
@@ -881,13 +951,16 @@ impl EngineWorkspaceView {
                 grip,
                 stand,
                 ray: view.ray(point, area),
-                place: node.place(&document.source),
+                place,
                 parent,
                 size: stand.block.map_or(Vec3::ONE, |(_, half)| half * 2.0),
             },
-            before: document.source.clone(),
+            before,
             says: String::new(),
         });
+        if copy {
+            self.select(Some(index));
+        }
         true
     }
 
@@ -963,9 +1036,8 @@ impl EngineWorkspaceView {
                 let grabbed = bare
                     && free
                     && p.button == MouseButton::Left
-                    && !event.modifiers.alt
                     && !self.space
-                    && self.grab_3d(p.position, area);
+                    && self.grab_3d(p.position, area, event.modifiers.alt);
                 let hand = self.space || tool == super::Tool::Hand;
                 let Some(view) = self.view3d.get_mut() else { return false };
                 let hold = match p.button {
@@ -1170,6 +1242,35 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_with_alt_leaves_the_original() {
+        let mut view = view();
+        let area = view.layout(BOUNDS).view;
+        view.select(Some(0));
+        view.viewport.tool = Tool::Move;
+        let (before, count) = (view.document.as_ref().unwrap().source.clone(), view.document.as_ref().unwrap().entities.len());
+        let handle = {
+            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
+            area.min() + eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size()).unwrap()
+        };
+        let to = {
+            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
+            area.min() + eye.on_screen(Vec3::new(2.8, 0.0, -5.0), area.size()).unwrap()
+        };
+        assert!(view.grab_3d(handle, area, true));
+        view.pull_3d(to, area, false, false);
+        view.release_3d(true);
+        let copy = view.selected().unwrap();
+        let document = view.document.as_mut().unwrap();
+        assert_eq!(document.entities.len(), count + 1);
+        assert_ne!(copy, 0);
+        let place = |index: usize| document.entities[index].place(&document.source).position;
+        assert!(place(0).distance(Vec3::new(0.0, 0.0, -5.0)) < 1e-3, "{}", place(0));
+        assert!(place(copy).distance(Vec3::new(2.0, 0.0, -5.0)) < 1e-3, "{}", place(copy));
+        document.undo();
+        assert_eq!(document.source, before);
+    }
+
+    #[test]
     fn a_dropped_model_appears_without_setup() {
         let root = std::env::temp_dir().join(format!("hex-model-{}", std::process::id()));
         std::fs::create_dir_all(root.join("models")).unwrap();
@@ -1204,6 +1305,43 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
         assert!(low.distance(Vec3::X) < 0.05 && high.distance(Vec3::new(2.0, 2.0, 0.0)) < 0.05, "{low} {high}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_dropped_model_stands_on_the_surface() {
+        let root = std::env::temp_dir().join(format!("hex-landing-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        // One triangle that reaches a metre below its origin.
+        let bytes: Vec<u8> = [0.0_f32, -1.0, 0.0, 1.0, -1.0, 0.0, 0.0, 1.0, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
+        std::fs::write(root.join("models/low.bin"), bytes).unwrap();
+        let text = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"buffers":[{"byteLength":36,"uri":"low.bin"}],
+            "bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,-1,0],"max":[1,1,0]}]}"#;
+        let file = root.join("models/low.gltf");
+        std::fs::write(&file, text).unwrap();
+
+        let mut view = view();
+        view.project = Some(root.clone());
+        view.spawn_3d(&file, None, Some(Vec3::Y * 2.0));
+        let index = view.selected().unwrap();
+        let document = view.document.as_ref().unwrap();
+        let mut seen = Viewport3D::new(&root, Path::new("Test.scene.hor"));
+        seen.landing = Some(Landing { index, name: "low".into(), at: Vec3::Y * 2.0 });
+        seen.scene.read(document);
+        let look = ViewRequest3D { camera: Some(seen.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+        let started = std::time::Instant::now();
+        let at = loop {
+            seen.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
+            if let Some((_, at)) = seen.landed(document) {
+                break at;
+            }
+            assert!(started.elapsed().as_secs() < 20, "the model never came");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(at.distance(Vec3::Y * 3.0) < 0.05, "{at}");
+        assert!(seen.landing.is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 
