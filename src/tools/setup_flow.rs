@@ -2,7 +2,7 @@
 //!
 //! Pure planning functions (`steps_for`, `runnable_in_order`, `detect_project_facts`) perform no
 //! spawning or network I/O. Background probing (`SetupProbe`) and sequential installation
-//! (`SetupRunner`) execute off-thread with `CREATE_NO_WINDOW` on Windows and stream output lines
+//! (`SetupRunner`) execute off-thread without a console window on Windows and stream output lines
 //! over an `mpsc::Receiver` so the UI thread never blocks.
 
 use std::collections::HashMap;
@@ -16,9 +16,6 @@ use crate::tools::catalog::{
     LanguageServerSpec, ServerCatalog, ToolRequirement, find_version, is_newer_version,
     locate_in_dirs, refreshed_process_path,
 };
-
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// Stage of a setup step in the dependency pipeline: `Environment -> Server -> Project`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -769,11 +766,6 @@ fn probe_version(exe: &Path, args: &[String], path_env: &std::ffi::OsStr) -> Opt
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
     let out = cmd.output().ok()?;
     let combined = format!(
         "{}\n{}",
@@ -791,12 +783,12 @@ fn shell_command_for_exe(exe: &Path, args: &[String]) -> Command {
             .and_then(|e| e.to_str())
             .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
         if is_script {
-            let mut cmd = Command::new("cmd.exe");
+            let mut cmd = horizon_tooling::process::hidden("cmd.exe");
             cmd.args(["/d", "/c"]).arg(exe).args(args);
             return cmd;
         }
     }
-    let mut cmd = Command::new(exe);
+    let mut cmd = horizon_tooling::process::hidden(exe);
     cmd.args(args);
     cmd
 }
@@ -822,11 +814,6 @@ pub fn spawn_runner(items: Vec<SetupRunItem>) -> Receiver<SetupRunnerEvent> {
                 && cwd.is_dir()
             {
                 cmd.current_dir(cwd);
-            }
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(CREATE_NO_WINDOW);
             }
 
             let mut child = match cmd.spawn() {
@@ -908,7 +895,7 @@ fn build_install_command(command: &str) -> Command {
                 .strip_prefix('"')
                 .and_then(|s| s.strip_suffix('"'))
                 .unwrap_or(raw_script);
-            let mut cmd = Command::new("powershell");
+            let mut cmd = horizon_tooling::process::hidden("powershell");
             cmd.args([
                 "-NoProfile",
                 "-ExecutionPolicy",
@@ -918,13 +905,13 @@ fn build_install_command(command: &str) -> Command {
             ]);
             return cmd;
         }
-        let mut cmd = Command::new("cmd.exe");
+        let mut cmd = horizon_tooling::process::hidden("cmd.exe");
         cmd.args(["/d", "/c", trimmed]);
         cmd
     }
     #[cfg(not(windows))]
     {
-        let mut cmd = Command::new("sh");
+        let mut cmd = horizon_tooling::process::hidden("sh");
         cmd.args(["-c", command]);
         cmd
     }

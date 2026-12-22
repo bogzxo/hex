@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use crate::modules::{ModuleId, resolve_module_binary};
 
@@ -64,7 +64,7 @@ pub fn is_hor_path(path: &Path) -> bool {
 
 fn run_external_diff(before: &str, after: &str) -> Option<Vec<String>> {
     let bin = resolve_module_binary(ModuleId::Hidl, "hidl")?;
-    let mut child = Command::new(bin)
+    let mut child = horizon_tooling::process::hidden(bin)
         .args(["diff", "--structural", "-"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -85,6 +85,103 @@ fn run_external_diff(before: &str, after: &str) -> Option<Vec<String>> {
             .map(str::to_owned)
             .collect(),
     )
+}
+
+/// The words of a `.hor` text without its comments and the space between them, which is all that two
+/// versions with the same meaning may differ in. `None` for one with a comment or a string that never ends.
+fn without_layout(source: &str) -> Option<String> {
+    /// What a bracket or a quote closes: the text of `$"…"`, or a `{…}` in it with the braces open there.
+    enum Inside {
+        Text,
+        Hole(u32),
+    }
+    let wordy = |c: char| c.is_alphanumeric() || matches!(c, '_' | '"');
+    let mut out = String::with_capacity(source.len());
+    let mut inside = Vec::new();
+    let mut rest = source;
+    let mut apart = false;
+    while let Some(c) = rest.chars().next() {
+        if let Some(Inside::Text) = inside.last() {
+            let length = match c {
+                '\r' | '\n' => return None,
+                '\\' => 1 + rest[1..].chars().next()?.len_utf8(),
+                '{' | '}' if rest[1..].starts_with(c) => 2,
+                '{' => {
+                    inside.push(Inside::Hole(0));
+                    1
+                }
+                '"' => {
+                    inside.pop();
+                    1
+                }
+                _ => c.len_utf8(),
+            };
+            out.push_str(&rest[..length]);
+            rest = &rest[length..];
+            continue;
+        }
+        if c.is_whitespace() || c == '\u{feff}' {
+            apart = true;
+            rest = &rest[c.len_utf8()..];
+            continue;
+        }
+        if rest.starts_with("//") {
+            apart = true;
+            rest = &rest[rest.find(['\r', '\n']).unwrap_or(rest.len())..];
+            continue;
+        }
+        if let Some(comment) = rest.strip_prefix("/*") {
+            apart = true;
+            rest = &comment[comment.find("*/")? + 2..];
+            continue;
+        }
+        if std::mem::take(&mut apart) && wordy(c) && out.ends_with(wordy) {
+            out.push(' ');
+        }
+        let length = match c {
+            '"' => {
+                let mut escaped = false;
+                let end = rest[1..].find(|c| {
+                    let ends = !escaped && matches!(c, '"' | '\r' | '\n');
+                    escaped = !escaped && c == '\\';
+                    ends
+                })? + 1;
+                if !rest[end..].starts_with('"') {
+                    return None;
+                }
+                end + 1
+            }
+            '$' if rest[1..].starts_with('"') => {
+                inside.push(Inside::Text);
+                2
+            }
+            '{' | '}' => {
+                match inside.last_mut() {
+                    Some(Inside::Hole(0)) if c == '}' => {
+                        inside.pop();
+                    }
+                    Some(Inside::Hole(open)) if c == '}' => *open -= 1,
+                    Some(Inside::Hole(open)) => *open += 1,
+                    _ => {}
+                }
+                1
+            }
+            _ => c.len_utf8(),
+        };
+        out.push_str(&rest[..length]);
+        rest = &rest[length..];
+    }
+    inside.is_empty().then_some(out)
+}
+
+/// Whether two versions of a `.hor` text differ in nothing but spaces, line ends and comments. The `hidl`
+/// program calls exactly that no change, but a program is too much to start after every pause in typing.
+fn same_meaning(before: &str, after: &str) -> bool {
+    match (without_layout(before), without_layout(after)) {
+        (Some(before), Some(after)) => before == after,
+        (None, None) => before.split_whitespace().eq(after.split_whitespace()),
+        _ => false,
+    }
 }
 
 /// The largest `.hor` text whose meaning is compared. Larger files keep the line diff.
@@ -446,9 +543,7 @@ impl StructuralDiff for HidlStructuralDiff {
     }
 
     fn diff(&self, before: &str, after: &str) -> Option<Vec<GitHunk>> {
-        if let Some(changes) = run_external_diff(before, after)
-            && changes.is_empty()
-        {
+        if same_meaning(before, after) {
             return Some(Vec::new());
         }
         let old_lines = line_diff::lines(before);
@@ -463,6 +558,40 @@ impl StructuralDiff for HidlStructuralDiff {
 #[cfg(test)]
 mod meaning_tests {
     use super::*;
+
+    #[test]
+    fn only_spaces_and_comments_leave_the_gutter_empty() {
+        let same = [
+            ("let a = 1 + 2;", "// first\nlet a=1+\n    2 /* two */;\n"),
+            (
+                "let a = $\"{f( \"x  y\" )} b\";",
+                "let a = $\"{f(\"x  y\")} b\";",
+            ),
+            ("scene { }", "scene{}\r\n"),
+            ("let a = \"never ends", "let  a = \"never ends"),
+        ];
+        for (before, after) in same {
+            assert_eq!(
+                HidlStructuralDiff.diff(before, after),
+                Some(Vec::new()),
+                "{after}"
+            );
+        }
+        let other = [
+            ("let a = 1;", "let a = 2;"),
+            ("let a = \"x y\";", "let a = \"x  y\";"),
+            ("let a = \"x // y\";", "let a = \"x // z\";"),
+            ("let a = $\"x {b}  c\";", "let a = $\"x {b} c\";"),
+            ("let a = $\"{f(\"x  y\")}\";", "let a = $\"{f(\"x y\")}\";"),
+            ("let a = \"\\\"  b\";", "let a = \"\\\" b\";"),
+            ("let ab = 1;", "let a b = 1;"),
+            ("let a = 1;", "let a = 1; /*"),
+        ];
+        for (before, after) in other {
+            let hunks = HidlStructuralDiff.diff(before, after).expect("an answer");
+            assert_eq!(hunks.len(), 1, "{after}");
+        }
+    }
 
     const BEFORE: &str = "prefab\nentity Car {\n  at: (0, 1)\n  Sprite2D sprite {\n    color: 0xff0000\n    asset_path: \"a.png\"\n  }\n}\n";
 

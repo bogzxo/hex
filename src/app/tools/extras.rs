@@ -1302,13 +1302,8 @@ impl super::super::HexApp {
             return;
         };
         let recording = path.with_extension("replay");
-        let mut cmd = std::process::Command::new(&hidl_bin);
+        let mut cmd = horizon_tooling::process::hidden(&hidl_bin);
         cmd.arg("replay");
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
         if verify {
             if !recording.is_file() {
                 self.set_status(

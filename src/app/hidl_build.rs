@@ -324,7 +324,7 @@ impl super::HexApp {
                 let run_step =
                     |args: &[&str], tx: &mpsc::Sender<WorkerMsg>| -> Result<u64, String> {
                         let s = Instant::now();
-                        let mut cmd = Command::new(&exe);
+                        let mut cmd = horizon_tooling::process::hidden(&exe);
                         cmd.arg("hidl").args(args);
                         if let Some(ref stub_path) = stub {
                             cmd.env("HIDL_RUNNER_STUB", stub_path);

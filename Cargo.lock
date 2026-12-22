@@ -1257,6 +1257,7 @@ dependencies = [
  "horizon-core",
  "horizon-hidl",
  "horizon-syntax",
+ "horizon-tooling",
  "portable-pty",
 ]
 

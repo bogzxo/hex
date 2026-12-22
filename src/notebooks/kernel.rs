@@ -10,7 +10,7 @@
 
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
@@ -118,10 +118,9 @@ impl PythonCommand {
             ("py", vec!["-3".to_owned()]),
         ];
         candidates.into_iter().find_map(|(program, prefix)| {
-            let mut command = Command::new(program);
+            let mut command = horizon_tooling::process::hidden(program);
             command.args(&prefix).arg("--version");
             command.stdout(Stdio::null()).stderr(Stdio::null());
-            hide_window(&mut command);
             command
                 .status()
                 .ok()
@@ -133,16 +132,6 @@ impl PythonCommand {
         })
     }
 }
-
-#[cfg(windows)]
-fn hide_window(command: &mut Command) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    command.creation_flags(CREATE_NO_WINDOW);
-}
-
-#[cfg(not(windows))]
-fn hide_window(_command: &mut Command) {}
 
 /// What the kernel said.
 #[derive(Debug, Clone, PartialEq)]
@@ -308,7 +297,7 @@ impl Kernel {
     /// # Errors
     /// The error of starting the process.
     pub fn start(python: &PythonCommand, cwd: Option<&Path>) -> io::Result<Self> {
-        let mut command = Command::new(&python.program);
+        let mut command = horizon_tooling::process::hidden(&python.program);
         command
             .args(&python.prefix)
             .args(["-u", "-c", DRIVER])
@@ -319,7 +308,6 @@ impl Kernel {
         if let Some(cwd) = cwd.filter(|cwd| cwd.is_dir()) {
             command.current_dir(cwd);
         }
-        hide_window(&mut command);
         let mut child = command.spawn()?;
         let stdin = child.stdin.take();
         let (sender, events) = mpsc::channel();

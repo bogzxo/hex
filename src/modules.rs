@@ -7,7 +7,6 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 
@@ -592,7 +591,7 @@ fn install_from_github(id: ModuleId) -> Result<(String, PathBuf), String> {
         id.github_repo()
     );
     let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
-    let output = Command::new(curl)
+    let output = horizon_tooling::process::hidden(curl)
         .args([
             "-sSL",
             "--fail",
@@ -648,7 +647,7 @@ fn install_from_github(id: ModuleId) -> Result<(String, PathBuf), String> {
         .unwrap_or_else(|| asset_name.to_owned());
     let dest_path = dest_dir.join(&file_name);
     let tmp_path = dest_dir.join(format!("{file_name}.part"));
-    let dl = Command::new(curl)
+    let dl = horizon_tooling::process::hidden(curl)
         .args(["-sSL", "--fail", "-o"])
         .arg(&tmp_path)
         .arg(download_url)
@@ -665,7 +664,7 @@ fn install_from_github(id: ModuleId) -> Result<(String, PathBuf), String> {
             .as_str()
             .is_some_and(|n| n.eq_ignore_ascii_case(&format!("{asset_name}.sha256")))
     }) && let Some(sha_url) = expected_asset["browser_download_url"].as_str()
-        && let Ok(sha_out) = Command::new(curl)
+        && let Ok(sha_out) = horizon_tooling::process::hidden(curl)
             .args(["-sSL", "--fail", sha_url])
             .output()
         && sha_out.status.success()

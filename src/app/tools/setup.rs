@@ -6,7 +6,7 @@
 //! - Floating `GuidedSetupWindow` (`Overview` | `<Language>` | `All Languages`) with a 3-stage
 //!   dependency pipeline (`1. Environment` -> `2. Language Server` -> `3. Project Readiness`),
 //!   one-click `Set Up Everything`, per-step `Install` and `Copy`, sequential background runner
-//!   (`CREATE_NO_WINDOW`), and expandable smooth-scrollable output log drawer.
+//!   (no console window), and expandable smooth-scrollable output log drawer.
 //! - Automatic Windows Registry `PATH` refresh, re-probe, and live LSP attach once a server
 //!   finishes installing (no restart or file reopen required).
 //!

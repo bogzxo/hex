@@ -34,3 +34,53 @@ pub use bridge::{
     ActionQueue, AppAction, AppSnapshot, BottomTab, CommandDescriptor, DiagnosticItem,
     DocumentLocation, Severity, SidebarView, StatusInfo,
 };
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    fn starts(folder: &Path, start: &str, found: &mut BTreeMap<String, usize>) {
+        for entry in std::fs::read_dir(folder).expect("the folder").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                starts(&path, start, found);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                let text = std::fs::read_to_string(&path).expect("the source");
+                let text = text.replace('\r', "");
+                let used = text.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
+                let count = used.matches(start).count()
+                    - used.matches(&["Palette", start].concat()).count();
+                if count > 0 {
+                    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+                    let name = path.strip_prefix(source).expect("a source").display();
+                    found.insert(name.to_string().replace('\\', "/"), count);
+                }
+            }
+        }
+    }
+
+    /// On Windows a program for the console flashes up a window unless it is started with
+    /// `horizon_tooling::process::hidden`. These are the starts that go around it.
+    #[test]
+    fn only_what_shows_a_window_is_started_without_hiding_it() {
+        let meant = [
+            // The file manager or the program a file belongs to.
+            ("app/agentic.rs", 1),
+            ("app/previews.rs", 3),
+            ("app/terminal.rs", 3),
+            ("app/workspace.rs", 3),
+            ("engine/publish/dialog.rs", 3),
+            // The same, and the program that was built, which the user asked to see.
+            ("app/hidl_build.rs", 3),
+            // Hide the window themselves, after everything else is set.
+            ("app/engine_mode.rs", 1),
+            ("engine/publish.rs", 2),
+        ];
+        let mut found = BTreeMap::new();
+        let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        starts(&source, &["Command", "::new("].concat(), &mut found);
+        let meant: BTreeMap<_, _> = meant.map(|(file, n)| (file.to_owned(), n)).into();
+        assert_eq!(found, meant);
+    }
+}

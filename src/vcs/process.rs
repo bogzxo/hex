@@ -7,7 +7,7 @@
 use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -159,7 +159,7 @@ pub fn run_env(
         return GitResult::failure(CANCELLED_REASON);
     }
 
-    let mut cmd = Command::new("git");
+    let mut cmd = horizon_tooling::process::hidden("git");
     cmd.current_dir(folder)
         .arg("-c")
         .arg("core.quotepath=false")
@@ -182,12 +182,6 @@ pub fn run_env(
             Stdio::null()
         });
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
 
     let mut child = match cmd.spawn() {
         Ok(child) => child,
@@ -273,7 +267,7 @@ pub fn run_bytes(folder: &Path, arguments: &[&str], timeout: Duration) -> Result
     if cancelled() {
         return Err(CANCELLED_REASON.to_owned());
     }
-    let mut cmd = Command::new("git");
+    let mut cmd = horizon_tooling::process::hidden("git");
     cmd.current_dir(folder)
         .arg("-c")
         .arg("core.quotepath=false")
@@ -290,12 +284,6 @@ pub fn run_bytes(folder: &Path, arguments: &[&str], timeout: Duration) -> Result
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .stdin(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
     let mut child = cmd.spawn().map_err(|e| e.to_string())?;
     let stdout_handle = child.stdout.take().map(spawn_reader);
     let stderr_handle = child.stderr.take().map(spawn_reader);

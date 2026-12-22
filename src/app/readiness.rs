@@ -351,14 +351,8 @@ impl Readiness {
 }
 
 fn command(program: &str) -> std::process::Command {
-    let mut command = std::process::Command::new(program);
+    let mut command = horizon_tooling::process::hidden(program);
     command.stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
     command
 }
 

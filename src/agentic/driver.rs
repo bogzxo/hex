@@ -149,11 +149,9 @@ fn kill_tree(child: &mut Child) {
     }
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         let pid = child.id().to_string();
-        let _ = std::process::Command::new("taskkill")
+        let _ = horizon_tooling::process::hidden("taskkill")
             .args(["/PID", &pid, "/T", "/F"])
-            .creation_flags(0x0800_0000)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();

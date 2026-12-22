@@ -838,12 +838,8 @@ pub fn refreshed_process_path() -> std::ffi::OsString {
             r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
             r"HKCU\Environment",
         ] {
-            let mut cmd = std::process::Command::new("reg");
+            let mut cmd = horizon_tooling::process::hidden("reg");
             cmd.args(["query", reg_key, "/v", "Path"]);
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x0800_0000);
-            }
             if let Ok(out) = cmd.output()
                 && out.status.success()
             {
