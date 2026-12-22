@@ -411,6 +411,15 @@ impl super::super::HexApp {
 
     /// Does what was pressed on the causal layer, then keeps its card, pins and places current.
     fn tools_sync_causal_layer(&mut self) {
+        // A new window mounts the bottom pane without the debugger's widgets, and this layer is
+        // one of them. Mount it once there is something to show on it.
+        if self.tools_state.panel_ids.causal.is_none()
+            && (self.tools.debug.why().is_some()
+                || !self.tools.debug.pins().is_empty()
+                || !self.tools_state.extras.evidence.marks.is_empty())
+        {
+            self.ensure_bottom_mounted();
+        }
         let Some(layer_id) = self.tools_state.panel_ids.causal else {
             return;
         };
@@ -782,6 +791,33 @@ mod tests {
 
     fn lines(code: &str) -> Vec<String> {
         code.lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_pinned_value_shows_its_panel_beside_the_code() {
+        let folder = std::env::temp_dir().join(format!("hex-pins-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("note.hor");
+        std::fs::write(&file, "var coyote = 0;\n").expect("a script");
+        let mut app = crate::app::HexApp::new(crate::app::LaunchOptions::default());
+        app.session_startup(Some(folder.join("data")), None, None);
+        app.build_ui();
+        app.open_file_at(file, None, None);
+        app.tools_pin_value("coyote");
+        app.tools_refresh_debug_overlays(false);
+        let layer = app
+            .tools_state
+            .panel_ids
+            .causal
+            .expect("the layer is mounted");
+        let shown = app
+            .read_center_ui(|ui| {
+                ui.get::<CausalLayer>(layer)
+                    .map(|found| (found.is_empty(), ui.is_visible(layer)))
+            })
+            .flatten();
+        assert_eq!(shown, Some((false, true)));
+        std::fs::remove_file(folder.join("note.hor")).expect("own file");
     }
 
     #[test]
