@@ -265,7 +265,10 @@ impl HexApp {
         let ctx = self.shell_command_context();
 
         // The overlay is modal and blocks commands, so its own toggle keys are handled here.
-        if self.shell_state.palette.is_open() && key_strokes(input).any(is_palette_toggle) {
+        if self.shell_state.palette.is_open()
+            && let Some(stroke) = key_strokes(input).find(|stroke| is_palette_toggle(*stroke))
+        {
+            self.ui.take_key(stroke.key);
             self.shell_close_command_palette();
             return;
         }
@@ -304,15 +307,19 @@ impl HexApp {
                 ctx,
                 &can_pick,
             );
+            // The text would otherwise do something with the key as well, such as cut the line.
+            if !matches!(outcome, CommandOutcome::None) {
+                self.ui.take_key(stroke.key);
+            }
             match outcome {
                 CommandOutcome::Action(action) => {
                     self.shell_state.ext_pending = None;
                     fired = Some(action);
                     break;
                 }
+                // The second key of a chord can come in the same frame.
                 CommandOutcome::Consumed | CommandOutcome::ChordPending { .. } => {
                     self.shell_state.ext_pending = None;
-                    break;
                 }
                 CommandOutcome::ChordMissed {
                     first,
@@ -328,6 +335,7 @@ impl HexApp {
                 }
                 CommandOutcome::None => {
                     if stroke == KeyStroke::new(Key::F1, false, false, false) {
+                        self.ui.take_key(stroke.key);
                         fired = Some(AppAction::ToggleCommandPalette);
                         break;
                     }
@@ -344,14 +352,17 @@ impl HexApp {
                         && ctx.now_seconds - at <= CHORD_WAIT_SECONDS
                         && let Some(action) = match_extension(exts, first, Some(stroke))
                     {
+                        self.ui.take_key(stroke.key);
                         fired = Some(action);
                         break;
                     }
                     if let Some(action) = match_extension(exts, stroke, None) {
+                        self.ui.take_key(stroke.key);
                         fired = Some(action);
                         break;
                     }
                     if extension_chord_starts(exts, stroke) {
+                        self.ui.take_key(stroke.key);
                         self.shell_state.ext_pending = Some((stroke, ctx.now_seconds));
                     }
                 }

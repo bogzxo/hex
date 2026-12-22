@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use horizon::GameEngine;
 use horizon::ui::platform::{InjectableDialogs, PlatformDialogs};
-use horizon_input::{InputEvent, Modifiers};
+use horizon_input::{InputEvent, Key, Modifiers};
+use horizon_text::TextPosition;
 use horizon_ui::Action;
 use horizon_ui::commands::{KeyChord, KeyStroke, MenuModel, parse_chord};
 use horizon_ui::menus::MenuBar;
@@ -19,6 +20,9 @@ use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
 use crate::settings::{VISUAL_STUDIO_EXTRAS, VISUAL_STUDIO_LAYER};
 
+/// Several lines, so that a key which moves, indents or removes something shows it.
+const TEXT: &str = "fn main() {\n    one(1);\n    two(2);\n    three(3);\n}\n";
+
 /// A window with a file open and the keyboard in it.
 fn with_a_file(name: &str) -> (Window, std::path::PathBuf) {
     let folder = std::env::temp_dir().join(format!("hex-keys-{name}-{}", std::process::id()));
@@ -26,7 +30,7 @@ fn with_a_file(name: &str) -> (Window, std::path::PathBuf) {
     let project = folder.join("project");
     fs::create_dir_all(&project).expect("a temporary folder");
     let file = project.join("main.rs");
-    fs::write(&file, "fn main() {}\n").expect("a file");
+    fs::write(&file, TEXT).expect("a file");
     let mut app = HexApp::new(LaunchOptions::default());
     app.test_data_dir = Some(folder.join("data"));
     let mut window = Window(GameEngine::new(Default::default()));
@@ -47,7 +51,9 @@ fn app(window: &mut Window) -> &mut HexApp {
 
 /// Presses a stroke like a person on this system does.
 fn press(window: &mut Window, stroke: KeyStroke) {
-    let mac = cfg!(target_os = "macos");
+    // macOS keeps these three with Command for itself.
+    let control = matches!(stroke.key, Key::Space | Key::Tab | Key::GraveAccent);
+    let mac = cfg!(target_os = "macos") && !control;
     window.0.push_input(InputEvent::Modifiers(Modifiers {
         control: stroke.control && !mac,
         super_key: stroke.control && mac,
@@ -125,17 +131,43 @@ fn started_in(app: &HexApp, ctx: CommandContext, chord: KeyChord) -> Option<AppA
     })
 }
 
-/// Presses the written keys and says what they start instead of `wanted`.
+/// The text and what is selected in it, with the caret in the middle of a word in the middle.
+fn begin_again(window: &mut Window) {
+    let set = app(window).with_mounted_editor(|code| {
+        if code.document().text() != TEXT {
+            code.document_mut().set_text(TEXT.to_owned());
+        }
+        code.document_mut().move_to(TextPosition::new(2, 5), false);
+    });
+    assert!(set.is_some(), "the file is shown");
+}
+
+fn text_and_caret(window: &mut Window) -> Option<(String, TextPosition, TextPosition, bool)> {
+    app(window).with_mounted_editor(|code| {
+        let at = code.document();
+        (at.text(), at.anchor(), at.caret(), code.tab_moves_focus())
+    })
+}
+
+/// Presses the written keys and says what they start instead of `wanted`, or what the editor makes of
+/// them besides. The command itself does not run here, so nothing in the text may change.
 fn try_keys(window: &mut Window, written: &str, wanted: &AppAction) -> Result<(), String> {
     let chord = parse_chord(written).ok_or("nobody can press them")?;
+    begin_again(window);
+    let before = text_and_caret(window);
     press(window, chord.first);
     if let Some(second) = chord.second {
         press(window, second);
     }
+    let after = text_and_caret(window);
     let app = app(window);
     let heard = std::mem::take(app.shell_state.heard.as_mut().expect("listening"));
     if heard == [wanted.clone()] {
-        return Ok(());
+        return if after == before {
+            Ok(())
+        } else {
+            Err(format!("the editor takes them too and leaves {after:?}"))
+        };
     }
     let in_a_mode = elsewhere()
         .into_iter()
