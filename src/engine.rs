@@ -2670,7 +2670,7 @@ impl EngineWorkspaceView {
                 }
             }
             Some(Drag::Asset { index, start }) if !cancel && start.distance(at) > 6.0 => {
-                self.drop_asset(index, at, bounds);
+                self.drop_asset(index, at, bounds, event.modifiers);
             }
             _ => {}
         }

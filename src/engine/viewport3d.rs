@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use glam::{Vec2, Vec3};
+use glam::{Quat, Vec2, Vec3};
 use horizon::assets3d::CookService;
 use horizon::components3d::PrototypeBlock3D;
 use horizon::core::threading::WorkScheduler;
@@ -15,7 +15,7 @@ use horizon::render3d::{DebugView, GpuLayer, PickAnswer, PickTicket, Settings3D,
 use horizon::scene::{EntityId, World};
 use horizon::scene3d::{Extractor3D, Meshes3D, ViewRequest3D};
 use horizon_core::{Color, Rect};
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
+use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, ScrollUnit};
 use horizon_ui::{EventCtx, Paint};
 
 use super::EngineWorkspaceView;
@@ -176,6 +176,10 @@ struct Dropped {
     ticket: PickTicket,
     /// Where it looked from there.
     ray: (Vec3, Vec3),
+    /// Shift was held, so its up is the surface's normal.
+    aligned: bool,
+    /// Ctrl was held, so it stays where the pointer was and not on the grid.
+    free: bool,
 }
 
 /// A model that was let go, until its mesh is there and says how far below its origin it reaches.
@@ -184,6 +188,13 @@ struct Landing {
     name: String,
     /// Where it was put.
     at: Vec3,
+    /// How the surface there turns it.
+    turn: Quat,
+}
+
+/// How something stands on a surface: upright, or with its up along the normal.
+fn standing(normal: Vec3, aligned: bool) -> Quat {
+    if aligned && normal.is_normalized() { Quat::from_rotation_arc(Vec3::Y, normal) } else { Quat::IDENTITY }
 }
 
 const BLOCK: &str = "PrototypeBlock3D";
@@ -407,22 +418,26 @@ impl Viewport3D {
 
     /// Where a model that was let go belongs, so that it stands on the surface and isn't half inside it. Nothing
     /// while its mesh isn't ready, and nothing any more once somebody moved it.
-    fn landed(&mut self, document: &Document) -> Option<(usize, Vec3)> {
+    fn landed(&mut self, document: &Document) -> Option<(usize, Place3)> {
         let landing = self.landing.as_ref()?;
         let node = document.entities.get(landing.index).filter(|node| node.name == landing.name);
-        let still = node.is_some_and(|node| node.place(&document.source).position.distance(landing.at) < 1e-3);
-        if !still || self.dragged.is_some() {
+        let place = node.map(|node| node.place(&document.source));
+        let Some(place) = place.filter(|place| place.position.distance(landing.at) < 1e-3 && self.dragged.is_none()) else {
             self.landing = None;
             return None;
-        }
+        };
         if !self.scene.is_up_to_date(document) {
             return None;
         }
         let id = self.scene.id_of(landing.index)?;
         let (low, _) = bounds_of(&self.scene.world, &self.extractor, id)?;
         let landing = self.landing.take()?;
+        // It still stands upright, so this is how far it reaches down along its own up.
         let lift = landing.at.y - low.y;
-        (lift.abs() > 1e-3).then_some((landing.index, landing.at + Vec3::Y * lift))
+        let turned = !landing.turn.abs_diff_eq(Quat::IDENTITY, 1e-4);
+        let position = landing.at + landing.turn * Vec3::Y * lift;
+        let rotation = if turned { Place3::angles(landing.turn * place.turn()) } else { place.rotation };
+        (turned || lift.abs() > 1e-3).then_some((landing.index, Place3 { position, rotation, ..place }))
     }
 
     /// Where the handles of an entity stand.
@@ -737,41 +752,46 @@ impl EngineWorkspaceView {
         }
         let landed = self.view3d.get_mut().as_mut().and_then(|view| {
             let dropped = view.dropped.as_ref()?;
-            let at = match view.extractor.picked(dropped.ticket) {
+            let (at, normal) = match view.extractor.picked(dropped.ticket) {
                 PickAnswer::Pending => return None,
-                PickAnswer::Hit(hit) => hit.position,
+                PickAnswer::Hit(hit) => (hit.position, hit.normal),
                 PickAnswer::Nothing => {
                     let ground = gizmos3d::meets(dropped.ray, Vec3::ZERO, Vec3::Y);
                     let near = |place: &Vec3| place.distance(view.eye.at) < 200.0;
-                    ground.filter(near).unwrap_or(view.eye.at + dropped.ray.1 * view.eye.reach)
+                    (ground.filter(near).unwrap_or(view.eye.at + dropped.ray.1 * view.eye.reach), Vec3::Y)
                 }
             };
-            let grid = view.grid;
-            // The height is the surface's own.
+            let turn = standing(normal, dropped.aligned);
+            // The height is the surface's own. On a slope it is another one a step of the grid further.
+            let grid = view.grid.filter(|_| !dropped.free && (normal.y > 0.999 || !dropped.aligned));
             let at = Vec3::new(gizmos3d::snapped(at.x, grid), at.y, gizmos3d::snapped(at.z, grid));
-            Some((view.dropped.take()?.path, at))
+            Some((view.dropped.take()?.path, at, turn))
         });
-        if let Some((path, at)) = landed {
+        if let Some((path, at, turn)) = landed {
             let before = self.selected();
             self.spawn_3d(&path, None, Some(at));
             // The origin of a prefab is where whoever made it wants it to stand.
-            if let (Some(Category::Models), Some(index)) = (Category::path(&path), self.selected())
-                && before != Some(index)
-                && let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut())
+            if let Some(index) = self.selected().filter(|index| before != Some(*index))
+                && let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut())
             {
-                let name = document.entities[index].name.clone();
-                let at = document.entities[index].place(&document.source).position;
-                view.landing = Some(Landing { index, name, at });
+                let place = document.entities[index].place(&document.source);
+                if Category::path(&path) == Some(Category::Models) {
+                    let name = document.entities[index].name.clone();
+                    view.landing = Some(Landing { index, name, at: place.position, turn });
+                } else if !turn.abs_diff_eq(Quat::IDENTITY, 1e-4) {
+                    let place = Place3 { rotation: Place3::angles(turn * place.turn()), ..place };
+                    let result = document.set_place(index, place, false);
+                    self.result(result);
+                }
             }
             ctx.redraw();
         } else if self.view3d.get_mut().as_ref().is_some_and(|view| view.dropped.is_some()) {
             ctx.redraw();
         }
         if let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut())
-            && let Some((index, at)) = view.landed(document)
+            && let Some((index, place)) = view.landed(document)
         {
             // It belongs to the drop, so one undo takes back both.
-            let place = Place3 { position: at, ..document.entities[index].place(&document.source) };
             let result = document.set_place(index, place, false);
             self.result(result);
             ctx.redraw();
@@ -897,16 +917,17 @@ impl EngineWorkspaceView {
         self.files_to_open.push((made.script, None));
         let area = self.view_area.get();
         match at {
-            None if self.view3d.get_mut().is_some() => self.drop_3d(made.prefab, area.center(), area),
+            None if self.view3d.get_mut().is_some() => self.drop_3d(made.prefab, area.center(), area, Modifiers::default()),
             _ => self.spawn_3d(&made.prefab, None, Some(at.unwrap_or(Vec3::Y * 0.05))),
         }
     }
 
-    /// Something from the assets was let go over the picture. It lands on the surface there.
-    pub(super) fn drop_3d(&mut self, path: PathBuf, at: Vec2, area: Rect) {
+    /// Something from the assets was let go over the picture. It lands on the surface there, on the grid. Shift
+    /// aligns it to the surface, Ctrl leaves the grid.
+    pub(super) fn drop_3d(&mut self, path: PathBuf, at: Vec2, area: Rect, held: Modifiers) {
         if let Some(view) = self.view3d.get_mut() {
             let (ticket, ray) = (view.extractor.pick(0, view.pixel(at, area)), view.ray(at, area));
-            view.dropped = Some(Dropped { path, ticket, ray });
+            view.dropped = Some(Dropped { path, ticket, ray, aligned: held.shift, free: held.primary() });
         }
     }
 
@@ -1183,7 +1204,6 @@ pub(super) type Held = RefCell<Option<Box<Viewport3D>>>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horizon_input::Modifiers;
     use horizon_graphics::Font;
     use horizon_ui::Widget;
 
@@ -1366,7 +1386,7 @@ mod tests {
         let index = view.selected().unwrap();
         let document = view.document.as_ref().unwrap();
         let mut seen = Viewport3D::new(&root, Path::new("Test.scene.hor"));
-        seen.landing = Some(Landing { index, name: "low".into(), at: Vec3::Y * 2.0 });
+        seen.landing = Some(Landing { index, name: "low".into(), at: Vec3::Y * 2.0, turn: Quat::IDENTITY });
         seen.scene.read(document);
         let look = ViewRequest3D { camera: Some(seen.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
         let started = std::time::Instant::now();
@@ -1378,8 +1398,16 @@ mod tests {
             assert!(started.elapsed().as_secs() < 20, "the model never came");
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
-        assert!(at.distance(Vec3::Y * 3.0) < 0.05, "{at}");
+        assert!(at.position.distance(Vec3::Y * 3.0) < 0.05, "{}", at.position);
         assert!(seen.landing.is_none());
+
+        // On a wall that looks along x it stands out from it, and reaches it with its lower end.
+        let turn = standing(Vec3::X, true);
+        assert!(standing(Vec3::X, false) == Quat::IDENTITY);
+        seen.landing = Some(Landing { index, name: "low".into(), at: Vec3::Y * 2.0, turn });
+        let (_, wall) = seen.landed(document).unwrap();
+        assert!(wall.position.distance(Vec3::new(1.0, 2.0, 0.0)) < 0.05, "{}", wall.position);
+        assert!((wall.turn() * Vec3::Y).distance(Vec3::X) < 1e-3);
         let _ = std::fs::remove_dir_all(&root);
     }
 
