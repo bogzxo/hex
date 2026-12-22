@@ -9,6 +9,7 @@ mod blockout;
 mod character;
 mod gizmos;
 mod gizmos3d;
+mod model_picture;
 mod models;
 mod inspector;
 pub(crate) mod morph;
@@ -2410,6 +2411,10 @@ impl EngineWorkspaceView {
             }
             Some(Drag::Asset { index, start }) => {
                 let (index, start) = (*index, *start);
+                if self.is_3d() {
+                    let path = self.dock.files.get(index).filter(|_| start.distance(at) > 6.0).cloned();
+                    self.carry_3d(path.as_deref(), at, layout.view, modifiers);
+                }
                 // The picture of the asset is made once, when it is clear that it is dragged.
                 if self.ghost.is_none()
                     && start.distance(at) > 6.0
@@ -2614,6 +2619,7 @@ impl EngineWorkspaceView {
     fn end_drag(&mut self, at: Vec2, bounds: Rect, event: &Event, cancel: bool) {
         self.viewport.guides = [None, None];
         self.ghost = None;
+        self.carry_3d(None, at, bounds, event.modifiers);
         self.play.arc_before = None;
         match self.drag.take() {
             Some(
@@ -2670,7 +2676,7 @@ impl EngineWorkspaceView {
                 }
             }
             Some(Drag::Asset { index, start }) if !cancel && start.distance(at) > 6.0 => {
-                self.drop_asset(index, at, bounds);
+                self.drop_asset(index, at, bounds, event.modifiers);
             }
             _ => {}
         }

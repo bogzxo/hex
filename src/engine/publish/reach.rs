@@ -13,6 +13,7 @@ const MOST_TEXT: u64 = 8 * 1024 * 1024;
 const SKIPPED: &[&str] = &["target", "node_modules", "dist", "build", "publish", "out"];
 /// Extensions of assets that hold names of other files.
 const TEXT_ASSETS: &[&str] = &[
+    "gltf",
     "json",
     "tmx",
     "tsx",
@@ -378,6 +379,9 @@ impl<'a> Index<'a> {
     fn text(&self, owner: &str, text: &str) -> Option<&'a File> {
         let text = text.trim().replace('\\', "/");
         let text = text.trim_start_matches("./");
+        // `room.gltf#Chair` is a part of a model, and the whole file is what ships.
+        let model = [".glb#", ".gltf#", ".obj#"].iter().find_map(|end| Some(text.find(end)? + end.len() - 1));
+        let text = &text[..model.unwrap_or(text.len())];
         if text.is_empty() || text.len() > 512 {
             return None;
         }
@@ -655,6 +659,34 @@ mod tests {
         let index = Index::new(&files);
         assert!(index.dotted("assets.sprites.hero_run.width").is_some());
         assert!(index.dotted("assets.sprites.villain").is_none());
+    }
+
+    #[test]
+    fn models_ship_with_the_files_they_are_made_of() {
+        let root = std::env::temp_dir().join(format!("hex-reach-models-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("models")).unwrap();
+        let write = |path: &str, text: &str| fs::write(root.join(path), text).unwrap();
+        write("project.hor", "project { entry_scene: \"Main.scene.hor\" }");
+        write(
+            "Main.scene.hor",
+            r#"scene 3d
+entity Ring { NaniteMesh3D mesh { asset: "models/ring.glb" } }
+entity Chair { NaniteMesh3D mesh { asset: "models/room.gltf#Chair" } }
+"#,
+        );
+        write("models/ring.glb", "");
+        write("models/other.glb", "");
+        write("models/room.gltf", r#"{"buffers":[{"uri":"room.bin"}],"images":[{"uri":"wood.png"}]}"#);
+        write("models/room.bin", "");
+        write("models/wood.png", "");
+        let inventory = Inventory::scan(&root, &[]).unwrap();
+        let plan = plan(&root, &inventory, None).unwrap();
+        for name in ["ring.glb", "room.gltf", "room.bin", "wood.png"] {
+            assert!(plan.kept.contains(&format!("models/{name}")), "{name}");
+        }
+        assert_eq!(plan.manifest.stripped_paths, ["models/other.glb"]);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

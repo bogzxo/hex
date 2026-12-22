@@ -1,7 +1,7 @@
 //! The handles of the 3D view: what they look like in the picture, which one is under the pointer, and what
 //! dragging one does. Plain arithmetic, so that every drag is tested without a window.
 
-use glam::{Affine3A, Quat, Vec2, Vec3};
+use glam::{Affine3A, Quat, Vec2, Vec3, Vec4};
 use horizon_graphics::Canvas;
 use horizon_ui::Theme;
 
@@ -33,6 +33,61 @@ pub(super) enum Grip {
     ScaleAll,
     /// A face of a block: its axis, and 1 or -1.
     Face(usize, f32),
+    /// An edge of the opening in a wall, or all of it.
+    Hole(Edge),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Edge {
+    Left,
+    Right,
+    Bottom,
+    Top,
+    Middle,
+}
+
+/// The opening of a wall as the scene has it: x of its middle, its lower edge above the wall's, width, height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Hole {
+    pub opening: Vec4,
+    /// Whether something of the wall may be left below it, as below a window.
+    pub sill: bool,
+}
+
+impl Hole {
+    /// Where the handle of an edge is, in the space of a wall with this half size.
+    fn at(self, edge: Edge, half: Vec3) -> Vec3 {
+        let [x, y, width, height] = self.opening.to_array();
+        let (low, middle) = (y - half.y, y - half.y + height * 0.5);
+        match edge {
+            Edge::Left => Vec3::new(x - width * 0.5, middle, 0.0),
+            Edge::Right => Vec3::new(x + width * 0.5, middle, 0.0),
+            Edge::Bottom => Vec3::new(x, low, 0.0),
+            Edge::Top => Vec3::new(x, low + height, 0.0),
+            Edge::Middle => Vec3::new(x, middle, 0.0),
+        }
+    }
+
+    /// The opening after an edge was dragged by some metres. It stays in the wall, and wide enough to be one.
+    fn pulled(self, edge: Edge, by: Vec2, half: Vec3, grid: Option<f32>) -> Vec4 {
+        let [x, y, width, height] = self.opening.to_array();
+        let (left, right, low, top) = (x - width * 0.5, x + width * 0.5, y, y + height);
+        let (wall, tall) = (half.x, half.y * 2.0);
+        // In this order, so that a wall that is too small for it can't be a panic.
+        let within = |value: f32, from: f32, to: f32| snapped(value, grid).min(to).max(from);
+        let of = |left: f32, right: f32, low: f32, top: f32| Vec4::new((left + right) * 0.5, low, right - left, top - low);
+        match edge {
+            Edge::Left => of(within(left + by.x, -wall, right - THINNEST), right, low, top),
+            Edge::Right => of(left, within(right + by.x, left + THINNEST, wall), low, top),
+            Edge::Bottom => of(left, right, within(low + by.y, 0.0, top - THINNEST), top),
+            Edge::Top => of(left, right, low, within(top + by.y, low + THINNEST, tall)),
+            Edge::Middle => {
+                let left = within(left + by.x, -wall, wall - width);
+                let low = if self.sill { within(low + by.y, 0.0, tall - height) } else { low };
+                of(left, left + width, low, low + height)
+            }
+        }
+    }
 }
 
 /// Where the handles stand.
@@ -45,6 +100,8 @@ pub(super) struct Stand {
     pub axes: Quat,
     /// The middle and the half size of a block, in its own space, with the matrix to the world.
     pub block: Option<(Affine3A, Vec3)>,
+    /// The opening of the block, if it is a wall with one.
+    pub hole: Option<Hole>,
 }
 
 /// One handle in the picture.
@@ -120,6 +177,17 @@ fn shapes(tool: Tool, eye: &Eye, size: Vec2, stand: &Stand) -> Vec<Shape> {
                 }
             }
         }
+        // They come last, so that they win over the faces of the wall that lie behind them.
+        if let Some(hole) = stand.hole {
+            for edge in [Edge::Middle, Edge::Left, Edge::Right, Edge::Bottom, Edge::Top] {
+                if (edge != Edge::Bottom || hole.sill)
+                    && let Some(at) = seen(world.transform_point3(hole.at(edge, half)))
+                {
+                    let points = [(-6.0, 0.0), (0.0, -6.0), (6.0, 0.0), (0.0, 6.0)].map(|(x, y)| at + Vec2::new(x, y));
+                    shapes.push(Shape { grip: Grip::Hole(edge), points: points.to_vec(), line: false });
+                }
+            }
+        }
     }
     shapes.retain(|shape| {
         // An arrow that points at the eye has no length to drag it by.
@@ -181,6 +249,16 @@ pub(super) fn paint(canvas: &mut Canvas, theme: &Theme, tool: Tool, eye: &Eye, v
                 }
             }
         }
+        if let Some(Hole { opening, .. }) = stand.hole {
+            let corner = |x: f32, y: f32| {
+                let at = Vec3::new(opening.x + opening.z * x, opening.y + opening.w * y - half.y, 0.0);
+                eye.on_screen(world.transform_point3(at), view.size()).map(|at| view.min() + at)
+            };
+            let corners = [corner(-0.5, 0.0), corner(0.5, 0.0), corner(0.5, 1.0), corner(-0.5, 1.0)];
+            if let [Some(a), Some(b), Some(c), Some(d)] = corners {
+                canvas.stroke_polyline(&[a, b, c, d], 1.5, theme.accent, true);
+            }
+        }
     }
     for shape in shapes(tool, eye, view.size(), stand) {
         let points: Vec<_> = shape.points.iter().map(|point| view.min() + *point).collect();
@@ -206,7 +284,29 @@ pub(super) fn paint(canvas: &mut Canvas, theme: &Theme, tool: Tool, eye: &Eye, v
                 let middle = points.iter().sum::<Vec2>() / points.len() as f32;
                 canvas.circle(middle, if on { 5.0 } else { 3.5 }, ink(axis));
             }
+            Grip::Hole(_) => canvas.fill_polygon(&points, if on { theme.text } else { theme.accent }),
         }
+    }
+}
+
+/// Where something that is held over the picture would stand: a ring on the surface, and which way is up for it.
+pub(super) fn paint_spot(canvas: &mut Canvas, theme: &Theme, eye: &Eye, view: horizon_core::Rect, at: Vec3, turn: Quat) {
+    let size = view.size();
+    let reach = eye.metres_per_pixel(at, size) * 26.0;
+    let seen = |place: Vec3| eye.on_screen(place, size).map(|place| view.min() + place);
+    let ring: Option<Vec<_>> = (0..48)
+        .map(|step| {
+            let (sin, cos) = (step as f32 * std::f32::consts::TAU / 48.0).sin_cos();
+            seen(at + turn * Vec3::new(cos, 0.0, sin) * reach)
+        })
+        .collect();
+    if let Some(ring) = ring {
+        canvas.fill_polygon(&ring, theme.accent.with_alpha(0.25));
+        canvas.stroke_polyline(&ring, 2.0, theme.accent, true);
+    }
+    if let (Some(from), Some(to)) = (seen(at), seen(at + turn * Vec3::Y * reach * 1.5)) {
+        canvas.line(from, to, 2.0, theme.accent);
+        canvas.circle(from, 3.0, theme.accent);
     }
 }
 
@@ -228,6 +328,8 @@ pub(super) struct Pull {
 pub(super) struct Pulled {
     pub place: Place3,
     pub size: Vec3,
+    /// The new opening of a wall.
+    pub opening: Option<Vec4>,
     /// What it says beside the pointer.
     pub says: String,
 }
@@ -256,7 +358,7 @@ impl Pull {
     /// What the drag asks for with the pointer at `ray`. `both` moves the opposite face too.
     pub fn to(&self, ray: (Vec3, Vec3), grid: Option<f32>, both: bool) -> Option<Pulled> {
         let Stand { at, own, axes, .. } = self.stand;
-        let mut pulled = Pulled { place: self.place, size: self.size, says: String::new() };
+        let mut pulled = Pulled { place: self.place, size: self.size, opening: None, says: String::new() };
         let moved = |way: Vec3| Some(along(ray, at, way)? - along(self.ray, at, way)?);
         // Along the world's axes a thing lands on the grid itself, along others it moves by whole steps of it.
         let straight = axes.abs_diff_eq(Quat::IDENTITY, 1e-5);
@@ -323,6 +425,20 @@ impl Pull {
                 }
                 pulled.says = format!("{size:.2} m");
             }
+            Grip::Hole(edge) => {
+                let ((world, half), hole) = (self.stand.block?, self.stand.hole?);
+                let face = world.transform_point3(hole.at(edge, half));
+                let normal = world.transform_vector3(Vec3::Z).normalize_or_zero();
+                let by = meets(ray, face, normal)? - meets(self.ray, face, normal)?;
+                let by = world.inverse().transform_vector3(by).truncate();
+                let opening = hole.pulled(edge, by, half, grid);
+                pulled.opening = Some(opening);
+                pulled.says = match edge {
+                    Edge::Left | Edge::Right => format!("{:.2} m wide", opening.z),
+                    Edge::Bottom | Edge::Top => format!("{:.2} m high", opening.w),
+                    Edge::Middle => format!("{:+.2}, {:.2} m", opening.x, opening.y),
+                };
+            }
         }
         (pulled.place.position.is_finite() && pulled.place.rotation.is_finite()).then_some(pulled)
     }
@@ -342,7 +458,7 @@ mod tests {
         let eye = eye();
         let own = place.turn();
         let block = Some((place.matrix(), size * 0.5));
-        let stand = Stand { at: place.position, own, axes: Quat::IDENTITY, block };
+        let stand = Stand { at: place.position, own, axes: Quat::IDENTITY, block, hole: None };
         let ray = eye.ray(eye.on_screen(from, SIZE).unwrap(), SIZE);
         (eye, Pull { grip, stand, ray, place, parent: Affine3A::IDENTITY, size })
     }
@@ -415,6 +531,31 @@ mod tests {
     }
 
     #[test]
+    fn an_opening_follows_its_handles_and_stays_in_the_wall() {
+        let place = Place3 { position: Vec3::new(0.3, 1.5, 0.0), rotation: Vec3::new(0.0, 20.0, 0.0), scale: Vec3::ONE };
+        let (size, half) = (Vec3::new(4.0, 3.0, 0.2), Vec3::new(2.0, 1.5, 0.1));
+        let hole = Hole { opening: Vec4::new(0.5, 1.0, 1.2, 1.0), sill: true };
+        let on = |at: Vec3| place.matrix().transform_point3(at);
+        let drag = |edge: Edge, by: Vec3, grid: Option<f32>| {
+            let from = on(hole.at(edge, half));
+            let (eye, mut pull) = pull(Grip::Hole(edge), place, size, from);
+            pull.stand.hole = Some(hole);
+            assert_eq!(pick(Tool::Rect, &eye, SIZE, &pull.stand, eye.on_screen(from, SIZE).unwrap()), Some(Grip::Hole(edge)));
+            self::drag(&eye, &pull, on(hole.at(edge, half) + by), grid, false).opening.unwrap()
+        };
+        let near = |a: Vec4, b: Vec4| assert!(a.abs_diff_eq(b, 0.01), "{a} is not {b}");
+        near(drag(Edge::Right, Vec3::X * 0.4, None), Vec4::new(0.7, 1.0, 1.6, 1.0));
+        near(drag(Edge::Left, Vec3::X * -0.4, None), Vec4::new(0.3, 1.0, 1.6, 1.0));
+        near(drag(Edge::Top, Vec3::Y * 0.3, None), Vec4::new(0.5, 1.0, 1.2, 1.3));
+        near(drag(Edge::Bottom, Vec3::Y * -0.3, None), Vec4::new(0.5, 0.7, 1.2, 1.3));
+        near(drag(Edge::Middle, Vec3::new(-0.5, 0.2, 0.0), None), Vec4::new(0.0, 1.2, 1.2, 1.0));
+        // To the end of the wall, and no further.
+        near(drag(Edge::Right, Vec3::X * 1.4, None), Vec4::new(0.95, 1.0, 2.1, 1.0));
+        near(drag(Edge::Top, Vec3::Y * 1.4, Some(0.25)), Vec4::new(0.5, 1.0, 1.2, 2.0));
+        assert!(drag(Edge::Left, Vec3::X * 1.3, None).z >= THINNEST - 1e-4);
+    }
+
+    #[test]
     fn each_handle_is_found_where_it_is_drawn() {
         let eye = eye();
         let stand = Stand {
@@ -422,6 +563,7 @@ mod tests {
             own: Quat::IDENTITY,
             axes: Quat::IDENTITY,
             block: Some((Affine3A::IDENTITY, Vec3::ONE)),
+            hole: None,
         };
         for tool in [Tool::Move, Tool::Rotate, Tool::Scale, Tool::Rect] {
             let shapes = shapes(tool, &eye, SIZE, &stand);

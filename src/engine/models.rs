@@ -3,12 +3,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use horizon::assets3d::{AssetPath, CookService, CookState, CookTicket, MeshSource};
-use horizon::render3d::nanite::{CookOptions, MeshAsset};
+use horizon::render3d::nanite::CookOptions;
+use horizon_graphics::Image;
 
 use super::document::{Document, field_value, unquote};
+use super::model_picture;
 
 const MESH: &str = "NaniteMesh3D";
 
@@ -24,13 +27,21 @@ pub(super) struct Models {
     models: HashMap<String, Model>,
     /// The text they were found in.
     revision: Option<u64>,
+    /// Pictures of models for their cards, drawn on a thread of their own.
+    pictures: (Sender<Drawn>, Receiver<Drawn>),
+    /// How many of them are still to come.
+    drawing: usize,
 }
 
+type Drawn = (PathBuf, Option<Image>);
+
 /// Something new about a model.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(super) enum News {
     /// For its card among the assets.
     Says(PathBuf, String),
+    /// What it looks like, for its card.
+    Picture(PathBuf, Image),
     /// It can't be shown, and why.
     Problem(String),
 }
@@ -46,7 +57,7 @@ fn short(count: u64) -> String {
 
 impl Models {
     pub fn new(library: Arc<Mutex<CookService>>, root: &Path) -> Self {
-        Self { library, root: root.to_owned(), models: HashMap::new(), revision: None }
+        Self { library, root: root.to_owned(), models: HashMap::new(), revision: None, pictures: channel(), drawing: 0 }
     }
 
     /// Finds the models a document names. Costs nothing while the text is the same.
@@ -85,9 +96,14 @@ impl Models {
 
     /// Takes what is new. Whether something is still on its way.
     pub fn poll(&mut self, news: &mut Vec<News>) -> bool {
-        if self.models.values().all(|model| model.waits.is_none()) {
-            return false;
+        while let Ok((file, picture)) = self.pictures.1.try_recv() {
+            self.drawing -= 1;
+            news.extend(picture.map(|picture| News::Picture(file, picture)));
         }
+        if self.models.values().all(|model| model.waits.is_none()) {
+            return self.drawing > 0;
+        }
+        let mut ready = Vec::new();
         let library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
         let mut waits = false;
         for (path, model) in &mut self.models {
@@ -97,6 +113,7 @@ impl Models {
             let percent = match state {
                 Some(CookState::Ready(cooked)) => {
                     let header = cooked.mesh.header();
+                    ready.push((file.clone(), cooked.collision.clone()));
                     news.push(News::Says(
                         file,
                         format!(
@@ -124,6 +141,22 @@ impl Models {
                 news.push(News::Says(file, format!("Preparing {percent} %")));
             }
         }
-        waits
+        drop(library);
+        if !ready.is_empty() {
+            let (count, send) = (ready.len(), self.pictures.0.clone());
+            let draw = move || {
+                for (file, mesh) in ready {
+                    let picture = model_picture::draw(&mesh.positions, &mesh.indices);
+                    // Nobody waits for it any more when the project was closed.
+                    if send.send((file, picture)).is_err() {
+                        return;
+                    }
+                }
+            };
+            if std::thread::Builder::new().name("model pictures".into()).spawn(draw).is_ok() {
+                self.drawing += count;
+            }
+        }
+        waits || self.drawing > 0
     }
 }

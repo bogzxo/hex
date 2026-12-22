@@ -4,7 +4,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use glam::{Affine2, Affine3A, EulerRot, Quat, Vec2, Vec3};
+use glam::{Affine2, Affine3A, EulerRot, Quat, Vec2, Vec3, Vec4};
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const UNDO_LIMIT: usize = 80;
@@ -225,14 +225,27 @@ pub(super) fn vector3(value: &str) -> Option<Vec3> {
     }
 }
 
-/// Three numbers without the noise that arithmetic leaves behind the fourth place.
+pub(super) fn vector4(value: &str) -> Option<Vec4> {
+    let (_, value) = value.split_once('(').or_else(|| value.split_once('['))?;
+    let numbers: Option<Vec<f32>> = value.trim_end().trim_end_matches([')', ']']).split(',').map(number).collect();
+    Some(Vec4::from_array(numbers?.try_into().ok()?))
+}
+
+/// Without the noise that arithmetic leaves behind the fourth place.
+fn tidy(value: f32) -> f64 {
+    let value = (f64::from(value) * 1e4).round() / 1e4;
+    // No minus before a nought.
+    if value == 0.0 { 0.0 } else { value }
+}
+
 pub(super) fn triple(value: Vec3) -> String {
-    let [x, y, z] = value.to_array().map(|v| {
-        let v = (f64::from(v) * 1e4).round() / 1e4;
-        // No minus before a nought.
-        if v == 0.0 { 0.0 } else { v }
-    });
+    let [x, y, z] = value.to_array().map(tidy);
     format!("({x}, {y}, {z})")
+}
+
+pub(super) fn quadruple(value: Vec4) -> String {
+    let [x, y, z, w] = value.to_array().map(tidy);
+    format!("({x}, {y}, {z}, {w})")
 }
 
 pub(super) fn unquote(value: &str) -> String {
