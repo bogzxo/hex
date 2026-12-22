@@ -4,6 +4,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use glam::{Vec2, Vec3};
 use horizon::assets3d::CookService;
@@ -17,10 +18,12 @@ use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::{EventCtx, Paint};
 
 use super::EngineWorkspaceView;
+use super::assets_dock::Category;
 use super::camera3d::{Eye, Flight};
 use super::blockout;
 use super::document::{self, Document};
 use super::gizmos::Tool;
+use super::models::{Models, News};
 use super::gizmos3d::{self, Grip, Pull, Stand};
 use super::scene_tree::ROW;
 use super::world3d::{DocumentWorld3D, Light};
@@ -38,12 +41,27 @@ const OUTLINE: [f32; 3] = [1.0, 0.6, 0.12];
 const PANEL: Vec2 = Vec2::new(236.0, 126.0);
 const SLIDE: f32 = 38.0;
 
+/// What the view can show, as its menu has it.
+const VIEWS: &[(DebugView, &str)] = &[
+    (DebugView::Lit, "Finished"),
+    (DebugView::Triangles, "Wireframe"),
+    (DebugView::Clusters, "Clusters"),
+    (DebugView::Lod, "Level of detail"),
+    (DebugView::Overdraw, "Overdraw"),
+    (DebugView::Normals, "Normals"),
+    (DebugView::RoughnessMetallic, "Roughness and metal"),
+    (DebugView::Lighting, "Light only"),
+];
+
 /// The buttons over the picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Chip {
     Light,
-    Clusters,
-    Wire,
+    /// The menu of what to show in place of the finished picture, and one entry of it.
+    Views,
+    View(DebugView),
+    /// What is culled stays as it is while the camera moves on.
+    Freeze,
     Counts,
     Detail,
     /// The steps that things are moved in, and whose axes they are moved along.
@@ -172,6 +190,7 @@ pub(super) struct Viewport3D {
     /// The folder of the project, which its meshes come from.
     root: PathBuf,
     meshes: Meshes3D,
+    models: Models,
     path: PathBuf,
     scene: DocumentWorld3D,
     extractor: Extractor3D,
@@ -195,6 +214,7 @@ pub(super) struct Viewport3D {
     /// The selection that has its line, and the text it was found in.
     marked: Option<(usize, u64)>,
     debug: DebugView,
+    frozen: bool,
     detail: Detail,
     /// Whether the sliders are open, and whether the counts are shown.
     sliders: bool,
@@ -228,13 +248,16 @@ impl Viewport3D {
     fn new(root: &Path, path: &Path) -> Self {
         // Two for the files, and what the machine has to spare for the meshes.
         let workers = std::thread::available_parallelism().map_or(4, |count| (count.get() / 2).clamp(2, 6));
-        let meshes = Meshes3D::new(CookService::new(root, WorkScheduler::new(workers)));
+        let library = Arc::new(Mutex::new(CookService::new(root, WorkScheduler::new(workers))));
+        let models = Models::new(library.clone(), root);
+        let meshes = Meshes3D::shared(library);
         Self {
             root: root.to_owned(),
             path: path.to_owned(),
             scene: DocumentWorld3D::new(root),
             extractor: extractor(&meshes),
             meshes,
+            models,
             eye: Eye::default(),
             kept: HashMap::new(),
             fresh: true,
@@ -249,6 +272,7 @@ impl Viewport3D {
             own_axes: false,
             marked: None,
             debug: DebugView::Lit,
+            frozen: false,
             detail: Detail::default(),
             sliders: false,
             counts: false,
@@ -291,6 +315,7 @@ impl Viewport3D {
 
     fn draw(&mut self, document: &Document, selected: Option<usize>, area: Rect, frame: &mut Frame) {
         self.scene.read(document);
+        self.models.read(document);
         let marked = selected.map(|index| (index, document.revision()));
         if self.marked != marked {
             self.marked = marked;
@@ -306,6 +331,7 @@ impl Viewport3D {
             camera: Some(self.eye.camera()),
             settings,
             debug: self.debug,
+            freeze_culling: self.frozen,
             outline: Some(OUTLINE),
             ..ViewRequest3D::default()
         };
@@ -502,15 +528,14 @@ impl EngineWorkspaceView {
         }
         let grid = view.grid.map_or("No grid".to_owned(), |step| format!("{step} m"));
         let axes = if view.own_axes { "Own axes" } else { "World axes" };
+        let shown = VIEWS.iter().find(|(shown, _)| *shown == view.debug).map_or("Finished", |(_, name)| name);
         x = area.x + 8.0;
         for (name, chip, on, hint) in [
             (&*grid, Chip::Grid, view.grid.is_some(), "The steps things are moved in (G). Hold the primary modifier to invert."),
             (axes, Chip::Axes, view.own_axes, "Whose axes the handles follow (X)"),
             (light, Chip::Light, view.scene.light() != Light::Scene, "The scene's own light, a day or an evening to work in"),
-            ("Clusters", Chip::Clusters, view.debug == DebugView::Clusters, "A colour for each cluster of triangles"),
-            ("Wireframe", Chip::Wire, view.debug == DebugView::Triangles, "The edges of the triangles that are drawn"),
+            (shown, Chip::Views, view.debug != DebugView::Lit || view.frozen, "What the view shows in place of the finished picture"),
             ("Counts", Chip::Counts, view.counts, "What the renderer draws"),
-            ("Detail", Chip::Detail, view.sliders, "How fine the picture is, for this view only"),
         ] {
             let width = ctx.font.measure(name, 13.0).x + 33.0;
             let rect = Rect::new(x, area.y + 38.0, width, 23.0);
@@ -584,15 +609,26 @@ impl EngineWorkspaceView {
     /// A button over the picture was clicked.
     pub(super) fn press_3d(&mut self, chip: Chip) {
         let Some(view) = self.view3d.get_mut() else { return };
-        let turn = |now: DebugView, to| if now == to { DebugView::Lit } else { to };
         match chip {
             Chip::Light => view.scene.set_light(match view.scene.light() {
                 Light::Scene => Light::Day,
                 Light::Day => Light::Evening,
                 Light::Evening => Light::Scene,
             }),
-            Chip::Clusters => view.debug = turn(view.debug, DebugView::Clusters),
-            Chip::Wire => view.debug = turn(view.debug, DebugView::Triangles),
+            Chip::Views => {
+                self.popup = match self.popup {
+                    Some(super::Popup::Views) => None,
+                    _ => Some(super::Popup::Views),
+                };
+            }
+            Chip::View(shown) => {
+                view.debug = shown;
+                self.popup = None;
+            }
+            Chip::Freeze => {
+                view.frozen = !view.frozen;
+                self.popup = None;
+            }
             Chip::Counts => view.counts = !view.counts,
             Chip::Detail => view.sliders = !view.sliders,
             Chip::Grid => {
@@ -627,7 +663,18 @@ impl EngineWorkspaceView {
 
     pub(super) fn tick_3d(&mut self, ctx: &mut EventCtx, dt: f32) {
         let Some(view) = self.view3d.get_mut() else { return };
-        let problems = std::mem::take(&mut view.scene.problems);
+        let mut problems = std::mem::take(&mut view.scene.problems);
+        let mut news = Vec::new();
+        if view.models.poll(&mut news) {
+            ctx.redraw_after(LOADING);
+        }
+        for news in news {
+            match news {
+                News::Says(file, text) => self.dock.say(file, &text),
+                News::Problem(problem) => problems.push(problem),
+            }
+            ctx.redraw();
+        }
         if view.step(dt) {
             ctx.redraw();
             ctx.request_smooth();
@@ -672,6 +719,40 @@ impl EngineWorkspaceView {
         }
     }
 
+    /// A 3D game without a camera shows nothing, which looks like a fault.
+    pub(crate) fn warn_before_play(&mut self) {
+        let Some(document) = self.document.as_ref().filter(|document| document.is_3d()) else { return };
+        let on = |field: Option<&str>| field != Some("false");
+        let active = document.entities.iter().any(|node| {
+            node.component("Camera3D").is_some_and(|camera| {
+                on(document::field_value(&camera.fields, &document.source, &["active"]))
+            })
+        });
+        // A prefab in the scene may bring one along.
+        if !active && !document.entities.iter().any(|node| node.base.is_some()) {
+            self.push_console("The scene has no Camera3D, so the game shows nothing".into(), true);
+        }
+    }
+
+    /// The files of the project were read again.
+    pub(super) fn models_changed(&mut self) {
+        if let Some(view) = self.view3d.get_mut() {
+            view.models.changed();
+        }
+    }
+
+    /// Whether the sliders of the detail are open.
+    pub(super) fn shows_detail_3d(&self) -> bool {
+        self.view3d.borrow().as_ref().is_some_and(|view| view.sliders)
+    }
+
+    pub(super) fn view_menu(&self) -> Vec<(String, Hit)> {
+        let frozen = self.view3d.borrow().as_ref().is_some_and(|view| view.frozen);
+        let freeze = if frozen { "Cull for this camera again" } else { "Freeze what is culled" };
+        let views = VIEWS.iter().map(|(shown, name)| ((*name).to_owned(), Hit::View3D(Chip::View(*shown))));
+        views.chain([(freeze.to_owned(), Hit::View3D(Chip::Freeze))]).collect()
+    }
+
     /// What the menu for new entities offers in a 3D document: blocks, and starting points made of them.
     pub(super) fn block_menu(&self) -> Vec<(String, Hit)> {
         if !self.is_3d() {
@@ -693,7 +774,7 @@ impl EngineWorkspaceView {
                 return false;
             };
             let [x, y, z] = size;
-            let fields = format!("shape: {shape} size: ({x}, {y}, {z})");
+            let fields = format!("shape: {shape}\nsize: ({x}, {y}, {z})");
             document.create_3d(None, name, Some((BLOCK, &fields)), place + Vec3::Y * *y * 0.5, None)
         } else {
             let Some(seed) = blockout::SEEDS.iter().find(|seed| seed.name == name) else { return false };
@@ -720,8 +801,11 @@ impl EngineWorkspaceView {
     /// Adds what a file holds, as far as it is something for a 3D scene.
     pub(super) fn spawn_3d(&mut self, path: &Path, parent: Option<usize>, at: Option<Vec3>) {
         let relative = self.reference(path);
-        if super::assets_dock::Category::path(path) == Some(super::assets_dock::Category::Prefabs) {
-            self.create_3d(parent, None, Some(("prefab", &relative)), at);
+        match Category::path(path) {
+            Some(Category::Prefabs) => self.create_3d(parent, None, Some(("prefab", &relative)), at),
+            Some(Category::Models) => self.create_3d(parent, Some("NaniteMesh3D"), Some(("asset", &relative)), at),
+            // A picture or a sound is nothing by itself there.
+            _ => self.push_console(format!("{relative} is nothing a 3D scene can show by itself"), true),
         }
     }
 
@@ -801,12 +885,12 @@ impl EngineWorkspaceView {
         let place = at.unwrap_or(if parent.is_none() { free } else { Vec3::ZERO });
         let Some(document) = &mut self.document else { return };
         let name = match (kind, reference) {
-            (Some("PrototypeBlock3D"), _) => "Block".to_owned(),
-            (Some(kind), _) => kind.trim_end_matches("3D").to_owned(),
-            (None, Some((_, path))) => {
+            (Some(BLOCK), _) => "Block".to_owned(),
+            (_, Some((_, path))) => {
                 let file = path.rsplit('/').next().unwrap_or(path);
                 file.split('.').next().unwrap_or(file).to_owned()
             }
+            (Some(kind), None) => kind.trim_end_matches("3D").to_owned(),
             (None, None) => "Entity".to_owned(),
         };
         let name = document.free_name(parent, &name);
@@ -1035,6 +1119,44 @@ mod tests {
         assert!(place.distance(Vec3::new(2.0, 0.0, -5.0)) < 1e-3, "{place}");
         document.undo();
         assert_eq!(document.source, before);
+    }
+
+    #[test]
+    fn a_dropped_model_appears_without_setup() {
+        let root = std::env::temp_dir().join(format!("hex-model-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        // One triangle, written by hand.
+        let bytes: Vec<u8> = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
+        std::fs::write(root.join("models/leaf.bin"), bytes).unwrap();
+        let text = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"buffers":[{"byteLength":36,"uri":"leaf.bin"}],
+            "bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,2,0]}]}"#;
+        let file = root.join("models/leaf.gltf");
+        std::fs::write(&file, text).unwrap();
+
+        let mut view = view();
+        view.project = Some(root.clone());
+        view.spawn_3d(&file, None, Some(Vec3::X));
+        let document = view.document.as_ref().unwrap();
+        let index = view.selected().unwrap();
+        assert_eq!(document.entities[index].name, "leaf");
+        let mut seen = Viewport3D::new(&root, Path::new("Test.scene.hor"));
+        seen.scene.read(document);
+        assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
+        let id = seen.scene.id_of(index).unwrap();
+        let look = ViewRequest3D { camera: Some(seen.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+        let started = std::time::Instant::now();
+        let (low, high) = loop {
+            seen.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
+            if let Some(bounds) = seen.extractor.bounds(id) {
+                break bounds;
+            }
+            assert!(started.elapsed().as_secs() < 20, "the model never came");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(low.distance(Vec3::X) < 0.05 && high.distance(Vec3::new(2.0, 2.0, 0.0)) < 0.05, "{low} {high}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

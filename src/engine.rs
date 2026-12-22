@@ -8,6 +8,7 @@ mod document;
 mod blockout;
 mod gizmos;
 mod gizmos3d;
+mod models;
 mod inspector;
 pub(crate) mod morph;
 mod pipeline;
@@ -392,6 +393,8 @@ enum Popup {
     Components,
     Options(Property, Vec<(String, String)>),
     Prefabs,
+    /// What the 3D view can show in place of the finished picture.
+    Views,
 }
 
 enum Drag {
@@ -586,6 +589,7 @@ impl EngineWorkspaceView {
         self.dock.set_files(self.root.as_deref(), files);
         self.thumbs.clear();
         self.forget_pictures();
+        self.models_changed();
         self.scenes = self
             .dock
             .files
@@ -1259,19 +1263,29 @@ impl EngineWorkspaceView {
         }
         let render = Rect::new(x + 5.0, scene.y, 152.0, scene.height);
         if self.document.is_some() && render.right() + 62.0 <= bounds.right() - 96.0 {
-            let preset = self.document.as_ref().and_then(pipeline::label);
-            tool_button(
-                ctx,
-                render,
-                &format!("{} ⌄", preset.unwrap_or("Rendering")),
-                toggle(matches!(self.popup, Some(Popup::Pipeline))),
-                over(render),
-            );
-            hits.push(Region::new(
-                render,
-                Hit::PipelineMenu,
-                "How the scene is rendered: lighting, path tracing, bloom. The preview follows",
-            ));
+            if self.is_3d() {
+                // The presets of the 2D renderer mean nothing there.
+                tool_button(ctx, render, "3D detail ⌄", toggle(self.shows_detail_3d()), over(render));
+                hits.push(Region::new(
+                    render,
+                    Hit::View3D(viewport3d::Chip::Detail),
+                    "How fine the 3D view is: pixel error, triangle budget and distance of full detail",
+                ));
+            } else {
+                let preset = self.document.as_ref().and_then(pipeline::label);
+                tool_button(
+                    ctx,
+                    render,
+                    &format!("{} ⌄", preset.unwrap_or("Rendering")),
+                    toggle(matches!(self.popup, Some(Popup::Pipeline))),
+                    over(render),
+                );
+                hits.push(Region::new(
+                    render,
+                    Hit::PipelineMenu,
+                    "How the scene is rendered: lighting, path tracing, bloom. The preview follows",
+                ));
+            }
             x = render.right() + 4.0;
         }
         let publish = Rect::new(bounds.right() - 96.0, scene.y, 88.0, scene.height);
@@ -1432,6 +1446,7 @@ impl EngineWorkspaceView {
                 .iter()
                 .map(|(name, value)| (name.clone(), Hit::Choice(property.clone(), value.clone())))
                 .collect(),
+            Popup::Views => self.view_menu(),
             Popup::Prefabs => self
                 .scenes
                 .iter()
@@ -1557,11 +1572,18 @@ impl EngineWorkspaceView {
         let button = match popup {
             Popup::Samples => Some(Hit::SamplesMenu),
             Popup::Pipeline => Some(Hit::PipelineMenu),
+            Popup::Views => Some(Hit::View3D(viewport3d::Chip::Views)),
             _ => None,
         };
-        let left = hits
+        let button = hits
             .iter()
-            .find(|region| button.as_ref() == Some(&region.hit))
+            .find(|region| button.as_ref() == Some(&region.hit));
+        // This one is not in the toolbar but over the picture.
+        let top = match (popup, button) {
+            (Popup::Views, Some(region)) => region.area.bottom() + 4.0,
+            _ => top,
+        };
+        let left = button
             .map_or(area.x + 8.0, |region| region.area.x)
             .min(area.right() - 8.0 - width * columns as f32)
             .max(area.x + 8.0);

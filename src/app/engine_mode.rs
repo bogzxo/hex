@@ -1277,6 +1277,13 @@ impl super::HexApp {
             self.set_status("Save the Engine document before starting preview", true);
             return;
         }
+        if let Some(view) = self
+            .engine_state
+            .widget
+            .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+        {
+            view.warn_before_play();
+        }
         let runtime = Runtime::listen().ok();
         let mut cmd = Command::new(&program);
         if let Some(endpoint) = runtime.as_ref().and_then(|runtime| runtime.endpoint().ok()) {

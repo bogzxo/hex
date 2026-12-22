@@ -139,13 +139,11 @@ impl EngineWorkspaceView {
         let (kind, reference) = match Category::path(&path) {
             Some(Category::Sprites) => (Some("Sprite2D"), ("asset_path", &*relative)),
             Some(Category::Prefabs) => (None, ("prefab", &*relative)),
+            Some(Category::Models) if self.is_3d() => (None, ("asset", &*relative)),
             _ => return,
         };
         if self.is_3d() {
-            // A picture is nothing by itself there.
-            if kind.is_none() {
-                self.create_3d(parent, None, Some(reference), None);
-            }
+            self.spawn_3d(&path, parent, None);
             return;
         }
         let name = self.free_name(&path);

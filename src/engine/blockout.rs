@@ -78,8 +78,9 @@ impl Seed {
         let mut text = String::new();
         for (name, at, turn, shape, size, more) in self.blocks {
             let turn = if *turn == 0.0 { String::new() } else { format!("\n      rotation: (0, {turn}, 0)") };
+            let more = if more.is_empty() { String::new() } else { format!("\n        {more}") };
             text.push_str(&format!(
-                "\n    entity {name} {{\n      at: ({}, {}, {}){turn}\n      PrototypeBlock3D block {{ shape: {shape} size: ({}, {}, {}) {more} }}\n    }}",
+                "\n    entity {name} {{\n      at: ({}, {}, {}){turn}\n      PrototypeBlock3D block {{\n        shape: {shape}\n        size: ({}, {}, {}){more}\n      }}\n    }}",
                 at[0], at[1], at[2], size[0], size[1], size[2]
             ));
         }

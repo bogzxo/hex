@@ -195,6 +195,24 @@ pub(super) fn vector(value: &str) -> Option<Vec2> {
 }
 
 /// The names the engine takes for the position, rotation and scale in a 3D document.
+/// A 3D scene that shows something when it is played.
+const NEW_3D: &str = "\
+scene 3d
+entity Camera {
+  at: (6, 4, 8)
+  rotation: (-20, 37, 0)
+  Camera3D view { }
+}
+entity Sun {
+  at: (0, 10, 0)
+  rotation: (-48, 38, 0)
+  DirectionalLight3D light { }
+}
+entity Sky {
+  WorldEnvironment3D environment { }
+}
+";
+
 const PLACE_KEYS: [&[&str]; 3] = [&["at", "pos", "position"], &["rotation"], &["scale"]];
 
 pub(super) fn vector3(value: &str) -> Option<Vec3> {
@@ -772,7 +790,7 @@ impl Document {
             (true, false) => ("New Prefab", "prefab.hor", "prefab\nentity Root {\n  at: (0, 0)\n}\n"),
             (true, true) => ("New Prefab", "prefab.hor", "prefab 3d\nentity Root {\n  at: (0, 0, 0)\n}\n"),
             (false, false) => ("New Scene", "scene.hor", "scene 2d\n"),
-            (false, true) => ("New Scene", "scene.hor", "scene 3d\n"),
+            (false, true) => ("New Scene", "scene.hor", NEW_3D),
         };
         for index in 1..=1000 {
             let name = if index == 1 {
@@ -1186,7 +1204,7 @@ impl Document {
         self.patch(vec![self.insertion(parent, &node)], true)
     }
 
-    /// A new entity of a 3D document, with a component and its fields, or with a prefab.
+    /// A new entity of a 3D document, with a component and its fields, one on each line, or with a prefab.
     pub fn create_3d(
         &mut self,
         parent: Option<usize>,
@@ -1203,8 +1221,11 @@ impl Document {
         if let Some((kind, fields)) = component {
             let asset = reference
                 .filter(|(key, _)| *key != "prefab")
-                .map_or_else(String::new, |(key, path)| format!("{key}: {} ", quoted(path)));
-            text.push_str(&format!("\n    {kind} {} {{ {asset}{fields} }}", instance_name(kind, &[])));
+                .map(|(key, path)| format!("{key}: {}", quoted(path)));
+            // One field on each line, because on one line the language wants commas.
+            let lines = asset.as_deref().into_iter().chain(fields.lines());
+            let fields: String = lines.map(|line| format!("\n      {line}")).collect();
+            text.push_str(&format!("\n    {kind} {} {{{fields}\n    }}", instance_name(kind, &[])));
         }
         text.push_str("\n  }");
         self.patch(vec![self.insertion(parent, &text)], true)
