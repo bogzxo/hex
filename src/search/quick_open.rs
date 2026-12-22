@@ -4,11 +4,12 @@
 //! declarations back to `app.rs` through `bridge::AppAction`. Mirrors C# `DawnScene.GoToAll.cs`.
 
 use crate::bridge::AppAction;
-use crate::search::engine::{normalize_path_key, relative_to};
+use crate::search::engine::{background_workers, normalize_path_key, relative_to};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Default cap for QuickOpen / Go to All result lists (`DawnScene.GO_TO_ALL_MOST`).
 pub const GO_TO_ALL_MOST: usize = 200;
@@ -1181,7 +1182,11 @@ pub fn compare_go_to_all(a: &QuickOpenSymbol, b: &QuickOpenSymbol) -> std::cmp::
 
 /// Extracts real top-level and member declarations from source lines for `@`/`#` QuickOpen modes
 /// when no external language server index is attached.
-pub fn extract_document_symbols(path: &Path, relative: &str, lines: &[String]) -> Vec<SymbolEntry> {
+pub fn extract_document_symbols<S: AsRef<str>>(
+    path: &Path,
+    relative: &str,
+    lines: &[S],
+) -> Vec<SymbolEntry> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
@@ -1194,6 +1199,7 @@ pub fn extract_document_symbols(path: &Path, relative: &str, lines: &[String]) -
     let mut container_depth: Option<usize> = None;
 
     for (line_idx, raw) in lines.iter().enumerate() {
+        let raw = raw.as_ref();
         let trimmed = raw.trim_start();
         let lead = raw.len() - trimmed.len();
         let parsed = match ext.as_str() {
@@ -1286,30 +1292,55 @@ pub fn has_symbol_outline(path: &Path) -> bool {
 /// [`SYMBOL_INDEX_MAX_BYTES`], unreadable or non-UTF-8 files are skipped, and the index stops at
 /// [`SYMBOL_INDEX_MAX_SYMBOLS`] or when `cancel` is set. Pure `std` reads, nothing is written.
 pub fn index_workspace_symbols(files: &FileArena, cancel: Option<&AtomicBool>) -> Vec<SymbolEntry> {
-    let mut out = Vec::new();
-    for file in files.iter() {
-        if is_cancelled(cancel) || out.len() >= SYMBOL_INDEX_MAX_SYMBOLS {
-            break;
+    // The name alone says what language a file is in; the path is only made for one that counts.
+    let wanted: Vec<IndexedFile<'_>> = files
+        .iter()
+        .filter(|file| has_symbol_outline(Path::new(file.file_name())))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let found = AtomicUsize::new(0);
+    // Files are taken in their order, so once enough is found every earlier file is read as well.
+    let read = || {
+        let mut out: Vec<(usize, Vec<SymbolEntry>)> = Vec::new();
+        while !is_cancelled(cancel) && found.load(Ordering::Relaxed) < SYMBOL_INDEX_MAX_SYMBOLS {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some(file) = wanted.get(at) else {
+                break;
+            };
+            let symbols = read_symbols(file);
+            if !symbols.is_empty() {
+                found.fetch_add(symbols.len(), Ordering::Relaxed);
+                out.push((at, symbols));
+            }
         }
-        // The name alone says what language a file is in; the path is only made for one that counts.
-        if !has_symbol_outline(Path::new(file.file_name())) {
-            continue;
-        }
-        let path = file.path();
-        let Ok(meta) = std::fs::metadata(&path) else {
-            continue;
-        };
-        if meta.len() > SYMBOL_INDEX_MAX_BYTES {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let lines: Vec<String> = text.lines().map(ToOwned::to_owned).collect();
-        out.extend(extract_document_symbols(&path, file.relative(), &lines));
-    }
+        out
+    };
+    let workers = background_workers().min(wanted.len());
+    let mut per_file: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers).map(|_| scope.spawn(read)).collect();
+        handles
+            .into_iter()
+            .filter_map(|h| h.join().ok())
+            .flatten()
+            .collect()
+    });
+    per_file.sort_unstable_by_key(|(at, _)| *at);
+    let mut out: Vec<_> = per_file.into_iter().flat_map(|(_, s)| s).collect();
     out.truncate(SYMBOL_INDEX_MAX_SYMBOLS);
     out
+}
+
+fn read_symbols(file: &IndexedFile<'_>) -> Vec<SymbolEntry> {
+    let path = file.path();
+    let mut text = String::new();
+    // One byte over the limit is enough to tell that a file is too long, without asking first.
+    let read = std::fs::File::open(&path)
+        .and_then(|f| f.take(SYMBOL_INDEX_MAX_BYTES + 1).read_to_string(&mut text));
+    if read.is_err() || text.len() as u64 > SYMBOL_INDEX_MAX_BYTES {
+        return Vec::new();
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    extract_document_symbols(&path, file.relative(), &lines)
 }
 
 fn parse_line_col(text: &str) -> (Option<usize>, Option<usize>) {
@@ -1498,6 +1529,35 @@ fn parse_c_family_symbol(trimmed: &str) -> Option<(SymbolKind, &str, usize, bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_declarations_of_many_files_come_in_the_order_of_the_files() {
+        let root = std::env::temp_dir().join(format!("hex_symbols_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut paths = Vec::new();
+        for n in 0..300 {
+            let path = root.join(format!("f{n:03}.rs"));
+            std::fs::write(&path, format!("struct S{n};\nfn f{n}() {{}}\n")).unwrap();
+            paths.push(path);
+        }
+        let mut long = "// long\n".repeat(SYMBOL_INDEX_MAX_BYTES as usize / 8);
+        std::fs::write(&paths[7], &long).unwrap();
+        long.push_str("fn too_long() {}\n");
+        std::fs::write(&paths[8], &long).unwrap();
+        std::fs::write(&paths[9], b"fn not_text() {}\n\xff\xfe").unwrap();
+
+        let files = index_files(std::slice::from_ref(&root), paths);
+        let found = index_workspace_symbols(&files, None);
+        std::fs::remove_dir_all(&root).unwrap();
+        let names: Vec<&str> = found.iter().map(|s| s.name.as_str()).collect();
+        let wanted: Vec<String> = (0..300)
+            .filter(|n| !(7..10).contains(n))
+            .flat_map(|n| [format!("S{n}"), format!("f{n}")])
+            .collect();
+        assert_eq!(names, wanted);
+        assert!(index_workspace_symbols(&files, Some(&AtomicBool::new(true))).is_empty());
+    }
 
     #[test]
     fn ascii_fast_score_matches_fuzzy_score_and_bitmask_rejects_missing_chars() {
