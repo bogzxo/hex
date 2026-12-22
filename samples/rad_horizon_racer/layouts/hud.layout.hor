@@ -1,0 +1,30 @@
+// 1987 arcade pseudo-3D racer HUD rendered over CoastHighway.scene.hor via CanvasLayer.
+let hud = compositor.stack({
+    anchor: "top_left",
+    pivot: "top_left",
+    fill: "horizontal",
+    direction: "horizontal",
+    padding: 10,
+    spacing: 22,
+    color: vec(0.08, 0.06, 0.16, 0.74),
+    radius: 0,
+});
+
+let hud_stage = compositor.label({
+    parent: hud,
+    text: "RAD HORIZON RACER  ·  COAST HIGHWAY",
+    bold: true,
+    color: vec(1.0, 0.56, 0.78, 1.0),
+});
+
+let hud_goal = compositor.label({
+    parent: hud,
+    text: "Weave traffic & beat the sunset checkpoint!",
+    color: vec(0.96, 0.95, 1.0, 0.95),
+});
+
+let hud_controls = compositor.label({
+    parent: hud,
+    text: "W/Up: Throttle  ·  S/Down: Brake  ·  A/D: Steer  ·  Shift: Turbo  ·  Tab: Sunset/Neon Night",
+    color: vec(0.84, 0.9, 1.0, 0.85),
+});

@@ -1,0 +1,30 @@
+// Classic arcade platformer HUD rendered over World1_1.scene.hor via CanvasLayer.
+let hud = compositor.stack({
+    anchor: "top_left",
+    pivot: "top_left",
+    fill: "horizontal",
+    direction: "horizontal",
+    padding: 10,
+    spacing: 22,
+    color: vec(0.06, 0.09, 0.16, 0.72),
+    radius: 0,
+});
+
+let hud_title = compositor.label({
+    parent: hud,
+    text: "SUPER SOLSTICE  ·  WORLD 1-1",
+    bold: true,
+    color: vec(1.0, 0.92, 0.62, 1.0),
+});
+
+let hud_goal = compositor.label({
+    parent: hud,
+    text: "Collect coins, stomp enemies, reach the flagpole!",
+    color: vec(0.95, 0.97, 1.0, 0.95),
+});
+
+let hud_controls = compositor.label({
+    parent: hud,
+    text: "A/D or Arrows: Move  ·  Space/W: Jump  ·  Shift: Run  ·  J/Z: Fire  ·  P: Lighting",
+    color: vec(0.84, 0.9, 1.0, 0.85),
+});

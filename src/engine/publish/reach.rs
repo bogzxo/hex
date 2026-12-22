@@ -1,0 +1,718 @@
+//! What a published game ships (D16): everything reachable from its entry scene, its scripts and
+//! its `keep` globs. A file nothing names stays out of the package.
+
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// Most project files looked at, and the most bytes read from one text file.
+const MOST_FILES: usize = 50_000;
+const MOST_TEXT: u64 = 8 * 1024 * 1024;
+/// Folders that are never part of a game.
+const SKIPPED: &[&str] = &["target", "node_modules", "dist", "build", "publish", "out"];
+/// Extensions of assets that hold names of other files.
+const TEXT_ASSETS: &[&str] = &[
+    "json",
+    "tmx",
+    "tsx",
+    "ldtk",
+    "atlas",
+    "spritesheet",
+    "anim",
+    "txt",
+    "toml",
+    "ron",
+    "xml",
+    "hor",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Kind {
+    Project,
+    Scene,
+    Prefab,
+    Layout,
+    Script,
+    Asset,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct File {
+    /// Path relative to the project, with `/` separators.
+    pub path: String,
+    pub kind: Kind,
+    pub size: u64,
+}
+
+fn kind_of(path: &str) -> Kind {
+    let lower = path.to_ascii_lowercase();
+    if lower == "project.hor" {
+        Kind::Project
+    } else if lower.starts_with("assets/") {
+        Kind::Asset
+    } else if lower.ends_with(".scene.hor") {
+        Kind::Scene
+    } else if lower.ends_with(".prefab.hor") {
+        Kind::Prefab
+    } else if lower.ends_with(".hor") && lower.starts_with("layouts/") {
+        Kind::Layout
+    } else if lower.ends_with(".hor") {
+        Kind::Script
+    } else {
+        Kind::Asset
+    }
+}
+
+/// Every file of a project that could be shipped.
+pub(crate) struct Inventory {
+    pub files: Vec<File>,
+}
+
+impl Inventory {
+    /// Lists `root`, leaving out hidden folders, build output, `skip` and anything that is not a
+    /// plain file or folder.
+    pub fn scan(root: &Path, skip: &[PathBuf]) -> io::Result<Self> {
+        let mut files = Vec::new();
+        let mut todo = vec![root.to_path_buf()];
+        while let Some(dir) = todo.pop() {
+            let mut entries: Vec<_> = fs::read_dir(&dir)?.collect::<Result<_, _>>()?;
+            entries.sort_by_key(|entry| entry.file_name());
+            for entry in entries {
+                let path = entry.path();
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                let kind = entry.file_type()?;
+                if kind.is_dir() {
+                    if !name.starts_with('.')
+                        && !SKIPPED.contains(&name.as_ref())
+                        && !skip.contains(&path)
+                    {
+                        todo.push(path);
+                    }
+                } else if kind.is_file() && !name.starts_with('.') {
+                    if files.len() >= MOST_FILES {
+                        return Err(io::Error::other("The project has too many files"));
+                    }
+                    let Ok(relative) = path.strip_prefix(root) else {
+                        continue;
+                    };
+                    let Some(relative) = relative.to_str().map(|p| p.replace('\\', "/")) else {
+                        continue;
+                    };
+                    if relative.ends_with(".hpak") {
+                        continue;
+                    }
+                    files.push(File {
+                        kind: kind_of(&relative),
+                        size: entry.metadata()?.len(),
+                        path: relative,
+                    });
+                }
+            }
+        }
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(Self { files })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Token {
+    Name(String),
+    Text(String),
+    Number(String),
+    Mark(char),
+}
+
+/// Words (with their dotted paths), strings and punctuation of `source`, comments dropped.
+fn tokens(source: &str) -> Vec<Token> {
+    let chars: Vec<char> = source.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+        } else if c == '/' && chars.get(i + 1) == Some(&'/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if c == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i < chars.len() && !(chars[i] == '*' && chars.get(i + 1) == Some(&'/')) {
+                i += 1;
+            }
+            i += 2;
+        } else if c == '"' {
+            let mut text = String::new();
+            i += 1;
+            while i < chars.len() && chars[i] != '"' {
+                if chars[i] == '\\' && i + 1 < chars.len() {
+                    i += 1;
+                }
+                text.push(chars[i]);
+                i += 1;
+            }
+            i += 1;
+            out.push(Token::Text(text));
+        } else if c.is_alphabetic() || c == '_' {
+            let start = i;
+            loop {
+                while i < chars.len() && word(chars[i]) {
+                    i += 1;
+                }
+                if chars.get(i) == Some(&'.')
+                    && chars
+                        .get(i + 1)
+                        .is_some_and(|c| c.is_alphabetic() || *c == '_')
+                {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            out.push(Token::Name(chars[start..i].iter().collect()));
+        } else if c.is_ascii_digit() {
+            let start = i;
+            while i < chars.len() && (word(chars[i]) || chars[i] == '.') {
+                i += 1;
+            }
+            out.push(Token::Number(chars[start..i].iter().collect()));
+        } else {
+            out.push(Token::Mark(c));
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The value written after `key:` at any depth of a `project.hor`: a string, a word or a number.
+pub(crate) fn project_value(source: &str, key: &str) -> Option<String> {
+    let tokens = tokens(source);
+    tokens.iter().enumerate().find_map(|(at, token)| {
+        if !matches!(token, Token::Name(name) if name == key)
+            || tokens.get(at + 1) != Some(&Token::Mark(':'))
+        {
+            return None;
+        }
+        match tokens.get(at + 2)? {
+            Token::Text(value) | Token::Name(value) | Token::Number(value) => Some(value.clone()),
+            _ => None,
+        }
+    })
+}
+
+/// The strings of `keep: [...]` in a `project.hor`.
+fn keep_globs(source: &str) -> Vec<String> {
+    let tokens = tokens(source);
+    let mut keep = Vec::new();
+    for (at, token) in tokens.iter().enumerate() {
+        if matches!(token, Token::Name(name) if name == "keep")
+            && tokens.get(at + 1) == Some(&Token::Mark(':'))
+            && tokens.get(at + 2) == Some(&Token::Mark('['))
+        {
+            for token in &tokens[at + 3..] {
+                match token {
+                    Token::Text(glob) => keep.push(glob.clone()),
+                    Token::Mark(',') => {}
+                    _ => break,
+                }
+            }
+        }
+    }
+    keep
+}
+
+/// Whether `text` (a path) matches `glob`: `*` and `?` stay inside a folder, `**` crosses them.
+pub(crate) fn glob(glob: &str, text: &str) -> bool {
+    fn go(pattern: &[u8], text: &[u8]) -> bool {
+        match pattern.split_first() {
+            None => text.is_empty(),
+            Some((b'*', rest)) => {
+                if let Some(rest) = rest.strip_prefix(b"*") {
+                    let rest = rest.strip_prefix(b"/").unwrap_or(rest);
+                    (0..=text.len()).any(|skip| go(rest, &text[skip..]))
+                } else {
+                    (0..=text.len())
+                        .take_while(|&skip| skip == 0 || text[skip - 1] != b'/')
+                        .any(|skip| go(rest, &text[skip..]))
+                }
+            }
+            Some((b'?', rest)) => text
+                .split_first()
+                .is_some_and(|(c, tail)| *c != b'/' && go(rest, tail)),
+            Some((c, rest)) => text
+                .split_first()
+                .is_some_and(|(t, tail)| t == c && go(rest, tail)),
+        }
+    }
+    go(glob.trim_start_matches("./").as_bytes(), text.as_bytes())
+}
+
+/// A name a document or script can use for a file.
+fn normal(segment: &str) -> String {
+    segment.to_ascii_lowercase().replace(['-', ' '], "_")
+}
+
+fn asset_category(extension: &str) -> &'static str {
+    match extension {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ase" | "aseprite" => "sprites",
+        "atlas" | "spritesheet" => "sheets",
+        "tmx" | "tsx" | "ldtk" => "maps",
+        "wav" | "ogg" | "mp3" | "flac" | "opus" => "audio",
+        "ttf" | "otf" | "woff" | "woff2" => "fonts",
+        _ => "files",
+    }
+}
+
+/// What the surface maps of a picture add to its name: `hero_n.png` goes with `hero.png`. A game
+/// that shows another picture takes the maps named after it without naming them.
+const MAPS: [&str; 7] = [
+    "_n",
+    "_normal",
+    "_orm",
+    "_mask",
+    "_roughness",
+    "_e",
+    "_emissive",
+];
+
+struct Index<'a> {
+    by_path: HashMap<String, &'a File>,
+    by_name: HashMap<String, &'a File>,
+}
+
+impl<'a> Index<'a> {
+    fn new(files: &'a [File]) -> Self {
+        let mut index = Self {
+            by_path: HashMap::new(),
+            by_name: HashMap::new(),
+        };
+        for file in files {
+            index.by_path.insert(file.path.to_ascii_lowercase(), file);
+            let (stem, folder) = match file.path.rsplit_once('/') {
+                Some((folder, name)) => (name, folder),
+                None => (file.path.as_str(), ""),
+            };
+            let (stem, extension) = stem.split_once('.').unwrap_or((stem, ""));
+            let folder: Vec<String> = folder
+                .split('/')
+                .filter(|part| !part.is_empty())
+                .map(normal)
+                .collect();
+            let dotted = |parts: &[String], last: &str| {
+                let mut all = parts.to_vec();
+                all.push(normal(last));
+                all.join(".")
+            };
+            match file.kind {
+                Kind::Scene => {
+                    index.name(dotted(&folder, stem), file);
+                    index.name(format!("scenes.{}", normal(stem)), file);
+                }
+                Kind::Prefab => {
+                    index.name(dotted(&folder, stem), file);
+                    index.name(format!("prefabs.{}", normal(stem)), file);
+                }
+                Kind::Layout => {
+                    index.name(dotted(&folder, stem), file);
+                    index.name(format!("layouts.{}", normal(stem)), file);
+                }
+                Kind::Asset if file.path.to_ascii_lowercase().starts_with("assets/") => {
+                    let stem = file
+                        .path
+                        .rsplit('/')
+                        .next()
+                        .and_then(|name| name.rsplit_once('.').map(|(stem, _)| stem))
+                        .unwrap_or(stem);
+                    index.name(dotted(&folder, stem), file);
+                    let kind = asset_category(
+                        &extension
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or("")
+                            .to_ascii_lowercase(),
+                    );
+                    index.name(format!("assets.{kind}.{}", normal(stem)), file);
+                }
+                _ => {}
+            }
+        }
+        index
+    }
+
+    /// The surface maps that belong to a picture.
+    fn maps(&self, file: &File) -> impl Iterator<Item = &'a File> {
+        let path = file.path.to_ascii_lowercase();
+        let parts = path
+            .rsplit_once('.')
+            .filter(|(_, extension)| asset_category(extension) == "sprites")
+            .map(|(stem, extension)| (stem.to_owned(), extension.to_owned()));
+        parts.into_iter().flat_map(move |(stem, extension)| {
+            MAPS.iter()
+                .filter_map(move |map| self.by_path.get(&format!("{stem}{map}.{extension}")))
+                .copied()
+        })
+    }
+
+    fn name(&mut self, key: String, file: &'a File) {
+        self.by_name.entry(key).or_insert(file);
+    }
+
+    /// The file a dotted name such as `assets.sprites.hero.width` points at: the longest prefix
+    /// of it that names one.
+    fn dotted(&self, name: &str) -> Option<&'a File> {
+        let name = normal(name);
+        let mut end = name.len();
+        loop {
+            if let Some(file) = self.by_name.get(&name[..end]) {
+                return Some(file);
+            }
+            end = name[..end].rfind('.')?;
+        }
+    }
+
+    /// The file a string names, as a path from the project, from `owner`'s folder or from
+    /// `assets/`, or as a dotted name.
+    fn text(&self, owner: &str, text: &str) -> Option<&'a File> {
+        let text = text.trim().replace('\\', "/");
+        let text = text.trim_start_matches("./");
+        if text.is_empty() || text.len() > 512 {
+            return None;
+        }
+        let folder = owner.rsplit_once('/').map_or("", |(folder, _)| folder);
+        for candidate in [
+            text.to_owned(),
+            format!("{folder}/{text}"),
+            format!("assets/{text}"),
+        ] {
+            if let Some(file) =
+                join(&candidate).and_then(|path| self.by_path.get(&path.to_ascii_lowercase()))
+            {
+                return Some(file);
+            }
+        }
+        if !text.contains('/') && !text.contains(' ') {
+            return self.dotted(text);
+        }
+        None
+    }
+}
+
+/// `a/b/../c` as `a/c`; `None` when it climbs out of the project.
+fn join(path: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            part => parts.push(part),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// What a document, script or data file refers to.
+fn references<'a>(index: &Index<'a>, owner: &str, source: &str) -> Vec<&'a File> {
+    let mut found = Vec::new();
+    for token in tokens(source) {
+        let file = match token {
+            Token::Name(name) => index.dotted(&name),
+            Token::Text(text) => index.text(owner, &text),
+            Token::Number(_) | Token::Mark(_) => None,
+        };
+        found.extend(file);
+    }
+    found
+}
+
+/// A string-only look at a data file in a format that is not HIDL: every quoted value.
+fn quoted_values(source: &str) -> Vec<String> {
+    tokens(source)
+        .into_iter()
+        .filter_map(|token| match token {
+            Token::Text(text) => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Manifest {
+    pub entry_scene: String,
+    pub scenes: usize,
+    pub prefabs: usize,
+    pub scripts: usize,
+    pub layouts: usize,
+    pub assets: usize,
+    pub asset_bytes: u64,
+    pub stripped: usize,
+    pub stripped_bytes: u64,
+    /// What stays out, for the preview and the log.
+    pub stripped_paths: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Plan {
+    pub kept: BTreeSet<String>,
+    pub manifest: Manifest,
+}
+
+fn add<'a>(file: &'a File, kept: &mut BTreeSet<String>, queue: &mut VecDeque<&'a File>) {
+    if kept.insert(file.path.clone()) {
+        queue.push_back(file);
+    }
+}
+
+/// Works out what `root` ships. `fallback` names the entry scene when `project.hor` has no
+/// `entry_scene`.
+pub(crate) fn plan(
+    root: &Path,
+    inventory: &Inventory,
+    fallback: Option<&str>,
+) -> Result<Plan, String> {
+    let files = &inventory.files;
+    let index = Index::new(files);
+    let read = |file: &File| -> Option<String> {
+        (file.size <= MOST_TEXT)
+            .then(|| fs::read_to_string(root.join(&file.path)).ok())
+            .flatten()
+    };
+    let project = files.iter().find(|f| f.kind == Kind::Project);
+    let source = project.and_then(read).unwrap_or_default();
+    let keep = keep_globs(&source);
+    let authored = project_value(&source, "entry_scene");
+    let scenes: Vec<&File> = files.iter().filter(|f| f.kind == Kind::Scene).collect();
+    let entry = authored
+        .iter()
+        .map(String::as_str)
+        .chain(fallback)
+        .find_map(|name| index.text("", name).filter(|f| f.kind == Kind::Scene))
+        .or_else(|| {
+            scenes
+                .iter()
+                .copied()
+                .find(|f| f.path.to_ascii_lowercase().contains("main"))
+        })
+        .or_else(|| scenes.first().copied())
+        .ok_or("The project has no .scene.hor to publish")?;
+
+    let mut kept: BTreeSet<String> = BTreeSet::new();
+    let mut queue: VecDeque<&File> = VecDeque::new();
+    let entry_path = entry.path.clone();
+    add(entry, &mut kept, &mut queue);
+    for file in files {
+        if matches!(file.kind, Kind::Project | Kind::Script) {
+            add(file, &mut kept, &mut queue);
+        }
+        if keep.iter().any(|pattern| glob(pattern, &file.path)) {
+            add(file, &mut kept, &mut queue);
+        }
+    }
+    while let Some(file) = queue.pop_front() {
+        for map in index.maps(file) {
+            add(map, &mut kept, &mut queue);
+        }
+        let scannable = match file.kind {
+            Kind::Asset => file
+                .path
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| TEXT_ASSETS.contains(&ext.to_ascii_lowercase().as_str())),
+            _ => true,
+        };
+        if !scannable {
+            continue;
+        }
+        let Some(source) = read(file) else {
+            continue;
+        };
+        let linked: Vec<&File> = if file.kind == Kind::Asset && !file.path.ends_with(".hor") {
+            quoted_values(&source)
+                .iter()
+                .filter_map(|text| index.text(&file.path, text))
+                .collect()
+        } else {
+            references(&index, &file.path, &source)
+        };
+        for next in linked {
+            add(next, &mut kept, &mut queue);
+        }
+    }
+
+    let mut manifest = Manifest {
+        entry_scene: entry_path,
+        ..Manifest::default()
+    };
+    for file in files {
+        if kept.contains(&file.path) {
+            match file.kind {
+                Kind::Scene => manifest.scenes += 1,
+                Kind::Prefab => manifest.prefabs += 1,
+                Kind::Layout => manifest.layouts += 1,
+                Kind::Script => manifest.scripts += 1,
+                Kind::Asset => {
+                    manifest.assets += 1;
+                    manifest.asset_bytes += file.size;
+                }
+                Kind::Project => {}
+            }
+        } else {
+            manifest.stripped += 1;
+            manifest.stripped_bytes += file.size;
+            manifest.stripped_paths.push(file.path.clone());
+        }
+    }
+    Ok(Plan { kept, manifest })
+}
+
+/// A short size for the log and the preview.
+pub(crate) fn bytes(count: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = count as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{count} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// `source` without its comments and trailing blanks, for a compact, stable baked copy.
+pub(crate) fn strip_comments(source: &str) -> String {
+    let chars: Vec<char> = source.replace("\r\n", "\n").chars().collect();
+    let mut out = String::with_capacity(source.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' {
+            out.push(c);
+            i += 1;
+            while i < chars.len() {
+                out.push(chars[i]);
+                if chars[i] == '\\' && i + 1 < chars.len() {
+                    out.push(chars[i + 1]);
+                    i += 2;
+                    continue;
+                }
+                i += 1;
+                if chars[i - 1] == '"' {
+                    break;
+                }
+            }
+        } else if c == '/' && chars.get(i + 1) == Some(&'/') {
+            // `///` documents the next item and stays; `//` is dropped.
+            let keep = chars.get(i + 2) == Some(&'/');
+            while i < chars.len() && chars[i] != '\n' {
+                if keep {
+                    out.push(chars[i]);
+                }
+                i += 1;
+            }
+        } else if c == '/' && chars.get(i + 1) == Some(&'*') {
+            i += 2;
+            while i < chars.len() && !(chars[i] == '*' && chars.get(i + 1) == Some(&'/')) {
+                i += 1;
+            }
+            i += 2;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    let mut lines: Vec<&str> = out.lines().map(str::trim_end).collect();
+    lines.dedup_by(|a, b| a.is_empty() && b.is_empty());
+    let text = lines.join("\n");
+    format!("{}\n", text.trim_matches('\n'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn globs_cross_folders_only_with_two_stars() {
+        assert!(glob("assets/**", "assets/a/b.png"));
+        assert!(glob("assets/*.png", "assets/a.png"));
+        assert!(!glob("assets/*.png", "assets/a/b.png"));
+        assert!(glob("assets/**/*.ogg", "assets/audio/music/loop.ogg"));
+        assert!(!glob("assets/?.png", "assets/ab.png"));
+    }
+
+    #[test]
+    fn names_resolve_to_the_longest_known_prefix() {
+        let files = vec![File {
+            path: "assets/sprites/hero-run.png".into(),
+            kind: Kind::Asset,
+            size: 1,
+        }];
+        let index = Index::new(&files);
+        assert!(index.dotted("assets.sprites.hero_run.width").is_some());
+        assert!(index.dotted("assets.sprites.villain").is_none());
+    }
+
+    #[test]
+    fn surface_maps_ship_with_what_they_are_for() {
+        let root = std::env::temp_dir().join(format!("hex-reach-maps-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("sprites")).unwrap();
+        let write = |path: &str, text: &str| fs::write(root.join(path), text).unwrap();
+        write("project.hor", "let project = { entry_scene: \"Main.scene.hor\" };");
+        write(
+            "Main.scene.hor",
+            r#"scene 2d
+entity Hero : "Hero.prefab.hor" { sprite.normal_path: "sprites/dents.png" }
+entity Torch {
+  Sprite2D sprite {
+    asset_path: "sprites/torch.png"
+    orm_path: "sprites/metal.png"
+    emissive_path: "sprites/fire.png"
+  }
+}
+"#,
+        );
+        write(
+            "Hero.prefab.hor",
+            r#"prefab
+entity Hero {
+  Sprite2D sprite {
+    asset_path: "sprites/idle.png"
+    normal_map: "sprites/bumps.png"
+    mask_path: "sprites/mask.png"
+    emissive_map: "sprites/eyes.png"
+  }
+}
+"#,
+        );
+        write("Hero.hor", "behaviour Hero { on ready { me.sprite.asset_path = \"sprites/run.png\"; } }");
+        let shipped = [
+            "dents", "torch", "metal", "fire", "idle", "bumps", "mask", "eyes", "run", "run_n",
+            "run_orm", "run_e", "idle_normal",
+        ];
+        for name in shipped.iter().chain(&["walk", "walk_n"]) {
+            write(&format!("sprites/{name}.png"), "");
+        }
+        let inventory = Inventory::scan(&root, &[]).unwrap();
+        let plan = plan(&root, &inventory, None).unwrap();
+        for name in shipped {
+            assert!(plan.kept.contains(&format!("sprites/{name}.png")), "{name}");
+        }
+        assert_eq!(
+            plan.manifest.stripped_paths,
+            ["sprites/walk.png", "sprites/walk_n.png"]
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn comments_are_dropped_but_doc_comments_and_strings_stay() {
+        let text = strip_comments("// a\nlet x = \"//y\"; /* b */\n\n\n/// doc\nlet z = 1;  \n");
+        assert_eq!(text, "let x = \"//y\";\n\n/// doc\nlet z = 1;\n");
+    }
+}

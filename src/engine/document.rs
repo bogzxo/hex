@@ -1,0 +1,1572 @@
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use glam::{Affine2, Vec2};
+
+const MAX_BYTES: usize = 8 * 1024 * 1024;
+const UNDO_LIMIT: usize = 80;
+
+/// A number no other text of a document has had in this process.
+fn next_revision() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Format {
+    Scene,
+    Prefab,
+    LegacyScene,
+    LegacyPrefab,
+}
+
+impl Format {
+    fn legacy(self) -> bool {
+        matches!(self, Self::LegacyScene | Self::LegacyPrefab)
+    }
+
+    pub(super) fn prefab(self) -> bool {
+        matches!(self, Self::Prefab | Self::LegacyPrefab)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Field {
+    pub name: String,
+    value: Range<usize>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Component {
+    pub kind: String,
+    /// The instance name of `Kind name { ... }`; empty for the older `component Kind { ... }`.
+    pub name: String,
+    pub fields: Vec<Field>,
+    range: Range<usize>,
+    insert: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Entity {
+    pub name: String,
+    pub parent: Option<usize>,
+    pub base: Option<String>,
+    pub fields: Vec<Field>,
+    pub components: Vec<Component>,
+    range: Range<usize>,
+    name_range: Range<usize>,
+    base_range: Option<Range<usize>>,
+    insert: usize,
+    children: Option<usize>,
+    component_list: Option<usize>,
+}
+
+impl Entity {
+    pub fn component(&self, name: &str) -> Option<&Component> {
+        self.components
+            .iter()
+            .find(|c| c.kind.eq_ignore_ascii_case(name))
+    }
+
+    pub fn transform(&self, source: &str) -> Transform {
+        let fields = self
+            .component("Transform2D")
+            .map_or(self.fields.as_slice(), |c| &c.fields);
+        let value = |keys: &[&str]| {
+            field_value(fields, source, keys).or_else(|| field_value(&self.fields, source, keys))
+        };
+        Transform {
+            position: value(&["at", "pos", "position"])
+                .and_then(vector)
+                .unwrap_or(Vec2::ZERO),
+            rotation: value(&["rotation", "rotate"])
+                .and_then(number)
+                .unwrap_or(0.0),
+            scale: value(&["scale"]).and_then(vector).unwrap_or(Vec2::ONE),
+            size: value(&["size"])
+                .and_then(vector)
+                .unwrap_or(Vec2::splat(40.0))
+                .abs()
+                .max(Vec2::ONE),
+            pivot: value(&["pivot"])
+                .and_then(vector)
+                .unwrap_or(Vec2::splat(0.5)),
+        }
+    }
+
+    pub fn visible(&self, source: &str) -> bool {
+        field_value(&self.fields, source, &["enabled", "visible"]) != Some("false")
+    }
+
+    pub fn locked(&self, source: &str) -> bool {
+        field_value(&self.fields, source, &["locked"]) == Some("true")
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Transform {
+    pub position: Vec2,
+    pub rotation: f32,
+    pub scale: Vec2,
+    pub size: Vec2,
+    pub pivot: Vec2,
+}
+
+impl Transform {
+    pub fn affine(self) -> Affine2 {
+        Affine2::from_scale_angle_translation(self.scale, self.rotation, self.position)
+    }
+}
+
+pub(super) fn field_value<'a>(fields: &[Field], source: &'a str, keys: &[&str]) -> Option<&'a str> {
+    fields
+        .iter()
+        .find(|f| keys.iter().any(|key| f.name.eq_ignore_ascii_case(key)))
+        .map(|f| &source[f.value.clone()])
+}
+
+pub(super) fn number(value: &str) -> Option<f32> {
+    let number = value.trim().parse::<f32>().ok()?;
+    number.is_finite().then_some(number)
+}
+
+pub(super) fn vector(value: &str) -> Option<Vec2> {
+    let (_, value) = value.split_once('(').or_else(|| value.split_once('['))?;
+    let (a, b) = value.trim_end_matches([')', ']']).split_once(',')?;
+    Some(Vec2::new(number(a)?, number(b)?))
+}
+
+pub(super) fn unquote(value: &str) -> String {
+    serde_json::from_str::<String>(value).unwrap_or_else(|_| value.to_owned())
+}
+
+pub(super) fn quoted(value: &str) -> String {
+    serde_json::to_string(value).unwrap_or_default()
+}
+
+fn tuple(value: Vec2) -> String {
+    format!("({}, {})", value.x, value.y)
+}
+
+#[derive(Clone, Debug)]
+struct Token {
+    range: Range<usize>,
+    close: Option<usize>,
+}
+
+struct Parser<'a> {
+    source: &'a str,
+    tokens: Vec<Token>,
+    entities: Vec<Entity>,
+}
+
+impl<'a> Parser<'a> {
+    fn new(source: &'a str) -> Result<Self, String> {
+        if source.len() > MAX_BYTES {
+            return Err("Scene document is larger than 8 MiB".into());
+        }
+        let mut tokens: Vec<Token> = Vec::new();
+        let mut stack: Vec<(usize, u8)> = Vec::new();
+        let bytes = source.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let start = i;
+            match bytes[i] {
+                b if b.is_ascii_whitespace() => {
+                    i += 1;
+                    continue;
+                }
+                b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                    i = source[i..].find('\n').map_or(bytes.len(), |n| i + n);
+                    continue;
+                }
+                b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                    i = source[i + 2..]
+                        .find("*/")
+                        .map(|n| i + n + 4)
+                        .ok_or("Unclosed comment")?;
+                    continue;
+                }
+                b'"' => {
+                    i += 1;
+                    loop {
+                        match bytes.get(i) {
+                            Some(b'\\') => i += 2,
+                            Some(b'"') => {
+                                i += 1;
+                                break;
+                            }
+                            Some(_) => i += 1,
+                            None => return Err("Unclosed string".into()),
+                        }
+                    }
+                }
+                b @ (b'{' | b'[' | b'(') => {
+                    if stack.len() >= 128 {
+                        return Err("Scene document nests too deeply".into());
+                    }
+                    stack.push((tokens.len(), b));
+                    i += 1;
+                }
+                b @ (b'}' | b']' | b')') => {
+                    let Some((open, left)) = stack.pop() else {
+                        return Err("Unexpected closing delimiter".into());
+                    };
+                    if !matches!((left, b), (b'{', b'}') | (b'[', b']') | (b'(', b')')) {
+                        return Err("Mismatched delimiters".into());
+                    }
+                    tokens[open].close = Some(tokens.len());
+                    i += 1;
+                }
+                b':' | b',' | b';' | b'=' => i += 1,
+                _ => {
+                    while i < bytes.len()
+                        && !bytes[i].is_ascii_whitespace()
+                        && !b"{}[]():,;=\"".contains(&bytes[i])
+                        && !(bytes[i] == b'/' && matches!(bytes.get(i + 1), Some(b'/' | b'*')))
+                    {
+                        i += 1;
+                    }
+                }
+            }
+            tokens.push(Token {
+                range: start..i,
+                close: None,
+            });
+        }
+        if !stack.is_empty() {
+            return Err("Unclosed scene block".into());
+        }
+        Ok(Self {
+            source,
+            tokens,
+            entities: Vec::new(),
+        })
+    }
+
+    fn text(&self, at: usize) -> &str {
+        self.tokens
+            .get(at)
+            .map_or("", |t| &self.source[t.range.clone()])
+    }
+
+    fn close(&self, at: usize) -> usize {
+        self.tokens[at].close.unwrap_or(at)
+    }
+
+    fn members(&self, open: usize) -> Vec<usize> {
+        let mut members = Vec::new();
+        let mut i = open + 1;
+        while i < self.close(open) {
+            members.push(i);
+            i = self.close(i) + 1;
+        }
+        members
+    }
+
+    fn fields(&self, open: usize) -> Vec<Field> {
+        let members = self.members(open);
+        let mut fields = Vec::new();
+        let mut at = 0;
+        while at + 2 < members.len() {
+            let key = members[at];
+            let first = members[at + 2];
+            if !matches!(self.text(members[at + 1]), ":" | "=")
+                || matches!(self.text(first), "," | ";")
+            {
+                at += 1;
+                continue;
+            }
+            let mut end = at + 3;
+            while end < members.len() {
+                let candidate = members[end];
+                if matches!(
+                    self.text(candidate),
+                    "," | ";" | "entity" | "component" | "use"
+                ) || members
+                    .get(end + 1)
+                    .is_some_and(|i| matches!(self.text(*i), ":" | "="))
+                    || self.source[self.tokens[self.close(members[end - 1])].range.end
+                        ..self.tokens[candidate].range.start]
+                        .contains('\n')
+                {
+                    break;
+                }
+                end += 1;
+            }
+            let last = self.close(members[end - 1]);
+            fields.push(Field {
+                name: unquote(self.text(key)),
+                value: self.tokens[first].range.start..self.tokens[last].range.end,
+            });
+            at = end;
+        }
+        fields
+    }
+
+    fn field_token(&self, fields: &[Field], key: &str) -> Option<usize> {
+        let field = fields.iter().find(|f| f.name.eq_ignore_ascii_case(key))?;
+        self.tokens
+            .binary_search_by_key(&field.value.start, |t| t.range.start)
+            .ok()
+    }
+
+    fn read_v2(&mut self, start: usize, end: usize, parent: Option<usize>) -> Result<(), String> {
+        let mut i = start;
+        while i < end {
+            if self.text(i) != "entity" {
+                i = self.close(i) + 1;
+                continue;
+            }
+            let name_at = i + 1;
+            let mut body = i + 2;
+            let base_at = if matches!(self.text(body), ":" | "from") {
+                body += 2;
+                Some(body - 1)
+            } else {
+                None
+            };
+            if self.text(body) != "{" {
+                return Err(format!("Missing body for {}", self.text(name_at)));
+            }
+            let mut components = Vec::new();
+            for member in self.members(body) {
+                let (kind, name, block) = match self.text(member) {
+                    "component" => (member + 1, None, member + 2),
+                    word if component_word(word)
+                        && component_name(self.text(member + 1))
+                        && self.text(member + 2) == "{" =>
+                    {
+                        (member, Some(member + 1), member + 2)
+                    }
+                    word if builtin(word) && self.text(member + 1) == "{" => {
+                        (member, None, member + 1)
+                    }
+                    _ => continue,
+                };
+                if self.text(block) == "{" {
+                    components.push(Component {
+                        kind: unquote(self.text(kind)),
+                        name: name.map_or_else(String::new, |at| unquote(self.text(at))),
+                        fields: self.fields(block),
+                        range: self.tokens[member].range.start
+                            ..self.tokens[self.close(block)].range.end,
+                        insert: self.tokens[self.close(block)].range.start,
+                    });
+                }
+            }
+            let child = self.entities.len();
+            let body_end = self.close(body);
+            self.entities.push(Entity {
+                name: unquote(self.text(name_at)),
+                parent,
+                base: base_at.map(|at| unquote(self.text(at))),
+                fields: self.fields(body),
+                components,
+                range: self.tokens[i].range.start..self.tokens[body_end].range.end,
+                name_range: self.tokens[name_at].range.clone(),
+                base_range: base_at
+                    .map(|at| self.tokens[at - 1].range.start..self.tokens[at].range.end),
+                insert: self.tokens[body_end].range.start,
+                children: None,
+                component_list: None,
+            });
+            self.read_v2(body + 1, body_end, Some(child))?;
+            i = body_end + 1;
+        }
+        Ok(())
+    }
+
+    fn read_legacy(&mut self, open: usize, parent: Option<usize>) -> Result<(), String> {
+        if self.text(open) != "{" {
+            return Err("Expected a legacy entity object".into());
+        }
+        let mut fields = self.fields(open);
+        let at = |key| self.field_token(&fields, key);
+        let name_at = at("name").ok_or("Legacy entity has no name")?;
+        let children = at("children").filter(|i| self.text(*i) == "[");
+        let component_list = at("components").filter(|i| self.text(*i) == "[");
+        let mut components = Vec::new();
+        if let Some(list) = component_list {
+            for item in self
+                .members(list)
+                .into_iter()
+                .filter(|i| self.text(*i) == "{")
+            {
+                let fields = self.fields(item);
+                let Some(kind) = self.field_token(&fields, "type") else {
+                    continue;
+                };
+                let properties = self
+                    .field_token(&fields, "properties")
+                    .filter(|i| self.text(*i) == "{")
+                    .unwrap_or(item);
+                components.push(Component {
+                    kind: unquote(self.text(kind)),
+                    name: String::new(),
+                    fields: self.fields(properties),
+                    range: self.tokens[item].range.start..self.tokens[self.close(item)].range.end,
+                    insert: self.tokens[self.close(properties)].range.start,
+                });
+            }
+        }
+        if let Some(transform) = at("transform_2d").filter(|i| self.text(*i) == "{") {
+            components.push(Component {
+                kind: "Transform2D".into(),
+                name: String::new(),
+                fields: self.fields(transform),
+                range: self.tokens[transform].range.start
+                    ..self.tokens[self.close(transform)].range.end,
+                insert: self.tokens[self.close(transform)].range.start,
+            });
+        }
+        fields.retain(|f| {
+            !matches!(
+                f.name.as_str(),
+                "name" | "components" | "children" | "transform_2d"
+            )
+        });
+        let index = self.entities.len();
+        let end = self.close(open);
+        self.entities.push(Entity {
+            name: unquote(self.text(name_at)),
+            parent,
+            base: None,
+            fields,
+            components,
+            range: self.tokens[open].range.start..self.tokens[end].range.end,
+            name_range: self.tokens[name_at].range.clone(),
+            base_range: None,
+            insert: self.tokens[end].range.start,
+            children: children.map(|i| self.tokens[self.close(i)].range.start),
+            component_list: component_list.map(|i| self.tokens[self.close(i)].range.start),
+        });
+        if let Some(children) = children {
+            for child in self.members(children) {
+                if self.text(child) == "{" {
+                    self.read_legacy(child, Some(index))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn parse(mut self) -> Result<(Format, usize, Vec<Entity>), String> {
+        let mut header = None;
+        let mut cursor = 0;
+        while cursor < self.tokens.len() {
+            let token = self.text(cursor);
+            if token == "let" && matches!(self.text(cursor + 1), "scene" | "prefab") {
+                break;
+            }
+            if token == "prefab" && self.text(cursor + 1) != "="
+                || token == "scene" && matches!(self.text(cursor + 1), "2d" | "{")
+            {
+                header = Some(cursor);
+                break;
+            }
+            cursor = self.close(cursor) + 1;
+        }
+        let legacy = header.is_none();
+        if legacy {
+            let start = (0..self.tokens.len())
+                .find(|&i| {
+                    self.text(i) == "let"
+                        && matches!(self.text(i + 1), "scene" | "prefab")
+                        && self.text(i + 3) == "{"
+                })
+                .ok_or("Expected a scene or prefab document")?;
+            let prefab = self.text(start + 1) == "prefab";
+            let root = start + 3;
+            let fields = self.fields(root);
+            let list = self.field_token(&fields, if prefab { "root" } else { "entities" });
+            let list = list.ok_or(if prefab {
+                "Missing prefab root"
+            } else {
+                "Missing scene entities"
+            })?;
+            if prefab {
+                self.read_legacy(list, None)?;
+            } else if self.text(list) == "[" {
+                for item in self.members(list) {
+                    if self.text(item) == "{" {
+                        self.read_legacy(item, None)?;
+                    }
+                }
+            } else {
+                return Err("Scene entities must be an array".into());
+            }
+            Ok((
+                if prefab {
+                    Format::LegacyPrefab
+                } else {
+                    Format::LegacyScene
+                },
+                self.tokens[self.close(list)].range.start,
+                self.entities,
+            ))
+        } else {
+            let head = header.ok_or("Missing document declaration")?;
+            let prefab = self.text(head) == "prefab";
+            // `scene 2d` and `prefab` may carry a title, then a `;`, then the entities, either
+            // loose or inside one pair of braces.
+            let mut start = head + 1;
+            if self.text(start) == "2d" {
+                start += 1;
+            }
+            while start < self.tokens.len()
+                && !matches!(
+                    self.text(start),
+                    "{" | "entity" | "namespace" | "settings" | ";"
+                )
+            {
+                start += 1;
+            }
+            if self.text(start) == ";" {
+                start += 1;
+            }
+            let (first, last, insert) = if self.text(start) == "{" {
+                let close = self.close(start);
+                (start + 1, close, self.tokens[close].range.start)
+            } else {
+                (start, self.tokens.len(), self.source.len())
+            };
+            self.read_v2(first, last, None)?;
+            Ok((
+                if prefab {
+                    Format::Prefab
+                } else {
+                    Format::Scene
+                },
+                insert,
+                self.entities,
+            ))
+        }
+    }
+}
+
+pub(super) const COMPONENTS: &[&str] = &[
+    "Transform2D",
+    "Sprite2D",
+    "Animator2D",
+    "Camera2D",
+    "RigidBody2D",
+    "CharacterBody2D",
+    "Collider2D",
+    "Hitbox2D",
+    "Hurtbox2D",
+    "Tilemap2D",
+    "ParticleEmitter2D",
+    "Light2D",
+    "RenderPipeline2D",
+    "AudioSource2D",
+    "CanvasLayer",
+];
+
+/// The words of a document body that start something other than a component instance.
+const RESERVED: &[&str] = &[
+    "entity",
+    "component",
+    "remove",
+    "settings",
+    "namespace",
+    "use",
+    "let",
+    "scene",
+    "prefab",
+];
+
+/// Whether `word` can be the type of a `Kind name { ... }` component instance.
+fn component_word(word: &str) -> bool {
+    word.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        && word
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.'))
+        && !RESERVED.contains(&word)
+}
+
+/// Whether `word` can be the instance name of a component.
+fn component_name(word: &str) -> bool {
+    word.starts_with('"')
+        || (word.starts_with(|c: char| c.is_alphabetic() || c == '_')
+            && word.chars().all(|c| c.is_alphanumeric() || c == '_'))
+}
+
+/// The instance name given to a new `kind` component: its last word in lower camel case, made
+/// unique among `taken`.
+fn instance_name(kind: &str, taken: &[Component]) -> String {
+    let last = kind.rsplit('.').next().unwrap_or(kind);
+    let mut chars = last.chars();
+    let base: String = chars
+        .next()
+        .map(|c| c.to_lowercase().chain(chars).collect())
+        .unwrap_or_else(|| "component".into());
+    let mut name = base.clone();
+    let mut index = 2;
+    while taken.iter().any(|component| component.name == name) {
+        name = format!("{base}{index}");
+        index += 1;
+    }
+    name
+}
+
+/// An entity or instance name as written: bare when it is an identifier, quoted otherwise.
+fn entity_label(name: &str) -> String {
+    let bare = name.starts_with(|c: char| c.is_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+        && !RESERVED.contains(&name);
+    if bare { name.to_owned() } else { quoted(name) }
+}
+
+pub(super) fn builtin(name: &str) -> bool {
+    COMPONENTS.contains(&name)
+}
+
+#[derive(Clone)]
+pub(super) struct Document {
+    pub path: PathBuf,
+    pub source: String,
+    pub entities: Vec<Entity>,
+    pub format: Format,
+    /// Changes whenever `source` does, so what was worked out from the text can be kept.
+    revision: u64,
+    insert: usize,
+    saved: String,
+    undo: Vec<String>,
+    redo: Vec<String>,
+}
+
+impl Document {
+    /// The line `entity` starts on, counted from 0.
+    pub(super) fn line_of(&self, entity: usize) -> usize {
+        let start = self.entities.get(entity).map_or(0, |e| e.range.start);
+        self.source.as_bytes()[..start.min(self.source.len())]
+            .iter()
+            .filter(|&&byte| byte == b'\n')
+            .count()
+    }
+
+    pub(super) fn entity_at_line(&self, line: usize) -> Option<usize> {
+        let line_at = |offset| {
+            self.source.as_bytes()[..offset]
+                .iter()
+                .filter(|&&byte| byte == b'\n')
+                .count()
+        };
+        self.entities.iter().rposition(|entity| {
+            (line_at(entity.range.start)..=line_at(entity.range.end.saturating_sub(1)))
+                .contains(&line)
+        })
+    }
+
+    pub fn parse(path: PathBuf, source: String) -> Result<Self, String> {
+        let (format, insert, entities) = Parser::new(&source)?.parse()?;
+        Ok(Self {
+            path,
+            saved: source.clone(),
+            source,
+            entities,
+            format,
+            revision: next_revision(),
+            insert,
+            undo: Vec::new(),
+            redo: Vec::new(),
+        })
+    }
+
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let source = fs::read_to_string(path).map_err(|e| e.to_string())?;
+        Self::parse(path.to_owned(), source)
+    }
+
+    pub fn new_file(root: &Path, prefab: bool) -> Result<Self, String> {
+        let (stem, suffix, source) = if prefab {
+            (
+                "New Prefab",
+                "prefab.hor",
+                "prefab\nentity Root {\n  at: (0, 0)\n}\n",
+            )
+        } else {
+            ("New Scene", "scene.hor", "scene 2d\n")
+        };
+        for index in 1..=1000 {
+            let name = if index == 1 {
+                format!("{stem}.{suffix}")
+            } else {
+                format!("{stem} {index}.{suffix}")
+            };
+            let path = root.join(name);
+            match OpenOptions::new().create_new(true).write(true).open(&path) {
+                Ok(mut file) => {
+                    if let Err(error) = file.write_all(source.as_bytes()) {
+                        let _ = fs::remove_file(&path);
+                        return Err(error.to_string());
+                    }
+                    return Self::parse(path, source.into());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        Err("Too many documents with that name".into())
+    }
+
+    /// Two documents with the same revision have the same text and entities.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.source != self.saved
+    }
+
+    pub fn save(&mut self) -> Result<(), String> {
+        if !self.dirty() {
+            return Ok(());
+        }
+        if fs::read_to_string(&self.path).map_err(|e| e.to_string())? != self.saved {
+            return Err("The document changed on disk. Reopen it before saving.".into());
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let temporary = self.path.with_extension(format!(
+            "hor.{}.{}.tmp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temporary)
+            .map_err(|e| e.to_string())?;
+        let result = file
+            .write_all(self.source.as_bytes())
+            .and_then(|()| file.sync_all());
+        drop(file);
+        if let Err(error) = result.and_then(|()| fs::rename(&temporary, &self.path)) {
+            let _ = fs::remove_file(temporary);
+            return Err(error.to_string());
+        }
+        self.saved.clone_from(&self.source);
+        Ok(())
+    }
+
+    fn replace_source(&mut self, source: String) -> Result<(), String> {
+        let (format, insert, entities) = Parser::new(&source)?.parse()?;
+        self.source = source;
+        self.revision = next_revision();
+        self.format = format;
+        self.insert = insert;
+        self.entities = entities;
+        Ok(())
+    }
+
+    fn patch(
+        &mut self,
+        mut edits: Vec<(Range<usize>, String)>,
+        record: bool,
+    ) -> Result<(), String> {
+        let mut source = self.source.clone();
+        edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+        for (range, text) in edits {
+            source.replace_range(range, &text);
+        }
+        if source == self.source {
+            return Ok(());
+        }
+        let before = record.then(|| self.source.clone());
+        self.replace_source(source)?;
+        if let Some(before) = before {
+            self.finish_edit(before);
+        }
+        Ok(())
+    }
+
+    pub fn finish_edit(&mut self, before: String) {
+        if before != self.source {
+            if self.undo.len() >= UNDO_LIMIT {
+                self.undo.remove(0);
+            }
+            self.undo.push(before);
+            self.redo.clear();
+        }
+    }
+
+    pub fn cancel_edit(&mut self, before: String) {
+        let _ = self.replace_source(before);
+    }
+
+    pub fn undo(&mut self) {
+        if let Some(source) = self.undo.pop() {
+            self.redo.push(self.source.clone());
+            let _ = self.replace_source(source);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some(source) = self.redo.pop() {
+            self.undo.push(self.source.clone());
+            let _ = self.replace_source(source);
+        }
+    }
+
+    pub fn world(&self, index: usize) -> Affine2 {
+        let node = &self.entities[index];
+        let local = node.transform(&self.source).affine();
+        node.parent
+            .map_or(local, |parent| self.world(parent) * local)
+    }
+
+    pub fn depth(&self, index: usize) -> usize {
+        let mut depth = 0;
+        let mut parent = self.entities[index].parent;
+        while let Some(index) = parent {
+            depth += 1;
+            parent = self.entities[index].parent;
+        }
+        depth
+    }
+
+    pub fn rename(&mut self, index: usize, value: &str) -> Result<(), String> {
+        if value.trim().is_empty() {
+            return Err("Enter an entity name".into());
+        }
+        self.patch(
+            vec![(
+                self.entities[index].name_range.clone(),
+                quoted(value.trim()),
+            )],
+            true,
+        )
+    }
+
+    fn value_patch(
+        &self,
+        fields: &[Field],
+        insert: usize,
+        names: &[&str],
+        value: String,
+    ) -> (Range<usize>, String) {
+        if let Some(field) = fields
+            .iter()
+            .find(|field| names.iter().any(|key| field.name.eq_ignore_ascii_case(key)))
+        {
+            return (field.value.clone(), value);
+        }
+        let prefix =
+            if self.format.legacy() && !self.source[..insert].trim_end().ends_with(['{', ',']) {
+                ","
+            } else {
+                ""
+            };
+        (
+            insert..insert,
+            format!("{prefix}\n    {}: {value}\n", names[0]),
+        )
+    }
+
+    pub fn write_field(
+        &mut self,
+        index: usize,
+        component: Option<usize>,
+        key: &str,
+        value: String,
+    ) -> Result<(), String> {
+        let node = &self.entities[index];
+        let (fields, insert) = component.map_or((node.fields.as_slice(), node.insert), |i| {
+            let component = &node.components[i];
+            (component.fields.as_slice(), component.insert)
+        });
+        self.patch(vec![self.value_patch(fields, insert, &[key], value)], true)
+    }
+
+    /// Writes several fields as one step back.
+    pub fn write_fields(
+        &mut self,
+        index: usize,
+        component: Option<usize>,
+        values: Vec<(String, String)>,
+    ) -> Result<(), String> {
+        let before = self.source.clone();
+        for (key, value) in values {
+            if let Err(error) = self.preview_field(index, component, &key, value) {
+                self.cancel_edit(before);
+                return Err(error);
+            }
+        }
+        self.finish_edit(before);
+        Ok(())
+    }
+
+    pub fn transform(
+        &mut self,
+        index: usize,
+        value: Transform,
+        record: bool,
+    ) -> Result<(), String> {
+        let node = &self.entities[index];
+        let before = node.transform(&self.source);
+        let (fields, insert) = node
+            .component("Transform2D")
+            .map_or((node.fields.as_slice(), node.insert), |c| {
+                (c.fields.as_slice(), c.insert)
+            });
+        let pos_name = if self.format.legacy() { "pos" } else { "at" };
+        let vector = |v| {
+            if self.format.legacy() {
+                format!("vec{}", tuple(v))
+            } else {
+                tuple(v)
+            }
+        };
+        let values: [(&[&str], bool, String); 5] = [
+            (
+                &[pos_name, "position"],
+                before.position != value.position,
+                vector(value.position),
+            ),
+            (
+                &["rotation", "rotate"],
+                before.rotation != value.rotation,
+                value.rotation.to_string(),
+            ),
+            (&["scale"], before.scale != value.scale, vector(value.scale)),
+            (&["size"], before.size != value.size, vector(value.size)),
+            (&["pivot"], before.pivot != value.pivot, vector(value.pivot)),
+        ];
+        let mut edits = Vec::new();
+        let mut insertions = Vec::new();
+        for (keys, changed, value) in values {
+            if !changed {
+                continue;
+            }
+            let edit = self.value_patch(fields, insert, keys, value.clone());
+            if edit.0.is_empty() {
+                insertions.push(format!("{}: {value}", keys[0]));
+            } else {
+                edits.push(edit);
+            }
+        }
+        if !insertions.is_empty() {
+            if self.format.legacy() && node.component("Transform2D").is_none() {
+                edits.push(self.value_patch(
+                    &node.fields,
+                    node.insert,
+                    &["transform_2d"],
+                    format!("{{ {} }}", insertions.join(", ")),
+                ));
+            } else {
+                let separator = if self.format.legacy() {
+                    ",\n    "
+                } else {
+                    "\n    "
+                };
+                let prefix = if self.format.legacy()
+                    && !fields.is_empty()
+                    && !self.source[..insert].trim_end().ends_with(',')
+                {
+                    ","
+                } else {
+                    ""
+                };
+                edits.push((
+                    insert..insert,
+                    format!("{prefix}\n    {}\n", insertions.join(separator)),
+                ));
+            }
+        }
+        self.patch(edits, record)
+    }
+
+    fn insertion(&self, parent: Option<usize>, text: &str) -> (Range<usize>, String) {
+        if !self.format.legacy() {
+            let at = parent.map_or(self.insert, |id| self.entities[id].insert);
+            return (at..at, format!("\n  {text}\n"));
+        }
+        if let Some(parent) = parent
+            && self.entities[parent].children.is_none()
+        {
+            let entity = &self.entities[parent];
+            let prefix = if self.source[..entity.insert]
+                .trim_end()
+                .ends_with(['{', ','])
+            {
+                ""
+            } else {
+                ","
+            };
+            return (
+                entity.insert..entity.insert,
+                format!("{prefix}\n children: [\n {text}\n ]\n"),
+            );
+        }
+        let at = parent
+            .and_then(|id| self.entities[id].children)
+            .unwrap_or(self.insert);
+        let prefix = if self.source[..at].trim_end().ends_with(['[', ',']) {
+            ""
+        } else {
+            ","
+        };
+        (at..at, format!("{prefix}\n {text}\n"))
+    }
+
+    pub fn create(
+        &mut self,
+        parent: Option<usize>,
+        name: &str,
+        kind: Option<&str>,
+        position: Vec2,
+        reference: Option<(&str, &str)>,
+    ) -> Result<(), String> {
+        let node = if self.format.legacy() {
+            if self.format.prefab() && parent.is_none() {
+                return Err("Add children beneath the prefab root".into());
+            }
+            let component = kind.map_or_else(String::new, |kind| {
+                let property = reference.map_or_else(String::new, |(key, path)| {
+                    format!("{key}: {}", quoted(path))
+                });
+                format!(
+                    ", components: [{{ type: {}, properties: {{ {property} }} }}]",
+                    quoted(kind)
+                )
+            });
+            format!(
+                "{{ name: {}, transform_2d: {{ pos: vec{} }}{component} }}",
+                quoted(name),
+                tuple(position)
+            )
+        } else {
+            let mut header = format!("entity {}", entity_label(name));
+            if let Some(("prefab", path)) = reference {
+                header.push_str(&format!(" : {}", quoted(path)));
+            }
+            let component = kind.map_or_else(String::new, |kind| {
+                let property = reference.map_or_else(String::new, |(key, path)| {
+                    format!("{key}: {}", quoted(path))
+                });
+                format!("\n    {kind} {} {{ {property} }}", instance_name(kind, &[]))
+            });
+            format!("{header} {{\n    at: {}{component}\n  }}", tuple(position))
+        };
+        self.patch(vec![self.insertion(parent, &node)], true)
+    }
+
+    fn removal(&self, range: Range<usize>) -> Range<usize> {
+        if !self.format.legacy() {
+            return range;
+        }
+        let tail = &self.source[range.end..];
+        let gap = tail.len() - tail.trim_start().len();
+        if tail[gap..].starts_with(',') {
+            range.start..range.end + gap + 1
+        } else {
+            range
+        }
+    }
+
+    pub fn delete(&mut self, index: usize) -> Result<(), String> {
+        if self.format == Format::LegacyPrefab && self.entities[index].parent.is_none() {
+            return Err("A legacy prefab must keep its root".into());
+        }
+        self.patch(
+            vec![(
+                self.removal(self.entities[index].range.clone()),
+                String::new(),
+            )],
+            true,
+        )
+    }
+
+    pub fn duplicate(&mut self, index: usize) -> Result<(), String> {
+        let node = &self.entities[index];
+        if self.format == Format::LegacyPrefab && node.parent.is_none() {
+            return Err("Duplicate a child of the prefab root".into());
+        }
+        let mut copy = self.source[node.range.clone()].to_owned();
+        copy.replace_range(
+            node.name_range.start - node.range.start..node.name_range.end - node.range.start,
+            &quoted(&format!("{} Copy", node.name)),
+        );
+        self.patch(vec![self.insertion(node.parent, &copy)], true)
+    }
+
+    pub fn reparent(
+        &mut self,
+        index: usize,
+        parent: Option<usize>,
+        before: Option<usize>,
+        keep_local: bool,
+    ) -> Result<(), String> {
+        let node = &self.entities[index];
+        if self.format == Format::LegacyPrefab && (node.parent.is_none() || parent.is_none()) {
+            return Err("A legacy prefab must keep its root".into());
+        }
+        let mut ancestor = parent;
+        while let Some(id) = ancestor {
+            if id == index {
+                return Err("An entity cannot be parented to its own subtree".into());
+            }
+            ancestor = self.entities[id].parent;
+        }
+        if before == Some(index) {
+            return Ok(());
+        }
+        let mut copy = self.source[node.range.clone()].to_owned();
+        if !keep_local && node.parent != parent {
+            let world = self.world(index).translation;
+            let parent_world = parent.map_or(Affine2::IDENTITY, |parent| self.world(parent));
+            if parent_world.matrix2.determinant().abs() < 0.00001 {
+                return Err("Cannot reparent under a zero-scale transform".into());
+            }
+            let position = parent_world.inverse().transform_point2(world);
+            // Patch the moved fragment by parsing it in a temporary document of the same format.
+            let wrapper = if self.format.legacy() {
+                "let scene = { entities: ["
+            } else {
+                "scene 2d {
+"
+            };
+            let footer = if self.format.legacy() { "] }" } else { "\n}" };
+            let mut temp = Self::parse(PathBuf::new(), format!("{wrapper}{copy}{footer}"))?;
+            let mut transform = temp.entities[0].transform(&temp.source);
+            transform.position = position;
+            temp.transform(0, transform, false)?;
+            copy = temp.source[temp.entities[0].range.clone()].to_owned();
+        }
+        let removal = self.removal(node.range.clone());
+        let insertion = before.map_or_else(
+            || self.insertion(parent, &copy),
+            |before| {
+                let at = self.entities[before].range.start;
+                (
+                    at..at,
+                    format!("{copy}{}\n", if self.format.legacy() { "," } else { "" }),
+                )
+            },
+        );
+        if removal.start < insertion.0.start && insertion.0.start < removal.end {
+            return Ok(());
+        }
+        self.patch(vec![(removal, String::new()), insertion], true)
+    }
+
+    pub fn add_component(&mut self, index: usize, kind: &str) -> Result<(), String> {
+        self.add_component_with_fields(index, kind, &[])
+    }
+
+    pub fn add_component_with_fields(
+        &mut self,
+        index: usize,
+        kind: &str,
+        fields: &[(&str, &str)],
+    ) -> Result<(), String> {
+        let node = &self.entities[index];
+        if node.components.iter().any(|c| c.kind == kind) {
+            return Ok(());
+        }
+        let entries = fields
+            .iter()
+            .map(|(key, value)| format!("{key}: {value}"))
+            .collect::<Vec<_>>();
+        let (at, text) = if self.format.legacy() {
+            let value = format!(
+                "{{ type: {}, properties: {{ {} }} }}",
+                quoted(kind),
+                entries.join(", ")
+            );
+            if let Some(at) = node.component_list {
+                let prefix = if self.source[..at].trim_end().ends_with(['[', ',']) {
+                    ""
+                } else {
+                    ","
+                };
+                (at, format!("{prefix}\n {value}\n"))
+            } else {
+                let prefix = if self.source[..node.insert].trim_end().ends_with(['{', ',']) {
+                    ""
+                } else {
+                    ","
+                };
+                (node.insert, format!("{prefix}\n components: [{value}]\n"))
+            }
+        } else {
+            let body = if entries.is_empty() {
+                String::new()
+            } else {
+                format!("\n      {}\n    ", entries.join("\n      "))
+            };
+            let name = instance_name(kind, &node.components);
+            (node.insert, format!("\n    {kind} {name} {{{body}}}\n"))
+        };
+        self.patch(vec![(at..at, text)], true)
+    }
+
+    pub fn remove_component(&mut self, index: usize, component: usize) -> Result<(), String> {
+        let c = &self.entities[index].components[component];
+        if self.format.legacy() && c.kind == "Transform2D" {
+            return Err("Keep the legacy transform block".into());
+        }
+        self.patch(vec![(self.removal(c.range.clone()), String::new())], true)
+    }
+
+    pub fn prefab_source(&self, index: usize) -> String {
+        let entity = &self.entities[index];
+        let body = &self.source[entity.range.clone()];
+        if self.format.legacy() {
+            format!(
+                "let prefab = {{ name: {}, root: {body} }};\n",
+                quoted(&entity.name)
+            )
+        } else {
+            format!("prefab\n{body}\n")
+        }
+    }
+
+    pub fn preview_field(
+        &mut self,
+        index: usize,
+        component: Option<usize>,
+        key: &str,
+        value: String,
+    ) -> Result<(), String> {
+        let node = &self.entities[index];
+        let (fields, insert) = component.map_or((node.fields.as_slice(), node.insert), |i| {
+            let component = &node.components[i];
+            (component.fields.as_slice(), component.insert)
+        });
+        self.patch(vec![self.value_patch(fields, insert, &[key], value)], false)
+    }
+
+    fn merge_entity(
+        &mut self,
+        target: usize,
+        source: &Document,
+        source_id: usize,
+    ) -> Result<(), String> {
+        let source_entity = &source.entities[source_id];
+        for field in &source_entity.fields {
+            self.write_field(
+                target,
+                None,
+                &field.name,
+                source.source[field.value.clone()].to_owned(),
+            )?;
+        }
+        for component in &source_entity.components {
+            self.add_component(target, &component.kind)?;
+            let position = self.entities[target]
+                .components
+                .iter()
+                .position(|c| c.kind == component.kind)
+                .ok_or("Missing prefab component")?;
+            for field in &component.fields {
+                self.write_field(
+                    target,
+                    Some(position),
+                    &field.name,
+                    source.source[field.value.clone()].to_owned(),
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn apply_to_prefab(&self, index: usize, prefab: &mut Document) -> Result<(), String> {
+        if self.format.legacy() || prefab.format.legacy() {
+            return Err("Convert the prefab to v2 before applying overrides".into());
+        }
+        prefab.merge_entity(0, self, index)
+    }
+
+    pub fn revert_from_prefab(&mut self, index: usize, prefab: &Document) -> Result<(), String> {
+        let mut revised = self.clone();
+        let apply = (|| {
+            let instance = self.entities[index].clone();
+            let root = &prefab.entities[0];
+            for field in &instance.fields {
+                if matches!(field.name.as_str(), "at" | "position" | "pos") {
+                    continue;
+                }
+                if let Some(value) = field_value(&root.fields, &prefab.source, &[&field.name]) {
+                    revised.write_field(index, None, &field.name, value.to_owned())?;
+                }
+            }
+            for (id, component) in instance.components.iter().enumerate() {
+                let Some(base) = root.component(&component.kind) else {
+                    continue;
+                };
+                for field in &component.fields {
+                    if let Some(value) = field_value(&base.fields, &prefab.source, &[&field.name]) {
+                        revised.write_field(index, Some(id), &field.name, value.to_owned())?;
+                    }
+                }
+            }
+            Ok::<_, String>(())
+        })();
+        apply?;
+        self.patch(vec![(0..self.source.len(), revised.source)], true)
+    }
+
+    pub fn unpack_from(&mut self, index: usize, prefab: &Document) -> Result<(), String> {
+        if self.format.legacy() || prefab.format.legacy() {
+            return Err("Convert the prefab to v2 before unpacking it".into());
+        }
+        let node = &self.entities[index];
+        let mut merged = prefab.clone();
+        merged.rename(0, &node.name)?;
+        merged.merge_entity(0, self, index)?;
+        for child in self
+            .entities
+            .iter()
+            .filter(|entity| entity.parent == Some(index))
+        {
+            let text = &self.source[child.range.clone()];
+            merged.patch(vec![merged.insertion(Some(0), text)], false)?;
+        }
+        merged.transform(0, node.transform(&self.source), false)?;
+        let root = &merged.entities[0];
+        let mut fragment = merged.source[root.range.clone()].to_owned();
+        if let Some(base) = &root.base_range {
+            fragment.replace_range(
+                base.start - root.range.start..base.end - root.range.start,
+                "",
+            );
+        }
+        self.patch(vec![(node.range.clone(), fragment)], true)
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct SchemaField {
+    pub name: String,
+    pub value: String,
+    pub range: Option<(f32, f32)>,
+}
+
+pub(super) fn behaviour_locations(source: &str) -> Vec<(String, usize, usize)> {
+    let Ok(parser) = Parser::new(source) else {
+        return Vec::new();
+    };
+    parser
+        .tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(i, token)| {
+            if !matches!(parser.text(i), "behaviour" | "behavior") {
+                return None;
+            }
+            let name = parser.text(i + 1);
+            if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+                return None;
+            }
+            let prefix = &source[..token.range.start];
+            let line = prefix.bytes().filter(|&byte| byte == b'\n').count();
+            let column = prefix
+                .rsplit('\n')
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .count();
+            Some((name.to_owned(), line, column))
+        })
+        .collect()
+}
+
+pub(super) fn script_components(source: &str) -> Vec<(String, Vec<SchemaField>)> {
+    let Ok(parser) = Parser::new(source) else {
+        return Vec::new();
+    };
+    let mut components = Vec::new();
+    for at in 0..parser.tokens.len() {
+        if !matches!(parser.text(at), "behaviour" | "behavior" | "component")
+            || parser.text(at + 2) != "{"
+        {
+            continue;
+        }
+        let name = parser.text(at + 1);
+        if name.is_empty()
+            || !name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_'))
+        {
+            continue;
+        }
+        let members = parser.members(at + 2);
+        let mut fields = Vec::new();
+        let mut range = None;
+        let mut i = 0;
+        while i + 2 < members.len() {
+            let key = parser.text(members[i]);
+            if key == "@range" && parser.text(members[i + 1]) == "(" {
+                let group = members[i + 1];
+                let close = parser.close(group);
+                let raw = &source[parser.tokens[group].range.start..parser.tokens[close].range.end];
+                range = vector(raw).filter(|v| v.x < v.y).map(|v| (v.x, v.y));
+                i += 2;
+                continue;
+            }
+            let kind = parser.text(members[i + 2]);
+            if parser.text(members[i + 1]) != ":"
+                || !key.chars().all(|c| c.is_alphanumeric() || c == '_')
+            {
+                i += 1;
+                continue;
+            }
+            let default = match kind {
+                "bool" => "false",
+                "vec2" => "(0, 0)",
+                "rect" | "Rect" => "(0, 0, 32, 32)",
+                "color" | "Color" => "0xFFFFFF",
+                "int" | "float" | "number" | "frames" => "0",
+                _ => "\"\"",
+            };
+            let mut end = i + 3;
+            let raw = if members
+                .get(end)
+                .is_some_and(|&token| parser.text(token) == "=")
+                && end + 1 < members.len()
+            {
+                let a = members[end + 1];
+                end += 2;
+                while end < members.len() {
+                    let next = members[end];
+                    let prev = parser.close(members[end - 1]);
+                    if matches!(parser.text(next), "," | ";")
+                        || members.get(end + 1).is_some_and(|&n| parser.text(n) == ":")
+                        || source[parser.tokens[prev].range.end..parser.tokens[next].range.start]
+                            .contains('\n')
+                    {
+                        break;
+                    }
+                    end += 1;
+                }
+                &source[parser.tokens[a].range.start
+                    ..parser.tokens[parser.close(members[end - 1])].range.end]
+            } else {
+                default
+            };
+            fields.push(SchemaField {
+                name: key.to_owned(),
+                value: raw.to_owned(),
+                range: range.take(),
+            });
+            i = end;
+        }
+        components.push((name.to_owned(), fields));
+    }
+    components
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(source: &str) -> Document {
+        Document::parse("test.scene.hor".into(), source.into()).unwrap()
+    }
+
+    #[test]
+    fn scene_and_prefab_v2_preserve_comments_and_unknown_fields() {
+        let input = "// header\nscene 2d {\n entity Root {\n  // position\n  at: (10, 4)\n  component Sprite2D { texture: \"hero.png\" }\n }\n}";
+        let mut document = doc(input);
+        let mut t = document.entities[0].transform(&document.source);
+        t.position.x = 12.0;
+        document.transform(0, t, true).unwrap();
+        assert_eq!(document.source, input.replace("(10, 4)", "(12, 4)"));
+        document.undo();
+        assert_eq!(document.source, input);
+        document.redo();
+        assert_eq!(
+            document.entities[0].transform(&document.source).position.x,
+            12.0
+        );
+        let prefab = doc("prefab Player { entity Player : \"base.prefab.hor\" { at: (1, 2) } }");
+        assert_eq!(prefab.format, Format::Prefab);
+        assert_eq!(prefab.entities[0].base.as_deref(), Some("base.prefab.hor"));
+    }
+
+    #[test]
+    fn reparent_preserves_world_position_and_undo() {
+        let mut document = doc(
+            "scene 2d { entity Child { at: (7, 5) } entity Parent { at: (3, 2) rotation: 0.5 scale: (2, 2) } }",
+        );
+        document.reparent(0, Some(1), None, false).unwrap();
+        assert_eq!(document.entities[1].parent, Some(0));
+        assert!(document.world(1).translation.distance(Vec2::new(7.0, 5.0)) < 0.001);
+        document.undo();
+        assert_eq!(document.entities[0].parent, None);
+    }
+
+    #[test]
+    fn script_schema_keeps_range_and_defaults() {
+        let schemas = script_components(
+            "behaviour Movement { @range(0, 20) speed: float = 4, active: bool, offset: vec2 }",
+        );
+        assert_eq!(schemas[0].0, "Movement");
+        let fields = &schemas[0].1;
+        assert_eq!(fields[0].range, Some((0.0, 20.0)));
+        assert_eq!(
+            (
+                fields[0].value.as_str(),
+                fields[1].value.as_str(),
+                fields[2].value.as_str()
+            ),
+            ("4", "false", "(0, 0)")
+        );
+    }
+
+    #[test]
+    fn unpack_materializes_children_and_preserves_instance_edits() {
+        let prefab = doc(
+            "prefab Sprite { entity Base { component Sprite2D { size: (10, 10) } entity Glow {} } }",
+        );
+        let mut scene = doc(
+            "scene 2d { entity Instance : \"sprite.prefab.hor\" { at: (2, 3) component Sprite2D { size: (20, 30) } } }",
+        );
+        scene.unpack_from(0, &prefab).unwrap();
+        assert!(scene.entities[0].base.is_none());
+        assert_eq!(scene.entities[0].name, "Instance");
+        assert_eq!(scene.entities[1].parent, Some(0));
+        assert_eq!(
+            field_value(
+                &scene.entities[0].components[0].fields,
+                &scene.source,
+                &["size"]
+            ),
+            Some("(20, 30)")
+        );
+        scene.undo();
+        assert!(scene.entities[0].base.is_some());
+    }
+
+    #[test]
+    fn legacy_and_round_trip_save() {
+        static ID: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "hex-engine-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("legacy.scene.hor");
+        let source = "#define scene\nlet scene = { entities: [{ name: \"Hero\", transform_2d: { pos: vec(1, 5) }, children: [{ name: \"Light\" }] }] };";
+        fs::write(&path, source).unwrap();
+        let mut document = Document::load(&path).unwrap();
+        assert_eq!(document.entities[1].parent, Some(0));
+        assert_eq!(
+            document.entities[0].transform(&document.source).position,
+            Vec2::new(1.0, 5.0)
+        );
+        document.rename(1, "Glow").unwrap();
+        document.save().unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            source.replace("Light", "Glow")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+}

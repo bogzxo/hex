@@ -1,0 +1,162 @@
+//! The list overlay the workflows share (C# `ChooseFrom`): a title, rows, a filter box, Enter on a
+//! row. It is the same `CommandPalette` widget Go to File uses, with rows of its own.
+
+use horizon::layout::Style;
+use horizon::prelude::*;
+use horizon::ui::commands::Choice;
+use horizon::ui::menus::CommandPalette;
+use horizon::ui::{Action, WidgetId};
+
+use super::super::HexApp;
+
+/// What choosing a row does.
+#[derive(Debug, Clone)]
+pub(in crate::app) enum DawnPick {
+    /// Open a file (a scratchpad of the list).
+    OpenFile(std::path::PathBuf),
+    /// Make a scratchpad with this extension (`.rs`).
+    NewScratch(String),
+    /// A bookmark of the list, by index.
+    Bookmark(usize),
+    /// A clipboard history entry, by index: paste it.
+    ClipPaste(usize),
+    /// A clipboard history entry, by index: pin or unpin it.
+    ClipPin(usize),
+    /// A local history snapshot (its file): compare it with the buffer.
+    HistoryCompare(std::path::PathBuf),
+    /// A local history snapshot (its file): put it in the buffer.
+    HistoryRestore(std::path::PathBuf),
+    /// A language mode, `None` for the one the file name says.
+    Language(Option<String>),
+    /// A saved macro, by index: replay it.
+    Macro(usize),
+}
+
+/// The open overlay: its widget, what had the keyboard before, and what each row does.
+#[derive(Default)]
+pub(super) struct PickerState {
+    open: Option<Open>,
+}
+
+struct Open {
+    widget: WidgetId,
+    previous_focus: Option<WidgetId>,
+    targets: Vec<DawnPick>,
+}
+
+impl PickerState {
+    pub(super) fn is_open(&self) -> bool {
+        self.open.is_some()
+    }
+}
+
+impl HexApp {
+    /// Opens the overlay with `rows`; each row is its `Choice` (the id is replaced) and what
+    /// choosing it does.
+    pub(in crate::app) fn dawn_pick(&mut self, title: &str, rows: Vec<(Choice, DawnPick)>) {
+        if rows.is_empty() {
+            return;
+        }
+        self.dawn_close_picker(false);
+        self.nav_close_picker();
+        self.shell_close_command_palette();
+
+        let mut choices = Vec::with_capacity(rows.len());
+        let mut targets = Vec::with_capacity(rows.len());
+        for (i, (mut choice, target)) in rows.into_iter().enumerate() {
+            choice.id = format!("dawn:{i}");
+            choices.push(choice);
+            targets.push(target);
+        }
+
+        let screen = self.ui.viewport();
+        let size = vec2(
+            620.0_f32.min(screen.width.max(320.0_f32)),
+            (110.0_f32 + 28.0 * 10.0).min(screen.height.max(200.0_f32)),
+        );
+        let previous_focus = self.ui.focused();
+        let top = self.shell_frame_insets().top + 12.0;
+        let widget = self.ui.add(CommandPalette::new(title, choices));
+        self.ui.set_style(
+            widget,
+            Style {
+                anchor: Origin::Top,
+                pivot: Some(Origin::Top),
+                position: vec2(0.0, top),
+                size,
+                ..Default::default()
+            },
+        );
+        let z = self.popup_next_z();
+        self.ui.set_z(widget, z);
+        self.ui.set_modal(widget, true);
+        self.ui.set_keyboard_focus(Some(widget));
+        self.dawn_state.picker.open = Some(Open {
+            widget,
+            previous_focus,
+            targets,
+        });
+    }
+
+    /// Closes the overlay and gives the keyboard back to what had it.
+    pub(super) fn dawn_close_picker(&mut self, restore_focus: bool) {
+        let Some(open) = self.dawn_state.picker.open.take() else {
+            return;
+        };
+        self.ui.dismiss(open.widget);
+        if restore_focus {
+            self.ui.set_keyboard_focus(open.previous_focus);
+        }
+    }
+
+    /// The overlay's actions. `true` when `widget` is the overlay.
+    pub(super) fn dawn_picker_action(&mut self, widget: WidgetId, action: &Action) -> bool {
+        let Some(open) = self.dawn_state.picker.open.as_ref() else {
+            return false;
+        };
+        if open.widget != widget {
+            return false;
+        }
+        match action {
+            Action::Submitted(id) => {
+                let target = id
+                    .strip_prefix("dawn:")
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .and_then(|i| open.targets.get(i).cloned());
+                self.dawn_close_picker(true);
+                if let Some(target) = target {
+                    self.dawn_picked(target);
+                }
+            }
+            Action::Custom(name) if name == "close" || name == "dismiss" => {
+                self.dawn_close_picker(true);
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Carries out the row that was chosen.
+    fn dawn_picked(&mut self, target: DawnPick) {
+        match target {
+            DawnPick::OpenFile(path) => self.queue.push(crate::bridge::AppAction::OpenFile(path)),
+            DawnPick::NewScratch(extension) => self.dawn_new_scratchpad(&extension),
+            DawnPick::Bookmark(i) => self.dawn_bookmark_go(i),
+            DawnPick::ClipPaste(i) => self.dawn_clipboard_paste(i),
+            DawnPick::ClipPin(i) => self.dawn_clipboard_pin(i),
+            DawnPick::HistoryCompare(snapshot) => self.dawn_history_compare(&snapshot),
+            DawnPick::HistoryRestore(snapshot) => self.dawn_history_restore(&snapshot),
+            DawnPick::Language(id) => {
+                let changed = self.with_editor(|ed| ed.set_active_language_id(id.as_deref()));
+                self.mount_active_editor();
+                self.tabs_dirty = true;
+                if changed {
+                    let label = self.with_editor(|ed| ed.active_language_label());
+                    self.mount_active_editor();
+                    self.set_status(format!("Language mode: {label}"), false);
+                }
+            }
+            DawnPick::Macro(i) => self.dawn_macro_replay_saved(i),
+        }
+    }
+}

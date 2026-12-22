@@ -1,0 +1,579 @@
+//! File encoding, BOM detection, line-ending preservation, and atomic saves.
+//!
+//! Direct Rust translation of `Hex.Core/Editing/DocumentFile.cs`.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
+
+use horizon_text::LineEnding;
+use thiserror::Error;
+
+/// Placeholder character shown when a binary file containing NUL bytes is
+/// explicitly opened as text (matches C# `DawnScene.NOTHING_SHOWN = '\u2400'`).
+pub const NUL_DISPLAY_CHAR: char = '\u{2400}';
+
+static TEMP_SAVE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Text encodings supported for reading and writing Hex documents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum TextEncoding {
+    #[default]
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16Be,
+    Utf32Le,
+    Utf32Be,
+}
+
+impl TextEncoding {
+    pub const ALL: [Self; 6] = [
+        Self::Utf8,
+        Self::Utf8Bom,
+        Self::Utf16Le,
+        Self::Utf16Be,
+        Self::Utf32Le,
+        Self::Utf32Be,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Utf8Bom => "UTF-8 with BOM",
+            Self::Utf16Le => "UTF-16 LE",
+            Self::Utf16Be => "UTF-16 BE",
+            Self::Utf32Le => "UTF-32 LE",
+            Self::Utf32Be => "UTF-32 BE",
+        }
+    }
+
+    pub const fn has_bom(self) -> bool {
+        matches!(
+            self,
+            Self::Utf8Bom | Self::Utf16Le | Self::Utf16Be | Self::Utf32Le | Self::Utf32Be
+        )
+    }
+
+    pub const fn bom_bytes(self) -> &'static [u8] {
+        match self {
+            Self::Utf8 => &[],
+            Self::Utf8Bom => &[0xEF, 0xBB, 0xBF],
+            Self::Utf16Le => &[0xFF, 0xFE],
+            Self::Utf16Be => &[0xFE, 0xFF],
+            Self::Utf32Le => &[0xFF, 0xFE, 0x00, 0x00],
+            Self::Utf32Be => &[0x00, 0x00, 0xFE, 0xFF],
+        }
+    }
+
+    pub fn from_label(label: &str) -> Option<Self> {
+        let normalized = label.trim().to_ascii_lowercase();
+        match normalized.as_str() {
+            "utf-8" | "utf8" => Some(Self::Utf8),
+            "utf-8 with bom" | "utf-8 bom" | "utf8-bom" | "utf8bom" => Some(Self::Utf8Bom),
+            "utf-16 le" | "utf-16le" | "utf16le" => Some(Self::Utf16Le),
+            "utf-16 be" | "utf-16be" | "utf16be" => Some(Self::Utf16Be),
+            "utf-32 le" | "utf-32le" | "utf32le" => Some(Self::Utf32Le),
+            "utf-32 be" | "utf-32be" | "utf32be" => Some(Self::Utf32Be),
+            _ => None,
+        }
+    }
+}
+
+/// Metadata fingerprint used to avoid re-reading unchanged files on disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    pub modified: Option<SystemTime>,
+    pub len: u64,
+}
+
+impl FileStamp {
+    pub fn from_path(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        Some(Self {
+            modified: meta.modified().ok(),
+            len: meta.len(),
+        })
+    }
+}
+
+/// Errors produced when reading, decoding, encoding, or saving documents.
+#[derive(Debug, Error)]
+pub enum EditorError {
+    #[error("file does not exist: {0}")]
+    NotFound(PathBuf),
+    #[error("I/O error on '{path}': {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("invalid {encoding} bytes in '{path}': {reason}")]
+    Decode {
+        path: PathBuf,
+        encoding: &'static str,
+        reason: String,
+    },
+    #[error("file '{path}' contains NUL bytes and appears to be binary")]
+    BinaryFile {
+        path: PathBuf,
+        encoding: TextEncoding,
+    },
+    #[error("document '{0}' is read-only")]
+    ReadOnly(String),
+    #[error("no file path specified for save")]
+    MissingPath,
+    #[error("invalid tab index {0}")]
+    InvalidTab(usize),
+}
+
+/// Decoded document contents plus its original on-disk representation.
+#[derive(Debug, Clone)]
+pub struct LoadedFile {
+    /// Exact decoded text preserving original line endings (`\r\n` and/or `\n`).
+    pub disk_text: String,
+    /// Line-ending normalized text (`\n` only) for Horizon's `TextDocument`.
+    pub text: String,
+    pub encoding: TextEncoding,
+    pub line_ending: LineEnding,
+    pub contains_nul: bool,
+    pub stamp: Option<FileStamp>,
+}
+
+/// Detect a Unicode BOM at the start of `bytes` (matches `DocumentFile.EncodingOf`).
+pub fn detect_encoding(bytes: &[u8]) -> TextEncoding {
+    if bytes.starts_with(&[0x00, 0x00, 0xFE, 0xFF]) {
+        TextEncoding::Utf32Be
+    } else if bytes.starts_with(&[0xFF, 0xFE, 0x00, 0x00]) {
+        TextEncoding::Utf32Le
+    } else if bytes.starts_with(&[0xFF, 0xFE]) {
+        TextEncoding::Utf16Le
+    } else if bytes.starts_with(&[0xFE, 0xFF]) {
+        TextEncoding::Utf16Be
+    } else if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        TextEncoding::Utf8Bom
+    } else {
+        TextEncoding::Utf8
+    }
+}
+
+/// Strictly decode `bytes` using BOM detection.
+pub fn decode_bytes(bytes: &[u8], path: &Path) -> Result<(String, TextEncoding), EditorError> {
+    let encoding = detect_encoding(bytes);
+    let payload = &bytes[encoding.bom_bytes().len()..];
+    let text = match encoding {
+        TextEncoding::Utf8 | TextEncoding::Utf8Bom => std::str::from_utf8(payload)
+            .map(str::to_owned)
+            .map_err(|err| EditorError::Decode {
+                path: path.to_path_buf(),
+                encoding: encoding.label(),
+                reason: err.to_string(),
+            })?,
+        TextEncoding::Utf16Le | TextEncoding::Utf16Be => {
+            if payload.len() % 2 != 0 {
+                return Err(EditorError::Decode {
+                    path: path.to_path_buf(),
+                    encoding: encoding.label(),
+                    reason: "odd byte count for UTF-16".to_owned(),
+                });
+            }
+            let units = payload.chunks_exact(2).map(|c| match encoding {
+                TextEncoding::Utf16Le => u16::from_le_bytes([c[0], c[1]]),
+                _ => u16::from_be_bytes([c[0], c[1]]),
+            });
+            char::decode_utf16(units)
+                .collect::<Result<String, _>>()
+                .map_err(|err| EditorError::Decode {
+                    path: path.to_path_buf(),
+                    encoding: encoding.label(),
+                    reason: err.to_string(),
+                })?
+        }
+        TextEncoding::Utf32Le | TextEncoding::Utf32Be => {
+            if payload.len() % 4 != 0 {
+                return Err(EditorError::Decode {
+                    path: path.to_path_buf(),
+                    encoding: encoding.label(),
+                    reason: "byte count is not a multiple of 4 for UTF-32".to_owned(),
+                });
+            }
+            let mut out = String::with_capacity(payload.len() / 4);
+            for chunk in payload.chunks_exact(4) {
+                let code = match encoding {
+                    TextEncoding::Utf32Le => {
+                        u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])
+                    }
+                    _ => u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+                };
+                let ch = char::from_u32(code).ok_or_else(|| EditorError::Decode {
+                    path: path.to_path_buf(),
+                    encoding: encoding.label(),
+                    reason: format!("invalid Unicode scalar U+{code:04X}"),
+                })?;
+                out.push(ch);
+            }
+            out
+        }
+    };
+    Ok((text, encoding))
+}
+
+/// Encode `text` into bytes using `encoding`, emitting a BOM if the encoding includes one.
+pub fn encode_text(text: &str, encoding: TextEncoding) -> Vec<u8> {
+    let bom = encoding.bom_bytes();
+    match encoding {
+        TextEncoding::Utf8 | TextEncoding::Utf8Bom => {
+            let mut out = Vec::with_capacity(bom.len() + text.len());
+            out.extend_from_slice(bom);
+            out.extend_from_slice(text.as_bytes());
+            out
+        }
+        TextEncoding::Utf16Le => {
+            let mut out = Vec::with_capacity(bom.len() + text.len() * 2);
+            out.extend_from_slice(bom);
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+            out
+        }
+        TextEncoding::Utf16Be => {
+            let mut out = Vec::with_capacity(bom.len() + text.len() * 2);
+            out.extend_from_slice(bom);
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_be_bytes());
+            }
+            out
+        }
+        TextEncoding::Utf32Le => {
+            let mut out = Vec::with_capacity(bom.len() + text.chars().count() * 4);
+            out.extend_from_slice(bom);
+            for ch in text.chars() {
+                out.extend_from_slice(&(ch as u32).to_le_bytes());
+            }
+            out
+        }
+        TextEncoding::Utf32Be => {
+            let mut out = Vec::with_capacity(bom.len() + text.chars().count() * 4);
+            out.extend_from_slice(bom);
+            for ch in text.chars() {
+                out.extend_from_slice(&(ch as u32).to_be_bytes());
+            }
+            out
+        }
+    }
+}
+
+/// Returns a short status-bar label for a Horizon [`LineEnding`].
+pub const fn line_ending_label(ending: LineEnding) -> &'static str {
+    match ending {
+        LineEnding::Lf => "LF",
+        LineEnding::CrLf => "CRLF",
+    }
+}
+
+/// Returns true if `text` contains both `\r\n` and bare `\n` line endings.
+pub fn has_mixed_line_endings(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut saw_crlf = false;
+    let mut saw_lf = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'\n' {
+            if i > 0 && bytes[i - 1] == b'\r' {
+                saw_crlf = true;
+            } else {
+                saw_lf = true;
+            }
+            if saw_crlf && saw_lf {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Detects the primary line ending of `text`.
+///
+/// Mirrors C# `HexDocument.CrLf = source.Contains("\r\n")`.
+pub fn detect_line_ending(text: &str) -> LineEnding {
+    if text.contains("\r\n") {
+        LineEnding::CrLf
+    } else {
+        LineEnding::Lf
+    }
+}
+
+/// Normalizes `\r\n` to `\n` for in-memory editing in Horizon's `TextDocument`.
+pub fn normalize_to_lf(text: &str) -> String {
+    if text.contains("\r\n") {
+        text.replace("\r\n", "\n")
+    } else {
+        text.to_owned()
+    }
+}
+
+/// Restores line endings when saving, preserving per-line endings for mixed files
+/// when no explicit line-ending conversion was requested.
+///
+/// Mirrors `DocumentFile.WithLineEndings` in C#.
+pub fn with_line_endings(
+    text: &str,
+    original: Option<&str>,
+    target: LineEnding,
+    saved: LineEnding,
+) -> String {
+    let preferred = match target {
+        LineEnding::CrLf => "\r\n",
+        LineEnding::Lf => "\n",
+    };
+
+    let Some(orig) = original else {
+        return match target {
+            LineEnding::CrLf => text.replace('\n', "\r\n"),
+            LineEnding::Lf => text.to_owned(),
+        };
+    };
+
+    if target != saved || !has_mixed_line_endings(orig) {
+        return match target {
+            LineEnding::CrLf => text.replace('\n', "\r\n"),
+            LineEnding::Lf => text.to_owned(),
+        };
+    }
+
+    let before_norm = normalize_to_lf(orig);
+    let before: Vec<&str> = before_norm.split('\n').collect();
+    let after: Vec<&str> = text.split('\n').collect();
+
+    let mut endings: Vec<&'static str> = Vec::new();
+    let orig_bytes = orig.as_bytes();
+    for (i, &b) in orig_bytes.iter().enumerate() {
+        if b == b'\n' {
+            endings.push(if i > 0 && orig_bytes[i - 1] == b'\r' {
+                "\r\n"
+            } else {
+                "\n"
+            });
+        }
+    }
+
+    let crlf_count = endings.iter().filter(|&&e| e == "\r\n").count();
+    let dominant = if crlf_count * 2 > endings.len() {
+        "\r\n"
+    } else if crlf_count * 2 < endings.len() {
+        "\n"
+    } else {
+        preferred
+    };
+
+    let source = match_line_indices(&before, &after);
+    let mut chosen: Vec<Option<&'static str>> = source
+        .iter()
+        .map(|&idx| idx.and_then(|i| endings.get(i).copied()))
+        .collect();
+
+    let last = after.len().saturating_sub(1);
+    let mut out = String::with_capacity(text.len() + endings.len());
+    for (i, line) in after.iter().enumerate() {
+        out.push_str(line);
+        if i >= last {
+            continue;
+        }
+        let ending = match chosen[i] {
+            Some(e) => e,
+            None => {
+                let mut picked = if i > 0 { chosen[i - 1] } else { None };
+                let mut next = i + 1;
+                while picked.is_none() && next < last {
+                    picked = chosen[next];
+                    next += 1;
+                }
+                let e = picked.unwrap_or(dominant);
+                chosen[i] = Some(e);
+                e
+            }
+        };
+        out.push_str(ending);
+    }
+    out
+}
+
+/// Maps each line index in `after` to its matching line index in `before`
+/// using prefix/suffix trimming plus bounded LCS fallback.
+fn match_line_indices(before: &[&str], after: &[&str]) -> Vec<Option<usize>> {
+    let mut out = vec![None; after.len()];
+    let mut prefix = 0;
+    let limit = before.len().min(after.len());
+    while prefix < limit && before[prefix] == after[prefix] {
+        out[prefix] = Some(prefix);
+        prefix += 1;
+    }
+
+    let mut suffix = 0;
+    while suffix < (before.len() - prefix).min(after.len() - prefix)
+        && before[before.len() - 1 - suffix] == after[after.len() - 1 - suffix]
+    {
+        let b_idx = before.len() - 1 - suffix;
+        let a_idx = after.len() - 1 - suffix;
+        out[a_idx] = Some(b_idx);
+        suffix += 1;
+    }
+
+    let b_mid = &before[prefix..before.len() - suffix];
+    let a_mid = &after[prefix..after.len() - suffix];
+    if b_mid.is_empty() || a_mid.is_empty() {
+        return out;
+    }
+
+    // Keep LCS bounded for huge mixed-ending files; pair overlapping hunk lines directly otherwise.
+    if b_mid.len().saturating_mul(a_mid.len()) <= 250_000 {
+        let m = b_mid.len();
+        let n = a_mid.len();
+        let stride = n + 1;
+        let mut dp = vec![0u32; (m + 1) * stride];
+        for i in (0..m).rev() {
+            for j in (0..n).rev() {
+                dp[i * stride + j] = if b_mid[i] == a_mid[j] {
+                    dp[(i + 1) * stride + j + 1] + 1
+                } else {
+                    dp[(i + 1) * stride + j].max(dp[i * stride + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < m && j < n {
+            if b_mid[i] == a_mid[j] {
+                out[prefix + j] = Some(prefix + i);
+                i += 1;
+                j += 1;
+            } else if dp[(i + 1) * stride + j] >= dp[i * stride + j + 1] {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+    } else {
+        for offset in 0..b_mid.len().min(a_mid.len()) {
+            out[prefix + offset] = Some(prefix + offset);
+        }
+    }
+    out
+}
+
+/// Reads a document file from disk, detecting encoding, BOM, line ending, and NUL bytes.
+pub fn read_document_file(path: &Path) -> Result<LoadedFile, EditorError> {
+    if !path.exists() {
+        return Err(EditorError::NotFound(path.to_path_buf()));
+    }
+    let bytes = fs::read(path).map_err(|source| EditorError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let stamp = FileStamp::from_path(path);
+    let (disk_text, encoding) = decode_bytes(&bytes, path)?;
+    let contains_nul = disk_text.contains('\0');
+    let line_ending = detect_line_ending(&disk_text);
+    let text = normalize_to_lf(&disk_text);
+    Ok(LoadedFile {
+        disk_text,
+        text,
+        encoding,
+        line_ending,
+        contains_nul,
+        stamp,
+    })
+}
+
+/// Atomically writes `bytes` to `path` via a synced temp file in the destination directory.
+/// Follows symbolic links so saves replace the link target rather than the link itself.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), EditorError> {
+    let target = resolve_write_target(path)?;
+    let parent = target.parent().ok_or_else(|| EditorError::Io {
+        path: target.clone(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent folder"),
+    })?;
+    fs::create_dir_all(parent).map_err(|source| EditorError::Io {
+        path: parent.to_path_buf(),
+        source,
+    })?;
+
+    let seq = TEMP_SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp = parent.join(format!(".hex-save-{}-{seq}.tmp", std::process::id()));
+
+    let write_res = (|| -> Result<(), std::io::Error> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp, &target)?;
+        Ok(())
+    })();
+
+    if let Err(source) = write_res {
+        let _ = fs::remove_file(&temp);
+        return Err(EditorError::Io {
+            path: target,
+            source,
+        });
+    }
+    Ok(())
+}
+
+fn resolve_write_target(path: &Path) -> Result<PathBuf, EditorError> {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|source| EditorError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?
+            .join(path)
+    };
+    if fs::symlink_metadata(&absolute)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+        && let Ok(resolved) = fs::canonicalize(&absolute)
+    {
+        return Ok(resolved);
+    }
+    Ok(absolute)
+}
+
+/// Platform-aware path equality (case-insensitive, slash-normalized, and junction/symlink-aware
+/// on Windows so LSP servers returning canonical paths still match editor tabs).
+pub fn paths_equal(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let norm = |p: &Path| {
+            let s = p.to_string_lossy().replace('/', "\\");
+            let stripped = s.strip_prefix("\\\\?\\").unwrap_or(&s);
+            stripped.to_ascii_lowercase()
+        };
+        if norm(a) == norm(b) {
+            return true;
+        }
+        // Handle Windows junctions/symlinks (e.g. `hidl.exe lsp` calling `fs::canonicalize`).
+        // Guard with filename equality so non-matching pairs never hit the filesystem.
+        let same_name = matches!(
+            (a.file_name(), b.file_name()),
+            (Some(fa), Some(fb)) if fa.eq_ignore_ascii_case(fb)
+        );
+        if same_name && let (Ok(ca), Ok(cb)) = (fs::canonicalize(a), fs::canonicalize(b)) {
+            return norm(&ca) == norm(&cb);
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        let norm = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        norm(a) == norm(b)
+    }
+}

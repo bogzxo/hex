@@ -1,0 +1,1254 @@
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime};
+
+use glam::{Affine2, Vec2};
+use horizon_core::{Color, Rect};
+use horizon_graphics::{Canvas, Image};
+use horizon_ui::Paint;
+
+use super::document::{Document, Entity, field_value, vector};
+use super::gizmos::{self, Tool};
+use super::prefabs::{self, Look, find_image};
+use super::thumbs;
+use super::trails::{ARC, KEYFRAME, Trails};
+use super::{Hit, Region, label};
+
+/// The most pictures kept, the least recently drawn leaving first.
+const MAX_IMAGES: usize = 160;
+/// The closest a prefab is first shown.
+const PREFAB_ZOOM: f32 = 8.0;
+/// The height the tool and view buttons take at the top of the viewport.
+const CHIPS: f32 = 64.0;
+
+/// How long what the disk said about prefabs, layers and pictures is taken as it was.
+const RECHECK: Duration = Duration::from_millis(250);
+
+/// What a `base` of an entity stands for.
+struct CachedPrefab {
+    path: Option<PathBuf>,
+    mtime: Option<SystemTime>,
+    doc: Option<Rc<Document>>,
+}
+
+struct CachedLayers {
+    mtime: Option<SystemTime>,
+    order: HashMap<String, i32>,
+}
+
+/// An entity with everything the paint asks about it.
+struct SceneEntity {
+    look: Look,
+    /// The size of its transform, for one with neither a size nor a picture.
+    plain_size: Vec2,
+    /// How many of the child sprites of its prefab are drawn behind it.
+    behind: usize,
+    visible: bool,
+    rank: i32,
+    local: Affine2,
+    world: Affine2,
+}
+
+/// One sprite of the picture that follows a dragged asset.
+struct GhostSprite {
+    image: Image,
+    cell: Option<Vec2>,
+    tiled: bool,
+    /// Where it is drawn, Y down, in the space `place` leads out of.
+    rect: Rect,
+    place: Affine2,
+    tint: Color,
+}
+
+/// What an asset would look like once dropped, made when its drag begins.
+pub(super) struct Ghost {
+    sprites: Vec<GhostSprite>,
+}
+
+/// What is drawn over the scene that is not in the document.
+#[derive(Default)]
+pub(super) struct Overlay<'a> {
+    /// The local transforms the running game has given entities of the document.
+    pub live: Option<&'a HashMap<usize, Affine2>>,
+    /// A dragged asset, at its place in the world.
+    pub drag: Option<(&'a Ghost, Vec2)>,
+    /// The paths of the followed entity.
+    pub trails: Option<&'a Trails>,
+    /// The entity whose sprite stands along the paths.
+    pub followed: Option<usize>,
+    /// Where the movement numbers would send the followed entity, and where they would have
+    /// when the drag of one began.
+    pub arc: Option<&'a [Vec2; ARC]>,
+    pub arc_before: Option<&'a [Vec2; ARC]>,
+}
+
+/// The entities of a document as they are drawn. It is kept until the text of the document, a
+/// prefab it uses or the layers of the project change.
+struct ResolvedScene {
+    revision: u64,
+    root: Option<PathBuf>,
+    entities: Vec<SceneEntity>,
+    /// The visible entities from the back to the front.
+    order: Vec<usize>,
+}
+
+/// Repeats a picture at its own size over `area` from the top left, as the engine draws a tiled
+/// sprite. One with too many repeats is stretched, there as here.
+fn tile(canvas: &mut Canvas, image: &Image, area: Rect, tint: Color) {
+    let size = image.size();
+    let count = (area.size() / size - 1e-3).ceil();
+    if !(count.x >= 1.0 && count.y >= 1.0 && count.x * count.y <= 16384.0) {
+        canvas.image(image, area, tint);
+        return;
+    }
+    for y in 0..count.y as u32 {
+        for x in 0..count.x as u32 {
+            let min = area.min() + Vec2::new(x as f32, y as f32) * size;
+            let part = size.min(area.max() - min);
+            let source = Rect::from_min_size(Vec2::ZERO, part);
+            canvas.sprite(image, source, Rect::from_min_size(min, part), tint);
+        }
+    }
+}
+
+pub(super) struct Viewport {
+    pub pan: Vec2,
+    pub zoom: f32,
+    pub zoom_goal: f32,
+    pub zoom_at: Vec2,
+    pub grid: bool,
+    pub colliders: bool,
+    pub hitboxes: bool,
+    pub cameras: bool,
+    pub gizmos: bool,
+    pub snap: Option<f32>,
+    pub guides: [Option<f32>; 2],
+    pub tool: Tool,
+    /// The pictures by path, each with when it was last drawn.
+    images: RefCell<HashMap<PathBuf, (u64, Option<Image>)>>,
+    image_clock: Cell<u64>,
+    /// Where the file of a picture is, by its name in the scene; none if there is no such file.
+    image_paths: RefCell<HashMap<String, Option<PathBuf>>>,
+    prefabs: RefCell<HashMap<String, CachedPrefab>>,
+    layers: RefCell<Option<(PathBuf, CachedLayers)>>,
+    scene: RefCell<Option<Rc<ResolvedScene>>>,
+    /// The root the kept answers of the disk are for.
+    cached_root: RefCell<Option<PathBuf>>,
+    checked: Cell<Option<Instant>>,
+    /// Whether something was painted from answers that were not checked again.
+    unchecked: Cell<bool>,
+    last_root: RefCell<Option<PathBuf>>,
+    framed_doc: RefCell<Option<PathBuf>>,
+    pending_frame: RefCell<Option<(Vec2, f32)>>,
+    /// The world transforms of the entities as last posed, kept to not allocate for them.
+    worlds: RefCell<Vec<Affine2>>,
+}
+
+impl Default for Viewport {
+    fn default() -> Self {
+        Self {
+            pan: Vec2::ZERO,
+            zoom: 1.0,
+            zoom_goal: 1.0,
+            zoom_at: Vec2::ZERO,
+            grid: true,
+            colliders: false,
+            hitboxes: false,
+            cameras: true,
+            gizmos: true,
+            snap: Some(1.0),
+            guides: [None, None],
+            tool: Tool::Move,
+            images: RefCell::new(HashMap::new()),
+            image_clock: Cell::new(0),
+            image_paths: RefCell::new(HashMap::new()),
+            prefabs: RefCell::new(HashMap::new()),
+            layers: RefCell::new(None),
+            scene: RefCell::new(None),
+            cached_root: RefCell::new(None),
+            checked: Cell::new(None),
+            unchecked: Cell::new(false),
+            last_root: RefCell::new(None),
+            framed_doc: RefCell::new(None),
+            pending_frame: RefCell::new(None),
+            worlds: RefCell::new(Vec::new()),
+        }
+    }
+}
+
+/// Converts a local Y-up rectangle (`y = bottom..top`) into a right-side-up local Y-down screen
+/// rectangle (`y = -top..-bottom`) so PNG textures render upright under a Y-up world coordinate system.
+fn y_up_to_screen_rect(rect: Rect) -> Rect {
+    Rect::from_min_size(Vec2::new(rect.x, -rect.bottom()), rect.size())
+}
+
+fn file_mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
+impl Viewport {
+    pub fn reset_assets(&mut self) {
+        self.images.get_mut().clear();
+        self.image_paths.get_mut().clear();
+        self.prefabs.get_mut().clear();
+        *self.layers.get_mut() = None;
+        *self.scene.get_mut() = None;
+        self.checked.set(None);
+        *self.last_root.get_mut() = None;
+        *self.framed_doc.get_mut() = None;
+        *self.pending_frame.get_mut() = None;
+    }
+
+    #[inline]
+    fn y_up_scale(zoom: f32) -> Vec2 {
+        Vec2::new(zoom, -zoom)
+    }
+
+    #[inline]
+    fn to_screen_with(area: Rect, world: Vec2, pan: Vec2, zoom: f32) -> Vec2 {
+        area.center() + pan + world * Self::y_up_scale(zoom)
+    }
+
+    pub fn to_screen(&self, area: Rect, world: Vec2) -> Vec2 {
+        Self::to_screen_with(area, world, self.pan, self.zoom)
+    }
+
+    pub fn to_world(&self, area: Rect, screen: Vec2) -> Vec2 {
+        (screen - area.center() - self.pan) / Self::y_up_scale(self.zoom)
+    }
+
+    pub fn tick(&mut self, area: Rect, dt: f32) -> bool {
+        let mut applied_pending = false;
+        // The last paint may have been from before a change on disk.
+        if self.unchecked.get()
+            && self
+                .checked
+                .get()
+                .is_none_or(|checked| checked.elapsed() >= RECHECK)
+        {
+            applied_pending = self.recheck();
+        }
+        if let Some((pan, zoom)) = self.pending_frame.get_mut().take() {
+            self.pan = pan;
+            self.zoom = zoom;
+            self.zoom_goal = zoom;
+            applied_pending = true;
+        }
+        if self.zoom == self.zoom_goal {
+            return applied_pending;
+        }
+        let anchor = self.to_world(area, self.zoom_at);
+        self.zoom += (self.zoom_goal - self.zoom) * (1.0 - (-22.0 * dt.max(0.0)).exp());
+        if (self.zoom_goal - self.zoom).abs() < 0.001 {
+            self.zoom = self.zoom_goal;
+        }
+        self.pan = self.zoom_at - area.center() - anchor * Self::y_up_scale(self.zoom);
+        true
+    }
+
+    pub fn zoom_by(&mut self, point: Vec2, notches: f32) {
+        self.zoom_at = point;
+        self.zoom_goal = (self.zoom_goal * 1.14_f32.powf(notches)).clamp(0.1, 16.0);
+    }
+
+    /// Looks at the disk again on the next paint.
+    pub fn assets_changed(&self) {
+        self.checked.set(None);
+    }
+
+    /// Makes the kept answers of the disk those for `root`, and not older than [`RECHECK`].
+    fn refresh(&self, root: Option<&Path>) {
+        if self.cached_root.borrow().as_deref() != root {
+            *self.cached_root.borrow_mut() = root.map(Path::to_path_buf);
+            self.image_paths.borrow_mut().clear();
+            self.prefabs.borrow_mut().clear();
+            *self.layers.borrow_mut() = None;
+            *self.scene.borrow_mut() = None;
+            self.checked.set(Some(Instant::now()));
+            self.unchecked.set(false);
+        } else if self
+            .checked
+            .get()
+            .is_none_or(|checked| checked.elapsed() >= RECHECK)
+        {
+            self.recheck();
+        } else {
+            self.unchecked.set(true);
+        }
+    }
+
+    /// Drops the answers of the disk that are no longer right. Whether there were any.
+    fn recheck(&self) -> bool {
+        self.checked.set(Some(Instant::now()));
+        self.unchecked.set(false);
+        let root = self.cached_root.borrow();
+        let root = root.as_deref();
+        let mut paths = self.image_paths.borrow_mut();
+        let known = paths.len();
+        if known > 0 {
+            let canonical = root.and_then(|root| root.canonicalize().ok());
+            paths.retain(|file, path| find_image(canonical.as_deref(), file) == *path);
+        }
+        let mut changed = paths.len() != known;
+        let mut prefabs = self.prefabs.borrow_mut();
+        let known = prefabs.len();
+        prefabs.retain(|base, prefab| {
+            let path = root.and_then(|root| prefabs::locate(root, base).ok());
+            path == prefab.path && path.as_deref().and_then(file_mtime) == prefab.mtime
+        });
+        let mut layers = self.layers.borrow_mut();
+        let stale = layers
+            .as_ref()
+            .is_some_and(|(project, cached)| file_mtime(project) != cached.mtime);
+        if stale {
+            *layers = None;
+        }
+        if stale || prefabs.len() != known {
+            *self.scene.borrow_mut() = None;
+            changed = true;
+        }
+        changed
+    }
+
+    fn load_prefab(&self, root: Option<&Path>, base: &str) -> Option<Rc<Document>> {
+        if let Some(entry) = self.prefabs.borrow().get(base) {
+            return entry.doc.clone();
+        }
+        let path = prefabs::locate(root?, base).ok();
+        let mtime = path.as_deref().and_then(file_mtime);
+        let doc = path
+            .as_ref()
+            .and_then(|path| {
+                let text = std::fs::read_to_string(path).ok()?;
+                Document::parse(path.clone(), text).ok()
+            })
+            .map(Rc::new);
+        let mut cache = self.prefabs.borrow_mut();
+        if cache.len() > 128 {
+            cache.clear();
+        }
+        cache.insert(
+            base.to_owned(),
+            CachedPrefab {
+                path,
+                mtime,
+                doc: doc.clone(),
+            },
+        );
+        doc
+    }
+
+    fn layer_rank(&self, root: Option<&Path>, layer: Option<&str>) -> i32 {
+        let Some(name) = layer else {
+            return 0;
+        };
+        let key = name.trim().to_ascii_lowercase();
+        if let Some(root) = root {
+            let mut layers = self.layers.borrow_mut();
+            let (_, cached) = layers.get_or_insert_with(|| {
+                let project = root.join("project.hor");
+                let mtime = file_mtime(&project);
+                let order = std::fs::read_to_string(&project)
+                    .map(|src| prefabs::parse_project_layers(&src))
+                    .unwrap_or_default();
+                (project, CachedLayers { mtime, order })
+            });
+            if let Some(&rank) = cached.order.get(&key) {
+                return rank;
+            }
+        }
+        prefabs::default_layer_rank(&key)
+    }
+
+    /// The entities of `doc` as they are drawn, worked out again only if something changed.
+    fn scene(&self, doc: &Document, root: Option<&Path>) -> Rc<ResolvedScene> {
+        self.refresh(root);
+        if let Some(scene) = self.scene.borrow().as_ref()
+            && scene.revision == doc.revision()
+            && scene.root.as_deref() == root
+        {
+            return Rc::clone(scene);
+        }
+        let mut entities: Vec<SceneEntity> = Vec::with_capacity(doc.entities.len());
+        for (id, node) in doc.entities.iter().enumerate() {
+            let mut look = prefabs::look(doc, id, &mut |base| self.load_prefab(root, base));
+            let transform = node.transform(&doc.source);
+            // A parent comes before its children in the document.
+            let parent = node.parent.map(|parent| &entities[parent]);
+            let rank = self.layer_rank(root, look.layer.as_deref());
+            // The child sprites of a prefab, back to front by the layers of this project.
+            look.children.sort_by_cached_key(|child| {
+                (self.layer_rank(root, child.layer.as_deref()), child.z_order)
+            });
+            let behind = look.children.partition_point(|child| {
+                (self.layer_rank(root, child.layer.as_deref()), child.z_order)
+                    < (rank, look.z_order)
+            });
+            let entity = SceneEntity {
+                behind,
+                plain_size: transform.size,
+                visible: node.visible(&doc.source) && parent.is_none_or(|parent| parent.visible),
+                rank,
+                local: transform.affine(),
+                world: parent.map_or(transform.affine(), |parent| {
+                    parent.world * transform.affine()
+                }),
+                look,
+            };
+            entities.push(entity);
+        }
+        let mut order: Vec<usize> = (0..entities.len())
+            .filter(|&id| entities[id].visible)
+            .collect();
+        order.sort_unstable_by_key(|&id| (entities[id].rank, entities[id].look.z_order, id));
+        let scene = Rc::new(ResolvedScene {
+            revision: doc.revision(),
+            root: root.map(Path::to_path_buf),
+            entities,
+            order,
+        });
+        *self.scene.borrow_mut() = Some(Rc::clone(&scene));
+        scene
+    }
+
+    fn local_rect(&self, entity: &SceneEntity) -> Rect {
+        let resolved = &entity.look;
+        let natural = resolved
+            .asset_path
+            .as_deref()
+            .and_then(|path| self.image(path))
+            .map(|img| img.size());
+        let size = prefabs::sprite_size(resolved.size, resolved.cell, natural, entity.plain_size);
+        Rect::from_min_size(-size * resolved.pivot, size)
+    }
+
+    /// The bounds on the screen of `local`, a rectangle in the space `world` leads out of.
+    fn screen_bounds(area: Rect, local: Rect, world: Affine2, pan: Vec2, zoom: f32) -> Rect {
+        [
+            local.min(),
+            Vec2::new(local.right(), local.y),
+            local.max(),
+            Vec2::new(local.x, local.bottom()),
+        ]
+        .into_iter()
+        .map(|p| Self::to_screen_with(area, world.transform_point2(p), pan, zoom))
+        .fold(None, |bounds: Option<(Vec2, Vec2)>, p| {
+            Some(bounds.map_or((p, p), |(lo, hi)| (lo.min(p), hi.max(p))))
+        })
+        .map_or(Rect::ZERO, |(lo, hi)| Rect::from_corners(lo, hi))
+    }
+
+    pub fn screen_rect(&self, area: Rect, doc: &Document, id: usize) -> Rect {
+        let root = self.last_root.borrow().clone();
+        let scene = self.scene(doc, root.as_deref());
+        let entity = &scene.entities[id];
+        let local = self.local_rect(entity);
+        // Where the last paint or pick had it, which is the running game's place during Play.
+        let world = self
+            .worlds
+            .borrow()
+            .get(id)
+            .copied()
+            .unwrap_or(entity.world);
+        Self::screen_bounds(area, local, world, self.pan, self.zoom)
+    }
+
+    pub fn pick(&self, area: Rect, doc: &Document, point: Vec2) -> Option<usize> {
+        self.pick_live(area, doc, point, None)
+    }
+
+    /// Picks among the entities where the running game has them.
+    pub fn pick_live(
+        &self,
+        area: Rect,
+        doc: &Document,
+        point: Vec2,
+        live: Option<&HashMap<usize, Affine2>>,
+    ) -> Option<usize> {
+        let point = self.to_world(area, point);
+        let root = self.last_root.borrow().clone();
+        let scene = self.scene(doc, root.as_deref());
+        self.pose(&scene, doc, live);
+        let worlds = self.worlds.borrow();
+        scene.order.iter().rev().copied().find(|&id| {
+            let entity = &scene.entities[id];
+            let world = worlds[id];
+            !doc.entities[id].locked(&doc.source)
+                && world.matrix2.determinant().abs() > 0.00001
+                && self
+                    .local_rect(entity)
+                    .contains(world.inverse().transform_point2(point))
+        })
+    }
+
+    /// Works out where every entity is, taking the place the game gives over the document's.
+    fn pose(&self, scene: &ResolvedScene, doc: &Document, live: Option<&HashMap<usize, Affine2>>) {
+        let mut worlds = self.worlds.borrow_mut();
+        worlds.clear();
+        for (id, entity) in scene.entities.iter().enumerate() {
+            let world = match live {
+                None => entity.world,
+                Some(live) => {
+                    let local = live.get(&id).copied().unwrap_or(entity.local);
+                    // A parent comes before its children in the document.
+                    doc.entities[id]
+                        .parent
+                        .and_then(|parent| worlds.get(parent))
+                        .map_or(local, |parent| *parent * local)
+                }
+            };
+            worlds.push(world);
+        }
+    }
+
+    /// `world` on the grid that entities snap to.
+    pub fn snapped(&self, world: Vec2) -> Vec2 {
+        self.snap
+            .map_or(world, |step| (world / step).round() * step)
+    }
+
+    /// The picture of the asset at `path` as a drop into the project at `root` would place it.
+    pub fn ghost(&self, root: &Path, path: &Path) -> Option<Ghost> {
+        self.refresh(Some(root));
+        let relative = path
+            .strip_prefix(root)
+            .ok()?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mirror = Affine2::from_scale(Vec2::new(1.0, -1.0));
+        let mut sprites = Vec::new();
+        if relative.ends_with(".prefab.hor") {
+            let source = format!(
+                "scene 2d\nentity Ghost : {} {{\n}}\n",
+                super::document::quoted(&relative)
+            );
+            let doc = Document::parse(root.join("ghost.scene.hor"), source).ok()?;
+            let look = prefabs::look(&doc, 0, &mut |base| self.load_prefab(Some(root), base));
+            let flip = Affine2::from_scale(Vec2::new(
+                if look.flip_x { -1.0 } else { 1.0 },
+                if look.flip_y { -1.0 } else { 1.0 },
+            ));
+            if let Some(asset) = look.asset_path.as_deref()
+                && let Some(image) = self.image(asset)
+            {
+                let size = prefabs::sprite_size(
+                    look.size,
+                    look.cell,
+                    Some(image.size()),
+                    Vec2::splat(40.0),
+                );
+                sprites.push(GhostSprite {
+                    image,
+                    cell: look.cell,
+                    tiled: look.tiled,
+                    rect: y_up_to_screen_rect(Rect::from_min_size(-size * look.pivot, size)),
+                    place: mirror * flip * mirror,
+                    tint: look.tint,
+                });
+            }
+            for child in look.children.iter().take(64) {
+                let Some(image) = self.image(&child.asset) else {
+                    continue;
+                };
+                let size = prefabs::sprite_size(
+                    child.size,
+                    child.cell,
+                    Some(image.size()),
+                    child.plain_size,
+                );
+                sprites.push(GhostSprite {
+                    image,
+                    cell: child.cell,
+                    tiled: child.tiled,
+                    rect: y_up_to_screen_rect(Rect::from_min_size(-size * child.pivot, size)),
+                    place: mirror * flip * child.world * mirror,
+                    tint: child.tint,
+                });
+            }
+        } else if let Some(image) = self.image(&relative) {
+            let size = image.size();
+            sprites.push(GhostSprite {
+                image,
+                cell: None,
+                tiled: false,
+                rect: Rect::from_min_size(-size * 0.5, size),
+                place: Affine2::IDENTITY,
+                tint: Color::WHITE,
+            });
+        }
+        (!sprites.is_empty()).then_some(Ghost { sprites })
+    }
+
+    fn paint_ghost(&self, canvas: &mut Canvas, ghost: &Ghost, at: Vec2, zoom: f32) {
+        let out = Affine2::from_translation(at) * Affine2::from_scale(Vec2::splat(zoom));
+        for sprite in &ghost.sprites {
+            canvas.transformed(out * sprite.place, |canvas| {
+                let tint = sprite.tint.with_alpha(sprite.tint.a * 0.55);
+                if let Some(cell) = sprite.cell.filter(|cell| cell.cmpgt(Vec2::ZERO).all()) {
+                    let source = Rect::from_min_size(Vec2::ZERO, cell.min(sprite.image.size()));
+                    canvas.sprite(&sprite.image, source, sprite.rect, tint);
+                } else if sprite.tiled {
+                    tile(canvas, &sprite.image, sprite.rect, tint);
+                } else {
+                    canvas.image(&sprite.image, sprite.rect, tint);
+                }
+            });
+        }
+    }
+
+    fn compute_scene_frame(&self, area: Rect, doc: &Document, root: Option<&Path>) -> (Vec2, f32) {
+        let scene = self.scene(doc, root);
+        if let Some((cam_id, cam_node)) = doc.entities.iter().enumerate().find(|(id, node)| {
+            scene.entities[*id].visible && node.components.iter().any(|c| c.kind.contains("Camera"))
+        }) {
+            let center = scene.entities[cam_id].world.translation;
+            let size = Self::field(cam_node, doc, &["viewport", "size"])
+                .and_then(vector)
+                .unwrap_or(Vec2::new(320.0, 180.0))
+                .abs()
+                .max(Vec2::ONE);
+            let zoom = ((area.width - 48.0).max(64.0) / size.x)
+                .min((area.height - 48.0).max(64.0) / size.y)
+                .clamp(0.1, 16.0);
+            return (-center * Self::y_up_scale(zoom), zoom);
+        }
+        let mut bounds: Option<(Vec2, Vec2)> = None;
+        for entity in scene.entities.iter().filter(|entity| entity.visible) {
+            let local = self.local_rect(entity);
+            let world = entity.world;
+            for p in [
+                local.min(),
+                Vec2::new(local.right(), local.y),
+                local.max(),
+                Vec2::new(local.x, local.bottom()),
+            ] {
+                let wp = world.transform_point2(p);
+                bounds = Some(bounds.map_or((wp, wp), |(lo, hi)| (lo.min(wp), hi.max(wp))));
+            }
+        }
+        let Some((lo, hi)) = bounds else {
+            return (Vec2::ZERO, 1.0);
+        };
+        let extent = (hi - lo).max(Vec2::ONE);
+        let center = (lo + hi) * 0.5;
+        let (top, most) = if doc.format.prefab() {
+            (CHIPS.min(area.height * 0.4), PREFAB_ZOOM)
+        } else {
+            (0.0, 16.0)
+        };
+        let zoom = ((area.width - 64.0).max(64.0) / extent.x)
+            .min((area.height - top - 64.0).max(64.0) / extent.y)
+            .clamp(0.1, most);
+        (
+            -center * Self::y_up_scale(zoom) + Vec2::new(0.0, top * 0.5),
+            zoom,
+        )
+    }
+
+    pub fn frame(&mut self, area: Rect, doc: &Document, selected: Option<usize>) {
+        if selected.is_none() {
+            let root = self.last_root.borrow().clone();
+            let (pan, zoom) = self.compute_scene_frame(area, doc, root.as_deref());
+            self.pan = pan;
+            self.zoom = zoom;
+            self.zoom_goal = zoom;
+            *self.pending_frame.get_mut() = None;
+            return;
+        }
+        let mut extents = Rect::ZERO;
+        for id in selected {
+            let bounds = self.screen_rect(area, doc, id);
+            extents = if extents.is_empty() {
+                bounds
+            } else {
+                extents.union(bounds)
+            };
+        }
+        if extents.is_empty() {
+            self.reset(area);
+            return;
+        }
+        let center = self.to_world(area, extents.center());
+        let scale =
+            (area.width / (extents.width + 64.0)).min(area.height / (extents.height + 64.0));
+        self.zoom = (self.zoom * scale).clamp(0.1, 16.0);
+        self.zoom_goal = self.zoom;
+        self.pan = -center * Self::y_up_scale(self.zoom);
+        *self.pending_frame.get_mut() = None;
+    }
+
+    pub fn reset(&mut self, area: Rect) {
+        self.zoom_at = area.center();
+        self.zoom_goal = 1.0;
+        self.pan = Vec2::ZERO;
+    }
+
+    pub fn adjusted(
+        &mut self,
+        doc: &Document,
+        selected: usize,
+        mut world: Vec2,
+        invert: bool,
+        zoom: f32,
+    ) -> Vec2 {
+        self.guides = [None, None];
+        let step = if invert {
+            self.snap.is_none().then_some(1.0)
+        } else {
+            self.snap
+        };
+        if let Some(step) = step {
+            world = (world / step).round() * step;
+            let parent = doc.entities[selected].parent;
+            let raw = world;
+            let mut distances = [6.0 / zoom; 2];
+            for (id, node) in doc.entities.iter().enumerate() {
+                if id == selected || node.parent != parent || !node.visible(&doc.source) {
+                    continue;
+                }
+                let other = doc.world(id).translation;
+                let half = node.transform(&doc.source).size * 0.5;
+                for axis in 0..2 {
+                    for target in [
+                        other[axis],
+                        other[axis] - half[axis],
+                        other[axis] + half[axis],
+                    ] {
+                        let distance = (target - raw[axis]).abs();
+                        if distance < distances[axis] {
+                            world[axis] = target;
+                            distances[axis] = distance;
+                            self.guides[axis] = Some(target);
+                        }
+                    }
+                }
+            }
+        }
+        world
+    }
+
+    /// The picture `file` of the project the last [`Self::refresh`] was for.
+    fn image(&self, file: &str) -> Option<Image> {
+        let known = self.image_paths.borrow().get(file).cloned();
+        let path = known.unwrap_or_else(|| {
+            let root = self.cached_root.borrow();
+            let root = root.as_ref().and_then(|root| root.canonicalize().ok());
+            let path = find_image(root.as_deref(), file);
+            self.image_paths
+                .borrow_mut()
+                .insert(file.to_owned(), path.clone());
+            path
+        })?;
+        let clock = self.image_clock.get() + 1;
+        self.image_clock.set(clock);
+        let mut cache = self.images.borrow_mut();
+        if let Some((used, image)) = cache.get_mut(&path) {
+            *used = clock;
+            return image.clone();
+        }
+        if cache.len() >= MAX_IMAGES
+            && let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, (used, _))| *used)
+                .map(|(path, _)| path.clone())
+        {
+            cache.remove(&oldest);
+        }
+        let image = thumbs::load_picture(&path).ok();
+        cache.insert(path, (clock, image.clone()));
+        image
+    }
+
+    /// Draws a child sprite of a prefab inside its instance's space, which has Y down.
+    fn paint_child(&self, canvas: &mut Canvas, child: &prefabs::Child) {
+        let Some(image) = self.image(&child.asset) else {
+            return;
+        };
+        let size =
+            prefabs::sprite_size(child.size, child.cell, Some(image.size()), child.plain_size);
+        let rect = y_up_to_screen_rect(Rect::from_min_size(-size * child.pivot, size));
+        // The child's place is Y up; mirroring both sides of it gives the Y down one.
+        let mirror = Affine2::from_scale(Vec2::new(1.0, -1.0));
+        canvas.transformed(mirror * child.world * mirror, |canvas| {
+            if let Some(cell) = child.cell.filter(|cell| cell.cmpgt(Vec2::ZERO).all()) {
+                canvas.sprite(
+                    &image,
+                    Rect::from_min_size(Vec2::ZERO, cell.min(image.size())),
+                    rect,
+                    child.tint,
+                );
+            } else if child.tiled {
+                tile(canvas, &image, rect, child.tint);
+            } else {
+                canvas.image(&image, rect, child.tint);
+            }
+        });
+    }
+
+    fn field<'a>(entity: &'a Entity, doc: &'a Document, keys: &[&str]) -> Option<&'a str> {
+        entity
+            .components
+            .iter()
+            .find_map(|c| field_value(&c.fields, &doc.source, keys))
+            .or_else(|| field_value(&entity.fields, &doc.source, keys))
+    }
+
+    pub fn paint(
+        &self,
+        ctx: &mut Paint<'_>,
+        area: Rect,
+        doc: Option<&Document>,
+        root: Option<&Path>,
+        selected: Option<usize>,
+        eject: bool,
+        overlay: &Overlay<'_>,
+        hits: &mut Vec<Region>,
+    ) {
+        let t = ctx.theme;
+        if let Some(root_path) = root {
+            let mut last = self.last_root.borrow_mut();
+            if last.as_deref() != Some(root_path) {
+                *last = Some(root_path.to_path_buf());
+            }
+        }
+        let (view_pan, view_zoom) = if let Some(doc) = doc
+            && area.width > 16.0
+            && area.height > 16.0
+            && self.framed_doc.borrow().as_deref() != Some(doc.path.as_path())
+        {
+            let (pan, zoom) = self.compute_scene_frame(area, doc, root);
+            *self.framed_doc.borrow_mut() = Some(doc.path.clone());
+            *self.pending_frame.borrow_mut() = Some((pan, zoom));
+            (pan, zoom)
+        } else {
+            (self.pan, self.zoom)
+        };
+        // The kept answers of the disk are for this root before any picture is asked for.
+        self.refresh(root);
+        let origin = Self::to_screen_with(area, Vec2::ZERO, view_pan, view_zoom);
+        ctx.canvas.fill_rect(area, t.sunken());
+        ctx.canvas.clipped(area, |canvas| {
+            if self.grid {
+                let step = (self.snap.unwrap_or(16.0).max(16.0) * view_zoom).max(12.0);
+                // Light themes get faint ink lines, every fourth one stronger.
+                let (minor, major) = if t.is_dark() {
+                    let ink = t.hairline().with_alpha(0.35);
+                    (ink, ink)
+                } else {
+                    (t.text.with_alpha(0.08), t.text.with_alpha(0.16))
+                };
+                let ink_of = |line: f32| {
+                    if (line.round() as i64).rem_euclid(4) == 0 {
+                        major
+                    } else {
+                        minor
+                    }
+                };
+                let first_x = area.x + (origin.x - area.x).rem_euclid(step);
+                let first_y = area.y + (origin.y - area.y).rem_euclid(step);
+                for col in 0..((area.width / step).ceil() as usize + 1) {
+                    let x = first_x + col as f32 * step;
+                    canvas.line(
+                        Vec2::new(x, area.y),
+                        Vec2::new(x, area.bottom()),
+                        1.0,
+                        ink_of((x - origin.x) / step),
+                    );
+                }
+                for row in 0..((area.height / step).ceil() as usize + 1) {
+                    let y = first_y + row as f32 * step;
+                    canvas.line(
+                        Vec2::new(area.x, y),
+                        Vec2::new(area.right(), y),
+                        1.0,
+                        ink_of((y - origin.y) / step),
+                    );
+                }
+                canvas.line(
+                    Vec2::new(area.x, origin.y),
+                    Vec2::new(area.right(), origin.y),
+                    1.0,
+                    t.danger.with_alpha(0.32),
+                );
+                canvas.line(
+                    Vec2::new(origin.x, area.y),
+                    Vec2::new(origin.x, area.bottom()),
+                    1.0,
+                    t.success.with_alpha(0.32),
+                );
+            }
+            let Some(doc) = doc else {
+                let card_w = 368.0_f32.min((area.width - 32.0).max(180.0));
+                let card_h = 166.0_f32.min((area.height - 96.0).max(110.0));
+                let min_y = area.y + 74.0;
+                let cy = (area.y + (area.height - card_h) * 0.5).max(min_y);
+                let card = Rect::new(
+                    (area.x + (area.width - card_w) * 0.5).round(),
+                    cy.round(),
+                    card_w.round(),
+                    card_h.round(),
+                );
+                canvas.rounded_rect(card, 10.0, t.surface.with_alpha(0.94));
+                canvas.stroke_rect(card, 10.0, 1.0, t.hairline());
+
+                let heading = "No 2D scene open";
+                let heading_w = ctx.font.semibold().measure(heading, 14.0).x;
+                canvas.text(
+                    &ctx.font.semibold(),
+                    heading,
+                    Vec2::new(
+                        (card.x + (card.width - heading_w) * 0.5).round(),
+                        card.y + 18.0,
+                    ),
+                    14.0,
+                    t.text,
+                );
+                let hint = "Create a scene or launch a bundled sample:";
+                let hint_w = ctx.font.measure(hint, 12.0).x;
+                canvas.text(
+                    ctx.font,
+                    hint,
+                    Vec2::new(
+                        (card.x + (card.width - hint_w) * 0.5).round(),
+                        card.y + 42.0,
+                    ),
+                    12.0,
+                    t.readable_muted(),
+                );
+                let btn_label = "+ New 2D Scene";
+                let btn_w = (ctx.font.measure(btn_label, 12.5).x + 28.0).min(card.width - 32.0);
+                let btn = Rect::new(
+                    (card.x + (card.width - btn_w) * 0.5).round(),
+                    (card.y + 70.0).round(),
+                    btn_w.round(),
+                    28.0,
+                );
+                let fill = t.accent.with_alpha(if t.is_dark() { 0.22 } else { 0.15 });
+                canvas.rounded_rect(btn, 6.0, fill);
+                canvas.stroke_rect(btn, 6.0, 1.0, t.accent.with_alpha(0.45));
+                let lw = ctx.font.measure(btn_label, 12.5).x;
+                canvas.text(
+                    ctx.font,
+                    btn_label,
+                    Vec2::new(
+                        (btn.x + (btn.width - lw) * 0.5).round(),
+                        (btn.y + (btn.height - ctx.font.line_height(12.5)) * 0.5).round(),
+                    ),
+                    12.5,
+                    t.text,
+                );
+                if let Some(visible) = btn.intersection(area) {
+                    hits.push(Region::new(
+                        visible,
+                        Hit::NewFile(false),
+                        "Create a new 2D scene",
+                    ));
+                }
+
+                let gap = 6.0;
+                let samples = &crate::hidl_project::samples::BUNDLED_SAMPLES;
+                let sw = ((card.width - 28.0 - gap * 2.0) / 3.0).max(52.0);
+                let sy = (card.bottom() - 44.0).round();
+                for (i, sample) in samples.iter().enumerate() {
+                    let srect = Rect::new(
+                        (card.x + 14.0 + i as f32 * (sw + gap)).round(),
+                        sy,
+                        sw.round(),
+                        26.0,
+                    );
+                    canvas.rounded_rect(srect, 5.0, t.raised());
+                    canvas.stroke_rect(srect, 5.0, 1.0, t.hairline());
+                    let text_w = ctx.font.measure(sample.short_title, 11.5).x;
+                    canvas.clipped(srect, |c| {
+                        c.text(
+                            ctx.font,
+                            sample.short_title,
+                            Vec2::new(
+                                (srect.x + (srect.width - text_w) * 0.5).round(),
+                                (srect.y + (srect.height - ctx.font.line_height(11.5)) * 0.5)
+                                    .round(),
+                            ),
+                            11.5,
+                            t.text,
+                        );
+                    });
+                    if let Some(visible) = srect.intersection(area) {
+                        hits.push(Region::new(
+                            visible,
+                            Hit::OpenSample(sample.slug),
+                            sample.title,
+                        ));
+                    }
+                }
+                return;
+            };
+
+            // Every visible entity (with `.prefab.hor` inheritance & dotted overrides) in the order
+            // of `(layer_rank, sorting_order / z_index, doc_index)`, so backgrounds draw behind
+            // road strips, props, enemies, and the player.
+            let scene = self.scene(doc, root);
+            self.pose(&scene, doc, overlay.live);
+            let worlds = self.worlds.borrow();
+            for &id in &scene.order {
+                let entity = &scene.entities[id];
+                let resolved = &entity.look;
+                let node = &doc.entities[id];
+                let is_selected = selected == Some(id);
+                let rect = self.local_rect(entity);
+                let srect = y_up_to_screen_rect(rect);
+                let world = worlds[id];
+                let (wscale, wrot, wtrans) = world.to_scale_angle_translation();
+                let ent_screen = Self::to_screen_with(area, wtrans, view_pan, view_zoom);
+                let flip_scale = Vec2::new(
+                    if resolved.flip_x { -1.0 } else { 1.0 },
+                    if resolved.flip_y { -1.0 } else { 1.0 },
+                );
+                // Keep texture Y upright in screen space while honoring Y-up world translation and CCW rotation.
+                let affine = Affine2::from_scale_angle_translation(
+                    wscale * flip_scale * view_zoom,
+                    -wrot,
+                    ent_screen,
+                );
+                let image = resolved
+                    .asset_path
+                    .as_deref()
+                    .and_then(|path| self.image(path));
+                let screen_rect = Self::screen_bounds(area, rect, world, view_pan, view_zoom);
+                let ink = if is_selected {
+                    t.accent
+                } else {
+                    t.readable_muted()
+                };
+
+                canvas.transformed(affine, |canvas| {
+                    // Child sprites of the prefab, those behind the root first.
+                    let (behind, front) = resolved.children.split_at(entity.behind);
+                    for child in behind {
+                        self.paint_child(canvas, child);
+                    }
+                    if let Some(image) = &image {
+                        if let Some(cell) =
+                            resolved.cell.filter(|cell| cell.cmpgt(Vec2::ZERO).all())
+                        {
+                            canvas.sprite(
+                                image,
+                                Rect::from_min_size(Vec2::ZERO, cell.min(image.size())),
+                                srect,
+                                resolved.tint,
+                            );
+                        } else if resolved.tiled {
+                            tile(canvas, image, srect, resolved.tint);
+                        } else {
+                            canvas.image(image, srect, resolved.tint);
+                        }
+                    } else if is_selected && screen_rect.intersects(area) {
+                        canvas.fill_rect(srect, ink.with_alpha(0.10));
+                        canvas.stroke_rect(srect, 0.0, 1.5 / view_zoom, t.accent);
+                    } else if self.gizmos
+                        && !resolved.has_camera
+                        && !resolved.has_light
+                        && !resolved.has_particle
+                        && resolved.children.is_empty()
+                    {
+                        // Discrete origin diamond for invisible director/HUD/anchor nodes.
+                        let r = (4.0 / view_zoom).max(2.0);
+                        canvas.circle(Vec2::ZERO, r, t.muted.with_alpha(0.45));
+                    }
+                    for child in front {
+                        self.paint_child(canvas, child);
+                    }
+
+                    if resolved.has_tilemap {
+                        let cell = resolved.cell.unwrap_or(Vec2::splat(16.0)).max(Vec2::ONE);
+                        for i in 1..((srect.width / cell.x) as usize).min(128) {
+                            let x = srect.x + i as f32 * cell.x;
+                            canvas.line(
+                                Vec2::new(x, srect.y),
+                                Vec2::new(x, srect.bottom()),
+                                1.0 / view_zoom,
+                                t.hairline(),
+                            );
+                        }
+                        for i in 1..((srect.height / cell.y) as usize).min(128) {
+                            let y = srect.y + i as f32 * cell.y;
+                            canvas.line(
+                                Vec2::new(srect.x, y),
+                                Vec2::new(srect.right(), y),
+                                1.0 / view_zoom,
+                                t.hairline(),
+                            );
+                        }
+                    }
+                    if self.cameras && resolved.has_camera {
+                        let size = resolved.camera_size;
+                        canvas.stroke_rect(
+                            Rect::from_min_size(-size * 0.5, size),
+                            0.0,
+                            1.5 / view_zoom,
+                            t.accent,
+                        );
+                    }
+                    if resolved.has_light {
+                        canvas.circle(
+                            Vec2::ZERO,
+                            resolved.light_radius,
+                            t.warning().with_alpha(0.05),
+                        );
+                        canvas.stroke_circle(
+                            Vec2::ZERO,
+                            resolved.light_radius,
+                            1.0 / view_zoom,
+                            t.warning().with_alpha(0.55),
+                        );
+                    }
+                    if resolved.has_particle {
+                        for i in 0..12 {
+                            let angle = i as f32 * 2.399;
+                            let distance = 3.0 + i as f32 * 2.0;
+                            canvas.circle(
+                                Vec2::new(angle.cos(), -angle.sin()) * distance,
+                                1.5,
+                                t.warning().with_alpha(0.7),
+                            );
+                        }
+                    }
+                    for (key, size, offset) in &resolved.colliders {
+                        let (shown, color) = match key.as_str() {
+                            "Collider" => (self.colliders, t.info()),
+                            "Hitbox" => (self.hitboxes, t.danger),
+                            "Hurtbox" => (self.hitboxes, t.success),
+                            _ => (false, t.info()),
+                        };
+                        if !shown {
+                            continue;
+                        }
+                        let sz = if *size == Vec2::ZERO {
+                            rect.size()
+                        } else {
+                            size.abs()
+                        };
+                        let screen_offset = Vec2::new(offset.x, -offset.y);
+                        let bounds = Rect::from_min_size(screen_offset - sz * 0.5, sz);
+                        canvas.stroke_rect(bounds, 0.0, 2.0 / view_zoom, color);
+                    }
+                });
+
+                // Only draw selection outline and name badge for the selected entity so sprites
+                // stay crisp and free of overlapping wireframe boxes / label spam.
+                if is_selected && screen_rect.intersects(area) {
+                    if image.is_some() {
+                        canvas.stroke_rect(screen_rect, 0.0, 1.5, t.accent);
+                    }
+                    label(
+                        canvas,
+                        ctx.font,
+                        &node.name,
+                        screen_rect.x + 2.0,
+                        screen_rect.y - 17.0,
+                        t.accent,
+                    );
+                }
+            }
+
+            if self.gizmos
+                && !eject
+                && let Some(id) = selected.filter(|id| *id < doc.entities.len())
+            {
+                let entity = &scene.entities[id];
+                let local = self.local_rect(entity);
+                let rect = Self::screen_bounds(area, local, worlds[id], view_pan, view_zoom);
+                gizmos::paint(
+                    canvas,
+                    t,
+                    self.tool,
+                    Self::to_screen_with(area, worlds[id].translation, view_pan, view_zoom),
+                    rect,
+                );
+            }
+            let screen = |world: Vec2| Self::to_screen_with(area, world, view_pan, view_zoom);
+            if let Some(trails) = overlay.trails {
+                let ghost_ink = Trails::ghost_ink();
+                trails.ghost.paint(canvas, screen, 2.0, ghost_ink);
+                trails
+                    .live
+                    .paint(canvas, screen, 2.0, t.accent.with_alpha(0.85));
+                // Faint figures of the followed sprite at every few poses.
+                if let Some(id) = overlay.followed.filter(|id| *id < scene.entities.len())
+                    && let Some(image) = scene.entities[id]
+                        .look
+                        .asset_path
+                        .as_deref()
+                        .and_then(|path| self.image(path))
+                {
+                    let resolved = &scene.entities[id].look;
+                    let srect = y_up_to_screen_rect(self.local_rect(&scene.entities[id]));
+                    let (wscale, _, _) = worlds[id].to_scale_angle_translation();
+                    let flip = Vec2::new(
+                        if resolved.flip_x { -1.0 } else { 1.0 },
+                        if resolved.flip_y { -1.0 } else { 1.0 },
+                    );
+                    let source = resolved
+                        .cell
+                        .filter(|cell| cell.cmpgt(Vec2::ZERO).all())
+                        .map_or(image.size(), |cell| cell.min(image.size()));
+                    for (trail, tint) in [
+                        (&trails.ghost, ghost_ink.with_alpha(0.22)),
+                        (&trails.live, resolved.tint.with_alpha(0.28)),
+                    ] {
+                        for index in (0..trail.len()).step_by(KEYFRAME) {
+                            let Some(pose) = trail.pose(index) else {
+                                continue;
+                            };
+                            let affine = Affine2::from_scale_angle_translation(
+                                wscale * flip * view_zoom,
+                                -pose.rotation,
+                                screen(pose.position),
+                            );
+                            canvas.transformed(affine, |canvas| {
+                                let source = Rect::from_min_size(Vec2::ZERO, source);
+                                canvas.sprite(&image, source, srect, tint);
+                            });
+                        }
+                    }
+                }
+            }
+            for (arc, ink) in [
+                (overlay.arc_before, t.readable_muted().with_alpha(0.35)),
+                (overlay.arc, t.warning()),
+            ] {
+                let Some(arc) = arc else {
+                    continue;
+                };
+                // Dashed, so that it is not mistaken for a path that was run.
+                for pair in arc.windows(2).step_by(2) {
+                    canvas.line(screen(pair[0]), screen(pair[1]), 2.0, ink);
+                }
+                canvas.circle(screen(arc[ARC - 1]), 3.0, ink);
+            }
+            if let Some((ghost, at)) = overlay.drag {
+                self.paint_ghost(canvas, ghost, screen(at), view_zoom);
+                canvas.stroke_circle(screen(at), 4.0, 1.5, t.accent);
+            }
+            if let Some(x) = self.guides[0] {
+                let x = Self::to_screen_with(area, Vec2::new(x, 0.0), view_pan, view_zoom).x;
+                canvas.line(
+                    Vec2::new(x, area.y),
+                    Vec2::new(x, area.bottom()),
+                    1.0,
+                    t.accent,
+                );
+            }
+            if let Some(y) = self.guides[1] {
+                let y = Self::to_screen_with(area, Vec2::new(0.0, y), view_pan, view_zoom).y;
+                canvas.line(
+                    Vec2::new(area.x, y),
+                    Vec2::new(area.right(), y),
+                    1.0,
+                    t.accent,
+                );
+            }
+        });
+    }
+}

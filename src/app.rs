@@ -1,0 +1,3583 @@
+//! Primary Hex IDE shell (`HexApp`) integrating all real feature widgets onto
+//! Horizon's 2D engine, `horizon-ui`, and `DockWorkbenchHost`.
+
+pub mod agentic;
+mod ai_edit;
+pub mod args;
+mod chrome;
+pub mod commands;
+pub mod panels;
+
+mod dawn_extras;
+mod designer;
+mod documents;
+mod dusk_mode;
+mod engine_mode;
+mod extensions;
+mod farewell;
+mod guidance;
+mod hex_link;
+mod hidl_build;
+mod hidl_project;
+mod intelligence;
+mod lightness;
+mod windows;
+mod multibuffer;
+mod navigation;
+mod notebooks;
+mod outline;
+mod preferences;
+mod previews;
+mod readiness;
+mod reveal;
+mod session;
+mod shell;
+pub mod single_instance;
+mod subwindows;
+mod terminal;
+mod testing;
+mod tools;
+mod vcs;
+mod vscode_import;
+mod workspace;
+
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use horizon::desktop::DesktopCommandQueue;
+use horizon::layout::{Fill, Style};
+use horizon::prelude::*;
+use horizon::ui::choices::{TabItem, TabStrip};
+use horizon::ui::controls::Button;
+use horizon::ui::editor::CodeEditor;
+use horizon::ui::file_browser::FileDialogRequest;
+use horizon::ui::lists::TabStripView;
+use horizon::ui::panels::{Panel, StatusBar, TitleBar, window_action};
+use horizon::ui::platform::{ConfirmAlertRequest, PlatformAppearance, PlatformDialogs};
+use horizon::ui::{Action, Ui, WidgetId};
+use horizon_graphics::Font;
+use horizon_input::{InputState, Modifiers};
+use horizon_text::TextPosition;
+use web_time::Instant;
+
+use crate::bridge::{
+    ActionQueue, AppAction, AppSnapshot, BottomTab, CommandDescriptor, DiagnosticItem,
+    DocumentLocation, SidebarView, StatusInfo,
+};
+use crate::dock::{ActionOrigin, BOTTOM_ID, Dock, DockWorkbenchHost, RoutedAction, SIDEBAR_ID};
+use crate::editor::{
+    ClosePromptChoice, Editor, EditorTab, OpenOutcome, PendingClosePrompt, SaveOutcome, TabId,
+};
+use crate::extensions::Extensions;
+use crate::search::{FindBar, SearchPanel};
+use crate::settings::{Keybindings, RecentFiles, Settings, SettingsPanel};
+use crate::terminal::Terminal;
+use crate::theme::{Theme as HexTheme, WelcomeView};
+use crate::tools::output::{OutputChannelId, OutputStream};
+use crate::tools::{DebugPanel, OutputPanel, ProblemsPanel, Tools};
+use crate::vcs::{SourceControl, SourceControlView};
+use crate::workspace::{ExplorerPanel, Workspace};
+
+pub use args::LaunchOptions;
+
+const TITLE_BAR_H: f32 = horizon_ui::theme::ThemeMetrics::TOP_BAR_H;
+#[allow(dead_code)]
+const MENU_BAR_H: f32 = 28.0;
+const STATUS_BAR_H: f32 = horizon_ui::theme::ThemeMetrics::STATUS_BAR_H;
+const ACTIVITY_BAR_W: f32 = horizon_ui::theme::ThemeMetrics::RAIL_W;
+/// Rail buttons: 40x40 tiles (`radius 10`), 6px in from the 52px rail's sides, 4 apart, 8 below
+/// the 44px top bar and 10 above the 26px status bar (the settings gear sits at the bottom).
+const RAIL_BTN: f32 = 40.0;
+const RAIL_SIDE: f32 = 6.0;
+const RAIL_GAP: f32 = 4.0;
+const RAIL_TOP_PAD: f32 = 8.0;
+const RAIL_BOTTOM_PAD: f32 = 10.0;
+const TAB_STRIP_H: f32 = 36.0;
+
+/// How many characters are selected. Counting them copies the selected text, so it is done once for
+/// each selection and not once a frame.
+#[derive(Clone, Copy)]
+struct SelectedChars {
+    tab: TabId,
+    version: u64,
+    selection: horizon_text::TextSelection,
+    count: usize,
+}
+
+impl SelectedChars {
+    /// The count for what is selected in `editor`, taken from `known` when that is still about the
+    /// same selection of the same text. `None` with nothing selected.
+    fn of(known: Option<Self>, tab: TabId, editor: &CodeEditor) -> Option<Self> {
+        let doc = editor.document();
+        if !doc.has_selection() {
+            return None;
+        }
+        let (version, selection) = (doc.version(), doc.selection());
+        known
+            .filter(|k| k.tab == tab && k.version == version && k.selection == selection)
+            .or_else(|| {
+                Some(Self {
+                    tab,
+                    version,
+                    selection,
+                    count: doc.selected_text().chars().count(),
+                })
+            })
+    }
+}
+
+struct StatusSlots {
+    workspace: usize,
+    branch: usize,
+    message: usize,
+    cursor: usize,
+    language: usize,
+    encoding: usize,
+    diagnostics: usize,
+}
+
+/// Interactive Hex IDE application scene coordinating all workbench modules.
+pub struct HexApp {
+    ui: Ui,
+    options: LaunchOptions,
+    started_at: Instant,
+    commands: Vec<CommandDescriptor>,
+    queue: ActionQueue,
+
+    // Integrated feature controllers
+    theme: HexTheme,
+    settings: Rc<RefCell<Settings>>,
+    keybindings: Rc<RefCell<Keybindings>>,
+    modules: crate::modules::ModuleRegistry,
+    module_install_rxs: Vec<std::sync::mpsc::Receiver<crate::modules::InstallEvent>>,
+    module_last_enabled: [bool; crate::modules::ModuleId::ALL.len()],
+    recent_files: RecentFiles,
+    editor: Editor,
+    mounted_tab: Option<TabId>,
+    gutter_tab: Option<TabId>,
+    find_bar: FindBar,
+    dock: Dock,
+    welcome: WelcomeView,
+    vcs: Rc<RefCell<SourceControl>>,
+    tools: Tools,
+    extensions: Extensions,
+
+    // Host-side state owned by the per-feature app submodules (all cheap, inert defaults)
+    session_state: session::SessionState,
+    extensions_state: extensions::ExtensionsState,
+    vcs_state: vcs::VcsState,
+    tools_state: tools::ToolsState,
+    workspace_state: workspace::WorkspaceState,
+    shell_state: shell::ShellState,
+    documents_state: documents::DocumentsState,
+    navigation_state: navigation::NavigationState,
+    preferences_state: preferences::PreferencesState,
+    intelligence_state: intelligence::IntelligenceState,
+    previews_state: previews::PreviewsState,
+    designer_state: designer::DesignerState,
+    terminal_state: terminal::TerminalState,
+    outline_state: outline::OutlineState,
+    dawn_state: dawn_extras::DawnState,
+    testing_state: testing::TestingState,
+    dusk_mode_state: dusk_mode::DuskModeState,
+    engine_state: engine_mode::EngineState,
+    agentic_state: agentic::AgenticState,
+    hex_link_state: hex_link::HexLinkState,
+    hidl_build_state: hidl_build::HidlBuildState,
+    hidl_project_state: hidl_project::HidlProjectState,
+    ai_edit_state: ai_edit::AiEditState,
+    multibuffer_state: multibuffer::MultibufferState,
+    notebooks_state: notebooks::NotebooksState,
+    subwindows_state: subwindows::SubwindowsState,
+    /// The order of the open floating windows.
+    windows: horizon_ui::WindowStack,
+    single_instance: Option<single_instance::SingleInstance>,
+    single_instance_started: bool,
+    /// Whether the bottom pane's tab strip row is away (Dusk) and its panels sit at the top.
+    bottom_tabs_hidden: bool,
+    bottom_mounted: bool,
+    dawn_core_mounted: bool,
+    extensions_started: bool,
+    deferred_startup_done: bool,
+    /// The restored workspace and documents still have to be told to the tools.
+    restored_tools_pending: bool,
+    startup_frames: u8,
+
+    // Top-level chrome & workbench host
+    title_bar: Option<WidgetId>,
+    menu_bar: Option<WidgetId>,
+    activity_panel: Option<WidgetId>,
+    activity_buttons: Vec<(SidebarView, WidgetId)>,
+    /// Every rail button but the gear, top to bottom.
+    activity_rows: Vec<WidgetId>,
+    /// Rail buttons with no sidebar view in this build yet, by `ActivityEntry::id`.
+    activity_extra: Vec<(&'static str, WidgetId)>,
+    workbench_host: Option<WidgetId>,
+    dock_animations_ready: bool,
+    status_bar: Option<WidgetId>,
+    status_slots: StatusSlots,
+    /// `Some` while a navigation picker or the command palette is open (refreshed each frame
+    /// in `update`); `documents.rs` and `terminal.rs` read it to keep keys out of the editor.
+    palette: Option<()>,
+
+    // Widgets mounted inside DockWorkbenchHost pane UIs
+    explorer_panel: Option<WidgetId>,
+    search_panel: Option<WidgetId>,
+    vcs_panel: Option<WidgetId>,
+    debug_panel: Option<WidgetId>,
+    settings_panel: Option<WidgetId>,
+    editor_slot: Option<WidgetId>,
+    bottom_tabs: Option<WidgetId>,
+    bottom_collapse: Option<WidgetId>,
+    terminal_panel: Option<WidgetId>,
+    problems_panel: Option<WidgetId>,
+    output_panel: Option<WidgetId>,
+
+    // Workbench state
+    sidebar_view: SidebarView,
+    sidebar_visible: bool,
+    bottom_tab: BottomTab,
+    bottom_visible: bool,
+    terminal_problems: Vec<DiagnosticItem>,
+    status: StatusInfo,
+
+    // Layout / dirty tracking
+    last_viewport: Vec2,
+    layout_dirty: bool,
+    tabs_dirty: bool,
+    diagnostics_dirty: bool,
+    should_quit: bool,
+    window_focused: bool,
+    /// Last light/dark answer of the operating system (`None` until first polled) and the time
+    /// since it was asked; a change re-resolves a theme that follows the system.
+    system_dark: Option<Option<bool>>,
+    appearance_poll: f32,
+    /// Seconds since the open files were last compared with the disk.
+    external_poll: f32,
+    shown_status: [String; 7],
+    /// Scalar cache for `sync_status_bar` to avoid per-frame `format!`/clone churn on steady frames.
+    status_cache: Option<(Option<TabId>, usize, usize, usize, usize, usize, u32, bool)>,
+    /// The characters in the selection of the mounted editor, and the selection they were counted for.
+    selected_chars: Option<SelectedChars>,
+    /// What is still ending while Hex closes; waited for when the app is dropped.
+    farewell: farewell::Farewell,
+    ui_font: Font,
+
+    /// Window chrome the C# Hex 3 top bar, rail, panel strip, toast and work indicator keep.
+    chrome: chrome::ChromeState,
+    /// The readiness line, tools that appear on first use, the lightness card and explanations.
+    guidance: guidance::GuidanceState,
+}
+
+impl HexApp {
+    pub fn new(options: LaunchOptions) -> Self {
+        use crate::modules::{ModuleId, ModuleRegistry};
+        let mut modules = ModuleRegistry::new();
+        modules.apply_cli_overrides(&options.module_overrides);
+        let raw_args: Vec<String> = std::env::args().skip(1).collect();
+        modules.apply_raw_args(&raw_args);
+        let module_last_enabled = std::array::from_fn(|i| modules.is_enabled(ModuleId::ALL[i]));
+
+        // Hex 3 starts with the explorer closed and the welcome page filling the canvas; a folder
+        // named on the command line opens it (a restored session can still say otherwise).
+        let sidebar_initial = options.folder.is_some();
+        let tools = Tools::default();
+        let mut all_commands = commands::catalog();
+        all_commands.extend(tools.commands());
+        all_commands.extend(host_commands());
+        all_commands.extend(commands::dawn_catalog());
+        all_commands.extend(HexApp::testing_commands());
+        if modules.is_enabled(ModuleId::Dusk) {
+            all_commands.extend(HexApp::dusk_commands());
+        }
+        if modules.is_enabled(ModuleId::Engine) {
+            all_commands.extend(HexApp::engine_commands());
+        }
+        all_commands.extend(HexApp::vscode_import_commands());
+        all_commands.extend(HexApp::documents_commands());
+        if modules.is_enabled(ModuleId::Photos) {
+            all_commands.extend(HexApp::previews_commands());
+        }
+        if modules.is_enabled(ModuleId::Designer) {
+            all_commands.extend(HexApp::designer_commands());
+        }
+        if modules.is_enabled(ModuleId::Agentic) {
+            all_commands.extend(agentic::agentic_commands());
+        }
+        if modules.is_enabled(ModuleId::Link) {
+            all_commands.extend(hex_link::hex_link_commands());
+        }
+        if modules.is_enabled(ModuleId::Hidl) {
+            all_commands.extend(hidl_build::hidl_build_commands());
+            all_commands.extend(HexApp::hidl_project_commands());
+        }
+        if modules.is_enabled(ModuleId::LocalAi) {
+            all_commands.extend(ai_edit::ai_edit_commands());
+        }
+        all_commands.extend(HexApp::multibuffer_commands());
+        if modules.is_enabled(ModuleId::Notebooks) {
+            all_commands.extend(HexApp::notebooks_commands());
+        }
+
+        Self {
+            ui: Ui::new(),
+            options,
+            started_at: Instant::now(),
+            commands: all_commands,
+            queue: ActionQueue::new(),
+
+            theme: HexTheme::default(),
+            settings: Rc::new(RefCell::new(Settings::default())),
+            keybindings: Rc::new(RefCell::new(Keybindings::default())),
+            modules,
+            module_install_rxs: Vec::new(),
+            module_last_enabled,
+            recent_files: RecentFiles::new(),
+            editor: Editor::default(),
+            mounted_tab: None,
+            gutter_tab: None,
+            find_bar: FindBar::new(),
+            dock: Dock::new(),
+            welcome: WelcomeView::new(),
+            vcs: Rc::new(RefCell::new(SourceControl::new())),
+            tools,
+            extensions: Extensions::default(),
+
+            session_state: session::SessionState::default(),
+            extensions_state: extensions::ExtensionsState::default(),
+            vcs_state: vcs::VcsState::default(),
+            tools_state: tools::ToolsState::default(),
+            workspace_state: workspace::WorkspaceState::default(),
+            shell_state: shell::ShellState::default(),
+            documents_state: documents::DocumentsState::default(),
+            navigation_state: navigation::NavigationState::default(),
+            preferences_state: preferences::PreferencesState::default(),
+            intelligence_state: intelligence::IntelligenceState::default(),
+            previews_state: previews::PreviewsState::default(),
+            designer_state: designer::DesignerState::default(),
+            terminal_state: terminal::TerminalState::default(),
+            outline_state: outline::OutlineState::default(),
+            dawn_state: dawn_extras::DawnState::default(),
+            testing_state: testing::TestingState::default(),
+            dusk_mode_state: dusk_mode::DuskModeState::default(),
+            engine_state: engine_mode::EngineState::default(),
+            agentic_state: Default::default(),
+            hex_link_state: Default::default(),
+            hidl_build_state: Default::default(),
+            hidl_project_state: Default::default(),
+            ai_edit_state: Default::default(),
+            multibuffer_state: Default::default(),
+            notebooks_state: Default::default(),
+            subwindows_state: Default::default(),
+            windows: Default::default(),
+            single_instance: None,
+            single_instance_started: false,
+            bottom_tabs_hidden: false,
+            bottom_mounted: false,
+            dawn_core_mounted: false,
+            extensions_started: false,
+            deferred_startup_done: false,
+            restored_tools_pending: false,
+            startup_frames: 0,
+
+            title_bar: None,
+            menu_bar: None,
+            activity_panel: None,
+            activity_buttons: Vec::new(),
+            activity_rows: Vec::new(),
+            activity_extra: Vec::new(),
+            workbench_host: None,
+            dock_animations_ready: false,
+            status_bar: None,
+            status_slots: StatusSlots {
+                workspace: 0,
+                branch: 1,
+                message: 2,
+                cursor: 3,
+                language: 4,
+                encoding: 5,
+                diagnostics: 6,
+            },
+            palette: None,
+
+            explorer_panel: None,
+            search_panel: None,
+            vcs_panel: None,
+            debug_panel: None,
+            settings_panel: None,
+            editor_slot: None,
+            bottom_tabs: None,
+            bottom_collapse: None,
+            terminal_panel: None,
+            problems_panel: None,
+            output_panel: None,
+
+            sidebar_view: SidebarView::Explorer,
+            sidebar_visible: sidebar_initial,
+            bottom_tab: BottomTab::Terminal,
+            bottom_visible: false,
+            terminal_problems: Vec::new(),
+            status: StatusInfo::default(),
+
+            last_viewport: Vec2::ZERO,
+            layout_dirty: true,
+            tabs_dirty: true,
+            diagnostics_dirty: false,
+            should_quit: false,
+            window_focused: true,
+            system_dark: None,
+            appearance_poll: 0.0,
+            external_poll: 1.5,
+            shown_status: std::array::from_fn(|_| String::new()),
+            status_cache: None,
+            selected_chars: None,
+            farewell: farewell::Farewell::default(),
+            ui_font: Font::inter(),
+
+            chrome: chrome::ChromeState::default(),
+            guidance: guidance::GuidanceState::default(),
+        }
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.started_at.elapsed().as_millis() as u64
+    }
+
+    fn with_sidebar_ui<R>(&mut self, f: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+        let wb_id = self.workbench_host?;
+        let wb = self.ui.get_mut::<DockWorkbenchHost>(wb_id)?;
+        let mut pane_ui = wb.dock_host.ensure_pane_ui(SIDEBAR_ID);
+        Some(f(&mut pane_ui))
+    }
+
+    fn with_bottom_ui<R>(&mut self, f: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+        let wb_id = self.workbench_host?;
+        let wb = self.ui.get_mut::<DockWorkbenchHost>(wb_id)?;
+        let mut pane_ui = wb.dock_host.ensure_pane_ui(BOTTOM_ID);
+        Some(f(&mut pane_ui))
+    }
+
+    fn with_center_ui<R>(&mut self, f: impl FnOnce(&mut Ui) -> R) -> Option<R> {
+        let wb_id = self.workbench_host?;
+        let wb = self.ui.get_mut::<DockWorkbenchHost>(wb_id)?;
+        let center_ui = wb.ensure_center_ui();
+        Some(f(center_ui))
+    }
+
+    /// [`Self::with_center_ui`] for looking only, which leaves the layout alone.
+    fn read_center_ui<R>(&self, f: impl FnOnce(&Ui) -> R) -> Option<R> {
+        self.ui
+            .get::<DockWorkbenchHost>(self.workbench_host?)?
+            .read_center_ui(f)
+    }
+
+    /// Runs `f` on the active tab and the widget with its text, which is in the editor slot while
+    /// the tab is mounted. The widgets only change places when some other tab is mounted; mount
+    /// the editor again after that.
+    fn read_active_editor<R>(&mut self, f: impl FnOnce(&EditorTab, &CodeEditor) -> R) -> Option<R> {
+        let actions = self.editor.take_actions();
+        self.queue.extend(actions);
+        let id = self.editor.active_tab()?.id();
+        if self.mounted_tab == Some(id) {
+            let slot_id = self.editor_slot?;
+            let tab = self.editor.active_tab()?;
+            return self
+                .read_center_ui(|ui| ui.get::<CodeEditor>(slot_id).map(|widget| f(tab, widget)))
+                .flatten();
+        }
+        self.unmount_active_editor();
+        let tab = self.editor.active_tab()?;
+        Some(f(tab, tab.editor()))
+    }
+
+    fn read_workspace_folders<R>(&self, f: impl FnOnce(&[PathBuf]) -> R) -> Option<R> {
+        let wb = self.ui.get::<DockWorkbenchHost>(self.workbench_host?)?;
+        let pane_ui = wb.dock_host.ensure_pane_ui(SIDEBAR_ID);
+        let panel = pane_ui.get::<ExplorerPanel>(self.explorer_panel?)?;
+        Some(f(panel.workspace().folders()))
+    }
+
+    fn workspace_folders(&self) -> Vec<PathBuf> {
+        self.read_workspace_folders(<[PathBuf]>::to_vec)
+            .unwrap_or_default()
+    }
+
+    fn primary_root(&self) -> Option<PathBuf> {
+        self.read_workspace_folders(|folders| folders.first().cloned())
+            .flatten()
+    }
+
+    /// Read-only snapshot of current workbench state for external modules.
+    pub fn snapshot(&self) -> AppSnapshot {
+        AppSnapshot {
+            workspace_root: self.primary_root(),
+            active_file: self.editor.active_path().map(Path::to_path_buf),
+            open_files: self.editor.open_paths(),
+            sidebar_view: self.sidebar_view,
+            sidebar_visible: self.sidebar_visible,
+            bottom_tab: self.bottom_tab,
+            bottom_visible: self.bottom_visible,
+            code_zoom: self.editor.zoom(),
+        }
+    }
+
+    /// The debugger behind F5: its session, call stack, scopes, console and breakpoints.
+    pub fn debug_manager(&self) -> &crate::tools::debug::DebugManager {
+        &self.tools.debug
+    }
+
+    /// [`Self::debug_manager`] for hosts that select frames or ask for more variables.
+    pub fn debug_manager_mut(&mut self) -> &mut crate::tools::debug::DebugManager {
+        &mut self.tools.debug
+    }
+
+    /// The text of the document in front, unsaved edits included. `None` when no document is open.
+    pub fn buffer_text(&mut self) -> Option<String> {
+        self.read_active_editor(|_, widget| widget.document().text())
+    }
+
+    /// Replaces a zero-based line of the document in front, as one undoable edit that the
+    /// language server and the debugger hear about like typing. `false` when no document is
+    /// open, the line does not exist or the text did not change. Works without a window.
+    pub fn replace_buffer_line(&mut self, line: usize, text: &str) -> bool {
+        let changed = self.with_editor(|ed| {
+            let Some(tab) = ed.active_tab_mut().filter(|tab| !tab.is_diff()) else {
+                return false;
+            };
+            let Some(length) = tab.document().lines().get(line).map(String::len) else {
+                return false;
+            };
+            tab.editor_mut().replace_range(
+                TextPosition::new(line, 0),
+                TextPosition::new(line, length),
+                text,
+            )
+        });
+        if changed {
+            self.tabs_dirty = true;
+            if let Some((path, lines)) = self.documents_edit_snapshot() {
+                self.tools_on_document_edited(&path, lines);
+            }
+        }
+        self.mount_active_editor();
+        self.ui.request_redraw();
+        changed
+    }
+
+    /// What the status bar says right now.
+    pub fn status_info(&self) -> &StatusInfo {
+        &self.status
+    }
+
+    /// Enqueue an action to be processed by the app host.
+    pub fn enqueue(&mut self, action: AppAction) {
+        self.queue.push(action);
+    }
+
+    /// Append a line to the Output panel channel and sync the widget.
+    pub fn log_output(&mut self, line: impl Into<String>) {
+        let text = line.into();
+        self.tools
+            .output
+            .append_line(OutputChannelId::Tasks, text, OutputStream::Stdout, false);
+        // `tools_poll` brings the panel up to date once a frame, however many lines came.
+        self.tools_state.output_panel_dirty = true;
+        self.ui.request_redraw();
+    }
+
+    /// Set the status bar message and mirror it to the Output log.
+    pub fn set_status(&mut self, text: impl Into<String>, is_error: bool) {
+        let msg = text.into();
+        self.status.message = msg.clone();
+        self.status.message_is_error = is_error;
+        if !msg.is_empty() {
+            self.log_output(msg);
+        }
+    }
+
+    /// Recompute combined diagnostics from `Tools` and `Terminal` and push to `Editor` + `ProblemsPanel`.
+    fn sync_diagnostics(&mut self) {
+        let mut combined = crate::tools::output::merge_owned_diagnostics(
+            self.tools.all_diagnostics(),
+            &self.terminal_problems,
+        );
+        combined.extend(self.extension_diagnostics());
+        let combined: Arc<[DiagnosticItem]> = combined.into();
+        self.with_editor(|ed| ed.set_shared_diagnostics(std::sync::Arc::clone(&combined)));
+        (self.status.errors, self.status.warnings) =
+            crate::tools::output::count_diagnostics(&combined);
+        let problems_id = self.problems_panel;
+        let (explanations, raw_first) = self.guidance_set_problems(Arc::clone(&combined));
+        self.with_bottom_ui(|pane_ui| {
+            if let Some(panel) = problems_id.and_then(|id| pane_ui.get_mut::<ProblemsPanel>(id)) {
+                panel.set_diagnostics(combined);
+                panel.set_explanations(explanations, raw_first);
+            }
+        });
+        self.diagnostics_dirty = false;
+        self.ui.request_redraw();
+    }
+
+    fn unmount_active_editor(&mut self) {
+        // Diff viewer / second split pane first: they must be handed back even when no primary
+        // editor is mounted.
+        self.documents_unmount();
+        let (Some(tab_id), Some(slot_id)) = (self.mounted_tab.take(), self.editor_slot) else {
+            return;
+        };
+        if let Some(wb_id) = self.workbench_host {
+            if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) {
+                let center_ui = wb.ensure_center_ui();
+                if let Some(slot) = center_ui.get_mut::<CodeEditor>(slot_id) {
+                    self.editor.swap_tab_widget(tab_id, slot);
+                }
+            }
+        }
+    }
+
+    /// Mounts the active tab's widget in the editor slot, then whatever the tab needs beside it
+    /// (diff viewer, second split pane).
+    fn mount_active_editor(&mut self) {
+        self.mount_primary_editor();
+        self.documents_mount();
+    }
+
+    fn mount_primary_editor(&mut self) {
+        let wanted = self.editor.active_tab().map(|t| t.id());
+        if self.mounted_tab == wanted {
+            return;
+        }
+        self.unmount_active_editor();
+        let (Some(tab_id), Some(slot_id)) = (wanted, self.editor_slot) else {
+            return;
+        };
+        if let Some(wb_id) = self.workbench_host {
+            if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) {
+                let center_ui = wb.ensure_center_ui();
+                if let Some(slot) = center_ui.get_mut::<CodeEditor>(slot_id) {
+                    if self.editor.swap_tab_widget(tab_id, slot) {
+                        slot.set_wrap_width_hint(None);
+                        self.mounted_tab = Some(tab_id);
+                        // A different tab's widget is now in the slot: its breakpoint marks and
+                        // debug execution line must be re-synced by the tools host.
+                        if self.gutter_tab != Some(tab_id) {
+                            self.gutter_tab = Some(tab_id);
+                            self.tools_state.last_gutter_path = None;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn with_editor<R>(&mut self, f: impl FnOnce(&mut Editor) -> R) -> R {
+        self.unmount_active_editor();
+        let result = f(&mut self.editor);
+        let actions = self.editor.take_actions();
+        self.queue.extend(actions);
+        result
+    }
+
+    fn with_editor_and_find<R>(&mut self, f: impl FnOnce(&mut Editor, &mut FindBar) -> R) -> R {
+        self.unmount_active_editor();
+        let result = f(&mut self.editor, &mut self.find_bar);
+        let actions = self.editor.take_actions();
+        self.queue.extend(actions);
+        result
+    }
+
+    fn focus_editor_slot(&mut self) {
+        // Showing a document always leaves the merge editor (draft kept), the extensions
+        // manager and a contributed view.
+        if self.vcs_merge_visible() {
+            self.vcs_hide_merge();
+            self.sync_editor_visibility();
+        }
+        if self.extensions_is_open() {
+            self.close_extensions_manager();
+        }
+        if self.extensions_state.active_view_widget.is_some() {
+            self.close_extension_view();
+        }
+        // A diff tab keeps the keyboard in its viewer rather than the (hidden) editor slot.
+        let slot_id = self
+            .documents_focus_target()
+            .or(self.previews_focus_target())
+            .or(self.designer_focus_target())
+            .or(self.editor_slot);
+        self.with_center_ui(|center_ui| {
+            center_ui.set_keyboard_focus(slot_id);
+        });
+        if let Some(wb_id) = self.workbench_host {
+            // The bottom panel gives the keyboard up, else a terminal or problem list that has it
+            // would keep it. A click in the sidebar opens a file and leaves the keyboard there.
+            if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
+                && wb.keyboard_pane().as_deref() == Some(BOTTOM_ID)
+            {
+                wb.focus_center();
+            }
+            self.ui.set_keyboard_focus(Some(wb_id));
+        }
+    }
+
+    fn active_location(&mut self) -> Option<DocumentLocation> {
+        self.with_editor(|ed| {
+            let tab = ed.active_tab()?;
+            let path = tab.path()?.to_path_buf();
+            let pos = tab.caret();
+            Some(DocumentLocation {
+                path,
+                line: pos.line,
+                column: pos.column,
+            })
+        })
+    }
+
+    pub(super) fn module_enabled(&self, id: crate::modules::ModuleId) -> bool {
+        self.modules.is_enabled(id)
+    }
+
+    pub(super) fn module_install_binary(&mut self, id: crate::modules::ModuleId) {
+        if matches!(
+            self.modules.install_state(id),
+            crate::modules::ModuleInstallState::Downloading
+        ) {
+            return;
+        }
+        self.modules
+            .set_install_state(id, crate::modules::ModuleInstallState::Downloading);
+        let rx = crate::modules::spawn_github_install(id);
+        self.module_install_rxs.push(rx);
+        self.set_status(
+            format!(
+                "Downloading {} module from {}...",
+                id.title(),
+                id.github_repo()
+            ),
+            false,
+        );
+    }
+
+    pub(super) fn module_uninstall(&mut self, id: crate::modules::ModuleId) {
+        match crate::modules::uninstall_module(id) {
+            Ok(true) => {
+                self.modules
+                    .set_install_state(id, crate::modules::ModuleInstallState::NotInstalled);
+                self.set_status(format!("Removed downloaded {} module.", id.title()), false);
+            }
+            Ok(false) => {
+                self.set_status(
+                    format!("{} module has no downloaded copy to remove.", id.title()),
+                    false,
+                );
+            }
+            Err(err) => {
+                self.set_status(format!("Failed to uninstall {}: {err}", id.title()), true);
+            }
+        }
+        if let Some(pid) = self.subwindows_settings_widget()
+            && let Some(panel) = self.ui.get_mut::<SettingsPanel>(pid)
+        {
+            panel.refresh_modules();
+        }
+    }
+
+    fn sync_modules_from_settings(&mut self) {
+        use crate::modules::{ModuleId, ModuleInstallState};
+        self.modules
+            .sync_from_settings(|id| self.settings.borrow().module_enabled(id));
+        let mut changed = false;
+        let mut to_install = Vec::new();
+        for id in ModuleId::ALL {
+            let idx = id.index();
+            let now = self.modules.is_enabled(id);
+            if now != self.module_last_enabled[idx] {
+                self.module_last_enabled[idx] = now;
+                changed = true;
+                if self.modules.is_discovered()
+                    && now
+                    && id.binary_name().is_some()
+                    && matches!(
+                        self.modules.install_state(id),
+                        ModuleInstallState::NotInstalled
+                    )
+                {
+                    to_install.push(id);
+                }
+            }
+        }
+        if changed {
+            self.shell_sync_mode_pills();
+            self.layout_dirty = true;
+        }
+        for id in to_install {
+            self.module_install_binary(id);
+        }
+        let requests = self
+            .subwindows_settings_widget()
+            .and_then(|pid| self.ui.get_mut::<SettingsPanel>(pid))
+            .map(SettingsPanel::take_module_requests)
+            .unwrap_or_default();
+        for (id, install) in requests {
+            if install {
+                self.module_install_binary(id);
+            } else {
+                self.module_uninstall(id);
+            }
+        }
+    }
+
+    fn poll_module_installs(&mut self) {
+        if self.module_install_rxs.is_empty() {
+            return;
+        }
+        let mut events = Vec::new();
+        self.module_install_rxs.retain(|rx| match rx.try_recv() {
+            Ok(ev) => {
+                events.push(ev);
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+        });
+        if events.is_empty() {
+            return;
+        }
+        for ev in events {
+            match ev {
+                crate::modules::InstallEvent::Completed { id, version, path } => {
+                    self.modules.set_install_state(
+                        id,
+                        crate::modules::ModuleInstallState::Installed {
+                            version: version.clone(),
+                            path,
+                            dev_fallback: false,
+                        },
+                    );
+                    self.set_status(
+                        format!("Installed {} module ({version}).", id.title()),
+                        false,
+                    );
+                }
+                crate::modules::InstallEvent::Failed { id, message } => {
+                    self.modules.set_install_state(
+                        id,
+                        crate::modules::ModuleInstallState::Error(message.clone()),
+                    );
+                    self.set_status(format!("{} install failed: {message}", id.title()), true);
+                }
+            }
+        }
+        if let Some(pid) = self.subwindows_settings_widget()
+            && let Some(panel) = self.ui.get_mut::<SettingsPanel>(pid)
+        {
+            panel.refresh_modules();
+        }
+    }
+
+    /// Lazily mounts a single sidebar view on first open rather than building all 4 on Frame 0.
+    pub(super) fn ensure_sidebar_page_mounted(&mut self, view: SidebarView) {
+        match view {
+            SidebarView::Explorer if self.explorer_panel.is_none() => {
+                if let Some(w) = self.with_sidebar_ui(|pane_ui| {
+                    let w = pane_ui.add(ExplorerPanel::new(Workspace::default()));
+                    pane_ui.set_style(
+                        w,
+                        Style {
+                            anchor: Origin::TopLeft,
+                            pivot: Some(Origin::TopLeft),
+                            fill: Fill::Both,
+                            ..Default::default()
+                        },
+                    );
+                    w
+                }) {
+                    self.explorer_panel = Some(w);
+                }
+            }
+            SidebarView::Search if self.search_panel.is_none() => {
+                if let Some(w) = self.with_sidebar_ui(|pane_ui| {
+                    let w = pane_ui.add(SearchPanel::new());
+                    pane_ui.set_style(
+                        w,
+                        Style {
+                            anchor: Origin::TopLeft,
+                            pivot: Some(Origin::TopLeft),
+                            fill: Fill::Both,
+                            ..Default::default()
+                        },
+                    );
+                    w
+                }) {
+                    self.search_panel = Some(w);
+                }
+            }
+            SidebarView::SourceControl if self.vcs_panel.is_none() => {
+                let vcs_shared = Rc::clone(&self.vcs);
+                if let Some(w) = self.with_sidebar_ui(|pane_ui| {
+                    let w = pane_ui.add(SourceControlView::new(vcs_shared));
+                    pane_ui.set_style(
+                        w,
+                        Style {
+                            anchor: Origin::TopLeft,
+                            pivot: Some(Origin::TopLeft),
+                            fill: Fill::Both,
+                            ..Default::default()
+                        },
+                    );
+                    w
+                }) {
+                    self.vcs_panel = Some(w);
+                }
+            }
+            SidebarView::Tools if self.debug_panel.is_none() => {
+                if let Some(w) = self.with_sidebar_ui(|pane_ui| {
+                    let w = pane_ui.add(DebugPanel::new());
+                    pane_ui.set_style(
+                        w,
+                        Style {
+                            anchor: Origin::TopLeft,
+                            pivot: Some(Origin::TopLeft),
+                            fill: Fill::Both,
+                            ..Default::default()
+                        },
+                    );
+                    w
+                }) {
+                    self.debug_panel = Some(w);
+                }
+            }
+            _ => {}
+        }
+        self.outline_build();
+    }
+
+    /// Lazily mounts the bottom dock widgets (`Terminal`, `ProblemsPanel`, `OutputPanel`) on
+    /// first open (`Ctrl+J`, `Dusk`, or terminal command) instead of eagerly on Frame 0.
+    pub(super) fn ensure_bottom_mounted(&mut self) {
+        self.ensure_bottom_mounted_inner(true);
+    }
+
+    fn ensure_bottom_mounted_minimal(&mut self) {
+        self.ensure_bottom_mounted_inner(false);
+    }
+
+    fn ensure_bottom_mounted_inner(&mut self, mount_debug_widgets: bool) {
+        if self.bottom_mounted {
+            if mount_debug_widgets {
+                self.tools_mount_debug_widgets();
+            }
+            return;
+        }
+        let Some((btabs, bcollapse, term_w, prob_w, out_w)) = self.with_bottom_ui(|pane_ui| {
+            let btabs = pane_ui.add(TabStripView::from_labels(
+                BottomTab::ALL.iter().map(|t| t.label()),
+            ));
+            pane_ui.set_style(
+                btabs,
+                Style {
+                    anchor: Origin::TopLeft,
+                    pivot: Some(Origin::TopLeft),
+                    fill: Fill::Horizontal,
+                    size: vec2(0.0, TAB_STRIP_H),
+                    margin: horizon_core::Insets::new(10.0, 0.0, 36.0, 0.0),
+                    ..Default::default()
+                },
+            );
+            let collapse_btn = Button::new("")
+                .with_flat(true)
+                .with_focusable(false)
+                .with_padding(horizon_core::Insets::ZERO)
+                .with_icon_size(14.0)
+                .with_icon("chevron_down");
+            let bcollapse = pane_ui.add(collapse_btn);
+            pane_ui.set_tooltip(bcollapse, Some("Hide Panel (Ctrl+J)"));
+            pane_ui.set_z(bcollapse, 2);
+            pane_ui.set_style(
+                bcollapse,
+                Style {
+                    anchor: Origin::TopRight,
+                    pivot: Some(Origin::TopRight),
+                    position: vec2(-6.0, (TAB_STRIP_H - 24.0) * 0.5),
+                    size: vec2(24.0, 24.0),
+                    ..Default::default()
+                },
+            );
+            let term_w = pane_ui.add(Terminal::new());
+            let prob_w = pane_ui.add(ProblemsPanel::new());
+            let out_w = pane_ui.add(OutputPanel::new());
+            for w in [term_w, prob_w, out_w] {
+                pane_ui.set_style(
+                    w,
+                    Style {
+                        anchor: Origin::TopLeft,
+                        pivot: Some(Origin::TopLeft),
+                        position: vec2(0.0, TAB_STRIP_H),
+                        fill: Fill::Both,
+                        ..Default::default()
+                    },
+                );
+            }
+            (btabs, bcollapse, term_w, prob_w, out_w)
+        }) else {
+            return;
+        };
+        self.bottom_mounted = true;
+        self.bottom_tabs = Some(btabs);
+        self.bottom_collapse = Some(bcollapse);
+        self.terminal_panel = Some(term_w);
+        self.problems_panel = Some(prob_w);
+        self.output_panel = Some(out_w);
+        self.terminal_after_build();
+        if mount_debug_widgets {
+            self.tools_mount_debug_widgets();
+        }
+    }
+
+    /// Mounts the Dawn editor slot, welcome screen, and extensions host (deferred on `--face=dusk`).
+    pub(super) fn ensure_dawn_core_mounted(&mut self) {
+        if self.dawn_core_mounted {
+            if self.deferred_startup_done && !self.extensions_started {
+                self.extensions_started = true;
+                self.extensions_startup();
+            }
+            return;
+        }
+        self.dawn_core_mounted = true;
+        let mut slot_editor = CodeEditor::new("");
+        self.preferences_style_editor(&mut slot_editor);
+        if let Some(slot) = self.with_center_ui(|center_ui| {
+            let slot = center_ui.add(slot_editor);
+            center_ui.set_style(
+                slot,
+                Style {
+                    anchor: Origin::TopLeft,
+                    pivot: Some(Origin::TopLeft),
+                    fill: Fill::Both,
+                    ..Default::default()
+                },
+            );
+            slot
+        }) {
+            self.editor_slot = Some(slot);
+            if let Some(wb) = self
+                .workbench_host
+                .and_then(|id| self.ui.get_mut::<DockWorkbenchHost>(id))
+            {
+                wb.set_center_editor(slot);
+            }
+        }
+        self.welcome.mount(&mut self.ui, None, &self.theme);
+        self.welcome
+            .set_plain_mode(&mut self.ui, false, &self.theme);
+        self.welcome
+            .set_recent_files(&mut self.ui, &self.recent_files, &self.theme);
+        self.init_extensions_ui();
+        if self.deferred_startup_done && !self.extensions_started {
+            self.extensions_started = true;
+            self.extensions_startup();
+        }
+    }
+
+    fn build_ui(&mut self) {
+        // Disk discovery (`modules.discover()`) and built-in extension activation are deferred
+        // until after Frame 1 paints so Dawn and `--face=dusk` open immediately.
+        self.theme.apply_to_ui(&mut self.ui);
+        if let Some(scale) = self.options.ui_scale {
+            let display = self.ui.display_scale();
+            self.ui.set_scales(scale, display);
+        }
+
+        // Title bar (frameless desktop chrome, `44px` per `ThemeMetrics::TOP_BAR_H`)
+        let mut bar = TitleBar::new("Hex");
+        bar.height = TITLE_BAR_H;
+        let title_bar = self.ui.add(bar);
+        self.ui.set_style(
+            title_bar,
+            Style {
+                anchor: Origin::TopLeft,
+                pivot: Some(Origin::TopLeft),
+                fill: Fill::Horizontal,
+                size: vec2(0.0, TITLE_BAR_H),
+                ..Default::default()
+            },
+        );
+        self.title_bar = Some(title_bar);
+
+        // Menu bar
+        // The menu sits on the unified title bar; the shell places it (`shell_place_menu_in_title_bar`).
+        let menu_bar = self.shell_mount_menu_bar();
+        self.menu_bar = Some(menu_bar);
+
+        // Hex mark, mode pills and the panel strip of the C# Hex 3 top bar
+        self.chrome_build();
+
+        // Activity bar on `theme.canvas()` so island gutters frame the workbench seamlessly.
+        let activity_panel = self.ui.add(Panel::new().with_color(self.ui.theme.canvas()));
+        self.ui.set_style(
+            activity_panel,
+            Style {
+                anchor: Origin::TopLeft,
+                pivot: Some(Origin::TopLeft),
+                ..Default::default()
+            },
+        );
+        self.activity_panel = Some(activity_panel);
+
+        self.activity_buttons.clear();
+        self.activity_rows.clear();
+        self.activity_extra.clear();
+        self.guidance.rail.clear();
+        // The eight C# vector icons top to bottom (`theme::ACTIVITY_ENTRIES`), then the gear.
+        let rail = crate::theme::ACTIVITY_ENTRIES
+            .iter()
+            .map(|entry| (entry.view, entry.icon, entry.tooltip, entry.id))
+            .chain(std::iter::once((
+                Some(SidebarView::Settings),
+                crate::theme::ACTIVITY_SETTINGS_ICON,
+                "Settings (Ctrl+,)",
+                "settings",
+            )));
+        for (view, icon, tooltip, id) in rail {
+            // Flat centered icon-only native Horizon.UI button with a tooltip (C# activity bar).
+            let mut button = Button::new("")
+                .with_flat(true)
+                .with_focusable(false)
+                .with_padding(horizon_core::Insets::ZERO)
+                .with_icon_size(20.0)
+                .with_icon(icon);
+            button.set_animated(false);
+            let btn = self.ui.add(button);
+            self.ui.set_tooltip(btn, Some(tooltip));
+            self.ui.set_style(
+                btn,
+                Style {
+                    anchor: Origin::TopLeft,
+                    pivot: Some(Origin::TopLeft),
+                    ..Default::default()
+                },
+            );
+            match view {
+                Some(view) => self.activity_buttons.push((view, btn)),
+                None => self.activity_extra.push((id, btn)),
+            }
+            if view != Some(SidebarView::Settings) {
+                self.activity_rows.push(btn);
+            }
+            if let Some(feature) = guidance::rail_feature(id) {
+                self.guidance.rail.push((btn, feature));
+            }
+        }
+
+        // Real DockWorkbenchHost owning sidebar, bottom dock, splitters, and center editor slot
+        let wb_id = self.dock.attach_workbench_host(&mut self.ui);
+        self.ui.set_style(
+            wb_id,
+            Style {
+                anchor: Origin::TopLeft,
+                pivot: Some(Origin::TopLeft),
+                ..Default::default()
+            },
+        );
+        self.workbench_host = Some(wb_id);
+        // Deliver pane/center/tab actions exactly once, tagged with their origin Ui and widget id.
+        if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) {
+            wb.set_exclusive_routing(true);
+        }
+
+        let fast_dusk = self
+            .options
+            .face
+            .as_deref()
+            .is_some_and(|f| matches!(f.trim().to_ascii_lowercase().as_str(), "dusk" | "noon"))
+            && self.module_enabled(crate::modules::ModuleId::Dusk);
+
+        // Lazy Frame-0 mounting: only construct the active sidebar view when visible, and skip
+        // Dawn editor/sidebar/extensions entirely when launched directly into `--face=dusk`.
+        if !fast_dusk {
+            if self.sidebar_visible {
+                self.ensure_sidebar_page_mounted(self.sidebar_view);
+            }
+            if self.bottom_visible {
+                self.ensure_bottom_mounted();
+            }
+            self.ensure_dawn_core_mounted();
+        } else {
+            self.ensure_bottom_mounted_minimal();
+        }
+
+        // Status bar
+        let mut bar = StatusBar::new();
+        // C# Hex 3: the problems count leads the left cluster, then what is running and what was said.
+        let diagnostics_slot = bar.add(shell::status_problems_text(0, 0), false);
+        self.chrome_add_work_item(&mut bar);
+        let workspace_slot = bar.add("No Folder", false);
+        let branch_slot = bar.add("", false);
+        let message_slot = bar.add("", false);
+        let cursor_slot = bar.add("Ln 1, Col 1", true);
+        let language_slot = bar.add("Plain Text", true);
+        let encoding_slot = bar.add("UTF-8 · LF", true);
+        self.status_slots = StatusSlots {
+            workspace: workspace_slot,
+            branch: branch_slot,
+            message: message_slot,
+            cursor: cursor_slot,
+            language: language_slot,
+            encoding: encoding_slot,
+            diagnostics: diagnostics_slot,
+        };
+        let status_bar = self.ui.add(bar);
+        self.ui.set_style(
+            status_bar,
+            Style {
+                anchor: Origin::BottomLeft,
+                pivot: Some(Origin::BottomLeft),
+                fill: Fill::Horizontal,
+                size: vec2(0.0, STATUS_BAR_H),
+                ..Default::default()
+            },
+        );
+        self.status_bar = Some(status_bar);
+
+        // Restore the previous session (separate Rust data dir, never C# Hex's folder) and apply
+        // CLI folder/files/scale on top of it; without a data dir only the CLI is applied.
+        self.session_startup(session::rust_hex_data_dir(), None, None);
+        self.modules
+            .sync_from_settings(|id| self.settings.borrow().module_enabled(id));
+        for id in crate::modules::ModuleId::ALL {
+            self.module_last_enabled[id.index()] = self.modules.is_enabled(id);
+        }
+        self.shell_sync_mode_pills();
+        self.announce_restored_state();
+        self.load_palette_recents();
+        self.chrome_apply_launch();
+
+        // Last word on first-frame panel state: a fresh launch, or one with no workspace and no
+        // files, starts with Welcome filling the frame whatever a restore or launch step toggled.
+        if self.options.fresh
+            || (self.options.folder.is_none()
+                && self.options.files.is_empty()
+                && self.workspace_folders().is_empty()
+                && self.editor.is_empty())
+        {
+            self.sidebar_visible = false;
+            self.bottom_visible = false;
+            self.dock.set_tool_panel_visible(SIDEBAR_ID, false);
+            self.dock.set_tool_panel_visible(BOTTOM_ID, false);
+        }
+
+        self.sync_sidebar_visibility();
+        self.sync_bottom_visibility();
+        self.sync_editor_visibility();
+        self.mount_active_editor();
+        self.tabs_dirty = true;
+        self.layout_dirty = true;
+    }
+
+    fn open_folder(&mut self, folder: PathBuf) {
+        // Prompting about unsaved merge choices, the switch itself and everything that follows it
+        // (merge teardown, navigation index, welcome recents, terminal root) happen in the
+        // workspace host, once. Nothing project-supplied runs: a task only starts on command.
+        if self.workspace_open_path(folder) {
+            self.reveal_explorer_sidebar();
+        }
+    }
+
+    /// Opening a folder shows what is in it: the side bar opens on the Explorer. For opens the
+    /// user asks for, not for the ones startup restores.
+    fn reveal_explorer_sidebar(&mut self) {
+        self.dawn_leave_focus_modes();
+        self.outline_state.shown = false;
+        self.sidebar_view = SidebarView::Explorer;
+        self.sidebar_visible = true;
+        self.dock.set_tool_panel_visible(SIDEBAR_ID, true);
+        self.sync_sidebar_visibility();
+        self.layout_dirty = true;
+    }
+
+    /// Where the palette's recently used commands live: next to the session, in the Rust Hex
+    /// data folder (never C# Hex's).
+    fn palette_recents_path() -> Option<PathBuf> {
+        Some(session::rust_hex_data_dir()?.join("palette-recents.json"))
+    }
+
+    /// Restores the palette's recently used commands saved by the last run.
+    fn load_palette_recents(&mut self) {
+        let Some(path) = Self::palette_recents_path() else {
+            return;
+        };
+        if let Ok(raw) = std::fs::read_to_string(path) {
+            self.shell_restore_palette_recents(&raw);
+        }
+    }
+
+    /// Saves the palette's recently used commands; a failed write only loses the ordering.
+    fn save_palette_recents(&mut self) {
+        let Some(path) = Self::palette_recents_path() else {
+            return;
+        };
+        let json = self.shell_palette_recents_json();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(path, json);
+    }
+
+    /// Rebuilds the welcome list (files, then folders on top) from the session controller.
+    fn refresh_welcome_recents(&mut self) {
+        let mut merged = RecentFiles::new();
+        let ctl = &self.session_state.controller;
+        for p in ctl.recent_files().entries().iter().rev() {
+            merged.remember(p, None);
+        }
+        for p in ctl.recent_folders().entries().iter().rev() {
+            merged.remember(p, None);
+        }
+        self.recent_files = merged;
+        self.welcome
+            .set_recent_files(&mut self.ui, &self.recent_files, &self.theme);
+    }
+
+    /// After a session-driven startup restored tabs and the workspace directly, announce them
+    /// to the hosts that `open_folder` / `open_file_at` normally notify. The CLI-only path
+    /// (no data dir) already announced everything through those methods.
+    fn announce_restored_state(&mut self) {
+        if self.session_state.storage.is_none() {
+            return;
+        }
+        if let Some(primary) = self.primary_root() {
+            // Only where the folders are; what is in them is read by `announce_restored_tools`.
+            let extra = self.workspace_folders().into_iter().skip(1).collect();
+            self.tools.set_workspace_roots(Some(primary), extra);
+            self.terminal_sync_workspace();
+        }
+        self.restored_tools_pending = true;
+        let active = self.editor.active_path().map(Path::to_path_buf);
+        if let Some(path) = active {
+            self.vcs.borrow_mut().set_open_file(Some(path.clone()));
+            self.notify_extension_open(&path);
+        }
+        self.refresh_welcome_recents();
+    }
+
+    /// The part of [`Self::announce_restored_state`] that reads the project from the disk, looks
+    /// for the language servers and starts them. It waits until the first frame is on the screen.
+    fn announce_restored_tools(&mut self) {
+        if !std::mem::take(&mut self.restored_tools_pending) {
+            return;
+        }
+        if let Some(primary) = self.primary_root() {
+            let extra = self.workspace_folders().into_iter().skip(1).collect();
+            self.tools_on_workspace_opened(Some(primary), extra);
+        }
+        let paths: Vec<PathBuf> = self
+            .editor
+            .tabs()
+            .iter()
+            .filter(|t| !t.is_diff())
+            .filter_map(|t| t.path().map(Path::to_path_buf))
+            .collect();
+        for path in &paths {
+            self.tools_on_document_opened(path);
+        }
+    }
+
+    /// Window title stays empty on the in-window `TitleBar` across all modes and widths so it
+    /// never overlaps the Command Center or mode pills (workspace name shows inside Search pill).
+    fn sync_title(&mut self) {
+        if let Some(bar) = self
+            .title_bar
+            .and_then(|id| self.ui.get_mut::<TitleBar>(id))
+        {
+            if !bar.title.is_empty() {
+                bar.title.clear();
+            }
+            if !bar.caption.is_empty() {
+                bar.caption.clear();
+            }
+        }
+    }
+
+    fn new_untitled_file(&mut self) {
+        let name = self.with_editor(|ed| {
+            ed.new_file();
+            ed.active_tab()
+                .map(|t| t.name().to_owned())
+                .unwrap_or_else(|| "Untitled".to_owned())
+        });
+        self.sync_editor_visibility();
+        self.mount_active_editor();
+        self.focus_editor_slot();
+        self.tabs_dirty = true;
+        self.layout_dirty = true;
+        self.set_status(format!("Created {name}"), false);
+    }
+
+    fn open_file_at(&mut self, path: PathBuf, line: Option<usize>, column: Option<usize>) {
+        // Pictures open in the preview viewer, never as text.
+        if self.previews_open_picture(&path) {
+            return;
+        }
+        // A `.ipynb` opens as its cells in an ordinary tab.
+        if self.notebooks_wants(&path) {
+            self.notebooks_open(&path);
+            return;
+        }
+        let outcome = self.with_editor(|ed| ed.open_checked(&path));
+        match outcome {
+            Ok(opened @ (OpenOutcome::Opened(_) | OpenOutcome::AlreadyOpen(_))) => {
+                let newly_opened = matches!(opened, OpenOutcome::Opened(_));
+                if let Some(l) = line {
+                    self.with_editor(|ed| ed.go_to_position(l, column.unwrap_or(0)));
+                }
+                self.session_on_file_opened(&path);
+                self.refresh_welcome_recents();
+                if newly_opened {
+                    self.tools_on_document_opened(&path);
+                    self.notify_extension_open(&path);
+                }
+                self.vcs.borrow_mut().set_open_file(Some(path.clone()));
+                self.workspace_reveal_active_file();
+                self.sync_editor_visibility();
+                self.mount_active_editor();
+                self.focus_editor_slot();
+                self.tabs_dirty = true;
+                self.layout_dirty = true;
+                self.set_status(format!("Opened {}", path.display()), false);
+            }
+            Ok(OpenOutcome::BinaryPrompt { path, .. }) => {
+                let req = ConfirmAlertRequest::new(
+                    "Binary File",
+                    format!(
+                        "{} contains NUL bytes. Open as text anyway?",
+                        path.display()
+                    ),
+                );
+                if PlatformDialogs::confirm_alert(&req) {
+                    let res = self.with_editor(|ed| ed.open_binary_as_text(&path));
+                    match res {
+                        Ok(_) => {
+                            if let Some(l) = line {
+                                self.with_editor(|ed| ed.go_to_position(l, column.unwrap_or(0)));
+                            }
+                            self.session_on_file_opened(&path);
+                            self.refresh_welcome_recents();
+                            self.tools_on_document_opened(&path);
+                            self.notify_extension_open(&path);
+                            self.vcs.borrow_mut().set_open_file(Some(path.clone()));
+                            self.sync_editor_visibility();
+                            self.mount_active_editor();
+                            self.focus_editor_slot();
+                            self.tabs_dirty = true;
+                            self.layout_dirty = true;
+                            self.set_status(format!("Opened {} as text", path.display()), false);
+                        }
+                        Err(err) => {
+                            self.set_status(format!("Cannot open {}: {err}", path.display()), true);
+                        }
+                    }
+                }
+            }
+            Err(err) => {
+                self.set_status(format!("Cannot open {}: {err}", path.display()), true);
+            }
+        }
+    }
+
+    fn select_tab(&mut self, index: usize) {
+        let changed = self.with_editor(|ed| ed.select_tab(index));
+        if changed {
+            self.vcs
+                .borrow_mut()
+                .set_open_file(self.editor.active_path().map(Path::to_path_buf));
+            self.workspace_reveal_active_file();
+            self.sync_editor_visibility();
+            self.mount_active_editor();
+            self.focus_editor_slot();
+            self.tabs_dirty = true;
+            self.layout_dirty = true;
+        }
+    }
+
+    fn resolve_dirty_prompt(&mut self, prompt: PendingClosePrompt) -> bool {
+        let title = if prompt.closing_all {
+            "Unsaved Changes"
+        } else {
+            "Close Unsaved File"
+        };
+        let list = prompt.names.join(", ");
+        let req =
+            ConfirmAlertRequest::new(title, format!("Save changes to {list} before closing?"))
+                .with_labels("Save", "Don't Save");
+        let choice = if PlatformDialogs::confirm_alert(&req) {
+            ClosePromptChoice::Save
+        } else {
+            ClosePromptChoice::DontSave
+        };
+        match self.with_editor(|ed| ed.resolve_close_prompt(choice)) {
+            Ok(closed) => closed,
+            Err(err) => {
+                self.set_status(format!("Could not save before closing: {err}"), true);
+                false
+            }
+        }
+    }
+
+    /// `(path, name, is_diff)` of a tab, captured before it can close.
+    fn tab_identity(&self, index: Option<usize>) -> Option<(Option<PathBuf>, String, bool)> {
+        let tab = match index {
+            Some(i) => self.editor.tab(i),
+            None => self.editor.active_tab(),
+        }?;
+        Some((
+            tab.path().map(Path::to_path_buf),
+            tab.name().to_owned(),
+            // Diffs and pictures never reach Tools (LSP) or the session's backups.
+            tab.is_diff() || self.previews_is_picture_tab(tab.id()),
+        ))
+    }
+
+    /// Tell Tools (LSP) and the session (crash-recovery backups) that a tab really closed.
+    fn notify_tab_closed(&mut self, closed: Option<(Option<PathBuf>, String, bool)>) {
+        let Some((path, name, is_diff)) = closed else {
+            return;
+        };
+        if is_diff {
+            return;
+        }
+        if let Some(p) = path.as_deref() {
+            self.tools_on_document_closed(p);
+            self.vcs_forget_tab(p);
+        }
+        self.session_on_document_closed(path.as_deref(), &name);
+    }
+
+    fn close_tab(&mut self, index: usize) {
+        let closing = self.tab_identity(Some(index));
+        let prompt = self.with_editor(|ed| ed.request_close_tab(index));
+        let closed = match prompt {
+            None => true,
+            Some(p) => self.resolve_dirty_prompt(p),
+        };
+        if closed {
+            self.notify_tab_closed(closing);
+        }
+        self.vcs
+            .borrow_mut()
+            .set_open_file(self.editor.active_path().map(Path::to_path_buf));
+        self.sync_editor_visibility();
+        self.mount_active_editor();
+        if !self.editor.is_empty() {
+            self.focus_editor_slot();
+        }
+        self.tabs_dirty = true;
+        self.layout_dirty = true;
+    }
+
+    fn close_active_tab(&mut self) {
+        let closing = self.tab_identity(None);
+        let prompt = self.with_editor(|ed| ed.request_close_active());
+        let closed = match prompt {
+            None => true,
+            Some(p) => self.resolve_dirty_prompt(p),
+        };
+        if closed {
+            self.notify_tab_closed(closing);
+        }
+        self.vcs
+            .borrow_mut()
+            .set_open_file(self.editor.active_path().map(Path::to_path_buf));
+        self.sync_editor_visibility();
+        self.mount_active_editor();
+        if !self.editor.is_empty() {
+            self.focus_editor_slot();
+        }
+        self.tabs_dirty = true;
+        self.layout_dirty = true;
+    }
+
+    /// Asks before writing a merge result that still has conflict markers (the VCS host pauses
+    /// such a save). Cancel leaves the file and the merge editor state untouched.
+    fn resolve_pending_merge_save(&mut self) {
+        let Some((path, unresolved)) = self
+            .vcs_pending_merge_save()
+            .map(|req| (req.path.clone(), req.unresolved_count))
+        else {
+            return;
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        let req = ConfirmAlertRequest::new(
+            "Unresolved Conflicts",
+            format!("{name} still has {unresolved} unresolved conflict(s). Save the merge result anyway?"),
+        )
+        .with_labels("Save Anyway", "Cancel");
+        let proceed = PlatformDialogs::confirm_alert(&req);
+        self.vcs_confirm_pending_merge_save(proceed);
+    }
+
+    /// Guards unsaved merge-editor choices before something that drops them: quitting (the
+    /// process ends, so a kept draft would vanish) or a workspace change (the session is closed
+    /// and only an in-memory draft survives). Returns `false` when the user cancels; the merge
+    /// editor is then brought back so the choices can be saved. Continuing on quit
+    /// is the explicit decision to discard them (the caller tears the session down); on a
+    /// workspace change they stay as an in-memory draft.
+    fn confirm_merge_choices_loss(&mut self, quitting: bool) -> bool {
+        // Quitting loses the loaded session and every stashed draft (all repositories); a
+        // workspace switch only closes the loaded session, whose choices stay as a draft.
+        let at_risk = if quitting {
+            self.vcs_has_unsaved_drafts()
+        } else {
+            self.vcs_merge_dirty()
+        };
+        if !at_risk {
+            return true;
+        }
+        let files = self.vcs_unsaved_merge_files();
+        if files.is_empty() {
+            return true;
+        }
+        let names = files
+            .iter()
+            .take(6)
+            .map(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| p.display().to_string())
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = files.len().saturating_sub(6);
+        let list = if more > 0 {
+            format!("{names} and {more} more")
+        } else {
+            names
+        };
+        let (body, ok) = if quitting {
+            (
+                format!(
+                    "Merge choices that are not saved: {list}. Quitting now discards them. Quit and discard them?"
+                ),
+                "Discard and Quit",
+            )
+        } else {
+            (
+                format!(
+                    "The merge editor has choices that are not saved: {list}. Switching workspace closes it; the choices stay as a draft until Hex quits. Switch workspace?"
+                ),
+                "Switch Workspace",
+            )
+        };
+        let req = ConfirmAlertRequest::new("Unsaved Merge Choices", body).with_labels(ok, "Cancel");
+        if !PlatformDialogs::confirm_alert(&req) {
+            if self.vcs_has_active_merge() {
+                self.vcs_show_merge();
+            }
+            self.sync_editor_visibility();
+            return false;
+        }
+        true
+    }
+
+    /// Exit sequence shared by Quit, the title-bar close button and window close requests.
+    ///
+    /// The session (open tabs, dock layout, dirty-buffer backups) is captured while every
+    /// document is still open, because closing all tabs below discards clean ones. If the user
+    /// cancels, the session host is re-armed. After a confirmed close, backups of the tabs that
+    /// were just saved or discarded are dropped so they are not "recovered" next launch.
+    fn confirm_and_shutdown(&mut self) -> bool {
+        // Unsaved merge choices are asked about first: nothing below can keep them past exit.
+        if !self.confirm_merge_choices_loss(true) {
+            return false;
+        }
+        self.unmount_active_editor();
+        let dirty: Vec<(Option<PathBuf>, String)> = self
+            .editor
+            .tabs()
+            .iter()
+            .filter(|t| t.is_dirty() && !t.is_diff())
+            .map(|t| (t.path().map(Path::to_path_buf), t.name().to_owned()))
+            .collect();
+        self.session_shutdown();
+        if !self.confirm_close_all_for_exit() {
+            self.session_state.shutting_down = false;
+            return false;
+        }
+        for (path, name) in dirty {
+            self.session_on_document_closed(path.as_deref(), &name);
+        }
+        // Confirmed (or nothing at risk): nothing is written; every unsaved merge choice is dropped.
+        self.vcs_teardown_merge();
+        self.vcs_discard_all_merge_drafts();
+        self.save_palette_recents();
+        // Closing is settled. A Hex started from here on opens its own window, it is not handed to
+        // this one. What takes a while ends in the background: the window goes as soon as this
+        // returns and the app, when it is dropped, waits for the rest.
+        self.single_instance = None;
+        self.vcs.borrow().close();
+        for end in self.tools.endings() {
+            self.farewell.run("hex-close-server", end);
+        }
+        self.terminal_shutdown();
+        // A game started by Play must not outlive the window that started it.
+        self.engine_stop(false);
+        self.agentic_shutdown();
+        self.hex_link_shutdown();
+        self.ai_edit_shutdown();
+        true
+    }
+
+    fn confirm_close_all_for_exit(&mut self) -> bool {
+        let prompt = self.with_editor(|ed| ed.request_close_all(false));
+        match prompt {
+            None => true,
+            Some(p) => self.resolve_dirty_prompt(p),
+        }
+    }
+
+    /// Notify Tools (LSP didSave, `tasks.hor` refresh), the session (drop crash-recovery backup)
+    /// and extensions that `p` was written to disk.
+    fn after_path_saved(&mut self, p: &Path) {
+        let found = self
+            .editor
+            .tabs()
+            .iter()
+            .find(|t| t.path() == Some(p))
+            .map(|t| (t.document().text(), t.name().to_owned()));
+        let (text, name) = match found {
+            Some((text, name)) => (Some(text), name),
+            None => (None, String::new()),
+        };
+        self.dawn_on_saved(p, text.as_deref());
+        self.testing_file_saved(p);
+        self.tools_on_document_saved(p, text);
+        self.session_on_document_saved(Some(p), &name);
+        self.notify_extension_save(p);
+    }
+
+    /// Like [`Self::after_path_saved`] for the active tab, also covering Save As (path moved)
+    /// and the first save of an untitled buffer, using the identity captured before saving.
+    fn after_active_saved(
+        &mut self,
+        before: Option<(Option<PathBuf>, String, bool)>,
+        saved: &Path,
+    ) {
+        let (old_path, old_name, is_diff) = before.unwrap_or_default();
+        if is_diff {
+            return;
+        }
+        self.designer_mark_saved(saved);
+        match old_path.as_deref() {
+            Some(old) if old != saved => {
+                self.tools_on_document_moved(old, saved);
+                self.session_on_document_saved(Some(old), &old_name);
+                self.session_on_file_opened(saved);
+                self.vcs
+                    .borrow_mut()
+                    .set_open_file(Some(saved.to_path_buf()));
+                self.refresh_welcome_recents();
+            }
+            None => {
+                self.tools_on_document_opened(saved);
+                if !old_name.is_empty() {
+                    self.session_on_document_saved(None, &old_name);
+                }
+                self.session_on_file_opened(saved);
+                self.vcs
+                    .borrow_mut()
+                    .set_open_file(Some(saved.to_path_buf()));
+                self.refresh_welcome_recents();
+            }
+            Some(_) => {}
+        }
+        self.after_path_saved(saved);
+    }
+
+    fn save_active(&mut self, ask_path: bool) {
+        let before = self.tab_identity(None);
+        let needs_dialog = ask_path || self.editor.active_path().is_none();
+        let outcome = if needs_dialog {
+            let start_dir = self
+                .primary_root()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let default_name = self
+                .editor
+                .active_tab()
+                .map(|t| t.name().to_owned())
+                .unwrap_or_else(|| "Untitled.txt".to_owned());
+            let req = FileDialogRequest::save("Save File As", start_dir, default_name);
+            let Some(picked) = PlatformDialogs::save_file(&req) else {
+                return;
+            };
+            let target = PathBuf::from(picked);
+            self.with_editor(|ed| ed.save_active_as(&target))
+        } else {
+            self.with_editor(|ed| ed.save_active())
+        };
+
+        match outcome {
+            Ok(SaveOutcome::Saved(p)) => {
+                self.after_active_saved(before, &p);
+                self.tabs_dirty = true;
+                self.set_status(format!("Saved {}", p.display()), false);
+            }
+            Ok(SaveOutcome::Unchanged(p)) => {
+                self.set_status(format!("No changes in {}", p.display()), false);
+            }
+            Ok(SaveOutcome::ReadOnly) => {
+                self.set_status("Buffer is read-only", true);
+            }
+            Ok(SaveOutcome::NeedsPath) => {
+                self.save_active(true);
+            }
+            Ok(SaveOutcome::ExternalConflict(p)) => {
+                let req = ConfirmAlertRequest::new(
+                    "File Changed on Disk",
+                    format!("{} changed on disk. Overwrite anyway?", p.display()),
+                );
+                if PlatformDialogs::confirm_alert(&req) {
+                    match self.with_editor(|ed| ed.save_active_force()) {
+                        Ok(SaveOutcome::Saved(saved)) => {
+                            self.after_active_saved(before, &saved);
+                            self.tabs_dirty = true;
+                            self.set_status(format!("Overwrote {}", saved.display()), false);
+                        }
+                        Ok(_) => {}
+                        Err(err) => self.set_status(format!("Save failed: {err}"), true),
+                    }
+                }
+            }
+            Err(err) => {
+                self.set_status(format!("Save failed: {err}"), true);
+            }
+        }
+        self.mount_active_editor();
+    }
+
+    fn save_all(&mut self) {
+        let results = self.with_editor(|ed| ed.save_all());
+        let mut saved = 0usize;
+        let mut failed = 0usize;
+        for (_, res) in results {
+            match res {
+                Ok(SaveOutcome::Saved(p)) => {
+                    self.after_path_saved(&p);
+                    saved += 1;
+                }
+                Ok(_) => {}
+                Err(_) => failed += 1,
+            }
+        }
+        // Mount only after the per-file hooks, which read live document text from the editor.
+        self.mount_active_editor();
+        self.tabs_dirty = true;
+        if failed > 0 {
+            self.set_status(format!("Saved {saved} file(s), {failed} failed"), true);
+        } else if saved == 0 {
+            self.set_status("Nothing to save", false);
+        } else {
+            self.set_status(format!("Saved {saved} file(s)"), false);
+        }
+    }
+
+    fn revert_active(&mut self) {
+        let res = self.with_editor(|ed| ed.revert_active());
+        self.mount_active_editor();
+        match res {
+            Ok(true) => {
+                self.tabs_dirty = true;
+                self.set_status("Reverted active file from disk", false);
+            }
+            Ok(false) => {
+                self.set_status("Cannot revert an unsaved buffer", true);
+            }
+            Err(err) => {
+                self.set_status(format!("Revert failed: {err}"), true);
+            }
+        }
+    }
+
+    /// Route FindBar keys (`Ctrl+H`, `F3`, `Shift+F3`, `Escape`, `Enter`) before global shortcuts.
+    fn poll_find_bar_keys(&mut self, input: &InputState) -> bool {
+        if !self.find_bar.is_open() {
+            return false;
+        }
+        let mods = Modifiers {
+            control: input.down(Key::ControlLeft) || input.down(Key::ControlRight),
+            shift: input.down(Key::ShiftLeft) || input.down(Key::ShiftRight),
+            alt: input.down(Key::AltLeft) || input.down(Key::AltRight),
+            super_key: input.down(Key::SuperLeft) || input.down(Key::SuperRight),
+        };
+        let keys_to_check = [Key::Escape, Key::F3, Key::H, Key::Enter];
+        for key in keys_to_check {
+            if !input.pressed(key) {
+                continue;
+            }
+            if key == Key::H && !mods.control && !mods.super_key {
+                continue;
+            }
+            let handled = self.with_editor_and_find(|ed, find| find.handle_key(ed, key, mods));
+            self.mount_active_editor();
+            if handled {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Execute an `AppAction` immediately.
+    pub fn dispatch(&mut self, action: AppAction) {
+        if self.nav_dispatch(&action) {
+            return;
+        }
+        match action {
+            AppAction::NewFile => self.new_untitled_file(),
+            AppAction::OpenFile(path) => self.open_file_at(path, None, None),
+            AppAction::OpenFileAt { path, line, column } => {
+                self.open_file_at(path, Some(line), Some(column));
+            }
+            AppAction::OpenFileDialog => {
+                let start = self
+                    .primary_root()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let req = FileDialogRequest::open("Open File", start);
+                if let Some(picked) = PlatformDialogs::open_file(&req) {
+                    self.open_file_at(PathBuf::from(picked), None, None);
+                }
+            }
+            AppAction::OpenFolder(path) => self.open_folder(path),
+            AppAction::OpenFolderDialog => {
+                let start = self
+                    .primary_root()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let req = FileDialogRequest::folder("Open Folder", start);
+                if let Some(picked) = PlatformDialogs::open_folder(&req) {
+                    self.open_folder(PathBuf::from(picked));
+                }
+            }
+            AppAction::SaveActive => {
+                if self.multibuffer_is_active() {
+                    self.multibuffer_save_all();
+                } else if self.notebooks_is_active() {
+                    self.notebooks_save();
+                } else if !self.documents_save_formatted() {
+                    self.save_active(false);
+                }
+            }
+            AppAction::SaveActiveAs => self.save_active(true),
+            AppAction::SaveAll => self.save_all(),
+            AppAction::RevertActive => self.revert_active(),
+            AppAction::CloseActiveTab => self.close_active_tab(),
+            AppAction::CloseTab(idx) => self.close_tab(idx),
+            AppAction::SelectTab(idx) => self.select_tab(idx),
+            AppAction::NextTab => {
+                if self.with_editor(|ed| ed.next_tab()) {
+                    self.mount_active_editor();
+                    self.focus_editor_slot();
+                    self.tabs_dirty = true;
+                }
+            }
+            AppAction::PrevTab => {
+                if self.with_editor(|ed| ed.prev_tab()) {
+                    self.mount_active_editor();
+                    self.focus_editor_slot();
+                    self.tabs_dirty = true;
+                }
+            }
+            AppAction::RefreshWorkspace => {
+                self.workspace_refresh();
+                self.nav_invalidate_index();
+            }
+            AppAction::ToggleSidebar => {
+                self.sidebar_visible = !self.sidebar_visible;
+                self.dock
+                    .set_tool_panel_visible(SIDEBAR_ID, self.sidebar_visible);
+                self.sync_sidebar_visibility();
+                self.layout_dirty = true;
+                self.ui.request_redraw();
+            }
+            AppAction::ShowSidebarView(SidebarView::Settings) => {
+                self.subwindows_open_settings();
+            }
+            AppAction::ShowSidebarView(view) => {
+                if view == SidebarView::Explorer && self.dawn_take_replay_chord() {
+                    return;
+                }
+                // A rail view always replaces the outline and a mode that hid the panels.
+                if self.outline_state.shown {
+                    self.outline_state.shown = false;
+                    self.sidebar_visible = false;
+                }
+                self.dawn_leave_focus_modes();
+                if self.sidebar_visible && self.sidebar_view == view {
+                    self.sidebar_visible = false;
+                } else {
+                    self.sidebar_view = view;
+                    self.sidebar_visible = true;
+                }
+                self.dock
+                    .set_tool_panel_visible(SIDEBAR_ID, self.sidebar_visible);
+                self.sync_sidebar_visibility();
+                self.layout_dirty = true;
+                // Opening Search this way leaves the text cursor in its box, as Ctrl+Shift+F does.
+                if view == SidebarView::Search && self.sidebar_visible {
+                    self.nav_show_search(false);
+                }
+                self.ui.request_redraw();
+            }
+            AppAction::ToggleBottomPanel => {
+                self.bottom_visible = self.dock.toggle_bottom_panel();
+                self.sync_bottom_visibility();
+                self.layout_dirty = true;
+            }
+            AppAction::ToggleOrFocusTerminal => {
+                self.ensure_bottom_mounted();
+                self.terminal_toggle_or_focus();
+            }
+            AppAction::ShowBottomTab(tab) => {
+                self.ensure_bottom_mounted();
+                if tab == BottomTab::Terminal && self.terminal_open_empty_tab() {
+                    return;
+                }
+                // A host tab is chosen again: the debug console, values and task picker give way.
+                self.tools_hide_bottom_widgets();
+                self.bottom_tab = tab;
+                self.bottom_visible = true;
+                self.dock.set_tool_panel_visible(BOTTOM_ID, true);
+                let btabs = self.bottom_tabs;
+                self.with_bottom_ui(|pane_ui| {
+                    if let Some(tabs) = btabs.and_then(|id| pane_ui.get_mut::<TabStripView>(id)) {
+                        if let Some(pos) = BottomTab::ALL.iter().position(|t| *t == tab) {
+                            tabs.strip.set_active(pos);
+                        }
+                    }
+                });
+                self.sync_bottom_visibility();
+                self.layout_dirty = true;
+            }
+            AppAction::ToggleCommandPalette => self.shell_toggle_command_palette(),
+            // Pickers and Find/Replace in Files are handled by `nav_dispatch` before this match.
+            AppAction::OpenQuickOpen
+            | AppAction::GoToAll
+            | AppAction::OpenGoToSymbol
+            | AppAction::OpenGoToLine
+            | AppAction::OpenFindInFiles
+            | AppAction::ReplaceInFiles => {}
+            AppAction::OpenSettings => {
+                self.subwindows_open_settings();
+            }
+            AppAction::ZoomIn => {
+                let zoom = self.with_editor(|ed| {
+                    ed.zoom_in();
+                    ed.zoom()
+                });
+                self.mount_active_editor();
+                self.preferences_on_zoom_changed();
+                self.set_status(format!("Zoom: {:.0}%", zoom * 100.0), false);
+            }
+            AppAction::ZoomOut => {
+                let zoom = self.with_editor(|ed| {
+                    ed.zoom_out();
+                    ed.zoom()
+                });
+                self.mount_active_editor();
+                self.preferences_on_zoom_changed();
+                self.set_status(format!("Zoom: {:.0}%", zoom * 100.0), false);
+            }
+            AppAction::ZoomReset => {
+                self.with_editor(|ed| ed.zoom_reset());
+                self.mount_active_editor();
+                self.preferences_on_zoom_changed();
+                self.set_status("Zoom: 100%", false);
+            }
+            AppAction::Undo => {
+                if self.with_editor(|ed| ed.undo()) {
+                    self.tabs_dirty = true;
+                }
+                self.mount_active_editor();
+            }
+            AppAction::Redo => {
+                if self.with_editor(|ed| ed.redo()) {
+                    self.tabs_dirty = true;
+                }
+                self.mount_active_editor();
+            }
+            AppAction::FindInFile => {
+                // Use CodeEditor's built-in Find bar directly (no duplicate outer FindBar overlay).
+                self.with_editor(|ed| {
+                    if let Some(widget) = ed.active_widget_mut() {
+                        widget.open_find(false);
+                    }
+                });
+                self.mount_active_editor();
+            }
+            AppAction::ReplaceInFile => {
+                self.with_editor(|ed| {
+                    if let Some(widget) = ed.active_widget_mut() {
+                        widget.open_find(true);
+                    }
+                });
+                self.mount_active_editor();
+            }
+            AppAction::GoToLine(line) => {
+                self.with_editor(|ed| ed.go_to_line(line));
+                self.mount_active_editor();
+                self.focus_editor_slot();
+                if let Some(wb) = self
+                    .workbench_host
+                    .and_then(|id| self.ui.get_mut::<DockWorkbenchHost>(id))
+                {
+                    wb.focus_center();
+                }
+            }
+            AppAction::FormatActive => self.tools_format_active(),
+            AppAction::TriggerCompletion => self.tools_trigger_completion(),
+            AppAction::GoToDefinition => self.tools_go_to_definition(),
+            AppAction::FindReferences => self.tools_find_references(),
+            AppAction::NewTerminal => {
+                self.ensure_bottom_mounted();
+                self.terminal_new_tab(None);
+            }
+            AppAction::RefreshVcs => {
+                self.outline_state.shown = false;
+                self.dawn_leave_focus_modes();
+                self.sidebar_view = SidebarView::SourceControl;
+                self.sidebar_visible = true;
+                self.dock.set_tool_panel_visible(SIDEBAR_ID, true);
+                self.vcs
+                    .borrow_mut()
+                    .attach_workspace(self.workspace_folders());
+                self.sync_sidebar_visibility();
+                self.layout_dirty = true;
+            }
+            AppAction::RunCommand(cmd) => {
+                // `Alt+F5` is Next Change in a diff and Reverse Continue (rewind) while debugging.
+                let cmd = if cmd == "diff.next_change"
+                    && !self.editor.active_tab().is_some_and(|t| t.is_diff())
+                    && (self.tools.debug.is_stopped() || self.tools.debug.is_running())
+                {
+                    "debug.reverse_continue".to_owned()
+                } else {
+                    cmd
+                };
+                self.dawn_note_command(&cmd);
+                if cmd == crate::search::OPEN_MULTIBUFFER_COMMAND {
+                    let request = self
+                        .search_panel
+                        .and_then(|id| {
+                            self.with_sidebar_ui(|ui| {
+                                ui.get::<SearchPanel>(id)
+                                    .and_then(|p| p.state().multibuffer_request())
+                            })
+                        })
+                        .flatten();
+                    match request {
+                        Some((title, matches)) => self.multibuffer_open_search(&title, &matches),
+                        None => self.set_status("No search results to open in Multibuffer.", true),
+                    }
+                    return;
+                }
+                if cmd == "agentic.toggle" {
+                    let to = if self.agentic_is_active() {
+                        "shell.mode.dawn"
+                    } else {
+                        "shell.mode.agentic"
+                    };
+                    self.shell_run_mode_command(to);
+                    return;
+                }
+                if cmd.starts_with("agents.") && self.agentic_handle_command(&cmd) {
+                    if self.agentic_is_active() {
+                        self.shell_run_mode_command("shell.mode.agentic");
+                    }
+                    return;
+                }
+                if self.shell_run_command(&cmd)
+                    || self.shell_run_mode_command(&cmd)
+                    || self.preferences_run_appearance_command(&cmd)
+                {
+                    return;
+                }
+                if let Some(found) = self.commands.iter().find(|c| c.id == cmd).cloned() {
+                    if matches!(&found.action, AppAction::RunCommand(inner) if inner == &cmd) {
+                        if !self.run_host_command(&cmd) {
+                            self.set_status(format!("Executed command {cmd}"), false);
+                        }
+                    } else {
+                        self.dispatch(found.action);
+                    }
+                } else if self.dispatch_extension_command(&cmd) {
+                    // handled by the extensions host (`ext:` and `ext-view:` namespaces)
+                } else if !self.run_host_command(&cmd) {
+                    self.set_status(format!("Unknown command: {cmd}"), true);
+                }
+            }
+            AppAction::StatusMessage { text, is_error } => self.set_status(text, is_error),
+            AppAction::Quit => {
+                if self.confirm_and_shutdown() {
+                    self.should_quit = true;
+                }
+            }
+        }
+    }
+
+    /// Commands owned by the app host itself (not the shared catalog). Returns `true` when
+    /// handled, so callers never double-dispatch or report an unknown command.
+    fn run_host_command(&mut self, cmd: &str) -> bool {
+        if cmd == "modules.list" {
+            let summary = crate::modules::ModuleId::ALL
+                .into_iter()
+                .map(|id| {
+                    let on = if self.module_enabled(id) { "on" } else { "off" };
+                    format!(
+                        "{}:{on}({})",
+                        id.id(),
+                        self.modules.install_state(id).badge()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.set_status(format!("Modules: {summary}"), false);
+            return true;
+        }
+        if let Some(id_str) = cmd.strip_prefix("modules.install.")
+            && let Some(id) = crate::modules::ModuleId::parse(id_str)
+        {
+            self.module_install_binary(id);
+            return true;
+        }
+        if let Some(id_str) = cmd.strip_prefix("modules.uninstall.")
+            && let Some(id) = crate::modules::ModuleId::parse(id_str)
+        {
+            self.module_uninstall(id);
+            return true;
+        }
+        if self.subwindows_run_command(cmd) {
+            return true;
+        }
+        if self.hidl_project_run_command(cmd) || self.hidl_build_handle_command(cmd) {
+            return true;
+        }
+        if cmd == "project.new" {
+            self.hidl_project_open_wizard();
+            return true;
+        }
+        if cmd == "explorer.quicklook" {
+            self.workspace_toggle_quicklook();
+            return true;
+        }
+        if self.intelligence_handle_command(cmd) {
+            return true;
+        }
+        if self.dusk_run_command(cmd)
+            || self.testing_run_command(cmd)
+            || self.engine_run_command(cmd)
+        {
+            return true;
+        }
+        if self.shell_run_mode_command(cmd)
+            || self.preferences_run_appearance_command(cmd)
+            || self.agentic_handle_command(cmd)
+            || self.hex_link_handle_command(cmd)
+            || self.ai_edit_handle_command(cmd)
+            || self.multibuffer_run_command(cmd)
+            || self.notebooks_run_command(cmd)
+        {
+            return true;
+        }
+        if self.vscode_import_run_command(cmd) {
+            return true;
+        }
+        if self.dawn_run_command(cmd) {
+            return true;
+        }
+        if self.tools_handle_command(cmd) {
+            // An explicit Run/Build command may start the prepared task; nothing else does.
+            if Tools::normalize_command_id(cmd) == "tasks.run_build_task" {
+                self.terminal_run_pending_task();
+            }
+            return true;
+        }
+        match cmd {
+            "tasks.terminate" => {
+                self.terminal_cancel_tasks();
+                return true;
+            }
+            "extensions.manager" => {
+                self.toggle_extensions_manager();
+                return true;
+            }
+            "terminal.split" => {
+                self.terminal_split(horizon_terminal::split_tree::SplitOrientation::Horizontal);
+                return true;
+            }
+            "terminal.new_with_profile" => {
+                self.terminal_choose_shell();
+                return true;
+            }
+            "view.show_all_tools" => self.guidance_toggle_show_all(),
+            "hex.lightness" => self.guidance_open_card(),
+            "errors.fix_it" => self.guidance_fix_at_caret(),
+            "errors.toggle_explanations" => self.guidance_toggle_explain(false),
+            "errors.toggle_raw_first" => self.guidance_toggle_explain(true),
+            "vcs.toggle_blame" => {
+                self.vcs_toggle_blame();
+                return true;
+            }
+            "vcs.close_merge" => {
+                self.vcs_close_merge();
+                return true;
+            }
+            _ => {}
+        }
+        if self.documents_run_command(cmd)
+            || self.previews_run_command(cmd)
+            || self.designer_run_command(cmd)
+            || self.vcs_run_command(cmd)
+        {
+            return true;
+        }
+        let loc = self.active_location();
+        let routed = self.tools.dispatch_command(cmd, loc.as_ref());
+        if routed.is_empty() {
+            return false;
+        }
+        self.queue.extend(routed);
+        true
+    }
+
+    fn sync_sidebar_visibility(&mut self) {
+        if !self.sidebar_visible {
+            // Keep the selected child visible in the dock's closing viewport.
+            self.shell_sync_dock_panels();
+            return;
+        }
+        let view = self.sidebar_view;
+        self.ensure_sidebar_page_mounted(view);
+        let cover = self.outline_covers_sidebar();
+        let (exp, srch, vcs, dbg, set) = (
+            self.explorer_panel,
+            self.search_panel,
+            self.vcs_panel,
+            self.debug_panel,
+            self.settings_panel,
+        );
+        self.with_sidebar_ui(|pane_ui| {
+            if let Some(w) = exp {
+                pane_ui.set_visible(w, !cover && view == SidebarView::Explorer);
+            }
+            if let Some(w) = srch {
+                pane_ui.set_visible(w, !cover && view == SidebarView::Search);
+            }
+            if let Some(w) = vcs {
+                pane_ui.set_visible(w, !cover && view == SidebarView::SourceControl);
+            }
+            if let Some(w) = dbg {
+                pane_ui.set_visible(w, !cover && view == SidebarView::Tools);
+            }
+            if let Some(w) = set {
+                pane_ui.set_visible(w, !cover && view == SidebarView::Settings);
+            }
+        });
+        self.outline_sync_visibility();
+        self.testing_sync_sidebar_visibility();
+        self.shell_sync_dock_panels();
+    }
+
+    /// Dusk gives the terminal the row of the bottom pane's tab strip: the strip goes and the
+    /// panels (and the debug widgets of Tools) move up to the pane's top edge.
+    fn sync_bottom_tab_strip(&mut self) {
+        let hidden = self.dusk_hides_bottom_tabs();
+        if hidden == self.bottom_tabs_hidden {
+            return;
+        }
+        self.bottom_tabs_hidden = hidden;
+        let ids = self.tools_state.panel_ids;
+        let panels: Vec<WidgetId> = [self.terminal_panel, self.problems_panel, self.output_panel]
+            .into_iter()
+            .chain([ids.console, ids.values, ids.picker])
+            .flatten()
+            .collect();
+        let strip = self.bottom_tabs;
+        let collapse = self.bottom_collapse;
+        let top = if hidden { 0.0 } else { TAB_STRIP_H };
+        self.with_bottom_ui(|pane_ui| {
+            if let Some(strip) = strip {
+                pane_ui.set_visible(strip, !hidden);
+            }
+            if let Some(btn) = collapse {
+                pane_ui.set_visible(btn, !hidden);
+            }
+            for id in panels {
+                if let Some(style) = pane_ui.style_mut(id) {
+                    style.position = vec2(0.0, top);
+                }
+            }
+        });
+        self.layout_dirty = true;
+    }
+
+    fn sync_bottom_visibility(&mut self) {
+        if !self.bottom_visible {
+            // The host clips the existing tab contents until the panel has closed.
+            self.shell_sync_dock_panels();
+            return;
+        }
+        self.ensure_bottom_mounted();
+        let tab = self.bottom_tab;
+        let (term, prob, out) = (self.terminal_panel, self.problems_panel, self.output_panel);
+        self.with_bottom_ui(|pane_ui| {
+            if let Some(w) = term {
+                pane_ui.set_visible(w, tab == BottomTab::Terminal);
+            }
+            if let Some(w) = prob {
+                pane_ui.set_visible(w, tab == BottomTab::Problems);
+            }
+            if let Some(w) = out {
+                pane_ui.set_visible(w, tab == BottomTab::Output);
+            }
+        });
+        self.shell_sync_dock_panels();
+    }
+
+    /// Keeps editor slot, tab bar, welcome view, extensions manager and contributed view
+    /// consistent (owned by the extensions host).
+    fn sync_editor_visibility(&mut self) {
+        self.sync_extensions_visibility();
+    }
+
+    fn sync_editor_tabs(&mut self) {
+        let (summaries, active) = self.with_editor(|ed| (ed.tab_summaries(), ed.active_index()));
+        // Picture tabs show the preview's name; resolved before the Ui is borrowed.
+        let summaries: Vec<_> = summaries
+            .into_iter()
+            .map(|mut s| {
+                if let Some(name) = self.previews_tab_name(s.id) {
+                    s.name = name;
+                }
+                s
+            })
+            .collect();
+        if let Some(wb_id) = self.workbench_host {
+            if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) {
+                let items: Vec<TabItem<String>> = summaries
+                    .into_iter()
+                    .map(|s| {
+                        // Scenes, prefabs, layouts and the manifest are told apart on the tab.
+                        let icon = s.path.as_deref().and_then(crate::workspace::hor_kind_icon);
+                        let label = if s.dirty {
+                            format!("{} *", s.name)
+                        } else {
+                            s.name
+                        };
+                        let item =
+                            TabItem::new(format!("tab-{}", s.id.0), label).with_closable(!s.pinned);
+                        match icon {
+                            Some(icon) => item.with_icon(icon),
+                            None => item,
+                        }
+                    })
+                    .collect();
+                let mut strip = TabStrip::new(items);
+                if let Some(idx) = active {
+                    strip.set_active(idx);
+                }
+                wb.set_center_tabs(TabStripView::new(strip));
+            }
+        }
+        self.tabs_dirty = false;
+        self.status_cache = None;
+        self.shell_invalidate_probe();
+    }
+
+    fn sync_status_bar(&mut self) {
+        if self.dusk_sync_status() {
+            self.status_cache = None;
+            return;
+        }
+        // Fast live probe when a regular code tab is mounted: skips `tab.summary(0)` and
+        // `format!` allocations on steady/mouse-move frames.
+        let zoom_percent = (self.settings.borrow().code_zoom * 100.0).round() as u32;
+        let document_fields = self.status_shows_document_fields();
+        if let Some(tab_id) = self.mounted_tab
+            && self
+                .editor
+                .active_tab()
+                .is_some_and(|t| t.id() == tab_id && !t.is_diff())
+        {
+            let (slot_id, known) = (self.editor_slot, self.selected_chars);
+            let live = self
+                .read_center_ui(|center_ui| {
+                    let w = slot_id.and_then(|id| center_ui.get::<CodeEditor>(id))?;
+                    let pos = w.caret_position();
+                    Some((
+                        pos.line + 1,
+                        pos.column + 1,
+                        SelectedChars::of(known, tab_id, w),
+                    ))
+                })
+                .flatten();
+            if let Some((ln, col, selected)) = live {
+                self.selected_chars = selected;
+                let sel = selected.map_or(0, |s| s.count);
+                let key = (
+                    Some(tab_id),
+                    ln,
+                    col,
+                    sel,
+                    self.status.errors,
+                    self.status.warnings,
+                    zoom_percent,
+                    document_fields,
+                );
+                if self.status_cache == Some(key)
+                    && self.shown_status[2] == self.status.message
+                    && self.previews_status_override().is_none()
+                {
+                    return;
+                }
+                self.status_cache = Some(key);
+            }
+        } else {
+            self.status_cache = None;
+        }
+
+        let workspace_text = self
+            .primary_root()
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "No Folder".to_string());
+
+        let branch_text = {
+            let base = self.vcs_branch_label();
+            let ci = self.vcs_ci_status_item();
+            let raw = if ci.is_empty() {
+                base
+            } else if base.is_empty() {
+                ci
+            } else {
+                format!("{base} · {ci}")
+            };
+            if raw.is_empty() || raw.contains("$(") {
+                raw
+            } else {
+                format!("$(git-branch) {raw}")
+            }
+        };
+
+        // Read active editor status straight from the mounted slot (never swap_tab_widget every frame).
+        let (line, column, language, raw_enc, line_ending, selection_chars) = match self.mounted_tab
+        {
+            Some(tab_id)
+                if self
+                    .editor
+                    .active_tab()
+                    .is_some_and(|t| t.id() == tab_id && !t.is_diff()) =>
+            {
+                let (slot_id, known) = (self.editor_slot, self.selected_chars);
+                let live = self
+                    .read_center_ui(|center_ui| {
+                        let w = slot_id.and_then(|id| center_ui.get::<CodeEditor>(id))?;
+                        let pos = w.caret_position();
+                        let selected = SelectedChars::of(known, tab_id, w);
+                        Some((
+                            pos.line + 1,
+                            pos.column + 1,
+                            selected.map_or(0, |s| s.count),
+                        ))
+                    })
+                    .flatten();
+                let (ln, col, sel) = live.unwrap_or((1, 1, 0));
+                if let Some(tab) = self.editor.active_tab() {
+                    let s = tab.summary(0);
+                    (
+                        ln,
+                        col,
+                        s.language_label,
+                        s.encoding_label,
+                        s.line_ending_label,
+                        sel,
+                    )
+                } else {
+                    (ln, col, "Plain Text".to_owned(), "UTF-8", "LF", sel)
+                }
+            }
+            _ => {
+                let (ed_status, line_ending) = self.with_editor(|ed| {
+                    let status = ed.status_info();
+                    let eol = ed
+                        .active_tab()
+                        .map(|t| t.summary(0).line_ending_label)
+                        .unwrap_or("LF");
+                    (status, eol)
+                });
+                let sel = if self.editor.has_selection() {
+                    self.with_editor(|ed| ed.selected_text().chars().count())
+                } else {
+                    0
+                };
+                let raw_enc = ed_status.encoding.trim().to_owned();
+                let enc: &'static str = if raw_enc.contains("UTF-16 LE") {
+                    "UTF-16 LE"
+                } else if raw_enc.contains("UTF-16 BE") {
+                    "UTF-16 BE"
+                } else if raw_enc.contains("UTF-8 BOM") {
+                    "UTF-8 BOM"
+                } else {
+                    "UTF-8"
+                };
+                (
+                    ed_status.line,
+                    ed_status.column,
+                    ed_status.language,
+                    enc,
+                    line_ending,
+                    sel,
+                )
+            }
+        };
+
+        let cursor_text = format!("Ln {line}, Col {column}");
+        let encoding_text = format!("{raw_enc} · {line_ending}");
+        let diag_text = shell::status_problems_text(self.status.errors, self.status.warnings);
+        let (cursor_text, language_text) = match self.previews_status_override() {
+            Some((cursor, lang)) => (cursor, lang.to_owned()),
+            None => (cursor_text, language),
+        };
+
+        // No line, language or encoding with no document, or where no document is on show.
+        let (cursor_text, language_text, encoding_text) = if document_fields {
+            (cursor_text, language_text, encoding_text)
+        } else {
+            (String::new(), String::new(), String::new())
+        };
+
+        let values = [
+            workspace_text,
+            branch_text,
+            self.status.message.clone(),
+            cursor_text,
+            language_text,
+            encoding_text,
+            diag_text,
+        ];
+        let slots = [
+            self.status_slots.workspace,
+            self.status_slots.branch,
+            self.status_slots.message,
+            self.status_slots.cursor,
+            self.status_slots.language,
+            self.status_slots.encoding,
+            self.status_slots.diagnostics,
+        ];
+
+        for (i, (slot, next)) in slots.into_iter().zip(values.into_iter()).enumerate() {
+            if self.shown_status[i] != next {
+                if let Some(bar) = self
+                    .status_bar
+                    .and_then(|id| self.ui.get_mut::<StatusBar>(id))
+                {
+                    bar.set_text(slot, &next);
+                }
+                self.shown_status[i] = next;
+            }
+        }
+
+        // What the surface in front of the user says.
+        let surface = if !document_fields {
+            shell::SurfaceStatus::None
+        } else {
+            let zoom_percent = (self.settings.borrow().code_zoom * 100.0).round() as u32;
+            shell::SurfaceStatus::Code {
+                selection_chars,
+                zoom_percent,
+            }
+        };
+        self.shell_set_surface_status(surface);
+    }
+
+    fn fit_layout(&mut self, viewport: Rect) {
+        let size = viewport.size();
+        if size.x <= 0.0 || size.y <= 0.0 {
+            return;
+        }
+        let changed = self.layout_dirty || (size - self.last_viewport).length_squared() >= 0.25;
+        if changed {
+            self.last_viewport = size;
+            self.layout_dirty = false;
+            self.dock.set_reference_size(size.x, size.y);
+
+            // The Aero frame insets the content on every side; plain frames are one top bar
+            // (mark, menus, title, mode pills and window buttons share its row).
+            let frame = self.shell_frame_insets();
+            let top_y = frame.top;
+            let strip_h = self.chrome_strip_height();
+            let body_h = (size.y - top_y - STATUS_BAR_H - frame.bottom - strip_h).max(100.0);
+            // Stage Focus Mode and full-window modes (Agentic, Dusk, Engine) hide Dawn's Activity Bar rail.
+            let agents_on = self.agentic_is_active();
+            let dusk_on = self.dusk_covers_workbench();
+            let engine_on = self.engine_covers_workbench();
+            let mode_on = agents_on || dusk_on || engine_on;
+            let rail_hidden = self.dawn_rail_hidden() || mode_on;
+            let rail_w = if rail_hidden {
+                0.0
+            } else {
+                self.dusk_rail_width()
+            };
+            let agents_enabled = self.module_enabled(crate::modules::ModuleId::Agentic);
+            let agents_btn = self
+                .activity_extra
+                .iter()
+                .find(|&&(id, _)| id == "agents")
+                .map(|&(_, w)| w);
+            let rail_ids: Vec<WidgetId> = self
+                .activity_panel
+                .into_iter()
+                .chain(self.activity_rows.iter().copied())
+                .chain(self.activity_buttons.iter().map(|&(_, id)| id))
+                .collect();
+            // Buttons whose tool has not been used yet take no room on the rail.
+            let unused: Vec<WidgetId> = self
+                .guidance
+                .rail
+                .iter()
+                .filter(|&&(_, feature)| !self.guidance_is_visible(feature))
+                .map(|&(id, _)| id)
+                .collect();
+            for id in rail_ids {
+                let hide_agents = !agents_enabled && agents_btn == Some(id);
+                self.ui
+                    .set_visible(id, !rail_hidden && !hide_agents && !unused.contains(&id));
+            }
+
+            if let Some(style) = self.activity_panel.and_then(|id| self.ui.style_mut(id)) {
+                style.position = vec2(frame.left, top_y);
+                style.size = vec2(ACTIVITY_BAR_W, body_h);
+            }
+            // The views run down from the top, the settings gear is pinned to the bottom.
+            let gear = self
+                .activity_buttons
+                .iter()
+                .find(|&&(view, _)| view == SidebarView::Settings)
+                .map(|&(_, id)| id);
+            let placed = self
+                .activity_rows
+                .iter()
+                .copied()
+                .filter(|&id| agents_enabled || agents_btn != Some(id))
+                .filter(|id| !unused.contains(id))
+                .enumerate()
+                .map(|(row, id)| {
+                    (
+                        id,
+                        top_y + RAIL_TOP_PAD + row as f32 * (RAIL_BTN + RAIL_GAP),
+                    )
+                })
+                .chain(gear.map(|id| (id, top_y + body_h - RAIL_BOTTOM_PAD - RAIL_BTN)))
+                .collect::<Vec<_>>();
+            for (btn, y) in placed {
+                if let Some(style) = self.ui.style_mut(btn) {
+                    style.position = vec2((frame.left + RAIL_SIDE).round(), y.round());
+                    style.size = vec2(RAIL_BTN, RAIL_BTN);
+                }
+            }
+
+            // Ensure a full-body ground layer paints behind Dawn, Engine, Agentic, and Dusk.
+            self.chrome_layout_body_ground(size, frame.left, top_y, frame.right, frame.bottom);
+
+            let body_rect = Rect::new(
+                frame.left + rail_w,
+                top_y,
+                (size.x - frame.left - frame.right - rail_w).max(160.0),
+                body_h,
+            );
+            if let Some(wb) = self.workbench_host {
+                self.ui.set_visible(wb, !mode_on);
+                if let Some(style) = self.ui.style_mut(wb) {
+                    style.position = body_rect.min();
+                    style.size = body_rect.size();
+                }
+            }
+
+            // Full-window modes take the entire body rect in place of Dawn's workbench.
+            let agentic_card = body_rect.inset(horizon_core::Insets::all(8.0));
+            if agents_on {
+                let view = self.agentic_mount();
+                self.ui.set_visible(view, true);
+                self.ui.set_style(
+                    view,
+                    Style {
+                        anchor: Origin::TopLeft,
+                        pivot: Some(Origin::TopLeft),
+                        position: agentic_card.min(),
+                        size: agentic_card.size(),
+                        ..Default::default()
+                    },
+                );
+            } else if let Some(view) = self.agentic_state_widget() {
+                self.ui.set_visible(view, false);
+            }
+            if engine_on {
+                let view = self.engine_mount();
+                self.ui.set_visible(view, true);
+                self.engine_layout(body_rect);
+            } else if let Some(view) = self.engine_state_widget() {
+                self.ui.set_visible(view, false);
+            }
+            if dusk_on {
+                self.dusk_layout(body_rect);
+            }
+            if mode_on {
+                self.welcome.set_visible(&mut self.ui, false);
+            }
+
+            self.workspace_quicklook_layout(viewport);
+            self.vcs_rebase_layout(viewport);
+            self.chrome_layout(size, frame.left + rail_w, frame.bottom);
+            self.chrome_welcome_dirty();
+        }
+
+        self.sync_bottom_tab_strip();
+
+        // Keep WelcomeView aligned to DockWorkbenchHost's arranged center body rect; hide it
+        // unconditionally while a full-window mode (Agentic, Dusk, Engine) covers the workbench.
+        if let Some(wb_id) = self.workbench_host {
+            let (tab_rect, center_body) = self
+                .ui
+                .get::<DockWorkbenchHost>(wb_id)
+                .map(|wb| wb.center_rects())
+                .unwrap_or((Rect::ZERO, Rect::ZERO));
+            let mode_on = self.mode_covers_workbench();
+            if mode_on {
+                self.welcome.set_visible(&mut self.ui, false);
+            } else {
+                self.chrome_layout_welcome(center_body);
+            }
+            if self.agentic_is_active() {
+                let frame = self.shell_frame_insets();
+                let body_h = (size.y - frame.top - STATUS_BAR_H - frame.bottom).max(100.0);
+                let agentic_card = Rect::new(
+                    frame.left,
+                    frame.top,
+                    (size.x - frame.left - frame.right).max(160.0),
+                    body_h,
+                )
+                .inset(horizon_core::Insets::all(8.0));
+                self.chrome_layout_card(Rect::ZERO, agentic_card, true);
+            } else {
+                self.chrome_layout_card(tab_rect, center_body, !mode_on);
+            }
+            if mode_on {
+                self.outline_layout_crumbs(Rect::ZERO);
+            } else {
+                self.outline_layout_crumbs(center_body);
+            }
+            self.chrome_layout_bars(size, tab_rect);
+        }
+    }
+
+    fn drain_ui_actions(&mut self, c: &mut SceneContext<'_>) {
+        let emitted: Vec<(WidgetId, Action)> = self.ui.drain_actions().collect();
+        for (widget, action) in emitted {
+            // Hover / completion / code-action / rename popups (intelligence-owned)
+            if self.intelligence_handle_ui_action(widget, &action) {
+                continue;
+            }
+            if self.tools_handle_setup_ui_action(widget, &action)
+                || self.tools_handle_setup_f5_ui_action(widget, &action)
+                || self.ai_edit_handle_ui_action(widget, &action)
+            {
+                continue;
+            }
+
+            // Terminal prompt overlay (shell picker, rename, confirmations)
+            if self.terminal_handle_ui_action(widget, &action) {
+                continue;
+            }
+
+            // WelcomeView actions
+            if let Some(app_action) =
+                self.welcome
+                    .handle_action(&mut self.ui, widget, &action, &self.theme)
+            {
+                self.queue.push(app_action);
+                continue;
+            }
+
+            // Title bar window actions
+            if self.title_bar == Some(widget) {
+                if let Action::Custom(name) = &action {
+                    match name.as_str() {
+                        window_action::DRAG => c.commands.drag_window(),
+                        window_action::MINIMIZE => c.commands.set_minimized(true),
+                        window_action::MAXIMIZE => c.commands.set_maximized(true),
+                        window_action::RESTORE => c.commands.set_maximized(false),
+                        window_action::CLOSE => {
+                            if self.confirm_and_shutdown() {
+                                c.commands.exit();
+                            }
+                        }
+                        _ => {}
+                    }
+                    continue;
+                }
+            }
+
+            if self.subwindows_handle_ui_action(widget, &action) {
+                continue;
+            }
+
+            // The Hex mark and the card it opens
+            if self.guidance_handle_ui_action(widget, &action) {
+                continue;
+            }
+
+            // Menu bar command actions
+            if self.shell_route_menu_action(widget, &action) {
+                continue;
+            }
+
+            // Top bar mode pills, panel strip and toast
+            if self.chrome_handle_action(widget, &action) {
+                continue;
+            }
+            // Engine workspace controls, Quick Look overlay, VCS rebase dialog
+            if self.engine_handle_action(widget, &action)
+                || self.workspace_handle_quicklook_action(widget, &action)
+                || self.vcs_handle_rebase_action(widget, &action)
+            {
+                continue;
+            }
+            // The Test Explorer's widgets
+            if self.testing_handle_ui_action(widget, &action) {
+                continue;
+            }
+            // Breadcrumbs, the Dawn pickers and the Quick Note
+            if self.outline_handle_action(widget, &action)
+                || self.dawn_handle_ui_action(widget, &action)
+            {
+                continue;
+            }
+
+            // Activity bar buttons
+            if let Some(&(view, _)) = self.activity_buttons.iter().find(|&&(_, id)| id == widget) {
+                if matches!(action, Action::Pressed) {
+                    self.queue.push(AppAction::ShowSidebarView(view));
+                    continue;
+                }
+            }
+
+            // Activity icons whose view this build does not have yet
+            if let Some(&(id, _)) = self.activity_extra.iter().find(|&&(_, w)| w == widget) {
+                if matches!(action, Action::Pressed) {
+                    if id == "testing" {
+                        self.testing_show_explorer();
+                        continue;
+                    }
+                    let command = match id {
+                        "extensions" => Some("extensions.manager"),
+                        "structure" => Some("dawn.outline"),
+                        "agents" => Some("agentic.toggle"),
+                        _ => None,
+                    };
+                    if let Some(command) = command {
+                        self.queue.push(AppAction::RunCommand(command.to_owned()));
+                        continue;
+                    }
+                    let name = crate::theme::ACTIVITY_ENTRIES
+                        .iter()
+                        .find(|entry| entry.id == id)
+                        .map_or(id, |entry| entry.tooltip.split(" (").next().unwrap_or(id));
+                    self.set_status(format!("{name} is not available in Rust Hex yet"), false);
+                    continue;
+                }
+            }
+
+            // DockWorkbenchHost actions
+            if self.workbench_host == Some(widget) {
+                let handled = if let Some(wb) = self.ui.get::<DockWorkbenchHost>(widget) {
+                    self.dock.handle_host_action(&action, Some(&wb.dock_host))
+                } else {
+                    false
+                };
+                if handled {
+                    continue;
+                }
+            }
+
+            // Quick Open / Go to Symbol / Go to Line / Go to All pickers (navigation-owned)
+            if self.nav_handle_ui_action(widget, &action) {
+                continue;
+            }
+
+            // Command palette (shell-owned: catalog, Tools, extension and terminal commands)
+            if self.shell_route_palette_action(widget, &action) {
+                continue;
+            }
+        }
+
+        // Tab strip + nested-Ui actions from DockWorkbenchHost, delivered once with the origin
+        // Ui and the widget id inside that Ui (exclusive routing is switched on in `build_ui`).
+        let Some(wb_id) = self.workbench_host else {
+            return;
+        };
+        let (tab_actions, routed) = self
+            .ui
+            .get_mut::<DockWorkbenchHost>(wb_id)
+            .map(|wb| (wb.drain_tab_actions(), wb.drain_routed_actions()))
+            .unwrap_or_default();
+
+        for action in tab_actions {
+            match action {
+                Action::Selected(idx) => self.queue.push(AppAction::SelectTab(idx)),
+                Action::Custom(ref raw) => {
+                    if let Some(idx_str) = raw.strip_prefix("close:") {
+                        if let Ok(idx) = idx_str.parse::<usize>() {
+                            self.queue.push(AppAction::CloseTab(idx));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let btabs = self.bottom_tabs;
+        let bcollapse = self.bottom_collapse;
+        let term_id = self.terminal_panel;
+        let mut bottom_routed = Vec::new();
+        let mut terminal_raw: Vec<String> = Vec::new();
+        let mut edited = false;
+        for RoutedAction {
+            origin,
+            widget,
+            action,
+        } in routed
+        {
+            match origin {
+                ActionOrigin::Pane(pane) if pane == BOTTOM_ID => {
+                    if btabs == Some(widget) {
+                        if let Action::Selected(idx) = action {
+                            if let Some(&tab) = BottomTab::ALL.get(idx) {
+                                bottom_routed.push(AppAction::ShowBottomTab(tab));
+                            }
+                        }
+                    } else if bcollapse == Some(widget) && matches!(action, Action::Pressed) {
+                        bottom_routed.push(AppAction::ToggleBottomPanel);
+                    } else if term_id == Some(widget) {
+                        if let Action::Custom(raw) = action {
+                            if raw.starts_with("terminal.") {
+                                terminal_raw.push(raw);
+                            }
+                        }
+                    }
+                }
+                ActionOrigin::Pane(pane) if pane == SIDEBAR_ID => {
+                    if self.outline_handle_pane_action(widget, &action) {
+                        continue;
+                    }
+                    // Source control / graph / merge widgets emit `vcs:*` custom actions.
+                    if let Action::Custom(raw) = &action {
+                        if self.vcs_handle_custom_action(raw) {
+                            continue;
+                        }
+                    }
+                }
+                ActionOrigin::Pane(_) => {}
+                ActionOrigin::Center => {
+                    // The merge editor lives in the center Ui; its actions never reach the
+                    // document path below.
+                    if self.guidance_handle_center_action(widget, &action)
+                        || self.previews_handle_center_action(widget, &action)
+                        || self.vcs_handle_center_action(widget, &action)
+                    {
+                        continue;
+                    }
+                    // Either half of a split view (or the single slot) reports edits.
+                    let is_doc_widget = self.editor_slot == Some(widget)
+                        || self.documents_focus_target() == Some(widget);
+                    if matches!(action, Action::Changed) && is_doc_widget {
+                        edited = true;
+                    }
+                }
+            }
+        }
+        self.queue.extend(bottom_routed);
+        if !terminal_raw.is_empty() {
+            self.terminal_handle_actions(terminal_raw);
+        }
+
+        if edited {
+            self.tabs_dirty = true;
+            if let Some((path, lines)) = self.documents_edit_snapshot() {
+                self.tools_on_document_edited(&path, lines);
+                if self.extensions.list().iter().any(|rec| rec.is_active()) {
+                    self.notify_extension_change(&path);
+                }
+            }
+            self.mount_active_editor();
+        }
+    }
+
+    fn poll_background_modules(&mut self, c: &mut SceneContext<'_>, dt: f32) {
+        // An idle window draws no frames, so finished git work has to wake it to be shown.
+        if !self.vcs.borrow().has_wake_callback()
+            && let Some(wake) = c.resources.get::<horizon::WakeHandle>().cloned()
+        {
+            self.vcs
+                .borrow()
+                .set_wake_callback(std::sync::Arc::new(move || wake.wake()));
+        }
+
+        // 0. Dock host events & actions
+        if let Some(wb_id) = self.workbench_host {
+            if let Some(wb) = self.ui.get::<DockWorkbenchHost>(wb_id) {
+                let before = (
+                    self.dock.is_tool_panel_visible(SIDEBAR_ID),
+                    self.dock.is_tool_panel_visible(BOTTOM_ID),
+                );
+                self.dock.poll_host_events(&wb.dock_host);
+                let after = (
+                    self.dock.is_tool_panel_visible(SIDEBAR_ID),
+                    self.dock.is_tool_panel_visible(BOTTOM_ID),
+                );
+                // The host closed or opened a panel itself (its close button, a drag collapse):
+                // mirror it, never toggle it.
+                if before.0 != after.0 {
+                    self.sidebar_visible = after.0;
+                    self.layout_dirty = true;
+                }
+                if before.1 != after.1 {
+                    self.bottom_visible = after.1;
+                    self.layout_dirty = true;
+                }
+            }
+            // A page the dock reports that the app already shows would toggle the side bar closed
+            // (`ShowSidebarView` is a rail press): it only selects, so drop that echo.
+            let (shown, view) = (self.sidebar_visible, self.sidebar_view);
+            let actions = self.dock.drain_app_actions();
+            self.queue.extend(actions.into_iter().filter(
+                |action| !matches!(action, AppAction::ShowSidebarView(v) if shown && *v == view),
+            ));
+        }
+
+        // 1. Explorer actions, open requests and file-system events (unsaved-buffer guard,
+        //    external rename/delete handling, Tools/Search refresh)
+        self.workspace_poll_tick();
+
+        // 2. SearchPanel background results & click actions (navigation-owned)
+        self.nav_poll_search(dt);
+
+        // 3. SourceControl background Git worker: notices, real editor diffs, merge sessions,
+        //    commit/stash previews, blame
+        self.vcs_poll(dt);
+
+        // 4. Tools: LSP/DAP polling, gutter + execution line, clipboard flush, Debug/Problems/Output
+        //    panels (each drained exactly once per frame)
+        self.tools_poll(c);
+        self.intelligence_poll();
+
+        // Settings panel events are drained exactly once per frame by `preferences_tick`
+        // (in `update`); terminal events by `terminal_poll`.
+    }
+}
+
+impl Scene for HexApp {
+    fn desktop_event(&mut self, _c: &mut SceneContext<'_>, event: &horizon::desktop::DesktopEvent) {
+        if let horizon::desktop::DesktopEvent::ClipboardText(Ok(text)) = event {
+            self.shell_paste_text(text);
+        }
+    }
+
+    fn initialize(&mut self, c: &mut SceneContext<'_>) {
+        self.build_ui();
+        self.fit_layout(c.viewport);
+        self.dock_animations_ready = true;
+    }
+
+    fn update(&mut self, c: &mut SceneContext<'_>, dt: f32) {
+        let frame_started = Instant::now();
+        // Regaining window focus rescans expanded folders and project files at once.
+        let focused = c.input.focused;
+        let focus_changed = focused != self.window_focused;
+        if focused && !self.window_focused {
+            self.workspace_on_window_focus();
+            // Files changed while the window was away are looked at at once.
+            self.external_poll = 1.5;
+        }
+        self.window_focused = focused;
+        if focus_changed {
+            self.preferences_on_focus_changed(focused);
+        }
+
+        // The system's light/dark choice is asked about once a second.
+        self.appearance_poll += dt;
+        if self.appearance_poll >= 1.0 {
+            self.appearance_poll = 0.0;
+            let dark = PlatformAppearance::ui_appearance().dark;
+            if self
+                .system_dark
+                .replace(dark)
+                .is_some_and(|prev| prev != dark)
+            {
+                self.preferences_on_system_appearance(dark);
+            }
+        }
+
+        self.palette = (self.nav_picker_open()
+            || self.shell_command_palette_open()
+            || self.dawn_picker_open())
+        .then_some(());
+        // Copies and macro keys are read before the editor handles the frame's keys.
+        self.dawn_pre_update(c.input);
+        let escape_taken = c.input.pressed(Key::Escape) && {
+            // The window in front first; the chain below covers what it does not know.
+            if let Some(taken) = self.escape_front_window() {
+                taken
+            } else if self.tools_close_cards_escape()
+                || self.ai_edit_escape()
+                || self.guidance_close_card()
+            {
+                true
+            } else if self.workspace_quicklook_visible() {
+                self.workspace_quicklook_close();
+                true
+            } else {
+                false
+            }
+        };
+        let tab_taken = c.input.pressed(Key::Tab) && self.extensions_take_tab();
+        if !escape_taken && !tab_taken && !self.dusk_handle_input(c.input) {
+            self.shell_poll_shortcuts(c.input);
+        }
+
+        self.mount_active_editor();
+        self.fit_layout(c.viewport);
+        // The editor takes `Ctrl+Z` and `Ctrl+Y` itself: the spot it changes still glows.
+        if c.input.modifiers.primary() && (c.input.pressed(Key::Z) || c.input.pressed(Key::Y)) {
+            self.nav_arm_landing(&AppAction::Undo);
+        }
+        c.update_ui(&mut self.ui, dt);
+        self.drain_ui_actions(c);
+        if c.input.scroll.y != 0.0 {
+            self.preferences_take_wheel_zoom();
+        }
+        self.startup_frames = self.startup_frames.saturating_add(1);
+        let after_first_frame = self.startup_frames >= 2;
+        if after_first_frame && !self.deferred_startup_done {
+            self.deferred_startup_done = true;
+            self.announce_restored_tools();
+            self.modules.discover();
+            if self.dawn_core_mounted && !self.extensions_started {
+                self.extensions_started = true;
+                self.extensions_startup();
+            }
+            if self.dusk_active() {
+                self.dusk_ensure_builtin_plugins();
+            }
+        }
+        self.windows_update();
+        if after_first_frame && self.module_enabled(crate::modules::ModuleId::Hidl) {
+            self.hidl_project_tick();
+            self.hidl_build_poll();
+        }
+        self.documents_tick_sheet(dt);
+        self.tools_poll_cards();
+        self.preferences_tick(dt);
+        if after_first_frame {
+            self.sync_modules_from_settings();
+            self.poll_module_installs();
+        }
+        self.poll_background_modules(c, dt);
+        if self.bottom_mounted && self.terminal_panel.is_some() {
+            self.terminal_poll(c);
+        }
+        for text in self
+            .extensions_take_clipboard()
+            .into_iter()
+            .chain(self.hex_link_take_clipboard())
+            .chain(self.hidl_build_take_clipboard())
+            .chain(self.previews_take_clipboard())
+            .chain(self.designer_take_clipboard())
+        {
+            c.commands.copy_text(text);
+        }
+        self.testing_poll(dt);
+        if let Some(req) = self.testing_take_debug_request() {
+            if !self.tools_debug_session_active() {
+                let test_name = req
+                    .names
+                    .as_ref()
+                    .and_then(|v| v.first())
+                    .map(String::as_str)
+                    .unwrap_or(&req.what);
+                self.tools_debug_test(test_name, Some(&req.cwd));
+            }
+        }
+        let dusk_only = self.dusk_active();
+        if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::Agentic)
+        {
+            self.agentic_poll(c);
+        }
+        if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::Link) {
+            self.hex_link_poll();
+        }
+        if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::LocalAi)
+        {
+            self.ai_edit_poll();
+        }
+        if !dusk_only {
+            self.multibuffer_poll(dt);
+        }
+        if after_first_frame
+            && !dusk_only
+            && self.module_enabled(crate::modules::ModuleId::Notebooks)
+        {
+            self.notebooks_poll(dt);
+        }
+        if after_first_frame
+            && !dusk_only
+            && (self.module_enabled(crate::modules::ModuleId::Engine) || self.engine_has_child())
+        {
+            self.engine_tick();
+        }
+        if after_first_frame && !dusk_only {
+            self.tick_extensions();
+        }
+        self.resolve_pending_merge_save();
+
+        let pending: Vec<AppAction> = self.queue.drain().collect();
+        for action in pending {
+            self.dispatch(action);
+        }
+        // Picker overlays opened by the queue above are laid out and focused after dispatch.
+        self.nav_tick(dt);
+
+        if self.should_quit {
+            // Session and Tools were already shut down by `confirm_and_shutdown`.
+            c.exit();
+            return;
+        }
+
+        // The disk is asked about the open files every 1.5 s (and on regaining focus), never every
+        // frame: a window drag runs at the display rate.
+        self.external_poll += dt;
+        let due = self.external_poll >= 1.5;
+        let external = if due || self.find_bar.is_open() {
+            if due {
+                self.external_poll = 0.0;
+            }
+            self.with_editor_and_find(|ed, find| {
+                if find.is_open() {
+                    find.sync_with_editor(ed);
+                }
+                if due {
+                    ed.poll_external_changes()
+                } else {
+                    Vec::new()
+                }
+            })
+        } else {
+            Vec::new()
+        };
+        if !external.is_empty() {
+            self.tabs_dirty = true;
+            self.documents_handle_external(external);
+        }
+
+        if self.diagnostics_dirty {
+            self.sync_diagnostics();
+        }
+        if self.tabs_dirty {
+            self.sync_editor_tabs();
+        }
+        self.sync_status_bar();
+        self.shell_frame(dt);
+        if self.module_enabled(crate::modules::ModuleId::Dusk) {
+            self.dusk_tick(dt);
+        }
+        // The editor context menu's Paste: ask the desktop for the clipboard, the text comes back
+        // through `desktop_event`.
+        if self.shell_take_paste_request() {
+            if let Some(queue) = c.resources.get::<DesktopCommandQueue>() {
+                queue.request_clipboard_text();
+            }
+        }
+        self.sync_title();
+        self.chrome_sync_window(c, dt);
+        self.chrome_tick(c, dt);
+        {
+            let desktop = c.resources.get::<DesktopCommandQueue>();
+            self.single_instance_tick(desktop);
+        }
+        // Outline, breadcrumbs and the Dawn workflows read the editor while it is unmounted.
+        self.outline_tick(dt);
+        self.dawn_tick(dt, c.input);
+        self.mount_active_editor();
+        self.fit_layout(c.viewport);
+        // Periodic backups and session saves; unmounts the editor only when a timer fires.
+        self.session_tick(dt);
+        self.mount_active_editor();
+        // Split-view / diff shortcuts (Ctrl+\, Alt+Left/Right, Ctrl+Shift+T) last, on settled state.
+        self.documents_tick(c.input);
+        self.guidance_tick(c.input, dt);
+        if after_first_frame && !dusk_only && self.module_enabled(crate::modules::ModuleId::Photos)
+        {
+            self.previews_tick(dt);
+        }
+        if after_first_frame
+            && !dusk_only
+            && self.module_enabled(crate::modules::ModuleId::Designer)
+        {
+            self.designer_tick(dt);
+        }
+        // Everything after `update_ui` can still change the picture: the mode fade, the pill, a
+        // dialog that opens. `update_ui` told the host about the frames it needs before that, and
+        // painting clears the flag, so without asking here an animation stops half way until the
+        // mouse moves. The ticks above only touch the Ui when something changed, so an idle window
+        // still sleeps.
+        let panes_moving = self
+            .workbench_host
+            .filter(|id| self.ui.is_visible(*id))
+            .and_then(|id| self.ui.get::<DockWorkbenchHost>(id))
+            .is_some_and(|wb| wb.dock_host.any_pane_animating());
+        if panes_moving || self.ui.needs_redraw() {
+            c.request_redraw();
+        }
+        self.guidance_frame(frame_started.elapsed().as_secs_f32() * 1000.0);
+    }
+
+    fn draw(&mut self, _c: &mut SceneContext<'_>, f: &mut Frame) {
+        f.clear_color = if self.theme.backdrop_translucent() {
+            horizon_core::Color::rgba(0.0, 0.0, 0.0, 0.0)
+        } else {
+            self.ui.theme.ground()
+        };
+        f.draw_ui(&mut self.ui);
+    }
+
+    fn file_dropped(&mut self, c: &mut SceneContext<'_>, path: PathBuf) {
+        if self.terminal_handle_file_drop(c.input.mouse, &path) {
+            return;
+        }
+        if path.is_dir() {
+            // Dropping the folder that is already open neither asks nor reloads it (the
+            // explorer keeps its expansion and selection).
+            if self.workspace_open_if_changed(path) {
+                self.reveal_explorer_sidebar();
+            }
+        } else {
+            self.queue.push(AppAction::OpenFile(path));
+        }
+    }
+
+    fn close_requested(&mut self, _c: &mut SceneContext<'_>) -> bool {
+        self.confirm_and_shutdown()
+    }
+}
+
+/// Palette commands implemented by the app host (extensions manager and Git inline blame).
+fn host_commands() -> Vec<CommandDescriptor> {
+    let make = |id: &'static str, label: &'static str, category: &'static str| CommandDescriptor {
+        id,
+        label,
+        category,
+        shortcut: "",
+        action: AppAction::RunCommand(id.to_owned()),
+    };
+    vec![
+        CommandDescriptor {
+            id: "extensions.manager",
+            label: "Extensions: Manage Extensions",
+            category: "Extensions",
+            // C# `View/sides` Extensions
+            shortcut: "Ctrl+Shift+X",
+            action: AppAction::RunCommand("extensions.manager".to_owned()),
+        },
+        CommandDescriptor {
+            id: "preferences.color_theme",
+            label: "Preferences: Color Theme...",
+            category: "Preferences",
+            shortcut: "Ctrl+K Ctrl+T",
+            action: AppAction::RunCommand("preferences.color_theme".to_owned()),
+        },
+        make(
+            "preferences.look",
+            "Preferences: Look / Material...",
+            "Preferences",
+        ),
+        make(
+            "settings.appearance",
+            "Preferences: Appearance Settings",
+            "Preferences",
+        ),
+        make("help.hidl", "Help: HIDL Reference", "Help"),
+        make("help.release_notes", "Help: Release Notes", "Help"),
+        make("help.about", "Help: About Hex", "Help"),
+        make("vcs.toggle_blame", "Git: Toggle Inline Blame", "Git"),
+        make("view.show_all_tools", "View: Show All Tools", "View"),
+        make("hex.lightness", "Help: Proof of Lightness", "Help"),
+        make("errors.fix_it", "Errors: Fix It", "Errors"),
+        make(
+            "errors.toggle_explanations",
+            "Errors: Toggle Plain Explanations",
+            "Errors",
+        ),
+        make(
+            "errors.toggle_raw_first",
+            "Errors: Toggle Raw Message First",
+            "Errors",
+        ),
+        make(
+            "hidl.build_exe",
+            "HIDL: Build Standalone Executable (.exe)",
+            "HIDL",
+        ),
+        make(
+            "hidl.toggle_heatmap",
+            "HIDL: Toggle Execution Heatmap",
+            "HIDL",
+        ),
+        make("terminal.split", "Terminal: Split Terminal", "Terminal"),
+        make(
+            "terminal.new_with_profile",
+            "Terminal: New Terminal with Profile...",
+            "Terminal",
+        ),
+        make("modules.list", "Modules: Show Status", "Hex"),
+        make(
+            "modules.install.hidl",
+            "Modules: Install HIDL Toolchain",
+            "Hex",
+        ),
+        make(
+            "modules.uninstall.hidl",
+            "Modules: Uninstall HIDL Toolchain",
+            "Hex",
+        ),
+        make(
+            "modules.install.horizon",
+            "Modules: Install Horizon Engine",
+            "Hex",
+        ),
+        make(
+            "modules.uninstall.horizon",
+            "Modules: Uninstall Horizon Engine",
+            "Hex",
+        ),
+    ]
+    .into_iter()
+    .chain(
+        vcs::VCS_MERGE_COMMANDS
+            .iter()
+            .map(|&(id, title, category)| make(id, title, category)),
+    )
+    .collect()
+}

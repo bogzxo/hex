@@ -1,0 +1,2698 @@
+//! Hex workbench menu bar, main application menus, and context-sensitive menu builders.
+//!
+//! Direct Rust port of C# `Hex.Dawn/Shell/DawnScene.Menus.cs` and
+//! `Hex.Dawn/Documents/DawnScene.Recent.cs` built directly on Horizon's native
+//! [`CommandRegistry`], [`MenuBar`], and [`MenuModel`].
+//!
+//! Uses [`KeyUse::Shown`] for displayed shortcut hints so `app::commands` remains the
+//! single owner of global keyboard shortcut dispatch (no duplicate command execution).
+//! Every registered menu item maps to a real [`AppAction`] (no dead IDs or empty submenus).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+
+use horizon_ui::commands::{CommandRegistry, KeyUse, MenuItemModel, MenuModel};
+use horizon_ui::menus::MenuBar;
+use horizon_ui::{Action, Ui, WidgetId};
+
+use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::settings::{MAX_RECENT, RecentFiles};
+
+use super::Theme;
+use super::catalog::AVAILABLE_THEMES;
+
+/// Live workbench context snapshot used to compute menu enablement, checkmarks,
+/// and dynamic submenus (`Open Recent`, `Theme`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuState {
+    pub has_active_file: bool,
+    pub has_active_path: bool,
+    pub has_dirty_files: bool,
+    pub has_workspace: bool,
+    pub can_undo: bool,
+    pub can_redo: bool,
+    /// Text is selected in the active editor, so Cut and Copy have something to take.
+    pub has_selection: bool,
+    /// The active editor can resolve symbols for its right-click navigation commands.
+    pub has_symbol_navigation: bool,
+    pub open_tab_count: usize,
+    pub sidebar_visible: bool,
+    pub sidebar_view: SidebarView,
+    pub bottom_visible: bool,
+    pub bottom_tab: BottomTab,
+    pub has_terminal: bool,
+    /// A debug session is running, so stopping, restarting and stepping mean something.
+    pub is_debugging: bool,
+    /// A game Hex started is running, so there is something to stop without a debug session.
+    pub game_running: bool,
+    pub active_theme_key: String,
+    pub recent_files: Vec<PathBuf>,
+    /// Code is open in the active tab, so the top-level `Selection` menu is on the bar.
+    pub code_active: bool,
+    /// A `.hor` layout is on screen in the designer, so the `Layout` menu is on the bar.
+    pub designer_active: bool,
+    /// A `.ipynb` notebook is open, so the `Notebook` menu is on the bar.
+    pub notebook_active: bool,
+    /// The last test run had failures (`Run Failed Tests`).
+    pub tests_failed: bool,
+    /// A test run exists that `Repeat Last Run` can repeat.
+    pub tests_last_run: bool,
+    /// The agents module is in this build; the `Agents` rows are live.
+    pub agents_ready: bool,
+    /// The menus sit in the `...` hamburger (C# Compact Title Bar).
+    pub compact_title_bar: bool,
+    /// The folder is a Git repository, so the Git submenus have something to work on.
+    pub has_repository: bool,
+}
+
+impl Default for MenuState {
+    fn default() -> Self {
+        Self {
+            has_active_file: false,
+            has_active_path: false,
+            has_dirty_files: false,
+            has_workspace: false,
+            can_undo: false,
+            can_redo: false,
+            has_selection: false,
+            has_symbol_navigation: false,
+            open_tab_count: 0,
+            sidebar_visible: true,
+            sidebar_view: SidebarView::Explorer,
+            bottom_visible: false,
+            bottom_tab: BottomTab::Terminal,
+            has_terminal: false,
+            is_debugging: false,
+            game_running: false,
+            active_theme_key: super::USUAL_THEME.to_owned(),
+            recent_files: Vec::new(),
+            code_active: false,
+            designer_active: false,
+            notebook_active: false,
+            tests_failed: false,
+            tests_last_run: false,
+            agents_ready: false,
+            compact_title_bar: false,
+            has_repository: false,
+        }
+    }
+}
+
+impl MenuState {
+    /// Replace recent files from [`crate::settings::RecentFiles`] (capped at [`MAX_RECENT`]).
+    pub fn set_recent_files(&mut self, recent: &RecentFiles) {
+        self.recent_files = recent.entries().iter().take(MAX_RECENT).cloned().collect();
+    }
+}
+
+/// Enablement/checkmark rule attached to each registered menu command ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    Always,
+    ActiveFile,
+    DirtyFile,
+    ActivePath,
+    ActivePathAndDirty,
+    Workspace,
+    CanUndo,
+    CanRedo,
+    MultipleTabs,
+    SidebarChecked(SidebarView),
+    BottomChecked(BottomTab),
+    SidebarOpen,
+    BottomOpen,
+    SettingsOpen,
+    HasTerminal,
+    Debugging,
+    /// A debug session or a game that Hex started.
+    Running,
+    /// A command of a module this build does not have; its row is shown greyed out.
+    /// Always disabled until the command exists.
+    #[allow(dead_code)]
+    Unavailable,
+    /// The designer shows a layout.
+    Designer,
+    /// A notebook is the active tab.
+    Notebook,
+    /// The last test run had failures.
+    FailedTests,
+    /// There is a test run to repeat.
+    LastTestRun,
+    /// The agents module is present.
+    AgentsReady,
+    /// The folder is a Git repository.
+    Repository,
+    /// Checked while the compact title bar is on.
+    CompactChecked,
+    ThemeIndex(usize),
+}
+
+impl Rule {
+    fn is_enabled(self, state: &MenuState) -> bool {
+        match self {
+            Self::Always
+            | Self::SidebarChecked(_)
+            | Self::BottomChecked(_)
+            | Self::SidebarOpen
+            | Self::BottomOpen
+            | Self::SettingsOpen
+            | Self::ThemeIndex(_) => true,
+            Self::ActiveFile => state.has_active_file,
+            Self::DirtyFile => state.has_dirty_files,
+            Self::ActivePath => state.has_active_path,
+            Self::ActivePathAndDirty => state.has_active_path && state.has_dirty_files,
+            Self::Workspace => state.has_workspace,
+            Self::CanUndo => state.can_undo,
+            Self::CanRedo => state.can_redo,
+            Self::MultipleTabs => state.open_tab_count > 1,
+            Self::HasTerminal => state.has_terminal,
+            Self::Debugging => state.is_debugging,
+            Self::Running => state.is_debugging || state.game_running,
+            Self::Unavailable => false,
+            Self::Designer => state.designer_active,
+            Self::Notebook => state.notebook_active,
+            Self::FailedTests => state.tests_failed,
+            Self::LastTestRun => state.tests_last_run,
+            Self::AgentsReady => state.agents_ready,
+            Self::Repository => state.has_repository,
+            Self::CompactChecked => true,
+        }
+    }
+
+    fn is_checked(self, state: &MenuState) -> bool {
+        match self {
+            Self::SidebarChecked(view) => state.sidebar_visible && state.sidebar_view == view,
+            Self::BottomChecked(tab) => state.bottom_visible && state.bottom_tab == tab,
+            Self::SidebarOpen => state.sidebar_visible,
+            Self::BottomOpen => state.bottom_visible,
+            Self::SettingsOpen => {
+                state.sidebar_visible && state.sidebar_view == SidebarView::Settings
+            }
+            Self::CompactChecked => state.compact_title_bar,
+            Self::ThemeIndex(idx) => AVAILABLE_THEMES
+                .get(idx)
+                .is_some_and(|(key, _)| key.eq_ignore_ascii_case(&state.active_theme_key)),
+            _ => false,
+        }
+    }
+}
+
+/// Entry stored for each menu command ID produced by [`CommandRegistry`].
+#[derive(Debug, Clone)]
+struct MenuEntry {
+    action: AppAction,
+    rule: Rule,
+}
+
+/// Top-level menu indices matching the order declared in [`MainMenuController`].
+pub mod menu_index {
+    pub const FILE: usize = 0;
+    pub const EDIT: usize = 1;
+    pub const VIEW: usize = 2;
+    pub const GO: usize = 3;
+    pub const RUN: usize = 4;
+    pub const TEST: usize = 5;
+    pub const TERMINAL: usize = 6;
+    pub const GIT: usize = 7;
+    pub const AGENTS: usize = 8;
+    pub const HELP: usize = 9;
+    // These are the positions with no contextual menu on the bar. `Selection` follows `Edit`,
+    // `Layout` and `Notebook` follow it, so `MainMenuController::titles` is the truth.
+}
+
+/// The title of the menu the folded menus live under.
+pub const OVERFLOW_TITLE: &str = "...";
+/// The id of the submenu group of the folded menus.
+const OVERFLOW_GROUP: &str = "more";
+
+/// Controller wrapping Horizon's native [`MenuBar`] with Hex's real C#-aligned menus,
+/// live context-sensitive enable/check state, dynamic `Open Recent` and `Theme` submenus,
+/// keyboard navigation/dismiss, and direct [`AppAction`] translation.
+#[derive(Debug)]
+pub struct MainMenuController {
+    widget: Option<WidgetId>,
+    registry: CommandRegistry,
+    entries: HashMap<u64, MenuEntry>,
+    last_state: Option<MenuState>,
+    last_recent: Vec<PathBuf>,
+    /// What the registry was last built for besides the recent files.
+    last_shape: Option<MenuShape>,
+    /// Top-level menus from this position on live under `...` (`0` is the compact title bar).
+    fold_from: Option<usize>,
+    /// The titles that are folded right now.
+    folded: Vec<&'static str>,
+    /// The submenus of folded menus, flattened: `File/open/recent` to its label.
+    flat: HashMap<String, String>,
+    /// The bar is Dusk's own, `Terminal  View  Help`, in place of Dawn's.
+    dusk: bool,
+}
+
+/// What decides which top-level menus the bar has and what is in them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MenuShape {
+    designer: bool,
+    notebook: bool,
+    fold_from: Option<usize>,
+    dusk: bool,
+    agents_ready: bool,
+}
+
+impl Default for MainMenuController {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MainMenuController {
+    /// Construct a lightweight, side-effect-free menu controller (no widget creation).
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            widget: None,
+            registry: CommandRegistry::new(),
+            entries: HashMap::new(),
+            last_state: None,
+            last_recent: Vec::new(),
+            last_shape: None,
+            fold_from: None,
+            folded: Vec::new(),
+            flat: HashMap::new(),
+            dusk: false,
+        }
+    }
+
+    /// The top-level titles the bar has for `state`, in order. `Selection` always stays under
+    /// `Edit > Selection` so opening a file never inserts a top-level title, folds `Git` into
+    /// `...`, or shifts the Command Center and mode capsule sideways.
+    #[must_use]
+    pub fn titles(state: &MenuState) -> Vec<&'static str> {
+        let mut titles = vec!["File", "Edit"];
+        if state.designer_active {
+            titles.push("Layout");
+        }
+        if state.notebook_active {
+            titles.push("Notebook");
+        }
+        titles.extend([
+            "View", "Go", "Run", "Test", "Terminal", "Git", "Agents", "Help",
+        ]);
+        titles
+    }
+
+    /// The top-level titles of the bar as last synced.
+    #[must_use]
+    pub fn current_titles(&self) -> Vec<&'static str> {
+        match &self.last_state {
+            Some(state) => Self::titles(state),
+            None => Self::titles(&MenuState::default()),
+        }
+    }
+
+    /// Folds the top-level menus from position `from` on into the `...` menu; `Some(0)` is the
+    /// compact title bar's hamburger and `None` shows them all. The bar rebuilds on the next sync.
+    pub fn set_fold(&mut self, from: Option<usize>) {
+        self.fold_from = from;
+    }
+
+    /// Where the bar folds now.
+    #[must_use]
+    pub const fn fold(&self) -> Option<usize> {
+        self.fold_from
+    }
+
+    /// Swaps the bar to Dusk's `Terminal  View  Help` (`crate::dusk_mode::menus`) and back.
+    pub fn set_dusk(&mut self, dusk: bool) {
+        self.dusk = dusk;
+    }
+
+    /// Where to fold when the menus of `widths` (the room each title of [`Self::titles`] needs, in
+    /// order) do not fit in `room` next to the `...` button of `more_width`: `None` when they fit.
+    #[must_use]
+    pub fn fold_for_width(widths: &[f32], room: f32, more_width: f32) -> Option<usize> {
+        let total: f32 = widths.iter().sum();
+        if total <= room {
+            return None;
+        }
+        let mut used = more_width;
+        let mut fits = 0;
+        for width in widths {
+            if used + width > room {
+                break;
+            }
+            used += width;
+            fits += 1;
+        }
+        Some(fits)
+    }
+
+    /// Mounted Horizon [`MenuBar`] widget ID.
+    #[must_use]
+    pub const fn widget_id(&self) -> Option<WidgetId> {
+        self.widget
+    }
+
+    /// Build a fresh [`MenuBar`] widget ready to mount in the title bar or header band.
+    /// Does not modify `ui`; call [`Self::mount`] or [`Self::attach`] to bind it.
+    #[must_use]
+    pub fn build_widget(&mut self, state: &MenuState, theme: &Theme) -> MenuBar {
+        self.rebuild_registry(state);
+        let mut bar = MenuBar::new().with_transparent_background(true);
+        let font = theme.ui_font();
+        self.apply_to_bar(&mut bar, state, theme, &font);
+        self.last_state = Some(state.clone());
+        bar
+    }
+
+    /// Create and mount the [`MenuBar`] under `parent` (or as a root when `None`).
+    pub fn mount(
+        &mut self,
+        ui: &mut Ui,
+        parent: Option<WidgetId>,
+        state: &MenuState,
+        theme: &Theme,
+    ) -> WidgetId {
+        if let Some(existing) = self.widget {
+            return existing;
+        }
+        let bar = self.build_widget(state, theme);
+        let id = match parent {
+            Some(p) => ui.add_child(p, bar),
+            None => ui.add(bar),
+        };
+        self.widget = Some(id);
+        id
+    }
+
+    /// Attach this controller to an already-mounted [`MenuBar`] widget (e.g. `app.rs`'s existing slot).
+    pub fn attach(&mut self, ui: &mut Ui, menu_bar_id: WidgetId, state: &MenuState, theme: &Theme) {
+        self.widget = Some(menu_bar_id);
+        self.rebuild_registry(state);
+        let font = ui.font.clone();
+        if let Some(bar) = ui.get_mut::<MenuBar>(menu_bar_id) {
+            bar.set_transparent_background(true);
+            self.apply_to_bar(bar, state, theme, &font);
+        }
+        self.last_state = Some(state.clone());
+    }
+
+    /// Detach and optionally remove the widget from `ui`.
+    pub fn unmount(&mut self, ui: &mut Ui) {
+        if let Some(id) = self.widget.take() {
+            ui.remove(id);
+        }
+        self.last_state = None;
+    }
+
+    /// Push updated active command state (enabled/checked/recent files) into the [`MenuBar`].
+    /// No-op when `state` is unchanged since the last sync.
+    pub fn sync_state(&mut self, ui: &mut Ui, state: &MenuState, theme: &Theme) {
+        let Some(id) = self.widget else {
+            return;
+        };
+        let shape = self.shape_of(state);
+        if self.last_state.as_ref() == Some(state) && self.last_shape.as_ref() == Some(&shape) {
+            return;
+        }
+        if self.last_recent != state.recent_files || self.last_shape.as_ref() != Some(&shape) {
+            self.rebuild_registry(state);
+        }
+        let font = ui.font.clone();
+        if let Some(bar) = ui.get_mut::<MenuBar>(id) {
+            self.apply_to_bar(bar, state, theme, &font);
+        }
+        self.last_state = Some(state.clone());
+    }
+
+    /// Sync [`MenuBar`] text scale to match the active Hex [`Theme`].
+    pub fn apply_theme(&self, ui: &mut Ui, theme: &Theme) {
+        let Some(id) = self.widget else {
+            return;
+        };
+        let scale = menu_text_scale(ui, theme);
+        if let Some(bar) = ui.get_mut::<MenuBar>(id) {
+            bar.set_text_scale(scale);
+        }
+    }
+
+    /// Whether any dropdown menu on the bar is currently open.
+    #[must_use]
+    pub fn is_open(&self, ui: &Ui) -> bool {
+        self.widget
+            .and_then(|id| ui.get::<MenuBar>(id))
+            .is_some_and(MenuBar::is_open)
+    }
+
+    /// Programmatically open a top-level menu by index (see [`menu_index`]).
+    pub fn open_menu(&self, ui: &mut Ui, index: usize) -> bool {
+        self.widget
+            .and_then(|id| ui.get_mut::<MenuBar>(id))
+            .is_some_and(|bar| bar.open_menu(index))
+    }
+
+    /// Close any open dropdown menu cleanly (re-syncs the bar snapshot to reset open state).
+    pub fn dismiss(&self, ui: &mut Ui, theme: &Theme) {
+        let Some(id) = self.widget else {
+            return;
+        };
+        if !self.is_open(ui) {
+            return;
+        }
+        let state = self.last_state.clone().unwrap_or_default();
+        let scale = menu_text_scale(ui, theme);
+        if let Some(bar) = ui.get_mut::<MenuBar>(id) {
+            let entries = &self.entries;
+            bar.set_commands(
+                &self.registry,
+                |cmd| entries.get(&cmd).is_some_and(|e| e.rule.is_enabled(&state)),
+                |cmd| entries.get(&cmd).is_some_and(|e| e.rule.is_checked(&state)),
+                |_| true,
+            );
+            bar.set_text_scale(scale);
+        }
+    }
+
+    /// Translate a Horizon widget action from the managed [`MenuBar`] into a real [`AppAction`].
+    #[must_use]
+    pub fn handle_action(&self, widget: WidgetId, action: &Action) -> Option<AppAction> {
+        if self.widget != Some(widget) {
+            return None;
+        }
+        let Action::Command(id) = action else {
+            return None;
+        };
+        self.entries.get(id).map(|entry| entry.action.clone())
+    }
+
+    /// Number of registered actionable menu entries (excluding separators/submenu headers).
+    #[must_use]
+    pub fn entry_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Access the underlying [`CommandRegistry`].
+    #[must_use]
+    pub const fn registry(&self) -> &CommandRegistry {
+        &self.registry
+    }
+
+    // ---- Internal builder -----------------------------------------------------------------------
+
+    fn apply_to_bar(
+        &self,
+        bar: &mut MenuBar,
+        state: &MenuState,
+        theme: &Theme,
+        font: &horizon_graphics::Font,
+    ) {
+        let entries = &self.entries;
+        bar.set_commands(
+            &self.registry,
+            |cmd| entries.get(&cmd).is_some_and(|e| e.rule.is_enabled(state)),
+            |cmd| entries.get(&cmd).is_some_and(|e| e.rule.is_checked(state)),
+            |_| true,
+        );
+        let px = theme
+            .typography()
+            .ui_px(font, horizon_ui::theme::TextRole::Body);
+        if px.is_finite() && px > 0.0 {
+            bar.set_text_scale((px / 14.0).clamp(0.75, 1.5));
+        }
+    }
+
+    fn shape_of(&self, state: &MenuState) -> MenuShape {
+        MenuShape {
+            designer: state.designer_active,
+            notebook: state.notebook_active,
+            fold_from: self.fold_from,
+            dusk: self.dusk,
+            agents_ready: state.agents_ready,
+        }
+    }
+
+    /// Where `path` really is. The same, unless its top-level menu is folded into `...`: the
+    /// registry has one level of submenus, so a folded menu is a submenu of `...` and what was a
+    /// submenu of it is flattened into its group, each row's label led by the submenu's name.
+    fn route(&self, path: &str) -> (String, Option<String>) {
+        let parts: Vec<&str> = path.split('/').collect();
+        let top = parts[0];
+        if !self.folded.iter().any(|t| *t == top) {
+            return (path.to_owned(), None);
+        }
+        let group = parts.get(1).copied().unwrap_or("");
+        let target = format!("{OVERFLOW_TITLE}/{OVERFLOW_GROUP}/{top}:{group}");
+        let prefix = parts.get(2).and_then(|sub| {
+            let name = sub.split(':').next().unwrap_or(sub);
+            self.flat.get(&format!("{top}/{group}/{name}")).cloned()
+        });
+        (target, prefix)
+    }
+
+    /// Declares a top-level menu, as a submenu of `...` when it is folded.
+    fn declare_top(&mut self, title: &'static str, groups: &[&str]) {
+        if self.folded.iter().any(|t| *t == title) {
+            let parent = format!("{OVERFLOW_TITLE}/{OVERFLOW_GROUP}");
+            let _ = self
+                .registry
+                .declare_submenu(&parent, title, title, "", groups);
+        } else {
+            self.registry.declare_menu(title, groups);
+        }
+    }
+
+    /// `declare_submenu` on a menu that may be folded (see [`Self::route`]): a submenu of a folded
+    /// menu is only remembered, so its rows can lead with its name.
+    fn declare_sub(
+        &mut self,
+        parent: &str,
+        id: &str,
+        label: &str,
+        icon: &str,
+        groups: &[&str],
+    ) -> bool {
+        let top = parent.split('/').next().unwrap_or(parent);
+        if self.folded.iter().any(|t| *t == top) {
+            self.flat.insert(format!("{parent}/{id}"), label.to_owned());
+            return true;
+        }
+        self.registry
+            .declare_submenu(parent, id, label, icon, groups)
+            .is_ok()
+    }
+
+    fn add(
+        &mut self,
+        where_path: &str,
+        label: impl Into<String>,
+        shortcut: &str,
+        icon: &str,
+        action: AppAction,
+        rule: Rule,
+    ) {
+        let (where_path, prefix) = self.route(where_path);
+        let label: String = label.into();
+        let label = match prefix {
+            Some(prefix) => format!("{prefix}: {label}"),
+            None => label,
+        };
+        if let Ok(id) =
+            self.registry
+                .add_command(&where_path, label, shortcut, icon, KeyUse::Shown, false)
+        {
+            self.entries.insert(id, MenuEntry { action, rule });
+        }
+    }
+
+    fn rebuild_registry(&mut self, state: &MenuState) {
+        self.registry = CommandRegistry::new();
+        self.entries.clear();
+        self.last_recent = state.recent_files.clone();
+        self.last_shape = Some(self.shape_of(state));
+        self.folded.clear();
+        self.flat.clear();
+
+        if self.dusk {
+            self.build_dusk_menus();
+            return;
+        }
+
+        // Declare top-level menus matching C# Hex.Dawn/Shell/DawnScene.Menus.cs `DeclareMenus`: the
+        // groups are C#'s, in C#'s order. `Selection`, `Layout` and `Notebook` are there only
+        // while code, a `.hor` layout or a `.ipynb` is on screen.
+        let titles = Self::titles(state);
+        if let Some(from) = self.fold_from {
+            self.folded = titles.iter().skip(from).copied().collect();
+        }
+        let groups: [(&str, &[&str]); 13] = [
+            (
+                "File",
+                &["new", "open", "save", "close", "path", "workspace", "exit"],
+            ),
+            (
+                "Edit",
+                &["history", "find", "files", "comment", "selection"],
+            ),
+            ("Selection", &["select", "lines", "carets"]),
+            (
+                "Layout",
+                &[
+                    "add", "group", "move", "select", "screen", "preview", "skin",
+                ],
+            ),
+            ("Notebook", &["run", "cells", "clear", "export", "kernel"]),
+            (
+                "View",
+                &["palette", "sides", "panels", "appearance", "editor", "zoom"],
+            ),
+            ("Go", &["places", "open", "symbols", "problems"]),
+            (
+                "Run",
+                &["debug", "step", "inspect", "run", "tasks", "check"],
+            ),
+            ("Test", &["tests"]),
+            ("Terminal", &["terminals", "tasks", "pane", "options"]),
+            (
+                "Git",
+                &["commit", "conflicts", "operation", "menus", "settings"],
+            ),
+            ("Agents", &["open", "chats", "harness", "data"]),
+            ("Help", &["help", "about"]),
+        ];
+        // The menus that stay on the bar first, then `...` and the ones folded into it.
+        for folded in [false, true] {
+            if folded && !self.folded.is_empty() {
+                self.registry
+                    .declare_menu(OVERFLOW_TITLE, &[OVERFLOW_GROUP]);
+            }
+            for title in &titles {
+                if self.folded.contains(title) != folded {
+                    continue;
+                }
+                if let Some((_, menu_groups)) = groups.iter().find(|(name, _)| name == title) {
+                    self.declare_top(*title, menu_groups);
+                }
+            }
+        }
+
+        self.build_file_menu(&state.recent_files);
+        self.build_edit_menus(false);
+        if state.designer_active {
+            self.build_layout_menu();
+        }
+        if state.notebook_active {
+            self.build_notebook_menu();
+        }
+        self.build_view_menu();
+        self.build_go_menu();
+        self.build_run_menu();
+        self.build_test_menu();
+        self.build_terminal_menu();
+        self.build_git_menu();
+        self.build_agents_menu();
+        self.build_help_menu();
+    }
+
+    /// Dusk's own bar (C# `DuskScene.Chrome.cs` `BuildMenus`): `Terminal`, `View` and `Help`, every
+    /// row the command `dusk_mode::menus` names, run by `AppAction::RunCommand`. The groups are
+    /// the runs between separators.
+    fn build_dusk_menus(&mut self) {
+        use crate::dusk_mode::DuskMenuEntry;
+        const GROUPS: [&str; 6] = ["g0", "g1", "g2", "g3", "g4", "g5"];
+        for menu in crate::dusk_mode::menus() {
+            let separators = menu
+                .entries
+                .iter()
+                .filter(|entry| matches!(entry, DuskMenuEntry::Separator))
+                .count();
+            let groups = &GROUPS[..=separators.min(GROUPS.len() - 1)];
+            self.registry.declare_menu(menu.title, groups);
+            let mut group = 0;
+            for entry in &menu.entries {
+                match entry {
+                    DuskMenuEntry::Separator => group = (group + 1).min(GROUPS.len() - 1),
+                    DuskMenuEntry::Item {
+                        label,
+                        command,
+                        shortcut,
+                        icon,
+                    } => {
+                        let path = format!("{}/{}", menu.title, GROUPS[group]);
+                        self.add(&path, *label, shortcut, icon, run(command), Rule::Always);
+                    }
+                }
+            }
+        }
+    }
+
+    /// File (C# `DawnScene.Documents.cs`, `DawnScene.Settings.cs`, `HexExplorer.Workspace.cs`).
+    fn build_file_menu(&mut self, recent_files: &[PathBuf]) {
+        // C# binds Ctrl+N to New Scratchpad (`documents.new_scratchpad`); New File has no key.
+        self.add(
+            "File/new",
+            "New Scratchpad",
+            "Ctrl+N",
+            "note",
+            run("dawn.new_scratchpad"),
+            Rule::Always,
+        );
+        self.add(
+            "File/new",
+            "New Scratchpad in...",
+            "Ctrl+Alt+N",
+            "note",
+            run("dawn.new_scratchpad_in"),
+            Rule::Always,
+        );
+        self.add(
+            "File/new",
+            "New File...",
+            "",
+            "file_add",
+            AppAction::NewFile,
+            Rule::Always,
+        );
+        self.add(
+            "File/new",
+            "New HIDL Project...",
+            "",
+            "new-folder",
+            run("hidl.new_project"),
+            Rule::Always,
+        );
+        self.add(
+            "File/new",
+            "HIDL Project Configuration...",
+            "",
+            "settings-gear",
+            run("hidl.project_settings"),
+            Rule::Always,
+        );
+        self.add(
+            "File/open",
+            "Open...",
+            "Ctrl+O",
+            "folder-opened",
+            AppAction::OpenFileDialog,
+            Rule::Always,
+        );
+        self.add(
+            "File/open",
+            "Open Folder...",
+            "Ctrl+Alt+O",
+            "root-folder-opened",
+            AppAction::OpenFolderDialog,
+            Rule::Always,
+        );
+        if self.declare_sub(
+            "File/open",
+            "samples",
+            "Open Sample Project",
+            "package",
+            &["items"],
+        ) {
+            for sample in crate::hidl_project::samples::BUNDLED_SAMPLES {
+                self.add(
+                    "File/open/samples:items",
+                    sample.title,
+                    "",
+                    "play",
+                    run(sample.command_id),
+                    Rule::Always,
+                );
+            }
+        }
+        if !recent_files.is_empty()
+            && self.declare_sub("File/open", "recent", "Open Recent", "history", &["items"])
+        {
+            for (idx, path) in recent_files.iter().take(MAX_RECENT).enumerate() {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| path.display().to_string());
+                let label = format!("{}. {name}", idx + 1);
+                let action = if path.is_dir() {
+                    AppAction::OpenFolder(path.clone())
+                } else {
+                    AppAction::OpenFile(path.clone())
+                };
+                self.add(
+                    "File/open/recent:items",
+                    label,
+                    "",
+                    super::file_icon_for_path(path),
+                    action,
+                    Rule::Always,
+                );
+            }
+        }
+        self.add(
+            "File/save",
+            "Save",
+            "Ctrl+S",
+            "save",
+            AppAction::SaveActive,
+            Rule::ActiveFile,
+        );
+        self.add(
+            "File/save",
+            "Save As...",
+            "",
+            "save-as",
+            AppAction::SaveActiveAs,
+            Rule::ActiveFile,
+        );
+        self.add(
+            "File/save",
+            "Save All",
+            "Ctrl+Shift+S",
+            "save-all",
+            AppAction::SaveAll,
+            Rule::DirtyFile,
+        );
+        self.add(
+            "File/save",
+            "Revert File",
+            "",
+            "discard",
+            AppAction::RevertActive,
+            Rule::ActivePathAndDirty,
+        );
+        self.add(
+            "File/close",
+            "Close Tab",
+            "Ctrl+W",
+            "close",
+            AppAction::CloseActiveTab,
+            Rule::ActiveFile,
+        );
+        self.add(
+            "File/close",
+            "Close Other Tabs",
+            "",
+            "clear-all",
+            run("documents.close_others"),
+            Rule::MultipleTabs,
+        );
+        self.add(
+            "File/close",
+            "Close All Tabs",
+            "",
+            "close-all",
+            run("documents.close_all"),
+            Rule::ActiveFile,
+        );
+        self.add(
+            "File/close",
+            "Pin or Unpin Tab",
+            "Ctrl+K Shift+Enter",
+            "pin",
+            run("documents.pin"),
+            Rule::ActiveFile,
+        );
+        self.add(
+            "File/close",
+            "Reopen Closed Editor",
+            "Ctrl+Shift+T",
+            "history",
+            run("documents.reopen_closed"),
+            Rule::Always,
+        );
+        self.add(
+            "File/path",
+            "Copy Path",
+            "Shift+Alt+C",
+            "link",
+            run("file.copy_path"),
+            Rule::ActivePath,
+        );
+        self.add(
+            "File/path",
+            "Copy Relative Path",
+            "",
+            "file-symlink-file",
+            run("file.copy_relative_path"),
+            Rule::ActivePath,
+        );
+        self.add(
+            "File/path",
+            "Reveal in Explorer",
+            "",
+            "files",
+            run("file.reveal"),
+            Rule::ActivePath,
+        );
+        self.add(
+            "File/path",
+            "Compare with Saved",
+            "",
+            "diff",
+            run("diff.compare_saved"),
+            Rule::ActivePath,
+        );
+        self.add(
+            "File/workspace",
+            "Refresh Explorer",
+            "",
+            "refresh",
+            AppAction::RefreshWorkspace,
+            Rule::Workspace,
+        );
+        if self.declare_sub(
+            "File/workspace",
+            "prefs",
+            "Preferences",
+            "settings-gear",
+            &["main"],
+        ) {
+            self.add(
+                "File/workspace/prefs:main",
+                "Settings...",
+                "Ctrl+,",
+                "settings_gear",
+                AppAction::OpenSettings,
+                Rule::SettingsOpen,
+            );
+            self.add(
+                "File/workspace/prefs:main",
+                "Keyboard Shortcuts...",
+                "Ctrl+K Ctrl+S",
+                "keyboard",
+                run("settings.keybindings"),
+                Rule::Always,
+            );
+        }
+        self.add(
+            "File/exit",
+            "Exit",
+            "Alt+F4",
+            "close",
+            AppAction::Quit,
+            Rule::Always,
+        );
+    }
+
+    /// Edit and Selection (C# `DawnScene.Documents.cs`, `HexCodeEditing.FindBar.cs`, `DawnScene.Code.cs`).
+    fn build_edit_menus(&mut self, code_menu: bool) {
+        self.add(
+            "Edit/history",
+            "Undo",
+            "Ctrl+Z",
+            "discard",
+            AppAction::Undo,
+            Rule::CanUndo,
+        );
+        self.add(
+            "Edit/history",
+            "Redo",
+            "Ctrl+Y",
+            "redo",
+            AppAction::Redo,
+            Rule::CanRedo,
+        );
+        self.add(
+            "Edit/find",
+            "Find...",
+            "Ctrl+F",
+            "search",
+            AppAction::FindInFile,
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Edit/find",
+            "Replace...",
+            "Ctrl+H",
+            "replace",
+            AppAction::ReplaceInFile,
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Edit/files",
+            "Find in Files...",
+            "Ctrl+Shift+F",
+            "search",
+            AppAction::OpenFindInFiles,
+            Rule::Workspace,
+        );
+        self.add(
+            "Edit/files",
+            "Replace in Files...",
+            "Ctrl+Shift+H",
+            "replace-all",
+            AppAction::ReplaceInFiles,
+            Rule::Workspace,
+        );
+        self.add(
+            "Edit/comment",
+            "Toggle Line Comment",
+            "Ctrl+/",
+            "comment",
+            run("edit.toggle_comment"),
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Edit/comment",
+            "Toggle Block Comment",
+            "Shift+Alt+A",
+            "comment-discussion",
+            run("edit.toggle_block_comment"),
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Edit/comment",
+            "Format Document",
+            "Shift+Alt+F",
+            "check",
+            AppAction::FormatActive,
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Edit/comment",
+            "Actions and Quick Fixes...",
+            "Ctrl+.",
+            "lightbulb",
+            run("lsp.code_actions"),
+            Rule::ActiveFile,
+        );
+
+        // Selection: select, lines, carets (C# `DawnScene.Code.cs`). It is under Edit always and a
+        // menu of its own on the bar while code is on screen, as in C#.
+        let _ = self.declare_sub(
+            "Edit/selection",
+            "selection",
+            "Selection",
+            "selection",
+            &["select", "lines", "carets"],
+        );
+        let editing = [
+            (
+                "Edit/selection/selection:select",
+                "Select All",
+                "Ctrl+A",
+                "selection",
+                "edit.select_all",
+            ),
+            (
+                "Edit/selection/selection:select",
+                "Select Line",
+                "Ctrl+L",
+                "horizontal-rule",
+                "edit.expand_selection",
+            ),
+            (
+                "Edit/selection/selection:select",
+                "Select Word",
+                "",
+                "whole-word",
+                "edit.select_word",
+            ),
+            (
+                "Edit/selection/selection:lines",
+                "Copy Line Up",
+                "Shift+Alt+Up",
+                "arrow-circle-up",
+                "edit.copy_line_up",
+            ),
+            (
+                "Edit/selection/selection:lines",
+                "Copy Line Down",
+                "Shift+Alt+Down",
+                "arrow-circle-down",
+                "edit.copy_line_down",
+            ),
+            (
+                "Edit/selection/selection:lines",
+                "Move Line Up",
+                "Alt+Up",
+                "arrow-up",
+                "edit.move_line_up",
+            ),
+            (
+                "Edit/selection/selection:lines",
+                "Move Line Down",
+                "Alt+Down",
+                "arrow-down",
+                "edit.move_line_down",
+            ),
+            (
+                "Edit/selection/selection:lines",
+                "Duplicate Line",
+                "Ctrl+Shift+D",
+                "clone",
+                "edit.duplicate_line",
+            ),
+            (
+                "Edit/selection/selection:carets",
+                "Add Next Occurrence",
+                "Ctrl+D",
+                "add",
+                "edit.add_next_occurrence",
+            ),
+            (
+                "Edit/selection/selection:carets",
+                "Select All Occurrences",
+                "Ctrl+Shift+L",
+                "list-filter",
+                "edit.select_all_occurrences",
+            ),
+            (
+                "Edit/selection/selection:carets",
+                "Add Cursor Above",
+                "Ctrl+Alt+Up",
+                "arrow-small-up",
+                "edit.add_caret_above",
+            ),
+            (
+                "Edit/selection/selection:carets",
+                "Add Cursor Below",
+                "Ctrl+Alt+Down",
+                "arrow-small-down",
+                "edit.add_caret_below",
+            ),
+            (
+                "Edit/selection/selection:carets",
+                "Single Cursor",
+                "Esc",
+                "circle-small-filled",
+                "edit.collapse_carets",
+            ),
+        ];
+        for (path, label, shortcut, icon, id) in editing {
+            self.add(path, label, shortcut, icon, run(id), Rule::ActiveFile);
+            if code_menu {
+                let group = path.rsplit(':').next().unwrap_or("select");
+                self.add(
+                    &format!("Selection/{group}"),
+                    label,
+                    shortcut,
+                    icon,
+                    run(id),
+                    Rule::ActiveFile,
+                );
+            }
+        }
+    }
+
+    /// Layout (C# `HexDesigner.Selection.cs`, `HexDesigner.cs`): the `.hor` designer's own menu.
+    fn build_layout_menu(&mut self) {
+        let rows = [
+            (
+                "Layout/group",
+                "Group",
+                "Ctrl+G",
+                "group-by-ref-type",
+                "designer.group",
+            ),
+            (
+                "Layout/group",
+                "Ungroup",
+                "Ctrl+Shift+G",
+                "ungroup-by-ref-type",
+                "designer.ungroup",
+            ),
+            (
+                "Layout/move",
+                "Re-anchor on Drop",
+                "",
+                "pin",
+                "designer.toggle_auto_anchor",
+            ),
+            (
+                "Layout/move",
+                "Anchor to Nearest Edge",
+                "",
+                "pin",
+                "designer.anchor_nearest",
+            ),
+            (
+                "Layout/select",
+                "Select All",
+                "Ctrl+A",
+                "selection",
+                "designer.select_all",
+            ),
+            (
+                "Layout/select",
+                "Deselect All",
+                "Esc",
+                "circle-slash",
+                "designer.deselect_all",
+            ),
+            (
+                "Layout/select",
+                "Show All Layers",
+                "",
+                "eye",
+                "designer.show_all_layers",
+            ),
+            (
+                "Layout/select",
+                "Unlock All",
+                "",
+                "unlock",
+                "designer.unlock_all",
+            ),
+            (
+                "Layout/select",
+                "Show All Hidden",
+                "",
+                "eye",
+                "designer.show_all_hidden",
+            ),
+            (
+                "Layout/select",
+                "Show Code",
+                "F12",
+                "code",
+                "designer.show_code",
+            ),
+            (
+                "Layout/select",
+                "Go to Text",
+                "Ctrl+F12",
+                "symbol-key",
+                "designer.go_to_text",
+            ),
+            (
+                "Layout/select",
+                "Edit Text",
+                "Enter",
+                "edit",
+                "designer.edit_text",
+            ),
+            (
+                "Layout/preview",
+                "Open Comparison Report...",
+                "",
+                "report",
+                "designer.open_matrix_report",
+            ),
+            (
+                "Layout/preview",
+                "Jump to Next Issue",
+                "",
+                "warning",
+                "designer.next_screen_issue",
+            ),
+        ];
+        for (path, label, shortcut, icon, id) in rows {
+            self.add(path, label, shortcut, icon, run(id), Rule::Designer);
+        }
+    }
+
+    /// Notebook (C# `NotebookController.Commands.cs`): run, cells, outputs and the kernel.
+    fn build_notebook_menu(&mut self) {
+        let rows = [
+            (
+                "Notebook/run",
+                "Run Cell",
+                "Ctrl+Enter",
+                "play",
+                "notebook.run_cell",
+            ),
+            (
+                "Notebook/run",
+                "Run Cell and Select Next",
+                "Shift+Enter",
+                "run-below",
+                "notebook.run_and_next",
+            ),
+            (
+                "Notebook/run",
+                "Run Cell and Insert Below",
+                "Alt+Enter",
+                "add",
+                "notebook.run_and_insert",
+            ),
+            ("Notebook/run", "Run All", "", "run-all", "notebook.run_all"),
+            (
+                "Notebook/run",
+                "Run All Above",
+                "",
+                "run-above",
+                "notebook.run_above",
+            ),
+            (
+                "Notebook/run",
+                "Run All Below",
+                "",
+                "run-below",
+                "notebook.run_below",
+            ),
+            (
+                "Notebook/cells",
+                "Add Code Cell Below",
+                "B",
+                "add",
+                "notebook.add_code",
+            ),
+            (
+                "Notebook/cells",
+                "Add Code Cell Above",
+                "A",
+                "add",
+                "notebook.add_code_above",
+            ),
+            (
+                "Notebook/cells",
+                "Add Markdown Cell",
+                "",
+                "markdown",
+                "notebook.add_markdown",
+            ),
+            (
+                "Notebook/cells",
+                "Delete Cell",
+                "D D",
+                "trash",
+                "notebook.delete_cell",
+            ),
+            (
+                "Notebook/cells",
+                "Move Cell Up",
+                "Ctrl+Shift+Up",
+                "arrow-up",
+                "notebook.move_up",
+            ),
+            (
+                "Notebook/cells",
+                "Move Cell Down",
+                "Ctrl+Shift+Down",
+                "arrow-down",
+                "notebook.move_down",
+            ),
+            (
+                "Notebook/cells",
+                "Change to Code",
+                "Y",
+                "code",
+                "notebook.to_code",
+            ),
+            (
+                "Notebook/cells",
+                "Change to Markdown",
+                "M",
+                "markdown",
+                "notebook.to_markdown",
+            ),
+            (
+                "Notebook/cells",
+                "Change to Raw",
+                "R",
+                "file",
+                "notebook.to_raw",
+            ),
+            (
+                "Notebook/clear",
+                "Toggle Output",
+                "O",
+                "fold",
+                "notebook.toggle_output",
+            ),
+            (
+                "Notebook/clear",
+                "Copy Output",
+                "",
+                "copy",
+                "notebook.copy_output",
+            ),
+            (
+                "Notebook/clear",
+                "Clear Outputs",
+                "",
+                "clear-all",
+                "notebook.clear_outputs",
+            ),
+            (
+                "Notebook/clear",
+                "Clear All Outputs",
+                "",
+                "clear-all",
+                "notebook.clear_all",
+            ),
+            (
+                "Notebook/kernel",
+                "Restart Kernel",
+                "",
+                "debug-restart",
+                "notebook.restart_kernel",
+            ),
+            (
+                "Notebook/kernel",
+                "Interrupt Kernel",
+                "",
+                "debug-stop",
+                "notebook.interrupt_kernel",
+            ),
+        ];
+        for (path, label, shortcut, icon, id) in rows {
+            self.add(path, label, shortcut, icon, run(id), Rule::Notebook);
+        }
+    }
+
+    /// View (C# `DawnScene.Menus.cs` `AddWindowCommands`).
+    fn build_view_menu(&mut self) {
+        self.add(
+            "View/palette",
+            "Command Palette...",
+            "Ctrl+Shift+P",
+            "symbol-misc",
+            AppAction::ToggleCommandPalette,
+            Rule::Always,
+        );
+        self.add(
+            "View/sides",
+            "Explorer",
+            "Ctrl+Shift+E",
+            "files",
+            AppAction::ShowSidebarView(SidebarView::Explorer),
+            Rule::SidebarChecked(SidebarView::Explorer),
+        );
+        self.add(
+            "View/sides",
+            "Search",
+            "",
+            "search",
+            AppAction::ShowSidebarView(SidebarView::Search),
+            Rule::SidebarChecked(SidebarView::Search),
+        );
+        self.add(
+            "View/sides",
+            "Source Control",
+            "Ctrl+Shift+G",
+            "source_control",
+            AppAction::ShowSidebarView(SidebarView::SourceControl),
+            Rule::SidebarChecked(SidebarView::SourceControl),
+        );
+        self.add(
+            "View/sides",
+            "Tools",
+            "",
+            "tools",
+            AppAction::ShowSidebarView(SidebarView::Tools),
+            Rule::SidebarChecked(SidebarView::Tools),
+        );
+        self.add(
+            "View/sides",
+            "Refresh Source Control",
+            "",
+            "refresh",
+            AppAction::RefreshVcs,
+            Rule::Workspace,
+        );
+        self.add(
+            "View/panels",
+            "Problems",
+            "Ctrl+Shift+M",
+            "error",
+            AppAction::ShowBottomTab(BottomTab::Problems),
+            Rule::BottomChecked(BottomTab::Problems),
+        );
+        self.add(
+            "View/panels",
+            "Output",
+            "",
+            "output",
+            AppAction::ShowBottomTab(BottomTab::Output),
+            Rule::BottomChecked(BottomTab::Output),
+        );
+        self.add(
+            "View/panels",
+            "Terminal",
+            "Ctrl+`",
+            "terminal",
+            AppAction::ShowBottomTab(BottomTab::Terminal),
+            Rule::BottomChecked(BottomTab::Terminal),
+        );
+        self.add(
+            "View/appearance",
+            "Side Bar",
+            "Ctrl+B",
+            "layout-sidebar-left",
+            AppAction::ToggleSidebar,
+            Rule::SidebarOpen,
+        );
+        self.add(
+            "View/appearance",
+            "Panel",
+            "Ctrl+J",
+            "layout-panel",
+            AppAction::ToggleBottomPanel,
+            Rule::BottomOpen,
+        );
+        self.add(
+            "View/appearance",
+            "Toggle Compact Title Bar",
+            "",
+            "layout-menubar",
+            run("view.toggle_compact_title_bar"),
+            Rule::CompactChecked,
+        );
+        if self.declare_sub(
+            "View/appearance",
+            "theme",
+            "Theme",
+            "symbol_misc",
+            &["themes"],
+        ) {
+            for (idx, &(key, title)) in AVAILABLE_THEMES.iter().enumerate() {
+                self.add(
+                    "View/appearance/theme:themes",
+                    title,
+                    "",
+                    "",
+                    AppAction::RunCommand(format!("theme.set:{key}")),
+                    Rule::ThemeIndex(idx),
+                );
+            }
+        }
+        self.add(
+            "View/editor",
+            "Split Editor",
+            "Ctrl+\\",
+            "split-horizontal",
+            run("editor.split"),
+            Rule::ActiveFile,
+        );
+        self.add(
+            "View/editor",
+            "Tab Moves Focus",
+            "Ctrl+M",
+            "arrow-right",
+            run("view.toggle_tab_moves_focus"),
+            Rule::Always,
+        );
+        self.add(
+            "View/zoom",
+            "Zoom In",
+            "Ctrl+=",
+            "zoom-in",
+            AppAction::ZoomIn,
+            Rule::Always,
+        );
+        self.add(
+            "View/zoom",
+            "Zoom Out",
+            "Ctrl+-",
+            "zoom-out",
+            AppAction::ZoomOut,
+            Rule::Always,
+        );
+        self.add(
+            "View/zoom",
+            "Reset Zoom",
+            "Ctrl+0",
+            "screen-normal",
+            AppAction::ZoomReset,
+            Rule::Always,
+        );
+    }
+
+    /// Go (C# `DawnScene.Find.cs`, `DawnScene.Places.cs`, `DawnScene.Diff.cs`, `DawnScene.Code.cs`).
+    fn build_go_menu(&mut self) {
+        self.add(
+            "Go/places",
+            "Back",
+            "Alt+Left",
+            "arrow-left",
+            run("places.back"),
+            Rule::Always,
+        );
+        self.add(
+            "Go/places",
+            "Forward",
+            "Alt+Right",
+            "arrow-right",
+            run("places.forward"),
+            Rule::Always,
+        );
+        self.add(
+            "Go/places",
+            "Next Change",
+            "Alt+F5",
+            "triangle-down",
+            run("diff.next_change"),
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Go/places",
+            "Previous Change",
+            "Shift+Alt+F5",
+            "triangle-up",
+            run("diff.prev_change"),
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Go/open",
+            "Go to File...",
+            "Ctrl+P",
+            "go-to-file",
+            AppAction::OpenQuickOpen,
+            Rule::Always,
+        );
+        self.add(
+            "Go/open",
+            "Go to Line...",
+            "Ctrl+G",
+            "list-ordered",
+            AppAction::OpenGoToLine,
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Go/open",
+            "Go to Symbol...",
+            "",
+            "symbol-variable",
+            AppAction::OpenGoToSymbol,
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Go/open",
+            "Go to All...",
+            "Ctrl+T",
+            "symbol-class",
+            AppAction::GoToAll,
+            Rule::Always,
+        );
+        self.add(
+            "Go/open",
+            "Next Tab",
+            "Ctrl+Tab",
+            "",
+            AppAction::NextTab,
+            Rule::MultipleTabs,
+        );
+        self.add(
+            "Go/open",
+            "Previous Tab",
+            "Ctrl+Shift+Tab",
+            "",
+            AppAction::PrevTab,
+            Rule::MultipleTabs,
+        );
+        self.add(
+            "Go/symbols",
+            "Go to Definition",
+            "F12",
+            "target",
+            AppAction::GoToDefinition,
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Go/symbols",
+            "Find All References",
+            "Shift+F12",
+            "references",
+            AppAction::FindReferences,
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Go/symbols",
+            "Rename Symbol...",
+            "F2",
+            "edit",
+            run("lsp.rename"),
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Go/symbols",
+            "Show Hover",
+            "Ctrl+Shift+I",
+            "info",
+            run("lsp.hover"),
+            Rule::ActiveFile,
+        );
+    }
+
+    /// Run (C# `HexDebugging.cs`, `DawnScene.Code.cs`, `HexTasks.cs`).
+    fn build_run_menu(&mut self) {
+        self.add(
+            "Run/publish",
+            "Publish Game...",
+            "",
+            "package",
+            run("engine.publish_game"),
+            Rule::Workspace,
+        );
+        self.add(
+            "Run/publish",
+            "Open in Engine",
+            "",
+            "preview",
+            run("engine.open_in_engine"),
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Run/debug",
+            "Start Debugging",
+            "F5",
+            "debug-alt",
+            run("run.start"),
+            Rule::Workspace,
+        );
+        self.add(
+            "Run/debug",
+            "Stop Debugging",
+            "Shift+F5",
+            "debug-stop",
+            run("debug.stop"),
+            Rule::Running,
+        );
+        self.add(
+            "Run/debug",
+            "Restart Debugging",
+            "Ctrl+Shift+F5",
+            "debug-restart",
+            run("debug.restart"),
+            Rule::Debugging,
+        );
+        self.add(
+            "Run/step",
+            "Run to Cursor",
+            "Ctrl+F10",
+            "debug-continue",
+            run("debug.run_to_cursor"),
+            Rule::Debugging,
+        );
+        self.add(
+            "Run/step",
+            "Step Over",
+            "F10",
+            "debug-step-over",
+            run("debug.step_over"),
+            Rule::Debugging,
+        );
+        self.add(
+            "Run/step",
+            "Step Into",
+            "F11",
+            "debug-step-into",
+            run("debug.step_into"),
+            Rule::Debugging,
+        );
+        self.add(
+            "Run/step",
+            "Step Out",
+            "Shift+F11",
+            "debug-step-out",
+            run("debug.step_out"),
+            Rule::Debugging,
+        );
+        self.add(
+            "Run/inspect",
+            "Toggle Breakpoint",
+            "F9",
+            "debug-breakpoint",
+            run("debug.toggle_breakpoint"),
+            Rule::ActivePath,
+        );
+        self.add(
+            "Run/inspect",
+            "Enable/Disable Breakpoint",
+            "Ctrl+F9",
+            "circle",
+            run("debug.toggle_breakpoint_enabled"),
+            Rule::ActivePath,
+        );
+        self.add(
+            "Run/inspect",
+            "Copy Call Stack",
+            "",
+            "copy",
+            run("debug.copy_call_stack"),
+            Rule::Debugging,
+        );
+        self.add(
+            "Run/run",
+            "Run Without Debugging",
+            "Ctrl+F5",
+            "play-circle",
+            run("run.without_debugging"),
+            Rule::Workspace,
+        );
+        self.add(
+            "Run/run",
+            "Select Run Target...",
+            "",
+            "play",
+            run("run.select_target"),
+            Rule::Workspace,
+        );
+        self.add(
+            "Run/hidl",
+            "Step Back",
+            "",
+            "debug-step-back",
+            run("hidl.step_back"),
+            Rule::Always,
+        );
+        self.add(
+            "Run/hidl",
+            "Reverse Continue",
+            "Alt+F5",
+            "debug-reverse-continue",
+            run("hidl.reverse_continue"),
+            Rule::Always,
+        );
+        self.add(
+            "Run/hidl",
+            "Fix and Resume",
+            "",
+            "debug-restart-frame",
+            run("hidl.fix_and_resume"),
+            Rule::Always,
+        );
+        self.add(
+            "Run/hidl",
+            "Toggle Inline Live Values",
+            "",
+            "eye",
+            run("hidl.toggle_live_values"),
+            Rule::Always,
+        );
+        self.add(
+            "Run/hidl",
+            "Toggle Execution Heatmap",
+            "",
+            "flame",
+            run("hidl.toggle_heatmap"),
+            Rule::Always,
+        );
+        self.add(
+            "Run/hidl",
+            "Record Deterministic Replay",
+            "",
+            "record",
+            run("hidl.replay_record"),
+            Rule::Always,
+        );
+        self.add(
+            "Run/hidl",
+            "Verify Replay",
+            "",
+            "verified",
+            run("hidl.replay_verify"),
+            Rule::Always,
+        );
+        self.add(
+            "Run/hidl",
+            "Build Standalone HIDL Executable (.exe)",
+            "",
+            "package",
+            run("hidl.build_exe"),
+            Rule::Always,
+        );
+        self.add(
+            "Run/hidl",
+            "HIDL Build Center...",
+            "",
+            "tools",
+            run("hidl.build_center"),
+            Rule::Always,
+        );
+        self.add(
+            "Run/tasks",
+            "Configure Build and Run...",
+            "",
+            "tools",
+            run("tasks.configure_tasks"),
+            Rule::Workspace,
+        );
+        self.add(
+            "Run/check",
+            "Trigger Completion",
+            "Ctrl+Space",
+            "symbol-keyword",
+            AppAction::TriggerCompletion,
+            Rule::ActiveFile,
+        );
+    }
+
+    /// Terminal (C# `DawnScene.Menus.cs` `AddTerminalCommands`, `HexTasks.cs`).
+    fn build_terminal_menu(&mut self) {
+        self.add(
+            "Terminal/terminals",
+            "New Terminal",
+            "Ctrl+Shift+`",
+            "add",
+            AppAction::NewTerminal,
+            Rule::Always,
+        );
+        self.add(
+            "Terminal/terminals",
+            "New Terminal with Profile...",
+            "",
+            "terminal",
+            run("terminal.new_with_profile"),
+            Rule::Always,
+        );
+        self.add(
+            "Terminal/terminals",
+            "Split Terminal",
+            "",
+            "split-horizontal",
+            run("terminal.split"),
+            Rule::Always,
+        );
+        self.add(
+            "Terminal/tasks",
+            "Run Build Task",
+            "Ctrl+Shift+B",
+            "tools",
+            run("tasks.run_build_task"),
+            Rule::Workspace,
+        );
+        self.add(
+            "Terminal/tasks",
+            "Run Task...",
+            "",
+            "run-all",
+            run("tasks.run_task"),
+            Rule::Workspace,
+        );
+        self.add(
+            "Terminal/tasks",
+            "Configure Tasks",
+            "",
+            "settings-gear",
+            run("tasks.configure_tasks"),
+            Rule::Workspace,
+        );
+        self.add(
+            "Terminal/pane",
+            "Clear Terminal",
+            "",
+            "clear-all",
+            run("terminal:clear"),
+            Rule::HasTerminal,
+        );
+        self.add(
+            "Terminal/pane",
+            "Rename Terminal...",
+            "",
+            "edit",
+            run("terminal:rename_tab"),
+            Rule::HasTerminal,
+        );
+        self.add(
+            "Terminal/pane",
+            "Kill Terminal",
+            "",
+            "trash",
+            run("terminal:close_tab"),
+            Rule::HasTerminal,
+        );
+    }
+
+    /// Test (C# `HexTestExplorer.cs`): all seven rows run `testing`'s commands.
+    fn build_test_menu(&mut self) {
+        let rows = [
+            (
+                "Run All Tests",
+                "Ctrl+R A",
+                "run-all",
+                "test.run_all",
+                Rule::Workspace,
+            ),
+            (
+                "Run Tests in Context",
+                "Ctrl+R T",
+                "beaker",
+                "test.run_here",
+                Rule::ActiveFile,
+            ),
+            (
+                "Debug Tests in Context",
+                "Ctrl+R Ctrl+T",
+                "debug-alt",
+                "test.debug_context",
+                Rule::ActiveFile,
+            ),
+            (
+                "Run Failed Tests",
+                "",
+                "error",
+                "test.run_failed",
+                Rule::FailedTests,
+            ),
+            (
+                "Repeat Last Run",
+                "Ctrl+R L",
+                "redo",
+                "test.repeat",
+                Rule::LastTestRun,
+            ),
+            (
+                "Refresh Tests",
+                "",
+                "refresh",
+                "test.refresh",
+                Rule::Workspace,
+            ),
+            (
+                "Test Explorer",
+                "Ctrl+E T",
+                "beaker",
+                "test.explorer",
+                Rule::Always,
+            ),
+        ];
+        for (label, shortcut, icon, id, rule) in rows {
+            self.add("Test/tests", label, shortcut, icon, run(id), rule);
+        }
+    }
+
+    /// Git (C# `DawnScene.Conflicts.cs`, `DawnScene.Diff.cs`, `HexGit.*.cs`): the source control
+    /// view, the merge editor's choices and the diff, then the `menus` group's submenus
+    /// `Changes`, `Commit`, `Branches`, `Remote`, `Stash`, `History` and `Tags`.
+    fn build_git_menu(&mut self) {
+        self.add(
+            "Git/commit",
+            "Source Control",
+            "Ctrl+Shift+G",
+            "source_control",
+            AppAction::ShowSidebarView(SidebarView::SourceControl),
+            Rule::SidebarChecked(SidebarView::SourceControl),
+        );
+        self.add(
+            "Git/commit",
+            "Refresh Source Control",
+            "",
+            "refresh",
+            AppAction::RefreshVcs,
+            Rule::Workspace,
+        );
+        let conflicts = [
+            ("Accept Current Change", "Alt+1", "vcs.merge.accept_current"),
+            (
+                "Accept Incoming Change",
+                "Alt+2",
+                "vcs.merge.accept_incoming",
+            ),
+            ("Accept Both Changes", "Alt+3", "vcs.merge.accept_both"),
+            ("Next Conflict", "", "vcs.merge.next"),
+            ("Previous Conflict", "", "vcs.merge.prev"),
+            ("Show Merge Editor", "", "vcs.show_merge"),
+        ];
+        for (label, shortcut, id) in conflicts {
+            self.add(
+                "Git/conflicts",
+                label,
+                shortcut,
+                "git-merge",
+                run(id),
+                Rule::Workspace,
+            );
+        }
+
+        // (submenu, label, icon, groups, rows: group, label, shortcut, icon, command, rule)
+        // Only commands `vcs.rs`, `diff` and the editor register are here; branches, tags and
+        // staging live in the Source Control view (Git > Source Control).
+        type Row = (
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static str,
+            &'static str,
+            Rule,
+        );
+        let submenus: [(&str, &str, &str, &[&str], &[Row]); 5] = [
+            (
+                "changes",
+                "Changes",
+                "diff",
+                &["open", "caret"],
+                &[
+                    (
+                        "open",
+                        "Compare with Saved",
+                        "",
+                        "diff",
+                        "diff.compare_saved",
+                        Rule::ActiveFile,
+                    ),
+                    (
+                        "open",
+                        "Toggle Diff View Mode",
+                        "",
+                        "split-horizontal",
+                        "diff.toggle_mode",
+                        Rule::ActiveFile,
+                    ),
+                    (
+                        "open",
+                        "Next Change",
+                        "",
+                        "arrow-down",
+                        "diff.next_change",
+                        Rule::ActiveFile,
+                    ),
+                    (
+                        "open",
+                        "Previous Change",
+                        "",
+                        "arrow-up",
+                        "diff.prev_change",
+                        Rule::ActiveFile,
+                    ),
+                    (
+                        "open",
+                        "Toggle Blame",
+                        "",
+                        "git-commit",
+                        "vcs.toggle_blame",
+                        Rule::ActivePath,
+                    ),
+                    (
+                        "caret",
+                        "Stage Change at Caret",
+                        "",
+                        "add",
+                        "vcs.stage_change",
+                        Rule::ActivePath,
+                    ),
+                    (
+                        "caret",
+                        "Revert Change at Caret",
+                        "",
+                        "discard",
+                        "vcs.revert_change",
+                        Rule::ActivePath,
+                    ),
+                ],
+            ),
+            (
+                "commit",
+                "Commit",
+                "git-commit",
+                &["fix"],
+                &[
+                    (
+                        "fix",
+                        "Undo Last Commit",
+                        "",
+                        "discard",
+                        "vcs.undo_commit",
+                        Rule::Repository,
+                    ),
+                    (
+                        "fix",
+                        "Amend Last Commit",
+                        "",
+                        "edit",
+                        "vcs.toggle_amend",
+                        Rule::Repository,
+                    ),
+                ],
+            ),
+            (
+                "remote",
+                "Remote",
+                "cloud",
+                &["sync"],
+                &[
+                    (
+                        "sync",
+                        "Fetch",
+                        "",
+                        "cloud-download",
+                        "vcs.fetch",
+                        Rule::Repository,
+                    ),
+                    (
+                        "sync",
+                        "Pull",
+                        "",
+                        "arrow-down",
+                        "vcs.pull",
+                        Rule::Repository,
+                    ),
+                    (
+                        "sync",
+                        "Pull (Rebase)",
+                        "",
+                        "arrow-down",
+                        "vcs.pull_rebase",
+                        Rule::Repository,
+                    ),
+                    ("sync", "Push", "", "arrow-up", "vcs.push", Rule::Repository),
+                    ("sync", "Sync", "", "sync", "vcs.sync", Rule::Repository),
+                ],
+            ),
+            (
+                "stash",
+                "Stash",
+                "git-stash",
+                &["stash"],
+                &[
+                    (
+                        "stash",
+                        "Stash Changes",
+                        "",
+                        "git-stash",
+                        "vcs.stash_push",
+                        Rule::Repository,
+                    ),
+                    (
+                        "stash",
+                        "Pop Latest Stash",
+                        "",
+                        "git-stash-pop",
+                        "vcs.stash_pop",
+                        Rule::Repository,
+                    ),
+                ],
+            ),
+            (
+                "history",
+                "History",
+                "history",
+                &["history"],
+                &[
+                    (
+                        "history",
+                        "File History",
+                        "",
+                        "history",
+                        "vcs.file_history",
+                        Rule::ActivePath,
+                    ),
+                    (
+                        "history",
+                        "Show Commit of Line",
+                        "",
+                        "git-commit",
+                        "vcs.show_line_commit",
+                        Rule::ActivePath,
+                    ),
+                ],
+            ),
+        ];
+        for (id, label, icon, groups, rows) in submenus {
+            if !self.declare_sub("Git/menus", id, label, icon, groups) {
+                continue;
+            }
+            for (group, label, shortcut, icon, command, rule) in rows {
+                let path = format!("Git/menus/{id}:{group}");
+                self.add(&path, *label, shortcut, icon, run(command), *rule);
+            }
+        }
+    }
+
+    /// Agents (C# `DawnScene.Agent*.cs`, `DawnScene.Noon.*.cs`): command ids `agentic` registers;
+    /// the rows are live once `MenuState::agents_ready` is set.
+    fn build_agents_menu(&mut self) {
+        let rows = [
+            (
+                "Agents/open",
+                "Show Agents or Dawn",
+                "Ctrl+Alt+A",
+                "robot",
+                "agentic.toggle",
+            ),
+            ("Agents/open", "New Chat", "", "add", "agents.new"),
+            (
+                "Agents/open",
+                "Show How to Connect Claude Code (MCP)",
+                "",
+                "plug",
+                "agentic.connect",
+            ),
+            (
+                "Agents/chats",
+                "Next Chat That Needs Me",
+                "Ctrl+Alt+.",
+                "bell",
+                "agentic.next_needing_me",
+            ),
+            (
+                "Agents/chats",
+                "Next Chat",
+                "Alt+PageDown",
+                "arrow-down",
+                "agentic.next",
+            ),
+            (
+                "Agents/chats",
+                "Previous Chat",
+                "Alt+PageUp",
+                "arrow-up",
+                "agentic.previous",
+            ),
+            (
+                "Agents/chats",
+                "Go to Parent Chat",
+                "Alt+Home",
+                "arrow-up",
+                "agentic.parent",
+            ),
+            (
+                "Agents/chats",
+                "Stop",
+                "Ctrl+Alt+Shift+.",
+                "stop",
+                "agentic.stop",
+            ),
+            (
+                "Agents/stage",
+                "Chat",
+                "Alt+1",
+                "comment",
+                "agentic.stage_chat",
+            ),
+            (
+                "Agents/stage",
+                "Inbox",
+                "Alt+2",
+                "inbox",
+                "agentic.stage_inbox",
+            ),
+            (
+                "Agents/stage",
+                "Changes",
+                "Alt+3",
+                "diff",
+                "agentic.stage_changes",
+            ),
+            (
+                "Agents/stage",
+                "Plan",
+                "Alt+4",
+                "checklist",
+                "agentic.stage_plan",
+            ),
+        ];
+        for (path, label, shortcut, icon, id) in rows {
+            self.add(path, label, shortcut, icon, run(id), Rule::AgentsReady);
+        }
+    }
+
+    /// Help (C# `DawnScene.Commands.cs`).
+    fn build_help_menu(&mut self) {
+        self.add(
+            "Help/help",
+            "HIDL Reference...",
+            "",
+            "book",
+            run("help.hidl"),
+            Rule::Always,
+        );
+        self.add(
+            "Help/help",
+            "Release Notes...",
+            "",
+            "history",
+            run("help.release_notes"),
+            Rule::Always,
+        );
+        self.add(
+            "Help/about",
+            "About Hex",
+            "",
+            "info",
+            run("help.about"),
+            Rule::Always,
+        );
+    }
+}
+
+/// A menu entry that runs the host command `id` (`AppAction::RunCommand`).
+fn run(id: &str) -> AppAction {
+    AppAction::RunCommand(id.to_owned())
+}
+
+/// Build the context menu model for the active code editor surface with matching [`AppAction`] map.
+#[must_use]
+pub fn build_editor_context_menu(state: &MenuState) -> (MenuModel, HashMap<u64, AppAction>) {
+    let mut model = MenuModel::new("Editor");
+    let mut actions = HashMap::new();
+    let mut next_id = 1u64;
+
+    let mut push =
+        |model: &mut MenuModel, label: &str, shortcut: &str, enabled: bool, action: AppAction| {
+            let id = next_id;
+            next_id += 1;
+            let mut item = MenuItemModel::action(id, label);
+            item.shortcut = shortcut.to_owned();
+            item.enabled = enabled;
+            model.add_item(item);
+            actions.insert(id, action);
+        };
+
+    // The rows and their order are C#'s `HexCodeEditing.ShowCodeMenu`.
+    let active = state.has_active_file;
+    let run = |id: &str| AppAction::RunCommand(id.to_owned());
+    if state.has_symbol_navigation {
+        push(
+            &mut model,
+            "Go to Definition",
+            "F12",
+            true,
+            AppAction::GoToDefinition,
+        );
+        push(
+            &mut model,
+            "Find All References",
+            "Shift+F12",
+            true,
+            AppAction::FindReferences,
+        );
+        push(
+            &mut model,
+            "Rename Symbol...",
+            "F2",
+            true,
+            run("lsp.rename"),
+        );
+        model.add_separator();
+    }
+    push(
+        &mut model,
+        "Cut",
+        "Ctrl+X",
+        state.has_selection,
+        run("edit.cut"),
+    );
+    push(
+        &mut model,
+        "Copy",
+        "Ctrl+C",
+        state.has_selection,
+        run("edit.copy"),
+    );
+    push(&mut model, "Paste", "Ctrl+V", active, run("edit.paste"));
+    push(
+        &mut model,
+        "Select All",
+        "Ctrl+A",
+        active,
+        run("edit.select_all"),
+    );
+    model.add_separator();
+    push(
+        &mut model,
+        "Toggle Line Comment",
+        "Ctrl+/",
+        active,
+        run("edit.toggle_comment"),
+    );
+    push(
+        &mut model,
+        "Toggle Block Comment",
+        "Shift+Alt+A",
+        active,
+        run("edit.toggle_block_comment"),
+    );
+    push(
+        &mut model,
+        "Copy Line Down",
+        "Shift+Alt+Down",
+        active,
+        run("edit.copy_line_down"),
+    );
+    push(
+        &mut model,
+        "Add Next Occurrence",
+        "Ctrl+D",
+        active,
+        run("edit.add_next_occurrence"),
+    );
+    model.add_separator();
+    push(
+        &mut model,
+        "Undo",
+        "Ctrl+Z",
+        state.can_undo,
+        AppAction::Undo,
+    );
+    push(
+        &mut model,
+        "Redo",
+        "Ctrl+Y",
+        state.can_redo,
+        AppAction::Redo,
+    );
+    push(
+        &mut model,
+        "Find...",
+        "Ctrl+F",
+        active,
+        AppAction::FindInFile,
+    );
+    push(
+        &mut model,
+        "Format Document",
+        "Shift+Alt+F",
+        active,
+        AppAction::FormatActive,
+    );
+    // Group all 6 AI actions cleanly under a single `AI` submenu (`ai_edit_menu_commands()` order).
+    model.add_separator();
+    let mut ai_menu = MenuModel::new("AI");
+    for (label, shortcut, id) in [
+        ("Edit with AI...", "Ctrl+I", "ai.edit"),
+        ("Fix Problems Here", "", "ai.action_fix"),
+        ("Add Documentation Comments", "", "ai.action_document"),
+        ("Simplify", "", "ai.action_simplify"),
+        ("Add Error Handling", "", "ai.action_errors"),
+        ("Make It Faster", "", "ai.action_faster"),
+    ] {
+        push(&mut ai_menu, label, shortcut, active, run(id));
+    }
+    model.add_item(MenuItemModel::submenu("AI", ai_menu));
+
+    (model, actions)
+}
+
+/// What a picked entry of an editor tab's context menu does (C# `DawnScene.ShowTabMenu`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabMenuAction {
+    /// Close the tab, asking about unsaved work first.
+    Close,
+    /// Close every other tab but the pinned ones.
+    CloseOthers,
+    /// Close the tabs with nothing to save, but the pinned ones.
+    CloseSaved,
+    /// Close every tab but the pinned ones.
+    CloseAll,
+    /// Pin the tab, or unpin it.
+    TogglePin,
+    /// Open the tab beside the active one.
+    OpenToSide,
+    /// Copy the file's full path.
+    CopyPath,
+    /// Copy the file's path from the workspace folder.
+    CopyRelativePath,
+    /// Show the file in the explorer.
+    Reveal,
+}
+
+/// What the tab menu needs to know about its tab and the others to enable its entries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TabMenuFacts {
+    /// The tab is pinned, so its pin entry unpins.
+    pub pinned: bool,
+    /// The tab is a file on disk, not a new one with no path.
+    pub has_path: bool,
+    /// The tab can be opened beside the active one (a code tab other than the active one).
+    pub can_open_to_side: bool,
+    /// At least one tab beside this one is open.
+    pub has_others: bool,
+    /// At least one tab, this one or another, has nothing to save and is not pinned.
+    pub has_saved: bool,
+}
+
+/// The entries of an editor tab's context menu with what each does, keyed by the entry's id.
+/// `shortcut` says the live shortcut of a command id, `""` for none.
+#[must_use]
+pub fn build_tab_context_menu(
+    facts: TabMenuFacts,
+    shortcut: &dyn Fn(&str) -> String,
+) -> (MenuModel, HashMap<u64, TabMenuAction>) {
+    let mut model = MenuModel::new("Tab");
+    let mut actions = HashMap::new();
+    let mut next_id = 1u64;
+
+    let mut push = |model: &mut MenuModel,
+                    label: &str,
+                    shortcut: String,
+                    icon: &str,
+                    enabled: bool,
+                    action: TabMenuAction| {
+        let id = next_id;
+        next_id += 1;
+        let mut item = MenuItemModel::action(id, label);
+        item.shortcut = shortcut;
+        item.icon = icon.to_owned();
+        item.enabled = enabled;
+        model.add_item(item);
+        actions.insert(id, action);
+    };
+
+    push(
+        &mut model,
+        "Close",
+        shortcut("file.close_tab"),
+        "close",
+        true,
+        TabMenuAction::Close,
+    );
+    push(
+        &mut model,
+        "Close Others",
+        shortcut("documents.close_others"),
+        "clear-all",
+        facts.has_others,
+        TabMenuAction::CloseOthers,
+    );
+    push(
+        &mut model,
+        "Close Saved",
+        String::new(),
+        "chrome-close",
+        facts.has_saved,
+        TabMenuAction::CloseSaved,
+    );
+    push(
+        &mut model,
+        "Close All",
+        shortcut("documents.close_all"),
+        "close-all",
+        true,
+        TabMenuAction::CloseAll,
+    );
+    model.add_separator();
+    push(
+        &mut model,
+        if facts.pinned { "Unpin" } else { "Pin" },
+        shortcut("documents.pin"),
+        if facts.pinned { "pinned" } else { "pin" },
+        true,
+        TabMenuAction::TogglePin,
+    );
+    push(
+        &mut model,
+        "Open to the Side",
+        shortcut("editor.split"),
+        "split-horizontal",
+        facts.can_open_to_side,
+        TabMenuAction::OpenToSide,
+    );
+    model.add_separator();
+    push(
+        &mut model,
+        "Copy Path",
+        String::new(),
+        "link",
+        facts.has_path,
+        TabMenuAction::CopyPath,
+    );
+    push(
+        &mut model,
+        "Copy Relative Path",
+        String::new(),
+        "file-symlink-file",
+        facts.has_path,
+        TabMenuAction::CopyRelativePath,
+    );
+    push(
+        &mut model,
+        "Reveal in Explorer",
+        String::new(),
+        "files",
+        facts.has_path,
+        TabMenuAction::Reveal,
+    );
+
+    (model, actions)
+}
+
+fn menu_text_scale(ui: &Ui, theme: &Theme) -> f32 {
+    let px = theme
+        .typography()
+        .ui_px(&ui.font, horizon_ui::theme::TextRole::Body);
+    if px.is_finite() && px > 0.0 {
+        (px / 14.0).clamp(0.75, 1.5)
+    } else {
+        1.0
+    }
+}

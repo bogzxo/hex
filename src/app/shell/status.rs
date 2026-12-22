@@ -1,0 +1,677 @@
+//! The status bar as controls (C# `DawnScene.StatusBar.cs`): what it says is pressable, and a
+//! press does what the C# item does. The caret opens Go to Line, the language opens Select
+//! Language Mode, the line endings and the encoding open a picker for them, the branch brings up
+//! Source Control, the problems count shows or hides the Problems panel and the message opens
+//! the Output panel (an error waiting for the press is let go of).
+//!
+//! The pickers are a second [`PaletteController`], so a pick is a row of the same overlay as the
+//! command palette: `RunCommand("language.set:<id>")` and its kin, run by
+//! [`HexApp::shell_run_status_command`].
+
+use horizon_ui::panels::StatusBar;
+use horizon_ui::{Action, WidgetId};
+
+use super::super::HexApp;
+use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::editor::{TextEncoding, line_ending_label};
+use crate::palette::{PaletteCommand, PaletteController, PaletteOutcome};
+
+use horizon_text::LineEnding;
+
+/// What the tooltip of each pressable item says (C# `status_bar.*_tip`).
+const BRANCH_TIP: &str = "The branch checked out, click to switch to another";
+const MESSAGE_TIP: &str = "What Hex said last, click for all of it";
+const CARET_TIP: &str = "Go to a line (Ctrl+G)";
+const LANGUAGE_TIP: &str = "Select Language Mode";
+const ENCODING_TIP: &str = "How the lines end and what the file is saved in, click to change";
+const PROBLEMS_TIP: &str = "What is wrong, click for the list";
+const INDENT_TIP: &str = "How the file is indented, click for Editor, Text in the settings";
+const BELL_TIP: &str = "Notifications, click for everything Hex said";
+
+/// The room the caret item keeps so the items after it do not shuffle as a number grows a digit.
+const CARET_MIN_WIDTH: f32 = 96.0;
+
+/// Per-instance status bar state held in [`super::ShellState`]. [`Default`] is cheap and does no I/O.
+#[derive(Default)]
+pub(super) struct StatusState {
+    /// The overlay the language, encoding and line ending pickers are rows of.
+    picker: PaletteController,
+    /// The problem counts the items were last written for.
+    problems_shown: Option<(usize, usize)>,
+    /// The items the shell adds after the host's own: how the file is indented and the bell.
+    indent: Option<usize>,
+    bell: Option<usize>,
+    /// The Hex Link and edit prediction items, and what they were last written with.
+    link: Option<usize>,
+    link_shown: Option<String>,
+    predictions: Option<usize>,
+    predictions_shown: Option<String>,
+    /// What the indent item was last written with.
+    indent_shown: Option<Indent>,
+    /// The surface item (selection, zoom, picture, designer) and what it says.
+    surface: SurfaceStatus,
+    surface_item: Option<usize>,
+    surface_shown: Option<SurfaceStatus>,
+}
+
+/// How the active document is indented, as the status bar says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Indent {
+    /// No document is open.
+    None,
+    Tabs,
+    Spaces(usize),
+}
+
+/// What a status bar item does when it is pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pressed {
+    Branch,
+    Message,
+    Caret,
+    Language,
+    Encoding,
+    Problems,
+    Indent,
+    Bell,
+    Link,
+    Predictions,
+}
+
+/// `$(error)  0   $(warning)  1`, the text the C# problems item shows. The Codicon tokens are the
+/// bar's own; **use it** in `sync_status_bar` in place of `format!("{}E {}W", ..)`.
+#[must_use]
+pub(in crate::app) fn status_problems_text(errors: usize, warnings: usize) -> String {
+    format!("$(error)  {errors}   $(warning)  {warnings}")
+}
+
+impl HexApp {
+    /// Whether the status bar says anything about a document: one is open, and neither the Engine
+    /// nor the agents cover it.
+    pub(in crate::app) fn status_shows_document_fields(&self) -> bool {
+        !self.editor.is_empty() && !self.agentic_is_active() && !self.engine_covers_workbench()
+    }
+
+    /// Makes the items pressable and gives them their tooltips, once, and tints the problems
+    /// item while there are errors (C# `problemsItem.Background`). Called by
+    /// [`HexApp::shell_frame`] every frame; cheap while nothing changed.
+    pub(super) fn shell_arm_status_bar(&mut self) {
+        let Some(bar_id) = self.status_bar else {
+            return;
+        };
+        let slots = [
+            (self.status_slots.branch, BRANCH_TIP),
+            (self.status_slots.message, MESSAGE_TIP),
+            (self.status_slots.cursor, CARET_TIP),
+            (self.status_slots.language, LANGUAGE_TIP),
+            (self.status_slots.encoding, ENCODING_TIP),
+            (self.status_slots.diagnostics, PROBLEMS_TIP),
+        ];
+        let armed = self.ui.get::<StatusBar>(bar_id).is_some_and(|bar| {
+            slots
+                .iter()
+                .all(|(index, _)| bar.items().get(*index).is_some_and(|item| item.pressable))
+        });
+        if !armed && let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
+            for (index, tip) in slots {
+                if let Some(item) = bar.item_mut(index) {
+                    item.pressable = true;
+                    item.tooltip = tip.to_owned();
+                }
+            }
+            if let Some(item) = bar.item_mut(self.status_slots.cursor) {
+                item.min_width = CARET_MIN_WIDTH;
+            }
+            self.ui.request_redraw();
+        }
+
+        let counts = (self.status.errors, self.status.warnings);
+        if self.shell_state.status.problems_shown != Some(counts) {
+            self.shell_state.status.problems_shown = Some(counts);
+            let tint = (counts.0 > 0).then(|| self.theme.colors().error.with_alpha(0.12));
+            let index = self.status_slots.diagnostics;
+            if let Some(item) = self
+                .ui
+                .get_mut::<StatusBar>(bar_id)
+                .and_then(|bar| bar.item_mut(index))
+            {
+                item.background = tint;
+            }
+        }
+        self.shell_sync_extra_status_items(bar_id);
+        self.shell_sync_surface_item(bar_id);
+    }
+
+    /// The indent and notification items the shell adds to the bar (C# `indentItem`, the bell),
+    /// made once, the indent text written when it changes.
+    fn shell_sync_extra_status_items(&mut self, bar_id: WidgetId) {
+        if self.shell_state.status.indent.is_none()
+            && let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id)
+        {
+            self.shell_state.status.indent = Some(bar.add_item("", true, true, INDENT_TIP));
+            self.shell_state.status.bell = Some(bar.add_item("$(bell)", true, true, BELL_TIP));
+            self.shell_state.status.link = Some(bar.add_item("", true, true, ""));
+            self.shell_state.status.predictions = Some(bar.add_item("", true, true, ""));
+        }
+        self.shell_sync_module_status_items(bar_id);
+        let Some(index) = self.shell_state.status.indent else {
+            return;
+        };
+        // `Spaces: 4` or `Tab Size: 4`, nothing with no document open.
+        let now = self
+            .editor
+            .active_tab()
+            .filter(|_| self.status_shows_document_fields())
+            .map_or(Indent::None, |tab| {
+                let indent = tab.document().indent();
+                if indent.starts_with('\t') {
+                    Indent::Tabs
+                } else {
+                    Indent::Spaces(indent.len().max(1))
+                }
+            });
+        if self.shell_state.status.indent_shown != Some(now) {
+            let text = match now {
+                Indent::None => String::new(),
+                Indent::Tabs => "Tab Size: 4".to_owned(),
+                Indent::Spaces(width) => format!("Spaces: {width}"),
+            };
+            if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
+                bar.set_text(index, &text);
+            }
+            self.shell_state.status.indent_shown = Some(now);
+        }
+    }
+
+    /// The Hex Link and edit prediction items: written when what they say changes, empty when the
+    /// module has nothing to show.
+    fn shell_sync_module_status_items(&mut self, bar_id: WidgetId) {
+        let link = self
+            .hex_link_status_item()
+            .map(|i| (i.text.to_owned(), i.tooltip));
+        let prediction = self
+            .ai_edit_status_item()
+            .filter(|_| self.status_shows_document_fields())
+            .map(|i| (i.text, i.tooltip));
+        let rows = [
+            (self.shell_state.status.link, link, true),
+            (self.shell_state.status.predictions, prediction, false),
+        ];
+        for (index, item, is_link) in rows {
+            let Some(index) = index else { continue };
+            let (text, tip) = item.unwrap_or_default();
+            let shown = if is_link {
+                &mut self.shell_state.status.link_shown
+            } else {
+                &mut self.shell_state.status.predictions_shown
+            };
+            if shown.as_deref() == Some(text.as_str()) {
+                continue;
+            }
+            *shown = Some(text.clone());
+            if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
+                bar.set_text(index, &text);
+                if let Some(slot) = bar.item_mut(index) {
+                    slot.tooltip = tip;
+                }
+            }
+        }
+    }
+
+    /// Runs what a press of a status bar item does. Returns `true` when `widget` is the status
+    /// bar (its action is consumed).
+    ///
+    /// **Called by** [`HexApp::shell_route_menu_action`], so `drain_ui_actions` needs no new hook.
+    pub(super) fn shell_route_status_action(&mut self, widget: WidgetId, action: &Action) -> bool {
+        if self.status_bar != Some(widget) {
+            return false;
+        }
+        let Action::Selected(index) = action else {
+            return true;
+        };
+        let slots = &self.status_slots;
+        let status = &self.shell_state.status;
+        let pressed = [
+            (status.indent.unwrap_or(usize::MAX), Pressed::Indent),
+            (status.bell.unwrap_or(usize::MAX), Pressed::Bell),
+            (status.link.unwrap_or(usize::MAX), Pressed::Link),
+            (
+                status.predictions.unwrap_or(usize::MAX),
+                Pressed::Predictions,
+            ),
+            (slots.branch, Pressed::Branch),
+            (slots.message, Pressed::Message),
+            (slots.cursor, Pressed::Caret),
+            (slots.language, Pressed::Language),
+            (slots.encoding, Pressed::Encoding),
+            (slots.diagnostics, Pressed::Problems),
+        ]
+        .into_iter()
+        .find_map(|(slot, pressed)| (slot == *index).then_some(pressed));
+        if let Some(pressed) = pressed {
+            self.shell_status_pressed(pressed);
+        }
+        true
+    }
+
+    fn shell_status_pressed(&mut self, pressed: Pressed) {
+        match pressed {
+            Pressed::Branch => self
+                .queue
+                .push(AppAction::ShowSidebarView(SidebarView::SourceControl)),
+            Pressed::Message => {
+                // An error that waited for the press is let go of.
+                self.status.message_is_error = false;
+                self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
+            }
+            Pressed::Caret => {
+                if !self.editor.is_empty() {
+                    self.queue.push(AppAction::OpenGoToLine);
+                }
+            }
+            Pressed::Indent => self.queue.push(AppAction::OpenSettings),
+            Pressed::Bell => self.shell_open_notification_history(),
+            Pressed::Language => {
+                if self
+                    .tools_status_language_item()
+                    .is_some_and(|item| item.set_up.is_some())
+                {
+                    self.tools_open_server_setup();
+                } else {
+                    self.shell_open_language_picker();
+                }
+            }
+            Pressed::Link => self
+                .queue
+                .push(AppAction::RunCommand("link.open".to_owned())),
+            Pressed::Predictions => self
+                .queue
+                .push(AppAction::RunCommand("ai.toggle_predictions".to_owned())),
+            Pressed::Encoding => self.shell_open_encoding_picker(),
+            Pressed::Problems => {
+                let showing = self.bottom_visible && self.bottom_tab == BottomTab::Problems;
+                self.queue.push(if showing {
+                    AppAction::ToggleBottomPanel
+                } else {
+                    AppAction::ShowBottomTab(BottomTab::Problems)
+                });
+            }
+        }
+    }
+
+    /// Whether the language/encoding picker overlay is open.
+    pub(super) fn shell_picker_open(&self) -> bool {
+        self.shell_state.status.picker.is_open()
+    }
+
+    /// Closes the picker overlay (restores the previously focused widget).
+    pub(super) fn shell_close_picker(&mut self) {
+        self.shell_state.status.picker.close(&mut self.ui);
+    }
+
+    /// Routes an action emitted by the picker overlay. Returns `true` when `widget` is the picker.
+    pub(super) fn shell_route_picker_action(&mut self, widget: WidgetId, action: &Action) -> bool {
+        if self.shell_state.status.picker.widget_id() != Some(widget) {
+            return false;
+        }
+        if let Some(PaletteOutcome::Executed { action, .. }) = self
+            .shell_state
+            .status
+            .picker
+            .handle_ui_action(&mut self.ui, widget, action)
+        {
+            self.queue.push(action);
+        }
+        true
+    }
+
+    /// Select Language Mode (C# `DawnScene.ChangeLanguageMode`): Auto Detect first, then every
+    /// language there is, the one the file has marked.
+    pub(super) fn shell_open_language_picker(&mut self) {
+        let (languages, current, overridden, label) = self.with_editor(|ed| {
+            let tab = ed.active_tab();
+            (
+                ed.available_languages(),
+                ed.active_language_id(),
+                tab.and_then(|t| t.language_override().map(str::to_owned)),
+                ed.active_language_label(),
+            )
+        });
+        self.mount_active_editor();
+        if self.editor.is_empty() {
+            return;
+        }
+        let run = |id: String| AppAction::RunCommand(id);
+        let mark = |text: String, on: bool| {
+            if on {
+                format!("{text}  (current)")
+            } else {
+                text
+            }
+        };
+        let mut rows = vec![PaletteCommand::new(
+            "language.auto",
+            format!("Auto Detect ({label})"),
+            run("language.auto".to_owned()),
+        )];
+        rows[0].icon = "wand".to_owned();
+        let mut languages = languages;
+        languages.sort_by_key(|language| language.name.to_lowercase());
+        for language in languages {
+            let id = format!("language.set:{}", language.id);
+            let on = overridden.is_none() && current == language.id
+                || overridden.as_deref() == Some(language.id.as_str());
+            let mut row = PaletteCommand::new(
+                id.clone(),
+                mark(format!("{} ({})", language.name, language.id), on),
+                run(id),
+            );
+            row.icon = "symbol-misc".to_owned();
+            rows.push(row);
+        }
+        self.shell_open_picker_rows(
+            "Select Language Mode",
+            "Select a language for this file",
+            rows,
+        );
+    }
+
+    /// Line endings and encoding in one list: the swap first (a press of the C# item does that),
+    /// then the encoding the file is saved in.
+    pub(super) fn shell_open_encoding_picker(&mut self) {
+        let (ending, encoding) =
+            self.with_editor(|ed| (ed.active_line_ending(), ed.active_encoding()));
+        self.mount_active_editor();
+        let (Some(ending), Some(encoding)) = (ending, encoding) else {
+            return;
+        };
+        let other = match ending {
+            LineEnding::Lf => LineEnding::CrLf,
+            LineEnding::CrLf => LineEnding::Lf,
+        };
+        let mut rows = Vec::new();
+        let mut row = PaletteCommand::new(
+            "line_ending.swap",
+            format!(
+                "Swap Line Endings: {} to {}",
+                line_ending_label(ending),
+                line_ending_label(other)
+            ),
+            AppAction::RunCommand("line_ending.swap".to_owned()),
+        );
+        row.icon = "arrow-swap".to_owned();
+        rows.push(row);
+        for candidate in TextEncoding::ALL {
+            let id = format!("encoding.set:{}", candidate.label());
+            let text = if candidate == encoding {
+                format!("Save with Encoding: {}  (current)", candidate.label())
+            } else {
+                format!("Save with Encoding: {}", candidate.label())
+            };
+            let mut row = PaletteCommand::new(id.clone(), text, AppAction::RunCommand(id));
+            row.icon = "file-binary".to_owned();
+            rows.push(row);
+        }
+        self.shell_open_picker_rows("Line Endings and Encoding", "Pick one", rows);
+    }
+
+    /// Opens the picker overlay on `rows` (a pick is queued as the row's action).
+    pub(super) fn shell_open_picker_rows(
+        &mut self,
+        title: &str,
+        placeholder: &str,
+        rows: Vec<PaletteCommand>,
+    ) {
+        self.shell_close_command_palette();
+        self.nav_close_picker();
+        self.shell_state.menus.dismiss(&mut self.ui, &self.theme);
+        let ctx = self.shell_palette_context();
+        let top = self.shell_frame_insets().top + super::PALETTE_GAP;
+        let picker = &mut self.shell_state.status.picker;
+        picker.set_title(title);
+        picker.set_placeholder(placeholder);
+        picker.set_top_offset(top);
+        picker.set_inline_calc(false);
+        picker.clear_dynamic();
+        picker.set_source_commands(crate::palette::CommandSource::Custom, rows);
+        let widget = picker.open(&mut self.ui, &ctx);
+        self.ui.set_z(widget, crate::app::navigation::PICKER_Z);
+    }
+
+    /// Runs the picker rows and the status bar's own commands: `language.auto`,
+    /// `language.set:<id>`, `line_ending.swap`, `encoding.set:<label>`. Returns `false` for any
+    /// other id.
+    pub(super) fn shell_run_status_command(&mut self, command: &str) -> bool {
+        if command == "language.auto" {
+            self.shell_set_language(None);
+            return true;
+        }
+        if let Some(id) = command.strip_prefix("language.set:") {
+            self.shell_set_language(Some(id));
+            return true;
+        }
+        if command == "line_ending.swap" {
+            self.shell_swap_line_endings();
+            return true;
+        }
+        if let Some(label) = command.strip_prefix("encoding.set:") {
+            self.shell_set_encoding(label);
+            return true;
+        }
+        false
+    }
+
+    fn shell_set_language(&mut self, id: Option<&str>) {
+        let (done, label) = self.with_editor(|ed| {
+            let done = ed.set_active_language_id(id);
+            (done, ed.active_language_label())
+        });
+        self.mount_active_editor();
+        self.tabs_dirty = true;
+        if done {
+            self.set_status(format!("Language mode: {label}"), false);
+        } else {
+            self.set_status("This file's language cannot be changed.", true);
+        }
+    }
+
+    /// Swaps LF and CRLF for the file from its next save on (C# `SwapLineEndings`).
+    fn shell_swap_line_endings(&mut self) {
+        let swapped = self.with_editor(|ed| {
+            let now = ed.active_line_ending()?;
+            let next = match now {
+                LineEnding::Lf => LineEnding::CrLf,
+                LineEnding::CrLf => LineEnding::Lf,
+            };
+            let name = ed
+                .active_tab()
+                .map(|t| t.name().to_owned())
+                .unwrap_or_default();
+            ed.set_active_line_ending(next).then_some((name, next))
+        });
+        self.mount_active_editor();
+        self.tabs_dirty = true;
+        if let Some((name, next)) = swapped {
+            let ending = match next {
+                LineEnding::Lf => "\\n (LF)",
+                LineEnding::CrLf => "\\r\\n (CRLF)",
+            };
+            self.set_status(
+                format!("{name} is saved with its lines ended {ending} from now on, save it to keep that"),
+                false,
+            );
+        }
+    }
+
+    fn shell_set_encoding(&mut self, label: &str) {
+        let Some(encoding) = TextEncoding::from_label(label) else {
+            return;
+        };
+        let done = self.with_editor(|ed| ed.set_active_encoding(encoding));
+        self.mount_active_editor();
+        self.tabs_dirty = true;
+        if done {
+            self.set_status(
+                format!(
+                    "Saved as {} from now on, save the file to keep that",
+                    encoding.label()
+                ),
+                false,
+            );
+        }
+    }
+}
+
+/// What the surface in front of the user says about itself on the status bar (C#
+/// `DawnScene.StatusBar.cs` `UpdateSurfaceItems`): the selection and zoom of code, the format and
+/// size of a picture, the pointer and zoom of the designer.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(in crate::app) enum SurfaceStatus {
+    /// Nothing worth saying (the welcome page, a table).
+    #[default]
+    None,
+    /// Code: how many characters are selected (0 for none) and the code zoom in percent.
+    Code {
+        selection_chars: usize,
+        zoom_percent: u32,
+    },
+    /// A picture: `PNG`, its size in pixels.
+    Picture {
+        format: String,
+        width: u32,
+        height: u32,
+    },
+    /// A `.hor` layout in the designer: the pointer in layout coordinates, if over it, and zoom.
+    Designer {
+        pointer: Option<(f32, f32)>,
+        zoom_percent: u32,
+    },
+}
+
+impl SurfaceStatus {
+    /// The text of the surface item; empty when there is nothing to say.
+    #[must_use]
+    pub(in crate::app) fn text(&self) -> String {
+        match self {
+            Self::None => String::new(),
+            Self::Code {
+                selection_chars,
+                zoom_percent,
+            } => {
+                let mut parts = Vec::new();
+                if *selection_chars > 0 {
+                    let noun = if *selection_chars == 1 {
+                        "char"
+                    } else {
+                        "chars"
+                    };
+                    parts.push(format!("{selection_chars} {noun} selected"));
+                }
+                if *zoom_percent != 100 {
+                    parts.push(format!("Zoom {zoom_percent}%"));
+                }
+                parts.join("  ·  ")
+            }
+            Self::Picture {
+                format,
+                width,
+                height,
+            } => {
+                if format.is_empty() {
+                    format!("{width} × {height}")
+                } else {
+                    format!("{format} · {width} × {height}")
+                }
+            }
+            Self::Designer {
+                pointer,
+                zoom_percent,
+            } => match pointer {
+                Some((x, y)) => format!("X {x:.0}  Y {y:.0}  ·  {zoom_percent}%"),
+                None => format!("{zoom_percent}%"),
+            },
+        }
+    }
+
+    /// The tooltip of the item.
+    const fn tip(&self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Code { .. } => "The selection and the zoom of the code",
+            Self::Picture { .. } => "The format and size of the picture",
+            Self::Designer { .. } => "Where the pointer is in the layout and how far it is zoomed",
+        }
+    }
+}
+
+impl HexApp {
+    /// Sets what the surface item of the status bar says. Call it when the active tab, the
+    /// selection, a zoom or the designer pointer changes; it writes only when the text changed.
+    #[allow(dead_code)] // for `app.rs`, where the surface state is known
+    pub(in crate::app) fn shell_set_surface_status(&mut self, status: SurfaceStatus) {
+        self.shell_state.status.surface = status;
+    }
+
+    /// Writes the surface item, made once with the other extra items.
+    fn shell_sync_surface_item(&mut self, bar_id: WidgetId) {
+        if self.shell_state.status.surface_item.is_none()
+            && let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id)
+        {
+            self.shell_state.status.surface_item = Some(bar.add_item("", true, false, ""));
+        }
+        let Some(index) = self.shell_state.status.surface_item else {
+            return;
+        };
+        if self.shell_state.status.surface_shown.as_ref() == Some(&self.shell_state.status.surface)
+        {
+            return;
+        }
+        let text = self.shell_state.status.surface.text();
+        let tip = self.shell_state.status.surface.tip();
+        if let Some(bar) = self.ui.get_mut::<StatusBar>(bar_id) {
+            bar.set_text(index, &text);
+            if let Some(item) = bar.item_mut(index) {
+                item.tooltip = tip.to_owned();
+            }
+        }
+        self.shell_state.status.surface_shown = Some(self.shell_state.status.surface.clone());
+    }
+}
+
+#[cfg(test)]
+mod surface_tests {
+    use super::SurfaceStatus;
+
+    #[test]
+    fn code_says_selection_and_zoom() {
+        let status = SurfaceStatus::Code {
+            selection_chars: 12,
+            zoom_percent: 120,
+        };
+        assert_eq!(status.text(), "12 chars selected  ·  Zoom 120%");
+        let quiet = SurfaceStatus::Code {
+            selection_chars: 0,
+            zoom_percent: 100,
+        };
+        assert_eq!(quiet.text(), "");
+    }
+
+    #[test]
+    fn picture_says_format_and_size() {
+        let status = SurfaceStatus::Picture {
+            format: "PNG".to_owned(),
+            width: 640,
+            height: 480,
+        };
+        assert_eq!(status.text(), "PNG · 640 × 480");
+    }
+
+    #[test]
+    fn designer_says_pointer_and_zoom() {
+        let status = SurfaceStatus::Designer {
+            pointer: Some((10.4, 20.6)),
+            zoom_percent: 150,
+        };
+        assert_eq!(status.text(), "X 10  Y 21  ·  150%");
+    }
+}

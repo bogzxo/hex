@@ -1,0 +1,27 @@
+Provenance for D:\Dev\rust\hex\assets\themes\flat\
+
+Base flat skin and engine themes copied verbatim from D:\Dev\rust\horizon\Horizon\Assets\uix\flat\:
+- skin.hor
+- themes/dark.hor
+- themes/horizon.hor
+- themes/light.hor
+- themes/midnight.hor
+- themes/slate.hor
+- themes/sunset.hor
+- themes/visual_studio.hor
+
+Hex workbench themes copied verbatim from D:\Dev\bogdan\repos\bogzxo\horizon\hex\Hex.Shell\Assets\uix\flat\themes\
+(graphite.hor intentionally overrides Horizon's base graphite.hor, matching C# UISkins overlay order):
+- themes/acrylic.hor
+- themes/acrylic_light.hor
+- themes/aero.hor
+- themes/graphite.hor
+- themes/solstice.hor
+- themes/solstice_day.hor
+- themes/solstice_day_dusk.hor
+- themes/solstice_day_noon.hor
+- themes/solstice_dusk.hor
+- themes/solstice_noon.hor
+
+Fonts referenced by skin.hor (Inter, Hack, Cascadia Mono, Codicon) are already embedded
+by horizon-graphics via Font::inter(), Font::mono(), Font::cascadia_mono(), and Font::icons().

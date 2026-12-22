@@ -1,0 +1,419 @@
+//! The render pipeline of a scene as the toolbar and the inspector show it, and the edits of a
+//! document as the running preview is told of them.
+
+use horizon::bridge::BridgeMessage;
+use horizon::components2d::{LightingMode2D, PipelinePreset2D, PipelineSettings2D};
+use horizon_core::Color;
+
+use super::document::{Component, Document, field_value, quoted, unquote};
+use super::inspector;
+
+pub(super) const COMPONENT: &str = "RenderPipeline2D";
+
+/// The presets the toolbar offers: what it calls them, and the word a scene file has for each.
+pub(super) const PRESETS: &[(&str, &str)] = &[
+    ("Unlit", "unlit"),
+    ("Direct 2D", "direct"),
+    ("2D PBR", "pbr"),
+    ("Path-Traced PBR GI", "pathtraced"),
+    ("Cinematic", "cinematic"),
+];
+
+const TONE_MAPS: &[&str] = &["none", "reinhard", "aces", "agx"];
+
+/// The fields of the component in the order the inspector shows them.
+pub(super) const FIELDS: &[&str] = &[
+    "preset",
+    "lighting_mode",
+    "ambient",
+    "ambient_intensity",
+    "shadows",
+    "shadow_softness",
+    "gi_rays",
+    "gi_bounces",
+    "gi_intensity",
+    "gi_scale",
+    "bloom",
+    "bloom_intensity",
+    "bloom_threshold",
+    "tonemap",
+    "exposure",
+];
+
+/// The words a field takes, as the inspector lists them: a name and what to write.
+pub(super) fn choices(key: &str) -> Option<Vec<(String, String)>> {
+    let words = |words: &[&str]| {
+        words
+            .iter()
+            .map(|word| ((*word).to_owned(), quoted(word)))
+            .collect()
+    };
+    Some(match key.rsplit('.').next()? {
+        "preset" => PRESETS
+            .iter()
+            .map(|(name, word)| ((*name).to_owned(), quoted(word)))
+            .collect(),
+        "lighting_mode" => words(LightingMode2D::NAMES),
+        "tonemap" => words(TONE_MAPS),
+        _ => return None,
+    })
+}
+
+fn color(color: Color) -> String {
+    let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0).round() as u32;
+    let [r, g, b, _] = color.to_array();
+    format!("0x{:02X}{:02X}{:02X}", byte(r), byte(g), byte(b))
+}
+
+/// What `preset` sets a field to, as a scene file has it.
+fn preset_value(preset: PipelinePreset2D, key: &str) -> Option<String> {
+    let set = PipelineSettings2D::preset(preset);
+    Some(match key {
+        "preset" => quoted(preset.name()),
+        "lighting_mode" => quoted(LightingMode2D::NAMES[set.lighting_mode as usize]),
+        "ambient" => color(set.ambient),
+        "ambient_intensity" => set.ambient_intensity.to_string(),
+        "shadows" => set.shadows.to_string(),
+        "shadow_softness" => set.shadow_softness.to_string(),
+        "gi_rays" => set.gi_rays.to_string(),
+        "gi_bounces" => set.gi_bounces.to_string(),
+        "gi_intensity" => set.gi_intensity.to_string(),
+        "gi_scale" => set.gi_scale.to_string(),
+        "bloom" => set.bloom.to_string(),
+        "bloom_intensity" => set.bloom_intensity.to_string(),
+        "bloom_threshold" => set.bloom_threshold.to_string(),
+        "tonemap" => quoted(set.tone_map.name()),
+        "exposure" => set.exposure.to_string(),
+        _ => return None,
+    })
+}
+
+/// The preset `component` has, the engine's own default when it names none.
+pub(super) fn preset_of(component: &Component, source: &str) -> PipelinePreset2D {
+    field_value(&component.fields, source, &["preset"])
+        .and_then(|raw| PipelinePreset2D::parse(&unquote(raw)))
+        .unwrap_or_default()
+}
+
+/// What a field that `component` leaves out is: the value its preset gives it.
+pub(super) fn default_value(component: &Component, source: &str, key: &str) -> Option<String> {
+    preset_value(preset_of(component, source), key)
+}
+
+/// The fields a preset decides. The others are the mood of a scene, which it keeps.
+fn decided(key: &str) -> bool {
+    !matches!(
+        key,
+        "ambient" | "ambient_intensity" | "shadow_softness" | "exposure"
+    )
+}
+
+/// The entity of `doc` that has the settings and which component of it they are.
+pub(super) fn find(doc: &Document) -> Option<(usize, usize)> {
+    doc.entities.iter().enumerate().find_map(|(id, entity)| {
+        let component = entity.components.iter().position(is_pipeline)?;
+        Some((id, component))
+    })
+}
+
+fn is_pipeline(component: &Component) -> bool {
+    matches!(
+        component.kind.rsplit('.').next(),
+        Some(COMPONENT | "LightingSettings2D" | "Pipeline2D")
+    )
+}
+
+pub(super) fn is_component(doc: &Document, id: usize, component: Option<usize>) -> bool {
+    component.is_some_and(|i| is_pipeline(&doc.entities[id].components[i]))
+}
+
+/// What the toolbar calls the preset of `doc`, `None` when the scene has no settings.
+pub(super) fn label(doc: &Document) -> Option<&'static str> {
+    let (id, component) = find(doc)?;
+    let preset = preset_of(&doc.entities[id].components[component], &doc.source);
+    PRESETS
+        .iter()
+        .find(|(_, word)| *word == preset.name())
+        .map(|(name, _)| *name)
+}
+
+/// Gives the scene a preset, and an entity to have it when there is none. What the file says of
+/// the settings that the preset decides is brought in line with it. The entity comes back.
+pub(super) fn set_preset(doc: &mut Document, word: &str) -> Result<usize, String> {
+    let preset = PipelinePreset2D::parse(word).ok_or("Unknown render preset")?;
+    let Some((id, index)) = find(doc) else {
+        if doc.format.prefab() {
+            return Err("A prefab is rendered as the scene it is in. Open the scene.".into());
+        }
+        let taken = |name: &str| doc.entities.iter().any(|entity| entity.name == name);
+        let name = (1..)
+            .map(|i| match i {
+                1 => "RenderPipeline".to_owned(),
+                i => format!("RenderPipeline{i}"),
+            })
+            .find(|name| !taken(name))
+            .unwrap_or_default();
+        let reference = Some(("preset", preset.name()));
+        doc.create(None, &name, Some(COMPONENT), glam::Vec2::ZERO, reference)?;
+        return doc
+            .entities
+            .iter()
+            .position(|entity| entity.name == name)
+            .ok_or_else(|| "The render settings were not made".into());
+    };
+    let mut values = vec![("preset".to_owned(), quoted(preset.name()))];
+    for field in &doc.entities[id].components[index].fields {
+        let key = field.name.to_ascii_lowercase();
+        if key != "preset"
+            && decided(&key)
+            && let Some(value) = preset_value(preset, &key)
+        {
+            values.push((field.name.clone(), value));
+        }
+    }
+    doc.write_fields(id, Some(index), values)?;
+    Ok(id)
+}
+
+/// The names from the root down to an entity.
+fn path(doc: &Document, id: usize) -> Vec<String> {
+    let mut names = vec![doc.entities[id].name.clone()];
+    let mut parent = doc.entities[id].parent;
+    while let Some(id) = parent {
+        names.push(doc.entities[id].name.clone());
+        parent = doc.entities[id].parent;
+    }
+    names.reverse();
+    names
+}
+
+fn set(entity: &[String], component: &str, fields: &[(String, String)]) -> BridgeMessage {
+    BridgeMessage::SetComponent {
+        entity: entity.to_vec(),
+        component: component.to_owned(),
+        fields: fields
+            .iter()
+            .map(|(key, value)| format!("{key}: {value}"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+fn pose(doc: &Document, id: usize) -> [(&'static str, String); 4] {
+    let t = doc.entities[id].transform(&doc.source);
+    let pair = |v: glam::Vec2| format!("({}, {})", v.x, v.y);
+    [
+        ("at", pair(t.position)),
+        ("rotation", t.rotation.to_string()),
+        ("scale", pair(t.scale)),
+        ("size", pair(t.size)),
+    ]
+}
+
+/// The fields of `now` that `was` has another value for, and those only `was` has with the value
+/// they fall back to.
+fn changed(
+    was: Option<(&Component, &str)>,
+    (now, source): (&Component, &str),
+) -> Vec<(String, String)> {
+    let old = |key: &str| was.and_then(|(was, source)| field_value(&was.fields, source, &[key]));
+    let mut out: Vec<_> = now
+        .fields
+        .iter()
+        .filter_map(|field| {
+            let value = field_value(&now.fields, source, &[&field.name])?;
+            (old(&field.name) != Some(value)).then(|| (field.name.clone(), value.to_owned()))
+        })
+        .collect();
+    let gone = was.iter().flat_map(|(was, _)| &was.fields);
+    for field in gone.filter(|field| field_value(&now.fields, source, &[&field.name]).is_none()) {
+        if let Some(value) = inspector::default_value(now, source, &field.name) {
+            out.push((field.name.clone(), value));
+        }
+    }
+    // A preset is written over what follows from it, so what the file says besides comes along.
+    if is_pipeline(now) && out.iter().any(|(key, _)| key.eq_ignore_ascii_case("preset")) {
+        out = now
+            .fields
+            .iter()
+            .filter_map(|field| {
+                let value = field_value(&now.fields, source, &[&field.name])?;
+                Some((field.name.clone(), value.to_owned()))
+            })
+            .collect();
+        if field_value(&now.fields, source, &["preset"]).is_none() {
+            let preset = preset_of(now, source);
+            out.insert(0, ("preset".into(), quoted(preset.name())));
+        }
+    }
+    out
+}
+
+/// What the running scene has to be told for it to be as `now` when it was as `was`: poses and
+/// the fields of components the engine itself has. Scripts take theirs at the next Play.
+pub(super) fn live_edits(was: &Document, now: &Document) -> Vec<BridgeMessage> {
+    let mut out = Vec::new();
+    for (id, entity) in now.entities.iter().enumerate() {
+        let names = path(now, id);
+        let old = (0..was.entities.len()).find(|i| path(was, *i) == names);
+        if old.is_none() {
+            if entity.parent.is_some() || entity.base.is_some() {
+                continue;
+            }
+            out.push(BridgeMessage::SpawnEntity {
+                name: entity.name.clone(),
+                parent: None,
+            });
+        }
+        let before = old.map(|old| pose(was, old));
+        let moved: Vec<_> = pose(now, id)
+            .into_iter()
+            .enumerate()
+            .filter(|(i, part)| before.as_ref().is_none_or(|before| before[*i] != *part))
+            .map(|(_, (key, value))| (key.to_owned(), value))
+            .collect();
+        if !moved.is_empty() {
+            out.push(set(&names, "Transform2D", &moved));
+        }
+        let old = old.map(|old| &was.entities[old]);
+        for component in &entity.components {
+            if component.kind.eq_ignore_ascii_case("Transform2D")
+                || !super::document::builtin(&component.kind)
+            {
+                continue;
+            }
+            let before = old.and_then(|old| {
+                let same = |c: &&Component| c.kind == component.kind && c.name == component.name;
+                old.components.iter().find(same)
+            });
+            let fields = changed(
+                before.map(|before| (before, was.source.as_str())),
+                (component, &now.source),
+            );
+            if !fields.is_empty() || before.is_none() {
+                out.push(set(&names, &component.kind, &fields));
+            }
+        }
+        // `sprite.tint: ...` on an instance is a field of a component its prefab has, and
+        // `Child.sprite.tint: ...` one of an entity in it.
+        for field in entity.fields.iter().filter(|field| field.name.contains('.')) {
+            let value = field_value(&entity.fields, &now.source, &[&field.name]);
+            let before =
+                old.and_then(|old| field_value(&old.fields, &was.source, &[&field.name]));
+            let parts: Vec<_> = field.name.split('.').collect();
+            if let (Some(value), [children @ .., component, key]) = (value, parts.as_slice())
+                && before != Some(value)
+            {
+                let mut names = names.clone();
+                names.extend(children.iter().map(|name| (*name).to_owned()));
+                out.push(set(&names, component, &[((*key).to_owned(), value.to_owned())]));
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SCENE: &str = r#"scene 2d
+entity Torch {
+  at: (10, 20)
+  Sprite2D sprite {
+    asset_path: "torch.png"
+    roughness: 0.5
+  }
+  Light2D glow { radius: 90 }
+  TorchFlicker flicker { speed: 2 }
+}
+entity Hero : prefabs.Hero {
+  sprite.metallic: 0.1
+}
+"#;
+
+    fn doc(source: &str) -> Document {
+        Document::parse("Main.scene.hor".into(), source.into()).unwrap()
+    }
+
+    fn told(edits: &[BridgeMessage]) -> Vec<String> {
+        edits
+            .iter()
+            .map(|edit| match edit {
+                BridgeMessage::SetComponent { entity, component, fields } => {
+                    format!("{} {component} {}", entity.join("/"), fields.replace('\n', ", "))
+                }
+                BridgeMessage::SpawnEntity { name, .. } => format!("spawn {name}"),
+                _ => "?".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_running_game_is_told_what_changed_and_no_more() {
+        let was = doc(SCENE);
+        assert!(live_edits(&was, &was).is_empty());
+        let now = doc(&SCENE
+            .replace("(10, 20)", "(11, 20)")
+            .replace("roughness: 0.5", "emissive: 0.75")
+            .replace("radius: 90", "radius: 120")
+            .replace("speed: 2", "speed: 3")
+            .replace("metallic: 0.1", "metallic: 0.9"));
+        assert_eq!(
+            told(&live_edits(&was, &now)),
+            [
+                "Torch Transform2D at: (11, 20)",
+                "Torch Sprite2D emissive: 0.75, roughness: 1",
+                "Torch Light2D radius: 120",
+                "Hero sprite metallic: 0.9",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_preset_is_one_edit_and_undone_as_one() {
+        let mut now = doc(SCENE);
+        assert_eq!(label(&now), None);
+        let was = now.clone();
+        let id = set_preset(&mut now, "pathtraced").unwrap();
+        assert_eq!(label(&now), Some("Path-Traced PBR GI"));
+        assert!(is_component(&now, id, Some(0)));
+        let edits = told(&live_edits(&was, &now));
+        assert_eq!(edits[0], "spawn RenderPipeline");
+        assert_eq!(edits[2], "RenderPipeline RenderPipeline2D preset: \"pathtraced\"");
+
+        // What the file says of the things a preset decides goes along with the next one.
+        now.write_field(id, Some(0), "lighting_mode", "\"pathtraced\"".into()).unwrap();
+        now.write_field(id, Some(0), "exposure", "1.5".into()).unwrap();
+        let was = now.clone();
+        set_preset(&mut now, "Unlit").unwrap();
+        assert_eq!(label(&now), Some("Unlit"));
+        let edits = told(&live_edits(&was, &now));
+        assert_eq!(edits.len(), 1);
+        for part in ["preset: \"unlit\"", "lighting_mode: \"unlit\"", "exposure: 1.5"] {
+            assert!(edits[0].contains(part), "{edits:?}");
+        }
+        now.undo();
+        assert_eq!(now.source, was.source);
+
+        // The game goes back to the preset as well.
+        let edits = told(&live_edits(&doc(&was.source.replace("pathtraced", "unlit")), &now));
+        assert!(edits[0].contains("preset: \"pathtraced\""), "{edits:?}");
+        assert!(set_preset(&mut doc("prefab\nentity A {}\n"), "pbr").is_err());
+    }
+
+    #[test]
+    fn every_field_has_a_value_the_engine_reads() {
+        let mut now = doc(SCENE);
+        let id = set_preset(&mut now, "cinematic").unwrap();
+        let component = &now.entities[id].components[0];
+        for key in FIELDS {
+            let value = default_value(component, &now.source, key);
+            assert!(value.is_some_and(|value| !value.is_empty()), "{key}");
+        }
+        for (key, field) in [("preset", "cinematic"), ("lighting_mode", "pathtraced")] {
+            let words = choices(key).unwrap();
+            assert!(words.iter().any(|(_, word)| *word == quoted(field)), "{key}");
+        }
+    }
+}

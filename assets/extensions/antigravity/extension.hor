@@ -1,0 +1,624 @@
+// Antigravity as an agent system of Hex's, on the Google account its CLI is signed in with (AI Pro, Ultra and the rest),
+// where Gemini CLI now takes an API key alone. From the Agents panel it runs agy with stream-json both ways, what's asked
+// a user line on its stdin and every step it takes a line on its stdout, read into the panel's rows. A message asked as
+// it works goes in as the next turn, which agy queues. agy takes its MCP servers from the folder's .agents/mcp_config.json,
+// so the hex server is written there before each run, the rest of that file kept. Signing in is agy's own, run agy once
+// in a terminal.
+let extension = {
+    name: "Antigravity",
+    description: "Google's Antigravity CLI (agy) run from the Agents panel on your Google subscription, connected to Hex and finding code through its index.",
+    version: "1.5.0",
+    author: "bogz",
+    settings: {
+        budget: { title: "Answer size", about: "The most characters a harness answer is for Antigravity when it doesn't say, about four to a token.", kind: "number", least: 1000, most: 60000, step: 1000, default: 6000 },
+        server: { title: "Server name", about: "What the server is called in .agents/mcp_config.json.", kind: "text", default: "hex" },
+        program: { title: "Program", about: "The agy Hex runs from the Agents panel, a name on PATH or a whole path.", kind: "text", default: "agy" },
+        model: { title: "Model", about: "The model it asks for, as agy models lists them, its own default when empty.", kind: "text", default: "" },
+        effort: { title: "Effort", about: "How hard it thinks, its own default when empty.", kind: "choice",
+            choices: ["", "low", "medium", "high", "xhigh", "max"], labels: ["Default", "Low", "Medium", "High", "Extra high", "Max"], default: "" },
+        sandbox: { title: "Terminal sandbox", about: "Run terminal commands inside Antigravity's sandbox.", kind: "flag", default: false },
+        mode: { title: "Approvals", about: "What it may do without asking, nobody being there to be asked in the panel. What it isn't let do it's told it can't, and goes on.", kind: "choice",
+            choices: ["accept-edits", "plan", "auto", "anything"], labels: ["Edits accepted", "Plan only", "Auto (sandboxed)", "Anything"],
+            help: ["Changes files, the rest refused.", "Reads and plans, changes nothing.", "Runs what it judges safe in agy's sandbox.", "Runs anything at all, careful."], default: "accept-edits" }
+    }
+};
+
+// What it's told as it connects, after what Hex tells every agent
+let instructions = "Find code through Hex before grep_search, find_by_name or view_file of whole files. hex_map once to see the workspace, hex_symbols for where something is declared, hex_search for text (ranked, grouped by file), hex_refs for where a name is used, hex_skim for what files are, hex_read with a symbol to read one method or class instead of the file. Every answer is path:line and ends with the index generation, hex_changes says what moved since. When terminal tools are enabled, hex_terminal_run runs a command and waits for it.";
+
+// What the Agents panel offers over its box, each kept in the setting of its id. The models here are agy 1.5.22's list,
+// there only until agy says its own as Hex starts (ask_models)
+let options = [
+    { id: "model", title: "Model", icon: "sparkle", choices: [
+        { value: "", label: "Default model" },
+        { value: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+        { value: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)" },
+        { value: "gemini-4-neon-medium", label: "Gemini 4 Neon (Medium)" },
+        { value: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)" },
+        { value: "gemini-4-hydrogen-high", label: "Gemini 4 Hydrogen (High)" },
+        { value: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)" },
+        { value: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)" },
+        { value: "gemini-pro-orchestrator-argon", label: "Orchestrator (Argon)" },
+        { value: "claude-opus-5-5-high", label: "Claude Opus 5.5 (High)" },
+        { value: "claude-sonnet-5-5-high", label: "Claude Sonnet 5.5 (High)" }] },
+    { id: "effort", title: "Effort", icon: "lightbulb", choices: [
+        { value: "", label: "Default effort" }, { value: "low", label: "Low" }, { value: "medium", label: "Medium" },
+        { value: "high", label: "High" }, { value: "xhigh", label: "Extra high" }, { value: "max", label: "Max" }] },
+    { id: "mode", title: "Approvals", icon: "shield", choices: [
+        { value: "accept-edits", label: "Edits allowed" }, { value: "plan", label: "Plan only" }, { value: "auto", label: "Auto (sandboxed)" }, { value: "anything", label: "Anything" }] }
+];
+
+let teach_start = "<!-- hex tools -->";
+let teach_end = "<!-- /hex tools -->";
+let teaching = "## Finding code\n\nThis folder is open in Hex, which Antigravity reaches as the `hex` MCP server. Use its tools before grep_search, find_by_name or view_file of whole files.\n\n- `hex_map`, `hex_files` for the layout, `hex_symbols` for declarations, `hex_refs` for uses\n- `hex_search` text or a regex, ranked and grouped by file\n- `hex_skim` what files are, `hex_read` with a symbol for one method or class\n- `hex_terminal_run` to run a command and wait, `hex_changes` for what moved since an answer\n";
+
+// The hex object kept for callbacks, and cached model reads
+let hex_of = { hex: null };
+let ignored_caches = {};
+
+func read_cache(hex, path) {
+    if (hex.try_read == null || !hex.exists(path)) return null;
+    let read = hex.try_read(path);
+    let cached = read.text == null ? null : hex.json_parse(read.text);
+    if (typeof(cached) == "object") return cached;
+    if (ignored_caches[path] != true) {
+        ignored_caches[path] = true;
+        print("Could not read the optional cache " + path + ".");
+    }
+    return null;
+}
+
+func models_file(hex) { return hex.temp + "/antigravity-models.json"; }
+
+// Whether a chat has streamed any text this turn and the model it runs, by chat id
+let responded = {};
+let models = {};
+
+func on_start(hex) {
+    hex_of.hex = hex;
+    // A Hex without the agent harness has nothing for this extension to add. That's a normal way to run Hex, so it
+    // says nothing about it
+    if (hex.agent == null) return;
+    if (hex.temp != null) {
+        let kept = read_cache(hex, models_file(hex))?.models;
+        if (typeof(kept) == "list" && len(kept) > 0) listed = kept;
+    }
+    say_who(hex);
+    ask_models(hex);
+    ask_commands(hex);
+    ask_usage(hex);
+    hex.command("Connect Antigravity to this folder", hex => connect(hex));
+    hex.command("Teach Antigravity the Hex tools", hex => teach(hex));
+}
+
+func on_setting(hex, name, value) {
+    say_who(hex);
+    if (name == "program") { ask_models(hex); ask_commands(hex); ask_usage(hex); }
+}
+
+// The models the account may use as agy says them (agy models, an id and its name a line), so the picker has every
+// model there is today without this extension being brought up to date for each. The list written here stays until it
+// answers, and when it can't (an older Hex, agy not there or signed out)
+let listed = [];
+
+func ask_models(hex) {
+    if (hex.program_output == null) return;
+    hex.program_output(hex.setting("program"), ["models"], (hex, said) => {
+        let found = models_of(said);
+        if (len(found) == 0) return;
+        listed = found;
+        if (hex.json_set != null && hex.temp != null) hex.json_set(models_file(hex), ["models"], found);
+        say_who(hex);
+    });
+}
+
+func model_names_now() {
+    let source = len(listed) > 0 ? listed : options[0].choices;
+    let names = [];
+    for (each in source)
+        if (len(each.value ?? "") > 0 && len(each.label ?? "") > 0)
+            names.push({ id: each.value, name: each.label });
+    return names;
+}
+
+// Proactive account quota read via agy usage --json, published to Hex's account limits panel
+func ask_usage(hex) {
+    if (hex == null || hex.program_output == null) return;
+    hex.program_output(hex.setting("program"), ["usage", "--json"], (hex, output) => {
+        let data = command_result(hex, output)?.command?.data;
+        if (data == null && output != null) {
+            for (line in output.split("\n")) {
+                if (data != null || !line.trim().starts_with("{")) continue;
+                let parsed = hex.json_parse(line);
+                if (parsed?.groups != null) data = parsed;
+            }
+        }
+        if (data != null) report_usage(hex, null, data);
+    });
+}
+
+func usage_kind_of(id) {
+    if (id == "gemini-5h") return "five_hour";
+    if (id == "gemini-weekly") return "seven_day";
+    if (id == "3p-5h") return "claude_five_hour";
+    if (id == "3p-weekly") return "claude_seven_day";
+    return id ?? "usage";
+}
+
+func report_usage(hex, chat, data) {
+    let groups = data?.groups;
+    if (typeof(groups) != "list") return;
+    for (bucket in groups) {
+        if (typeof(bucket) != "object" || bucket.remaining_fraction == null) continue;
+        let kind = usage_kind_of(bucket.id ?? bucket.group_id ?? bucket.name);
+        let used = 1 - bucket.remaining_fraction;
+        if (used < 0) used = 0;
+        if (used > 1) used = 1;
+        let status = used >= 1 ? "rejected" : used >= 0.9 ? "allowed_warning" : "allowed";
+        let payload = { kind: kind, status: status, used: used, resets: bucket.reset_time ?? 0 };
+        if (chat != null && chat.limit != null) chat.limit(payload);
+        if (hex?.agent_limit != null) hex.agent_limit("antigravity", payload);
+    }
+}
+
+// The models out of what agy models printed, its id then its name on a line, the lines that aren't one left out
+func models_of(said) {
+    let found = [];
+    if (said == null) return found;
+    for (line in said.split("\n")) {
+        // agy puts a tab between a model's id and its name
+        let text = line.replace("\t", " ").trim();
+        let space = text.index_of(" ");
+        if (space <= 0) continue;
+        let id = text.substring(0, space);
+        let name = text.substring(space).trim();
+        // A model's id is its slug, lower case with dashes and dots, never the words agy says while it fetches
+        if (len(name) == 0 || id != id.lower() || id.contains("...") || !id.contains("-")) continue;
+        found.push({ value: id, label: name });
+    }
+    return found;
+}
+
+// Print-mode /help is the authority for built-ins; these are safe read-only fallbacks on older CLIs.
+let command_list = [
+    { name: "skills", about: "List available skills.", standalone: true },
+    { name: "usage", about: "Show model quota usage.", standalone: true },
+    { name: "credits", about: "Show remaining credits.", standalone: true },
+    { name: "agents", about: "List available custom agents.", standalone: true },
+    { name: "config", about: "Show provider settings.", standalone: true },
+    { name: "hooks", about: "Show configured hooks.", standalone: true },
+    { name: "plugin", about: "List and manage provider plugins.", hint: "[arguments]", standalone: true },
+    { name: "changelog", about: "Show provider release notes.", standalone: true }
+];
+let skill_commands = [];
+func commands_now() {
+    let all = [];
+    for (command in command_list) all.push(command);
+    for (skill in skill_commands) if (!all.map(each => each.name).contains(skill.name)) all.push(skill);
+    return all;
+}
+func command_result(hex, output) {
+    if (output == null) return null;
+    for (line in output.split("\n"))
+        if (line.trim().starts_with("{")) {
+            let result = hex.json_parse(line);
+            if (result?.command != null) return result;
+            if (result?.result?.command != null) return result.result;
+        }
+    return null;
+}
+func ask_commands(hex) {
+    if (hex.program_output == null) return;
+    hex.program_output(hex.setting("program"), ["-p", "/help", "--output-format", "json"], (hex, output) => {
+        let data = command_result(hex, output)?.command?.data?.commands;
+        if (data == null) return;
+        let commands = [];
+        for (command in data) {
+            commands.push({ name: command.name, about: command.description ?? "", standalone: true });
+            for (alias in command.aliases ?? []) commands.push({ name: alias, about: command.description ?? "", standalone: true });
+        }
+        command_list = commands;
+        say_who(hex);
+    });
+    hex.program_output(hex.setting("program"), ["-p", "/skills", "--output-format", "json"], (hex, output) => {
+        let data = command_result(hex, output)?.command?.data?.skills;
+        if (data == null) return;
+        skill_commands = [];
+        for (skill in data)
+            if (skill.user_invocable != false && skill.disable_slash_command != true)
+                skill_commands.push({ name: skill.name, about: skill.description ?? "", hint: "[arguments]" });
+        say_who(hex);
+    });
+}
+func standalone_command(text) {
+    let name = text.trim().split(" ")[0].split("\t")[0].split("\r")[0].split("\n")[0];
+    return command_list.map(each => "/" + each.name).contains(name);
+}
+
+// The options with the models agy said in place of those written here, once it's said them
+func options_now() {
+    if (len(listed) == 0) return options;
+    let choices = [{ value: "", label: "Default model" }];
+    for (each in listed) choices.push(each);
+    let now = [{ id: "model", title: "Model", icon: "sparkle", choices: choices }];
+    for (each in options) if (each.id != "model") now.push(each);
+    return now;
+}
+
+// Tells the harness who Antigravity is and how to run it, again whenever its settings change
+func say_who(hex) {
+    hex.agent({
+        id: "antigravity",
+        name: "Antigravity",
+        // Google's blue, Antigravity's own, for its badge, the deeper Google blue on a light theme
+        colour: "#4C8DF6",
+        colour_light: "#1A73E8",
+        clients: ["antigravity", "agy", "antigravity-cli"],
+        budget: hex.setting("budget"),
+        instructions: instructions,
+        run: {
+            program: hex.setting("program"),
+            icon: "rocket",
+            install: "Install it with winget install Google.AntigravityCLI, then run agy once in a terminal to sign in, or say where it is in Antigravity's settings.",
+            stdin: true,
+            shared_mcp_config: true,
+            compact: "/compact",
+            options: options_now(),
+            commands: commands_now(),
+            arguments: (prompt, chat) => arguments_for(hex, chat, prompt),
+            message: (text, chat) => message_of(hex, text, chat),
+            on_event: (chat, event) => heard(hex, chat, event)
+        }
+    });
+}
+
+// What agy is run with for a run of turns. stream-json both ways, the prompt and anything asked after it a user line
+// each on stdin, so it's never given with -p. The hex server goes into the folder's .agents/mcp_config.json first, told
+// which chat it's for. The conversation is gone on with by its id so the chat goes on
+func arguments_for(hex, chat, prompt) {
+    responded[chat.id] = false;
+    // TUI commands reject stream input. Print mode returns a structured result without a model turn.
+    if (standalone_command(prompt)) {
+        let arguments = ["-p", prompt, "--output-format", "stream-json"];
+        let session = chat.session();
+        if (session != null) { arguments.push("--conversation"); arguments.push(session); }
+        return arguments;
+    }
+    let folders = hex.workspace != null ? (hex.workspace() ?? []) : [];
+    let target_folder = len(chat.folder ?? "") > 0 ? chat.folder : (len(folders) > 0 ? folders[0] : "");
+    if (len(target_folder) > 0) {
+        // Static workspace MCP entry (no per-chat --agent-chat): Hex injects per-process HEX_AGENT_CHAT
+        // and HEX_AGENT_SESSION environment variables so concurrent Antigravity runs never clobber each other.
+        let server = hex.mcp_server();
+        let server_name = hex.setting("server");
+        let config_path = target_folder + "/.agents/mcp_config.json";
+        let wanted = { command: server.command, args: server.args };
+        let current = read_mcp_config(hex, config_path);
+        let servers = current?.mcpServers;
+        let existing = typeof(servers) == "object" ? servers[server_name] : null;
+        if (!same_server(existing, wanted)) {
+            let why = hex.json_set(config_path, ["mcpServers", server_name], wanted);
+            if (why != null) chat.note("couldn't give Antigravity the hex server, " + why);
+        }
+    }
+    // Headless, agy refuses every MCP call it would have asked about, so the hex server's tools are allowed for this run
+    // alone through --settings, never saved into the person's own
+    // and with them the rules the agent that started this one gave it (hex_agent_spawn's permissions)
+    let allow = ["mcp(" + hex.setting("server") + "/*)"];
+    for (rule in rules_of(chat, "allow")) allow.push(rule);
+    let deny = rules_of(chat, "deny");
+    let permissions = "\"allow\":[" + allow.map(rule => quoted(rule)).join(",") + "]";
+    if (len(deny) > 0) permissions = permissions + ",\"deny\":[" + deny.map(rule => quoted(rule)).join(",") + "]";
+    let arguments = ["--output-format", "stream-json", "--input-format", "stream-json", "--settings", "{\"permissions\":{" + permissions + "}}"];
+    let mode = option(hex, chat, "mode");
+    if (mode == "anything") arguments.push("--dangerously-skip-permissions");
+    else {
+        arguments.push("--mode");
+        arguments.push(mode);
+    }
+    let model = (option(hex, chat, "model") ?? "").trim();
+    if (len(model) > 0) {
+        arguments.push("--model");
+        arguments.push(model);
+    }
+    let effort = (option(hex, chat, "effort") ?? "").trim();
+    if (len(effort) > 0) {
+        arguments.push("--effort");
+        arguments.push(effort);
+    }
+    if (hex.setting("sandbox") == true && mode != "anything") {
+        arguments.push("--sandbox");
+    }
+    if (chat.private_worktree != true && len(folders) > 1) {
+        let i = 1;
+        while (i < len(folders)) {
+            arguments.push("--add-dir");
+            arguments.push(folders[i]);
+            i = i + 1;
+        }
+    }
+    let session = chat.session();
+    if (session != null) {
+        arguments.push("--conversation");
+        arguments.push(session);
+    }
+    return arguments;
+}
+
+let introduced = {};
+
+// A user's turn as a line of agy's stream-json input, with any pasted images attached by file path
+func message_of(hex, text, chat) {
+    if (standalone_command(text)) return "";
+    let body = text;
+    if (chat != null && chat.session() == null && introduced[chat.id] != true) {
+        introduced[chat.id] = true;
+        let preamble = "";
+        if (chat.fork_from != null && chat.fork_from() != null) {
+            preamble = preamble + "[Forked from previous Antigravity conversation " + chat.fork_from() + ". Continue from the context provided below.]\n";
+        }
+        if (hex.harness_rules != null && len(hex.harness_rules) > 0) {
+            preamble = preamble + "[Hex Harness Rules] " + hex.harness_rules + "\n";
+        }
+        if (len(preamble) > 0) body = preamble + "\n" + body;
+    }
+    let message = { content: body };
+    if (chat != null && chat.images != null) {
+        let images = chat.images();
+        if (len(images) > 0)
+            message.attachments = images.map(img => ({ path: img.path, media_type: img.media_type }));
+    }
+    return { event: "user", message: message };
+}
+
+// An option of the chat's when it was started with one, the setting otherwise
+func option(hex, chat, id) {
+    return chat.option(id) ?? hex.setting(id);
+}
+
+// The rules of a kind (allow or deny) the agent that started this one gave it, a line each in the chat's option. agy
+// 1.5 matches a command rule against the whole command line, command(git status) for that alone or command(*) for any,
+// a prefix or a * among other words matching nothing, so they're passed on as they were written
+func rules_of(chat, kind) {
+    return (chat.option(kind) ?? "").split("\n").map(rule => rule.trim()).filter(rule => len(rule) > 0);
+}
+
+// Text as a JSON string, for the settings written out by hand
+func quoted(text) {
+    return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+}
+
+func read_mcp_config(hex, path) {
+    if (hex.try_read == null || hex.json_parse == null || !hex.exists(path)) return null;
+    let read = hex.try_read(path);
+    let parsed = read?.text == null ? null : hex.json_parse(read.text);
+    return typeof(parsed) == "object" ? parsed : null;
+}
+
+func same_list(a, b) {
+    if (typeof(a) != "list" || typeof(b) != "list" || len(a) != len(b)) return false;
+    let i = 0;
+    while (i < len(a)) {
+        if (a[i] != b[i]) return false;
+        i = i + 1;
+    }
+    return true;
+}
+
+func same_server(existing, wanted) {
+    if (typeof(existing) != "object" || typeof(wanted) != "object") return false;
+    return existing.command == wanted.command && same_list(existing.args, wanted.args);
+}
+
+// How much a model holds, Gemini's million, Claude's 200k or 1M, and GPT's 272k
+func window_of(model) {
+    let named = (model ?? "").lower();
+    if (named.contains("claude")) return named.contains("[1m]") ? 1000000 : 200000;
+    if (named.contains("gpt")) return 272000;
+    return 1048576;
+}
+
+// A line of agy's stream-json, what it says on the panel's rows. Each line is { event: kind, kind: what it says }
+func heard(hex, chat, line) {
+    if (line.event == "init") {
+        if (line.conversation_id != null) chat.session(line.conversation_id);
+        if (chat.models != null) chat.models(model_names_now());
+        // The model it was told, which its init names, otherwise the one picked for the chat, and with neither it's read
+        // from agy's own log once the turn's under way (model_from_log)
+        let picked = (chat.option("model") ?? "").trim();
+        models[chat.id] = line.init?.model ?? (len(picked) > 0 ? picked : null);
+        if (models[chat.id] != null) chat.usage({ model: models[chat.id] });
+    }
+    else if (line.event == "command_result") {
+        if (line.command?.name == "usage") report_usage(hex, chat, line.command.data);
+    }
+    else if (line.event == "step_update") {
+        if (models[chat.id] == null) {
+            let logged = model_from_log(hex);
+            if (logged != null) {
+                models[chat.id] = logged;
+                chat.usage({ model: logged });
+            }
+        }
+        stepped(chat, line.step_update ?? {});
+    }
+    else if (line.event == "result") {
+        let result = line.result ?? {};
+        if (responded[chat.id] != true && len(result.response ?? "") > 0) chat.text(result.response);
+        if (result.command?.name == "skills") {
+            skill_commands = [];
+            for (skill in result.command.data?.skills ?? [])
+                if (skill.user_invocable != false && skill.disable_slash_command != true)
+                    skill_commands.push({ name: skill.name, about: skill.description ?? "", hint: "[arguments]" });
+            say_who(hex);
+        }
+        else if (result.command?.name == "usage") {
+            report_usage(hex, chat, result.command.data);
+        }
+        if (result.conversation_id != null) chat.session(result.conversation_id);
+        if (result.status == "ERROR" || result.status == "INVALID") trouble(chat, said_of(result.error) ?? "the turn failed", true);
+        else if (result.status == "CANCELED" || result.status == "INTERRUPTED") chat.note("the turn was stopped");
+        else if (result.finished_reason == "print_timeout") chat.error("Antigravity reached its print timeout before finishing.");
+        else if (result.finished_reason == "interrupted") chat.note("the turn was stopped");
+        // What it wasn't let do, headless having nobody to ask, so the person knows to widen Approvals for it
+        let denied = (result.denied_actions ?? []).map(action => action.display_name ?? action.action ?? "something");
+        if (len(denied) > 0) chat.note("Antigravity wasn't let do " + denied.join(", ") + ", Approvals in its options lets it");
+        chat.done();
+        if (result.command == null) ask_usage(hex);
+    }
+}
+
+// The model agy runs when none was asked for, which it says nowhere but its own log, the label of the last "selected
+// model override" in it (Gemini 3.8 Flash (High)). The log is agy's on this machine and small, null when it's not there
+func model_from_log(hex) {
+    let read = hex.read_lines(hex.home + "/.gemini/antigravity-cli/cli.log", 0);
+    let lines = read?.lines ?? [];
+    let marker = "selected model override to backend: label=\"";
+    // Declared once, a let in the loop's body was the same name again on its second time round
+    let i = len(lines) - 1;
+    let found = -1;
+    while (i >= 0 && found < 0) {
+        found = lines[i].index_of(marker);
+        if (found < 0) i = i - 1;
+    }
+    if (found < 0) return null;
+    let rest = lines[i].substring(found + len(marker));
+    let end = rest.index_of("\"");
+    return end > 0 ? rest.substring(0, end) : null;
+}
+
+// A step of the turn. What it was asked taken in, its answer streamed live, a tool going and then done by its step's number
+func stepped(chat, step) {
+    let kind = step.step_type;
+    if (kind == "user_input") {
+        if (step.state == "DONE") chat.taken();
+    }
+    else if (kind == "thinking" || kind == "thought") {
+        let delta = step.thinking_delta ?? step.thought_delta ?? step.text_delta ?? step.thinking ?? "";
+        if (len(delta) > 0) chat.thinking(delta, true);
+    }
+    else if (kind == "agent_response") {
+        let thought = step.thinking_delta ?? step.thought_delta ?? "";
+        if (len(thought) > 0) chat.thinking(thought, true);
+        if (step.text_delta != null && len(step.text_delta) > 0) {
+            chat.text(step.text_delta, true);
+            responded[chat.id] = true;
+        }
+        if (step.state == "DONE") {
+            // A step's usage is the call it made, its input the context as it stood
+            let used = step.usage;
+            if (used != null)
+                chat.usage({ input: (used.input_tokens ?? 0) + (used.cache_read_tokens ?? 0),
+                    output: (used.output_tokens ?? 0) + (used.thinking_tokens ?? 0),
+                    cache_read: used.cache_read_tokens ?? 0, context_limit: window_of(models[chat.id]) });
+        }
+    }
+    else if (kind == "tool") {
+        let info = step.tool_info ?? {};
+        let id = "step-" + step.step_index;
+        let name = tool_name_of(info, step.tool_name);
+        if (name == "update_steps") {
+            if (step.state == "DONE") {
+                let steps = info.parameters?.steps ?? [];
+                if (len(steps) > 0) {
+                    chat.note(steps.map(s => mark_of(s.status) + (s.title ?? s.text ?? "")).join("\n"));
+                    if (chat.plan != null)
+                        chat.plan({ key: id, steps: steps.map(s => ({ text: s.title ?? s.text ?? "", status: s.status })) });
+                }
+            }
+            return;
+        }
+        if (name == "update_focus") {
+            return;
+        }
+        // An MCP call's own arguments are what the row shows, not the server and tool they went to
+        let input = info.name == "call_mcp_tool" ? (info.parameters?.Arguments ?? {}) : (info.parameters ?? {});
+        if (step.state == "ACTIVE") {
+            chat.tool(id, name, input);
+        }
+        else if (step.state == "DONE" || step.state == "ERROR") {
+            // Said done without having been said going, the whole of it at once. A refused one ends in ERROR
+            chat.tool(id, name, input);
+            if (info.error != null || step.state == "ERROR") chat.tool_done(id, false, said_of(info.error) ?? "it failed");
+            else chat.tool_done(id, true, text_of(info.output));
+        }
+    }
+}
+
+func mark_of(status) {
+    if (status == "done" || status == "completed") return "[x] ";
+    if (status == "in_progress") return "[~] ";
+    if (status == "skipped") return "[-] ";
+    if (status == "failed") return "[!] ";
+    return "[ ] ";
+}
+
+// A tool's name as the panel shows it, an MCP call by the server and tool it went to (mcp__hex__hex_read) so Hex's own
+// tools look like Hex's own
+func tool_name_of(info, named) {
+    let name = info.name ?? named ?? "tool";
+    if (name == "call_mcp_tool") {
+        let p = info.parameters ?? {};
+        let server = p.ServerName ?? p.server_name ?? p.Server ?? "mcp";
+        let tool = p.ToolName ?? p.tool_name ?? p.Tool ?? "tool";
+        return "mcp__" + server + "__" + tool;
+    }
+    return name;
+}
+
+// What a tool said back, text as it is and anything else written out
+func text_of(output) {
+    if (output == null) return "";
+    return typeof(output) == "text" ? output : text(output);
+}
+
+// What an error says, its message or the text it is
+func said_of(error) {
+    if (error == null) return null;
+    if (typeof(error) == "text") return error;
+    return error.message ?? error.type ?? text(error);
+}
+
+// A failure of agy's. Quota and rate limits are the panel's limit, signing in is said how, the rest are errors or notes
+func trouble(chat, message, fatal) {
+    let lower = message.lower();
+    let limited = lower.contains("429") || lower.contains("resource_exhausted") || lower.contains("quota") || lower.contains("rate limit");
+    if (limited && chat.limit != null) chat.limit({ kind: "usage", status: "hit", message: message });
+    else if (lower.contains("authentication") || lower.contains("sign in") || lower.contains("login")) chat.error(message + " (run agy once in a terminal to sign in)");
+    else if (fatal) chat.error(message);
+    else chat.note(message);
+}
+
+// The hex server in the folder's .agents/mcp_config.json, the rest of the file left as it was
+func connect(hex) {
+    let folders = hex.workspace();
+    if (len(folders) == 0) {
+        hex.say("open a folder first, Antigravity is set up for a folder");
+        return;
+    }
+    let why = hex.json_set(folders[0] + "/.agents/mcp_config.json", ["mcpServers", hex.setting("server")], { command: hex.executable, args: ["--mcp"] });
+    if (why != null) {
+        hex.notify("couldn't write .agents/mcp_config.json, " + why, true);
+        return;
+    }
+    hex.notify("Antigravity started in " + folders[0] + " has Hex's tools now");
+}
+
+// The block about the tools in the folder's AGENTS.md, put in place of the one there or added at the end
+func teach(hex) {
+    let folders = hex.workspace();
+    if (len(folders) == 0) {
+        hex.say("open a folder first");
+        return;
+    }
+    let file = folders[0] + "/AGENTS.md";
+    let text = hex.exists(file) ? hex.read(file) : "";
+    let block = teach_start + "\n" + teaching + teach_end;
+    let from = text.index_of(teach_start);
+    let to = text.index_of(teach_end);
+    if (from >= 0 && to > from) text = text.substring(0, from) + block + text.substring(to + len(teach_end));
+    else if (len(text) == 0) text = block + "\n";
+    else text = text.trim_end() + "\n\n" + block + "\n";
+    hex.write(file, text);
+    hex.notify("AGENTS.md says how to use Hex's tools now");
+}

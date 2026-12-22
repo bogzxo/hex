@@ -1,0 +1,1032 @@
+//! Hex application integration for extensions inside `HexApp`.
+//!
+//! Coordinates explicit-root extension discovery, workspace-trust gating,
+//! `ExtensionsManagerView` and `ExtensionContributedView` mounting inside the
+//! center dock UI, lifecycle hook dispatch (`on_open`/`on_save`/`on_change`),
+//! command palette & `ext:`/`ext-view:` routing, per-file diagnostics merging,
+//! notices/title notes, and user-approved editor edit application through
+//! `self.with_editor(...)`.
+//!
+//! No global state, no automatic workspace trust, no native module execution,
+//! and [`ExtensionsState::default`] performs no disk I/O or background work.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use horizon::layout::{Fill, Style};
+use horizon::prelude::*;
+use horizon::ui::{FloatingWindow, WidgetId, WindowSize};
+use horizon::ui::commands::Choice;
+use horizon_text::{TextEdit, TextPosition};
+
+use super::windows::{Mounted, mount_window};
+use crate::bridge::DiagnosticItem;
+use crate::dock::DockWorkbenchHost;
+use crate::extensions::{
+    EditorContextSnapshot, ExtensionContributedView, ExtensionEditRequest, ExtensionManifestFormat,
+    ExtensionNotice, ExtensionSource, ExtensionTextPos, ExtensionUiRequest,
+    ExtensionViewContribution, Extensions, ExtensionsManagerView, ManagerAction, ViewHostAction,
+    is_missing_capability_note,
+};
+
+/// App-owned UI and effect state for extensions on [`super::HexApp`].
+///
+/// Cheap and side-effect-free on [`Default`]; holds no global state.
+#[derive(Default)]
+pub(super) struct ExtensionsState {
+    window: Option<Mounted>,
+    pub active_view: Option<(String, String)>,
+    pub active_view_widget: Option<WidgetId>,
+    pub manager_dirty: bool,
+    diagnostics_by_file: HashMap<String, Vec<DiagnosticItem>>,
+    title_notes: HashMap<String, String>,
+    notices: Vec<ExtensionNotice>,
+    pending_ui_requests: Vec<ExtensionUiRequest>,
+    /// Text extensions copied with `hex.copy`, waiting for the host to put it on the clipboard
+    /// (see [`super::HexApp::extensions_take_clipboard`]).
+    pending_clipboard: Vec<String>,
+}
+
+impl ExtensionsState {
+    /// Returns the combined non-empty title notes emitted by active extensions.
+    pub(super) fn title_note(&self) -> Option<String> {
+        if self.title_notes.is_empty() {
+            return None;
+        }
+        let mut notes: Vec<(&str, &str)> = self
+            .title_notes
+            .iter()
+            .filter(|(_, text)| !text.is_empty())
+            .map(|(id, text)| (id.as_str(), text.as_str()))
+            .collect();
+        if notes.is_empty() {
+            return None;
+        }
+        notes.sort_by_key(|(id, _)| *id);
+        let joined = notes
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>()
+            .join(" · ");
+        Some(joined)
+    }
+
+    pub(super) fn notices(&self) -> &[ExtensionNotice] {
+        &self.notices
+    }
+}
+
+impl super::HexApp {
+    /// Text extensions asked to put on the clipboard (`hex.copy`). The app host flushes it where it
+    /// has the scene's commands, as the terminal's does (`c.commands.copy_text(text)`).
+    #[allow(dead_code)] // hooked from app.rs / shell.rs, see the Wave 1 report
+    pub(super) fn extensions_take_clipboard(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.extensions_state.pending_clipboard)
+    }
+
+    /// Tab was pressed in the code of the file on screen with one caret and nothing selected:
+    /// `true` when an extension's `on_tab(hex, file)` took the key, so the editor must not also
+    /// indent. Call before the editor handles Tab.
+    #[allow(dead_code)] // hooked from app.rs / shell.rs, see the Wave 1 report
+    pub(super) fn extensions_take_tab(&mut self) -> bool {
+        let Some(path) = self.editor.active_path().map(Path::to_path_buf) else {
+            return false;
+        };
+        if self
+            .editor
+            .active_tab()
+            .is_some_and(|t| t.is_diff() || t.is_placeholder())
+        {
+            return false;
+        }
+        if !self.extensions.list().iter().any(|rec| rec.is_active()) {
+            return false;
+        }
+        self.sync_extensions_snapshot();
+        let took = self.extensions.raise_on_tab(Some(&path));
+        self.drain_extension_effects();
+        took
+    }
+
+    /// The workspace folders changed: tells the extensions (`on_workspace_changed`).
+    #[allow(dead_code)] // hooked from app.rs / shell.rs, see the Wave 1 report
+    pub(super) fn notify_extension_workspace_changed(&mut self) {
+        if !self.extensions.list().iter().any(|rec| rec.is_active()) {
+            return;
+        }
+        self.sync_extensions_snapshot();
+        self.extensions.raise_on_workspace_changed();
+        self.drain_extension_effects();
+    }
+
+    /// A file was run (`on_run`).
+    #[allow(dead_code)] // hooked from app.rs / shell.rs, see the Wave 1 report
+    pub(super) fn notify_extension_run(&mut self, path: &Path) {
+        if !self.extensions.list().iter().any(|rec| rec.is_active()) {
+            return;
+        }
+        self.extensions.raise_on_run(path);
+        self.drain_extension_effects();
+    }
+}
+
+impl super::HexApp {
+    /// Whether the floating Extensions Manager is open.
+    pub(super) fn extensions_is_open(&self) -> bool {
+        self.extensions_state
+            .window
+            .is_some_and(|window| self.window_is_open(window))
+    }
+
+    /// Mounts the manager's window, hidden, without clobbering the active editor or breadcrumbs.
+    ///
+    /// Performs no disk I/O and triggers no discovery.
+    pub(super) fn init_extensions_ui(&mut self) {
+        if self.extensions_state.window.is_some() {
+            return;
+        }
+        let manager = self.extensions.mount_manager_view();
+        let frame = FloatingWindow::new("Extensions")
+            .with_icon("extensions")
+            .with_size(WindowSize::Large)
+            .with_height(660.0)
+            .with_body_padding(0.0)
+            .with_resizable(horizon::glam::vec2(640.0, 420.0));
+        let window = mount_window(&mut self.ui, frame, manager);
+        self.extensions_state.window = Some(window);
+        self.extensions_state.manager_dirty = true;
+    }
+
+    /// Where the extensions that ship with Hex are looked for: checks
+    /// `<exe_dir>/Assets/hex/extensions` (or macOS `Contents/Resources/Assets/hex/extensions`),
+    /// `<exe_dir>/../hex/assets/extensions`, and `<exe_dir>/../../hex/assets/extensions`.
+    pub(super) fn extensions_built_in_root() -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        let folder = exe.parent()?;
+        let in_bundle = folder.file_name().is_some_and(|n| n == "MacOS")
+            && folder
+                .parent()
+                .and_then(Path::file_name)
+                .is_some_and(|n| n == "Contents");
+        let program = if in_bundle {
+            folder.parent()?.join("Resources")
+        } else {
+            folder.to_path_buf()
+        };
+        let candidates = [
+            program.join("Assets").join("hex").join("extensions"),
+            folder
+                .join("..")
+                .join("hex")
+                .join("assets")
+                .join("extensions"),
+            folder
+                .join("..")
+                .join("..")
+                .join("hex")
+                .join("assets")
+                .join("extensions"),
+            PathBuf::from("assets").join("extensions"),
+        ];
+        candidates.into_iter().find(|p| p.is_dir())
+    }
+
+    /// Where the user's own extensions live: `extensions` under the Rust Hex data folder
+    /// (`session::rust_hex_data_dir`: `%LOCALAPPDATA%\HexRust`, `~/Library/Application
+    /// Support/HexRust`, `$XDG_DATA_HOME/hex-rust`, or `HEX_RUST_DATA_DIR`), one folder per extension
+    /// with an `extension.hor` or `module.json`. Never the C# Hex's folders. `None` when the folder
+    /// does not exist: nothing here creates it.
+    pub(super) fn extensions_user_root() -> Option<PathBuf> {
+        let root = super::session::rust_hex_data_dir()?.join("extensions");
+        root.is_dir().then_some(root)
+    }
+
+    /// Startup discovery from the conventional roots: [`Self::extensions_built_in_root`] and
+    /// [`Self::extensions_user_root`]. Built-in extensions that are enabled start at once; what a
+    /// user folder holds is only listed, inactive and untrusted, until the person approves it
+    /// in the manager (`trust_and_activate`). Reads folders only; runs nothing from them.
+    /// Returns how many extensions were found.
+    pub(super) fn extensions_startup(&mut self) -> usize {
+        let built_in = Self::extensions_built_in_root();
+        let user = Self::extensions_user_root();
+        self.discover_extensions(built_in.as_deref(), user.as_deref())
+    }
+
+    /// Discovers extensions from explicitly provided roots only.
+    ///
+    /// Built-in enabled HIDL extensions are activated right away. User extensions
+    /// remain unactivated until the workspace is explicitly trusted.
+    pub(super) fn discover_extensions(
+        &mut self,
+        built_in_root: Option<&Path>,
+        user_root: Option<&Path>,
+    ) -> usize {
+        let added = self.extensions.discover_all(built_in_root, user_root);
+        let agentic = self.module_enabled(crate::modules::ModuleId::Agentic);
+        let built_in_ids: Vec<String> = self
+            .extensions
+            .list()
+            .iter()
+            .filter(|rec| {
+                rec.manifest.source == ExtensionSource::BuiltIn
+                    && rec.manifest.format == ExtensionManifestFormat::Hidl
+                    && rec.enabled
+                    && !rec.is_active()
+                    // Without the Agentic module there is nothing for an agent system to join. It
+                    // stays listed in the manager and can be started from there.
+                    && (agentic || !rec.manifest.is_agent_system)
+            })
+            .map(|rec| rec.manifest.id.clone())
+            .collect();
+
+        if !built_in_ids.is_empty() {
+            self.sync_extensions_snapshot();
+            for id in built_in_ids {
+                if let Err(err) = self.extensions.activate(&id) {
+                    self.set_status(format!("Extension '{id}' failed to start: {err}"), true);
+                }
+            }
+        }
+
+        self.drain_extension_effects();
+        self.extensions_state.manager_dirty = true;
+        added
+    }
+
+    pub(super) fn open_extensions_manager(&mut self) {
+        self.init_extensions_ui();
+        self.sync_extensions_manager();
+        if let Some(window) = self.extensions_state.window {
+            self.window_show(window);
+        }
+    }
+
+    pub(super) fn close_extensions_manager(&mut self) {
+        let Some(window) = self.extensions_state.window.filter(|w| self.window_is_open(*w)) else {
+            return;
+        };
+        self.window_hide(window);
+        if self.extensions_state.active_view_widget.is_none() && !self.editor.is_empty() {
+            self.focus_editor_slot();
+        }
+    }
+
+    pub(super) fn toggle_extensions_manager(&mut self) {
+        if self.extensions_is_open() {
+            self.close_extensions_manager();
+        } else {
+            self.open_extensions_manager();
+        }
+    }
+
+    /// Refreshes the mounted manager's snapshot from registry + app notices.
+    pub(super) fn sync_extensions_manager(&mut self) {
+        let Some(manager_id) = self.extensions_state.window.map(|window| window.body) else {
+            self.extensions_state.manager_dirty = false;
+            return;
+        };
+        let notices = self.extensions_state.notices.clone();
+        if let Some(manager) = self.ui.get_mut::<ExtensionsManagerView>(manager_id) {
+            self.extensions.sync_manager_view(manager);
+            manager.set_notices(notices);
+        }
+        self.extensions_state.manager_dirty = false;
+    }
+
+    /// Whether a contributed view or the VCS merge editor currently owns the center (the floating
+    /// Extensions Manager no longer clobbers the active editor or tab bar).
+    pub(super) fn extensions_overlay_active(&self) -> bool {
+        self.extensions_state.active_view_widget.is_some() || self.vcs_merge_visible()
+    }
+
+    /// The Welcome page shows when no document, contributed view or merge editor owns the centre.
+    pub(super) fn welcome_belongs_in_center(&self) -> bool {
+        !self.vcs_merge_visible()
+            && self.extensions_state.active_view_widget.is_none()
+            && self.editor.is_empty()
+    }
+
+    /// Keeps center visibility consistent across the editor, welcome view, contributed view and
+    /// the VCS merge editor. The Extensions Manager floats independently above the workbench.
+    pub(super) fn sync_extensions_visibility(&mut self) {
+        let view_id = self.extensions_state.active_view_widget;
+        let slot_id = self.editor_slot;
+        let has_docs = !self.editor.is_empty();
+        let merge = self.vcs_merge_visible();
+        let diff_active = self.editor.active_tab().is_some_and(|t| t.is_diff());
+
+        let show_view = !merge && view_id.is_some();
+        let show_documents = !merge && !show_view && has_docs;
+        let show_editor = show_documents && !diff_active;
+        let show_welcome = self.welcome_belongs_in_center();
+
+        self.with_center_ui(|center_ui| {
+            if let Some(slot) = slot_id {
+                center_ui.set_visible(slot, show_editor);
+            }
+            if let Some(id) = view_id {
+                center_ui.set_visible(id, show_view);
+            }
+        });
+        if let Some(wb_id) = self.workbench_host
+            && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
+        {
+            wb.show_tab_bar = show_documents;
+        }
+        self.welcome.set_visible(&mut self.ui, show_welcome);
+    }
+
+    /// Snapshots the active editor document (1-based character columns) into extensions.
+    pub(super) fn sync_extensions_snapshot(&mut self) {
+        let snapshot = self.with_editor(|ed| {
+            let Some(tab) = ed.active_tab() else {
+                return EditorContextSnapshot::default();
+            };
+            let doc = tab.document();
+            let lines = doc.lines().to_vec();
+            let (selection_from, selection_to) = if doc.has_selection() {
+                (
+                    Some(text_pos_to_ext(&lines, doc.selection_start())),
+                    Some(text_pos_to_ext(&lines, doc.selection_end())),
+                )
+            } else {
+                (None, None)
+            };
+            let caret = Some(text_pos_to_ext(&lines, doc.caret()));
+            let selection_text = doc.selected_text();
+            EditorContextSnapshot {
+                file_path: tab.path().map(Path::to_path_buf),
+                lines,
+                selection_text,
+                selection_from,
+                selection_to,
+                caret,
+                roots: Vec::new(),
+            }
+        });
+        let snapshot = EditorContextSnapshot {
+            roots: self.workspace_folders(),
+            ..snapshot
+        };
+        self.extensions.set_editor_snapshot(snapshot);
+    }
+
+    pub(super) fn notify_extension_open(&mut self, path: &Path) {
+        self.sync_extensions_snapshot();
+        self.extensions.raise_on_open(path);
+        self.drain_extension_effects();
+    }
+
+    pub(super) fn notify_extension_save(&mut self, path: &Path) {
+        self.sync_extensions_snapshot();
+        self.extensions.raise_on_save(path);
+        self.drain_extension_effects();
+    }
+
+    pub(super) fn notify_extension_change(&mut self, path: &Path) {
+        self.sync_extensions_snapshot();
+        self.extensions.raise_on_change(path);
+        self.drain_extension_effects();
+    }
+
+    /// Owned command palette entries contributed by active extensions.
+    pub(super) fn extension_palette_choices(&self) -> Vec<Choice> {
+        self.extensions
+            .commands()
+            .into_iter()
+            .map(|cmd| {
+                Choice::new(
+                    Extensions::command_action_id(&cmd),
+                    Extensions::command_palette_label(&cmd),
+                )
+            })
+            .collect()
+    }
+
+    /// Routes `ext:<ext_id>:<cmd>` and `ext-view:<ext_id>:<view_id>` commands.
+    ///
+    /// Returns `true` if `cmd` belonged to the extension namespace.
+    pub(super) fn dispatch_extension_command(&mut self, cmd: &str) -> bool {
+        if let Some(rest) = cmd.strip_prefix("ext-view:") {
+            if let Some((ext_id, view_id)) = rest.split_once(':') {
+                if !self.open_extension_view(ext_id, view_id) {
+                    self.set_status(
+                        format!("Extension view not available: {ext_id}:{view_id}"),
+                        true,
+                    );
+                }
+                return true;
+            }
+            self.set_status(format!("Invalid extension view command: {cmd}"), true);
+            return true;
+        }
+
+        if cmd.starts_with("ext:") {
+            self.sync_extensions_snapshot();
+            match self.extensions.handle_run_command(cmd) {
+                Some(Ok(())) => {
+                    self.drain_extension_effects();
+                }
+                Some(Err(err)) => {
+                    self.drain_extension_effects();
+                    self.set_status(format!("Extension command failed: {err}"), true);
+                }
+                None => {
+                    self.set_status(format!("Invalid extension command: {cmd}"), true);
+                }
+            }
+            return true;
+        }
+
+        false
+    }
+
+    /// Mounts a contributed extension view inside the center dock UI.
+    pub(super) fn open_extension_view(&mut self, extension_id: &str, view_id: &str) -> bool {
+        let mut view = match self
+            .extensions
+            .mount_contributed_view(extension_id, view_id)
+        {
+            Ok(view) => view,
+            Err(err) => {
+                self.set_status(format!("Cannot open extension view: {err}"), true);
+                return false;
+            }
+        };
+
+        let notices = self.notices_for_extension(extension_id);
+        view.set_notices(notices);
+        if let Some(req) = self.take_next_ui_request_for(extension_id) {
+            view.push_ui_request(req);
+        }
+
+        let old_widget = self.extensions_state.active_view_widget.take();
+        let new_widget = self.with_center_ui(|center_ui| {
+            if let Some(old_id) = old_widget {
+                center_ui.remove(old_id);
+            }
+            let id = center_ui.add(view);
+            center_ui.set_style(
+                id,
+                Style {
+                    anchor: Origin::TopLeft,
+                    pivot: Some(Origin::TopLeft),
+                    fill: Fill::Both,
+                    ..Default::default()
+                },
+            );
+            id
+        });
+
+        let Some(widget_id) = new_widget else {
+            return false;
+        };
+
+        self.extensions_state.active_view = Some((extension_id.to_owned(), view_id.to_owned()));
+        self.extensions_state.active_view_widget = Some(widget_id);
+        if self.extensions_is_open() {
+            self.close_extensions_manager();
+        }
+        self.vcs_hide_merge();
+        self.sync_extensions_visibility();
+        self.with_center_ui(|center_ui| {
+            center_ui.set_keyboard_focus(Some(widget_id));
+        });
+        if let Some(wb_id) = self.workbench_host {
+            self.ui.set_keyboard_focus(Some(wb_id));
+        }
+        true
+    }
+
+    pub(super) fn close_extension_view(&mut self) {
+        let old_widget = self.extensions_state.active_view_widget.take();
+        self.extensions_state.active_view = None;
+        if let Some(old_id) = old_widget {
+            self.with_center_ui(|center_ui| {
+                center_ui.remove(old_id);
+            });
+        }
+        self.sync_extensions_visibility();
+        if !self.extensions_is_open() && !self.editor.is_empty() {
+            self.focus_editor_slot();
+        }
+    }
+
+    /// Every extension command for the palette: the registered commands, then an entry for each
+    /// contributed view that applies to the active file (`extension_views_for_active`). The shell
+    /// hands this to `palette.set_extension_commands(..)`.
+    #[allow(dead_code)] // hooked from app.rs / shell.rs, see the Wave 1 report
+    pub(super) fn extension_palette_commands(
+        &mut self,
+    ) -> Vec<crate::extensions::ExtensionCommandInfo> {
+        let mut commands = self.extensions.commands();
+        let (path, defines) = self.with_editor(|ed| {
+            let Some(tab) = ed.active_tab() else {
+                return (None, Vec::new());
+            };
+            (
+                tab.path().map(Path::to_path_buf),
+                tab_defines(tab.document().lines()),
+            )
+        });
+        let define_refs: Vec<&str> = defines.iter().map(String::as_str).collect();
+        commands.extend(self.extensions.view_commands(path.as_deref(), &define_refs));
+        commands
+    }
+
+    /// Returns contributed views applicable to the currently active document.
+    pub(super) fn extension_views_for_active(&mut self) -> Vec<ExtensionViewContribution> {
+        let (path, defines) = self.with_editor(|ed| {
+            let Some(tab) = ed.active_tab() else {
+                return (None, Vec::new());
+            };
+            (
+                tab.path().map(Path::to_path_buf),
+                tab_defines(tab.document().lines()),
+            )
+        });
+        let define_refs: Vec<&str> = defines.iter().map(String::as_str).collect();
+        self.extensions
+            .views_for_document(path.as_deref(), &define_refs)
+    }
+
+    /// Flattened per-file extension diagnostics for merging into `sync_diagnostics()`.
+    pub(super) fn extension_diagnostics(&self) -> Vec<DiagnosticItem> {
+        let mut out = Vec::new();
+        for items in self.extensions_state.diagnostics_by_file.values() {
+            out.extend(items.iter().cloned());
+        }
+        out
+    }
+
+    /// Drains queued extension actions, notices, diagnostics, edits, and UI requests.
+    ///
+    /// Extension edits are staged in [`crate::extensions::ApprovedEditQueue`] and never
+    /// mutate the editor until explicitly approved by the user.
+    pub(super) fn drain_extension_effects(&mut self) {
+        let mut changed = false;
+
+        let actions = self.extensions.drain_actions();
+        if !actions.is_empty() {
+            self.queue.extend(actions);
+        }
+
+        let notices = self.extensions.drain_notices();
+        if !notices.is_empty() {
+            changed = true;
+            for notice in notices {
+                match &notice {
+                    ExtensionNotice::TitleNote { extension_id, text } => {
+                        let key = extension_id.to_ascii_lowercase();
+                        if text.is_empty() {
+                            self.extensions_state.title_notes.remove(&key);
+                        } else {
+                            self.extensions_state.title_notes.insert(key, text.clone());
+                        }
+                    }
+                    ExtensionNotice::Say {
+                        extension_name,
+                        text,
+                        ..
+                    } => {
+                        // The manager still lists it, but it is no news for the status bar.
+                        if !is_missing_capability_note(text) {
+                            self.set_status(format!("{extension_name}: {text}"), false);
+                        }
+                        self.extensions_state.notices.push(notice);
+                    }
+                    ExtensionNotice::Notify {
+                        extension_name,
+                        text,
+                        is_error,
+                        ..
+                    } => {
+                        self.set_status(format!("{extension_name}: {text}"), *is_error);
+                        self.extensions_state.notices.push(notice);
+                    }
+                }
+            }
+        }
+
+        let diag_updates = self.extensions.drain_diagnostics();
+        if !diag_updates.is_empty() {
+            for (path, items) in diag_updates {
+                let key = normalize_diag_key(&path);
+                if items.is_empty() {
+                    self.extensions_state.diagnostics_by_file.remove(&key);
+                } else {
+                    self.extensions_state.diagnostics_by_file.insert(key, items);
+                }
+            }
+            self.diagnostics_dirty = true;
+        }
+
+        let staged_edits = self.extensions.stage_edits_for_approval();
+        if staged_edits > 0 {
+            changed = true;
+            self.set_status(
+                format!(
+                    "{staged_edits} extension edit{} awaiting approval",
+                    if staged_edits == 1 { "" } else { "s" }
+                ),
+                false,
+            );
+        }
+
+        let ui_requests = self.extensions.drain_ui_requests();
+        if !ui_requests.is_empty() {
+            changed = true;
+            self.extensions_state
+                .pending_ui_requests
+                .extend(ui_requests);
+        }
+
+        if changed {
+            self.extensions_state.manager_dirty = true;
+        }
+    }
+
+    /// Applies one user-approved extension edit request to the active editor tab
+    /// via `self.with_editor(...)` so the mounted `CodeEditor` remains authoritative.
+    pub(super) fn apply_approved_extension_edit(&mut self, edit: ExtensionEditRequest) {
+        let mut status_err: Option<String> = None;
+        let mut mutated = false;
+
+        self.with_editor(|ed| {
+            let Some(tab) = ed.active_tab_mut() else {
+                status_err = Some("Cannot apply extension edit: no active document".to_owned());
+                return;
+            };
+            match edit {
+                ExtensionEditRequest::Select { from, to, .. } => {
+                    let doc = tab.document_mut();
+                    let start = ext_pos_to_text(doc.lines(), from);
+                    let start = doc.clamp(start);
+                    if let Some(to_pos) = to {
+                        let end = ext_pos_to_text(doc.lines(), to_pos);
+                        let end = doc.clamp(end);
+                        doc.select(start, end);
+                    } else {
+                        doc.move_to(start, false);
+                    }
+                    mutated = true;
+                }
+                ExtensionEditRequest::ReplaceText {
+                    from,
+                    to,
+                    text,
+                    caret_offset,
+                    ..
+                } => {
+                    if tab.is_diff() {
+                        status_err = Some("Cannot apply extension edit to a diff view".to_owned());
+                        return;
+                    }
+                    if tab.is_read_only() {
+                        status_err =
+                            Some("Cannot apply extension edit to a read-only document".to_owned());
+                        return;
+                    }
+                    let (start, end) = {
+                        let doc = tab.document();
+                        let s = doc.clamp(ext_pos_to_text(doc.lines(), from));
+                        let e = doc.clamp(ext_pos_to_text(doc.lines(), to));
+                        if s <= e { (s, e) } else { (e, s) }
+                    };
+                    tab.editor_mut().apply_edit(&TextEdit {
+                        start,
+                        end,
+                        text: text.clone(),
+                    });
+                    if let Some(offset) = caret_offset {
+                        let doc = tab.document_mut();
+                        let target = advance_position_by_chars(start, &text, offset);
+                        let clamped = doc.clamp(target);
+                        doc.move_to(clamped, false);
+                    }
+                    mutated = true;
+                }
+            }
+        });
+
+        if let Some(err) = status_err {
+            self.set_status(err, true);
+        }
+        if mutated {
+            self.tabs_dirty = true;
+            self.extensions_state.manager_dirty = true;
+        }
+    }
+
+    /// Drains and dispatches actions emitted by `ExtensionsManagerView` and
+    /// `ExtensionContributedView`.
+    pub(super) fn handle_extension_widget_actions(&mut self) {
+        let manager_id = self.extensions_state.window.map(|window| window.body);
+        let view_id = self.extensions_state.active_view_widget;
+
+        let manager_actions = manager_id
+            .and_then(|id| self.ui.get_mut::<ExtensionsManagerView>(id))
+            .map(ExtensionsManagerView::take_actions)
+            .unwrap_or_default();
+        let view_actions = self
+            .with_center_ui(|center_ui| {
+                view_id
+                    .and_then(|id| center_ui.get_mut::<ExtensionContributedView>(id))
+                    .map(ExtensionContributedView::take_actions)
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default();
+
+        for action in manager_actions {
+            match action {
+                ManagerAction::DismissNotice(idx) => {
+                    if idx < self.extensions_state.notices.len() {
+                        self.extensions_state.notices.remove(idx);
+                    }
+                    self.extensions_state.manager_dirty = true;
+                }
+                other => {
+                    let needs_snapshot = matches!(
+                        other,
+                        ManagerAction::Activate { .. }
+                            | ManagerAction::TrustAndActivate { .. }
+                            | ManagerAction::RunCommand { .. }
+                    );
+                    if needs_snapshot {
+                        self.sync_extensions_snapshot();
+                    }
+                    match self.extensions.apply_manager_action(other) {
+                        Ok(Some(approved)) => self.apply_approved_extension_edit(approved),
+                        Ok(None) => {}
+                        Err(err) => {
+                            self.set_status(format!("Extension action failed: {err}"), true);
+                        }
+                    }
+                    self.drain_extension_effects();
+                    self.extensions_state.manager_dirty = true;
+                }
+            }
+        }
+
+        for action in view_actions {
+            match action {
+                ViewHostAction::Reload {
+                    extension_id,
+                    view_id,
+                } => {
+                    self.sync_extensions_snapshot();
+                    let reload_action = ViewHostAction::Reload {
+                        extension_id: extension_id.clone(),
+                        view_id: view_id.clone(),
+                    };
+                    if let Err(err) = self.extensions.apply_view_host_action(reload_action) {
+                        self.set_status(format!("Extension reload failed: {err}"), true);
+                    }
+                    self.drain_extension_effects();
+                    let _ = self.open_extension_view(&extension_id, &view_id);
+                    self.extensions_state.manager_dirty = true;
+                }
+                ViewHostAction::Close { .. } => {
+                    self.close_extension_view();
+                }
+                ViewHostAction::CancelPrompt => {
+                    if let Some(id) = self.extensions_state.active_view_widget {
+                        self.with_center_ui(|center_ui| {
+                            if let Some(view) = center_ui.get_mut::<ExtensionContributedView>(id) {
+                                view.clear_ui_request();
+                            }
+                        });
+                    }
+                }
+                other => {
+                    self.sync_extensions_snapshot();
+                    let clear_prompt = matches!(
+                        other,
+                        ViewHostAction::InvokeMenuItem { .. } | ViewHostAction::SubmitPrompt { .. }
+                    );
+                    match self.extensions.apply_view_host_action(other) {
+                        Ok(Some(approved)) => self.apply_approved_extension_edit(approved),
+                        Ok(None) => {}
+                        Err(err) => {
+                            self.set_status(format!("Extension view action failed: {err}"), true);
+                        }
+                    }
+                    if clear_prompt && let Some(id) = self.extensions_state.active_view_widget {
+                        self.with_center_ui(|center_ui| {
+                            if let Some(view) = center_ui.get_mut::<ExtensionContributedView>(id) {
+                                view.clear_ui_request();
+                            }
+                        });
+                    }
+                    self.drain_extension_effects();
+                    self.extensions_state.manager_dirty = true;
+                }
+            }
+        }
+    }
+
+    /// Per-frame extension host pump: processes widget actions, drains effects,
+    /// forwards notices/edits/UI requests to the active contributed view, and
+    /// syncs the manager view when dirty.
+    pub(super) fn tick_extensions(&mut self) {
+        self.handle_extension_widget_actions();
+        // Timers (`hex.every`, `hex.after`) and watched files (`on_file_changed`), with the editor
+        // snapshot brought up to date only on a frame where one is due.
+        if self.extensions.work_due() {
+            self.sync_extensions_snapshot();
+            self.extensions.tick();
+        }
+        let copied = self.extensions.take_clipboard();
+        if !copied.is_empty() {
+            self.extensions_state.pending_clipboard.extend(copied);
+        }
+        self.drain_extension_effects();
+
+        if let (Some((ext_id, _)), Some(view_id)) = (
+            self.extensions_state.active_view.clone(),
+            self.extensions_state.active_view_widget,
+        ) {
+            let has_active_ui = self
+                .with_center_ui(|center_ui| {
+                    center_ui
+                        .get::<ExtensionContributedView>(view_id)
+                        .is_some_and(ExtensionContributedView::has_active_ui_request)
+                })
+                .unwrap_or(false);
+            let pending_ui = if has_active_ui {
+                None
+            } else {
+                self.take_next_ui_request_for(&ext_id)
+            };
+            let pending_edits = self.extensions.approved_edits().pending().to_vec();
+            let notices = self.notices_for_extension(&ext_id);
+            self.with_center_ui(|center_ui| {
+                if let Some(view) = center_ui.get_mut::<ExtensionContributedView>(view_id) {
+                    view.set_notices(notices);
+                    view.set_pending_edits(pending_edits);
+                    if let Some(req) = pending_ui {
+                        view.push_ui_request(req);
+                    }
+                }
+            });
+        }
+
+        if self.extensions_state.manager_dirty {
+            self.sync_extensions_manager();
+        }
+    }
+
+    fn notices_for_extension(&self, extension_id: &str) -> Vec<ExtensionNotice> {
+        self.extensions_state
+            .notices
+            .iter()
+            .filter(|n| match n {
+                ExtensionNotice::TitleNote {
+                    extension_id: id, ..
+                }
+                | ExtensionNotice::Say {
+                    extension_id: id, ..
+                }
+                | ExtensionNotice::Notify {
+                    extension_id: id, ..
+                } => id.eq_ignore_ascii_case(extension_id),
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn take_next_ui_request_for(&mut self, extension_id: &str) -> Option<ExtensionUiRequest> {
+        let pos = self
+            .extensions_state
+            .pending_ui_requests
+            .iter()
+            .position(|req| match req {
+                ExtensionUiRequest::Menu {
+                    extension_id: id, ..
+                }
+                | ExtensionUiRequest::Prompt {
+                    extension_id: id, ..
+                } => id.eq_ignore_ascii_case(extension_id),
+            })?;
+        Some(self.extensions_state.pending_ui_requests.remove(pos))
+    }
+}
+
+/// The names a file `#define`s (what a contributed view's `when` can ask for).
+fn tab_defines(lines: &[String]) -> Vec<String> {
+    let mut defines = Vec::new();
+    for line in lines {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("#define")
+            && rest.starts_with(char::is_whitespace)
+            && let Some(ident) = rest.split_whitespace().next()
+        {
+            defines.push(ident.to_owned());
+        }
+    }
+    defines
+}
+
+fn normalize_diag_key(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    if cfg!(windows) {
+        s.replace('\\', "/").to_ascii_lowercase()
+    } else {
+        s.into_owned()
+    }
+}
+
+fn text_pos_to_ext(lines: &[String], pos: TextPosition) -> ExtensionTextPos {
+    let line_str = lines.get(pos.line).map(String::as_str).unwrap_or("");
+    let mut end = pos.column.min(line_str.len());
+    while end > 0 && !line_str.is_char_boundary(end) {
+        end -= 1;
+    }
+    let char_col = line_str[..end].chars().count();
+    ExtensionTextPos {
+        line: pos.line + 1,
+        column: char_col + 1,
+    }
+}
+
+fn ext_pos_to_text(lines: &[String], pos: ExtensionTextPos) -> TextPosition {
+    let line_idx = pos.line.saturating_sub(1);
+    let Some(line_str) = lines.get(line_idx) else {
+        let last = lines.len().saturating_sub(1);
+        let col = lines.get(last).map_or(0, String::len);
+        return TextPosition::new(last, col);
+    };
+    let target_chars = pos.column.saturating_sub(1);
+    let byte_col = line_str
+        .char_indices()
+        .nth(target_chars)
+        .map(|(b, _)| b)
+        .unwrap_or(line_str.len());
+    TextPosition::new(line_idx, byte_col)
+}
+
+fn advance_position_by_chars(start: TextPosition, text: &str, char_offset: usize) -> TextPosition {
+    let mut line = start.line;
+    let mut column = start.column;
+    let mut chars = text.chars().take(char_offset).peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\r' && chars.peek() == Some(&'\n') {
+            continue;
+        }
+        if ch == '\n' {
+            line += 1;
+            column = 0;
+        } else {
+            column += ch.len_utf8();
+        }
+    }
+    TextPosition::new(line, column)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HexApp;
+    use crate::app::args::{LaunchOptions, ModuleOverride};
+
+    const AGENTS: [&str; 3] = ["antigravity", "claude_code", "codex"];
+
+    fn started(agentic: bool) -> HexApp {
+        let mut app = HexApp::new(LaunchOptions {
+            module_overrides: vec![ModuleOverride {
+                id: "agentic".into(),
+                enable: agentic,
+            }],
+            ..Default::default()
+        });
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/extensions");
+        assert!(app.discover_extensions(Some(&root), None) > AGENTS.len());
+        app
+    }
+
+    #[test]
+    fn agent_extensions_start_with_the_agentic_module_and_say_nothing() {
+        let app = started(true);
+        for id in AGENTS {
+            let agent = app.extensions.get(id).unwrap();
+            assert!(agent.manifest.is_agent_system, "{id}");
+            assert!(agent.is_active(), "{id}: {:?}", agent.failed);
+        }
+        let status = app.status_info();
+        assert!(
+            !status.message.contains("hex.agent") && !status.message.contains("failed to start"),
+            "{}",
+            status.message
+        );
+    }
+
+    #[test]
+    fn without_the_agentic_module_agent_extensions_are_listed_but_not_started() {
+        let app = started(false);
+        for id in AGENTS {
+            let agent = app.extensions.get(id).unwrap();
+            assert!(agent.enabled && !agent.is_active(), "{id}");
+        }
+        assert!(app.extensions.get("text_tools").unwrap().is_active());
+    }
+}

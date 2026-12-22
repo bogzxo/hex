@@ -1,0 +1,1357 @@
+//! Source Control panel view model, actions, commit box, history, and diff state.
+//!
+//! Direct Rust port of C# `Hex.Dawn.HexGit.{SourceControl, CommitBox, Filter}` UX using plain,
+//! serializable-friendly types that `app.rs` can render directly with `horizon_ui::TreeView`.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use super::blame::GitBlameLine;
+use super::diff::{DiffText, UnifiedDiff};
+use super::graph::GitGraphRow;
+use super::merge::GitOperation;
+use super::stash::GitStashEntry;
+use super::status::{
+    GitBranch, GitChange, GitCommitOfFile, GitFileState, GitLogCommit, GitStatus, GitTag,
+    inside_of, path_key, repo_relative,
+};
+
+/// VS Code-style keyboard shortcuts matching C# `HexGit.BuildSourceControl`.
+pub const SHORTCUT_VIEW: &str = "Ctrl+Shift+G";
+pub const SHORTCUT_COMMIT: &str = "Ctrl+Alt+Enter";
+pub const SHORTCUT_STAGE_TOGGLE: &str = "Space";
+pub const SHORTCUT_DISCARD: &str = "Delete";
+
+/// Section inside a repository's Source Control tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SectionKind {
+    Conflicts,
+    Staged,
+    Changes,
+}
+
+impl SectionKind {
+    #[must_use]
+    pub const fn title(self) -> &'static str {
+        match self {
+            Self::Conflicts => "Merge Changes",
+            Self::Staged => "Staged Changes",
+            Self::Changes => "Changes",
+        }
+    }
+
+    #[must_use]
+    pub const fn key_suffix(self) -> &'static str {
+        match self {
+            Self::Conflicts => "Conflicts",
+            Self::Staged => "Staged",
+            Self::Changes => "Changes",
+        }
+    }
+}
+
+/// Visual tone for rows and notices (mapped by `app.rs` onto active `horizon_ui::Theme`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RowTone {
+    #[default]
+    Normal,
+    Muted,
+    Accent,
+    Warning,
+    Error,
+    Added,
+    Modified,
+    Deleted,
+    Renamed,
+    Untracked,
+    Conflict,
+}
+
+impl RowTone {
+    #[must_use]
+    pub const fn for_change(change: GitChange) -> Self {
+        match change {
+            GitChange::Added => Self::Added,
+            GitChange::Modified => Self::Modified,
+            GitChange::Deleted => Self::Deleted,
+            GitChange::Renamed => Self::Renamed,
+            GitChange::Untracked => Self::Untracked,
+            GitChange::Conflicted => Self::Conflict,
+            GitChange::Ignored => Self::Muted,
+            GitChange::None => Self::Normal,
+        }
+    }
+}
+
+/// Semantic kind of a Source Control sidebar row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowKind {
+    Note,
+    Button,
+    RepoHeading,
+    Section(SectionKind),
+    File,
+    RepositoryItem,
+}
+
+/// Inline action button attached to a [`SourceControlRow`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RowAction {
+    pub id: String,
+    pub icon: &'static str,
+    pub tooltip: String,
+    pub action: SourceControlAction,
+}
+
+/// Tree row rendered by the Source Control sidebar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceControlRow {
+    pub id: String,
+    pub kind: RowKind,
+    pub text: String,
+    pub detail: String,
+    pub badge: String,
+    pub icon: &'static str,
+    pub tone: RowTone,
+    pub badge_tone: RowTone,
+    pub tooltip: String,
+    pub expandable: bool,
+    pub expanded: bool,
+    pub primary_action: Option<SourceControlAction>,
+    pub actions: Vec<RowAction>,
+    pub children: Vec<SourceControlRow>,
+}
+
+/// Explicit UI request dispatched through [`crate::vcs::SourceControl::dispatch`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SourceControlAction {
+    Refresh { repo: PathBuf },
+    RefreshAll,
+    OpenDiff { repo: PathBuf, path: PathBuf, staged: bool },
+    OpenFile { path: PathBuf },
+    Stage { repo: PathBuf, paths: Vec<PathBuf> },
+    Unstage { repo: PathBuf, paths: Vec<PathBuf> },
+    Discard { repo: PathBuf, paths: Vec<PathBuf> },
+    Commit { repo: PathBuf, no_verify: bool, sign_off: bool },
+    Amend { repo: PathBuf },
+    UndoLastCommit { repo: PathBuf },
+    SwitchBranch { repo: PathBuf, name: String, remote: bool },
+    CreateBranch { repo: PathBuf, name: String },
+    DeleteBranch { repo: PathBuf, name: String, force: bool },
+    RenameBranch { repo: PathBuf, from: String, to: String },
+    LoadBranches { repo: PathBuf },
+    LoadTags { repo: PathBuf },
+    LoadHistory { repo: PathBuf, revision: String, max_count: usize },
+    LoadFileHistory { repo: PathBuf, path: PathBuf, max_count: usize },
+    LoadBlame { repo: PathBuf, path: PathBuf, text: String, version: u64 },
+    LoadGraph { repo: PathBuf, revision: Option<String>, max_count: usize },
+    ShowCommit { repo: PathBuf, hash: String },
+    LoadStashes { repo: PathBuf },
+    StashPush { repo: PathBuf, message: Option<String>, include_untracked: bool },
+    StashApply { repo: PathBuf, index: usize },
+    StashPop { repo: PathBuf, index: usize },
+    StashDrop { repo: PathBuf, index: usize },
+    StashShow { repo: PathBuf, index: usize },
+    StagePatch { repo: PathBuf, patch: String },
+    UnstagePatch { repo: PathBuf, patch: String },
+    RevertPatch { repo: PathBuf, patch: String },
+    OpenMerge { repo: PathBuf, path: PathBuf },
+    ContinueOperation { repo: PathBuf, operation: GitOperation },
+    AbortOperation { repo: PathBuf, operation: GitOperation },
+    InitRepository { folder: PathBuf },
+    ToggleSection { repo: PathBuf, section: SectionKind },
+    SelectRepository { repo: PathBuf },
+    /// What the remotes have, fetched without touching a branch.
+    Fetch { repo: PathBuf },
+    /// The branch brought up to date with what it follows (`rebase` pulls with `--rebase`; else
+    /// the way the Source Control pull mode setting says).
+    Pull { repo: PathBuf, rebase: bool },
+    /// Commits sent to what the branch follows, or a branch published for the first time.
+    Push { repo: PathBuf },
+    /// A pull and then a push (a publish for a branch that follows nothing).
+    Sync { repo: PathBuf },
+    /// A pull refused for changes in the way: stash them, pull, bring them back.
+    StashAndPull { repo: PathBuf },
+    /// A switch refused for changes in the way: stash them, switch, keep the stash.
+    StashAndSwitch { repo: PathBuf, name: String, remote: bool },
+    /// Commit with what is typed in the commit box, then push or sync.
+    CommitThen { repo: PathBuf, then: CommitThen, no_verify: bool, sign_off: bool },
+    MergeBranch { repo: PathBuf, name: String },
+    RebaseOnto { repo: PathBuf, name: String },
+    CreateTag { repo: PathBuf, name: String, message: Option<String> },
+    DeleteTag { repo: PathBuf, name: String },
+    CherryPick { repo: PathBuf, hash: String, subject: String },
+    RevertCommit { repo: PathBuf, hash: String, subject: String },
+    /// Stage the diff-view lines `[start_line..=end_line]` (0-based in the new side) of the file
+    /// the diff view shows; a hunk is the range [`line_diff::hunk_line_range`] gives.
+    StageLines { repo: PathBuf, path: PathBuf, start_line: usize, end_line: usize },
+    /// Unstage those lines (staged diff view).
+    UnstageLines { repo: PathBuf, path: PathBuf, start_line: usize, end_line: usize },
+    /// Throw those lines away in the working tree (unstaged diff view). Destructive.
+    DiscardLines { repo: PathBuf, path: PathBuf, start_line: usize, end_line: usize },
+    /// Amend the last commit with the next commit (the commit box's Amend checkbox).
+    SetAmend { amend: bool },
+    /// Put an older (`older`) or newer message from the recent commit messages in the box.
+    RecallMessage { repo: PathBuf, older: bool },
+    /// The newest stash brought back and dropped.
+    PopLatestStash { repo: PathBuf },
+    /// All of git's words about the last failure, in a read-only preview.
+    ShowFailureDetails,
+}
+
+/// Active pane shown inside [`crate::vcs::SourceControlView`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SidebarMode {
+    #[default]
+    Changes,
+    Graph,
+    Stashes,
+}
+
+/// Entry inside a right-click context menu for a Source Control row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextMenuItem {
+    pub label: String,
+    pub icon: &'static str,
+    pub destructive: bool,
+    pub separator_before: bool,
+    pub action: SourceControlAction,
+}
+
+/// Pending destructive action awaiting explicit user confirmation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingConfirm {
+    pub title: String,
+    pub message: String,
+    pub confirm_label: String,
+    pub action: SourceControlAction,
+}
+
+/// Text preview produced by `git show <hash>` or `git stash show -p`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DetailPreview {
+    pub heading: String,
+    pub body: String,
+    pub is_patch: bool,
+}
+
+/// Per-file blame snapshot matching C# `HexGit.Blamed`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlameState {
+    pub repo: Option<PathBuf>,
+    pub path: Option<PathBuf>,
+    pub version: u64,
+    pub lines: Vec<GitBlameLine>,
+    pub loading: bool,
+}
+
+/// Commit DAG graph state for the active repository.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GraphState {
+    pub repo: Option<PathBuf>,
+    pub revision: Option<String>,
+    pub rows: Vec<GitGraphRow>,
+    pub selected_index: Option<usize>,
+    pub loading: bool,
+}
+
+/// Stash list state for the active repository.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StashState {
+    pub repo: Option<PathBuf>,
+    pub entries: Vec<GitStashEntry>,
+    pub loading: bool,
+}
+
+/// Request handed back to `app.rs` so the editor opens a file or diff tab.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenRequest {
+    File(PathBuf),
+    Diff {
+        repo: PathBuf,
+        path: PathBuf,
+        staged: bool,
+    },
+}
+
+/// Status-bar/toast notification emitted by Source Control.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notice {
+    pub text: String,
+    pub is_error: bool,
+}
+
+/// What happens once a commit went in (C# `CommitThen`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CommitThen {
+    #[default]
+    Nothing,
+    Push,
+    Sync,
+}
+
+/// What the remote work of a repository needs to know about its branch.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemotePlan {
+    pub branch: String,
+    pub has_upstream: bool,
+    /// How a pull pulls: `merge`, `rebase`, `ff_only`, anything else for git's own config.
+    pub pull_mode: String,
+}
+
+/// A button a failure card offers (stash and pull again, pull before pushing again).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailureAction {
+    pub label: String,
+    pub action: SourceControlAction,
+}
+
+/// The last thing that went wrong, with all of git's words a button away (C# `FailureCard`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Failure {
+    /// What was run, `git push`.
+    pub doing: String,
+    /// git's first line, which fits a card.
+    pub why: String,
+    /// Everything git said.
+    pub details: String,
+    pub actions: Vec<FailureAction>,
+}
+
+/// What a list of branches is picked from for (C# `PickBranch` and the Switch Branch list).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchPick {
+    Switch,
+    Merge,
+    Rebase,
+    Delete,
+    CherryPick,
+}
+
+/// One row of a branch picker; `action` is what picking it does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchChoice {
+    pub name: String,
+    pub remote: bool,
+    pub current: bool,
+    pub icon: &'static str,
+    /// Where it is: `checked out`, `remote`, or how long ago it last moved.
+    pub where_: String,
+    pub upstream: String,
+    pub subject: String,
+    pub action: Option<SourceControlAction>,
+}
+
+impl BranchChoice {
+    /// The row as one searchable line (C# `UIChoice.Id`).
+    #[must_use]
+    pub fn line(&self) -> String {
+        format!("{}: {}   {}", self.where_, self.name, self.subject)
+    }
+}
+
+/// The branches to pick one from for `pick`, rows built like C# `HexGit.BranchesOf` /
+/// `PickBranch`: Switch lists every branch (a remote branch that has a local one is left out),
+/// the rest all but the one checked out, with remotes only where they are any use.
+#[must_use]
+pub fn branch_choices(repo: &Path, branches: &[GitBranch], pick: BranchPick) -> Vec<BranchChoice> {
+    let remotes = !matches!(pick, BranchPick::Delete);
+    let mut local: HashSet<&str> = HashSet::new();
+    for branch in branches.iter().filter(|b| !b.remote) {
+        local.insert(branch.name.as_str());
+        if let Some(upstream) = &branch.upstream {
+            local.insert(upstream.as_str());
+        }
+    }
+
+    let mut out = Vec::new();
+    for branch in branches {
+        if pick == BranchPick::Switch {
+            let without_remote = branch.name.split_once('/').map_or(branch.name.as_str(), |x| x.1);
+            if branch.remote && (local.contains(branch.name.as_str()) || local.contains(without_remote)) {
+                continue;
+            }
+        } else if branch.current || (branch.remote && !remotes) {
+            continue;
+        }
+
+        let where_ = if branch.current {
+            "checked out".to_owned()
+        } else if branch.remote {
+            "remote".to_owned()
+        } else {
+            branch.when.clone()
+        };
+        let repo = repo.to_path_buf();
+        let name = branch.name.clone();
+        let action = match pick {
+            BranchPick::Switch if branch.current => None,
+            BranchPick::Switch => Some(SourceControlAction::SwitchBranch {
+                repo,
+                name,
+                remote: branch.remote,
+            }),
+            BranchPick::Merge => Some(SourceControlAction::MergeBranch { repo, name }),
+            BranchPick::Rebase => Some(SourceControlAction::RebaseOnto { repo, name }),
+            BranchPick::Delete => Some(SourceControlAction::DeleteBranch {
+                repo,
+                name,
+                force: false,
+            }),
+            // The commits the branch has that this one has not, to pick one from.
+            BranchPick::CherryPick => Some(SourceControlAction::LoadHistory {
+                repo,
+                revision: format!("HEAD..{name}"),
+                max_count: 200,
+            }),
+        };
+        out.push(BranchChoice {
+            name: branch.name.clone(),
+            remote: branch.remote,
+            current: branch.current,
+            icon: if branch.current {
+                "check"
+            } else if branch.remote {
+                "cloud"
+            } else {
+                "git-branch"
+            },
+            where_,
+            upstream: branch.upstream.clone().unwrap_or_default(),
+            subject: branch.subject.clone(),
+            action,
+        });
+    }
+    out
+}
+
+/// What the sync item next to the branch says, C# `HexGit.SyncText`: behind and ahead for a
+/// branch that follows one, publish for one that does not, nothing without a remote.
+#[must_use]
+pub fn sync_text(status: &GitStatus, has_remote: bool, syncing: bool) -> String {
+    if !has_remote || status.branch.is_none() {
+        return String::new();
+    }
+    if syncing {
+        return "Syncing...".to_owned();
+    }
+    if status.upstream.is_none() {
+        return "Publish".to_owned();
+    }
+    if status.ahead > 0 || status.behind > 0 {
+        format!("\u{2193}{} \u{2191}{}", status.behind, status.ahead)
+    } else {
+        "Synced".to_owned()
+    }
+}
+
+/// The remote items of a repository's menus (fetch, pull, push, sync, publish), the same as
+/// C# `Git/menus/remote`.
+#[must_use]
+pub fn remote_menu(repo: &Path, status: Option<&GitStatus>, has_remote: bool) -> Vec<ContextMenuItem> {
+    if !has_remote {
+        return Vec::new();
+    }
+    let repo = repo.to_path_buf();
+    let item = |label: &str, icon: &'static str, action: SourceControlAction, sep: bool| {
+        ContextMenuItem {
+            label: label.to_owned(),
+            icon,
+            destructive: false,
+            separator_before: sep,
+            action,
+        }
+    };
+    let mut items = vec![
+        item("Fetch", "cloud-download", SourceControlAction::Fetch { repo: repo.clone() }, false),
+        item("Pull", "arrow-down", SourceControlAction::Pull { repo: repo.clone(), rebase: false }, false),
+        item("Pull (Rebase)", "arrow-down", SourceControlAction::Pull { repo: repo.clone(), rebase: true }, false),
+        item("Push", "arrow-up", SourceControlAction::Push { repo: repo.clone() }, false),
+        item("Sync", "sync", SourceControlAction::Sync { repo: repo.clone() }, false),
+    ];
+    if status.is_some_and(|s| s.branch.is_some() && s.upstream.is_none()) {
+        items.push(item("Publish Branch", "cloud-upload", SourceControlAction::Push { repo }, false));
+    }
+    items
+}
+
+/// The other ways of committing and fixing a commit (C# `CommitChoices`): commit and push, commit
+/// and sync, amend, undo the last commit, skip hooks, sign off.
+#[must_use]
+pub fn commit_menu(repo: &Path, has_remote: bool) -> Vec<ContextMenuItem> {
+    let repo = repo.to_path_buf();
+    let mut items = Vec::new();
+    let item = |label: &str, icon: &'static str, action: SourceControlAction, sep: bool| {
+        ContextMenuItem {
+            label: label.to_owned(),
+            icon,
+            destructive: false,
+            separator_before: sep,
+            action,
+        }
+    };
+    items.push(item(
+        "Commit",
+        "git-commit",
+        SourceControlAction::Commit { repo: repo.clone(), no_verify: false, sign_off: false },
+        false,
+    ));
+    if has_remote {
+        items.push(item(
+            "Commit and Push",
+            "repo-push",
+            SourceControlAction::CommitThen { repo: repo.clone(), then: CommitThen::Push, no_verify: false, sign_off: false },
+            false,
+        ));
+        items.push(item(
+            "Commit and Sync",
+            "repo-sync",
+            SourceControlAction::CommitThen { repo: repo.clone(), then: CommitThen::Sync, no_verify: false, sign_off: false },
+            false,
+        ));
+    }
+    items.push(item("Amend Last Commit", "edit", SourceControlAction::Amend { repo: repo.clone() }, true));
+    items.push(item("Undo Last Commit", "discard", SourceControlAction::UndoLastCommit { repo: repo.clone() }, false));
+    items.push(item(
+        "Commit (No Verify)",
+        "unverified",
+        SourceControlAction::Commit { repo: repo.clone(), no_verify: true, sign_off: false },
+        true,
+    ));
+    items.push(item(
+        "Commit (Sign Off)",
+        "verified",
+        SourceControlAction::Commit { repo, no_verify: false, sign_off: true },
+        false,
+    ));
+    items
+}
+
+/// Behavior when committing with nothing staged (matches C# `GitSmartCommit`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SmartCommitMode {
+    #[default]
+    Ask,
+    Always,
+    Never,
+}
+
+/// Commit box view model displayed above the Source Control tree.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CommitBoxState {
+    pub repo: Option<PathBuf>,
+    pub message: String,
+    pub placeholder: String,
+    pub button_label: String,
+    pub ready: bool,
+    pub staged_count: usize,
+    pub change_count: usize,
+    pub conflict_count: usize,
+    pub merging: bool,
+    pub smart_commit: SmartCommitMode,
+    pub no_verify: bool,
+    pub sign_off: bool,
+    /// The Amend checkbox: the next commit rewrites the last one.
+    pub amend: bool,
+    /// What the sync item says (`↓1 ↑2`, `Publish`, `Synced`, `Syncing...`), empty with no remote.
+    pub sync_label: String,
+    pub has_remote: bool,
+    pub upstream: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+    /// The slow step the repository is busy with (`Pushing...`), if any.
+    pub busy: Option<String>,
+}
+
+/// History view state for the active repository.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HistoryState {
+    pub repo: Option<PathBuf>,
+    pub revision: String,
+    pub commits: Vec<GitLogCommit>,
+    pub selected_hash: Option<String>,
+    pub file_path: Option<PathBuf>,
+    pub file_commits: Vec<GitCommitOfFile>,
+    pub loading: bool,
+}
+
+/// Diff preview state for the selected file change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiffState {
+    pub repo: Option<PathBuf>,
+    pub path: Option<PathBuf>,
+    pub staged: bool,
+    pub before: String,
+    pub after: String,
+    pub unified: UnifiedDiff,
+    pub inline: Option<DiffText>,
+    pub active_change: usize,
+    pub loading: bool,
+}
+
+/// Per-repository snapshot stored inside [`crate::vcs::SourceControl`].
+#[derive(Clone, Debug)]
+pub struct RepositoryState {
+    pub root: PathBuf,
+    pub status: Option<GitStatus>,
+    pub branches: Vec<GitBranch>,
+    pub tags: Vec<GitTag>,
+    pub merge_message: Option<String>,
+    pub undone_message: Option<String>,
+    pub loading: bool,
+    /// Whether the repository has a remote at all.
+    pub has_remote: bool,
+    /// What git is in the middle of (merge, rebase, cherry-pick, revert).
+    pub operation: GitOperation,
+    /// Counts the status answers applied, so per-file caches know when git has said something new.
+    pub status_serial: u64,
+}
+
+impl RepositoryState {
+    #[must_use]
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            status: None,
+            branches: Vec::new(),
+            tags: Vec::new(),
+            merge_message: None,
+            undone_message: None,
+            loading: false,
+            has_remote: false,
+            operation: GitOperation::None,
+            status_serial: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn name(&self) -> String {
+        self.root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.root.to_string_lossy().into_owned())
+    }
+}
+
+/// Computes the commit box state for `active` repository.
+#[must_use]
+pub fn build_commit_box(
+    active: Option<&RepositoryState>,
+    draft_message: &str,
+    smart_commit: SmartCommitMode,
+    no_verify: bool,
+    sign_off: bool,
+    multiple_repos: bool,
+    amend: bool,
+    busy: Option<&str>,
+) -> CommitBoxState {
+    let Some(repo) = active else {
+        return CommitBoxState {
+            smart_commit,
+            no_verify,
+            sign_off,
+            amend,
+            button_label: if amend { "Amend Commit" } else { "Commit" }.to_owned(),
+            ..CommitBoxState::default()
+        };
+    };
+    let Some(status) = &repo.status else {
+        return CommitBoxState {
+            repo: Some(repo.root.clone()),
+            message: draft_message.to_owned(),
+            placeholder: "Reading repository status...".to_owned(),
+            button_label: if amend { "Amend Commit" } else { "Commit" }.to_owned(),
+            ready: false,
+            smart_commit,
+            no_verify,
+            sign_off,
+            amend,
+            ..CommitBoxState::default()
+        };
+    };
+
+    let (staged_count, change_count, conflict_count) = count_changes(status);
+    let merging = repo.merge_message.is_some();
+    let never = staged_count == 0 && smart_commit == SmartCommitMode::Never;
+    let button_label = if amend {
+        "Amend Commit".to_owned()
+    } else if merging {
+        "Commit Merge".to_owned()
+    } else if change_count == 0 {
+        "Commit".to_owned()
+    } else if staged_count > 0 {
+        format!("Commit ({staged_count} staged)")
+    } else if never {
+        "Nothing Staged".to_owned()
+    } else {
+        format!("Commit ({change_count} changes)")
+    };
+    let branch = status.branch_display();
+    let placeholder = if multiple_repos {
+        format!("Message ({} on {branch})", repo.name())
+    } else {
+        format!("Message ({branch})")
+    };
+    // Amending takes a changed message alone, nothing staged needed; conflicts still stop it.
+    let ready = if amend {
+        conflict_count == 0
+    } else {
+        merging || (change_count > 0 && conflict_count == 0 && !never)
+    };
+
+    CommitBoxState {
+        repo: Some(repo.root.clone()),
+        message: draft_message.to_owned(),
+        placeholder,
+        button_label,
+        ready,
+        staged_count,
+        change_count,
+        conflict_count,
+        merging,
+        smart_commit,
+        no_verify,
+        sign_off,
+        amend,
+        sync_label: sync_text(status, repo.has_remote, busy.is_some()),
+        has_remote: repo.has_remote,
+        upstream: status.upstream.clone(),
+        ahead: status.ahead,
+        behind: status.behind,
+        busy: busy.map(str::to_owned),
+    }
+}
+
+/// Builds the full Source Control sidebar tree model matching C# `HexGit.SourceControlSide`.
+#[must_use]
+pub fn build_rows(
+    enabled: bool,
+    available: Option<bool>,
+    workspace_roots: &[PathBuf],
+    repos: &[RepositoryState],
+    active_repo: Option<&Path>,
+    filter: &str,
+    closed_sections: &HashSet<String>,
+    smart_commit: SmartCommitMode,
+) -> Vec<SourceControlRow> {
+    if !enabled {
+        return vec![note_row("git:disabled", "Git support is turned off in Hex.")];
+    }
+    if available == Some(false) {
+        return vec![note_row("git:missing", "Git is not installed or not on PATH.")];
+    }
+    if repos.is_empty() {
+        let mut items = vec![note_row("git:none", "No Git repository open.")];
+        if let Some(first) = workspace_roots.first() {
+            items.push(SourceControlRow {
+                id: "git:init".to_owned(),
+                kind: RowKind::Button,
+                text: "Initialize Repository".to_owned(),
+                detail: String::new(),
+                badge: String::new(),
+                icon: "add",
+                tone: RowTone::Accent,
+                badge_tone: RowTone::Normal,
+                tooltip: format!("Run git init in {}", first.display()),
+                expandable: false,
+                expanded: false,
+                primary_action: Some(SourceControlAction::InitRepository {
+                    folder: first.clone(),
+                }),
+                actions: Vec::new(),
+                children: Vec::new(),
+            });
+        }
+        return items;
+    }
+
+    if repos.len() == 1 {
+        return build_repo_rows(&repos[0], filter, closed_sections, false, smart_commit);
+    }
+
+    let roots: Vec<PathBuf> = repos.iter().map(|r| r.root.clone()).collect();
+    let active_key = active_repo.map(path_key);
+    let headings: Vec<SourceControlRow> = repos
+        .iter()
+        .map(|repo| {
+            let is_active = active_key.as_deref() == Some(path_key(&repo.root).as_str());
+            let children = build_repo_rows(repo, filter, closed_sections, true, smart_commit);
+            let branch = repo
+                .status
+                .as_ref()
+                .map(GitStatus::branch_display)
+                .unwrap_or_default();
+            let detail = match &repo.status {
+                Some(s) if s.ahead > 0 || s.behind > 0 => {
+                    format!("{branch}  ↑{} ↓{}", s.ahead, s.behind)
+                }
+                _ => branch,
+            };
+            let change_total = repo
+                .status
+                .as_ref()
+                .map(|s| count_changes(s).1)
+                .unwrap_or(0);
+            let mut heading_actions = vec![RowAction {
+                id: format!("git:{}:refresh", repo.root.display()),
+                icon: "refresh",
+                tooltip: "Refresh".to_owned(),
+                action: SourceControlAction::Refresh {
+                    repo: repo.root.clone(),
+                },
+            }];
+            if is_active {
+                heading_actions.push(RowAction {
+                    id: format!("git:{}:history", repo.root.display()),
+                    icon: "history",
+                    tooltip: "Show History".to_owned(),
+                    action: SourceControlAction::LoadHistory {
+                        repo: repo.root.clone(),
+                        revision: "HEAD".to_owned(),
+                        max_count: 200,
+                    },
+                });
+            }
+            SourceControlRow {
+                id: format!("git:repo:{}", repo.root.display()),
+                kind: RowKind::RepoHeading,
+                text: repo.name(),
+                detail,
+                badge: if change_total > 0 {
+                    change_total.to_string()
+                } else {
+                    String::new()
+                },
+                icon: "repo",
+                tone: if is_active {
+                    RowTone::Accent
+                } else {
+                    RowTone::Normal
+                },
+                badge_tone: RowTone::Normal,
+                tooltip: repo.root.to_string_lossy().into_owned(),
+                expandable: true,
+                expanded: true,
+                primary_action: Some(SourceControlAction::SelectRepository {
+                    repo: repo.root.clone(),
+                }),
+                actions: heading_actions,
+                children,
+            }
+        })
+        .collect();
+
+    // Nest submodules / nested repositories under their nearest containing repository heading.
+    // Attach deepest paths first so every parent is still in its original slot (no index shifting).
+    let parents: Vec<Option<usize>> = roots.iter().map(|root| inside_of(root, &roots)).collect();
+    let mut slots: Vec<Option<SourceControlRow>> = headings.into_iter().map(Some).collect();
+    let mut order: Vec<usize> = (0..slots.len()).collect();
+    order.sort_by_key(|&idx| (std::cmp::Reverse(roots[idx].as_os_str().len()), idx));
+    for idx in order {
+        if let Some(parent_idx) = parents[idx] {
+            if let Some(child) = slots[idx].take() {
+                if let Some(parent) = slots[parent_idx].as_mut() {
+                    parent.children.push(child);
+                } else {
+                    slots[idx] = Some(child);
+                }
+            }
+        }
+    }
+    slots.into_iter().flatten().collect()
+}
+
+fn build_repo_rows(
+    repo: &RepositoryState,
+    filter: &str,
+    closed_sections: &HashSet<String>,
+    include_commit_row: bool,
+    smart_commit: SmartCommitMode,
+) -> Vec<SourceControlRow> {
+    let mut items = Vec::new();
+    let Some(status) = &repo.status else {
+        items.push(note_row(
+            &format!("git:{}:reading", repo.root.display()),
+            "Reading repository...",
+        ));
+        return items;
+    };
+
+    let mut conflicts = Vec::new();
+    let mut staged = Vec::new();
+    let mut changes = Vec::new();
+    for (path, state) in status.files.values() {
+        if state.change == GitChange::Ignored {
+            continue;
+        }
+        if state.change == GitChange::Conflicted {
+            conflicts.push((path, state));
+        } else {
+            if state.staged {
+                staged.push((path, state));
+            }
+            if state.unstaged {
+                changes.push((path, state));
+            }
+        }
+    }
+    let cmp_paths = |a: &(&PathBuf, &GitFileState), b: &(&PathBuf, &GitFileState)| {
+        a.0.to_string_lossy()
+            .to_ascii_lowercase()
+            .cmp(&b.0.to_string_lossy().to_ascii_lowercase())
+    };
+    conflicts.sort_by(cmp_paths);
+    staged.sort_by(cmp_paths);
+    changes.sort_by(cmp_paths);
+
+    if repo.merge_message.is_some() {
+        items.push(SourceControlRow {
+            id: format!("git:{}:merging", repo.root.display()),
+            kind: RowKind::Note,
+            text: "Merge in progress".to_owned(),
+            detail: String::new(),
+            badge: String::new(),
+            icon: "git-merge",
+            tone: RowTone::Warning,
+            badge_tone: RowTone::Warning,
+            tooltip: "Resolve any conflicts and commit to finish the merge.".to_owned(),
+            expandable: false,
+            expanded: false,
+            primary_action: None,
+            actions: Vec::new(),
+            children: Vec::new(),
+        });
+    }
+
+    if include_commit_row {
+        let box_state = build_commit_box(Some(repo), "", smart_commit, false, false, true, false, None);
+        items.push(SourceControlRow {
+            id: format!("git:{}:commit", repo.root.display()),
+            kind: RowKind::Button,
+            text: box_state.button_label,
+            detail: String::new(),
+            badge: String::new(),
+            icon: "git-commit",
+            tone: if box_state.ready {
+                RowTone::Accent
+            } else {
+                RowTone::Muted
+            },
+            badge_tone: RowTone::Normal,
+            tooltip: format!("Commit staged changes ({SHORTCUT_COMMIT})"),
+            expandable: false,
+            expanded: false,
+            primary_action: Some(SourceControlAction::Commit {
+                repo: repo.root.clone(),
+                no_verify: false,
+                sign_off: false,
+            }),
+            actions: Vec::new(),
+            children: Vec::new(),
+        });
+    }
+
+    let total = conflicts.len() + staged.len() + changes.len();
+    if total == 0 {
+        items.push(note_row(
+            &format!("git:{}:clean", repo.root.display()),
+            "No changes",
+        ));
+        return items;
+    }
+
+    let filter_lower = filter.trim().to_ascii_lowercase();
+    let mut shown_any = false;
+    for (kind, entries) in [
+        (SectionKind::Conflicts, conflicts),
+        (SectionKind::Staged, staged),
+        (SectionKind::Changes, changes),
+    ] {
+        if entries.is_empty() {
+            continue;
+        }
+        let section_row = build_section(repo, kind, &entries, &filter_lower, closed_sections);
+        if !section_row.children.is_empty() {
+            shown_any = true;
+        }
+        items.push(section_row);
+    }
+
+    if !filter_lower.is_empty() && !shown_any {
+        items.push(note_row(
+            &format!("git:{}:no_match", repo.root.display()),
+            &format!("No changes match \"{filter}\""),
+        ));
+    }
+    items
+}
+
+fn build_section(
+    repo: &RepositoryState,
+    kind: SectionKind,
+    entries: &[(&PathBuf, &GitFileState)],
+    filter_lower: &str,
+    closed_sections: &HashSet<String>,
+) -> SourceControlRow {
+    let staged_side = kind == SectionKind::Staged;
+    let id = section_id(&repo.root, kind);
+    let all_paths: Vec<PathBuf> = entries.iter().map(|(p, _)| (*p).clone()).collect();
+    let filtered: Vec<_> = if filter_lower.is_empty() {
+        entries.to_vec()
+    } else {
+        entries
+            .iter()
+            .copied()
+            .filter(|(path, state)| {
+                let rel = repo_relative(&repo.root, path).to_ascii_lowercase();
+                rel.contains(filter_lower)
+                    || state.change.letter().to_ascii_lowercase() == filter_lower
+            })
+            .collect()
+    };
+
+    let mut section_actions = Vec::new();
+    match kind {
+        SectionKind::Staged => {
+            section_actions.push(RowAction {
+                id: format!("{id}:unstage_all"),
+                icon: "remove",
+                tooltip: "Unstage All Changes".to_owned(),
+                action: SourceControlAction::Unstage {
+                    repo: repo.root.clone(),
+                    paths: all_paths,
+                },
+            });
+        }
+        SectionKind::Changes => {
+            section_actions.push(RowAction {
+                id: format!("{id}:discard_all"),
+                icon: "discard",
+                tooltip: "Discard All Changes".to_owned(),
+                action: SourceControlAction::Discard {
+                    repo: repo.root.clone(),
+                    paths: all_paths.clone(),
+                },
+            });
+            section_actions.push(RowAction {
+                id: format!("{id}:stage_all"),
+                icon: "add",
+                tooltip: "Stage All Changes".to_owned(),
+                action: SourceControlAction::Stage {
+                    repo: repo.root.clone(),
+                    paths: all_paths,
+                },
+            });
+        }
+        SectionKind::Conflicts => {
+            section_actions.push(RowAction {
+                id: format!("{id}:stage_all"),
+                icon: "add",
+                tooltip: "Stage All Resolved".to_owned(),
+                action: SourceControlAction::Stage {
+                    repo: repo.root.clone(),
+                    paths: all_paths,
+                },
+            });
+        }
+    }
+
+    let badge = if filter_lower.is_empty() {
+        entries.len().to_string()
+    } else {
+        format!("{}/{}", filtered.len(), entries.len())
+    };
+
+    let children = filtered
+        .into_iter()
+        .map(|(path, state)| build_file_row(repo, kind, &id, path, state, staged_side))
+        .collect();
+
+    SourceControlRow {
+        id: id.clone(),
+        kind: RowKind::Section(kind),
+        text: kind.title().to_owned(),
+        detail: String::new(),
+        badge,
+        icon: if staged_side { "pass" } else { "diff" },
+        tone: RowTone::Normal,
+        badge_tone: RowTone::Normal,
+        tooltip: kind.title().to_owned(),
+        expandable: true,
+        expanded: !closed_sections.contains(&id),
+        primary_action: Some(SourceControlAction::ToggleSection {
+            repo: repo.root.clone(),
+            section: kind,
+        }),
+        actions: section_actions,
+        children,
+    }
+}
+
+fn build_file_row(
+    repo: &RepositoryState,
+    kind: SectionKind,
+    section_id: &str,
+    path: &PathBuf,
+    state: &GitFileState,
+    staged_side: bool,
+) -> SourceControlRow {
+    let rel = repo_relative(&repo.root, path);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| rel.clone());
+    let folder = Path::new(&rel)
+        .parent()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    let from = state
+        .from
+        .as_ref()
+        .and_then(|p| p.file_name())
+        .map(|n| format!("from {}", n.to_string_lossy()))
+        .unwrap_or_default();
+    let detail = match (!from.is_empty(), !folder.is_empty()) {
+        (true, true) => format!("{from}  {folder}"),
+        (true, false) => from,
+        (false, true) => folder,
+        (false, false) => String::new(),
+    };
+    let tone = RowTone::for_change(state.change);
+    let mut actions = vec![RowAction {
+        id: format!("{section_id}:{rel}:open"),
+        icon: "go-to-file",
+        tooltip: "Open File".to_owned(),
+        action: SourceControlAction::OpenFile { path: path.clone() },
+    }];
+    if kind == SectionKind::Conflicts {
+        actions.push(RowAction {
+            id: format!("{section_id}:{rel}:merge"),
+            icon: "diff",
+            tooltip: "Resolve in merge editor".to_owned(),
+            action: SourceControlAction::OpenMerge {
+                repo: repo.root.clone(),
+                path: path.clone(),
+            },
+        });
+    }
+    if staged_side {
+        actions.push(RowAction {
+            id: format!("{section_id}:{rel}:unstage"),
+            icon: "remove",
+            tooltip: "Unstage Changes".to_owned(),
+            action: SourceControlAction::Unstage {
+                repo: repo.root.clone(),
+                paths: vec![path.clone()],
+            },
+        });
+    } else {
+        if state.change != GitChange::Untracked {
+            actions.push(RowAction {
+                id: format!("{section_id}:{rel}:discard"),
+                icon: "discard",
+                tooltip: "Discard Changes".to_owned(),
+                action: SourceControlAction::Discard {
+                    repo: repo.root.clone(),
+                    paths: vec![path.clone()],
+                },
+            });
+        }
+        actions.push(RowAction {
+            id: format!("{section_id}:{rel}:stage"),
+            icon: "add",
+            tooltip: "Stage Changes".to_owned(),
+            action: SourceControlAction::Stage {
+                repo: repo.root.clone(),
+                paths: vec![path.clone()],
+            },
+        });
+    }
+    SourceControlRow {
+        id: format!("{section_id}:{rel}"),
+        kind: if state.is_repository() {
+            RowKind::RepositoryItem
+        } else {
+            RowKind::File
+        },
+        text: name,
+        detail,
+        badge: state.letter().to_owned(),
+        icon: if state.is_repository() { "repo" } else { "file" },
+        tone,
+        badge_tone: tone,
+        tooltip: rel,
+        expandable: false,
+        expanded: false,
+        primary_action: Some(if kind == SectionKind::Conflicts {
+            SourceControlAction::OpenMerge {
+                repo: repo.root.clone(),
+                path: path.clone(),
+            }
+        } else {
+            SourceControlAction::OpenDiff {
+                repo: repo.root.clone(),
+                path: path.clone(),
+                staged: staged_side,
+            }
+        }),
+        actions,
+        children: Vec::new(),
+    }
+}
+
+/// Returns `(staged_count, total_non_ignored_count, conflict_count)`.
+#[must_use]
+pub fn count_changes(status: &GitStatus) -> (usize, usize, usize) {
+    let mut staged = 0usize;
+    let mut total = 0usize;
+    let mut conflicts = 0usize;
+    for (_, state) in status.files.values() {
+        if state.change == GitChange::Ignored {
+            continue;
+        }
+        if state.change == GitChange::Conflicted {
+            conflicts += 1;
+            total += 1;
+        } else if state.staged || state.unstaged {
+            total += 1;
+            if state.staged {
+                staged += 1;
+            }
+        }
+    }
+    (staged, total, conflicts)
+}
+
+#[must_use]
+pub fn section_id(repo: &Path, kind: SectionKind) -> String {
+    format!("git:{}:{}", path_key(repo), kind.key_suffix())
+}
+
+/// Builds the context menu entries matching C# `HexGit.FileMenu` / `HexGit.SectionMenu`.
+#[must_use]
+pub fn context_menu_for_row(row: &SourceControlRow) -> Vec<ContextMenuItem> {
+    let mut items = Vec::new();
+    match row.kind {
+        RowKind::File | RowKind::RepositoryItem => {
+            if let Some(primary) = row.primary_action.clone() {
+                match primary {
+                    SourceControlAction::OpenDiff { .. } => {
+                        items.push(ContextMenuItem {
+                            label: "Open Changes".to_owned(),
+                            icon: "diff",
+                            destructive: false,
+                            separator_before: false,
+                            action: primary,
+                        });
+                    }
+                    SourceControlAction::OpenMerge { .. } => {
+                        items.push(ContextMenuItem {
+                            label: "Resolve in merge editor".to_owned(),
+                            icon: "diff",
+                            destructive: false,
+                            separator_before: false,
+                            action: primary,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            for act in &row.actions {
+                let destructive = matches!(act.action, SourceControlAction::Discard { .. });
+                let separator_before = destructive && !items.is_empty();
+                items.push(ContextMenuItem {
+                    label: act.tooltip.clone(),
+                    icon: act.icon,
+                    destructive,
+                    separator_before,
+                    action: act.action.clone(),
+                });
+            }
+        }
+        RowKind::Section(_) => {
+            for act in &row.actions {
+                let destructive = matches!(act.action, SourceControlAction::Discard { .. });
+                let separator_before = destructive && !items.is_empty();
+                items.push(ContextMenuItem {
+                    label: act.tooltip.clone(),
+                    icon: act.icon,
+                    destructive,
+                    separator_before,
+                    action: act.action.clone(),
+                });
+            }
+        }
+        RowKind::RepoHeading => {
+            for act in &row.actions {
+                items.push(ContextMenuItem {
+                    label: act.tooltip.clone(),
+                    icon: act.icon,
+                    destructive: false,
+                    separator_before: false,
+                    action: act.action.clone(),
+                });
+            }
+            if let Some(SourceControlAction::SelectRepository { repo }) =
+                row.primary_action.clone()
+            {
+                items.push(ContextMenuItem {
+                    label: "Show Commit Graph".to_owned(),
+                    icon: "git-branch",
+                    destructive: false,
+                    separator_before: !items.is_empty(),
+                    action: SourceControlAction::LoadGraph {
+                        repo: repo.clone(),
+                        revision: None,
+                        max_count: 350,
+                    },
+                });
+                items.push(ContextMenuItem {
+                    label: "Stash Changes".to_owned(),
+                    icon: "git-stash",
+                    destructive: false,
+                    separator_before: false,
+                    action: SourceControlAction::StashPush {
+                        repo: repo.clone(),
+                        message: None,
+                        include_untracked: false,
+                    },
+                });
+                items.push(ContextMenuItem {
+                    label: "Show Stashes".to_owned(),
+                    icon: "list-flat",
+                    destructive: false,
+                    separator_before: false,
+                    action: SourceControlAction::LoadStashes { repo: repo.clone() },
+                });
+                let remote_items = remote_menu(&repo, None, true);
+                for (i, mut item) in remote_items.into_iter().enumerate() {
+                    item.separator_before = i == 0;
+                    items.push(item);
+                }
+            }
+        }
+        RowKind::Note | RowKind::Button => {}
+    }
+    items
+}
+
+fn note_row(id: &str, text: &str) -> SourceControlRow {
+    SourceControlRow {
+        id: id.to_owned(),
+        kind: RowKind::Note,
+        text: text.to_owned(),
+        detail: String::new(),
+        badge: String::new(),
+        icon: "info",
+        tone: RowTone::Muted,
+        badge_tone: RowTone::Muted,
+        tooltip: text.to_owned(),
+        expandable: false,
+        expanded: false,
+        primary_action: None,
+        actions: Vec::new(),
+        children: Vec::new(),
+    }
+}

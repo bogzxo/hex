@@ -1,0 +1,60 @@
+[package]
+name = "hex-ide"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "hex_ide"
+path = "src/lib.rs"
+
+[[bin]]
+name = "hex-ide"
+path = "src/main.rs"
+
+[dependencies]
+horizon = { path = "../horizon/rust", default-features = false, features = ["assets", "tools", "editor", "effects"] }
+horizon-core = { path = "../horizon/rust/crates/horizon-core" }
+horizon-docking = { path = "../horizon/rust/crates/horizon-docking" }
+horizon-graphics = { path = "../horizon/rust/crates/horizon-graphics" }
+horizon-hidl = { path = "../horizon/rust/crates/horizon-hidl" }
+horizon-input = { path = "../horizon/rust/crates/horizon-input" }
+horizon-layout = { path = "../horizon/rust/crates/horizon-layout" }
+horizon-syntax = { path = "../horizon/rust/crates/horizon-syntax" }
+horizon-terminal = { path = "../horizon/rust/crates/horizon-terminal", features = ["hidl"] }
+horizon-text = { path = "../horizon/rust/crates/horizon-text" }
+horizon-tooling = { path = "../horizon/rust/crates/horizon-tooling" }
+horizon-ui = { path = "../horizon/rust/crates/horizon-ui", features = ["terminal-hidl"] }
+
+glam = { version = "0.34.3", features = ["bytemuck"] }
+regex = "1.13.2"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.10.9"
+thiserror = "2.0.21"
+unicode-segmentation = "1.14.0"
+web-time = "1.1.0"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.dev]
+debug = 0
+
+[profile.fast]
+inherits = "dev"
+opt-level = 1
+debug = 0
+debug-assertions = false
+overflow-checks = false
+incremental = true
+codegen-units = 256
+
+[profile.fast.package."*"]
+opt-level = 2
+codegen-units = 16
+
+[profile.release]
+debug = 0
+codegen-units = 16
+strip = "symbols"

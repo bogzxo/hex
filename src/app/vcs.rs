@@ -1,0 +1,1885 @@
+//! Hex IDE application integration for Source Control, real editor diffs, 3-way merge conflict
+//! resolution, commit/stash previews, and inline Git blame annotations.
+//!
+//! Host wiring (owned by `src/app.rs`):
+//! - Declare `pub mod vcs;` in `src/app.rs`.
+//! - Add `vcs_state: vcs::VcsState` initialized with `vcs::VcsState::default()` on `HexApp`.
+//! - Replace the `vcs.pump()` block in `poll_background_modules` with `self.vcs_poll(dt);`.
+//! - Replace `branch_text` in `sync_status_bar` with `self.vcs_branch_label()`.
+//! - Forward `Action::Custom(raw)` starting with `"vcs:"` to `self.vcs_handle_custom_action(raw)`.
+//! - Center-UI merge editor (single authority, see below): route `ActionOrigin::Center` actions
+//!   through `self.vcs_handle_center_action(widget, &action)`, fold `self.vcs_merge_visible()` into
+//!   `sync_extensions_visibility`, and call `self.vcs_hide_merge()` wherever a document, the
+//!   extensions manager or a contributed view takes the center.
+//!
+//! Editor wiring done in `vcs_poll`: git gutter bars and the caret-line blame note are put on
+//! the active `CodeEditor` (`set_line_changes`, `set_line_note`), and the background fetch timer
+//! runs. Optional host hooks: `vcs_forget_tab(path)` on tab close, `vcs_branch_choices(pick)` and
+//! `vcs_apply_branch_choice(pick, name, remote)` for a branch picker, `vcs_create_tag` and
+//! `vcs_delete_tag` for a tag prompt.
+//!
+//! The merge editor is ONE `MergeConflictView` registered in the center `Ui` (hidden until a
+//! session opens) and addressed only through `VcsState::merge_widget`. Its session, undo history
+//! and result buffer live in that widget alone; `VcsState` keeps only the file path as a mirror,
+//! so there is no second view or buffer to drift. Hiding it (opening a file, the extensions
+//! manager) keeps the buffer; closing it keeps unsaved work as a draft; only a successful save or
+//! an explicit discard drops it.
+//!
+//! Merge save flow (never writes or stages on the UI thread's say-so alone):
+//! 1. Save in the merge editor queues a `MergeSaveRequest` (after explicit confirmation when
+//!    conflicts remain unresolved).
+//! 2. The Git worker verifies the unmerged index stages and the on-disk file against what the
+//!    session was opened from, and that the path belongs to the session and repository.
+//! 3. Only on a clean answer is the file written (atomic, encoding/EOL preserved), read back, and
+//!    any clean open editor tab reloaded. A tab with unsaved edits blocks the save.
+//! 4. If requested, the worker re-verifies and runs `git add` for exactly the written file.
+//!
+//! Every refusal or failure is shown as an error and leaves the merge editor open with all
+//! choices intact. Closing the editor, or opening another conflict, keeps unsaved work as a draft
+//! that is restored only against the same index stages and file content.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use horizon::layout::{Fill, Style};
+use horizon::prelude::*;
+use horizon::ui::editor::{CodeEditor, InlineHint, LineChange, LineChangeKind};
+use horizon::ui::{Action, WidgetId};
+use horizon_text::TextPosition;
+
+use crate::bridge::AppAction;
+use crate::dock::DockWorkbenchHost;
+use crate::editor::{DiffKind, write_atomic};
+use crate::vcs::{
+    DetailPreview, DiskKind, DiskStamp, GitOperation, GitStatus, GutterChange, GutterKind,
+    MergeConflictView, MergeDraft, MergeRefusal, MergeSaveRequest, MergeSessionData,
+    MergeWorkResult, Notice, OpenRequest, format_relative_time, merge_draft_key, now_unix_secs,
+    path_key,
+};
+
+/// Merge-editor commands for the palette/menus: `(id, title, category)`. Register each with the
+/// command table and route the id to `HexApp::vcs_run_command`. Shortcuts shown by the merge
+/// editor itself while focused: `Alt+1` current, `Alt+2` incoming, `Alt+3` both (mine first),
+/// `Alt+4` both (theirs first), `Alt+F5` / `Shift+Alt+F5` next / previous, `Ctrl+S` save,
+/// `Ctrl+Z` undo, `Ctrl+Y` / `Ctrl+Shift+Z` redo, `Esc` close (keeps a draft).
+pub(super) const VCS_MERGE_COMMANDS: &[(&str, &str, &str)] = &[
+    ("vcs.show_merge", "Git: Show Merge Editor", "Git"),
+    ("vcs.close_merge", "Git: Close Merge Editor", "Git"),
+    (
+        "vcs.discard_merge",
+        "Git: Discard Unsaved Merge Choices",
+        "Git",
+    ),
+    ("vcs.merge.next", "Git: Next Conflict", "Git"),
+    ("vcs.merge.prev", "Git: Previous Conflict", "Git"),
+    (
+        "vcs.merge.accept_current",
+        "Git: Accept Current Change",
+        "Git",
+    ),
+    (
+        "vcs.merge.accept_incoming",
+        "Git: Accept Incoming Change",
+        "Git",
+    ),
+    (
+        "vcs.merge.accept_both",
+        "Git: Accept Both Changes (Current First)",
+        "Git",
+    ),
+    (
+        "vcs.merge.accept_both_theirs_first",
+        "Git: Accept Both Changes (Incoming First)",
+        "Git",
+    ),
+    ("vcs.merge.reset", "Git: Reset Conflict", "Git"),
+    ("vcs.merge.undo", "Git: Undo Merge Edit", "Git"),
+    ("vcs.merge.redo", "Git: Redo Merge Edit", "Git"),
+    ("vcs.merge.save", "Git: Save Merged File", "Git"),
+    (
+        "vcs.structural_merge_hor",
+        "Git: Structural Merge (.hor)",
+        "Git",
+    ),
+    ("vcs.fetch", "Git: Fetch", "Git"),
+    ("vcs.pull", "Git: Pull", "Git"),
+    ("vcs.pull_rebase", "Git: Pull (Rebase)", "Git"),
+    ("vcs.push", "Git: Push", "Git"),
+    ("vcs.sync", "Git: Sync (Pull then Push)", "Git"),
+    ("vcs.toggle_amend", "Git: Toggle Amend Last Commit", "Git"),
+    ("vcs.undo_commit", "Git: Undo Last Commit", "Git"),
+    ("vcs.stash_push", "Git: Stash Changes", "Git"),
+    ("vcs.stash_pop", "Git: Pop Latest Stash", "Git"),
+    ("vcs.stage_change", "Git: Stage Change at Caret", "Git"),
+    ("vcs.revert_change", "Git: Revert Change at Caret", "Git"),
+    ("vcs.file_history", "Git: Show File History", "Git"),
+    (
+        "vcs.show_line_commit",
+        "Git: Show Commit of Caret Line",
+        "Git",
+    ),
+    (
+        "vcs.create_checkpoint",
+        "Git: Create Workspace Checkpoint",
+        "Git",
+    ),
+    (
+        "vcs.restore_checkpoint",
+        "Git: Restore Latest Checkpoint",
+        "Git",
+    ),
+    (
+        "vcs.interactive_rebase",
+        "Git: Interactive Rebase Planner",
+        "Git",
+    ),
+];
+
+/// How long the text must stay still before the gutter is measured again, in seconds.
+const GUTTER_DELAY: f32 = 0.25;
+/// How long the gutter waits after another file comes up, in seconds.
+const GUTTER_DELAY_NEW_FILE: f32 = 0.01;
+/// How many commits the file history lists.
+const FILE_HISTORY_MAX: usize = 200;
+
+/// How long a merge save may wait on the Git worker before the host gives up and says so.
+const MERGE_FLOW_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Per-instance host state for VCS integration inside `HexApp`.
+///
+/// Cheap and side-effect-free: spawns no threads, reads no files, and starts no Git commands.
+#[derive(Default)]
+pub(super) struct VcsState {
+    blame_enabled: bool,
+    /// The file and document version blame was last asked for, so a version git cannot answer is
+    /// asked for once and not on every poll.
+    blame_asked: Option<(PathBuf, u64)>,
+    /// The file and document version the gutter last saw, and how long until it is measured.
+    gutter_seen: Option<(PathBuf, u64)>,
+    gutter_quiet: f32,
+    /// The line of the change bar last pressed in the gutter.
+    change_line: Option<usize>,
+    /// The file whose history is being loaded for a preview tab.
+    pending_file_history: Option<PathBuf>,
+    pending_diff: Option<(PathBuf, PathBuf, bool)>,
+    last_notice_seen: Option<Notice>,
+    /// The single mounted merge editor in the center `Ui` (created on first use, never duplicated).
+    merge_widget: Option<WidgetId>,
+    /// Path of the session loaded in that widget (mirror, so `&self` queries need no widget access).
+    merge_path: Option<PathBuf>,
+    /// Repository of that session (mirror); with `merge_path` it forms the draft identity.
+    merge_repo: Option<PathBuf>,
+    /// Last known "the loaded session has unsaved choices" (refreshed every `vcs_poll`), so
+    /// `&self` queries such as `vcs_has_unsaved_drafts` need no widget access.
+    merge_dirty_hint: bool,
+    /// Whether the merge editor currently owns the center area (false while hidden behind a
+    /// document or manager; the session and buffer survive hiding).
+    merge_shown: bool,
+    /// Sessions that arrived before the center `Ui` could host the widget; retried on poll.
+    deferred_sessions: Vec<MergeSessionData>,
+    pending_save_confirm: Option<MergeSaveRequest>,
+    /// Unsaved merge choices and edits by [`merge_draft_key`] (repository + file), kept until the
+    /// file is saved, explicitly discarded, or the draft turns out to be stale. Never cleared by a
+    /// workspace switch, and only ever restored into a session of the same repository and file.
+    merge_drafts: HashMap<String, MergeDraft>,
+    /// The merge save currently waiting on the Git worker, if any (at most one at a time).
+    merge_flow: Option<MergeFlow>,
+    next_merge_ticket: u64,
+    ci_summary: String,
+    ci_last_poll: Option<Instant>,
+    ci_rx: Option<std::sync::mpsc::Receiver<String>>,
+    rebase_widget: Option<WidgetId>,
+    rebase_open: bool,
+}
+
+/// Parses `gh pr checks --json state` output into `"N/M CI"` without adding a JSON dep.
+fn parse_gh_checks_summary(body: &str) -> Option<String> {
+    let total = body.matches("\"state\"").count();
+    if total == 0 {
+        return None;
+    }
+    let passed = body.matches("\"SUCCESS\"").count() + body.matches("\"SKIPPED\"").count();
+    Some(format!("{passed}/{total} CI"))
+}
+
+/// A merge save in progress: verify (index + file) -> write -> optional stage.
+struct MergeFlow {
+    ticket: u64,
+    started: Instant,
+    req: MergeSaveRequest,
+    stage: MergeFlowStage,
+}
+
+enum MergeFlowStage {
+    /// Waiting for the worker to confirm the index stages and file are unchanged.
+    Verifying,
+    /// The result is on disk; waiting for the worker to re-verify and `git add` it.
+    Staging,
+}
+
+impl super::HexApp {
+    /// Replaces the inline `vcs.pump()` block in `HexApp::poll_background_modules`.
+    ///
+    /// Drains background VCS events without running Git on the UI thread, mirrors notices to the
+    /// status bar and Output log, opens real before/after editor diffs, attaches 3-way merge
+    /// sessions, opens commit/stash previews, updates inline blame inlays, and handles explicit
+    /// user-initiated merge save requests.
+    pub(super) fn vcs_poll(&mut self, dt: f32) {
+        let (open_requests, merge_sessions, merge_results, previews, notice) = {
+            let mut vcs = self.vcs.borrow_mut();
+            vcs.pump();
+            vcs.tick(dt);
+            (
+                vcs.take_open_requests(),
+                vcs.take_merge_sessions(),
+                vcs.take_merge_results(),
+                vcs.take_detail_previews(),
+                vcs.last_notice()
+                    .filter(|notice| self.vcs_state.last_notice_seen.as_ref() != Some(*notice))
+                    .cloned(),
+            )
+        };
+
+        if let Some(next_notice) = notice {
+            self.vcs_state.last_notice_seen = Some(next_notice.clone());
+            self.set_status(next_notice.text, next_notice.is_error);
+        }
+
+        for req in open_requests {
+            match req {
+                OpenRequest::File(path) => {
+                    self.queue.push(AppAction::OpenFile(path));
+                }
+                OpenRequest::Diff { repo, path, staged } => {
+                    self.vcs_state.pending_diff = Some((repo, path, staged));
+                }
+            }
+        }
+
+        self.vcs_apply_diff_when_ready();
+
+        let mut sessions = std::mem::take(&mut self.vcs_state.deferred_sessions);
+        sessions.extend(merge_sessions);
+        for session in sessions {
+            self.vcs_attach_merge_session(session);
+        }
+
+        for preview in previews {
+            self.vcs_open_preview_tab(preview);
+        }
+
+        for result in merge_results {
+            self.vcs_handle_merge_result(result);
+        }
+        self.vcs_check_merge_flow_timeout();
+        self.vcs_drain_merge_saves();
+        self.vcs_state.merge_dirty_hint = self.vcs_merge_dirty();
+
+        self.vcs_sync_gutter(dt);
+        if self.vcs_state.blame_enabled {
+            self.vcs_sync_blame_inlay();
+        }
+        self.vcs_open_file_history_when_ready();
+    }
+
+    /// Returns the GitHub `gh` CI check status summary for the status bar (e.g. `"6/6 CI"`).
+    /// Polled asynchronously in the background when `vcs_ci_status_item()` is called after a
+    /// workspace repo is attached, so it never blocks the UI thread.
+    #[allow(dead_code)] // for `sync_status_bar` in `app.rs`
+    pub(super) fn vcs_ci_status_item(&mut self) -> String {
+        let should_poll = self
+            .vcs_state
+            .ci_last_poll
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(90));
+        if should_poll && let Some(root) = self.primary_root() {
+            self.vcs_state.ci_last_poll = Some(Instant::now());
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.vcs_state.ci_rx = Some(rx);
+            std::thread::spawn(move || {
+                let mut cmd = std::process::Command::new("gh");
+                cmd.args(["pr", "checks", "--json", "state"])
+                    .current_dir(&root)
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::null());
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    cmd.creation_flags(0x0800_0000);
+                }
+                let label = cmd
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .and_then(|o| String::from_utf8(o.stdout).ok())
+                    .and_then(|body| parse_gh_checks_summary(&body))
+                    .unwrap_or_default();
+                let _ = tx.send(label);
+            });
+        }
+        if let Some(rx) = &self.vcs_state.ci_rx
+            && let Ok(summary) = rx.try_recv()
+        {
+            self.vcs_state.ci_summary = summary;
+            self.vcs_state.ci_rx = None;
+        }
+        self.vcs_state.ci_summary.clone()
+    }
+
+    /// Returns the active repository's branch label for the status bar (handles detached HEAD).
+    pub(super) fn vcs_branch_label(&self) -> String {
+        let vcs = self.vcs.borrow();
+        let active = vcs.active_repository();
+        let status = active
+            .and_then(|root| vcs.repositories().iter().find(|r| r.root == root))
+            .or_else(|| vcs.repositories().first())
+            .and_then(|r| r.status.as_ref());
+        let label = status
+            .map(GitStatus::branch_display)
+            .filter(|label| !label.is_empty())
+            .map(|label| format!("git:{label}"))
+            .unwrap_or_default();
+        if label.is_empty() {
+            return label;
+        }
+        let sync = vcs.sync_label();
+        if sync.is_empty() || sync == "Synced" {
+            label
+        } else {
+            format!("{label} {sync}")
+        }
+    }
+
+    /// The branches `pick` can act on, for a picker the host shows (switch, merge, rebase,
+    /// delete, cherry-pick). Empty when there is no repository; the list fills in once the branch
+    /// list has loaded, so ask again after the next poll when it comes back empty.
+    pub(super) fn vcs_branch_choices(
+        &mut self,
+        pick: crate::vcs::BranchPick,
+    ) -> Vec<crate::vcs::BranchChoice> {
+        let Some(repo) = self.vcs_active_repo_root() else {
+            return Vec::new();
+        };
+        self.vcs.borrow_mut().branch_choices(&repo, pick)
+    }
+
+    /// Does what picking `name` in the `pick` picker means, on the active repository.
+    pub(super) fn vcs_apply_branch_choice(
+        &mut self,
+        pick: crate::vcs::BranchPick,
+        name: String,
+        remote: bool,
+    ) {
+        use crate::vcs::BranchPick;
+        let Some(repo) = self.vcs_active_repo_root() else {
+            self.set_status("No Git repository is open.", true);
+            return;
+        };
+        let mut vcs = self.vcs.borrow_mut();
+        match pick {
+            BranchPick::Switch => vcs.switch_branch(repo, name, remote),
+            BranchPick::Merge => vcs.merge_branch(repo, name),
+            BranchPick::Rebase => vcs.rebase_onto(repo, name),
+            BranchPick::Delete => vcs.delete_branch(repo, name, false),
+            BranchPick::CherryPick => vcs.cherry_pick(repo, name.clone(), name),
+        }
+    }
+
+    /// Creates a tag at HEAD on the active repository (annotated when `message` is given).
+    pub(super) fn vcs_create_tag(&mut self, name: String, message: Option<String>) {
+        if let Some(repo) = self.vcs_active_repo_root() {
+            self.vcs.borrow_mut().create_tag(repo, name, message);
+        }
+    }
+
+    /// Deletes a tag of the active repository.
+    pub(super) fn vcs_delete_tag(&mut self, name: String) {
+        if let Some(repo) = self.vcs_active_repo_root() {
+            self.vcs.borrow_mut().delete_tag(repo, name);
+        }
+    }
+
+    /// Lets go of what the gutter holds for a tab that closed.
+    pub(super) fn vcs_forget_tab(&mut self, path: &Path) {
+        self.vcs.borrow_mut().forget_gutter(path);
+        if self
+            .vcs_state
+            .gutter_seen
+            .as_ref()
+            .is_some_and(|(p, _)| p == path)
+        {
+            self.vcs_state.gutter_seen = None;
+        }
+    }
+
+    /// The root of the repository commands act on: the active one, else the one the active file
+    /// is in, else the first.
+    fn vcs_active_repo_root(&self) -> Option<PathBuf> {
+        let vcs = self.vcs.borrow();
+        if let Some(root) = vcs.active_repository() {
+            return Some(root.to_path_buf());
+        }
+        if let Some(path) = self.editor.active_tab().and_then(|tab| tab.path()) {
+            if let Some(repo) = vcs.repo_for_path(path) {
+                return Some(repo.root.clone());
+            }
+        }
+        vcs.repositories().first().map(|r| r.root.clone())
+    }
+
+    /// Routes `Action::Custom("vcs:...")` emitted by `SourceControlView`, `GitGraphWidget`, or
+    /// `MergeConflictView`. Returns `true` when the action was handled.
+    pub(super) fn vcs_handle_custom_action(&mut self, raw: &str) -> bool {
+        if let Some(path_str) = raw.strip_prefix("vcs:open_file:") {
+            self.queue
+                .push(AppAction::OpenFile(PathBuf::from(path_str)));
+            return true;
+        }
+        if raw.starts_with("vcs:open_diff:")
+            || raw.starts_with("vcs:open_merge:")
+            || raw.starts_with("vcs:show_commit:")
+        {
+            // Concrete request payloads are drained cleanly on vcs_poll().
+            return true;
+        }
+        if raw == "vcs:merge_save" {
+            self.vcs_drain_merge_saves();
+            return true;
+        }
+        if raw == "vcs:merge_close" {
+            self.vcs_close_merge();
+            return true;
+        }
+        false
+    }
+
+    /// Explicitly requests a real before/after diff tab for `path` (non-blocking).
+    pub(super) fn vcs_open_diff(&mut self, repo: PathBuf, path: PathBuf, staged: bool) {
+        self.vcs_state.pending_diff = Some((repo.clone(), path.clone(), staged));
+        self.vcs.borrow_mut().request_diff(repo, path, staged);
+    }
+
+    /// Explicitly requests opening the 3-way merge conflict editor for `path` (non-blocking).
+    pub(super) fn vcs_open_merge(&mut self, repo: PathBuf, path: PathBuf) {
+        self.vcs.borrow_mut().request_open_merge(repo, path);
+    }
+
+    /// Closes the active 3-way merge conflict view without saving or modifying any files.
+    ///
+    /// Unsaved choices and edits are kept as a draft for that file and come back when the same
+    /// conflict is opened again against the same index stages and file content.
+    pub(super) fn vcs_close_merge(&mut self) {
+        if self.vcs_state.merge_path.is_none() {
+            return;
+        }
+        let kept = self.vcs_stash_merge_draft();
+        self.vcs_clear_merge_session();
+        if let Some(name) = kept {
+            self.set_status(
+                format!(
+                    "Merge editor closed. Your unsaved choices for {name} are kept; open the conflict again to continue."
+                ),
+                false,
+            );
+        }
+    }
+
+    /// Closes the merge editor and throws away its unsaved choices and any stored draft for that
+    /// file. Only for an explicit "close without saving" decision.
+    pub(super) fn vcs_discard_merge(&mut self) {
+        let Some(path) = self.vcs_state.merge_path.clone() else {
+            return;
+        };
+        let key = merge_draft_key(self.vcs_state.merge_repo.as_deref(), &path);
+        self.vcs_state.merge_drafts.remove(&key);
+        self.vcs_clear_merge_session();
+        self.set_status(
+            format!(
+                "Discarded unsaved merge choices for {}.",
+                merge_file_name(&path)
+            ),
+            false,
+        );
+    }
+
+    /// Whether a merge save is waiting on the Git worker (a second save is refused meanwhile).
+    pub(super) fn vcs_merge_busy(&self) -> bool {
+        self.vcs_state.merge_flow.is_some()
+    }
+
+    /// Whether a merge session is loaded (shown or hidden behind a document).
+    pub(super) fn vcs_has_active_merge(&self) -> bool {
+        self.vcs_state.merge_path.is_some()
+    }
+
+    /// Whether the merge editor should own the center area right now. Fold this into
+    /// `sync_extensions_visibility` (editor, welcome, manager and tab bar hidden while true).
+    pub(super) fn vcs_merge_visible(&self) -> bool {
+        self.vcs_state.merge_shown
+            && self.vcs_state.merge_path.is_some()
+            && self.vcs_state.merge_widget.is_some()
+    }
+
+    /// Whether the open merge session holds choices or edits that are not saved.
+    pub(super) fn vcs_merge_dirty(&mut self) -> bool {
+        self.vcs_merge_mut(|view| view.has_unsaved_changes())
+            .unwrap_or(false)
+    }
+
+    /// Brings a hidden merge session back to the center and focuses it.
+    pub(super) fn vcs_show_merge(&mut self) {
+        if self.vcs_state.merge_path.is_none() {
+            self.set_status(
+                "No merge conflict is open. Open one from Source Control.",
+                false,
+            );
+            return;
+        }
+        self.vcs_state.merge_shown = true;
+        self.vcs_sync_merge_layout();
+        self.vcs_focus_merge();
+    }
+
+    /// Hides the merge editor so a document, the extensions manager or a contributed view can
+    /// take the center. The session, buffer, undo history and any pending save confirmation are
+    /// untouched; `vcs_show_merge` brings them back.
+    pub(super) fn vcs_hide_merge(&mut self) {
+        if !self.vcs_state.merge_shown {
+            return;
+        }
+        self.vcs_state.merge_shown = false;
+        self.vcs_sync_merge_layout();
+    }
+
+    /// Gives keyboard focus to the merge editor (no-op while it is hidden).
+    pub(super) fn vcs_focus_merge(&mut self) {
+        if !self.vcs_merge_visible() {
+            return;
+        }
+        let id = self.vcs_state.merge_widget;
+        self.with_center_ui(|center_ui| center_ui.set_keyboard_focus(id));
+        if let Some(wb_id) = self.workbench_host {
+            self.ui.set_keyboard_focus(Some(wb_id));
+        }
+    }
+
+    /// Removes the merge editor from the center `Ui` (workspace close, window rebuild, quit).
+    /// Unsaved choices stay in memory as a draft; nothing is written.
+    pub(super) fn vcs_teardown_merge(&mut self) {
+        self.vcs_stash_merge_draft();
+        let id = self.vcs_state.merge_widget.take();
+        self.vcs_state.merge_path = None;
+        self.vcs_state.merge_repo = None;
+        self.vcs_state.merge_dirty_hint = false;
+        self.vcs_state.merge_shown = false;
+        self.vcs_state.pending_save_confirm = None;
+        if let Some(id) = id {
+            self.with_center_ui(|center_ui| {
+                center_ui.remove(id);
+            });
+        }
+        self.vcs_sync_merge_layout();
+    }
+
+    /// Routes an action emitted by a center-`Ui` widget. Returns `true` when `widget` is the
+    /// merge editor and the action was consumed, so it is never dispatched twice.
+    pub(super) fn vcs_handle_center_action(&mut self, widget: WidgetId, action: &Action) -> bool {
+        if self.vcs_state.merge_widget != Some(widget) {
+            return false;
+        }
+        match action {
+            Action::Custom(raw) => self.vcs_handle_custom_action(raw) || raw.starts_with("vcs:"),
+            _ => false,
+        }
+    }
+
+    /// Runs a merge-editor palette/menu command by id. Returns `false` for unknown ids.
+    /// See [`VCS_MERGE_COMMANDS`] for the ids and titles to register.
+    pub(super) fn vcs_run_command(&mut self, id: &str) -> bool {
+        use crate::vcs::MergeChoice;
+        let known = VCS_MERGE_COMMANDS.iter().any(|(cmd, _, _)| *cmd == id);
+        if !known {
+            return false;
+        }
+        if self.vcs_run_git_command(id) {
+            return true;
+        }
+        match id {
+            "vcs.show_merge" => self.vcs_show_merge(),
+            "vcs.close_merge" => self.vcs_close_merge(),
+            "vcs.discard_merge" => self.vcs_discard_merge(),
+            _ => {
+                if !self.vcs_merge_visible() {
+                    self.set_status("The merge editor is not open.", false);
+                    return true;
+                }
+                let applied = match id {
+                    "vcs.merge.next" => self.vcs_merge_mut(|v| v.step_conflict(1)).is_some(),
+                    "vcs.merge.prev" => self.vcs_merge_mut(|v| v.step_conflict(-1)).is_some(),
+                    "vcs.merge.accept_current" => self
+                        .vcs_merge_mut(|v| v.accept_selected(MergeChoice::Mine))
+                        .unwrap_or(false),
+                    "vcs.merge.accept_incoming" => self
+                        .vcs_merge_mut(|v| v.accept_selected(MergeChoice::Theirs))
+                        .unwrap_or(false),
+                    "vcs.merge.accept_both" => self
+                        .vcs_merge_mut(|v| v.accept_selected(MergeChoice::BothMineFirst))
+                        .unwrap_or(false),
+                    "vcs.merge.accept_both_theirs_first" => self
+                        .vcs_merge_mut(|v| v.accept_selected(MergeChoice::BothTheirsFirst))
+                        .unwrap_or(false),
+                    "vcs.merge.reset" => self
+                        .vcs_merge_mut(|v| v.accept_selected(MergeChoice::Unresolved))
+                        .unwrap_or(false),
+                    "vcs.merge.undo" => {
+                        self.vcs_merge_mut(MergeConflictView::undo).unwrap_or(false)
+                    }
+                    "vcs.merge.redo" => {
+                        self.vcs_merge_mut(MergeConflictView::redo).unwrap_or(false)
+                    }
+                    "vcs.structural_merge_hor" => {
+                        self.vcs_structural_merge_hor();
+                        true
+                    }
+                    "vcs.merge.save" => {
+                        let queued = self.vcs_merge_mut(|v| v.queue_save(true)).unwrap_or(false);
+                        if queued {
+                            self.vcs_drain_merge_saves();
+                        }
+                        queued
+                    }
+                    _ => false,
+                };
+                if !applied
+                    && matches!(
+                        id,
+                        "vcs.merge.accept_current"
+                            | "vcs.merge.accept_incoming"
+                            | "vcs.merge.accept_both"
+                            | "vcs.merge.accept_both_theirs_first"
+                            | "vcs.merge.reset"
+                    )
+                {
+                    self.set_status("Select a conflict in the merge editor first.", false);
+                }
+            }
+        }
+        true
+    }
+
+    /// Runs a remote, stash, commit or editor-change command. Returns `false` for the merge
+    /// editor's own commands, which the caller handles.
+    fn vcs_run_git_command(&mut self, id: &str) -> bool {
+        match id {
+            "vcs.fetch" | "vcs.pull" | "vcs.pull_rebase" | "vcs.push" | "vcs.sync"
+            | "vcs.toggle_amend" | "vcs.undo_commit" | "vcs.stash_push" | "vcs.stash_pop" => {
+                let Some(repo) = self.vcs_active_repo_root() else {
+                    self.set_status("No Git repository is open.", true);
+                    return true;
+                };
+                let mut vcs = self.vcs.borrow_mut();
+                match id {
+                    "vcs.fetch" => vcs.fetch(repo),
+                    "vcs.pull" => vcs.pull(repo, false),
+                    "vcs.pull_rebase" => vcs.pull(repo, true),
+                    "vcs.push" => vcs.push(repo),
+                    "vcs.sync" => vcs.sync(repo),
+                    "vcs.toggle_amend" => {
+                        let on = !vcs.is_amending();
+                        vcs.set_amend(on);
+                    }
+                    "vcs.undo_commit" => vcs.undo_last_commit(repo),
+                    "vcs.stash_push" => vcs.stash_push(repo, None, false),
+                    _ => vcs.pop_latest_stash(repo),
+                }
+                true
+            }
+            "vcs.stage_change" => {
+                self.vcs_stage_change();
+                true
+            }
+            "vcs.revert_change" => {
+                self.vcs_revert_change();
+                true
+            }
+            "vcs.file_history" => {
+                self.vcs_request_file_history();
+                true
+            }
+            "vcs.show_line_commit" => {
+                self.vcs_show_line_commit();
+                true
+            }
+            "vcs.create_checkpoint" => {
+                self.vcs_create_checkpoint();
+                true
+            }
+            "vcs.restore_checkpoint" => {
+                self.vcs_restore_checkpoint();
+                true
+            }
+            "vcs.interactive_rebase" => {
+                self.vcs_open_interactive_rebase();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn vcs_create_checkpoint(&mut self) {
+        let Some(repo) = self
+            .vcs
+            .borrow()
+            .active_repository()
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| self.primary_root())
+        else {
+            self.set_status("No Git repository open for checkpoint.", true);
+            return;
+        };
+        match crate::vcs::create_checkpoint(&repo, None) {
+            Ok(cp) => self.set_status(
+                format!(
+                    "Saved checkpoint '{}' ({})",
+                    cp.label,
+                    &cp.oid[..cp.oid.len().min(7)]
+                ),
+                false,
+            ),
+            Err(err) => self.set_status(format!("Checkpoint failed: {err}"), true),
+        }
+    }
+
+    fn vcs_restore_checkpoint(&mut self) {
+        let Some(repo) = self
+            .vcs
+            .borrow()
+            .active_repository()
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| self.primary_root())
+        else {
+            self.set_status("No Git repository open for checkpoint restore.", true);
+            return;
+        };
+        match crate::vcs::restore_checkpoint(&repo, None) {
+            Ok(cp) => {
+                self.vcs
+                    .borrow_mut()
+                    .dispatch(crate::vcs::SourceControlAction::RefreshAll);
+                self.set_status(format!("Restored checkpoint '{}'", cp.label), false);
+            }
+            Err(err) => self.set_status(format!("Restore checkpoint failed: {err}"), true),
+        }
+    }
+
+    fn vcs_open_interactive_rebase(&mut self) {
+        let Some(repo) = self
+            .vcs
+            .borrow()
+            .active_repository()
+            .map(std::path::Path::to_path_buf)
+            .or_else(|| self.primary_root())
+        else {
+            self.set_status("No Git repository open for interactive rebase.", true);
+            return;
+        };
+        let plan = match crate::vcs::load_rebase_plan(&repo, 12) {
+            Ok(plan) => plan,
+            Err(err) => {
+                self.set_status(err, true);
+                return;
+            }
+        };
+        let widget = match self.vcs_state.rebase_widget {
+            Some(id) => {
+                if let Some(view) = self.ui.get_mut::<crate::vcs::RebaseView>(id) {
+                    view.set_plan(plan);
+                }
+                id
+            }
+            None => {
+                let id = self.ui.add(crate::vcs::RebaseView::new(plan));
+                self.vcs_state.rebase_widget = Some(id);
+                id
+            }
+        };
+        let z = self.popup_next_z();
+        self.ui.set_z(widget, z);
+        self.ui.set_visible(widget, true);
+        self.vcs_state.rebase_open = true;
+        self.layout_dirty = true;
+        self.ui.request_redraw();
+    }
+
+    #[allow(dead_code)] // for `fit_layout` in `app.rs`
+    pub(super) fn vcs_rebase_visible(&self) -> bool {
+        self.vcs_state.rebase_open
+    }
+
+    #[allow(dead_code)] // for `fit_layout` in `app.rs`
+    pub(super) fn vcs_rebase_layout(&mut self, viewport: horizon_core::Rect) {
+        if !self.vcs_state.rebase_open {
+            return;
+        }
+        let Some(id) = self.vcs_state.rebase_widget else {
+            return;
+        };
+        let w = 680.0_f32.min((viewport.width - 40.0).max(320.0));
+        let h = 460.0_f32.min((viewport.height - 40.0).max(220.0));
+        if let Some(style) = self.ui.style_mut(id) {
+            style.position = glam::vec2(
+                viewport.x + (viewport.width - w) * 0.5,
+                viewport.y + (viewport.height - h) * 0.5,
+            );
+            style.size = glam::vec2(w, h);
+        }
+    }
+
+    #[allow(dead_code)] // for action routing in `app.rs`
+    pub(super) fn vcs_handle_rebase_action(&mut self, widget: WidgetId, action: &Action) -> bool {
+        if self.vcs_state.rebase_widget != Some(widget) {
+            return false;
+        }
+        let Action::Custom(cmd) = action else {
+            return false;
+        };
+        match cmd.as_str() {
+            "rebase:cancel" => {
+                self.vcs_state.rebase_open = false;
+                self.ui.set_visible(widget, false);
+                self.ui.request_redraw();
+            }
+            "rebase:execute" => {
+                let plan = self
+                    .ui
+                    .get::<crate::vcs::RebaseView>(widget)
+                    .map(|v| v.plan().clone());
+                self.vcs_state.rebase_open = false;
+                self.ui.set_visible(widget, false);
+                if let Some(plan) = plan {
+                    match crate::vcs::execute_rebase(&plan) {
+                        Ok(msg) => {
+                            self.vcs
+                                .borrow_mut()
+                                .dispatch(crate::vcs::SourceControlAction::RefreshAll);
+                            self.set_status(msg, false);
+                        }
+                        Err(err) => self.set_status(format!("Rebase failed: {err}"), true),
+                    }
+                }
+                self.ui.request_redraw();
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Runs `f` on the mounted merge editor, if it exists.
+    fn vcs_merge_mut<R>(&mut self, f: impl FnOnce(&mut MergeConflictView) -> R) -> Option<R> {
+        let id = self.vcs_state.merge_widget?;
+        let wb_id = self.workbench_host?;
+        let wb = self.ui.get_mut::<DockWorkbenchHost>(wb_id)?;
+        let center_ui = wb.center_ui_mut()?;
+        center_ui.get_mut::<MergeConflictView>(id).map(f)
+    }
+
+    /// Creates the single merge editor in the center `Ui` (hidden) on first use.
+    fn vcs_ensure_merge_widget(&mut self) -> Option<WidgetId> {
+        if let Some(id) = self.vcs_state.merge_widget {
+            return Some(id);
+        }
+        let id = self.with_center_ui(|center_ui| {
+            let id = center_ui.add(MergeConflictView::new());
+            center_ui.set_style(
+                id,
+                Style {
+                    anchor: Origin::TopLeft,
+                    pivot: Some(Origin::TopLeft),
+                    fill: Fill::Both,
+                    ..Default::default()
+                },
+            );
+            center_ui.set_visible(id, false);
+            id
+        })?;
+        self.vcs_state.merge_widget = Some(id);
+        Some(id)
+    }
+
+    /// Applies `merge_shown` to the center: merge editor visible, everything else it replaces
+    /// hidden; the usual extension/editor/welcome visibility is restored when it is not.
+    fn vcs_sync_merge_layout(&mut self) {
+        let show = self.vcs_merge_visible();
+        // Let the app's own rules decide editor / welcome / manager first.
+        self.sync_extensions_visibility();
+        let merge_id = self.vcs_state.merge_widget;
+        let slot_id = self.editor_slot;
+        self.with_center_ui(|center_ui| {
+            if let Some(id) = merge_id {
+                center_ui.set_visible(id, show);
+            }
+            if show {
+                if let Some(slot) = slot_id {
+                    center_ui.set_visible(slot, false);
+                }
+            }
+        });
+        if show {
+            // Until `sync_extensions_visibility` itself consults `vcs_merge_visible`, make sure
+            // nothing else paints or takes the tab bar over the merge editor.
+            if let Some(wb_id) = self.workbench_host {
+                if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) {
+                    wb.show_tab_bar = false;
+                }
+            }
+            self.welcome.set_visible(&mut self.ui, false);
+        }
+    }
+
+    /// Takes and processes the Save requests the merge editor queued (each exactly once).
+    fn vcs_drain_merge_saves(&mut self) {
+        let requests = self
+            .vcs_merge_mut(MergeConflictView::take_save_requests)
+            .unwrap_or_default();
+        for req in requests {
+            self.vcs_apply_merge_save(req);
+        }
+    }
+
+    /// Unloads the merge session from the single widget and hides it. Callers decide beforehand
+    /// whether the buffer is kept as a draft.
+    fn vcs_clear_merge_session(&mut self) {
+        self.vcs_merge_mut(MergeConflictView::clear_session);
+        self.vcs_state.merge_path = None;
+        self.vcs_state.merge_repo = None;
+        self.vcs_state.merge_dirty_hint = false;
+        self.vcs_state.merge_shown = false;
+        self.vcs_state.pending_save_confirm = None;
+        self.vcs_sync_merge_layout();
+    }
+
+    /// Explicitly resolves a save paused because conflict markers were still unresolved.
+    pub(super) fn vcs_confirm_pending_merge_save(&mut self, proceed: bool) {
+        let Some(req) = self.vcs_state.pending_save_confirm.take() else {
+            return;
+        };
+        if !proceed {
+            self.set_status("Merge save cancelled; file unchanged.", false);
+            return;
+        }
+        self.vcs_begin_merge_save(req);
+    }
+
+    /// Whether a merge save is waiting for explicit confirmation despite unresolved conflicts.
+    pub(super) fn vcs_pending_merge_save(&self) -> Option<&MergeSaveRequest> {
+        self.vcs_state.pending_save_confirm.as_ref()
+    }
+
+    /// Toggles inline blame inlay hints on the active editor (requests blame only when enabled).
+    pub(super) fn vcs_toggle_blame(&mut self) {
+        self.vcs_state.blame_enabled = !self.vcs_state.blame_enabled;
+        if self.vcs_state.blame_enabled {
+            self.vcs_request_active_blame();
+            self.set_status("Inline Git blame enabled.", false);
+        } else {
+            self.vcs_clear_blame_inlay();
+            self.set_status("Inline Git blame disabled.", false);
+        }
+    }
+
+    /// Explicitly requests Git blame for the currently active editor buffer (non-blocking).
+    pub(super) fn vcs_request_active_blame(&mut self) {
+        let Some(path) = self.vcs_active_file() else {
+            return;
+        };
+        let Some((text, version)) =
+            self.vcs_with_code_editor(|ed| (ed.document().text(), ed.document().version()))
+        else {
+            return;
+        };
+        let repo = self
+            .vcs
+            .borrow()
+            .repo_for_path(&path)
+            .map(|r| r.root.clone());
+        let Some(repo) = repo else {
+            return;
+        };
+        self.vcs_state.blame_asked = Some((path.clone(), version));
+        self.vcs
+            .borrow_mut()
+            .request_blame(repo, path, text, version);
+    }
+
+    /// Continues a paused merge/rebase/cherry-pick/revert after conflicts are settled.
+    pub(super) fn vcs_continue_operation(&mut self, repo: PathBuf, operation: GitOperation) {
+        self.vcs.borrow_mut().continue_operation(repo, operation);
+    }
+
+    /// Aborts a paused merge/rebase/cherry-pick/revert operation.
+    pub(super) fn vcs_abort_operation(&mut self, repo: PathBuf, operation: GitOperation) {
+        self.vcs.borrow_mut().abort_operation(repo, operation);
+    }
+
+    fn vcs_apply_diff_when_ready(&mut self) {
+        let Some((want_repo, want_path, want_staged)) = self.vcs_state.pending_diff.clone() else {
+            return;
+        };
+        let ready = {
+            let vcs = self.vcs.borrow();
+            let diff = vcs.diff_view();
+            if diff.loading {
+                None
+            } else if diff.repo.as_deref() == Some(want_repo.as_path())
+                && diff.path.as_deref() == Some(want_path.as_path())
+                && diff.staged == want_staged
+            {
+                Some((diff.before.clone(), diff.after.clone()))
+            } else {
+                None
+            }
+        };
+        let Some((before, after)) = ready else {
+            return;
+        };
+        self.vcs_state.pending_diff = None;
+        let name = want_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| want_path.to_string_lossy().into_owned());
+        let (kind, title) = if want_staged {
+            (DiffKind::Staged, format!("{name} (Staged)"))
+        } else {
+            (DiffKind::Changes, format!("{name} (Working Tree)"))
+        };
+        self.with_editor(|ed| {
+            ed.open_diff(&want_path, kind, title, &before, &after, None);
+        });
+        self.tabs_dirty = true;
+        self.mount_active_editor();
+    }
+
+    fn vcs_open_preview_tab(&mut self, preview: DetailPreview) {
+        self.with_editor(|ed| {
+            let id = ed.new_file();
+            if let Some(tab) = ed.tab_by_id_mut(id) {
+                tab.set_read_only(true);
+                let body = format!("# {}\n\n{}", preview.heading, preview.body);
+                tab.editor_mut().set_text(body);
+            }
+        });
+        self.tabs_dirty = true;
+        self.mount_active_editor();
+    }
+
+    /// Entry point for a Save request from the merge editor. Nothing is written here: unresolved
+    /// conflicts need explicit confirmation, then the Git worker verifies the index and the file.
+    fn vcs_apply_merge_save(&mut self, req: MergeSaveRequest) {
+        if self.vcs_merge_busy() {
+            self.set_status(
+                "A merge save is still in progress. Wait for it to finish, then save again.",
+                true,
+            );
+            return;
+        }
+        if !self.vcs_view_shows(req.repo.as_deref(), &req.path) {
+            self.set_status(
+                format!(
+                    "The merge editor no longer shows {}; nothing was saved.",
+                    req.path.display()
+                ),
+                true,
+            );
+            return;
+        }
+        if req.unresolved_count > 0 && !req.delete_file {
+            let count = req.unresolved_count;
+            self.vcs_state.pending_save_confirm = Some(req);
+            self.set_status(
+                format!(
+                    "{count} conflict(s) remain unresolved. Confirm save explicitly to keep current text."
+                ),
+                true,
+            );
+            return;
+        }
+        self.vcs_begin_merge_save(req);
+    }
+
+    /// Why `path` cannot be overwritten right now because an editor tab holds unsaved work.
+    fn vcs_open_tab_blocks_merge(&mut self, path: &Path) -> Option<String> {
+        let dirty = self.with_editor(|ed| {
+            ed.index_of_path(path)
+                .and_then(|idx| ed.tab(idx))
+                .is_some_and(|tab| tab.is_dirty())
+        });
+        dirty.then(|| {
+            format!(
+                "{} is open in the editor with unsaved changes. Save or close that tab, then save the merge again. Nothing was written.",
+                path.display()
+            )
+        })
+    }
+
+    fn vcs_alloc_merge_ticket(&mut self) -> u64 {
+        self.vcs_state.next_merge_ticket += 1;
+        self.vcs_state.next_merge_ticket
+    }
+
+    /// Step 1: asks the Git worker to confirm the index stages and the on-disk file are still the
+    /// ones the merge was built from. The file is written only after a clean answer.
+    fn vcs_begin_merge_save(&mut self, req: MergeSaveRequest) {
+        let name = req
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| req.path.display().to_string());
+        let Some(repo) = req.repo.clone() else {
+            self.set_status(
+                format!("{name} is not inside a Git repository, so its index cannot be checked. Nothing was saved."),
+                true,
+            );
+            return;
+        };
+        if let Some(reason) = self.vcs_open_tab_blocks_merge(&req.path) {
+            self.set_status(reason, true);
+            return;
+        }
+        let ticket = self.vcs_alloc_merge_ticket();
+        let queued = self.vcs.borrow_mut().verify_merge_save(
+            repo,
+            req.path.clone(),
+            req.expected_stages.clone(),
+            req.expected_disk,
+            ticket,
+        );
+        if !queued {
+            self.set_status(
+                "Source control is turned off, so the Git index cannot be checked. Nothing was saved.",
+                true,
+            );
+            return;
+        }
+        self.vcs_state.merge_flow = Some(MergeFlow {
+            ticket,
+            started: Instant::now(),
+            req,
+            stage: MergeFlowStage::Verifying,
+        });
+        self.set_status(
+            format!("Checking the Git index and {name} before saving..."),
+            false,
+        );
+    }
+
+    fn vcs_take_flow(&mut self, ticket: u64, stage_is_verifying: bool) -> Option<MergeFlow> {
+        let matches = self.vcs_state.merge_flow.as_ref().is_some_and(|flow| {
+            flow.ticket == ticket
+                && matches!(flow.stage, MergeFlowStage::Verifying) == stage_is_verifying
+        });
+        if matches {
+            self.vcs_state.merge_flow.take()
+        } else {
+            None
+        }
+    }
+
+    fn vcs_handle_merge_result(&mut self, result: MergeWorkResult) {
+        match result {
+            MergeWorkResult::SaveVerified { ticket, result, .. } => {
+                let Some(flow) = self.vcs_take_flow(ticket, true) else {
+                    return;
+                };
+                match result {
+                    Ok(current) => self.vcs_write_verified_merge(flow.req, current),
+                    Err(refusal) => self.vcs_report_merge_refusal(&flow.req, &refusal, false),
+                }
+            }
+            MergeWorkResult::Staged { ticket, result, .. } => {
+                let Some(flow) = self.vcs_take_flow(ticket, false) else {
+                    return;
+                };
+                match result {
+                    Ok(()) => {
+                        let name = merge_file_name(&flow.req.path);
+                        self.vcs_finish_merge(&flow.req, format!("Resolved and staged {name}."));
+                    }
+                    Err(refusal) => self.vcs_report_merge_refusal(&flow.req, &refusal, true),
+                }
+            }
+        }
+    }
+
+    /// Shows a refusal as an error and keeps the merge editor, with every choice and edit, open.
+    fn vcs_report_merge_refusal(
+        &mut self,
+        req: &MergeSaveRequest,
+        refusal: &MergeRefusal,
+        after_write: bool,
+    ) {
+        let name = merge_file_name(&req.path);
+        let text = if after_write {
+            format!(
+                "{name} was saved but not staged: {} Your choices stay in the merge editor; save again to retry, or stage the file from Source Control.",
+                refusal.message
+            )
+        } else {
+            refusal.message.clone()
+        };
+        self.set_status(text, true);
+    }
+
+    /// Step 2: the worker confirmed nothing changed. Re-checks the open tab and the file once more,
+    /// writes the result, reloads any clean open tab, and (when requested) asks the worker to stage
+    /// exactly what was written.
+    fn vcs_write_verified_merge(&mut self, req: MergeSaveRequest, verified: DiskStamp) {
+        let name = merge_file_name(&req.path);
+        if let Some(reason) = self.vcs_open_tab_blocks_merge(&req.path) {
+            self.set_status(reason, true);
+            return;
+        }
+        // Narrow the race between the worker's check and the write: the file must still be the
+        // exact state the worker verified.
+        match DiskStamp::capture(&req.path) {
+            Ok(now) if now.matches(&verified) => {}
+            Ok(_) => {
+                self.set_status(
+                    format!("{name} changed while the save was being prepared. Nothing was written; save again to re-check."),
+                    true,
+                );
+                return;
+            }
+            Err(err) => {
+                self.set_status(
+                    format!("Could not re-read {name} before writing: {err}. Nothing was written."),
+                    true,
+                );
+                return;
+            }
+        }
+
+        let written = if req.delete_file {
+            match std::fs::remove_file(&req.path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    self.set_status(
+                        format!(
+                            "Failed to delete {}: {err}. Your choices stay in the merge editor.",
+                            req.path.display()
+                        ),
+                        true,
+                    );
+                    return;
+                }
+            }
+            DiskStamp::MISSING
+        } else {
+            if let Err(err) = write_atomic(&req.path, &req.bytes) {
+                self.set_status(
+                    format!("Failed to save merged file {}: {err}. Your choices stay in the merge editor.", req.path.display()),
+                    true,
+                );
+                return;
+            }
+            match DiskStamp::capture(&req.path) {
+                Ok(stamp)
+                    if stamp.kind == DiskKind::File
+                        && stamp.hash == Some(DiskStamp::content_hash(&req.bytes)) =>
+                {
+                    stamp
+                }
+                Ok(_) => {
+                    self.set_status(
+                        format!("{name} was written but its content changed immediately afterwards. It was not staged; check the file and save again."),
+                        true,
+                    );
+                    return;
+                }
+                Err(err) => {
+                    self.set_status(
+                        format!("{name} was written but could not be read back: {err}. It was not staged."),
+                        true,
+                    );
+                    return;
+                }
+            }
+        };
+
+        let mut reload_error: Option<String> = None;
+        self.with_editor(|ed| {
+            if let Some(idx) = ed.index_of_path(&req.path) {
+                if let Err(err) = ed.reload_tab(idx) {
+                    reload_error = Some(err.to_string());
+                    ed.close_diffs_for_path(&req.path);
+                }
+            }
+        });
+        self.tabs_dirty = true;
+        if let Some(err) = reload_error {
+            self.set_status(
+                format!("Saved {name}, but reloading its editor tab failed: {err}"),
+                true,
+            );
+        }
+        // The buffer matches the file now; a retry must verify against this state.
+        if self.vcs_view_shows(req.repo.as_deref(), &req.path) {
+            self.vcs_merge_mut(|view| view.set_disk_stamp(written));
+        }
+
+        if req.stage_after {
+            if let Some(repo) = req.repo.clone() {
+                let ticket = self.vcs_alloc_merge_ticket();
+                let queued = self.vcs.borrow_mut().stage_merge_resolution(
+                    repo,
+                    req.path.clone(),
+                    req.expected_stages.clone(),
+                    written,
+                    ticket,
+                );
+                if !queued {
+                    self.set_status(
+                        format!("Saved {name}, but source control is turned off so it was not staged. Your choices stay in the merge editor."),
+                        true,
+                    );
+                    return;
+                }
+                self.vcs_state.merge_flow = Some(MergeFlow {
+                    ticket,
+                    started: Instant::now(),
+                    req,
+                    stage: MergeFlowStage::Staging,
+                });
+                self.set_status(format!("Saved {name}. Staging it in Git..."), false);
+                return;
+            }
+        }
+        let message = if req.delete_file {
+            format!(
+                "Deleted {name} to resolve the conflict. Stage the deletion from Source Control when ready."
+            )
+        } else {
+            format!("Saved merged file {name}. Stage it from Source Control when ready.")
+        };
+        if let Some(repo) = req.repo.clone() {
+            self.vcs.borrow_mut().request_refresh(repo);
+        }
+        self.vcs_finish_merge(&req, message);
+    }
+
+    /// The save fully succeeded: drop the draft, close the editor if it still shows this file.
+    fn vcs_finish_merge(&mut self, req: &MergeSaveRequest, message: String) {
+        self.vcs_state
+            .merge_drafts
+            .remove(&merge_draft_key(req.repo.as_deref(), &req.path));
+        if self.vcs_view_shows(req.repo.as_deref(), &req.path) {
+            self.vcs_clear_merge_session();
+        }
+        self.set_status(message, false);
+    }
+
+    fn vcs_check_merge_flow_timeout(&mut self) {
+        let expired = self
+            .vcs_state
+            .merge_flow
+            .as_ref()
+            .is_some_and(|flow| flow.started.elapsed() > MERGE_FLOW_TIMEOUT);
+        if !expired {
+            return;
+        }
+        let Some(flow) = self.vcs_state.merge_flow.take() else {
+            return;
+        };
+        let name = merge_file_name(&flow.req.path);
+        let text = match flow.stage {
+            MergeFlowStage::Verifying => format!(
+                "Git did not answer in time while checking {name}. Nothing was saved; your choices stay in the merge editor."
+            ),
+            MergeFlowStage::Staging => format!(
+                "Git did not answer in time while staging {name}. The merged file is saved; check Source Control before saving again."
+            ),
+        };
+        self.set_status(text, true);
+    }
+
+    /// Whether the merge editor has `path` of repository `repo` loaded (shown or hidden).
+    fn vcs_view_shows(&self, repo: Option<&Path>, path: &Path) -> bool {
+        self.vcs_state.merge_path.as_deref().is_some_and(|open| {
+            merge_draft_key(self.vcs_state.merge_repo.as_deref(), open)
+                == merge_draft_key(repo, path)
+        })
+    }
+
+    /// Keeps the open merge editor's unsaved work as a draft under its repository + file
+    /// identity. Returns the file name when kept.
+    fn vcs_stash_merge_draft(&mut self) -> Option<String> {
+        let draft = self.vcs_merge_mut(|view| view.draft()).flatten()?;
+        let name = merge_file_name(&draft.path);
+        self.vcs_state.merge_drafts.insert(draft.key(), draft);
+        Some(name)
+    }
+
+    /// Whether any merge choices would be lost on quit: the loaded merge session's unsaved
+    /// choices (as of the last `vcs_poll`) or any stashed draft of another conflict, in any
+    /// repository. Use it to arm the quit prompt; list them with `vcs_unsaved_merge_files`.
+    pub(super) fn vcs_has_unsaved_drafts(&self) -> bool {
+        self.vcs_state.merge_dirty_hint || !self.vcs_state.merge_drafts.is_empty()
+    }
+
+    /// Every file with unsaved merge choices, loaded session first, then stashed drafts sorted
+    /// by repository and path. Reads the live widget, so it is exact even between polls.
+    pub(super) fn vcs_unsaved_merge_files(&mut self) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        if self.vcs_merge_dirty() {
+            files.extend(self.vcs_state.merge_path.clone());
+        }
+        let mut drafts: Vec<(&String, &MergeDraft)> = self.vcs_state.merge_drafts.iter().collect();
+        drafts.sort_by(|a, b| a.0.cmp(b.0));
+        files.extend(drafts.into_iter().map(|(_, draft)| draft.path.clone()));
+        files
+    }
+
+    /// Throws away every unsaved merge choice (loaded session and all stashed drafts) after the
+    /// user confirmed leaving without saving. Nothing is written to any file.
+    pub(super) fn vcs_discard_all_merge_drafts(&mut self) {
+        self.vcs_state.merge_drafts.clear();
+        self.vcs_state.merge_dirty_hint = false;
+        if self.vcs_state.merge_path.is_some() {
+            self.vcs_clear_merge_session();
+        }
+    }
+
+    /// Shows a freshly opened merge session, never discarding unsaved work: the current editor's
+    /// edits are stashed, and a stashed draft for this file is restored when it still fits.
+    fn vcs_attach_merge_session(&mut self, session: MergeSessionData) {
+        let key = merge_draft_key(session.repo.as_deref(), &session.path);
+        let name = merge_file_name(&session.path);
+        // One widget, one buffer: mount it once, here, before anything is loaded into it.
+        if self.vcs_ensure_merge_widget().is_none() {
+            self.vcs_state.deferred_sessions.push(session);
+            return;
+        }
+        if self.vcs_view_shows(session.repo.as_deref(), &session.path) {
+            // The same conflict is already loaded: its live buffer wins over the fresh read.
+            self.vcs_show_merge();
+            self.set_status(
+                format!("The merge editor for {name} is already open; your edits are kept."),
+                false,
+            );
+            return;
+        }
+        if self.vcs_state.merge_path.is_some() {
+            // Another conflict is loaded: keep its unsaved work before replacing it.
+            self.vcs_stash_merge_draft();
+            self.vcs_state.pending_save_confirm = None;
+        }
+        let draft = self.vcs_state.merge_drafts.remove(&key);
+        let path = session.path.clone();
+        let repo = session.repo.clone();
+        self.vcs_merge_mut(|view| view.set_session(session));
+        self.vcs_state.merge_path = Some(path);
+        self.vcs_state.merge_repo = repo;
+        self.vcs_state.merge_shown = true;
+        self.vcs_sync_merge_layout();
+        self.vcs_focus_merge();
+        let restored = match &draft {
+            Some(draft) => self
+                .vcs_merge_mut(|view| view.restore_draft(draft))
+                .unwrap_or(false),
+            None => false,
+        };
+        match draft {
+            None => self.set_status(format!("Opened merge editor for {name}"), false),
+            Some(_) if restored => {
+                self.set_status(
+                    format!("Restored your unsaved merge choices for {name}."),
+                    false,
+                );
+            }
+            Some(draft) => {
+                // The index or file changed since those choices were made: never apply them to
+                // different content, but never lose them either.
+                self.vcs_open_preview_tab(DetailPreview {
+                    heading: format!("Unsaved merge result for {name} (out of date)"),
+                    body: draft.result_text,
+                    is_patch: false,
+                });
+                self.set_status(
+                    format!("{name} changed in Git or on disk since you made those choices. The conflict was reopened fresh; your earlier result is in a read-only tab."),
+                    true,
+                );
+            }
+        }
+    }
+
+    /// The path of the file in the active tab, when it is a real file and not a diff.
+    fn vcs_active_file(&self) -> Option<PathBuf> {
+        let tab = self.editor.active_tab()?;
+        if tab.is_diff() {
+            return None;
+        }
+        tab.path().map(PathBuf::from)
+    }
+
+    /// Runs `f` on the code editor the user is looking at: the mounted widget when there is one,
+    /// else the active tab's own editor. Never unmounts or swaps anything.
+    fn vcs_with_code_editor<R>(&mut self, f: impl FnOnce(&mut CodeEditor) -> R) -> Option<R> {
+        if self.mounted_tab.is_some() {
+            let wb_id = self.workbench_host?;
+            let id = self.editor_slot?;
+            let wb = self.ui.get_mut::<DockWorkbenchHost>(wb_id)?;
+            wb.ensure_center_ui().get_mut::<CodeEditor>(id).map(f)
+        } else {
+            self.editor.active_tab_mut().map(|tab| f(tab.editor_mut()))
+        }
+    }
+
+    /// Keeps the gutter bars of the active file as git's lines say: measures the text a moment
+    /// after it stops changing (or git's copy changes), then puts the bars on the editor. A press
+    /// on a bar remembers its line for the change commands.
+    fn vcs_sync_gutter(&mut self, dt: f32) {
+        let Some(path) = self.vcs_active_file() else {
+            self.vcs_state.gutter_seen = None;
+            return;
+        };
+        let Some(version) = self.vcs_with_code_editor(|ed| ed.document().version()) else {
+            return;
+        };
+
+        let new_file = self
+            .vcs_state
+            .gutter_seen
+            .as_ref()
+            .is_none_or(|(seen, _)| *seen != path);
+        let changed = new_file
+            || self
+                .vcs_state
+                .gutter_seen
+                .as_ref()
+                .is_none_or(|(_, seen)| *seen != version);
+        if changed {
+            self.vcs_state.gutter_quiet = if new_file {
+                GUTTER_DELAY_NEW_FILE
+            } else {
+                GUTTER_DELAY
+            };
+            self.vcs_state.gutter_seen = Some((path.clone(), version));
+        }
+        if self.vcs_state.gutter_quiet > 0.0 {
+            self.vcs_state.gutter_quiet -= dt;
+        }
+
+        if self.vcs_state.gutter_quiet <= 0.0 && self.vcs.borrow().gutter_wants(&path, version) {
+            if let Some(text) = self.vcs_with_code_editor(|ed| ed.document().text()) {
+                self.vcs.borrow_mut().request_gutter(&path, version, text);
+            }
+        }
+
+        // Bars measured for another version of the text are not put on this one; the editor keeps
+        // what it has until the new measure comes in, unless it is for another file.
+        let marks: Option<Vec<LineChange>> = {
+            let vcs = self.vcs.borrow();
+            match vcs.gutter_changes(&path) {
+                Some((measured, changes)) if measured == version => Some(
+                    changes
+                        .iter()
+                        .map(|c| LineChange {
+                            line: c.line,
+                            count: c.count,
+                            kind: match c.kind {
+                                GutterKind::Added => LineChangeKind::Added,
+                                GutterKind::Modified => LineChangeKind::Modified,
+                                GutterKind::Deleted => LineChangeKind::Deleted,
+                            },
+                        })
+                        .collect(),
+                ),
+                Some(_) => None,
+                None => Some(Vec::new()),
+            }
+        };
+        let pressed = self.vcs_with_code_editor(|ed| {
+            if let Some(marks) = marks {
+                if ed.line_changes() != marks.as_slice() {
+                    ed.set_line_changes(marks);
+                }
+            }
+            ed.set_change_presses(true);
+            ed.take_change_press()
+        });
+        if let Some(Some(change)) = pressed {
+            self.vcs_state.change_line = Some(change.line);
+            self.set_status(
+                "Change selected. Use Git: Stage Change at Caret or Git: Revert Change at Caret.",
+                false,
+            );
+        }
+    }
+
+    /// Shows who last changed the caret's line, as a note after it, and asks for blame again when
+    /// the text moved on from what blame was measured for.
+    fn vcs_sync_blame_inlay(&mut self) {
+        let Some(path) = self.vcs_active_file() else {
+            self.vcs_clear_blame_inlay();
+            return;
+        };
+        let Some((line, version)) =
+            self.vcs_with_code_editor(|ed| (ed.caret_position().line, ed.document().version()))
+        else {
+            return;
+        };
+
+        let note = {
+            let vcs = self.vcs.borrow();
+            let blame = vcs.blame();
+            if blame.loading
+                || blame.version != version
+                || blame
+                    .path
+                    .as_deref()
+                    .is_none_or(|p| path_key(p) != path_key(&path))
+            {
+                None
+            } else {
+                blame
+                    .lines
+                    .get(line)
+                    .map(|bl| bl.inline_note(now_unix_secs()))
+            }
+        };
+
+        if note.is_none()
+            && self.vcs_state.gutter_quiet <= 0.0
+            && !self.vcs.borrow().blame().loading
+            && self.vcs_state.blame_asked.as_ref() != Some(&(path.clone(), version))
+        {
+            self.vcs_request_active_blame();
+        }
+
+        let wanted = note.map(|text| InlineHint { line, text });
+        self.vcs_with_code_editor(|ed| {
+            let same = match (ed.line_note(), wanted.as_ref()) {
+                (None, None) => true,
+                (Some(have), Some(want)) => have.line == want.line && have.text == want.text,
+                _ => false,
+            };
+            if !same {
+                ed.set_line_note(wanted);
+            }
+        });
+    }
+
+    fn vcs_clear_blame_inlay(&mut self) {
+        self.vcs_state.blame_asked = None;
+        self.vcs_with_code_editor(|ed| {
+            if ed.line_note().is_some() {
+                ed.set_line_note(None);
+            }
+        });
+    }
+
+    /// The caret line and the editor's whole text, for the change commands.
+    fn vcs_caret_line_and_text(&mut self) -> Option<(PathBuf, usize, String)> {
+        let path = self.vcs_active_file()?;
+        let (line, text) =
+            self.vcs_with_code_editor(|ed| (ed.caret_position().line, ed.document().text()))?;
+        Some((path, line, text))
+    }
+
+    /// Stages the change the caret (or the last pressed bar) is in. The file on disk is left alone.
+    fn vcs_stage_change(&mut self) {
+        let Some((path, caret, text)) = self.vcs_caret_line_and_text() else {
+            self.set_status("Open a file to stage a change.", false);
+            return;
+        };
+        let line = self.vcs_state.change_line.take().unwrap_or(caret);
+        let line = if self.vcs_line_in_change(&path, line) {
+            line
+        } else {
+            caret
+        };
+        self.vcs.borrow_mut().stage_change(&path, &text, line);
+    }
+
+    /// Puts the change the caret (or the last pressed bar) is in back to git's lines, as one undo
+    /// step in the editor.
+    fn vcs_revert_change(&mut self) {
+        let Some((path, caret, text)) = self.vcs_caret_line_and_text() else {
+            self.set_status("Open a file to revert a change.", false);
+            return;
+        };
+        let line = self.vcs_state.change_line.take().unwrap_or(caret);
+        let line = if self.vcs_line_in_change(&path, line) {
+            line
+        } else {
+            caret
+        };
+        let reverted = self
+            .vcs
+            .borrow_mut()
+            .text_with_change_reverted(&path, &text, line);
+        let Some(reverted) = reverted else {
+            return;
+        };
+        let applied = self.vcs_with_code_editor(|ed| {
+            let end = {
+                let doc = ed.document();
+                let last = doc.line_count().saturating_sub(1);
+                TextPosition::new(last, doc.line_at(last).len())
+            };
+            ed.replace_range(TextPosition::new(0, 0), end, &reverted)
+        });
+        if applied != Some(true) {
+            self.set_status("The change could not be reverted in the editor.", true);
+        }
+    }
+
+    /// Whether `line` is inside a change the gutter measured for `path`.
+    fn vcs_line_in_change(&self, path: &Path, line: usize) -> bool {
+        let vcs = self.vcs.borrow();
+        vcs.gutter_changes(path).is_some_and(|(_, changes)| {
+            changes.iter().any(|c: &GutterChange| {
+                if c.kind == GutterKind::Deleted {
+                    c.line == line
+                } else {
+                    line >= c.line && line < c.line + c.count
+                }
+            })
+        })
+    }
+
+    /// Asks for the history of the active file; it opens in a read-only tab when it arrives.
+    fn vcs_request_file_history(&mut self) {
+        let Some(path) = self.vcs_active_file() else {
+            self.set_status("Open a file to see its history.", false);
+            return;
+        };
+        let repo = self
+            .vcs
+            .borrow()
+            .repo_for_path(&path)
+            .map(|r| r.root.clone());
+        let Some(repo) = repo else {
+            self.set_status("This file is not in a Git repository.", false);
+            return;
+        };
+        self.vcs_state.pending_file_history = Some(path.clone());
+        self.vcs
+            .borrow_mut()
+            .request_file_history(repo, path, FILE_HISTORY_MAX);
+        self.set_status("Loading file history...", false);
+    }
+
+    fn vcs_open_file_history_when_ready(&mut self) {
+        let Some(want) = self.vcs_state.pending_file_history.clone() else {
+            return;
+        };
+        let ready = {
+            let vcs = self.vcs.borrow();
+            let history = vcs.history();
+            if history.loading || history.file_path.as_deref() != Some(want.as_path()) {
+                None
+            } else {
+                Some(history.file_commits.clone())
+            }
+        };
+        let Some(commits) = ready else {
+            return;
+        };
+        self.vcs_state.pending_file_history = None;
+        let name = merge_file_name(&want);
+        if commits.is_empty() {
+            self.set_status(format!("{name} has no commits yet."), false);
+            return;
+        }
+        let now = now_unix_secs();
+        let mut body = String::new();
+        for commit in &commits {
+            body.push_str(&format!(
+                "{}  {:<14}  {}  {}\n",
+                commit.short_hash(),
+                format_relative_time(commit.timestamp_secs, now),
+                commit.author,
+                commit.subject,
+            ));
+        }
+        self.vcs_open_preview_tab(DetailPreview {
+            heading: format!("History of {name}"),
+            body,
+            is_patch: false,
+        });
+    }
+
+    /// Opens the commit that last changed the caret's line, from the blame of the active file.
+    fn vcs_show_line_commit(&mut self) {
+        let Some(path) = self.vcs_active_file() else {
+            return;
+        };
+        let Some((line, version)) =
+            self.vcs_with_code_editor(|ed| (ed.caret_position().line, ed.document().version()))
+        else {
+            return;
+        };
+        let hash = {
+            let vcs = self.vcs.borrow();
+            let blame = vcs.blame();
+            let fits = !blame.loading
+                && blame.version == version
+                && blame
+                    .path
+                    .as_deref()
+                    .is_some_and(|p| path_key(p) == path_key(&path));
+            fits.then(|| blame.lines.get(line).and_then(|l| l.commit.clone()))
+                .flatten()
+        };
+        let repo = self
+            .vcs
+            .borrow()
+            .repo_for_path(&path)
+            .map(|r| r.root.clone());
+        match (hash, repo) {
+            (Some(hash), Some(repo)) => self.vcs.borrow_mut().show_commit(repo, hash),
+            _ => {
+                self.vcs_request_active_blame();
+                self.set_status(
+            "That line is not committed yet, or blame is still loading. Try again in a moment.",
+            false,
+        );
+            }
+        }
+    }
+
+    /// Runs `hidl-git` semantic 3-way auto-merge on the active `.hor` merge session.
+    pub(super) fn vcs_structural_merge_hor(&mut self) {
+        let Some((path, base, ours, theirs)) = self
+            .vcs_merge_mut(|v| {
+                let session = v.session()?;
+                Some((
+                    session.path.clone(),
+                    session.model.base_text.clone().unwrap_or_default(),
+                    session.model.mine_text.clone().unwrap_or_default(),
+                    session.model.theirs_text.clone().unwrap_or_default(),
+                ))
+            })
+            .flatten()
+        else {
+            self.set_status("Open a .hor file in the merge editor first.", false);
+            return;
+        };
+        if !crate::vcs::is_hor_path(&path) {
+            self.set_status("Structural merge is only available for .hor files.", false);
+            return;
+        }
+        let outcome = crate::vcs::merge_hor_three_way(&base, &ours, &theirs);
+        let msg = crate::vcs::format_hor_merge_status(&outcome);
+        let is_err = !outcome.is_clean();
+        self.set_status(msg, is_err);
+    }
+}
+
+/// File name of `path` for user-facing messages (falls back to the full path).
+fn merge_file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}

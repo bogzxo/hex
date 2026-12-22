@@ -1,0 +1,1384 @@
+//! Host integration for the Engine workspace and the external game preview runner.
+
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::time::Instant;
+
+use glam::vec2;
+use horizon::layout::{Fill, Style};
+use horizon::ui::editor::CodeEditor;
+use horizon_core::{Insets, Origin, Rect};
+use horizon_graphics::Image;
+use horizon_text::TextPosition;
+use horizon_ui::floating_window::WINDOW_CLOSING;
+use horizon_ui::{Action, FloatingWindow, WidgetId, WindowSize};
+
+use super::shell::WorkspaceMode;
+use super::windows::{Mounted, mount_window};
+use crate::bridge::{AppAction, CommandDescriptor};
+use crate::editor::TabId;
+use crate::engine::publish::{self, PublishDialog};
+use crate::engine::side_preview::{self, SidePreview};
+use crate::engine::{EngineWorkspaceView, runtime::Runtime};
+use crate::tools::output::{OutputChannelId, OutputStream};
+use horizon::bridge::{BridgeControlAction, BridgeMessage};
+
+const ENGINE_CARD_MARGIN: f32 = 8.0;
+/// The largest the live picture beside a scene's text gets.
+const SIDE_PREVIEW_SIZE: (f32, f32) = (360.0, 280.0);
+const MOST_ASSETS: usize = 20_000;
+
+struct GameLine {
+    text: String,
+    stderr: bool,
+}
+
+#[derive(Default)]
+pub(super) struct EngineState {
+    active: bool,
+    widget: Option<WidgetId>,
+    child: Option<Child>,
+    lines: Option<Receiver<GameLine>>,
+    paused: bool,
+    scanned_root: Option<PathBuf>,
+    last_frame_at: Option<Instant>,
+    frame_ms: f32,
+    runtime: Option<Runtime>,
+    pending_shortcut: Option<&'static str>,
+    /// The Publish Game dialog, once it has been opened.
+    publish: Option<Mounted>,
+    /// The scene or prefab Dawn has on show and the 0-based line its caret is on: the Engine
+    /// workspace opens that document and selects the entity there.
+    dawn_focus: Option<(PathBuf, usize)>,
+    /// The document the Engine showed once it had taken over Dawn's. If the author opens
+    /// another one there, Dawn shows that one on the way back.
+    carried: Option<PathBuf>,
+    /// The live picture beside a scene or prefab's text, once it has been shown.
+    side: Option<WidgetId>,
+    side_on: bool,
+    /// The tab and text version the picture was made from, and the caret line it shows.
+    side_seen: Option<(TabId, u64)>,
+    side_line: usize,
+    /// Where the picture is, while it is on show.
+    side_area: Option<Rect>,
+    /// The editor camera the game was last given, while the view is ejected.
+    eject_camera: Option<([f32; 2], f32)>,
+}
+
+fn command(id: &'static str, label: &'static str, shortcut: &'static str) -> CommandDescriptor {
+    CommandDescriptor {
+        id,
+        label,
+        category: "Engine",
+        shortcut,
+        action: AppAction::RunCommand(id.to_owned()),
+    }
+}
+
+/// What runs the game of `root`.
+struct Runner {
+    program: String,
+    args: Vec<String>,
+    /// The preview bridge goes in as `--bridge ENDPOINT` rather than the environment.
+    bridge_flag: bool,
+}
+
+fn runner_for(root: &Path) -> Option<Runner> {
+    let tool = |program: &str, args: &[&str]| Runner {
+        program: program.to_owned(),
+        args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+        bridge_flag: false,
+    };
+    if root.join("Cargo.toml").is_file() {
+        return Some(tool("cargo", &["run"]));
+    }
+    // A HIDL game: the lean player runs the entry scene from the project folder.
+    if let Some(scene) = publish::entry_scene(root)
+        && let Some(player) = publish::locate_player(publish::Target::Standalone)
+            .ok()
+            .or_else(|| {
+                crate::modules::resolve_module_binary(
+                    crate::modules::ModuleId::Engine,
+                    "horizon-player",
+                )
+            })
+    {
+        return Some(Runner {
+            program: player.display().to_string(),
+            args: vec![
+                "--project".to_owned(),
+                root.display().to_string(),
+                "--scene".to_owned(),
+                scene,
+            ],
+            bridge_flag: true,
+        });
+    }
+    let has_project = std::fs::read_dir(root).ok()?.flatten().any(|entry| {
+        entry
+            .path()
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("csproj") || e.eq_ignore_ascii_case("fsproj"))
+    });
+    has_project.then(|| tool("dotnet", &["run"]))
+}
+
+/// Whether `path` is a scene or a prefab document. Asked every frame, so it does not allocate.
+fn is_entity_document(path: &Path) -> bool {
+    let Some(name) = path.file_name().map(|name| name.as_encoded_bytes()) else {
+        return false;
+    };
+    [".scene.hor", ".prefab.hor"].iter().any(|end| {
+        name.len() >= end.len()
+            && name[name.len() - end.len()..].eq_ignore_ascii_case(end.as_bytes())
+    })
+}
+
+/// The one replacement that turns `old` into `new`: the bytes of `old` it takes the place of and
+/// the text that goes there.
+fn replacement<'a>(old: &str, new: &'a str) -> (usize, usize, &'a str) {
+    let mut start = old
+        .bytes()
+        .zip(new.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(start) {
+        start -= 1;
+    }
+    let most = old.len().min(new.len()) - start;
+    let mut end = old
+        .bytes()
+        .rev()
+        .zip(new.bytes().rev())
+        .take(most)
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !old.is_char_boundary(old.len() - end) {
+        end -= 1;
+    }
+    (start, old.len() - end, &new[start..new.len() - end])
+}
+
+/// The line and byte column of `byte` in `text`.
+fn position(text: &str, byte: usize) -> TextPosition {
+    let before = &text[..byte];
+    let line = before.matches('\n').count();
+    let column = byte - before.rfind('\n').map_or(0, |at| at + 1);
+    TextPosition::new(line, column)
+}
+
+/// Resolves a writable per-user clone of a bundled sample and copies it when missing.
+fn writable_sample_dir(slug: &str, src: &Path) -> std::io::Result<PathBuf> {
+    let base = crate::modules::modules_root_dir()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| std::env::temp_dir().join("HexRust"));
+    let dst = base.join("sample_workspaces").join(slug);
+    if !dst.join("project.hor").is_file() {
+        copy_dir_recursive(src, &dst)?;
+    }
+    Ok(dst)
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if name == ".hex" {
+            continue;
+        }
+        let from = entry.path();
+        let to = dst.join(&name);
+        if from.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else {
+            std::fs::copy(&from, &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// Reads `source` line by line into `tx` until it ends.
+fn pump(source: impl Read + Send + 'static, stderr: bool, tx: std::sync::mpsc::Sender<GameLine>) {
+    std::thread::spawn(move || {
+        for line in BufReader::new(source).lines().map_while(Result::ok) {
+            if tx.send(GameLine { text: line, stderr }).is_err() {
+                break;
+            }
+        }
+    });
+}
+
+/// Sets the write time of every file under `dir` to now. Returns how many were touched.
+fn touch_all(dir: &Path, left: &mut usize) -> usize {
+    let mut touched = 0;
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        if *left == 0 {
+            break;
+        }
+        let path = entry.path();
+        if path.is_dir() {
+            touched += touch_all(&path, left);
+        } else if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path) {
+            *left -= 1;
+            if file.set_modified(std::time::SystemTime::now()).is_ok() {
+                touched += 1;
+            }
+        }
+    }
+    touched
+}
+
+impl super::HexApp {
+    /// The Engine commands for the palette and the menus.
+    pub(super) fn engine_commands() -> Vec<CommandDescriptor> {
+        vec![
+            command("engine.enter", "Engine: Open the Engine Workspace", ""),
+            command("engine.leave", "Engine: Back to the Code Workspace", ""),
+            command("engine.run", "Engine: Run Game Preview", "F5"),
+            command("engine.stop", "Engine: Stop Game Preview", ""),
+            command("engine.step", "Engine: Step One Frame", "."),
+            command("engine.publish_game", "Engine: Publish Game\u{2026}", ""),
+            command(
+                "engine.open_in_engine",
+                "Engine: Open This Scene or Prefab in the Engine",
+                "",
+            ),
+            command("engine.save_document", "Engine: Save Scene or Prefab", ""),
+            command("engine.undo_document", "Engine: Undo Scene Edit", ""),
+            command("engine.redo_document", "Engine: Redo Scene Edit", ""),
+            command(
+                "engine.hot_reload",
+                "Engine: Hot Reload Assets",
+                "Ctrl+Alt+R",
+            ),
+            command(
+                "engine.pause_resume",
+                "Engine: Pause / Resume Game Preview",
+                "F8",
+            ),
+            command(
+                "engine.pop_out",
+                "Engine: Pop Out Game Window (1280\u{d7}800)",
+                "",
+            ),
+            command(
+                "engine.side_preview",
+                "Engine: Toggle Live Scene Preview",
+                "",
+            ),
+            command("engine.edit_curve", "Engine: Edit Curve (F9)", ""),
+            command(
+                "sample.open_super_solstice",
+                "Sample: Open Super Solstice (2D Side-Scroller)",
+                "",
+            ),
+            command(
+                "sample.open_rad_horizon_racer",
+                "Sample: Open Rad Horizon Racer (Retro Pseudo-3D)",
+                "",
+            ),
+            command(
+                "sample.open_solstice_dungeon",
+                "Sample: Open Solstice Dungeon (Top-Down 2D)",
+                "",
+            ),
+        ]
+    }
+
+    /// Whether the Engine workspace is the one on show.
+    pub(super) fn engine_active(&self) -> bool {
+        self.engine_state.active
+    }
+
+    /// Whether the Engine workspace covers the entire workbench body rect.
+    #[allow(dead_code)] // for `fit_layout` in `app.rs`
+    pub(super) fn engine_covers_workbench(&self) -> bool {
+        self.engine_state.active
+    }
+
+    /// Mounts the Engine workspace widget on first use and returns its `WidgetId`.
+    #[allow(dead_code)] // for `fit_layout` in `app.rs`
+    pub(super) fn engine_state_widget(&self) -> Option<WidgetId> {
+        self.engine_state.widget
+    }
+
+    pub(super) fn engine_mount(&mut self) -> WidgetId {
+        if let Some(id) = self.engine_state.widget {
+            self.engine_refresh_workspace_data();
+            return id;
+        }
+        let id = self.ui.add(EngineWorkspaceView::new());
+        self.ui.set_visible(id, false);
+        self.engine_state.widget = Some(id);
+        self.engine_refresh_workspace_data();
+        id
+    }
+
+    /// Positions and shows the Engine workspace widget across `body_rect`.
+    #[allow(dead_code)] // for `fit_layout` in `app.rs`
+    pub(super) fn engine_layout(&mut self, body_rect: Rect) {
+        let id = self.engine_mount();
+        self.ui.set_visible(id, true);
+        // The widget is a root of the Ui, and a root is placed from its anchor (the middle unless
+        // said): anchored to the top left, `position` is the corner and the toolbar sits at the top
+        // of the body with the card's 8px margin all round.
+        let card = body_rect.inset(Insets::all(ENGINE_CARD_MARGIN));
+        if let Some(style) = self.ui.style_mut(id) {
+            style.anchor = Origin::TopLeft;
+            style.pivot = Some(Origin::TopLeft);
+            style.position = vec2(card.x, card.y);
+            style.size = vec2(card.width.max(320.0), card.height.max(200.0));
+        }
+    }
+
+    /// Routes actions emitted by `EngineWorkspaceView`.
+    #[allow(dead_code)] // for action routing in `app.rs`
+    pub(super) fn engine_handle_action(&mut self, widget: WidgetId, action: &Action) -> bool {
+        if let Some(window) = self.engine_state.publish
+            && (widget == window.frame || widget == window.body)
+        {
+            let Action::Custom(name) = action else {
+                return false;
+            };
+            if name == publish::CLOSE {
+                self.window_hide(window);
+            } else if name != WINDOW_CLOSING {
+                return false;
+            }
+            if let Some(dialog) = self.ui.get_mut::<PublishDialog>(window.body) {
+                dialog.closed();
+            }
+            return true;
+        }
+        if self.engine_state.side == Some(widget) {
+            let Action::Custom(name) = action else {
+                return false;
+            };
+            match name.as_str() {
+                side_preview::CLOSE => {
+                    self.engine_state.side_on = false;
+                    self.engine_side_hide();
+                }
+                side_preview::SELECT => self.engine_side_select(widget),
+                side_preview::EDIT => self.engine_side_edit(widget),
+                _ => return false,
+            }
+            return true;
+        }
+        if self.engine_state.widget != Some(widget) {
+            return false;
+        }
+        let Action::Custom(name) = action else {
+            return false;
+        };
+        match name.as_str() {
+            "engine:publish_game" => self.engine_publish_open(),
+            "engine:back" => {
+                if !self
+                    .engine_state
+                    .runtime
+                    .as_mut()
+                    .is_some_and(Runtime::back)
+                {
+                    self.set_status("No reversible preview checkpoint is available", true);
+                }
+            }
+            // The next tick gives the game the editor's camera, or takes it back, and a jump to
+            // code opens what the view queued.
+            "engine:eject" | "engine:return" | "engine:jump" => {}
+            other if other.starts_with("engine:rewind:") => {
+                if let Some(tick) = other
+                    .strip_prefix("engine:rewind:")
+                    .and_then(|tick| tick.parse().ok())
+                {
+                    self.engine_rewind(tick);
+                }
+            }
+            "engine:shortcut-save" => {
+                self.engine_state.pending_shortcut = Some("engine.save_document")
+            }
+            "engine:shortcut-undo" => {
+                self.engine_state.pending_shortcut = Some("engine.undo_document")
+            }
+            "engine:shortcut-redo" => {
+                self.engine_state.pending_shortcut = Some("engine.redo_document")
+            }
+            "engine:run" => self.engine_run(),
+            "engine:stop" => self.engine_stop(true),
+            "engine:pause" => self.engine_pause_resume(),
+            "engine:step" => self.engine_step(),
+            "engine:hot_reload" => self.engine_hot_reload(),
+            "engine:pop_out" => self.engine_pop_out(),
+            other if other.starts_with("engine:open_sample:") => {
+                let slug = &other["engine:open_sample:".len()..];
+                self.engine_open_sample(slug);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// The process of the running game.
+    pub(super) fn engine_child_id(&self) -> Option<u32> {
+        self.engine_state
+            .child
+            .as_ref()
+            .map(std::process::Child::id)
+    }
+
+    /// The running game's `(oldest, newest, current)` tick, when it records its history.
+    pub(super) fn engine_history(&self) -> Option<(u64, u64, u64)> {
+        let history = self.engine_state.runtime.as_ref()?.history()?;
+        Some((history.oldest, history.newest, history.tick))
+    }
+
+    /// Whether the running game is held on an earlier moment of its recording.
+    pub(super) fn engine_viewing_past(&self) -> bool {
+        self.engine_state
+            .runtime
+            .as_ref()
+            .is_some_and(Runtime::viewing_past)
+    }
+
+    /// Takes the running game back to `tick` of what it recorded.
+    fn engine_rewind(&mut self, tick: u64) {
+        if !self
+            .engine_state
+            .runtime
+            .as_mut()
+            .is_some_and(|runtime| runtime.rewind_to_tick(tick))
+        {
+            return;
+        }
+        self.engine_state.paused = true;
+        if let Some(view) = self
+            .engine_state
+            .widget
+            .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+        {
+            view.rewound_to(tick);
+        }
+        self.engine_sync_view();
+        self.ui.request_redraw();
+    }
+
+    /// Keeps the game's editor camera the same as the ejected view's.
+    fn engine_send_camera(&mut self) {
+        let Some(runtime) = &mut self.engine_state.runtime else {
+            self.engine_state.eject_camera = None;
+            return;
+        };
+        if !runtime.connected() {
+            return;
+        }
+        let wanted = self
+            .engine_state
+            .widget
+            .and_then(|id| self.ui.get::<EngineWorkspaceView>(id))
+            .and_then(EngineWorkspaceView::editor_camera);
+        if wanted == self.engine_state.eject_camera {
+            return;
+        }
+        let (position, zoom) = wanted.unwrap_or(([0.0, 0.0], 1.0));
+        if runtime.send(&BridgeMessage::SetEditorCamera {
+            enabled: wanted.is_some(),
+            position,
+            zoom,
+        }) {
+            self.engine_state.eject_camera = wanted;
+        }
+    }
+
+    /// Opens the Inspector's curve editor. `false` when it shows no curve.
+    fn engine_edit_curve(&mut self) -> bool {
+        let opened = self
+            .engine_state
+            .widget
+            .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+            .is_some_and(EngineWorkspaceView::edit_curve);
+        if opened {
+            self.ui.request_redraw();
+        }
+        opened
+    }
+
+    fn engine_side_toggle(&mut self) {
+        self.engine_state.side_on = !self.engine_state.side_on;
+        if !self.engine_state.side_on {
+            self.engine_side_hide();
+        } else if self.engine_side_tab().is_none() {
+            self.set_status(
+                "The live preview shows beside a .scene.hor or .prefab.hor file",
+                false,
+            );
+        }
+        self.ui.request_redraw();
+    }
+
+    /// The tab the live picture stands beside, while it is to be shown.
+    fn engine_side_tab(&self) -> Option<TabId> {
+        if !self.engine_state.side_on || self.dusk_active() || self.mode_covers_workbench() {
+            return None;
+        }
+        let tab = self.editor.active_tab()?;
+        (self.mounted_tab == Some(tab.id())
+            && !tab.is_diff()
+            && tab.path().is_some_and(is_entity_document))
+        .then(|| tab.id())
+    }
+
+    fn engine_side_hide(&mut self) {
+        self.engine_state.side_seen = None;
+        if self.engine_state.side_area.take().is_some()
+            && let Some(id) = self.engine_state.side
+        {
+            self.ui.set_visible(id, false);
+            self.ui.request_redraw();
+        }
+    }
+
+    /// Puts the live picture in the editor's top right corner and keeps it on the editor's text
+    /// and caret. Costs nothing while it is off and allocates nothing while nothing changes.
+    fn engine_side_sync(&mut self) {
+        let seen = self.engine_side_tab().and_then(|tab| {
+            let slot = self.editor_slot?;
+            self.read_center_ui(|ui| {
+                let code = ui.get::<CodeEditor>(slot)?;
+                let bounds = ui.bounds(slot)?;
+                let version = code.document().version();
+                Some((tab, version, code.caret_position().line, bounds))
+            })
+            .flatten()
+        });
+        let Some((tab, version, line, editor)) = seen else {
+            self.engine_side_hide();
+            return;
+        };
+        let size = vec2(
+            (editor.width * 0.42).min(SIDE_PREVIEW_SIZE.0),
+            (editor.height * 0.6).min(SIDE_PREVIEW_SIZE.1),
+        );
+        if size.x < 160.0 || size.y < 120.0 {
+            self.engine_side_hide();
+            return;
+        }
+        let id = match self.engine_state.side {
+            Some(id) => id,
+            None => {
+                let id = self.ui.add(SidePreview::new());
+                self.ui.set_visible(id, false);
+                self.engine_state.side = Some(id);
+                id
+            }
+        };
+        // Clear of the editor's scrollbar.
+        let area = Rect::new(
+            editor.right() - size.x - 16.0,
+            editor.y + 8.0,
+            size.x,
+            size.y,
+        );
+        if self.engine_state.side_area != Some(area) {
+            let appearing = self.engine_state.side_area.is_none();
+            self.engine_state.side_area = Some(area);
+            if let Some(style) = self.ui.style_mut(id) {
+                style.anchor = Origin::TopLeft;
+                style.pivot = Some(Origin::TopLeft);
+                style.position = vec2(area.x, area.y);
+                style.size = size;
+            }
+            if appearing {
+                let z = self.popup_next_z();
+                self.ui.set_z(id, z);
+                self.ui.set_visible(id, true);
+            }
+            self.ui.request_redraw();
+        }
+        if self.engine_state.side_seen != Some((tab, version)) {
+            let Some(slot) = self.editor_slot else {
+                return;
+            };
+            let source = self
+                .read_center_ui(|ui| {
+                    ui.get::<CodeEditor>(slot)
+                        .map(|code| code.document().text())
+                })
+                .flatten();
+            let path = self.editor.active_path().map(Path::to_owned);
+            let root = self.engine_root();
+            let (Some(source), Some(path)) = (source, path) else {
+                return;
+            };
+            if let Some(view) = self.ui.get_mut::<SidePreview>(id) {
+                view.show(&path, root.as_deref(), source);
+                view.caret(line);
+            }
+            self.engine_state.side_seen = Some((tab, version));
+            self.engine_state.side_line = line;
+            self.ui.request_redraw();
+        } else if self.engine_state.side_line != line {
+            self.engine_state.side_line = line;
+            if self
+                .ui
+                .get_mut::<SidePreview>(id)
+                .is_some_and(|view| view.caret(line))
+            {
+                self.ui.request_redraw();
+            }
+        }
+    }
+
+    /// An entity was picked in the live picture: the caret goes to it.
+    fn engine_side_select(&mut self, id: WidgetId) {
+        let Some(line) = self
+            .ui
+            .get::<SidePreview>(id)
+            .and_then(SidePreview::selected_line)
+        else {
+            return;
+        };
+        self.with_editor(|ed| ed.go_to_position(line, 0));
+        self.mount_active_editor();
+        self.engine_state.side_line = line;
+        self.ui.request_redraw();
+    }
+
+    /// An entity was dragged in the live picture: its new place goes into the text as one edit.
+    fn engine_side_edit(&mut self, id: WidgetId) {
+        let Some(next) = self
+            .ui
+            .get_mut::<SidePreview>(id)
+            .and_then(SidePreview::take_edit)
+        else {
+            return;
+        };
+        let tab = self.editor.active_tab().map(|tab| tab.id());
+        let Some((version, current)) =
+            self.with_mounted_editor(|code| (code.document().version(), code.document().text()))
+        else {
+            return;
+        };
+        // Text typed during the drag wins over it.
+        if self.engine_state.side_seen != tab.map(|tab| (tab, version)) {
+            self.engine_state.side_seen = None;
+            return;
+        }
+        let (start, end, text) = replacement(&current, &next);
+        let changed = self
+            .with_mounted_editor(|code| {
+                code.replace_range(position(&current, start), position(&current, end), text)
+            })
+            .unwrap_or(false);
+        if changed {
+            self.tabs_dirty = true;
+            if let Some((path, lines)) = self.documents_edit_snapshot() {
+                self.tools_on_document_edited(&path, lines);
+            }
+        }
+        self.mount_active_editor();
+        self.ui.request_redraw();
+    }
+
+    /// The picture of each entity line of the text the live preview shows, for margin badges.
+    #[allow(dead_code)] // for the editor's margin, which takes no pictures yet
+    pub(super) fn engine_scene_line_icons(
+        &self,
+    ) -> Option<std::cell::Ref<'_, Vec<(usize, Image)>>> {
+        let preview = self.ui.get::<SidePreview>(self.engine_state.side?)?;
+        Some(preview.line_icons())
+    }
+
+    fn engine_refresh_workspace_data(&mut self) {
+        let root = self.engine_root();
+        if self.engine_state.scanned_root == root {
+            return;
+        }
+        self.engine_state.scanned_root = root.clone();
+        let Some(id) = self.engine_state.widget else {
+            return;
+        };
+        let preferred = self.editor.active_path().map(Path::to_owned);
+        if let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id) {
+            view.set_workspace_data(root, preferred);
+        }
+    }
+
+    /// The Engine commands. `true` when `id` was one of them. `F8` (Next Problem) is Pause /
+    /// Resume while the Engine workspace is up.
+    pub(super) fn engine_run_command(&mut self, id: &str) -> bool {
+        match id {
+            "engine.enter" => self.engine_enter(),
+            "engine.leave" => self.engine_leave(),
+            "engine.run" if self.engine_state.active && self.engine_state.child.is_some() => {
+                self.engine_stop(true)
+            }
+            "engine.run" => self.engine_run(),
+            "engine.stop" => self.engine_stop(true),
+            "engine.step" => self.engine_step(),
+            "engine.save_document" | "engine.undo_document" | "engine.redo_document" => {
+                if let Some(view) = self
+                    .engine_state
+                    .widget
+                    .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+                {
+                    if id == "engine.save_document" {
+                        view.save();
+                    } else {
+                        view.history(id == "engine.redo_document");
+                    }
+                    self.ui.request_redraw();
+                }
+            }
+            "engine.publish_game" => self.engine_publish_open(),
+            "engine.open_in_engine" => self.engine_open_in_engine(),
+            "engine.hot_reload" => self.engine_hot_reload(),
+            "engine.pause_resume" => self.engine_pause_resume(),
+            "engine.pop_out" => self.engine_pop_out(),
+            "engine.side_preview" => self.engine_side_toggle(),
+            "engine.edit_curve" => {
+                if !self.engine_edit_curve() {
+                    self.set_status(
+                        "Select an entity with a curve field in the Engine Inspector first",
+                        false,
+                    );
+                }
+            }
+            // F9 is the curve editor while the Inspector has a curve to edit.
+            "debug.toggle_breakpoint" if self.engine_state.active && self.engine_edit_curve() => {}
+            "dawn.next_problem" if self.engine_state.active => self.engine_pause_resume(),
+            other if crate::hidl_project::samples::find_sample_by_command(other).is_some() => {
+                if let Some(sample) = crate::hidl_project::samples::find_sample_by_command(other) {
+                    self.engine_open_sample(sample.slug);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Open one of the three bundled sample games in Hex by cloning it into a writable user
+    /// workspace (`%LOCALAPPDATA%\HexRust\sample_workspaces\<slug>`) so saving scenes,
+    /// `.hex/settings.hor`, and publishing never dirty Hex's bundled `samples/` directory.
+    pub(super) fn engine_open_sample(&mut self, slug: &str) {
+        let Some(sample) = crate::hidl_project::samples::find_sample(slug) else {
+            self.set_status(format!("Unknown bundled sample '{slug}'."), true);
+            return;
+        };
+        let Some(src_dir) = crate::hidl_project::samples::locate_sample_dir(slug) else {
+            self.set_status(
+                format!(
+                    "Bundled sample '{}' was not found under samples/{slug}.",
+                    sample.title
+                ),
+                true,
+            );
+            return;
+        };
+        let dir = match writable_sample_dir(slug, &src_dir) {
+            Ok(path) => path,
+            Err(err) => {
+                self.set_status(
+                    format!(
+                        "Could not prepare writable sample '{}': {err}",
+                        sample.title
+                    ),
+                    true,
+                );
+                return;
+            }
+        };
+        let scene = dir.join(sample.entry_scene);
+        let _ = self.workspace_open_path(dir.clone());
+        self.engine_state.scanned_root = None;
+        self.engine_enter();
+        if scene.is_file()
+            && let Some(view) = self
+                .engine_state
+                .widget
+                .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+        {
+            view.focus_document(scene, 0);
+        }
+        self.set_status(
+            format!("Opened sample: {} ({})", sample.title, dir.display()),
+            false,
+        );
+        self.ui.request_redraw();
+    }
+
+    /// The Engine pill: the workspace is the game's.
+    pub(super) fn engine_enter(&mut self) {
+        if !self.module_enabled(crate::modules::ModuleId::Engine) {
+            self.set_status("Engine module is disabled.", true);
+            return;
+        }
+        if self.dusk_active() {
+            self.dusk_leave();
+        }
+        if !self.engine_state.active {
+            // What Dawn has on show is read before the workspace takes over.
+            self.engine_track_dawn_focus();
+            self.engine_state.active = true;
+            let id = self.engine_mount();
+            self.ui.set_visible(id, true);
+            self.ui.set_focus(Some(id));
+            self.shell_set_workspace_mode(WorkspaceMode::Engine);
+            self.layout_dirty = true;
+            self.ui.request_redraw();
+        }
+        self.engine_apply_dawn_focus();
+        let hint = if self.engine_state.child.is_some() {
+            "Engine workspace: the game is running (Ctrl+Alt+R reloads assets, F8 pauses)"
+        } else {
+            "Engine workspace: Play (F5) launches the game"
+        };
+        self.set_status(hint, false);
+    }
+
+    /// Whether a game preview child process is still running.
+    pub(super) fn engine_has_child(&self) -> bool {
+        self.engine_state.child.is_some()
+    }
+
+    /// Back to the code workspace. A game that is running keeps running.
+    pub(super) fn engine_leave(&mut self) {
+        if self.engine_state.active {
+            self.engine_state.active = false;
+            self.engine_carry_back();
+            if let Some(id) = self.engine_state.widget {
+                self.ui.set_visible(id, false);
+            }
+            self.shell_set_workspace_mode(WorkspaceMode::Dawn);
+            // What the status bar said of the workspace goes with it.
+            if self.status.message.starts_with("Engine workspace:") {
+                self.set_status("", false);
+            }
+            self.layout_dirty = true;
+            self.ui.request_redraw();
+        }
+    }
+
+    /// Remembers the scene or prefab Dawn is showing and the line of its caret, so the Engine
+    /// opens on the entity the author was reading (or jumped to with Go to Definition).
+    fn engine_track_dawn_focus(&mut self) {
+        let line = self
+            .editor
+            .active_tab()
+            .map_or(0, |tab| tab.line_col_1based().0.saturating_sub(1));
+        let path = self
+            .editor
+            .active_path()
+            .filter(|path| is_entity_document(path));
+        let unchanged = match (&self.engine_state.dawn_focus, path) {
+            (Some((known, at)), Some(path)) => known == path && *at == line,
+            (None, None) => true,
+            _ => false,
+        };
+        if !unchanged {
+            self.engine_state.dawn_focus = path.map(|path| (path.to_owned(), line));
+        }
+    }
+
+    /// Opens the remembered document in the Engine view and selects the entity at its line.
+    fn engine_apply_dawn_focus(&mut self) {
+        let Some((path, line)) = self.engine_state.dawn_focus.take() else {
+            return;
+        };
+        if let Some(view) = self
+            .engine_state
+            .widget
+            .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+        {
+            view.focus_document(path, line);
+            self.engine_state.carried = view.document_path().map(Path::to_path_buf);
+            self.ui.request_redraw();
+        }
+    }
+
+    /// Shows in Dawn the document the Engine ended on, when it is not the one it was handed.
+    /// The same document keeps its tab, so the caret and scroll are where they were.
+    fn engine_carry_back(&mut self) {
+        let Some(carried) = self.engine_state.carried.take() else {
+            return;
+        };
+        let shown = self
+            .engine_state
+            .widget
+            .and_then(|id| self.ui.get::<EngineWorkspaceView>(id))
+            .and_then(EngineWorkspaceView::document_path);
+        if let Some(path) = shown.filter(|path| *path != carried) {
+            let path = path.to_path_buf();
+            self.queue.push(AppAction::OpenFile(path));
+        }
+    }
+
+    /// "Open in Engine": the scene or prefab in the editor is shown in the Engine workspace.
+    fn engine_open_in_engine(&mut self) {
+        if !self.engine_state.active {
+            self.engine_track_dawn_focus();
+            if self.engine_state.dawn_focus.is_none() {
+                self.set_status("Open a .scene.hor or .prefab.hor file first", false);
+                return;
+            }
+            self.engine_enter();
+            return;
+        }
+        self.engine_track_dawn_focus();
+        self.engine_apply_dawn_focus();
+    }
+
+    /// Opens the Publish Game dialog over the workbench.
+    fn engine_publish_open(&mut self) {
+        let Some(root) = self.engine_root() else {
+            self.set_status("Open the game's folder first", true);
+            return;
+        };
+        if let Some(view) = self
+            .engine_state
+            .widget
+            .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+            && !view.save()
+        {
+            self.set_status("Save the Engine document before publishing", true);
+            return;
+        }
+        let scene = publish::entry_scene(&root);
+        let window = match self.engine_state.publish {
+            Some(window) => {
+                if !self.window_is_open(window)
+                    && let Some(dialog) = self.ui.get_mut::<PublishDialog>(window.body)
+                {
+                    dialog.reopen(&root, scene);
+                }
+                window
+            }
+            None => {
+                let mut dialog = PublishDialog::new(&root, scene);
+                dialog.set_icon_font(self.theme.icon_font());
+                // A click outside must not throw away a run or the chosen options.
+                let frame = FloatingWindow::new("Publish Game")
+                    .with_icon("package")
+                    .with_size(WindowSize::Medium)
+                    .with_fixed_height(700.0)
+                    .with_body_padding(0.0)
+                    .with_dismiss_outside(false);
+                let window = mount_window(&mut self.ui, frame, dialog);
+                self.engine_state.publish = Some(window);
+                window
+            }
+        };
+        if let Some(project) = self
+            .ui
+            .get::<PublishDialog>(window.body)
+            .map(PublishDialog::project)
+            && let Some(frame) = self.ui.get_mut::<FloatingWindow>(window.frame)
+        {
+            frame.set_subtitle(project);
+        }
+        self.window_show(window);
+    }
+
+    fn engine_root(&self) -> Option<PathBuf> {
+        self.primary_root()
+    }
+
+    fn engine_step(&mut self) {
+        if self.engine_state.child.is_none() {
+            self.set_status("Start the game first (F5) to step frames.", false);
+            return;
+        }
+        if self
+            .engine_state
+            .runtime
+            .as_mut()
+            .is_some_and(Runtime::step)
+        {
+            self.engine_state.paused = true;
+            self.engine_sync_view();
+            return;
+        }
+        if let Some(file) = self.engine_pause_file() {
+            let _ = file
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&file, b"step"));
+        }
+        self.engine_state.paused = true;
+        self.set_status("Engine: stepped one frame (paused).", false);
+        self.engine_sync_view();
+    }
+
+    fn engine_pop_out(&mut self) {
+        self.set_status(
+            "Engine: external 1280\u{d7}800 game window requested (launching preview).",
+            false,
+        );
+        if self.engine_state.child.is_none() {
+            self.engine_run();
+        }
+    }
+
+    fn engine_sync_view(&mut self) {
+        let running = self.engine_state.child.is_some();
+        let paused = self.engine_state.paused;
+        let frame_ms = self.engine_state.frame_ms;
+        if let Some(id) = self.engine_state.widget
+            && let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id)
+        {
+            view.set_runtime(running, paused);
+            view.frame_ms = frame_ms;
+        }
+    }
+
+    pub(super) fn engine_run(&mut self) {
+        if self.engine_state.child.is_some() {
+            self.set_status("The game is already running", false);
+            return;
+        }
+        let Some(root) = self.engine_root() else {
+            self.set_status("Open the game's folder first", true);
+            return;
+        };
+        let Some(Runner {
+            program,
+            mut args,
+            bridge_flag,
+        }) = runner_for(&root)
+        else {
+            self.set_status(
+                "No Cargo.toml, project file or game project to run in this folder",
+                true,
+            );
+            return;
+        };
+        if let Some(view) = self
+            .engine_state
+            .widget
+            .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+            && !view.save()
+        {
+            self.set_status("Save the Engine document before starting preview", true);
+            return;
+        }
+        let runtime = Runtime::listen().ok();
+        let mut cmd = Command::new(&program);
+        if let Some(endpoint) = runtime.as_ref().and_then(|runtime| runtime.endpoint().ok()) {
+            if bridge_flag {
+                args.extend(["--bridge".to_owned(), endpoint]);
+            } else {
+                cmd.env(horizon::bridge::ENVIRONMENT_VARIABLE, endpoint);
+            }
+        }
+        cmd.args(&args)
+            .current_dir(&root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: its output is ours
+        }
+        let scene = publish::entry_scene(&root).filter(|_| bridge_flag);
+        match cmd.spawn() {
+            Ok(mut child) => {
+                let (tx, rx) = channel();
+                if let Some(out) = child.stdout.take() {
+                    pump(out, false, tx.clone());
+                }
+                if let Some(err) = child.stderr.take() {
+                    pump(err, true, tx);
+                }
+                self.engine_state.child = Some(child);
+                self.engine_state.runtime = runtime;
+                // The counts of the run before are not this game's
+                self.tools_take_game_heat(Vec::new());
+                self.engine_state.lines = Some(rx);
+                self.engine_state.paused = false;
+                self.engine_clear_pause_file();
+                let banner = format!("> {program} {}", args.join(" "));
+                self.tools.output.append_line(
+                    OutputChannelId::Tasks,
+                    banner.clone(),
+                    OutputStream::System,
+                    false,
+                );
+                if let Some(id) = self.engine_state.widget
+                    && let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id)
+                {
+                    view.push_console(banner, false);
+                }
+                self.tools_state.output_panel_dirty = true;
+                self.engine_sync_view();
+                // What is edited while the game runs shows in it at once.
+                if let (Some(scene), Some(view)) = (
+                    scene,
+                    self.engine_state
+                        .widget
+                        .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id)),
+                ) {
+                    view.follow_scene(&root.join(scene));
+                }
+                self.set_status("Game preview started", false);
+            }
+            Err(err) => self.set_status(format!("Could not start {program}: {err}"), true),
+        }
+    }
+
+    pub(super) fn engine_stop(&mut self, say: bool) {
+        let Some(mut child) = self.engine_state.child.take() else {
+            if say {
+                self.set_status("No game is running", false);
+            }
+            return;
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        self.engine_state.lines = None;
+        self.engine_state.runtime = None;
+        self.engine_state.paused = false;
+        self.engine_clear_pause_file();
+        self.engine_sync_view();
+        if say {
+            self.set_status("Game preview stopped", false);
+        }
+    }
+
+    fn engine_pause_file(&self) -> Option<PathBuf> {
+        Some(
+            self.engine_root()?
+                .join(".hex")
+                .join("engine")
+                .join("pause"),
+        )
+    }
+
+    fn engine_clear_pause_file(&self) {
+        if let Some(file) = self.engine_pause_file() {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
+    /// `F8` in the Engine workspace.
+    fn engine_pause_resume(&mut self) {
+        if self.engine_state.child.is_none() {
+            self.set_status("No game is running (Engine: Run Game Preview)", false);
+            return;
+        }
+        let paused = !self.engine_state.paused;
+        let action = if paused {
+            BridgeControlAction::Pause
+        } else {
+            BridgeControlAction::Resume
+        };
+        if self
+            .engine_state
+            .runtime
+            .as_mut()
+            .is_some_and(|runtime| runtime.control(action))
+        {
+            self.engine_state.paused = paused;
+            self.engine_sync_view();
+            return;
+        }
+        let Some(file) = self.engine_pause_file() else {
+            return;
+        };
+        let done = if paused {
+            file.parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&file, b"paused"))
+        } else {
+            std::fs::remove_file(&file).or_else(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            })
+        };
+        match done {
+            Ok(()) => {
+                self.engine_state.paused = paused;
+                self.engine_sync_view();
+                self.set_status(
+                    if paused {
+                        "Game preview paused"
+                    } else {
+                        "Game preview resumed"
+                    },
+                    false,
+                );
+            }
+            Err(err) => self.set_status(format!("Could not pause the game: {err}"), true),
+        }
+    }
+
+    /// `Ctrl+Alt+R` in the Engine workspace.
+    fn engine_hot_reload(&mut self) {
+        if !self.engine_state.active {
+            self.set_status(
+                "Hot Reload Assets belongs to the Engine workspace (Engine pill)",
+                false,
+            );
+            return;
+        }
+        let Some(root) = self.engine_root() else {
+            self.set_status("Open the game's folder first", true);
+            return;
+        };
+        let assets = root.join("assets");
+        if !assets.is_dir() {
+            self.set_status("The folder has no assets folder to reload", false);
+            return;
+        }
+        let mut left = MOST_ASSETS;
+        let touched = touch_all(&assets, &mut left);
+        self.set_status(
+            format!("Hot reload: {touched} asset file(s) touched"),
+            false,
+        );
+    }
+
+    /// Every frame: what the game wrote goes to the Tasks output and the Engine console,
+    /// frame time is updated, and the end of the game is noticed.
+    pub(super) fn engine_tick(&mut self) {
+        if !self.engine_state.active {
+            self.engine_track_dawn_focus();
+        }
+        self.engine_side_sync();
+        if !self.engine_state.active && self.engine_state.child.is_none() {
+            self.engine_state.last_frame_at = None;
+            return;
+        }
+        if self.engine_state.active {
+            let pending = self.engine_state.pending_shortcut.take();
+            let actions: Vec<_> = self.queue.drain().collect();
+            let mut queued = false;
+            for action in actions {
+                let command = match action {
+                    AppAction::SaveActive => Some("engine.save_document"),
+                    AppAction::Undo => Some("engine.undo_document"),
+                    AppAction::Redo => Some("engine.redo_document"),
+                    _ => None,
+                };
+                if let Some(command) = command {
+                    queued |= Some(command) == pending;
+                    self.queue.push(AppAction::RunCommand(command.into()));
+                } else {
+                    self.queue.push(action);
+                }
+            }
+            if let Some(command) = pending.filter(|_| !queued) {
+                self.queue.push(AppAction::RunCommand(command.into()));
+            }
+        }
+        let sample = self.engine_state.runtime.as_mut().map(Runtime::poll);
+        // The editor's gutter and the Engine view both show how hot the lines are.
+        if let Some(heat) = sample.as_ref().and_then(|sample| sample.heat.clone()) {
+            self.tools_take_game_heat(heat);
+        }
+        if let Some(paused) = sample.as_ref().and_then(|sample| sample.paused) {
+            self.engine_state.paused = paused;
+        }
+        let now = Instant::now();
+        if let Some(prev) = self.engine_state.last_frame_at {
+            let dt_ms = (now - prev).as_secs_f32() * 1000.0;
+            if dt_ms > 0.1 && dt_ms < 500.0 {
+                self.engine_state.frame_ms = self.engine_state.frame_ms * 0.9 + dt_ms * 0.1;
+            }
+        }
+        self.engine_state.last_frame_at = Some(now);
+
+        let mut wrote = false;
+        let mut collected = Vec::new();
+        if let Some(rx) = self.engine_state.lines.as_ref() {
+            for line in rx.try_iter().take(500) {
+                let stream = if line.stderr {
+                    OutputStream::Stderr
+                } else {
+                    OutputStream::Stdout
+                };
+                self.tools.output.append_line(
+                    OutputChannelId::Tasks,
+                    line.text.clone(),
+                    stream,
+                    false,
+                );
+                collected.push(line);
+                wrote = true;
+            }
+        }
+        if wrote {
+            self.tools_state.output_panel_dirty = true;
+        }
+        let mut open = Vec::new();
+        if (self.engine_state.active || !collected.is_empty() || sample.is_some())
+            && let Some(id) = self.engine_state.widget
+            && let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id)
+        {
+            for line in collected {
+                view.push_console(line.text, line.stderr);
+            }
+            view.set_runtime(self.engine_state.child.is_some(), self.engine_state.paused);
+            view.frame_ms = self.engine_state.frame_ms;
+            let refreshed = sample.as_ref().is_some_and(|sample| {
+                sample.rows.is_some()
+                    || sample.metrics.is_some()
+                    || sample.changes.is_some()
+                    || sample.history.is_some()
+                    || !sample.logs.is_empty()
+            });
+            if let Some(sample) = sample {
+                view.runtime_sample(sample);
+            }
+            open = view.drain_open();
+            if let Some(runtime) = &mut self.engine_state.runtime
+                && runtime.connected()
+            {
+                for edit in view.live_edits() {
+                    runtime.send(&edit);
+                }
+            }
+            if wrote || refreshed {
+                self.ui.request_redraw();
+            }
+        }
+        // A drag of the Time Ribbon takes the running game with it.
+        if self.engine_state.child.is_some()
+            && let Some(tick) = self.tools.debug.ribbon_mut().take_engine_target()
+        {
+            self.engine_rewind(tick);
+        }
+        self.engine_send_camera();
+        for (path, location) in open {
+            let action = if let Some((line, column)) = location {
+                AppAction::OpenFileAt { path, line, column }
+            } else {
+                AppAction::OpenFile(path)
+            };
+            self.engine_leave();
+            self.queue.push(action);
+        }
+        let ended = self
+            .engine_state
+            .child
+            .as_mut()
+            .and_then(|child| child.try_wait().ok().flatten());
+        if let Some(status) = ended {
+            self.engine_state.child = None;
+            self.engine_state.runtime = None;
+            self.engine_state.lines = None;
+            self.engine_state.paused = false;
+            self.engine_clear_pause_file();
+            self.engine_sync_view();
+            self.set_status(format!("The game ended ({status})"), !status.success());
+        }
+    }
+}

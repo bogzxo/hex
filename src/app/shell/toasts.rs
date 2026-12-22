@@ -1,0 +1,657 @@
+//! Notice cards in the bottom right corner (C# `HexNotices`): what Hex says as an error comes up
+//! as a card with an accent edge, an icon, the words and a × to dismiss it, and goes by itself
+//! after a while. Everything said, errors or not, is kept in a history the status bar's
+//! notifications item (and the command palette's Show Notifications) opens.
+//!
+//! The source is the status message of the host (`HexApp::set_status`): a message that changes
+//! is a notice, an error one is also a card.
+
+use glam::vec2;
+use horizon_core::Origin;
+use horizon_layout::Style;
+use horizon_ui::controls::{Button, Label};
+use horizon_ui::panels::Panel;
+use horizon_ui::{Action, Elevation, Paint, Widget, WidgetId, paint_elevation};
+
+use super::super::{HexApp, STATUS_BAR_H};
+use crate::bridge::AppAction;
+use crate::palette::{CommandSource, PaletteCommand};
+
+/// Width of a card, narrower where the window is.
+const TOAST_W: f32 = 380.0;
+/// Room between a card and the window's edge.
+const MARGIN: f32 = 12.0;
+/// Room between two cards.
+const GAP: f32 = 8.0;
+/// Room inside a card around its words.
+const PAD: f32 = 12.0;
+/// Width of the `3px` semantic tone accent edge.
+const EDGE: f32 = 3.0;
+/// The side of the icon and of the × (a square).
+const GLYPH: f32 = 24.0;
+/// How long a card stays, in seconds.
+const STAYS_FOR: f64 = 14.0;
+/// Slide-in arrival duration and horizontal offset (C# `HexNotices`).
+const ARRIVE_SECS: f32 = 0.24;
+const ARRIVE_SLIDE: f32 = 36.0;
+/// Fade-out duration when leaving.
+const LEAVE_SECS: f32 = 0.40;
+/// 2-beat attention ring duration on arrival.
+const RING_SECS: f32 = 1.5;
+/// Indeterminate `4px` progress sweep cycle.
+const SWEEP_SECS: f32 = 1.4;
+/// Rightward swipe-to-dismiss thresholds and leftward rubber-band resistance.
+const SWIPE_START: f32 = 5.0;
+const SWIPE_DISMISS: f32 = 88.0;
+const SWIPE_LEFT_RESIST: f32 = 0.22;
+/// How many cards are up at once; the oldest give way.
+const MAX_CARDS: usize = 4;
+/// How many notices the history keeps.
+const HISTORY_MAX: usize = 100;
+/// In front of everything the main `Ui` holds, like the menus.
+use crate::app::windows::TOAST_Z;
+
+/// The height of an action button and the room above the row of them.
+const BUTTON_H: f32 = 26.0;
+const BUTTON_GAP: f32 = 8.0;
+
+/// How serious a notice is (C# `HexNotices` `NoticeLevel`): the accent of its card and its icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(in crate::app) enum NoticeSeverity {
+    #[default]
+    Info,
+    Warning,
+    Error,
+}
+
+impl NoticeSeverity {
+    /// Codicon of the card.
+    const fn icon(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Warning => "warning",
+            Self::Error => "error",
+        }
+    }
+
+    /// How long a card of this severity stays, in seconds (errors the longest).
+    const fn stays_for(self) -> f64 {
+        match self {
+            Self::Info => 8.0,
+            Self::Warning => 11.0,
+            Self::Error => STAYS_FOR,
+        }
+    }
+}
+
+/// A button on a card: a label and what a press of it does.
+#[derive(Debug, Clone)]
+pub(in crate::app) struct NoticeAction {
+    pub label: String,
+    pub action: AppAction,
+}
+
+impl NoticeAction {
+    /// A button `label` that runs `action`.
+    pub(in crate::app) fn new(label: impl Into<String>, action: AppAction) -> Self {
+        Self {
+            label: label.into(),
+            action,
+        }
+    }
+}
+
+/// One notice said: what, how serious, its buttons, and when (seconds since start).
+#[derive(Debug, Clone)]
+pub(super) struct Notice {
+    pub text: String,
+    pub severity: NoticeSeverity,
+    pub actions: Vec<NoticeAction>,
+    pub at: f64,
+}
+
+/// Elevated toast card surface using Horizon.UI `Elevation::E3` (`radius 10.0`).
+struct ToastSurface {
+    alpha: f32,
+}
+
+impl Widget for ToastSurface {
+    fn visual_outset(&self) -> f32 {
+        Elevation::E3.outset()
+    }
+
+    fn hit_test_visible(&self) -> bool {
+        false
+    }
+
+    fn measure(&self, _font: &horizon_graphics::Font, available: glam::Vec2) -> glam::Vec2 {
+        available
+    }
+
+    fn paint(&self, ctx: &mut Paint<'_>) {
+        let a = self.alpha.clamp(0.0, 1.0);
+        if a <= 0.01 {
+            return;
+        }
+        let fill = ctx.theme.elevated.with_alpha(a);
+        paint_elevation(ctx.canvas, ctx.bounds, 10.0, fill, Elevation::E3, ctx.theme);
+    }
+}
+
+/// The widgets of a card.
+struct Card {
+    notice: Notice,
+    panel: WidgetId,
+    edge: WidgetId,
+    icon: WidgetId,
+    label: WidgetId,
+    close: WidgetId,
+    /// Optional `4px` indeterminate progress bar along the bottom edge.
+    sweep: WidgetId,
+    /// The action buttons, with what each does.
+    buttons: Vec<(WidgetId, AppAction)>,
+    /// Arrival progress `0.0 -> 1.0` (`0.24s`).
+    arrive: f32,
+    /// Leave progress `0.0 -> 1.0` (`0.40s`).
+    leaving: bool,
+    leave: f32,
+    /// Accumulated un-paused dwell seconds (freezes on hover).
+    elapsed: f64,
+    /// Attention ring elapsed seconds (`0.0 -> 1.5s`).
+    ring_age: f32,
+    /// Indeterminate progress sweep clock (`0.0 -> 1.4s`).
+    sweep_phase: f32,
+    /// Horizontal swipe offset (px) and active drag state.
+    swipe_x: f32,
+    dragging: bool,
+    drag_start_x: f32,
+}
+
+/// Per-instance notice state held in [`super::ShellState`]. [`Default`] is cheap and does no I/O.
+#[derive(Default)]
+pub(super) struct ToastState {
+    cards: Vec<Card>,
+    history: Vec<Notice>,
+    /// The status message last looked at, so only a new one is a notice.
+    seen_message: String,
+    /// What the cards were last placed for: the window and how many there were.
+    placed_for: Option<(glam::Vec2, usize)>,
+    /// Notices `notify` was asked for, turned into cards by the next frame.
+    pending: Vec<(NoticeSeverity, String, Vec<NoticeAction>)>,
+}
+
+impl HexApp {
+    /// Says `text` as a notice of `severity` with optional inline `actions` (C# `HexNotices.Show`).
+    /// It is in the history always; it is a card when it is a warning or an error, or has buttons.
+    #[allow(dead_code)] // for the modules that report things: tests, tools, vcs, notebooks
+    pub(in crate::app) fn shell_notify(
+        &mut self,
+        severity: NoticeSeverity,
+        text: impl Into<String>,
+        actions: Vec<NoticeAction>,
+    ) {
+        let text = text.into();
+        if text.is_empty() {
+            return;
+        }
+        self.shell_state
+            .toasts
+            .pending
+            .push((severity, text, actions));
+    }
+
+    /// Turns a new status message into a notice and a card, lets old cards go, and keeps the
+    /// cards where the window's corner is. Called by [`HexApp::shell_frame`] every frame.
+    pub(super) fn shell_sync_toasts(&mut self) {
+        let now = self.started_at.elapsed().as_secs_f64();
+        self.shell_collect_notice(now);
+
+        let pending = std::mem::take(&mut self.shell_state.toasts.pending);
+        for (severity, text, actions) in pending {
+            self.shell_push_notice(
+                Notice {
+                    text,
+                    severity,
+                    actions,
+                    at: now,
+                },
+                now,
+            );
+        }
+
+        let mut cards_to_remove = Vec::new();
+        let mut animate = false;
+        let mouse = glam::Vec2::new(-1.0, -1.0);
+        let mouse_down = false;
+        let dt = (1.0_f32 / 60.0).min(0.05);
+        for card in &mut self.shell_state.toasts.cards {
+            let rect = self
+                .ui
+                .bounds(card.panel)
+                .unwrap_or(horizon_core::Rect::ZERO);
+            let hovered = rect.contains(mouse);
+            if !card.leaving {
+                if card.arrive < 1.0 {
+                    card.arrive = (card.arrive + dt / ARRIVE_SECS).min(1.0);
+                    animate = true;
+                }
+                if card.ring_age < RING_SECS {
+                    card.ring_age = (card.ring_age + dt).min(RING_SECS);
+                    animate = true;
+                }
+                card.sweep_phase = (card.sweep_phase + dt) % SWEEP_SECS;
+                if hovered && mouse_down {
+                    if !card.dragging {
+                        card.dragging = true;
+                        card.drag_start_x = mouse.x;
+                    }
+                    let dx = mouse.x - card.drag_start_x;
+                    if dx.abs() >= SWIPE_START || card.swipe_x.abs() > 0.5 {
+                        card.swipe_x = if dx >= 0.0 {
+                            dx
+                        } else {
+                            dx * SWIPE_LEFT_RESIST
+                        };
+                        animate = true;
+                    }
+                } else if card.dragging {
+                    card.dragging = false;
+                    if card.swipe_x >= SWIPE_DISMISS {
+                        card.leaving = true;
+                    }
+                } else if card.swipe_x.abs() > 0.25 {
+                    // Spring snap-back.
+                    card.swipe_x *= 0.78;
+                    if card.swipe_x.abs() <= 0.25 {
+                        card.swipe_x = 0.0;
+                    }
+                    animate = true;
+                }
+                // Hover-pause timer hold.
+                if !hovered && !card.dragging {
+                    card.elapsed += dt as f64;
+                    if card.elapsed >= card.notice.severity.stays_for() {
+                        card.leaving = true;
+                    }
+                }
+            } else {
+                card.leave = (card.leave + dt / LEAVE_SECS).min(1.0);
+                animate = true;
+                if card.leave >= 1.0 {
+                    cards_to_remove.push(card.panel);
+                }
+            }
+        }
+        let before = self.shell_state.toasts.cards.len();
+        if !cards_to_remove.is_empty() {
+            self.shell_state
+                .toasts
+                .cards
+                .retain(|card| !cards_to_remove.contains(&card.panel));
+            for panel in cards_to_remove {
+                self.ui.remove(panel);
+            }
+        }
+        let viewport = self.ui.viewport();
+        let key = (
+            vec2(viewport.width, viewport.height),
+            self.shell_state.toasts.cards.len(),
+        );
+        if animate || before != key.1 || self.shell_state.toasts.placed_for != Some(key) {
+            self.shell_place_toasts();
+            self.shell_state.toasts.placed_for = Some(key);
+        }
+    }
+
+    /// The status message said again as a notice when it is a new one. The chord hint the shell
+    /// itself writes (`Ctrl+K ...`) is not one.
+    fn shell_collect_notice(&mut self, now: f64) {
+        if self.status.message == self.shell_state.toasts.seen_message {
+            return;
+        }
+        self.shell_state.toasts.seen_message = self.status.message.clone();
+        let text = self.status.message.clone();
+        if text.is_empty() || self.shell_state.shown_hint.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        let severity = if self.status.message_is_error {
+            NoticeSeverity::Error
+        } else {
+            NoticeSeverity::Info
+        };
+        let notice = Notice {
+            text,
+            severity,
+            actions: Vec::new(),
+            at: now,
+        };
+        self.shell_push_notice(notice, now);
+    }
+
+    /// Keeps `notice` in the history and makes a card of it when it is a warning or an error, or
+    /// has buttons. A plain info stays a status message.
+    fn shell_push_notice(&mut self, notice: Notice, _now: f64) {
+        let history = &mut self.shell_state.toasts.history;
+        history.push(notice.clone());
+        if history.len() > HISTORY_MAX {
+            history.remove(0);
+        }
+        if notice.severity != NoticeSeverity::Info || !notice.actions.is_empty() {
+            self.shell_add_card(notice);
+        }
+    }
+
+    fn shell_add_card(&mut self, notice: Notice) {
+        let colors = self.theme.colors();
+        let accent = match notice.severity {
+            NoticeSeverity::Info => colors.info,
+            NoticeSeverity::Warning => colors.warning,
+            NoticeSeverity::Error => colors.error,
+        };
+        let panel = self.ui.add(ToastSurface { alpha: 0.0 });
+        self.ui.set_z(panel, TOAST_Z);
+        let edge = self
+            .ui
+            .add_child(panel, Panel::new().with_color(accent).with_radius(1.0));
+
+        let mut icon = Button::new("");
+        icon.set_flat(true);
+        icon.set_animated(true);
+        let _ = icon.set_icon(notice.severity.icon());
+        icon.set_icon_color(Some(accent));
+        let icon = self.ui.add_child(panel, icon);
+
+        let mut text = Label::new(&notice.text);
+        text.align = Origin::Left;
+        text.wrap = true;
+        text.color = Some(colors.text);
+        let label = self.ui.add_child(panel, text);
+
+        let mut close = Button::new("");
+        close.set_flat(true);
+        close.set_animated(true);
+        let _ = close.set_icon("close");
+        let close = self.ui.add_child(panel, close);
+        self.ui.set_tooltip(close, Some("Dismiss"));
+
+        let mut buttons = Vec::new();
+        for action in &notice.actions {
+            let mut button = Button::new(&action.label);
+            button.set_animated(true);
+            let id = self.ui.add_child(panel, button);
+            buttons.push((id, action.action.clone()));
+        }
+        let sweep = self.ui.add_child(
+            panel,
+            Panel::new()
+                .with_color(accent.with_alpha(0.85))
+                .with_radius(2.0),
+        );
+        self.ui.set_visible(sweep, false);
+
+        let cards = &mut self.shell_state.toasts.cards;
+        cards.push(Card {
+            notice,
+            panel,
+            edge,
+            icon,
+            label,
+            close,
+            sweep,
+            buttons,
+            arrive: 0.0,
+            leaving: false,
+            leave: 0.0,
+            elapsed: 0.0,
+            ring_age: 0.0,
+            sweep_phase: 0.0,
+            swipe_x: 0.0,
+            dragging: false,
+            drag_start_x: 0.0,
+        });
+        let excess = cards.len().saturating_sub(MAX_CARDS);
+        let dropped: Vec<WidgetId> = cards.drain(..excess).map(|card| card.panel).collect();
+        for panel in dropped {
+            self.ui.remove(panel);
+        }
+        self.shell_state.toasts.placed_for = None;
+    }
+
+    /// Stacks the cards up from the bottom right corner, above the status bar.
+    fn shell_place_toasts(&mut self) {
+        let viewport = self.ui.viewport();
+        let font = self.ui.font.clone();
+        let px = self.theme.typography().body_px(&font);
+        let width = TOAST_W.min((viewport.width - MARGIN * 2.0).max(200.0));
+        let text_w = (width - EDGE - PAD * 2.0 - GLYPH * 2.0 - 8.0).max(80.0);
+        let mut from_bottom = self.shell_frame_insets().bottom + STATUS_BAR_H + MARGIN;
+
+        // The newest at the bottom, the older ones above it.
+        type Placed = (
+            WidgetId,
+            WidgetId,
+            WidgetId,
+            WidgetId,
+            WidgetId,
+            WidgetId,
+            Vec<(WidgetId, String)>,
+            f32,
+            f32,
+            f32,
+            f32,
+            f32,
+        );
+        let cards: Vec<Placed> = self
+            .shell_state
+            .toasts
+            .cards
+            .iter()
+            .rev()
+            .map(|c| {
+                let buttons = c
+                    .buttons
+                    .iter()
+                    .zip(&c.notice.actions)
+                    .map(|((id, _), action)| (*id, action.label.clone()))
+                    .collect();
+                (
+                    c.panel,
+                    c.edge,
+                    c.icon,
+                    c.label,
+                    c.close,
+                    c.sweep,
+                    buttons,
+                    c.arrive,
+                    c.leave,
+                    c.swipe_x,
+                    c.ring_age,
+                    c.sweep_phase,
+                )
+            })
+            .collect();
+        for (
+            panel,
+            edge,
+            icon,
+            label,
+            close,
+            sweep,
+            buttons,
+            arrive,
+            leave,
+            swipe_x,
+            ring_age,
+            sweep_phase,
+        ) in cards
+        {
+            // The label says how tall its words are, because it wraps them with its own text size
+            // and row pitch. Counting rows here cut the last one of a long notice in half.
+            let text_h = self
+                .ui
+                .get::<Label>(label)
+                .map_or(0.0, |l| l.measure(&font, vec2(text_w, f32::INFINITY)).y)
+                .max(font.line_height(px))
+                .ceil();
+            let button_room = if buttons.is_empty() {
+                0.0
+            } else {
+                BUTTON_H + BUTTON_GAP
+            };
+            let height = (text_h + PAD * 2.0 + button_room).max(56.0);
+            let inv = 1.0 - arrive.clamp(0.0, 1.0);
+            let ease = 1.0 - inv * inv * inv;
+            let slide_x = ARRIVE_SLIDE * (1.0 - ease) + swipe_x;
+            let alpha = (ease * (1.0 - leave.clamp(0.0, 1.0))).clamp(0.0, 1.0);
+            if let Some(surface) = self.ui.get_mut::<ToastSurface>(panel) {
+                surface.alpha = alpha;
+            }
+            let _ = ring_age;
+            self.ui.set_style(
+                panel,
+                Style {
+                    anchor: Origin::BottomRight,
+                    pivot: Some(Origin::BottomRight),
+                    position: vec2(-MARGIN + slide_x, -from_bottom),
+                    size: vec2(width, height),
+                    ..Style::default()
+                },
+            );
+            let place = |ui: &mut horizon_ui::Ui, id: WidgetId, x: f32, y: f32, w: f32, h: f32| {
+                ui.set_style(
+                    id,
+                    Style {
+                        anchor: Origin::TopLeft,
+                        pivot: Some(Origin::TopLeft),
+                        position: vec2(x, y),
+                        size: vec2(w, h),
+                        ..Style::default()
+                    },
+                );
+            };
+            place(&mut self.ui, edge, 0.0, 0.0, EDGE, height);
+            place(&mut self.ui, icon, EDGE + PAD, PAD - 2.0, GLYPH, GLYPH);
+            place(
+                &mut self.ui,
+                label,
+                EDGE + PAD + GLYPH + 8.0,
+                PAD,
+                text_w,
+                height - PAD * 2.0 - button_room,
+            );
+            place(&mut self.ui, close, width - GLYPH - 6.0, 6.0, GLYPH, GLYPH);
+            // Indeterminate 4px progress sweep bar along the bottom (1.4s cycle).
+            let bar_w = (width * 0.28).max(48.0);
+            let bar_x = (sweep_phase / SWEEP_SECS) * (width + bar_w) - bar_w;
+            place(
+                &mut self.ui,
+                sweep,
+                bar_x.max(0.0),
+                height - 4.0,
+                bar_w.min((width - bar_x.max(0.0)).max(0.0)),
+                4.0,
+            );
+            let mut x = EDGE + PAD + GLYPH + 8.0;
+            for (button, caption) in buttons {
+                let button_w = (font.measure(&caption, px).x + 28.0).ceil();
+                place(
+                    &mut self.ui,
+                    button,
+                    x,
+                    height - PAD - BUTTON_H,
+                    button_w,
+                    BUTTON_H,
+                );
+                x += button_w + 6.0;
+            }
+            from_bottom += height + GAP;
+        }
+        self.ui.request_redraw();
+    }
+
+    /// Dismisses a card when its × is pressed. Returns `true` when `widget` belongs to a card
+    /// (its action is consumed).
+    ///
+    /// **Called by** [`HexApp::shell_route_menu_action`], so `drain_ui_actions` needs no new hook.
+    pub(super) fn shell_route_toast_action(&mut self, widget: WidgetId, action: &Action) -> bool {
+        let cards = &self.shell_state.toasts.cards;
+        let Some(index) = cards.iter().position(|c| {
+            [c.panel, c.edge, c.icon, c.label, c.close].contains(&widget)
+                || c.buttons.iter().any(|(id, _)| *id == widget)
+        }) else {
+            return false;
+        };
+        // An action button does its action, then the card has said what it had to.
+        if matches!(action, Action::Pressed)
+            && let Some((_, pressed)) = cards[index].buttons.iter().find(|(id, _)| *id == widget)
+        {
+            let pressed = pressed.clone();
+            let card = self.shell_state.toasts.cards.remove(index);
+            self.ui.remove(card.panel);
+            self.shell_state.toasts.placed_for = None;
+            self.queue.push(pressed);
+            return true;
+        }
+        if matches!(action, Action::Pressed) && cards[index].close == widget {
+            let card = self.shell_state.toasts.cards.remove(index);
+            self.ui.remove(card.panel);
+            self.shell_state.toasts.placed_for = None;
+        }
+        true
+    }
+
+    /// Opens the history of what was said, the newest first; a pick says it again
+    /// (as the status message, not as a new notice).
+    pub(super) fn shell_open_notification_history(&mut self) {
+        let history = self.shell_state.toasts.history.clone();
+        if history.is_empty() {
+            self.set_status("There is nothing in the notification history yet.", false);
+            return;
+        }
+        let now = self.started_at.elapsed().as_secs_f64();
+        let mut rows = Vec::new();
+        for (index, notice) in history.iter().enumerate().rev() {
+            let id = format!("notifications.said:{index}");
+            let mut row =
+                PaletteCommand::new(id.clone(), notice.text.clone(), AppAction::RunCommand(id));
+            row.detail = ago(now - notice.at);
+            row.icon = notice.severity.icon().to_owned();
+            rows.push(row);
+        }
+        self.shell_open_picker_rows("Notifications", "Everything Hex said, newest first", rows);
+    }
+
+    /// Says history entry `index` again as the status message, without making it a new notice.
+    pub(super) fn shell_say_notice_again(&mut self, index: usize) {
+        let Some(notice) = self.shell_state.toasts.history.get(index).cloned() else {
+            return;
+        };
+        self.shell_state.toasts.seen_message = notice.text.clone();
+        self.set_status(notice.text, notice.severity == NoticeSeverity::Error);
+    }
+
+    /// Registers the notification commands with the command palette.
+    pub(super) fn shell_register_notification_commands(&mut self) {
+        let mut row = PaletteCommand::new(
+            "notifications.show",
+            "Show Notifications",
+            AppAction::RunCommand("notifications.show".to_owned()),
+        );
+        row.category = "View".to_owned();
+        row.icon = "bell".to_owned();
+        row.source = CommandSource::Menu;
+        self.shell_state.palette.register_command(row);
+    }
+}
+
+/// `12 s ago`, `3 min ago`: how long since a notice, for its row.
+fn ago(seconds: f64) -> String {
+    let seconds = seconds.max(0.0);
+    if seconds < 60.0 {
+        format!("{seconds:.0} s ago")
+    } else if seconds < 3600.0 {
+        format!("{:.0} min ago", seconds / 60.0)
+    } else {
+        format!("{:.0} h ago", seconds / 3600.0)
+    }
+}

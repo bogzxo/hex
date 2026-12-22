@@ -1,0 +1,856 @@
+//! Structure / Outline / Toolbox (`Ctrl+Shift+O`, C# `explorer.ShowOutline`) and the breadcrumbs
+//! row under the tab strip (C# `DawnScene.Tabs.UpdateCrumbs`).
+//!
+//! * The outline is the live symbol list of the active document: a filter box, three sorts
+//!   (position, name, kind), the row the caret is in highlighted, a click that moves the caret
+//!   there. It is read again a moment after the typing stops (C# `OUTLINE_SETTLE_MS`), never on
+//!   every key.
+//! * The breadcrumbs are `Editor::active_breadcrumbs` drawn as flat buttons: folders from the
+//!   workspace folder down (a click reveals the file), the file, then the declarations the caret
+//!   is inside of (a click puts the caret there).
+//!
+//! The outline is an overlay on the side bar, not a `SidebarView` of its own, so no exhaustive
+//! match on `SidebarView` elsewhere (dock layout, session) is touched: while it is shown the
+//! other panes of the side bar are hidden, and choosing any rail view hides it again.
+
+use std::path::{Path, PathBuf};
+
+use horizon::prelude::*;
+use horizon_core::Insets;
+use horizon_layout::{Fill, Style};
+use horizon_ui::controls::{Button, TextBox};
+use horizon_ui::panels::Panel;
+use horizon_ui::{Action, WidgetId};
+
+mod crumb_piece;
+mod symbol_list;
+
+use self::crumb_piece::{CrumbGround, CrumbPiece, CrumbSeparator, Glyph};
+use self::symbol_list::{OutlineList, SymbolRow};
+use super::HexApp;
+use crate::dock::DockWorkbenchHost;
+use crate::editor::{Crumb, CrumbKind, CrumbTarget, OutlineCrumb, TabId};
+use crate::search::{SymbolKind, extract_document_symbols};
+
+/// How long the typing has to stop before the outline is worked out again.
+const SETTLE_SECS: f32 = 0.3;
+/// Height of the breadcrumbs row, in the UI's units.
+pub(super) const CRUMB_H: f32 = 26.0;
+/// Room before the first crumb, and above and below each crumb pill (20 px high).
+const CRUMB_LEFT: f32 = 12.0;
+const CRUMB_PAD_Y: f32 = 3.0;
+/// Room the unified pane header, filter box and the sort buttons take at the top of the outline.
+const HEADER_H: f32 = 102.0;
+/// What the list is cut to, so a generated file does not make a list of a hundred thousand rows.
+const MOST_ITEMS: usize = 3000;
+
+/// How the outline is ordered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum OutlineSort {
+    /// As written in the file, members under what holds them.
+    #[default]
+    Position,
+    /// Alphabetical, flat.
+    Name,
+    /// Grouped by kind, alphabetical inside a kind.
+    Kind,
+}
+
+impl OutlineSort {
+    const ALL: [Self; 3] = [Self::Position, Self::Name, Self::Kind];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Position => "Position",
+            Self::Name => "Name",
+            Self::Kind => "Kind",
+        }
+    }
+}
+
+/// One declaration of the active document.
+#[derive(Debug, Clone)]
+struct OutlineItem {
+    name: String,
+    line: usize,
+    column: usize,
+    depth: usize,
+    kind: SymbolKind,
+}
+
+/// The widgets of the outline pane, all in the side bar's Ui.
+#[derive(Debug, Clone, Copy)]
+struct Widgets {
+    root: WidgetId,
+    filter: WidgetId,
+    list: WidgetId,
+    sorts: [WidgetId; 3],
+}
+
+/// The badge of the file's own crumb: the Devicon logo of its language when it has one, else the
+/// file glyph the Explorer shows for it, tinted the way the Explorer tints it.
+fn file_glyph(name: &str) -> Glyph {
+    let path = Path::new(name);
+    if let Some((logo, color)) = crate::workspace::file_logo(path) {
+        return Glyph::Devicon(logo, color);
+    }
+    Glyph::Codicon(
+        crate::workspace::file_icon_name(path),
+        crate::workspace::file_tint(path),
+    )
+}
+
+/// One button or separator of the breadcrumbs row.
+#[derive(Clone)]
+struct Piece {
+    id: WidgetId,
+    target: Option<CrumbTarget>,
+    width: f32,
+}
+
+/// The breadcrumbs row: a background and the pieces, rebuilt when the crumbs change.
+#[derive(Default)]
+struct CrumbBar {
+    background: Option<WidgetId>,
+    pieces: Vec<Piece>,
+    key: String,
+    /// What the row was last placed for: where, and how much of it.
+    placed: Option<(Rect, usize)>,
+    shown: bool,
+    slot_margin: f32,
+}
+
+/// Per-instance state of the outline and the breadcrumbs. [`Default`] is cheap and does no I/O.
+#[derive(Default)]
+pub(super) struct OutlineState {
+    /// Whether the outline is what the side bar shows.
+    pub(super) shown: bool,
+    widgets: Option<Widgets>,
+    sort: OutlineSort,
+    filter: String,
+    tab: Option<TabId>,
+    version: u64,
+    settle: f32,
+    dirty: bool,
+    items: Vec<OutlineItem>,
+    /// Indices into `items`, in display order.
+    rows: Vec<usize>,
+    rows_stale: bool,
+    follow: Option<usize>,
+    caret_line: usize,
+    crumbs: CrumbBar,
+    crumb_outline: Vec<OutlineCrumb>,
+    crumb_roots: Vec<PathBuf>,
+    crumb_probe: Option<(TabId, u64, usize, bool, bool)>,
+}
+
+fn contains_ci(text: &str, query: &str) -> bool {
+    query.is_empty() || text.to_lowercase().contains(&query.to_lowercase())
+}
+
+impl HexApp {
+    /* ---------------------------------------------------------------------------------------- */
+    /* Build                                                                                    */
+    /* ---------------------------------------------------------------------------------------- */
+
+    /// Makes the outline pane in the side bar (hidden until asked for). Called once by `build_ui`
+    /// after the other side bar panes.
+    pub(super) fn outline_build(&mut self) {
+        if self.outline_state.widgets.is_some() {
+            return;
+        }
+        let current_sort = self.outline_state.sort;
+        let built = self.with_sidebar_ui(|ui| {
+            let root = ui.add(Panel::new());
+            ui.set_style(
+                root,
+                Style {
+                    anchor: Origin::TopLeft,
+                    pivot: Some(Origin::TopLeft),
+                    fill: Fill::Both,
+                    ..Style::default()
+                },
+            );
+            let header = ui.add_child(root, horizon_ui::panels::PaneHeader::new("Outline"));
+            ui.set_style(
+                header,
+                Style {
+                    anchor: Origin::TopLeft,
+                    pivot: Some(Origin::TopLeft),
+                    position: vec2(0.0, 0.0),
+                    fill: Fill::Horizontal,
+                    size: vec2(0.0, horizon_ui::theme::ThemeMetrics::PANE_HEADER_H),
+                    ..Style::default()
+                },
+            );
+            let mut filter = TextBox::new("");
+            filter.placeholder = "Filter symbols".to_owned();
+            let filter = ui.add_child(root, filter);
+            ui.set_style(
+                filter,
+                Style {
+                    anchor: Origin::TopLeft,
+                    pivot: Some(Origin::TopLeft),
+                    position: vec2(0.0, 44.0),
+                    fill: Fill::Horizontal,
+                    size: vec2(0.0, 26.0),
+                    margin: Insets::new(8.0, 0.0, 8.0, 0.0),
+                    ..Style::default()
+                },
+            );
+            let mut sorts = [filter; 3];
+            for (i, sort) in OutlineSort::ALL.into_iter().enumerate() {
+                let mut button = Button::new(sort.label());
+                button.set_flat(true);
+                button.set_selected(sort == current_sort);
+                let id = ui.add_child(root, button);
+                ui.set_style(
+                    id,
+                    Style {
+                        anchor: Origin::TopLeft,
+                        pivot: Some(Origin::TopLeft),
+                        position: vec2(8.0 + i as f32 * 70.0, 74.0),
+                        size: vec2(66.0, 22.0),
+                        ..Style::default()
+                    },
+                );
+                sorts[i] = id;
+            }
+            let list = ui.add_child(root, OutlineList::new());
+            ui.set_style(
+                list,
+                Style {
+                    anchor: Origin::TopLeft,
+                    pivot: Some(Origin::TopLeft),
+                    position: vec2(0.0, HEADER_H),
+                    fill: Fill::Both,
+                    ..Style::default()
+                },
+            );
+            ui.set_visible(root, false);
+            // Put away or brought back, the pane slides with the side bar as `Horizon.UI`'s drawers do.
+            let _ = ui.set_visual_property(root, "slide", horizon::ui::VisualValue::Text("left"));
+            Widgets {
+                root,
+                filter,
+                list,
+                sorts,
+            }
+        });
+        self.outline_state.widgets = built;
+    }
+
+    /* ---------------------------------------------------------------------------------------- */
+    /* Show / hide                                                                              */
+    /* ---------------------------------------------------------------------------------------- */
+
+    /// `Ctrl+Shift+O`: shows the outline in the side bar, or closes the side bar when it is what
+    /// it already shows.
+    pub(super) fn outline_toggle(&mut self) {
+        if self.outline_state.shown && self.sidebar_visible {
+            self.outline_state.shown = false;
+            self.sidebar_visible = false;
+        } else {
+            self.outline_state.shown = true;
+            self.sidebar_visible = true;
+            self.outline_state.rows_stale = true;
+            self.outline_state.dirty = true;
+            self.outline_state.settle = SETTLE_SECS;
+        }
+        self.dock
+            .set_tool_panel_visible(crate::dock::SIDEBAR_ID, self.sidebar_visible);
+        self.sync_sidebar_visibility();
+        self.layout_dirty = true;
+    }
+
+    /// A rail view or another way of showing the side bar was chosen: the outline gives way.
+    pub(super) fn outline_hide(&mut self) {
+        if self.outline_state.shown {
+            self.outline_state.shown = false;
+            self.sync_sidebar_visibility();
+        }
+    }
+
+    /// Shows the outline pane and hides it from `sync_sidebar_visibility`'s point of view: called
+    /// by it with the visibility the other panes ended up with. Returns whether the outline is
+    /// what the side bar shows, so the caller hides the other panes.
+    pub(super) fn outline_covers_sidebar(&self) -> bool {
+        self.outline_state.shown && self.sidebar_visible
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn outline_crumbs_visible(&self) -> bool {
+        self.outline_state.crumbs.shown
+    }
+
+    /// Puts the outline pane's visibility right (called by `sync_sidebar_visibility`).
+    pub(super) fn outline_sync_visibility(&mut self) {
+        let Some(widgets) = self.outline_state.widgets else {
+            return;
+        };
+        let shown = self.outline_state.shown;
+        self.with_sidebar_ui(|ui| ui.set_visible(widgets.root, shown));
+    }
+
+    /* ---------------------------------------------------------------------------------------- */
+    /* Per frame                                                                                */
+    /* ---------------------------------------------------------------------------------------- */
+
+    /// Keeps the outline and the breadcrumbs in step with the active document. Call once per
+    /// frame, between `sync_status_bar` and `mount_active_editor`: the editor is unmounted only
+    /// when the declarations or the breadcrumbs have to be read again.
+    pub(super) fn outline_tick(&mut self, dt: f32) {
+        let probe = self.read_active_editor(|tab, widget| {
+            (
+                tab.id(),
+                widget.document().version(),
+                widget.caret_position().line,
+                !tab.is_diff() && !tab.is_placeholder(),
+            )
+        });
+        let Some((id, version, caret_line, eligible)) = probe else {
+            self.outline_forget();
+            self.outline_sync_crumbs(false);
+            return;
+        };
+
+        let crumbs_wanted = eligible;
+        let st = &mut self.outline_state;
+        let tab_changed = st.tab != Some(id);
+        if tab_changed {
+            st.tab = Some(id);
+            st.version = version;
+            st.dirty = true;
+            st.settle = SETTLE_SECS;
+        } else if st.version != version {
+            st.version = version;
+            st.dirty = true;
+            st.settle = 0.0;
+        } else if st.dirty {
+            st.settle += dt;
+        }
+        let caret_moved = st.caret_line != caret_line;
+        st.caret_line = caret_line;
+
+        let settled = st.dirty && st.settle >= SETTLE_SECS;
+        if settled {
+            st.dirty = false;
+        }
+        if settled {
+            if crumbs_wanted {
+                let symbols = self.read_active_editor(|tab, widget| {
+                    let from = tab.path().unwrap_or_else(|| Path::new(tab.name()));
+                    extract_document_symbols(from, tab.name(), widget.document().lines())
+                });
+                self.outline_set_items(symbols.unwrap_or_default());
+            } else {
+                self.outline_set_items(Vec::new());
+            }
+        }
+
+        if caret_moved || settled {
+            self.outline_follow();
+        }
+        self.outline_sync_list();
+        self.outline_sync_rail();
+        let possible = eligible && self.outline_crumbs_possible();
+        let probe_key = (id, version, caret_line, eligible, possible);
+        if settled || self.outline_state.crumb_probe != Some(probe_key) {
+            self.outline_state.crumb_probe = Some(probe_key);
+            self.outline_sync_crumbs(eligible);
+        }
+    }
+
+    fn outline_forget(&mut self) {
+        let st = &mut self.outline_state;
+        st.crumb_probe = None;
+        if st.tab.take().is_some() || !st.items.is_empty() {
+            st.items.clear();
+            st.rows.clear();
+            st.follow = None;
+            st.rows_stale = true;
+        }
+    }
+
+    fn outline_set_items(&mut self, symbols: Vec<crate::search::SymbolEntry>) {
+        let st = &mut self.outline_state;
+        st.items = symbols
+            .into_iter()
+            .take(MOST_ITEMS)
+            .map(|s| OutlineItem {
+                depth: usize::from(!s.container.is_empty()),
+                name: s.name,
+                line: s.line,
+                column: s.column,
+                kind: s.kind,
+            })
+            .collect();
+        st.crumb_outline = st
+            .items
+            .iter()
+            .map(|it| OutlineCrumb {
+                name: it.name.clone(),
+                line: it.line,
+                column: it.column,
+                depth: it.depth,
+            })
+            .collect();
+        st.rows_stale = true;
+    }
+
+    /// The row of the declaration the caret is in.
+    fn outline_follow(&mut self) {
+        let st = &mut self.outline_state;
+        let follow = st.items.iter().rposition(|it| it.line <= st.caret_line);
+        if st.follow != follow {
+            st.follow = follow;
+            st.rows_stale = true;
+        }
+    }
+
+    /// Display order of the items under the current filter and sort.
+    fn outline_rows(&self) -> Vec<usize> {
+        let st = &self.outline_state;
+        let mut rows: Vec<usize> = (0..st.items.len())
+            .filter(|&i| contains_ci(&st.items[i].name, &st.filter))
+            .collect();
+        match st.sort {
+            OutlineSort::Position => {}
+            OutlineSort::Name => rows.sort_by_cached_key(|&i| st.items[i].name.to_lowercase()),
+            OutlineSort::Kind => rows.sort_by_cached_key(|&i| {
+                (st.items[i].kind.label(), st.items[i].name.to_lowercase())
+            }),
+        }
+        rows
+    }
+
+    /// Rebuilds the list rows when what they show changed, and moves the highlight to the row of
+    /// the caret.
+    fn outline_sync_list(&mut self) {
+        let Some(widgets) = self.outline_state.widgets else {
+            return;
+        };
+        if !self.outline_state.shown || !self.outline_state.rows_stale {
+            return;
+        }
+        self.outline_state.rows_stale = false;
+        let rows = self.outline_rows();
+        let flat = self.outline_state.sort != OutlineSort::Position;
+        let display_rows: Vec<SymbolRow> = rows
+            .iter()
+            .map(|&i| {
+                let it = &self.outline_state.items[i];
+                let is_impl = it.name.starts_with("impl ") || it.name == "impl";
+                SymbolRow {
+                    name: it.name.clone(),
+                    kind: it.kind,
+                    kind_label: if is_impl { "impl" } else { it.kind.label() },
+                    depth: if flat { 0 } else { it.depth },
+                    is_impl,
+                }
+            })
+            .collect();
+        let follow_row = self
+            .outline_state
+            .follow
+            .and_then(|f| rows.iter().position(|&i| i == f));
+        let sort_active = self.outline_state.sort;
+        self.outline_state.rows = rows;
+        self.with_sidebar_ui(|ui| {
+            for (i, sort) in OutlineSort::ALL.into_iter().enumerate() {
+                if let Some(btn) = ui.get_mut::<Button>(widgets.sorts[i]) {
+                    btn.set_selected(sort == sort_active);
+                }
+            }
+            if let Some(view) = ui.get_mut::<OutlineList>(widgets.list) {
+                view.set_rows(display_rows);
+                if let Some(row) = follow_row {
+                    view.select_only(row);
+                }
+            }
+        });
+    }
+
+    /// Marks the rail's Structure button as selected while the outline is what the side bar shows.
+    fn outline_sync_rail(&mut self) {
+        let on = self.outline_state.shown && self.sidebar_visible;
+        for &(id, widget) in &self.activity_extra {
+            let want = match id {
+                "structure" => on,
+                "extensions" => self.extensions_is_open(),
+                _ => continue,
+            };
+            if self
+                .ui
+                .get::<Button>(widget)
+                .is_some_and(|button| button.selected() != want)
+                && let Some(button) = self.ui.get_mut::<Button>(widget)
+            {
+                button.set_selected(want);
+            }
+        }
+    }
+
+    /* ---------------------------------------------------------------------------------------- */
+    /* Actions                                                                                  */
+    /* ---------------------------------------------------------------------------------------- */
+
+    /// Actions of the outline pane's widgets (the side bar's Ui). `true` when `widget` is one.
+    pub(super) fn outline_handle_pane_action(&mut self, widget: WidgetId, action: &Action) -> bool {
+        let Some(widgets) = self.outline_state.widgets else {
+            return false;
+        };
+        if widget == widgets.filter {
+            if matches!(action, Action::Changed | Action::Submitted(_)) {
+                let text = self
+                    .with_sidebar_ui(|ui| {
+                        ui.get::<TextBox>(widgets.filter)
+                            .map(|t| t.text().to_owned())
+                    })
+                    .flatten()
+                    .unwrap_or_default();
+                if text != self.outline_state.filter {
+                    self.outline_state.filter = text;
+                    self.outline_state.rows_stale = true;
+                }
+            }
+            return true;
+        }
+        if let Some(i) = widgets.sorts.iter().position(|&s| s == widget) {
+            if matches!(action, Action::Pressed) {
+                self.outline_state.sort = OutlineSort::ALL[i];
+                self.outline_state.rows_stale = true;
+            }
+            return true;
+        }
+        if widget == widgets.list {
+            if let Action::Selected(row) = action {
+                let target = self
+                    .outline_state
+                    .rows
+                    .get(*row)
+                    .and_then(|&i| self.outline_state.items.get(i))
+                    .map(|it| (it.line, it.column));
+                if let Some((line, column)) = target {
+                    self.outline_go(line, column);
+                }
+            }
+            return true;
+        }
+        widget == widgets.root
+    }
+
+    /// Puts the caret on a declaration and gives the editor the keyboard.
+    fn outline_go(&mut self, line: usize, column: usize) {
+        self.with_editor(|ed| ed.go_to_position(line, column));
+        self.mount_active_editor();
+        self.focus_editor_slot();
+    }
+
+    /// Clicks on the breadcrumbs row (top-level Ui). `true` when `widget` is one of its pieces.
+    pub(super) fn outline_handle_action(&mut self, widget: WidgetId, action: &Action) -> bool {
+        let Some(target) = self
+            .outline_state
+            .crumbs
+            .pieces
+            .iter()
+            .find(|piece| piece.id == widget)
+            .map(|piece| piece.target.clone())
+        else {
+            return false;
+        };
+        if matches!(action, Action::Pressed) {
+            match target {
+                Some(CrumbTarget::RevealFile) => {
+                    // The explorer, shown (never toggled away), with the file selected in it.
+                    self.outline_state.shown = false;
+                    self.sidebar_view = crate::bridge::SidebarView::Explorer;
+                    self.sidebar_visible = true;
+                    self.dock
+                        .set_tool_panel_visible(crate::dock::SIDEBAR_ID, true);
+                    self.sync_sidebar_visibility();
+                    self.layout_dirty = true;
+                    self.workspace_reveal_active_file();
+                }
+                Some(CrumbTarget::Symbol { line, column }) => self.outline_go(line, column),
+                Some(CrumbTarget::None) | None => {}
+            }
+        }
+        true
+    }
+
+    /// `dawn.outline` and the rail's Structure button. `true` when `cmd` is one of the outline's.
+    pub(super) fn outline_run_command(&mut self, cmd: &str) -> bool {
+        match cmd {
+            "dawn.outline" => {
+                self.outline_toggle();
+                true
+            }
+            "dawn.outline_sort_position" | "dawn.outline_sort_name" | "dawn.outline_sort_kind" => {
+                self.outline_state.sort = match cmd {
+                    "dawn.outline_sort_name" => OutlineSort::Name,
+                    "dawn.outline_sort_kind" => OutlineSort::Kind,
+                    _ => OutlineSort::Position,
+                };
+                self.outline_state.rows_stale = true;
+                if !self.outline_state.shown {
+                    self.outline_toggle();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /* ---------------------------------------------------------------------------------------- */
+    /* Breadcrumbs                                                                              */
+    /* ---------------------------------------------------------------------------------------- */
+
+    /// Whether the breadcrumbs row has a place: a text tab that owns the whole centre.
+    fn outline_crumbs_possible(&self) -> bool {
+        self.editor
+            .active_tab()
+            .is_some_and(|tab| !tab.is_diff() && !tab.is_placeholder())
+            && !self.editor.is_split()
+            && !self.designer_covers_editor()
+            && !self.dawn_chrome_hidden()
+            && !self.mode_covers_workbench()
+    }
+
+    /// Builds the pieces for the active document's crumbs when they changed, and shows or hides
+    /// the row. `eligible` is whether there is a document to show them for.
+    fn outline_sync_crumbs(&mut self, eligible: bool) {
+        let possible = eligible && self.outline_crumbs_possible();
+        if !possible {
+            self.outline_show_crumbs(false);
+            return;
+        }
+        let roots = self.nav_roots();
+        // The breadcrumbs are read from the tab, so its widget has to be back in it.
+        self.unmount_active_editor();
+        let crumbs = self
+            .editor
+            .active_breadcrumbs(&roots, &self.outline_state.crumb_outline);
+        let key = crumbs
+            .iter()
+            .map(|c| format!("{:?}:{}", c.kind, c.text))
+            .collect::<Vec<_>>()
+            .join("\u{1}");
+        if key != self.outline_state.crumbs.key || self.outline_state.crumbs.pieces.is_empty() {
+            self.outline_state.crumb_roots = roots;
+            self.outline_build_crumbs(&crumbs);
+            self.outline_state.crumbs.key = key;
+        }
+        self.outline_show_crumbs(true);
+    }
+
+    fn outline_build_crumbs(&mut self, crumbs: &[Crumb]) {
+        let old: Vec<WidgetId> = self
+            .outline_state
+            .crumbs
+            .pieces
+            .drain(..)
+            .map(|piece| piece.id)
+            .collect();
+        for id in old {
+            self.ui.remove(id);
+        }
+        if self.outline_state.crumbs.background.is_none() {
+            let background = self.ui.add(CrumbGround);
+            self.outline_state.crumbs.background = Some(background);
+        }
+        let font = self.ui.font.clone();
+        let px = self.theme.typography().body_px(&font) - 1.0;
+        let count = crumbs.len();
+        for (i, crumb) in crumbs.iter().enumerate() {
+            let last = i + 1 == count;
+            // the file's own crumb is semibold with its language badge in front, the others have
+            // their symbol's glyph
+            let active = crumb.kind == CrumbKind::File;
+            let glyph = if active {
+                Some(file_glyph(&crumb.text))
+            } else {
+                crumb.kind.icon().map(|name| Glyph::Codicon(name, None))
+            };
+            let piece = CrumbPiece::new(&crumb.text, glyph, active, px);
+            // 8 px of room each side of the words
+            let width = piece.width(&font);
+            let id = self.ui.add(piece);
+            let target = match crumb.kind {
+                CrumbKind::File => None,
+                _ => Some(crumb.target.clone()),
+            };
+            self.outline_state
+                .crumbs
+                .pieces
+                .push(Piece { id, target, width });
+            if !last {
+                // a passive Codicon chevron: a disabled `Button` paints no glyph at all
+                let sep = self.ui.add(CrumbSeparator);
+                self.outline_state.crumbs.pieces.push(Piece {
+                    id: sep,
+                    target: None,
+                    width: 20.0,
+                });
+            }
+        }
+        self.outline_state.crumbs.placed = None;
+    }
+
+    fn outline_show_crumbs(&mut self, shown: bool) {
+        if self.outline_state.crumbs.shown != shown {
+            let ids: Vec<WidgetId> = self
+                .outline_state
+                .crumbs
+                .pieces
+                .iter()
+                .map(|piece| piece.id)
+                .chain(self.outline_state.crumbs.background)
+                .collect();
+            self.outline_state.crumbs.shown = shown;
+            for id in ids {
+                self.ui.set_visible(id, shown);
+            }
+            self.outline_state.crumbs.placed = None;
+            self.layout_dirty = true;
+        }
+        let top = self.outline_editor_top(shown);
+        if (self.outline_state.crumbs.slot_margin - top).abs() > 0.01 {
+            self.outline_state.crumbs.slot_margin = top;
+            self.outline_set_slot_margin(top);
+        }
+    }
+
+    /// The room above the text: the breadcrumbs row when it shows and the time ribbon under it.
+    fn outline_editor_top(&self, crumbs: bool) -> f32 {
+        let crumbs = if crumbs { CRUMB_H } else { 0.0 };
+        crumbs + self.tools_ribbon_height() + self.guidance_bar_height()
+    }
+
+    /// The height of the breadcrumbs row, nothing while it is away.
+    pub(super) fn outline_crumbs_height(&self) -> f32 {
+        if self.outline_state.crumbs.shown {
+            CRUMB_H
+        } else {
+            0.0
+        }
+    }
+
+    /// Keeps the editor slot's top inset, even after `documents_mount` styled the slot again.
+    fn outline_keep_slot_margin(&mut self, top: f32) {
+        let current = self
+            .editor_slot
+            .and_then(|slot| {
+                self.read_center_ui(|ui| ui.style(slot).map(|s| s.margin.top))
+                    .flatten()
+            })
+            .unwrap_or(self.outline_state.crumbs.slot_margin);
+        if (current - top).abs() > 0.01 {
+            self.outline_state.crumbs.slot_margin = top;
+            self.outline_set_slot_margin(top);
+        }
+    }
+
+    /// The editor, its split pane and the diff viewer start under the rows above them.
+    fn outline_set_slot_margin(&mut self, top: f32) {
+        let slots = [
+            self.editor_slot,
+            self.documents_secondary_slot(),
+            self.documents_diff_slot(),
+        ];
+        if slots[0].is_none() {
+            return;
+        }
+        self.with_center_ui(|ui| {
+            for slot in slots.into_iter().flatten() {
+                if let Some(style) = ui.style_mut(slot) {
+                    style.margin = Insets::new(
+                        style.margin.left,
+                        top,
+                        style.margin.right,
+                        style.margin.bottom,
+                    );
+                }
+            }
+        });
+        self.layout_dirty = true;
+    }
+
+    /// Places the breadcrumbs row at the top of the centre body. Call from `fit_layout` with the
+    /// centre body rectangle.
+    pub(super) fn outline_layout_crumbs(&mut self, body: Rect) {
+        let shown = self.outline_state.crumbs.shown && !body.is_empty();
+        let top = if body.is_empty() {
+            0.0
+        } else {
+            self.outline_editor_top(shown)
+        };
+        self.outline_keep_slot_margin(top);
+        if !shown {
+            if let Some(background) = self.outline_state.crumbs.background {
+                self.ui.set_visible(background, false);
+            }
+            let ids: Vec<WidgetId> = self
+                .outline_state
+                .crumbs
+                .pieces
+                .iter()
+                .map(|p| p.id)
+                .collect();
+            for id in ids {
+                self.ui.set_visible(id, false);
+            }
+            self.outline_state.crumbs.placed = None;
+            return;
+        }
+        let key = (body, self.outline_state.crumbs.pieces.len());
+        if self.outline_state.crumbs.placed == Some(key) {
+            return;
+        }
+        self.outline_state.crumbs.placed = Some(key);
+        if let Some(background) = self.outline_state.crumbs.background {
+            self.ui.set_style(
+                background,
+                Style {
+                    anchor: Origin::TopLeft,
+                    pivot: Some(Origin::TopLeft),
+                    position: vec2(body.x, body.y),
+                    size: vec2(body.width, CRUMB_H),
+                    ..Style::default()
+                },
+            );
+        }
+        let pieces = self.outline_state.crumbs.pieces.clone();
+        let mut x = body.x + CRUMB_LEFT;
+        for Piece { id, width, .. } in pieces {
+            if x + width > body.right() {
+                self.ui.set_visible(id, false);
+                continue;
+            }
+            self.ui.set_visible(id, true);
+            self.ui.set_style(
+                id,
+                Style {
+                    anchor: Origin::TopLeft,
+                    pivot: Some(Origin::TopLeft),
+                    position: vec2(x, body.y + CRUMB_PAD_Y),
+                    size: vec2(width, CRUMB_H - CRUMB_PAD_Y * 2.0),
+                    ..Style::default()
+                },
+            );
+            self.ui.set_z(id, 2);
+            x += width;
+        }
+        if let Some(background) = self.outline_state.crumbs.background {
+            self.ui.set_z(background, 1);
+        }
+    }
+
+    /// The centre body rectangle `fit_layout` lays the welcome page and the breadcrumbs out in.
+    pub(super) fn outline_center_body(&self) -> Rect {
+        self.workbench_host
+            .and_then(|id| self.ui.get::<DockWorkbenchHost>(id))
+            .map(|wb| wb.center_rects().1)
+            .unwrap_or(Rect::ZERO)
+    }
+}

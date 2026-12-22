@@ -1,0 +1,13 @@
+Provenance for D:\Dev\rust\hex\assets\icons\
+
+App icon binaries copied verbatim from D:\Dev\bogdan\repos\bogzxo\horizon\hex\Hex.Shell\Assets\:
+- hex_icon.png / hex_icon.ico         (stable release icon)
+- hex_icon_dev.png / hex_icon_dev.ico (nightly/dev build icon)
+- hex_icon_gray.png / hex_icon_gray.ico (debug build icon)
+
+Vector icon layers copied verbatim from D:\Dev\bogdan\repos\bogzxo\horizon\hex\Assets\macos\Hex.icon\Assets\:
+- Monogram.svg
+- Sweep.svg
+
+Workbench glyphs use the embedded Codicon icon font via horizon_graphics::Font::icons()
+and horizon_ui::display::codicon_char().

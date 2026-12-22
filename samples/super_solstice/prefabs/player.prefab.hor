@@ -1,0 +1,44 @@
+prefab
+entity Player {
+  at: (0, 0)
+  size: (24, 28)
+  tag: player
+  layer: actors
+  Sprite2D sprite {
+    asset_path: "assets/sprites/hero_idle.png"
+    normal_path: "assets/sprites/hero_idle_n.png"
+    orm_path: "assets/sprites/hero_idle_orm.png"
+  }
+  CharacterBody2D body {
+    gravity_scale: 1.0
+  }
+  Collider2D feet {
+    size: (18, 26)
+    offset: (0, -1)
+  }
+  Hurtbox2D body_hurt {
+    size: (16, 20)
+    offset: (0, 2)
+  }
+  Hitbox2D stomp_feet {
+    size: (16, 6)
+    offset: (0, -13)
+  }
+  PlatformerStats stats {
+    coins: 0
+    score: 0
+    lives: 3
+    fire_power: false
+  }
+  MarioController controller {
+    walk_speed: 145
+    run_speed: 230
+    jump_velocity: 420
+  }
+  entity Muzzle {
+    at: (14, 10)
+  }
+  entity GroundProbe {
+    at: (0, -14)
+  }
+}

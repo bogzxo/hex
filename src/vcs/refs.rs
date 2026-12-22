@@ -1,0 +1,104 @@
+//! A cheap look at where a repository's refs are, to notice a commit, checkout, pull or stash that
+//! something other than Hex made. It reads a few small files and never starts git.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+/// What the files behind HEAD, the branch it is on, the packed refs and the stash looked like. Two
+/// equal stamps mean that no commit, checkout, pull or stash happened in between.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct RefsStamp {
+    head: String,
+    files: [Option<(SystemTime, u64)>; 7],
+}
+
+impl RefsStamp {
+    /// Reads the stamp of the repository whose work tree is `root`. A folder that is not a
+    /// repository gives the empty stamp.
+    pub(super) fn read(root: &Path) -> Self {
+        let Some(git) = git_folder(root) else {
+            return Self::default();
+        };
+        // A linked work tree has its own HEAD, and shares the branches and the stash.
+        let common = fs::read_to_string(git.join("commondir"))
+            .map_or_else(|_| git.clone(), |shared| git.join(shared.trim()));
+        let head = fs::read_to_string(git.join("HEAD")).unwrap_or_default();
+        let branch = head
+            .strip_prefix("ref:")
+            .map(|name| common.join(name.trim()));
+        let mark = |path: &Path| {
+            let meta = fs::metadata(path).ok()?;
+            Some((meta.modified().ok()?, meta.len()))
+        };
+        Self {
+            files: [
+                mark(&git.join("logs/HEAD")),
+                branch.as_deref().and_then(mark),
+                mark(&common.join("packed-refs")),
+                mark(&common.join("refs/stash")),
+                mark(&common.join("logs/refs/stash")),
+                mark(&git.join("FETCH_HEAD")),
+                mark(&common.join("reftable/tables.list")),
+            ],
+            head,
+        }
+    }
+}
+
+/// The git folder of a work tree: `.git`, or the folder a `.git` file points to (a linked work tree
+/// or a submodule).
+fn git_folder(root: &Path) -> Option<PathBuf> {
+    let git = root.join(".git");
+    if git.is_dir() {
+        return Some(git);
+    }
+    let text = fs::read_to_string(&git).ok()?;
+    Some(root.join(text.strip_prefix("gitdir:")?.trim()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stamp_changes_with_commits_checkouts_and_stashes_only() {
+        let root = std::env::temp_dir().join(format!("hex-refs-stamp-{}", std::process::id()));
+        let git = root.join(".git");
+        fs::create_dir_all(git.join("refs/heads")).unwrap();
+        fs::create_dir_all(git.join("logs")).unwrap();
+        fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(git.join("refs/heads/main"), "a").unwrap();
+        let start = RefsStamp::read(&root);
+        assert_ne!(start, RefsStamp::default());
+
+        fs::write(git.join("index"), "staged").unwrap();
+        assert_eq!(RefsStamp::read(&root), start, "staging moves no ref");
+
+        fs::write(git.join("refs/heads/main"), "bb").unwrap();
+        let committed = RefsStamp::read(&root);
+        assert_ne!(committed, start);
+
+        fs::write(git.join("refs/stash"), "s").unwrap();
+        let stashed = RefsStamp::read(&root);
+        assert_ne!(stashed, committed);
+
+        fs::write(git.join("HEAD"), "ref: refs/heads/other\n").unwrap();
+        assert_ne!(RefsStamp::read(&root), stashed);
+
+        // A linked work tree: its `.git` is a file, and the branches are in the shared folder.
+        let tree = root.join("tree");
+        let own = git.join("worktrees/tree");
+        fs::create_dir_all(&own).unwrap();
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join(".git"), "gitdir: ../.git/worktrees/tree\n").unwrap();
+        fs::write(own.join("commondir"), "../..\n").unwrap();
+        fs::write(own.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let linked = RefsStamp::read(&tree);
+        fs::write(git.join("refs/heads/main"), "ccc").unwrap();
+        assert_ne!(RefsStamp::read(&tree), linked);
+
+        assert_eq!(RefsStamp::read(&root.join("nothing")), RefsStamp::default());
+        fs::remove_dir_all(&root).unwrap();
+    }
+}

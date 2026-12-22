@@ -1,0 +1,566 @@
+//! Explicit user settings persistence (`settings.hor` + legacy `hex_settings.hor`).
+//!
+//! Port of `HexSettings.Persistence.cs` and the migration I/O side of `HexSettings.Appearance.cs`.
+//! All filesystem access goes strictly through caller-supplied paths and [`SettingsStorage`].
+//! Constructing [`HexSettings::default`] performs no I/O.
+
+use super::model::*;
+use super::table::{is_known, is_usual, usual_values};
+use horizon_hidl::Value;
+use horizon_ui::settings::{OnMalformed, SettingsReadError, SettingsSections, SettingsStorage};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+};
+use thiserror::Error;
+
+/// Errors returned by explicit settings load/save operations.
+#[derive(Debug, Error)]
+pub enum SettingsError {
+    #[error("settings parse error: {0}")]
+    Read(#[from] SettingsReadError),
+    #[error("settings I/O error: {0}")]
+    Io(#[from] io::Error),
+    #[error("could not keep the settings for next time: {0}")]
+    Write(String),
+    #[error("could not keep the folder's settings: {0}")]
+    WorkspaceWrite(String),
+    #[error("{0}")]
+    CredentialStore(#[from] CredentialError),
+}
+
+/// Result returned after saving settings with an explicit [`CredentialStore`].
+#[derive(Debug, Clone)]
+pub struct SaveReport {
+    pub text: String,
+    /// Present when an unprotected API key was omitted because the credential store was unavailable.
+    pub credential_warning: Option<CredentialError>,
+}
+
+/// Summary returned after loading user settings from storage.
+#[derive(Debug, Clone)]
+pub struct LoadReport {
+    pub settings: HexSettings,
+    pub used_legacy: bool,
+    pub migrated_appearance: bool,
+    pub pinned_appearance: bool,
+    pub load_error: Option<String>,
+}
+
+/// Reads just `no_ai` and built-in module enable flags from raw `settings.hor` text
+/// before module initialization.
+pub fn prepare_modules_from_text(
+    text: &str,
+) -> Result<(bool, Vec<(&'static str, bool)>), SettingsReadError> {
+    let sections = SettingsSections::read_text(text)?;
+    let editor = SettingsSections::section(&sections, SettingsSections::EDITOR);
+    let editor_map: BTreeMap<String, Value> = editor.into_iter().collect();
+    let no_ai = matches!(editor_map.get("no_ai"), Some(Value::Bool(true)));
+    let modules = BUILT_IN_MODULES
+        .iter()
+        .map(|&(id, key, default_enabled)| {
+            let enabled = match editor_map.get(key) {
+                Some(Value::Bool(b)) => *b,
+                _ => default_enabled,
+            };
+            (id, enabled)
+        })
+        .collect();
+    Ok((no_ai, modules))
+}
+
+/// Reads only the `macos_system_momentum` flag from raw `settings.hor` text, defaulting to `true`.
+pub fn prepare_macos_system_momentum(text: &str) -> bool {
+    let Ok(sections) = SettingsSections::read_text(text) else {
+        return true;
+    };
+    let editor = SettingsSections::section(&sections, SettingsSections::EDITOR);
+    editor
+        .iter()
+        .find(|(k, _)| k == "macos_system_momentum")
+        .and_then(|(_, v)| v.as_bool())
+        .unwrap_or(true)
+}
+
+/// Loads user settings from `path`, falling back to `legacy_path` (`hex_settings.hor`) if present
+/// and `path` has no `editor` section yet. Never touches any path not passed in.
+pub fn load_with_legacy(
+    storage: &dyn SettingsStorage,
+    path: &Path,
+    legacy_path: Option<&Path>,
+    pin_appearance: bool,
+    follows_system_by_default: bool,
+) -> LoadReport {
+    let mut settings = HexSettings::with_system_theme_default(follows_system_by_default);
+    settings.file_path = Some(path.to_path_buf());
+
+    let all = match SettingsSections::try_read(storage, path) {
+        Ok(props) => props,
+        Err(err) => {
+            let message = err.to_string();
+            settings.load_error = Some(message.clone());
+            return LoadReport {
+                settings,
+                used_legacy: false,
+                migrated_appearance: false,
+                pinned_appearance: false,
+                load_error: Some(message),
+            };
+        }
+    };
+
+    let has_modern_editor = all
+        .as_ref()
+        .is_some_and(|props| props.iter().any(|(k, _)| k == SettingsSections::EDITOR));
+
+    let mut used_legacy = false;
+    let editor_props = if has_modern_editor {
+        all.as_ref()
+            .map(|props| SettingsSections::section(props, SettingsSections::EDITOR))
+    } else if let Some(old) = legacy_path
+        && storage.exists(old)
+    {
+        match storage.read(old) {
+            Ok(old_text) => match SettingsSections::read_text(&old_text) {
+                Ok(props) => {
+                    used_legacy = true;
+                    Some(props)
+                }
+                Err(err) => {
+                    let message = err.to_string();
+                    settings.load_error = Some(message.clone());
+                    return LoadReport {
+                        settings,
+                        used_legacy: true,
+                        migrated_appearance: false,
+                        pinned_appearance: false,
+                        load_error: Some(message),
+                    };
+                }
+            },
+            Err(err) => {
+                let message = err.to_string();
+                settings.load_error = Some(message.clone());
+                return LoadReport {
+                    settings,
+                    used_legacy: true,
+                    migrated_appearance: false,
+                    pinned_appearance: false,
+                    load_error: Some(message),
+                };
+            }
+        }
+    } else {
+        None
+    };
+
+    if editor_props.is_none() && all.is_none() {
+        let mut pinned_appearance = false;
+        if pin_appearance
+            && follows_system_by_default
+            && !storage.exists(path)
+            && legacy_path.is_none_or(|old| !storage.exists(old))
+            && write_appearance_marker(storage, path).is_ok()
+        {
+            pinned_appearance = true;
+        }
+        return LoadReport {
+            settings,
+            used_legacy: false,
+            migrated_appearance: false,
+            pinned_appearance,
+            load_error: None,
+        };
+    }
+
+    let mut editor_map: BTreeMap<String, Value> =
+        editor_props.unwrap_or_default().into_iter().collect();
+    let mut terminal_map: BTreeMap<String, Value> = all
+        .as_ref()
+        .map(|props| SettingsSections::section(props, SettingsSections::TERMINAL))
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+
+    let original_path: Option<&Path> = if storage.exists(path) {
+        Some(path)
+    } else {
+        legacy_path.filter(|old| storage.exists(old))
+    };
+    let marker_path = appearance_marker_path(path);
+    let already_current = matches!(
+        editor_map.get(APPEARANCE_VERSION_KEY),
+        Some(Value::Number(v)) if *v >= f64::from(APPEARANCE_VERSION)
+    );
+
+    let mut migrated_appearance = false;
+    let mut pinned_appearance = false;
+
+    if already_current {
+        settings.appearance_version = Some(APPEARANCE_VERSION);
+    } else {
+        let pin =
+            (pin_appearance || used_legacy || appearance_migration::has_legacy_values(&editor_map))
+                && theme_follow_needs_pin(
+                    follows_system_by_default,
+                    original_path.is_some(),
+                    storage.exists(&marker_path),
+                );
+        let terminal_before = terminal_map.get("theme").cloned();
+        migrated_appearance = appearance_migration::migrate(
+            &mut editor_map,
+            &mut terminal_map,
+            follows_system_by_default,
+            pin,
+        );
+        if matches!(
+            editor_map.get(APPEARANCE_VERSION_KEY),
+            Some(Value::Number(v)) if *v >= f64::from(APPEARANCE_VERSION)
+        ) {
+            settings.appearance_version = Some(APPEARANCE_VERSION);
+        }
+        if migrated_appearance
+            && let Some(orig) = original_path
+            && !(storage.exists(path) && all.is_none())
+        {
+            let _ = backup_appearance(storage, path, orig);
+            let editor_entries: Vec<(String, Value, Option<String>)> = editor_map
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone(), None))
+                .collect();
+            let mut sections: Vec<(&str, Vec<(String, Value, Option<String>)>)> =
+                vec![(SettingsSections::EDITOR, editor_entries)];
+            if terminal_before != terminal_map.get("theme").cloned() {
+                let term_entries: Vec<(String, Value, Option<String>)> = terminal_map
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone(), None))
+                    .collect();
+                sections.push((SettingsSections::TERMINAL, term_entries));
+            }
+            if let Ok(text) = SettingsSections::try_write_with(
+                storage,
+                Some(path),
+                &sections,
+                &|_, _| None,
+                OnMalformed::Refuse,
+            ) {
+                let _ = storage.write(path, &text);
+            }
+            if pin && write_appearance_marker(storage, path).is_ok() {
+                pinned_appearance = true;
+            }
+        }
+    }
+
+    // Extension settings live in the `extensions` section; migrate legacy `extension_settings` if present.
+    let ext_props = if has_modern_editor {
+        all.as_ref()
+            .map(|props| SettingsSections::section(props, SettingsSections::EXTENSIONS))
+    } else if let Some(Value::Object(legacy_exts)) = editor_map.get("extension_settings") {
+        Some(legacy_exts.clone())
+    } else {
+        None
+    };
+
+    if let Some(exts) = ext_props {
+        for (ext_id, val) in exts {
+            let Value::Object(props) = val else {
+                continue;
+            };
+            let inner: BTreeMap<String, Value> = props.into_iter().collect();
+            settings.extension_settings.insert(ext_id, inner);
+        }
+    }
+
+    // The terminal's section: read into Horizon's own store, every key kept for the next save.
+    settings.terminal_file = terminal_map
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    settings.terminal.read(&settings.terminal_file);
+
+    settings.user_values = editor_map.clone();
+    settings.apply_map(&editor_map);
+    settings.migrate_local_ai();
+
+    LoadReport {
+        settings,
+        used_legacy,
+        migrated_appearance,
+        pinned_appearance,
+        load_error: None,
+    }
+}
+
+/// Convenience loader for a single `settings.hor` path with no legacy fallback.
+pub fn load_from(storage: &dyn SettingsStorage, path: &Path) -> LoadReport {
+    load_with_legacy(storage, path, None, false, false)
+}
+
+/// Builds the `editor` and `extensions` sections ready to write via [`SettingsSections`].
+///
+/// Matches C# `SectionsForWrite` with strict secret protection:
+/// - Writes only values that differ from defaults (except `theme_mode` if present in `user_values`).
+/// - Never leaks workspace overrides into the user file.
+/// - Never writes `language_overrides` to the user file.
+/// - Preserves unknown keys from `user_values` verbatim for forward compatibility.
+/// - Preserves existing `protected:...` API key records untouched.
+/// - Never writes unprotected API keys as plaintext; omits them when no [`CredentialStore`] is available.
+pub fn sections_for_write(
+    settings: &HexSettings,
+) -> (
+    Vec<(String, Value, Option<String>)>,
+    Vec<(String, Value, Option<String>)>,
+) {
+    let (editor, ext, _) = sections_for_write_with_store(settings, &UnavailableCredentialStore);
+    (editor, ext)
+}
+
+/// Same as [`sections_for_write`], using `store` to protect any new API key.
+/// Never writes plaintext secrets and preserves existing `protected:...` records untouched.
+pub fn sections_for_write_with_store(
+    settings: &HexSettings,
+    store: &dyn CredentialStore,
+) -> (
+    Vec<(String, Value, Option<String>)>,
+    Vec<(String, Value, Option<String>)>,
+    Option<CredentialError>,
+) {
+    let mut editor_entries: Vec<(String, Value, Option<String>)> = Vec::new();
+    let mut credential_warning: Option<CredentialError> = None;
+    if let Some(version) = settings.appearance_version {
+        editor_entries.push((
+            APPEARANCE_VERSION_KEY.to_string(),
+            Value::Number(f64::from(version)),
+            None,
+        ));
+    }
+
+    for (key, current) in settings.editor_values() {
+        if key == LANGUAGE_OVERRIDES {
+            continue;
+        }
+        if key == PREDICTION_API_KEY {
+            match settings.api_key_for_disk(store) {
+                Ok(Some(protected)) => {
+                    editor_entries.push((key, Value::String(protected), None));
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    // Preserve any previously saved protected record verbatim; never write plaintext.
+                    if let Some(Value::String(existing)) =
+                        settings.user_values.get(PREDICTION_API_KEY)
+                        && existing.starts_with(PROTECTED_PREFIX)
+                    {
+                        editor_entries.push((key, Value::String(existing.clone()), None));
+                    }
+                    credential_warning = Some(err);
+                }
+            }
+            continue;
+        }
+        let own = if settings.workspace_values.contains_key(&key) {
+            settings.user_values.get(&key).cloned()
+        } else {
+            Some(current)
+        };
+        if let Some(value) = own
+            && (!is_usual(&key, &value)
+                || (key == "theme_mode" && settings.user_values.contains_key(&key)))
+        {
+            editor_entries.push((key, value, None));
+        }
+    }
+
+    // Preserve unknown keys from the loaded file so newer settings or typos survive saves.
+    for (key, value) in &settings.user_values {
+        if !is_known(key) {
+            editor_entries.push((key.clone(), value.clone(), None));
+        }
+    }
+
+    // Build extensions section sorted case-insensitively.
+    let mut ext_ids: Vec<&String> = settings
+        .extension_settings
+        .iter()
+        .filter(|(_, map)| !map.is_empty())
+        .map(|(id, _)| id)
+        .collect();
+    ext_ids.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+
+    let mut ext_entries: Vec<(String, Value, Option<String>)> = Vec::new();
+    for id in ext_ids {
+        let mut inner: Vec<(String, Value)> = settings.extension_settings[id]
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        inner.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+        ext_entries.push((id.clone(), Value::Object(inner), None));
+    }
+
+    (editor_entries, ext_entries, credential_warning)
+}
+
+/// Saves `settings` to `path` using [`OnMalformed::Refuse`] and [`UnavailableCredentialStore`].
+/// Preserves existing `protected:...` records untouched and fails with
+/// [`SettingsError::CredentialStore`] if an unprotected plaintext API key was present
+/// (after writing all other non-secret settings safely with no plaintext key).
+pub fn save_to(
+    storage: &dyn SettingsStorage,
+    path: &Path,
+    settings: &HexSettings,
+) -> Result<String, SettingsError> {
+    save_to_with_policy(storage, path, settings, OnMalformed::Refuse)
+}
+
+/// Saves `settings` to `path` with the specified malformed-file handling policy.
+pub fn save_to_with_policy(
+    storage: &dyn SettingsStorage,
+    path: &Path,
+    settings: &HexSettings,
+    on_malformed: OnMalformed,
+) -> Result<String, SettingsError> {
+    let report = save_to_with_store(
+        storage,
+        path,
+        settings,
+        on_malformed,
+        &UnavailableCredentialStore,
+    )?;
+    if let Some(err) = report.credential_warning {
+        return Err(SettingsError::CredentialStore(err));
+    }
+    Ok(report.text)
+}
+
+/// Saves `settings` using an explicit platform [`CredentialStore`].
+/// Returns [`SaveReport::credential_warning`] when an unprotected key was omitted because
+/// the credential store was unavailable (non-secret settings are still safely persisted).
+pub fn save_to_with_store(
+    storage: &dyn SettingsStorage,
+    path: &Path,
+    settings: &HexSettings,
+    on_malformed: OnMalformed,
+    store: &dyn CredentialStore,
+) -> Result<SaveReport, SettingsError> {
+    let (editor_entries, ext_entries, credential_warning) =
+        sections_for_write_with_store(settings, store);
+    let mut sections = vec![
+        (SettingsSections::EDITOR, editor_entries),
+        (SettingsSections::EXTENSIONS, ext_entries),
+    ];
+    if let Some(entries) = super::terminal::terminal_entries_for_write(settings) {
+        sections.push((SettingsSections::TERMINAL, entries));
+    }
+    let text = SettingsSections::try_write_with(
+        storage,
+        Some(path),
+        &sections,
+        &|_, _| None,
+        on_malformed,
+    )
+    .map_err(|e| SettingsError::Write(e.to_string()))?;
+    storage
+        .write(path, &text)
+        .map_err(|e| SettingsError::Write(e.to_string()))?;
+    Ok(SaveReport {
+        text,
+        credential_warning,
+    })
+}
+
+pub fn appearance_marker_path(settings_path: &Path) -> PathBuf {
+    let mut name = settings_path.as_os_str().to_os_string();
+    name.push(APPEARANCE_MARKER_SUFFIX);
+    PathBuf::from(name)
+}
+
+pub fn appearance_backup_path(settings_path: &Path) -> PathBuf {
+    let mut name = settings_path.as_os_str().to_os_string();
+    name.push(APPEARANCE_BACKUP_SUFFIX);
+    PathBuf::from(name)
+}
+
+pub fn backup_appearance(
+    storage: &dyn SettingsStorage,
+    settings_path: &Path,
+    original_path: &Path,
+) -> io::Result<()> {
+    let backup = appearance_backup_path(settings_path);
+    if !storage.exists(&backup) && storage.exists(original_path) {
+        let text = storage.read(original_path)?;
+        storage.write(&backup, &text)?;
+    }
+    Ok(())
+}
+
+pub fn write_appearance_marker(
+    storage: &dyn SettingsStorage,
+    settings_path: &Path,
+) -> io::Result<()> {
+    let marker = appearance_marker_path(settings_path);
+    if !storage.exists(&marker) {
+        storage.write(&marker, "decided\n")?;
+    }
+    Ok(())
+}
+
+impl HexSettings {
+    /// Explicit load from `path` using caller-supplied storage.
+    pub fn load_from(storage: &dyn SettingsStorage, path: &Path) -> LoadReport {
+        load_from(storage, path)
+    }
+
+    /// Explicit load from `path` with optional legacy `hex_settings.hor` fallback.
+    pub fn load_with_legacy(
+        storage: &dyn SettingsStorage,
+        path: &Path,
+        legacy_path: Option<&Path>,
+        pin_appearance: bool,
+        follows_system_by_default: bool,
+    ) -> LoadReport {
+        load_with_legacy(
+            storage,
+            path,
+            legacy_path,
+            pin_appearance,
+            follows_system_by_default,
+        )
+    }
+
+    /// Explicit save to `path` (or [`Self::file_path`] if `path` is `None`).
+    pub fn save_to(
+        &self,
+        storage: &dyn SettingsStorage,
+        path: Option<&Path>,
+    ) -> Result<Option<String>, SettingsError> {
+        let Some(target) = path.or(self.file_path.as_deref()) else {
+            return Ok(None);
+        };
+        save_to(storage, target, self).map(Some)
+    }
+
+    /// Explicit save with malformed-file policy.
+    pub fn save_with_policy(
+        &self,
+        storage: &dyn SettingsStorage,
+        path: Option<&Path>,
+        on_malformed: OnMalformed,
+    ) -> Result<Option<String>, SettingsError> {
+        let Some(target) = path.or(self.file_path.as_deref()) else {
+            return Ok(None);
+        };
+        save_to_with_policy(storage, target, self, on_malformed).map(Some)
+    }
+
+    /// Compares a setting value against its canonical default value.
+    pub fn is_default_value(key: &str, value: &Value) -> bool {
+        is_usual(key, value)
+    }
+
+    /// Returns the default value of a setting key, if it exists in the table.
+    pub fn default_value(key: &str) -> Option<Value> {
+        usual_values().get(key).cloned()
+    }
+}

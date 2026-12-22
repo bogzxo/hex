@@ -1,0 +1,551 @@
+//! What the workspace does with the running game: the places the game gives entities, the paths
+//! they take, the timeline that rewinds it, the eject camera, and the jump from an entity to the
+//! script line that moves it.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fmt::Write;
+use std::path::PathBuf;
+
+use glam::{Affine2, Vec2};
+use horizon_core::Rect;
+use horizon_ui::{Action, EventCtx, LineHeat, Paint};
+use serde_json::Value;
+
+use super::document::{Document, field_value, unquote};
+use super::runtime::History;
+use super::trails::{ARC, Pose, Trails, Tunables};
+use super::{Drag, EngineWorkspaceView, Hit, Region, label, prefabs};
+
+/// How far a place may be from where the document has an entity for the two to be taken as one.
+const FARTHEST_MATCH: f32 = 256.0;
+
+/// A pose as the bridge writes a `transform2D`.
+struct LivePose {
+    position: Vec2,
+    rotation: f32,
+    scale: Vec2,
+    size: Vec2,
+}
+
+impl LivePose {
+    fn read(value: &Value) -> Option<Self> {
+        let number = |value: &Value| value.as_f64().map(|n| n as f32).filter(|n| n.is_finite());
+        let pair = |key: &str| Some(Vec2::new(number(&value[key][0])?, number(&value[key][1])?));
+        Some(Self {
+            position: pair("position")?,
+            rotation: number(&value["rotation"]).unwrap_or(0.0),
+            scale: pair("scale").unwrap_or(Vec2::ONE),
+            size: pair("size").unwrap_or(Vec2::ZERO),
+        })
+    }
+}
+
+/// Where the running game has the entities of the document.
+#[derive(Default)]
+pub(super) struct LivePoses {
+    /// The entity each id of the game stands for, or none that could be told.
+    ids: HashMap<u64, Option<usize>>,
+    /// The text the ids were told against.
+    revision: u64,
+    /// The local transforms of the entities that differ from the document.
+    pub local: HashMap<usize, Affine2>,
+}
+
+impl LivePoses {
+    pub fn clear(&mut self) {
+        self.ids.clear();
+        self.local.clear();
+    }
+
+    /// Takes a list of runtime changes.
+    ///
+    /// The bridge names an entity by an id of its own and, for one that only moved, sends nothing
+    /// but the new transform. The first time an id is seen it is matched to the entity of the
+    /// same name, or else the one of the same shape that is nearest to where it is.
+    fn apply(&mut self, changes: &Value, doc: &Document) {
+        if self.revision != doc.revision() {
+            self.revision = doc.revision();
+            self.ids.clear();
+        }
+        self.local.clear();
+        let Some(list) = changes.as_array() else {
+            return;
+        };
+        for change in list {
+            let Some(id) = change["entityId"].as_u64() else {
+                continue;
+            };
+            if change["kind"] == "destroyed" {
+                self.ids.remove(&id);
+                continue;
+            }
+            let properties = &change["properties"];
+            let Some(pose) = LivePose::read(&properties["transform2D"]) else {
+                continue;
+            };
+            let entity = match self.ids.get(&id) {
+                Some(entity) => *entity,
+                None => {
+                    let entity = self.identify(doc, id, properties["name"].as_str(), &pose);
+                    self.ids.insert(id, entity);
+                    entity
+                }
+            };
+            if let Some(entity) = entity.filter(|&entity| entity < doc.entities.len()) {
+                self.local.insert(
+                    entity,
+                    Affine2::from_scale_angle_translation(pose.scale, pose.rotation, pose.position),
+                );
+            }
+        }
+    }
+
+    fn identify(
+        &self,
+        doc: &Document,
+        id: u64,
+        name: Option<&str>,
+        pose: &LivePose,
+    ) -> Option<usize> {
+        let free = |entity: usize| !self.ids.values().any(|taken| *taken == Some(entity));
+        if let Some(name) = name
+            && let Some(found) = (0..doc.entities.len())
+                .find(|&entity| doc.entities[entity].name == name && free(entity))
+        {
+            return Some(found);
+        }
+        // A scene spawns its entities in the order of the document.
+        let index = (id & 0xFFFF_FFFF) as f32;
+        (0..doc.entities.len())
+            .filter(|&entity| free(entity))
+            .map(|entity| {
+                let transform = doc.entities[entity].transform(&doc.source);
+                let mut distance = transform.position.distance(pose.position)
+                    + 0.5 * (entity as f32 - index).abs();
+                if transform.size.distance(pose.size) > 0.5 {
+                    distance += 64.0;
+                }
+                if transform.scale.distance(pose.scale) > 0.01 {
+                    distance += 64.0;
+                }
+                (entity, distance)
+            })
+            .filter(|(_, distance)| *distance < FARTHEST_MATCH)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(entity, _)| entity)
+    }
+}
+
+/// What is kept of a Play session.
+#[derive(Default)]
+pub(super) struct PlayState {
+    pub live: LivePoses,
+    pub trails: Trails,
+    pub history: Option<History>,
+    /// The ticks counted here for a game that keeps no history.
+    samples: u32,
+    /// The script lines that ran, by the path the game knows each script by.
+    pub heat: Vec<(String, LineHeat)>,
+    /// A tick to ask the game for, once.
+    pub rewind: Option<u64>,
+    /// The predicted arc as it was when the drag of a movement number began.
+    pub arc_before: Option<[Vec2; ARC]>,
+    /// The movement numbers of the last prefab looked at, by the reference to it.
+    base_tunables: RefCell<Option<(String, Tunables)>>,
+    /// The readout of the timeline, written again when the tick changes.
+    tick_text: String,
+}
+
+impl PlayState {
+    /// A game is starting.
+    pub fn begin(&mut self) {
+        self.live.clear();
+        self.trails.begin_run();
+        self.history = None;
+        self.samples = 0;
+        self.rewind = None;
+        self.heat.clear();
+    }
+
+    /// The game is gone. Its paths stay, to be compared with the next.
+    pub fn end(&mut self) {
+        self.live.clear();
+        self.history = None;
+        self.rewind = None;
+        self.heat.clear();
+    }
+
+    /// Forgets what was read of prefabs.
+    pub fn forget(&mut self) {
+        *self.base_tunables.get_mut() = None;
+    }
+
+    pub fn set_history(&mut self, history: History) {
+        self.history = Some(history);
+        self.tick_text.clear();
+        let _ = write!(self.tick_text, "tick {} / {}", history.tick, history.newest);
+    }
+}
+
+/// Where an entity is in the world, taking the game's place over the document's.
+pub(super) fn world_of(doc: &Document, id: usize, live: &HashMap<usize, Affine2>) -> Affine2 {
+    let mut world = Affine2::IDENTITY;
+    let mut current = Some(id);
+    while let Some(index) = current {
+        let node = &doc.entities[index];
+        let local = live
+            .get(&index)
+            .copied()
+            .unwrap_or_else(|| node.transform(&doc.source).affine());
+        world = local * world;
+        current = node.parent;
+    }
+    world
+}
+
+/// The entity a game is played with, by its name or tag.
+fn player(doc: &Document) -> Option<usize> {
+    doc.entities.iter().position(|node| {
+        ["player", "hero"].iter().any(|name| {
+            node.name.len() >= name.len()
+                && node.name.as_bytes()[..name.len()].eq_ignore_ascii_case(name.as_bytes())
+        }) || field_value(&node.fields, &doc.source, &["tag"])
+            .is_some_and(|tag| unquote(tag).eq_ignore_ascii_case("player"))
+    })
+}
+
+/// How surely a line of script moves an entity: 2 for its place, 1 for its velocity.
+fn moves(line: &str) -> u8 {
+    let code = line.split("//").next().unwrap_or_default();
+    let assigns = |name: &str| {
+        code.match_indices(name).any(|(at, _)| {
+            let rest = code[at + name.len()..].trim_start();
+            let rest = rest
+                .strip_prefix(".x")
+                .or_else(|| rest.strip_prefix(".y"))
+                .unwrap_or(rest)
+                .trim_start();
+            ["+=", "-=", "*="].iter().any(|op| rest.starts_with(op))
+                || rest.starts_with('=') && !rest.starts_with("==")
+        })
+    };
+    let calls = |names: &[&str]| names.iter().any(|name| code.contains(name));
+    if assigns("position")
+        || calls(&[
+            "translate(",
+            "move_and_slide(",
+            "move_and_collide(",
+            "set_position(",
+        ])
+    {
+        2
+    } else {
+        u8::from(assigns("velocity") || calls(&["set_velocity(", "apply_impulse("]))
+    }
+}
+
+/// The line, counted from 0, and column of the statement that moves an entity, within the block
+/// that starts on `header`. A line that ran is preferred over one that did not.
+fn movement_line(
+    source: &str,
+    header: usize,
+    ran: impl Fn(usize) -> bool,
+) -> Option<(usize, usize)> {
+    let mut depth = 0_i32;
+    let mut opened = false;
+    let mut best: Option<((u8, bool), usize, usize)> = None;
+    for (index, line) in source.lines().enumerate().skip(header) {
+        let rank = moves(line);
+        if rank > 0 {
+            let score = (rank, ran(index));
+            if best.is_none_or(|(held, _, _)| score > held) {
+                let column = line.chars().take_while(|c| c.is_whitespace()).count();
+                best = Some((score, index, column));
+            }
+        }
+        for c in line.split("//").next().unwrap_or_default().chars() {
+            match c {
+                '{' => {
+                    depth += 1;
+                    opened = true;
+                }
+                '}' => depth -= 1,
+                _ => {}
+            }
+        }
+        if opened && depth <= 0 {
+            break;
+        }
+    }
+    best.map(|(_, line, column)| (line, column))
+}
+
+impl EngineWorkspaceView {
+    /// The transforms to show in place of the document's, while a game runs.
+    pub(super) fn live_transforms(&self) -> Option<&HashMap<usize, Affine2>> {
+        (self.running && !self.play.live.local.is_empty()).then_some(&self.play.live.local)
+    }
+
+    /// The camera the game is to draw with while Hex's view looks around on its own: the middle
+    /// of the view in the world, and its zoom.
+    pub(crate) fn editor_camera(&self) -> Option<([f32; 2], f32)> {
+        let view = self.view_area.get();
+        (self.eject && self.running && view.width > 1.0).then(|| {
+            let center = self.viewport.to_world(view, view.center());
+            (center.to_array(), self.viewport.zoom)
+        })
+    }
+
+    /// Takes the live entities and the tick from the game.
+    pub(super) fn take_changes(&mut self, changes: &Value) {
+        let Some(doc) = &self.document else {
+            return;
+        };
+        self.play.live.apply(changes, doc);
+        if self.paused {
+            return;
+        }
+        // The selection is followed once it moves, so that a click on the scenery keeps the path.
+        let followed = self
+            .selected
+            .filter(|id| self.play.live.local.contains_key(id))
+            .or_else(|| {
+                let name = self.play.trails.entity();
+                doc.entities.iter().position(|node| node.name == name)
+            })
+            .or_else(|| player(doc))
+            .or(self.selected)
+            .filter(|&id| id < doc.entities.len());
+        let Some(id) = followed else {
+            return;
+        };
+        self.play.trails.follow(&doc.entities[id].name);
+        self.play.samples += 1;
+        let tick = self.play.history.map_or(self.play.samples, |history| {
+            u32::try_from(history.tick).unwrap_or(u32::MAX)
+        });
+        let (_, rotation, position) =
+            world_of(doc, id, &self.play.live.local).to_scale_angle_translation();
+        self.play.trails.live.push(Pose {
+            tick,
+            position,
+            rotation,
+        });
+    }
+
+    /// The entity whose paths are on show.
+    pub(super) fn followed(&self) -> Option<usize> {
+        let name = self.play.trails.entity();
+        self.document
+            .as_ref()?
+            .entities
+            .iter()
+            .position(|node| node.name == name)
+    }
+
+    /// The movement numbers of `id`: what its scripts start with, then its prefab, then itself.
+    pub(super) fn tunables(&self, id: usize) -> Tunables {
+        let mut out = Tunables::default();
+        let Some(doc) = &self.document else {
+            return out;
+        };
+        let Some(node) = doc.entities.get(id) else {
+            return out;
+        };
+        let take = |out: &mut Tunables, doc: &Document, index: usize| {
+            let node = &doc.entities[index];
+            for component in &node.components {
+                let schema = self
+                    .scripts
+                    .iter()
+                    .filter(|(name, _, _)| *name == component.kind);
+                for (_, _, fields) in schema {
+                    for field in fields {
+                        out.take(&field.name, &field.value);
+                    }
+                }
+                for field in &component.fields {
+                    if let Some(raw) = field_value(&component.fields, &doc.source, &[&field.name]) {
+                        out.take(&field.name, raw);
+                    }
+                }
+            }
+            for field in &node.fields {
+                if let Some(raw) = field_value(&node.fields, &doc.source, &[&field.name]) {
+                    out.take(&field.name, raw);
+                }
+            }
+        };
+        if let Some(base) = node.base.as_deref() {
+            let mut kept = self.play.base_tunables.borrow_mut();
+            if kept.as_ref().is_none_or(|(known, _)| known != base) {
+                let mut from = Tunables::default();
+                if let Some(root) = self.project.as_deref()
+                    && let Ok(path) = prefabs::locate(root, base)
+                    && let Ok(prefab) = Document::load(&path)
+                    && !prefab.entities.is_empty()
+                {
+                    take(&mut from, &prefab, 0);
+                }
+                *kept = Some((base.to_owned(), from));
+            }
+            out = kept.as_ref().map_or(out, |(_, from)| *from);
+        }
+        take(&mut out, doc, id);
+        out
+    }
+
+    /// Where the selection would jump, while the game stands still or does not run.
+    pub(super) fn predicted_arc(&self) -> Option<[Vec2; ARC]> {
+        if self.running && !self.paused {
+            return None;
+        }
+        let id = self.selected()?;
+        let tunables = self.tunables(id);
+        if !tunables.jumps() {
+            return None;
+        }
+        let doc = self.document.as_ref()?;
+        let origin = if self.running {
+            world_of(doc, id, &self.play.live.local).translation
+        } else {
+            doc.world(id).translation
+        };
+        Some(tunables.arc(origin))
+    }
+
+    /// The bar of the timeline at the foot of the view.
+    pub(super) fn paint_timeline(&self, ctx: &mut Paint<'_>, view: Rect, hits: &mut Vec<Region>) {
+        let Some(history) = self.play.history else {
+            return;
+        };
+        if !self.running || history.newest <= history.oldest || view.width < 280.0 {
+            return;
+        }
+        let t = ctx.theme;
+        let bar = Rect::new(view.x + 78.0, view.bottom() - 19.0, view.width - 204.0, 6.0);
+        let at = (history.tick.saturating_sub(history.oldest)) as f32
+            / (history.newest - history.oldest) as f32;
+        let at = at.clamp(0.0, 1.0);
+        ctx.canvas.rounded_rect(bar.expand(4.0), 7.0, t.raised());
+        ctx.canvas.rounded_rect(bar, 3.0, t.sunken());
+        ctx.canvas.rounded_rect(
+            Rect::new(bar.x, bar.y, bar.width * at, bar.height),
+            3.0,
+            t.accent,
+        );
+        ctx.canvas.circle(
+            Vec2::new(bar.x + bar.width * at, bar.center().y),
+            6.0,
+            t.accent,
+        );
+        label(
+            ctx.canvas,
+            ctx.font,
+            &self.play.tick_text,
+            bar.right() + 12.0,
+            bar.y - 5.0,
+            t.text,
+        );
+        hits.push(Region::new(
+            bar.expand(7.0),
+            Hit::Timeline,
+            "Drag to rewind the game, its variables with it",
+        ));
+    }
+
+    /// Goes to the tick under `x` on the timeline whose hit area is `area`.
+    pub(super) fn scrub_timeline(&mut self, x: f32, area: Rect) {
+        let Some(mut history) = self.play.history else {
+            return;
+        };
+        let bar = area.expand(-7.0);
+        let at = ((x - bar.x) / bar.width.max(1.0)).clamp(0.0, 1.0);
+        let span = history.newest.saturating_sub(history.oldest);
+        let tick = history.oldest + (f64::from(at) * span as f64).round() as u64;
+        if tick == history.tick {
+            return;
+        }
+        history.tick = tick;
+        self.play.set_history(history);
+        self.play.trails.rewind(tick);
+        self.play.rewind = Some(tick);
+    }
+
+    /// Sends the tick the timeline asked for, and holds the game there.
+    pub(super) fn ask_rewind(&mut self, ctx: &mut EventCtx) {
+        let Some(tick) = self.play.rewind.take() else {
+            return;
+        };
+        if !self.paused {
+            self.paused = true;
+            ctx.emit(Action::Custom("engine:pause".into()));
+        }
+        ctx.emit(Action::Custom(format!("engine:rewind:{tick}")));
+    }
+
+    /// The timeline asked from elsewhere, as by the debugger's ribbon.
+    pub(crate) fn rewound_to(&mut self, tick: u64) {
+        if let Some(mut history) = self.play.history {
+            history.tick = tick.clamp(history.oldest, history.newest.max(history.oldest));
+            self.play.set_history(history);
+        }
+        self.play.trails.rewind(tick);
+    }
+
+    /// The script, and the place in it, that moves `id`.
+    fn movement_source(&self, id: usize) -> Option<(PathBuf, (usize, usize))> {
+        let (path, header) = self.entity_behaviour(id)?.clone();
+        let source = std::fs::read_to_string(&path).ok()?;
+        let ran = |line: usize| {
+            self.play
+                .heat
+                .iter()
+                .any(|(script, heat)| heat.line == line && heat.count > 0 && path.ends_with(script))
+        };
+        let place = movement_line(&source, header.0, ran).unwrap_or(header);
+        Some((path, place))
+    }
+
+    /// `Alt` and a click: selects the entity and opens the line that moves it.
+    pub(super) fn jump_to_code(&mut self, point: Vec2, view: Rect, ctx: &mut EventCtx) {
+        let Some(doc) = &self.document else {
+            return;
+        };
+        let Some(id) = self
+            .viewport
+            .pick_live(view, doc, point, self.live_transforms())
+        else {
+            return;
+        };
+        self.select(Some(id));
+        self.reveal(id);
+        if self.running && !self.paused {
+            self.paused = true;
+            ctx.emit(Action::Custom("engine:pause".into()));
+        }
+        match self.movement_source(id) {
+            Some((path, place)) => {
+                self.files_to_open.push((path, Some(place)));
+                // The host drains what is to be opened on its next frame.
+                ctx.emit(Action::Custom("engine:jump".into()));
+            }
+            None => self.push_console(
+                "No script of this entity was found in the workspace.".into(),
+                false,
+            ),
+        }
+    }
+
+    /// Whether a drag is changing a number that bends the arc.
+    pub(super) fn tuning(&self) -> bool {
+        let property = match &self.drag {
+            Some(Drag::Scrub { property, .. } | Drag::Range { property, .. }) => property,
+            _ => return false,
+        };
+        let mut probe = Tunables::default();
+        probe.take(&property.key, "1");
+        probe != Tunables::default()
+    }
+}

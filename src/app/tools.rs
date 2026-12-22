@@ -1,0 +1,1287 @@
+//! Host integration for `crate::tools` inside `HexApp`.
+//!
+//! Solely owns `src/app/tools.rs`. Uses explicit `crate::` paths and existing private
+//! `HexApp` fields without editing `app.rs`, `panels.rs`, `commands.rs`, or `bridge.rs`.
+//!
+//! Per-instance state lives in [`ToolsState`] (cheap `Default`, no global state).
+//! Never launches external processes unasked; preserves explicit workspace trust gating.
+
+use std::path::{Path, PathBuf};
+
+use horizon::prelude::SceneContext;
+use horizon::ui::editor::CodeEditor;
+use horizon_tooling::{Answer, CompletionTrigger, LspRange};
+
+use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::dock::{BOTTOM_ID, DockWorkbenchHost, SIDEBAR_ID};
+use crate::tools::lifecycle::{DocumentLifecycleOutcome, ServerSelection};
+use crate::tools::lsp::{LspCompleted, LspEvent, LspRequestKind};
+use crate::tools::output::{OutputChannelId, OutputStream};
+use crate::tools::tasks::{TaskGroup, TaskPlan};
+use crate::tools::{
+    DebugManagerEvent, DebugPanel, ExtensionEvent, OutputPanel, ProblemsPanel, Tools,
+};
+
+mod extras;
+mod overlays;
+mod run;
+mod sessions;
+mod setup;
+mod setup_f5;
+
+pub(super) use extras::{ExtrasState, FileAnswer, PanelIds};
+pub(super) use sessions::{
+    CodeActionsSession, CompletionSession, HoverSession, IntelligenceState, LayoutSnapshot,
+    MigrationProposal, RenameSession,
+};
+
+/// Per-instance host state for tools integration (add `tools_state: ToolsState` to `HexApp`).
+#[derive(Debug, Default)]
+pub(super) struct ToolsState {
+    /// Text queued for the OS clipboard via `SceneContext::commands.copy_text`.
+    pub(super) pending_clipboard: Option<String>,
+    /// Most recently resolved task plan (never executed here; handed to terminal/host).
+    pub(super) pending_task_plan: Option<TaskPlan>,
+    /// What the language servers answered, with the guarded ways to act on it (completion list,
+    /// hover, code actions, rename, HIDL layout tree and migration proposal, extension events).
+    pub(super) intelligence: IntelligenceState,
+    /// Last hover markdown/text received from LSP.
+    pub(super) last_hover: Option<String>,
+    /// Last completion items received from LSP (label list for host popup wiring).
+    pub(super) last_completions: Vec<String>,
+    /// Last action line shown in the editor gutter lightbulb.
+    pub(super) action_line: Option<usize>,
+    /// Last active document path synced to the editor breakpoint gutter.
+    pub(super) last_gutter_path: Option<PathBuf>,
+    /// Last debug execution line synced to the editor (`None` when not stopped in active file).
+    pub(super) last_exec_line: Option<Option<u32>>,
+    /// Tracks whether `DebugPanel` needs a snapshot refresh on this tick.
+    pub(super) debug_panel_dirty: bool,
+    pub(super) debug_trust_needed: bool,
+    /// What trust refused last was a plain run (Ctrl+F5), so Trust & Run goes on with that.
+    pub(super) refused_plain_run: bool,
+    /// The Python that was found to have debugpy.
+    pub(super) python_with_debugpy: Option<String>,
+    /// Tracks whether `OutputPanel` needs a snapshot refresh on this tick.
+    pub(super) output_panel_dirty: bool,
+    /// Cached project summary from the last workspace open (read-only discovery).
+    pub(super) project_summary: Option<crate::tools::ProjectSummary>,
+    /// Where the debug toolbar, scrubber, console, values pane and task picker are mounted.
+    pub(super) panel_ids: PanelIds,
+    /// What the extended LSP requests answered (colors, links, inline values, semantic tokens,
+    /// resolves).
+    pub(super) extras: ExtrasState,
+    /// What the language servers still need (the `⚠ Set Up` item and its dialog).
+    pub(super) setup: setup::SetupState,
+    /// Floating `Set Up F5` wizard (`app/tools/setup_f5.rs`).
+    pub(super) setup_f5: setup_f5::SetupF5State,
+}
+
+impl super::HexApp {
+    /// Handles workspace open/change: updates tool roots, runs read-only discovery, refreshes
+    /// `tasks.hor`, and rebinds already-open documents whose server root/solution changed.
+    /// Does NOT auto-trust the workspace or execute any workspace command.
+    pub(super) fn tools_on_workspace_opened(
+        &mut self,
+        primary: Option<PathBuf>,
+        extra: Vec<PathBuf>,
+    ) {
+        self.tools
+            .set_workspace_roots(primary.clone(), extra.clone());
+        self.tools_state.project_summary = primary
+            .as_deref()
+            .map(|root| self.tools.discover_project(root));
+        let active_path = self.editor.active_path().map(Path::to_path_buf);
+        let _ = self.tools.refresh_tasks(active_path.as_deref(), None);
+
+        let open_docs: Vec<(PathBuf, Vec<String>, Option<String>)> = self.with_editor(|ed| {
+            ed.tabs()
+                .iter()
+                .filter_map(|t| {
+                    let path = t.path()?.to_path_buf();
+                    let lines: Vec<String> = t.document().lines().to_vec();
+                    let lang = Some(t.language_id());
+                    Some((path, lines, lang))
+                })
+                .collect()
+        });
+        let outcomes = self
+            .tools
+            .on_workspace_changed(primary, extra, &open_docs, true);
+        self.tools_record_outcomes(outcomes);
+        self.tools_state.debug_panel_dirty = true;
+        self.tools_state.output_panel_dirty = true;
+    }
+
+    /// Connects a newly opened document to its language server (respecting trust/opt-in gating)
+    /// and syncs breakpoint gutter marks + execution line onto the mounted editor.
+    pub(super) fn tools_on_document_opened(&mut self, path: &Path) {
+        let info = self.with_editor(|ed| {
+            let tab = ed.tabs().iter().find(|t| t.path() == Some(path))?;
+            Some((tab.document().lines().to_vec(), tab.language_id()))
+        });
+        if let Some((lines, lang)) = info {
+            let outcome = self
+                .tools
+                .on_document_opened(path, lines, Some(&lang), true);
+            self.tools_record_outcomes(vec![outcome]);
+        }
+        self.tools_state.last_gutter_path = None;
+        self.tools_sync_active_editor_gutter();
+    }
+
+    /// Notifies LSP of a save and refreshes `tasks.hor` if a task file was saved.
+    pub(super) fn tools_on_document_saved(&mut self, path: &Path, text: Option<String>) {
+        // a saved .hor is the fix while a HIDL session is paused
+        self.tools_apply_fix_on_save(path, text.clone());
+        // Clear any dimmed last-run heatmap once the file is edited/saved.
+        self.tools_state.extras.heatmap.clear_if_path(path);
+        self.tools_state.extras.game_heat.forget(path);
+        self.tools_state.last_gutter_path = None;
+        self.diagnostics_dirty = true;
+        self.tools.on_document_saved(path, text);
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case(crate::tools::TASKS_FILE))
+        {
+            self.tools.tasks.invalidate(path);
+            let _ = self.tools.refresh_tasks(Some(path), None);
+        }
+    }
+
+    /// Mirrors `HexLanguages.FollowMovedFiles` after Save As or file rename.
+    pub(super) fn tools_on_document_moved(&mut self, old_path: &Path, new_path: &Path) {
+        let info = self.with_editor(|ed| {
+            let tab = ed.tabs().iter().find(|t| t.path() == Some(new_path))?;
+            Some((tab.document().lines().to_vec(), tab.language_id()))
+        });
+        if let Some((lines, lang)) = info {
+            let outcome =
+                self.tools
+                    .on_document_moved(old_path, new_path, lines, Some(&lang), true);
+            self.tools_record_outcomes(vec![outcome]);
+        }
+        self.tools_state.last_gutter_path = None;
+        self.tools_sync_active_editor_gutter();
+    }
+
+    /// Closes a document in LSP and forgets cached gutter state if it was active.
+    pub(super) fn tools_on_document_closed(&mut self, path: &Path) {
+        self.tools.on_document_closed(path);
+        if self.tools_state.last_gutter_path.as_deref() == Some(path) {
+            self.tools_state.last_gutter_path = None;
+        }
+    }
+
+    /// Schedules debounced LSP document sync (300ms) for an edited buffer.
+    pub(super) fn tools_on_document_edited(&mut self, path: &Path, lines: Vec<String>) {
+        let now_ms = self.now_ms();
+        self.tools.on_document_edited(path, lines, now_ms);
+    }
+
+    /// Stops servers rooted under a folder before deletion/move.
+    pub(super) fn tools_on_folder_deleting(&mut self, folder: &Path) {
+        self.tools.on_folder_deleting(folder);
+        self.tools_state.output_panel_dirty = true;
+    }
+
+    /// Launches debugging scoped to a single test filter (called by Slot 1 for
+    /// `testing_take_debug_request()`).
+    #[allow(dead_code)]
+    pub(super) fn tools_debug_test(&mut self, test_name: &str, cwd: Option<&Path>) {
+        let name = test_name.trim();
+        let target_cwd = cwd.map(Path::to_path_buf).or_else(|| self.primary_root());
+        if name.is_empty() {
+            self.tools_debug_or_continue();
+            return;
+        }
+        self.set_status(
+            format!(
+                "Debugging test '{name}'{}",
+                target_cwd
+                    .as_ref()
+                    .map(|p| format!(" in {}", p.display()))
+                    .unwrap_or_default()
+            ),
+            false,
+        );
+        self.tools_debug_or_continue();
+        self.tools_state.debug_panel_dirty = true;
+    }
+
+    /// Returns any text queued for clipboard copy (e.g. from `debug.copy_call_stack`).
+    pub(super) fn tools_take_pending_clipboard(&mut self) -> Option<String> {
+        self.tools_state.pending_clipboard.take()
+    }
+
+    /// Returns the most recently resolved `TaskPlan` for the terminal/host to execute.
+    pub(super) fn tools_take_pending_task_plan(&mut self) -> Option<TaskPlan> {
+        self.tools_state.pending_task_plan.take()
+    }
+
+    /// Unified handler for `AppAction::{FormatActive, TriggerCompletion, GoToDefinition,
+    /// FindReferences}` and `RunCommand(id)` across `lsp.*`, `code_server.*`, `tools.*`,
+    /// `debug.*`, and `tasks.*`. Returns `true` when handled so `app.rs` never double-dispatches.
+    pub(super) fn tools_handle_command(&mut self, cmd_id: &str) -> bool {
+        if let Some(argument) = cmd_id.strip_prefix("run.select_target:") {
+            self.tools_select_launch(Some(argument));
+            return true;
+        }
+        let norm = Tools::normalize_command_id(cmd_id);
+        match norm {
+            "lsp.trigger_completion" => {
+                self.tools_trigger_completion();
+                true
+            }
+            "lsp.hover" => {
+                self.tools_request_hover();
+                true
+            }
+            "lsp.go_to_definition" => {
+                self.tools_go_to_definition();
+                true
+            }
+            "lsp.find_references" => {
+                self.tools_find_references();
+                true
+            }
+            "lsp.rename" => {
+                self.tools_request_prepare_rename();
+                true
+            }
+            "lsp.format_document" => {
+                self.tools_format_active();
+                true
+            }
+            "lsp.code_actions" => {
+                self.tools_request_code_actions();
+                true
+            }
+            "lsp.document_symbols" => {
+                if let Some(loc) = self.active_location() {
+                    if self.tools.request_document_symbols(&loc.path).is_none() {
+                        self.tools_notify_no_server(&loc.path, "document symbols");
+                    }
+                }
+                true
+            }
+            "debug.trust_workspace_and_run" => {
+                self.tools_trust_and_run();
+                true
+            }
+            "debug.copy_call_stack" => {
+                if let Some(text) = self.tools.copy_call_stack() {
+                    self.tools_state.pending_clipboard = Some(text);
+                    self.set_status("Copied call stack to clipboard", false);
+                } else {
+                    self.set_status("No call stack to copy", false);
+                }
+                true
+            }
+            "debug.toggle_breakpoint" | "debug.toggle_breakpoint_enabled" => {
+                let loc = self.active_location();
+                let actions = self.tools.dispatch_command(norm, loc.as_ref());
+                self.queue.extend(actions);
+                self.tools_state.last_gutter_path = None;
+                self.tools_sync_active_editor_gutter();
+                self.tools_state.debug_panel_dirty = true;
+                true
+            }
+            "debug.setup_f5" => {
+                self.tools_open_setup_f5();
+                true
+            }
+            "hidl.build_exe" => {
+                self.tools_hidl_build_exe();
+                true
+            }
+            "debug.continue" => {
+                self.tools_debug_or_continue();
+                self.tools_state.debug_panel_dirty = true;
+                true
+            }
+            "debug.stop" => {
+                self.tools_stop_debugging();
+                true
+            }
+            "debug.restart" => {
+                self.tools_restart_debugging();
+                true
+            }
+            "run.without_debugging" => {
+                self.tools_run_without_debugging();
+                true
+            }
+            "run.select_target" => {
+                self.tools_select_launch(None);
+                true
+            }
+            "run.show_targets" => {
+                self.tools_list_launch_targets();
+                true
+            }
+            "tools.trust_workspace" => {
+                self.tools_trust_workspace();
+                true
+            }
+            "tools.untrust_workspace" => {
+                self.tools_untrust_workspace();
+                true
+            }
+            "tools.start_language_server" => {
+                self.tools_start_language_server();
+                true
+            }
+            "tools.stop_language_server" => {
+                self.tools_stop_language_server();
+                true
+            }
+            "tools.show_status" => {
+                self.tools_show_status();
+                true
+            }
+            "debug.step_over" | "debug.step_into" | "debug.step_out" | "debug.run_to_cursor" => {
+                let loc = self.active_location();
+                let actions = self.tools.dispatch_command(norm, loc.as_ref());
+                self.queue.extend(actions);
+                self.tools_state.debug_panel_dirty = true;
+                true
+            }
+            "hidl.layout_tree" => {
+                self.tools_hidl_layout_tree();
+                true
+            }
+            "hidl.migrate" => {
+                self.tools_hidl_migrate();
+                true
+            }
+            // Picking this command is the user's go-ahead to change the document
+            "hidl.apply_migration" => {
+                match self.tools_hidl_apply_migration(true) {
+                    Ok(()) => self.set_status("Applied HIDL migration", false),
+                    Err(refusal) => self.set_status(format!("HIDL migration: {refusal}"), true),
+                }
+                true
+            }
+            "hidl.update_knowledge" => {
+                self.tools_hidl_update_knowledge();
+                true
+            }
+            "tasks.run_build_task" => {
+                self.tools_run_build_task();
+                true
+            }
+            "tasks.run_task" | "tasks.configure_tasks" => {
+                if norm == "tasks.run_task" && self.tools_show_task_picker() {
+                    return true;
+                }
+                let active = self.editor.active_path().map(Path::to_path_buf);
+                let found = self.tools.refresh_tasks(active.as_deref(), None);
+                if found.is_empty() {
+                    self.tools.output.append_line(
+                        OutputChannelId::Tasks,
+                        "No tasks.hor found. Add tasks.hor (or .hex/tasks.hor) in the workspace root.",
+                        OutputStream::System,
+                        false,
+                    );
+                } else {
+                    for task in &found {
+                        self.tools.output.append_line(
+                            OutputChannelId::Tasks,
+                            format!("[{}] {} — {}", task.group.as_str(), task.name, task.command),
+                            OutputStream::System,
+                            false,
+                        );
+                    }
+                }
+                self.tools_state.output_panel_dirty = true;
+                self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
+                true
+            }
+            "tools.show_panel" => {
+                self.queue
+                    .push(AppAction::ShowSidebarView(SidebarView::Tools));
+                true
+            }
+            "tools.show_problems" => {
+                self.queue
+                    .push(AppAction::ShowBottomTab(BottomTab::Problems));
+                true
+            }
+            "tools.show_output" => {
+                self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
+                true
+            }
+            _ => self.tools_handle_extra_command(cmd_id),
+        }
+    }
+
+    pub(super) fn tools_trigger_completion(&mut self) {
+        let Some(mark) = self.tools_request_origin(Some(compute_word_start)) else {
+            return;
+        };
+        let id = self.tools.request_completion(
+            &mark.path,
+            mark.lsp.line,
+            mark.lsp.character,
+            mark.word_start_lsp,
+            CompletionTrigger::Invoked,
+        );
+        match id {
+            Some(_) => self.tools_keep_mark(id, mark),
+            None => self.tools_notify_no_server(&mark.path, "completion"),
+        }
+    }
+
+    /// Requests hover documentation at the active caret.
+    pub(super) fn tools_request_hover(&mut self) {
+        let Some(mark) = self.tools_request_origin(None) else {
+            return;
+        };
+        let id = self
+            .tools
+            .request_hover(&mark.path, mark.lsp.line, mark.lsp.character);
+        match id {
+            Some(_) => self.tools_keep_mark(id, mark),
+            None => self.tools_notify_no_server(&mark.path, "hover"),
+        }
+    }
+
+    /// Requests go-to-definition at the active caret.
+    pub(super) fn tools_go_to_definition(&mut self) {
+        let Some(mark) = self.tools_request_origin(None) else {
+            return;
+        };
+        if self
+            .tools
+            .request_definition(&mark.path, mark.lsp.line, mark.lsp.character)
+            .is_none()
+        {
+            self.tools_notify_no_server(&mark.path, "go to definition");
+        }
+    }
+
+    /// Requests all references at the active caret (logs places to Output and jumps to first).
+    pub(super) fn tools_find_references(&mut self) {
+        let Some(mark) = self.tools_request_origin(None) else {
+            return;
+        };
+        if self
+            .tools
+            .request_references(&mark.path, mark.lsp.line, mark.lsp.character, true)
+            .is_none()
+        {
+            self.tools_notify_no_server(&mark.path, "find references");
+        }
+    }
+
+    /// Asks whether the symbol at the caret can be renamed. The answer fills the rename session
+    /// (`ToolsState::intelligence.rename`) with the current name; [`Self::tools_confirm_rename`]
+    /// then asks for the rename with the new name.
+    pub(super) fn tools_request_prepare_rename(&mut self) {
+        let Some(mark) = self.tools_request_origin(None) else {
+            return;
+        };
+        let id = self
+            .tools
+            .request_prepare_rename(&mark.path, mark.lsp.line, mark.lsp.character);
+        match id {
+            Some(_) => self.tools_keep_mark(id, mark),
+            None => self.tools_notify_no_server(&mark.path, "rename"),
+        }
+    }
+
+    /// Renames the symbol at the active caret to `new_name`: the confirmed rename of a prepared
+    /// session when there is one, else a direct rename request. Either way the edit is applied
+    /// only if the document is unchanged when the server answers.
+    pub(super) fn tools_rename_active(&mut self, new_name: &str) {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.tools_state.intelligence.rename.is_some() {
+            if let Err(refusal) = self.tools_confirm_rename(trimmed) {
+                self.set_status(format!("Rename: {refusal}"), true);
+            }
+            return;
+        }
+        let Some(mark) = self.tools_request_origin(None) else {
+            return;
+        };
+        let id = self
+            .tools
+            .request_rename(&mark.path, mark.lsp.line, mark.lsp.character, trimmed);
+        match id {
+            Some(_) => self.tools_keep_mark(id, mark),
+            None => self.tools_notify_no_server(&mark.path, "rename"),
+        }
+    }
+
+    /// Requests full-document formatting using current tab size / spaces preference. The edits
+    /// are applied only if the document is unchanged when the server answers.
+    pub(super) fn tools_format_active(&mut self) {
+        let Some(mark) = self.tools_request_origin(None) else {
+            return;
+        };
+        let (tab_size, insert_spaces) = {
+            let s = self.settings.borrow();
+            (s.tab_size.max(1) as u32, s.insert_spaces)
+        };
+        let id = self
+            .tools
+            .request_format(&mark.path, tab_size, insert_spaces);
+        match id {
+            Some(_) => self.tools_keep_mark(id, mark),
+            None => self.tools_notify_no_server(&mark.path, "formatting"),
+        }
+    }
+
+    /// Requests code actions for the current caret.
+    pub(super) fn tools_request_code_actions(&mut self) {
+        let Some(mark) = self.tools_request_origin(None) else {
+            return;
+        };
+        let range = LspRange::new(mark.lsp, mark.lsp);
+        let id = self.tools.request_code_actions(&mark.path, range, None);
+        match id {
+            Some(_) => self.tools_keep_mark(id, mark),
+            None => self.tools_notify_no_server(&mark.path, "code actions"),
+        }
+    }
+
+    /// Resolves the workspace's default build task (or suggests one read-only) WITHOUT executing it.
+    pub(super) fn tools_run_build_task(&mut self) {
+        let active = self.editor.active_path().map(Path::to_path_buf);
+        let powershell = cfg!(windows);
+        match self
+            .tools
+            .plan_default_task(&TaskGroup::Build, active.as_deref(), powershell)
+        {
+            Ok(Some(plan)) => {
+                self.tools.output.set_active_channel(OutputChannelId::Tasks);
+                self.tools.output.append_line(
+                    OutputChannelId::Tasks,
+                    format!(
+                        "Prepared build task '{}' in {}: {}",
+                        plan.root_task.name,
+                        plan.working_folder.display(),
+                        plan.command_line
+                    ),
+                    OutputStream::System,
+                    false,
+                );
+                self.tools_state.pending_task_plan = Some(plan);
+                self.tools_state.output_panel_dirty = true;
+                self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
+            }
+            Ok(None) => {
+                let suggested = self
+                    .tools_state
+                    .project_summary
+                    .as_ref()
+                    .map(crate::tools::TaskManager::suggest_tasks)
+                    .unwrap_or_default();
+                if let Some(build) = suggested.into_iter().find(|t| t.group == TaskGroup::Build) {
+                    let msg = format!(
+                        "No tasks.hor build task found. Suggested: {}",
+                        build.command
+                    );
+                    self.tools.output.append_line(
+                        OutputChannelId::Tasks,
+                        msg.clone(),
+                        OutputStream::System,
+                        false,
+                    );
+                    self.tools_state.output_panel_dirty = true;
+                    self.set_status(msg, false);
+                } else {
+                    self.set_status("No build task configured in tasks.hor", false);
+                }
+                self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
+            }
+            Err(err) => {
+                self.tools.output.append_line(
+                    OutputChannelId::Tasks,
+                    format!("Build task resolution failed: {err}"),
+                    OutputStream::Stderr,
+                    true,
+                );
+                self.tools_state.output_panel_dirty = true;
+                self.set_status(err, true);
+            }
+        }
+    }
+
+    fn tools_queue_debug_actions(&mut self, actions: Vec<AppAction>) {
+        use crate::tools::debug::debug_source_identity;
+
+        for mut action in actions {
+            if let AppAction::OpenFileAt { path, .. } = &mut action {
+                let canonical = debug_source_identity(path);
+                let tab_path =
+                    self.editor
+                        .tabs()
+                        .iter()
+                        .filter_map(|tab| tab.path())
+                        .find(|open| {
+                            *open == path.as_path() || debug_source_identity(open) == canonical
+                        });
+                *path = tab_path.map_or(canonical, Path::to_path_buf);
+            }
+            self.queue.push(action);
+        }
+    }
+
+    /// Syncs breakpoint gutter marks and debug execution line onto the currently mounted editor.
+    pub(super) fn tools_sync_active_editor_gutter(&mut self) {
+        let Some(active_path) = self.editor.active_path().map(Path::to_path_buf) else {
+            return;
+        };
+        let exec_line: Option<u32> = self.tools.debug.active_location().and_then(|loc| {
+            crate::tools::debug::same_debug_source(&loc.path, &active_path)
+                .then_some(loc.line as u32)
+        });
+        let exec_marker: Option<(usize, horizon_ui::ExecutionMarkerKind)> = exec_line.map(|line| {
+            let kind = if self.tools.debug.is_trapped() {
+                horizon_ui::ExecutionMarkerKind::Fault
+            } else if self.tools.debug.is_rewound() {
+                horizon_ui::ExecutionMarkerKind::Rewound
+            } else {
+                horizon_ui::ExecutionMarkerKind::Live
+            };
+            (line as usize, kind)
+        });
+        let heatmap_dirty = self.tools_state.extras.heatmap.dirty;
+        if self.tools_state.last_gutter_path.as_deref() == Some(active_path.as_path())
+            && self.tools_state.last_exec_line == Some(exec_line)
+            && !heatmap_dirty
+        {
+            return;
+        }
+        let extras = &self.tools_state.extras;
+        // The debugger's heat of this file first, else what a running game reported for it
+        let heat_payload = extras
+            .heatmap
+            .enabled
+            .then(|| {
+                (extras.heatmap.path.as_deref() == Some(active_path.as_path())
+                    && !extras.heatmap.hits.is_empty())
+                .then_some(&extras.heatmap.hits)
+                .or_else(|| extras.game_heat.of(&active_path))
+                .cloned()
+            })
+            .flatten();
+        // Always about the file on screen, and empty unless the program is paused in it
+        let values_payload = extras.heatmap.line_values.clone();
+        self.tools_state.extras.heatmap.marker = exec_marker;
+        self.tools_state.extras.heatmap.dirty = false;
+        let Some(slot_id) = self.editor_slot else {
+            return;
+        };
+        let Some(wb_id) = self.workbench_host else {
+            return;
+        };
+        if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) {
+            let center_ui = wb.ensure_center_ui();
+            if let Some(slot) = center_ui.get_mut::<CodeEditor>(slot_id) {
+                self.tools.sync_editor_gutter(slot, &active_path);
+                slot.set_execution_marker(exec_marker);
+                slot.set_line_heat(heat_payload);
+                slot.set_line_values(values_payload);
+                slot.set_action_line(self.tools_state.action_line, false);
+            }
+        }
+        self.tools_state.last_gutter_path = Some(active_path);
+        self.tools_state.last_exec_line = Some(exec_line);
+    }
+
+    /// Single per-frame poll for Tools, LSP responses, DAP events, breakpoint/action gutters,
+    /// clipboard flush, and sidebar/bottom tool panel syncing (no double-consuming actions).
+    pub(super) fn tools_poll(&mut self, c: &mut SceneContext<'_>) {
+        // 0. The pointer, for the hover that follows it (`intelligence_poll` runs right after).
+        self.intelligence_note_pointer(c.input.mouse);
+        self.tools_setup_frame();
+        self.tools_poll_setup_f5();
+        // 1. Flush any queued clipboard copy (e.g. `debug.copy_call_stack`).
+        if let Some(text) = self.tools_state.pending_clipboard.take() {
+            c.commands.copy_text(text);
+        }
+
+        // 2. Poll breakpoint gutter & lightbulb action presses on the mounted editor slot.
+        let mut action_pressed = false;
+        if let Some(active_path) = self.editor.active_path().map(Path::to_path_buf)
+            && let (Some(wb_id), Some(slot_id)) = (self.workbench_host, self.editor_slot)
+        {
+            let mut bp_actions = Vec::new();
+            if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) {
+                let center_ui = wb.ensure_center_ui();
+                if let Some(slot) = center_ui.get_mut::<CodeEditor>(slot_id) {
+                    bp_actions = self.tools.poll_editor_gutter(slot, &active_path);
+                    action_pressed = slot.take_action_press();
+                }
+            }
+            if !bp_actions.is_empty() {
+                self.tools_state.debug_panel_dirty = true;
+                self.queue.extend(bp_actions);
+            }
+        }
+        if action_pressed {
+            self.intelligence_request_code_actions();
+        }
+
+        // 3. Poll LSP & DAP subsystems once.
+        let update = self.tools.poll(self.now_ms());
+        self.tools_queue_debug_actions(update.actions);
+        if update.diagnostics_changed {
+            self.diagnostics_dirty = true;
+        }
+        if update.output_changed {
+            self.tools_state.output_panel_dirty = true;
+        }
+        for ev in update.lsp_events {
+            self.tools_handle_lsp_event(ev);
+        }
+        for ev in update.extensions {
+            self.tools_handle_extension_event(ev);
+        }
+        let debugger_spoke = !update.debug_events.is_empty();
+        for ev in update.debug_events {
+            self.tools_state.debug_panel_dirty = true;
+            match &ev {
+                DebugManagerEvent::SessionEvent(sess_ev) => {
+                    self.tools_state.last_gutter_path = None;
+                    let extras = &mut self.tools_state.extras;
+                    match sess_ev.kind {
+                        horizon_tooling::DebugEventKind::Stopped => {
+                            extras.heat_request.note_stop();
+                            extras.live_values.note_stop();
+                            extras.heatmap.dimmed_last_run = false;
+                        }
+                        horizon_tooling::DebugEventKind::Ended => {
+                            extras.live_values.reset();
+                            extras.heatmap.dimmed_last_run = true;
+                            extras.heatmap.marker = None;
+                            extras.heatmap.dirty = true;
+                        }
+                        _ => {}
+                    }
+                }
+                DebugManagerEvent::Failed(_) => {
+                    let extras = &mut self.tools_state.extras;
+                    extras.live_values.reset();
+                    extras.heatmap.marker = None;
+                    extras.heatmap.dirty = true;
+                }
+                DebugManagerEvent::BreakpointsUpdated(_) => {
+                    self.tools_state.last_gutter_path = None;
+                }
+                DebugManagerEvent::Response(done) => match (&done.kind, &done.answer) {
+                    (
+                        crate::tools::debug::DebugRequestKind::Extension(cmd),
+                        horizon_tooling::DebugAnswer::Custom { body, .. },
+                    ) if cmd == "hidl/heatmap"
+                        && self.tools_state.extras.heat_request.take(done.id) =>
+                    {
+                        let parsed = extras::parse_hidl_heatmap_value(body);
+                        self.tools_state.extras.heatmap.hits = parsed;
+                        self.tools_state.extras.heatmap.dirty = true;
+                        self.tools_state.last_gutter_path = None;
+                    }
+                    (
+                        crate::tools::debug::DebugRequestKind::JumpToTick(_)
+                        | crate::tools::debug::DebugRequestKind::JumpToStep(_),
+                        _,
+                    ) => self.tools_state.extras.heat_request.note_stop(),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+
+        // 4. Drain DebugPanel actions once and refresh only when dirty.
+        let mut debug_widgets_dirty = self.tools_state.debug_panel_dirty;
+        let dbg_id = self.debug_panel;
+        let mut debug_actions = Vec::new();
+        if let Some(wb_id) = self.workbench_host
+            && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
+        {
+            let mut pane_ui = wb.dock_host.ensure_pane_ui(SIDEBAR_ID);
+            if let Some(panel) = dbg_id.and_then(|id| pane_ui.get_mut::<DebugPanel>(id)) {
+                let actions = panel.apply_to_tools(&mut self.tools);
+                if !actions.is_empty() {
+                    self.tools_state.debug_panel_dirty = true;
+                    debug_widgets_dirty = true;
+                    self.tools_state.last_gutter_path = None;
+                    debug_actions = actions;
+                }
+                if self.tools_state.debug_panel_dirty {
+                    panel.sync_from_tools(&self.tools);
+                    self.tools_state.debug_panel_dirty = false;
+                }
+            }
+        }
+        self.tools_queue_debug_actions(debug_actions);
+
+        // 4b. Debug toolbar, scrubber, console, HIDL values and task picker.
+        self.tools_poll_debug_widgets(debug_widgets_dirty);
+
+        // 5. Drain ProblemsPanel and OutputPanel actions once.
+        let prob_id = self.problems_panel;
+        let out_id = self.output_panel;
+        let mut fix_request = None;
+        if let Some(wb_id) = self.workbench_host
+            && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
+        {
+            let mut pane_ui = wb.dock_host.ensure_pane_ui(BOTTOM_ID);
+            if let Some(panel) = prob_id.and_then(|id| pane_ui.get_mut::<ProblemsPanel>(id)) {
+                self.queue.extend(panel.drain_app_actions());
+                fix_request = panel.take_fix_request();
+                if panel.take_clear_requested() {
+                    self.tools.clear_build_problems();
+                    self.terminal_problems.clear();
+                    self.diagnostics_dirty = true;
+                }
+            }
+            if let Some(panel) = out_id.and_then(|id| pane_ui.get_mut::<OutputPanel>(id)) {
+                let actions = panel.apply_to_tools(&mut self.tools);
+                self.queue.extend(actions);
+                if self.tools_state.output_panel_dirty {
+                    panel.sync_from_tools(&self.tools);
+                    self.tools_state.output_panel_dirty = false;
+                }
+            }
+        }
+        if let Some(item) = fix_request {
+            self.guidance_fix(&item);
+        }
+
+        // 6. Keep active editor gutter marks, line heat, live values & debug execution line
+        // synchronized.
+        self.tools_refresh_debug_overlays(debugger_spoke);
+        self.tools_sync_active_editor_gutter();
+    }
+
+    fn tools_handle_lsp_event(&mut self, ev: LspEvent) {
+        match ev {
+            LspEvent::Response(done) => self.tools_handle_lsp_response(done),
+            LspEvent::ServerRestartDue { server_name, root } => {
+                self.tools.output.append_line(
+                    OutputChannelId::LanguageServers,
+                    format!(
+                        "Project files changed for '{server_name}' in {}. Restart requested.",
+                        root.display()
+                    ),
+                    OutputStream::System,
+                    false,
+                );
+                self.tools_state.output_panel_dirty = true;
+            }
+            LspEvent::ServerMissing {
+                spec_name,
+                install_hint,
+                ..
+            } => {
+                let msg = match install_hint {
+                    Some(h) => format!("Language server '{spec_name}' is not installed ({h})"),
+                    None => format!("Language server '{spec_name}' is not installed"),
+                };
+                self.set_status(msg, false);
+                self.tools_state.output_panel_dirty = true;
+            }
+            LspEvent::ServerFailed { server_key, reason } => {
+                self.set_status(
+                    format!("Language server '{server_key}' failed: {reason}"),
+                    true,
+                );
+                self.tools_state.output_panel_dirty = true;
+            }
+            LspEvent::Message(_)
+            | LspEvent::Question(_)
+            | LspEvent::EditRequest(_)
+            | LspEvent::Refresh(_) => {
+                self.tools_state.output_panel_dirty = true;
+            }
+            LspEvent::Diagnostics(_) => {
+                self.diagnostics_dirty = true;
+            }
+            // `Tools::poll` turns these into `ToolsUpdate::extensions`; none is left in `lsp_events`.
+            LspEvent::Extension(_) => {}
+        }
+    }
+
+    fn tools_handle_lsp_response(&mut self, done: LspCompleted) {
+        if self.documents_format_answered(&done) {
+            return;
+        }
+        if self.tools_handle_extra_response(&done) {
+            return;
+        }
+        if self.intelligence_handle_response(&done) {
+            return;
+        }
+        let mark = self.tools_state.intelligence.marks.remove(&done.id);
+        // What was asked at a place is only worth showing while the text is as it was asked about
+        let stale = match &mark {
+            Some(mark) => !self.tools_mark_is_current(mark),
+            None => false,
+        };
+        match (done.kind, done.answer) {
+            (LspRequestKind::Completion, _)
+            | (LspRequestKind::Hover, _)
+            | (LspRequestKind::CodeActions, _)
+                if stale =>
+            {
+                // The caret or text moved on; the next request will say what is true now
+            }
+            (_, Answer::Failed(err)) => {
+                self.set_status(format!("LSP error: {err}"), true);
+            }
+            (LspRequestKind::Completion, Answer::Completions(Some(list))) => {
+                let count = list.items.len();
+                self.tools_state.last_completions =
+                    list.items.iter().map(|i| i.text.clone()).collect();
+                if let Some(mark) = mark {
+                    self.tools_state.intelligence.completion =
+                        (count > 0).then_some(CompletionSession {
+                            mark,
+                            items: list.items,
+                            incomplete: list.incomplete,
+                            selected: 0,
+                        });
+                }
+                self.set_status(format!("{count} completion(s) available"), false);
+            }
+            (LspRequestKind::Hover, Answer::Hover(Some(text))) => {
+                let first = text.lines().next().unwrap_or("").trim().to_owned();
+                self.tools_state.last_hover = Some(text.clone());
+                if let Some(mark) = mark {
+                    self.tools_state.intelligence.hover = Some(HoverSession { mark, text });
+                }
+                if !first.is_empty() {
+                    self.set_status(first, false);
+                }
+            }
+            (
+                LspRequestKind::Definition
+                | LspRequestKind::TypeDefinition
+                | LspRequestKind::Implementation,
+                Answer::Places(places),
+            ) => {
+                if let Some(first) = places.into_iter().next() {
+                    self.queue.push(AppAction::OpenFileAt {
+                        path: PathBuf::from(first.path),
+                        line: first.range.start.line as usize,
+                        column: first.range.start.character as usize,
+                    });
+                } else {
+                    self.set_status("No definition found", false);
+                }
+            }
+            (LspRequestKind::References, Answer::Places(places)) => {
+                if places.is_empty() {
+                    self.set_status("No references found", false);
+                } else {
+                    let count = places.len();
+                    self.tools.output.append_line(
+                        OutputChannelId::LanguageServers,
+                        format!("Found {count} reference(s):"),
+                        OutputStream::System,
+                        false,
+                    );
+                    for place in &places {
+                        self.tools.output.append_line(
+                            OutputChannelId::LanguageServers,
+                            format!(
+                                "{}:{}:{}",
+                                place.path,
+                                place.range.start.line + 1,
+                                place.range.start.character + 1
+                            ),
+                            OutputStream::Stdout,
+                            false,
+                        );
+                    }
+                    self.tools_state.output_panel_dirty = true;
+                    let first = &places[0];
+                    self.queue.push(AppAction::OpenFileAt {
+                        path: PathBuf::from(&first.path),
+                        line: first.range.start.line as usize,
+                        column: first.range.start.character as usize,
+                    });
+                    self.set_status(format!("{count} reference(s) — see Output"), false);
+                }
+            }
+            (LspRequestKind::Format | LspRequestKind::FormatRange, Answer::Edits(Some(edits))) => {
+                if stale {
+                    self.set_status("Document changed while formatting; format again", true);
+                } else if let Some(path) = done.path {
+                    match self.tools_apply_text_edits(&path, &edits) {
+                        Ok(()) => self.set_status("Formatted document", false),
+                        Err(refusal) => self.set_status(format!("Format: {refusal}"), true),
+                    }
+                }
+            }
+            (LspRequestKind::Rename, Answer::Rename(Some(edit))) => {
+                if stale {
+                    self.set_status("Document changed while renaming; rename again", true);
+                } else {
+                    match self.tools_apply_workspace_edit(&edit) {
+                        Ok(files) => self.set_status(format!("Renamed in {files} file(s)"), false),
+                        Err(refusal) => self.set_status(format!("Rename: {refusal}"), true),
+                    }
+                }
+            }
+            (LspRequestKind::PrepareRename, Answer::PrepareRename(prep)) => match (prep, mark) {
+                (Some(p), mark) if !stale => {
+                    let placeholder = p.placeholder.clone().unwrap_or_default();
+                    if let Some(mark) = mark {
+                        self.tools_state.intelligence.rename = Some(RenameSession {
+                            mark,
+                            placeholder: placeholder.clone(),
+                            range: p.range,
+                        });
+                    }
+                    self.set_status(
+                        if placeholder.is_empty() {
+                            "Symbol can be renamed".into()
+                        } else {
+                            format!("Ready to rename '{placeholder}'")
+                        },
+                        false,
+                    );
+                }
+                (Some(_), _) => {}
+                (None, _) => self.set_status("Symbol cannot be renamed", false),
+            },
+            (LspRequestKind::CodeActions, Answer::Actions(actions)) => {
+                let count = actions.len();
+                if count > 0 {
+                    let first = actions[0].title.clone();
+                    if let Some(mark) = mark {
+                        self.tools_state.intelligence.code_actions =
+                            Some(CodeActionsSession { mark, actions });
+                    }
+                    self.set_status(format!("{count} code action(s) — {first}"), false);
+                } else {
+                    self.tools_state.intelligence.code_actions = None;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Shows, and keeps for the designer, what the HIDL server (or any server with a request of
+    /// its own) answered. A migration is kept as a proposal; the document is not changed.
+    fn tools_handle_extension_event(&mut self, event: ExtensionEvent) {
+        let mut failed = matches!(
+            &event,
+            ExtensionEvent::LayoutTree { result: Err(_), .. }
+                | ExtensionEvent::Migration { result: Err(_), .. }
+                | ExtensionEvent::KnowledgeUpdated { result: Err(_), .. }
+                | ExtensionEvent::Custom { value: Err(_), .. }
+        );
+        // `hidl/liveValues` with no debug session attached is an answer, not a failure
+        if let Some(Err(error)) = event.decode::<horizon_tooling::LiveValuesRequest>()
+            && horizon_tooling::is_no_session(&error)
+        {
+            failed = false;
+        }
+        self.tools_absorb_extension_event(&event);
+        // The designer asks for these over and over in the background; an answer is not news, a failure is
+        let background = !failed
+            && matches!(
+                &event,
+                ExtensionEvent::Custom { method, .. }
+                    if matches!(
+                        method.as_str(),
+                        "hidl/layoutTree" | "hidl/preview" | "hidl/nodeAt" | "hidl/swatches" | "hidl/assetThumbnail"
+                    )
+            )
+            || matches!(&event, ExtensionEvent::LayoutTree { result: Ok(_), .. });
+        if !background {
+            self.set_status(event.summary(), failed);
+        }
+        match &event {
+            ExtensionEvent::LayoutTree {
+                path,
+                version,
+                stale,
+                result: Ok(nodes),
+                ..
+            } => {
+                self.tools_state.intelligence.layout = Some(LayoutSnapshot {
+                    path: path.clone(),
+                    version: *version,
+                    stale: *stale,
+                    nodes: nodes.clone(),
+                });
+            }
+            ExtensionEvent::Migration {
+                stale,
+                result: Ok(migration),
+                ..
+            } => {
+                self.set_status(
+                    format!(
+                        "HIDL migration ready for {} ({} note(s)). Apply it from the command palette when you have read the notes.",
+                        migration.path.display(),
+                        migration.notes.len()
+                    ),
+                    false,
+                );
+                self.tools_state.intelligence.migration = Some(MigrationProposal {
+                    migration: migration.clone(),
+                    stale: *stale,
+                });
+            }
+            _ => {}
+        }
+        self.tools_state.output_panel_dirty = true;
+        self.tools_state.intelligence.push_extension_event(event);
+    }
+
+    /// Asks the HIDL server for the component tree of the active document (designer).
+    pub(super) fn tools_hidl_layout_tree(&mut self) {
+        let Some(path) = self.editor.active_path().map(Path::to_path_buf) else {
+            return;
+        };
+        if let Err(refusal) = self.tools.hidl_layout_tree(&path) {
+            self.set_status(format!("HIDL layout: {refusal}"), true);
+        }
+    }
+
+    /// Asks the HIDL server to migrate the active document. Nothing is changed; the proposal
+    /// arrives as an extension event and waits for [`Self::tools_hidl_apply_migration`].
+    pub(super) fn tools_hidl_migrate(&mut self) {
+        let Some(path) = self.editor.active_path().map(Path::to_path_buf) else {
+            return;
+        };
+        if let Err(refusal) = self.tools.hidl_migrate(&path) {
+            self.set_status(format!("HIDL migrate: {refusal}"), true);
+        }
+    }
+
+    /// Hands the HIDL servers the knowledge set in settings (host bindings, contracts, locales...).
+    pub(super) fn tools_hidl_update_knowledge(&mut self) {
+        let results = self.tools.hidl_update_knowledge(None);
+        if let Some(Err(refusal)) = results.into_iter().find(Result::is_err) {
+            self.set_status(format!("HIDL knowledge: {refusal}"), true);
+        }
+    }
+
+    /// Sends a request of a server's own (a protocol extension the designer names) to the servers
+    /// `route` selects. The results come back through [`Self::tools_take_extension_events`].
+    pub(super) fn tools_extension_request(
+        &mut self,
+        route: &crate::tools::ExtensionRoute,
+        method: &str,
+        params: serde_json::Value,
+    ) -> Vec<Result<horizon_tooling::RequestId, crate::tools::ExtensionRefusal>> {
+        self.tools.extension_request(route, method, params)
+    }
+
+    /// Takes the results of requests of the servers' own that have arrived since the last call.
+    pub(super) fn tools_take_extension_events(&mut self) -> Vec<ExtensionEvent> {
+        std::mem::take(&mut self.tools_state.intelligence.extension_events)
+    }
+
+    fn tools_record_outcomes(&mut self, outcomes: Vec<DocumentLifecycleOutcome>) {
+        for out in outcomes {
+            match out {
+                DocumentLifecycleOutcome::Started {
+                    server_name, root, ..
+                } => {
+                    self.tools.output.append_line(
+                        OutputChannelId::LanguageServers,
+                        format!("Started '{server_name}' in {}", root.display()),
+                        OutputStream::System,
+                        false,
+                    );
+                    self.tools_state.output_panel_dirty = true;
+                    self.tools_note_server_started(&server_name);
+                }
+                DocumentLifecycleOutcome::DeferredOptIn { notice }
+                | DocumentLifecycleOutcome::Missing(notice) => {
+                    self.tools_note_missing_server(notice);
+                }
+                DocumentLifecycleOutcome::Failed { server_key, reason } => {
+                    self.set_status(format!("'{server_key}' failed: {reason}"), true);
+                    self.tools_state.output_panel_dirty = true;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn tools_notify_no_server(&mut self, path: &Path, action: &str) {
+        let msg = match self.tools.select_server_for_document(path, None) {
+            ServerSelection::NoServer => {
+                let hor = path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("hor"));
+                if hor
+                    && !self
+                        .tools
+                        .policy
+                        .is_server_enabled(crate::tools::HIDL_SERVER_NAME)
+                {
+                    format!("The HIDL language server is off: no {action}.")
+                } else if hor {
+                    format!(
+                        "This .hor file's language is not HIDL: no language server for {action}."
+                    )
+                } else {
+                    format!("No language server configured for {action}.")
+                }
+            }
+            ServerSelection::Disabled { server_name } => {
+                format!("Language server '{server_name}' is disabled.")
+            }
+            ServerSelection::Selected {
+                spec,
+                needs_satisfied: false,
+                ..
+            } => format!("'{}' requires a project file before {action}.", spec.name),
+            ServerSelection::Selected {
+                spec,
+                located: None,
+                command,
+                ..
+            } => format!(
+                "'{}' ({command}) is not installed on PATH ({action} unavailable).",
+                spec.name
+            ),
+            ServerSelection::Selected {
+                spec,
+                trusted: false,
+                ..
+            } => format!(
+                "Opt in to '{}' in this workspace to enable {action}.",
+                spec.name
+            ),
+            ServerSelection::Selected { spec, .. } => {
+                format!(
+                    "Language server '{}' is not running for this file.",
+                    spec.name
+                )
+            }
+        };
+        self.set_status(msg, false);
+    }
+}
+
+/// Computes the 0-based UTF-8 byte start of the identifier prefix before `column`.
+fn compute_word_start(line: &str, column: usize) -> usize {
+    let mut clamped = column.min(line.len());
+    while clamped > 0 && !line.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    let prefix = &line[..clamped];
+    prefix
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !(c.is_alphanumeric() || *c == '_'))
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0)
+}

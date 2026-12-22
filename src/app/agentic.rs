@@ -1,0 +1,2387 @@
+//! Host integration for [`crate::agentic`]: the Agentic workspace (C# `Noon`) as a mode of the
+//! window next to Dawn, its commands, the turns that run in the background, and the MCP server.
+//!
+//! Brand-new module, not registered yet (`mod agentic;` in `app.rs`). Solely owns this file.
+//!
+//! # Wiring (the lead registers these)
+//! ```ignore
+//! // lib.rs: `pub mod agentic;`   app.rs: `mod agentic;`
+//! agentic_state: agentic::AgenticState,             // field, `Default::default()` in `new`
+//! // update(), once a frame, next to `self.tools_poll(c)`:
+//! self.agentic_poll(c);
+//! // when the body is laid out: while `self.agentic_is_active()` the body shows the widget
+//! //   `self.agentic_mount()` returns (an `AgenticView`) instead of the Dawn workbench; give it the
+//! //   whole body rect.
+//! // run_host_command(), next to `self.hex_link_handle_command(cmd)`:
+//! if self.agentic_handle_command(cmd) { return true; }
+//! // confirm_and_shutdown() / `AppAction::Quit`:
+//! self.agentic_shutdown();
+//! // command catalog: extend with `crate::app::agentic::agentic_commands()`.
+//! // main.rs, for `--mcp` (headless, no window): `return crate::app::agentic::run_mcp_stdio();`
+//! ```
+//!
+//! Keys (C# parity): `Ctrl+Alt+A` shows Agents (`agentic.toggle`), `agents.new` a new chat,
+//! `Ctrl+Alt+.` the next chat that needs you, `Ctrl+Alt+Shift+.` stops the running one, `Alt+Home` the
+//! parent chat, `Alt+PageUp` / `Alt+PageDown` step through the chats, `Alt+1` to `Alt+4` the stage.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::SystemTime;
+
+use horizon::desktop::DesktopClipboard;
+use horizon::prelude::SceneContext;
+use horizon::ui::{FloatingWindow, WidgetId, WindowSize};
+use horizon_ui::editor::AgentHint;
+
+use super::windows::{Mounted, mount_window};
+use crate::agentic::driver::{self, DriverEvent, Turn, TurnRequest};
+use crate::agentic::local_ai_window::{LocalAiEvent, LocalAiSnapshot, LocalAiWindow};
+use crate::agentic::mcp::{self, HttpServer, McpServer};
+use crate::agentic::model::{
+    ChatState, FileChange, Fleet, Message, PermissionMode, ProviderInfo, ProviderKind,
+    ProviderStatus, Role, Stage, title_from,
+};
+use crate::agentic::providers::{self, LocalCheck, LocalSetup};
+use crate::agentic::receipts::{self, RunReceipt};
+use crate::agentic::undo::{self, ActiveTurn, Stored, UndoStore, revert_edits};
+use crate::agentic::view::{
+    AgenticEvent, AgenticView, QuestionRow, ViewChange, ViewChat, ViewInbox, ViewMessage,
+    ViewProvider, ViewSnapshot,
+};
+use crate::bridge::{AppAction, CommandDescriptor};
+use crate::editor::{TabId, encode_text, normalize_to_lf, read_document_file, write_atomic};
+use crate::tools::debug::same_debug_source;
+
+const EFFORTS: [&str; 4] = ["Auto", "Low", "Medium", "High"];
+/// What each pill word is called to the agents: empty leaves the choice to the program.
+const EFFORT_WORDS: [&str; 4] = ["", "low", "medium", "high"];
+
+/// The most line questions waiting at once; older ones are let go.
+const MOST_QUESTIONS: usize = 32;
+
+/// A question an agent put beside a line of code.
+struct PendingQuestion {
+    id: u64,
+    chat: u64,
+    path: PathBuf,
+    /// 1-based.
+    line: usize,
+    question: String,
+    /// Given, and waiting for the agent to be free.
+    answer: Option<String>,
+    /// Its note in the margin was closed.
+    hidden: bool,
+}
+
+/// What the margin notes were last set for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Hinted {
+    tab: TabId,
+    version: u64,
+    revision: u64,
+    count: usize,
+}
+
+/// Undo, line questions and test claims: what keeps the agents honest.
+#[derive(Default)]
+struct Honesty {
+    /// What the running turns have changed so far, by chat.
+    journals: HashMap<u64, ActiveTurn>,
+    questions: Vec<PendingQuestion>,
+    next_question: u64,
+    /// Moves whenever the questions do.
+    revision: u64,
+    hinted: Option<Hinted>,
+    /// Margin notes closed in the editor since the last frame.
+    closed_hints: Rc<RefCell<Vec<String>>>,
+    /// The last test task Hex ran to its end.
+    task_run: Option<RunReceipt>,
+    /// Claims waiting to hear whether files changed after the run.
+    checks: Vec<(u64, RunReceipt, Receiver<bool>)>,
+    /// The chat whose turns the view holds.
+    shown_turns: Option<u64>,
+    shown_revision: u64,
+}
+
+/// Per-instance state of the Agentic workspace.
+#[derive(Default)]
+pub(super) struct AgenticState {
+    fleet: Fleet,
+    stage: Stage,
+    /// The workspace is showing instead of Dawn.
+    active: bool,
+    status_hairline_before: Option<bool>,
+    providers: Vec<ProviderInfo>,
+    looked: bool,
+    versions: Option<Receiver<(ProviderKind, String)>>,
+    turns: HashMap<u64, Turn>,
+    widget: Option<WidgetId>,
+    /// What the status line under the tabs says, when it is something to say rather than a state.
+    status: String,
+    status_error: bool,
+    effort: usize,
+    fleet_hidden: bool,
+    data_size: Option<Receiver<u64>>,
+    default_provider: Option<ProviderKind>,
+    harness_calls: usize,
+    harness_saved_tokens: u64,
+    limits_loaded: bool,
+    provider_limits: HashMap<ProviderKind, (Option<u8>, Option<u8>, u64)>,
+    local_ai: Option<Mounted>,
+    local_ai_dirty: bool,
+    local_ai_logs: Vec<String>,
+    mcp: Option<HttpServer>,
+    mcp_config: Option<PathBuf>,
+    mcp_failed: bool,
+    dirty: bool,
+    open_polled_ms: u64,
+    clipboard: Vec<String>,
+    /// Floating diagnostics modal lines (replaces dumping raw paths into the chat transcript).
+    diagnostics: Option<(String, Vec<String>)>,
+    honest: Honesty,
+}
+
+impl std::fmt::Debug for AgenticState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgenticState")
+            .field("active", &self.active)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The commands of the workspace for menus and the palette (C# `agents.*`, `noon.*`).
+pub(super) fn agentic_commands() -> Vec<CommandDescriptor> {
+    fn cmd(id: &'static str, label: &'static str, shortcut: &'static str) -> CommandDescriptor {
+        CommandDescriptor {
+            id,
+            label,
+            category: "Agents",
+            shortcut,
+            action: AppAction::RunCommand(id.into()),
+        }
+    }
+    vec![
+        cmd(
+            "agentic.toggle",
+            "Agents: Show Agents or Dawn",
+            "Ctrl+Alt+A",
+        ),
+        cmd("agents.new", "Agents: New Chat", ""),
+        cmd(
+            "agentic.next_needing_me",
+            "Agents: Next Chat That Needs Me",
+            "Ctrl+Alt+.",
+        ),
+        cmd("agentic.stop", "Agents: Stop", "Ctrl+Alt+Shift+."),
+        cmd("agentic.parent", "Agents: Go to Parent Chat", "Alt+Home"),
+        cmd("agentic.previous", "Agents: Previous Chat", "Alt+PageUp"),
+        cmd("agentic.next", "Agents: Next Chat", "Alt+PageDown"),
+        cmd("agentic.stage_chat", "Agents: Chat", "Alt+1"),
+        cmd("agentic.stage_inbox", "Agents: Inbox", "Alt+2"),
+        cmd("agentic.stage_changes", "Agents: Changes", "Alt+3"),
+        cmd("agentic.stage_plan", "Agents: Plan", "Alt+4"),
+        cmd(
+            "agentic.connect",
+            "Agents: Show How to Connect Claude Code (MCP)",
+            "",
+        ),
+    ]
+}
+
+/// `--mcp`: serves MCP on stdin and stdout for the current folder, no window.
+pub fn run_mcp_stdio() -> std::io::Result<()> {
+    let root = std::env::current_dir()?;
+    let server = McpServer::new(root, super::session::rust_hex_data_dir());
+    mcp::run_stdio(&server)
+}
+
+impl super::HexApp {
+    /// The llama.cpp setup of the settings: the server and the model Local AI keeps, the port and
+    /// the flags it starts with.
+    pub(super) fn agentic_local_setup(&self) -> LocalSetup {
+        let s = self.settings.borrow();
+        let server = s.llamacpp_server.trim();
+        LocalSetup {
+            model: s.llamacpp_model.trim().to_owned(),
+            server: (!server.is_empty()).then(|| PathBuf::from(server)),
+            port: u16::try_from(s.llamacpp_port)
+                .ok()
+                .filter(|p| *p > 0)
+                .unwrap_or(providers::LLAMA_PORT),
+            alias: s.llamacpp_alias.clone(),
+            context: u32::try_from(s.llamacpp_context).unwrap_or(0),
+            offload: s.llamacpp_offload.clone(),
+            extra_args: s.llamacpp_extra_args.clone(),
+        }
+    }
+
+    /// Whether the workspace is showing in place of Dawn.
+    pub(super) fn agentic_is_active(&self) -> bool {
+        self.agentic_state.active
+    }
+
+    /// The widget when it was mounted.
+    pub(super) fn agentic_state_widget(&self) -> Option<WidgetId> {
+        self.agentic_state.widget
+    }
+
+    /// Mounts the widget when it is not, and gives its id.
+    pub(super) fn agentic_mount(&mut self) -> WidgetId {
+        if let Some(id) = self.agentic_state.widget {
+            return id;
+        }
+        let mut view = AgenticView::new();
+        view.set_icon_font(self.theme.icon_font());
+        let id = self.ui.add(view);
+        self.agentic_state.widget = Some(id);
+        self.agentic_state.dirty = true;
+        id
+    }
+
+    /// Dawn <-> Agentic.
+    pub(super) fn agentic_set_active(&mut self, on: bool) {
+        if self.agentic_state.active == on {
+            return;
+        }
+        if on && !self.module_enabled(crate::modules::ModuleId::Agentic) {
+            self.set_status("Agentic module is disabled.", true);
+            return;
+        }
+        if on && self.options.no_ai {
+            self.set_status("Agents are off for this run (--no-ai)", true);
+            return;
+        }
+        self.agentic_state.active = on;
+        if let Some(bar) = self
+            .status_bar
+            .and_then(|id| self.ui.get_mut::<horizon::ui::panels::StatusBar>(id))
+        {
+            if on {
+                self.agentic_state.status_hairline_before = Some(bar.hairline);
+                bar.hairline = false;
+            } else if let Some(hairline) = self.agentic_state.status_hairline_before.take() {
+                bar.hairline = hairline;
+            }
+        }
+        if on {
+            let id = self.agentic_mount();
+            self.agentic_look_for_providers();
+            if let Some(view) = self.ui.get_mut::<AgenticView>(id) {
+                view.focus_composer();
+            }
+            self.ui.set_visible(id, true);
+            self.ui.set_focus(Some(id));
+        }
+        self.ui.request_redraw();
+        self.agentic_state.dirty = true;
+    }
+
+    fn agentic_look_for_providers(&mut self) {
+        if self.agentic_state.looked {
+            return;
+        }
+        self.agentic_state.looked = true;
+        let found = providers::discover(&self.agentic_local_setup());
+        let programs: Vec<_> = found
+            .iter()
+            .filter(|p| p.kind != ProviderKind::Local)
+            .filter_map(|p| p.program.clone().map(|program| (p.kind, program)))
+            .collect();
+        self.agentic_state.versions = Some(providers::probe_versions(&programs));
+        self.agentic_state.default_provider =
+            found.iter().find(|p| p.status.is_ready()).map(|p| p.kind);
+        self.agentic_state.providers = found;
+    }
+
+    pub(super) fn agentic_handle_command(&mut self, cmd: &str) -> bool {
+        match cmd {
+            "agentic.toggle" => {
+                let on = !self.agentic_state.active;
+                self.agentic_set_active(on);
+            }
+            "agents.new" => {
+                self.agentic_set_active(true);
+                self.agentic_new_chat();
+            }
+            "agentic.next_needing_me" => {
+                self.agentic_set_active(true);
+                match self.agentic_state.fleet.next_needing_me() {
+                    Some(id) => self.agentic_select(id),
+                    None => self.set_status("No chat needs you", false),
+                }
+            }
+            "agentic.stop" => self.agentic_stop_selected(),
+            "agentic.parent" => {
+                let parent = self
+                    .agentic_state
+                    .fleet
+                    .selected_chat()
+                    .and_then(|c| c.parent);
+                if let Some(parent) = parent {
+                    self.agentic_select(parent);
+                }
+            }
+            "agentic.previous" | "agentic.next" => {
+                let step = if cmd == "agentic.next" { 1 } else { -1 };
+                if let Some(id) = self.agentic_state.fleet.step(step) {
+                    self.agentic_select(id);
+                }
+            }
+            "agentic.connect" => self.agentic_say_connect(),
+            other => {
+                let Some(stage) = Stage::ALL.into_iter().find(|s| s.command() == other) else {
+                    return false;
+                };
+                self.agentic_set_active(true);
+                self.agentic_state.stage = stage;
+                self.agentic_state.dirty = true;
+            }
+        }
+        true
+    }
+
+    fn agentic_new_chat(&mut self) {
+        let now = self.now_ms();
+        let provider = self
+            .agentic_state
+            .default_provider
+            .unwrap_or(ProviderKind::Local);
+        self.agentic_state.fleet.new_chat(provider, now);
+        self.agentic_state.stage = Stage::Chat;
+        self.agentic_state.dirty = true;
+        self.agentic_save_chats();
+    }
+
+    fn agentic_select(&mut self, id: u64) {
+        let state = &mut self.agentic_state;
+        if state.fleet.chat(id).is_none() {
+            return;
+        }
+        state.fleet.selected = Some(id);
+        if let Some(chat) = state.fleet.chat_mut(id) {
+            chat.unread = 0;
+        }
+        state.dirty = true;
+    }
+
+    fn agentic_stop_selected(&mut self) {
+        let Some(id) = self.agentic_state.fleet.selected else {
+            return;
+        };
+        if let Some(turn) = self.agentic_state.turns.get(&id) {
+            turn.stop();
+            if let Some(chat) = self.agentic_state.fleet.chat_mut(id) {
+                chat.state = ChatState::Stopped;
+            }
+            self.agentic_state.dirty = true;
+            self.set_status("Stopping the agent", false);
+        }
+    }
+
+    /// The notice a chat shows for something Hex says about the agents (not the agent's own words).
+    fn agentic_note(&mut self, text: String) {
+        if self.agentic_state.fleet.selected_chat().is_none() {
+            self.agentic_new_chat();
+        }
+        let now = self.now_ms();
+        if let Some(id) = self.agentic_state.fleet.selected
+            && let Some(chat) = self.agentic_state.fleet.chat_mut(id)
+        {
+            chat.messages.push(Message::new(Role::Notice, text, now));
+        }
+        self.agentic_state.stage = Stage::Chat;
+        self.agentic_state.dirty = true;
+    }
+
+    /// "Agent systems...": every agent system, whether it is there, and how Hex serves them.
+    /// Shown in a dismissible floating card instead of polluting the active chat transcript.
+    fn agentic_show_systems(&mut self) {
+        self.agentic_look_for_providers();
+        let mut lines = Vec::new();
+        let local = self.agentic_local_setup();
+        for p in &self.agentic_state.providers {
+            let mut line = format!("{}: {}", p.row_title(), p.status.word());
+            match &p.status {
+                ProviderStatus::Missing(why) => line.push_str(&format!(" — {why}")),
+                _ => {
+                    if let Some(program) = &p.program {
+                        line.push_str(&format!(" ({})", program.display()));
+                    }
+                    if p.kind == ProviderKind::Local {
+                        line.push_str(&format!(", model {}, port {}", local.model, local.port));
+                    }
+                }
+            }
+            lines.push(line);
+        }
+        lines.push(match (&self.agentic_state.mcp, std::env::current_exe()) {
+            (Some(server), _) => format!("MCP server: on at {}", server.url()),
+            (None, Ok(exe)) => format!("MCP server: off. {}", mcp::connect_hint(&exe)),
+            (None, Err(_)) => "MCP server: off".to_owned(),
+        });
+        lines.push(
+            "Local AI: Set Up llama.cpp… (ai.setup_llamacpp) picks the llama-server and model."
+                .to_owned(),
+        );
+        self.agentic_state.diagnostics = Some(("Agent Systems".to_owned(), lines));
+        self.agentic_state.dirty = true;
+    }
+
+    /// The count of what the agents did through Hex, and how to connect an agent to its MCP server.
+    fn agentic_show_harness(&mut self) {
+        let calls = self.agentic_state.harness_calls;
+        let mut lines = vec![if calls == 0 {
+            "No harness calls yet this session.".to_owned()
+        } else {
+            format!("{calls} harness calls through Hex so far this session.")
+        }];
+        if let Ok(exe) = std::env::current_exe() {
+            lines.push(mcp::connect_hint(&exe));
+        }
+        self.agentic_state.diagnostics = Some(("Harness & MCP".to_owned(), lines));
+        self.agentic_state.dirty = true;
+    }
+
+    /// "Agent Data": opens the data folder and says how large it is once counted.
+    fn agentic_open_data(&mut self) {
+        let configured = self.settings.borrow().agent_data_folder.trim().to_owned();
+        let dir = if configured.is_empty() {
+            super::session::rust_hex_data_dir().map(|d| d.join("agents"))
+        } else {
+            Some(PathBuf::from(configured))
+        };
+        let Some(dir) = dir else {
+            self.set_status("Hex has no data folder to open.", true);
+            return;
+        };
+        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| open_in_shell(&dir)) {
+            self.set_status(format!("Couldn't open the folder: {e}"), true);
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let counted = dir.clone();
+        let _ = std::thread::Builder::new()
+            .name("agent-data-size".to_owned())
+            .spawn(move || {
+                let _ = tx.send(folder_size(&counted, 0));
+            });
+        self.agentic_state.data_size = Some(rx);
+        self.set_status(format!("Agent data: counting… {}", dir.display()), false);
+    }
+
+    fn agentic_poll_data_size(&mut self) {
+        let Some(rx) = self.agentic_state.data_size.as_ref() else {
+            return;
+        };
+        if let Ok(bytes) = rx.try_recv() {
+            self.agentic_state.data_size = None;
+            self.set_status(format!("Agent data: {}", human_size(bytes)), false);
+        }
+    }
+
+    fn agentic_say_connect(&mut self) {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let hint = mcp::connect_hint(&exe);
+        self.agentic_state.dirty = true;
+        self.set_status(hint, false);
+    }
+
+    /// Once a frame: providers, running turns, MCP, and the widget's events.
+    pub(super) fn agentic_poll(&mut self, c: &mut SceneContext<'_>) {
+        if self.options.no_ai || !self.module_enabled(crate::modules::ModuleId::Agentic) {
+            return;
+        }
+        let now = self.now_ms();
+        self.agentic_ensure_limits_loaded();
+        self.agentic_poll_local_ai();
+        self.agentic_poll_versions();
+        self.agentic_poll_data_size();
+        self.agentic_poll_mcp(now);
+        self.agentic_poll_turns();
+        if self.agentic_poll_claims() {
+            c.request_redraw();
+        }
+        self.agentic_sync_hints();
+        if self.agentic_state.widget.is_none() || !self.agentic_state.active {
+            return;
+        }
+        self.agentic_handle_view_events();
+        if self.agentic_push_honesty() {
+            self.ui.request_redraw();
+            c.request_redraw();
+        }
+        for text in std::mem::take(&mut self.agentic_state.clipboard) {
+            c.commands.copy_text(text);
+        }
+        if self.agentic_state.dirty {
+            self.agentic_push_snapshot();
+            self.agentic_state.dirty = false;
+            self.ui.request_redraw();
+            c.request_redraw();
+        }
+    }
+
+    fn agentic_poll_versions(&mut self) {
+        let Some(rx) = self.agentic_state.versions.as_ref() else {
+            return;
+        };
+        let mut found = Vec::new();
+        while let Ok(item) = rx.try_recv() {
+            found.push(item);
+        }
+        for (kind, version) in found {
+            if let Some(p) = self
+                .agentic_state
+                .providers
+                .iter_mut()
+                .find(|p| p.kind == kind)
+            {
+                p.version = Some(version);
+                self.agentic_state.dirty = true;
+            }
+        }
+    }
+
+    /// The MCP server for agents Hex starts: up while the setting and the module say so.
+    fn agentic_poll_mcp(&mut self, now: u64) {
+        let wanted = {
+            let s = self.settings.borrow();
+            s.mcp_server && s.module_enabled("agentic")
+        } || self.options.mcp;
+        let up = self.agentic_state.mcp.is_some();
+        if wanted && !up && !self.agentic_state.mcp_failed {
+            let Some(root) = self.primary_root() else {
+                return;
+            };
+            let data = super::session::rust_hex_data_dir();
+            match HttpServer::start(McpServer::new(root, data.clone()), 0, mcp::make_token()) {
+                Ok(server) => {
+                    if let Some(dir) = &data {
+                        let file = dir.join("agent-mcp.json");
+                        let config = serde_json::json!({
+                            "mcpServers": { "hex": {
+                                "type": "http",
+                                "url": server.url(),
+                                "headers": { "Authorization": format!("Bearer {}", server.token()) },
+                            } }
+                        });
+                        if std::fs::create_dir_all(dir).is_ok()
+                            && std::fs::write(&file, config.to_string()).is_ok()
+                        {
+                            self.agentic_state.mcp_config = Some(file);
+                        }
+                    }
+                    self.agentic_state.mcp = Some(server);
+                }
+                Err(error) => {
+                    self.agentic_state.mcp_failed = true;
+                    self.set_status(
+                        format!("The MCP server for agents did not start: {error}"),
+                        true,
+                    );
+                }
+            }
+        } else if !wanted && up {
+            self.agentic_state.mcp = None;
+            self.agentic_state.mcp_config = None;
+            self.agentic_state.mcp_failed = false;
+        }
+        // `hex_open` calls from agents: open the file at the line
+        if up && now >= self.agentic_state.open_polled_ms + 500 {
+            self.agentic_state.open_polled_ms = now;
+            if let Some(dir) = super::session::rust_hex_data_dir() {
+                for (path, line) in mcp::take_open_requests(&dir) {
+                    self.agentic_state.harness_calls += 1;
+                    self.queue.push(AppAction::OpenFileAt {
+                        path,
+                        line: line.saturating_sub(1),
+                        column: 0,
+                    });
+                }
+                for asked in mcp::take_line_questions(&dir) {
+                    self.agentic_state.harness_calls += 1;
+                    self.agentic_question_asked(asked);
+                }
+            }
+        }
+    }
+
+    fn agentic_poll_turns(&mut self) {
+        if self.agentic_state.turns.is_empty() {
+            return;
+        }
+        let ids: Vec<u64> = self.agentic_state.turns.keys().copied().collect();
+        let now = self.now_ms();
+        let mut calls = 0;
+        let mut alerts: Vec<String> = Vec::new();
+        let mut finished_ids: Vec<u64> = Vec::new();
+        let root = self.primary_root();
+        for id in ids {
+            let events = match self.agentic_state.turns.get_mut(&id) {
+                Some(turn) => turn.poll(),
+                None => continue,
+            };
+            if events.is_empty() {
+                continue;
+            }
+            let selected = self.agentic_state.fleet.selected == Some(id);
+            let mut finished = false;
+            let Some(chat) = self.agentic_state.fleet.chat_mut(id) else {
+                self.agentic_state.turns.remove(&id);
+                continue;
+            };
+            for event in events {
+                match event {
+                    DriverEvent::Text(text) => {
+                        chat.messages.push(Message::new(Role::Agent, text, now))
+                    }
+                    DriverEvent::Tool(text) => {
+                        calls += 1;
+                        chat.messages.push(Message::new(Role::Tool, text, now));
+                    }
+                    DriverEvent::Change {
+                        path,
+                        tool,
+                        old,
+                        new,
+                    } => {
+                        if let Some(journal) = self.agentic_state.honest.journals.get_mut(&id) {
+                            journal.touched(&agent_path(root.as_deref(), &path), &tool, &old, &new);
+                        }
+                        chat.changes.push(FileChange {
+                            path,
+                            tool,
+                            old,
+                            new,
+                        });
+                    }
+                    DriverEvent::Plan(items) => chat.plan = items,
+                    DriverEvent::Session(session) => chat.session = Some(session),
+                    DriverEvent::Cost(cost) => chat.cost += cost,
+                    DriverEvent::Notice(text) => {
+                        chat.messages.push(Message::new(Role::Notice, text, now))
+                    }
+                    DriverEvent::Failed(text) => {
+                        if text.starts_with("Llama.cpp stopped") {
+                            alerts.push(text.clone());
+                        }
+                        let mut message = Message::new(Role::Notice, text, now);
+                        message.error = true;
+                        chat.messages.push(message);
+                        chat.state = ChatState::Failed;
+                    }
+                    DriverEvent::Finished { code } => {
+                        finished = true;
+                        if chat.state == ChatState::Working {
+                            chat.state = if code.unwrap_or(0) == 0 {
+                                ChatState::Done
+                            } else {
+                                ChatState::Failed
+                            };
+                        }
+                    }
+                }
+                if !selected {
+                    chat.unread += 1;
+                }
+            }
+            if finished {
+                self.agentic_state.turns.remove(&id);
+                finished_ids.push(id);
+            }
+            self.agentic_state.dirty = true;
+        }
+        if !finished_ids.is_empty() {
+            for id in finished_ids {
+                self.agentic_turn_finished(id);
+            }
+            self.agentic_save_chats();
+        }
+        self.agentic_state.harness_calls += calls;
+        if calls > 0 {
+            self.agentic_state.harness_saved_tokens += calls as u64 * 1200;
+            self.agentic_save_limits();
+        }
+        // an actionable error, as a notice card, not only a line in the chat
+        for alert in alerts {
+            self.set_status(alert, true);
+        }
+    }
+
+    fn agentic_handle_view_events(&mut self) {
+        let Some(id) = self.agentic_state.widget else {
+            return;
+        };
+        let events = match self.ui.get_mut::<AgenticView>(id) {
+            Some(view) => view.take_events(),
+            None => return,
+        };
+        for event in events {
+            self.agentic_handle_event(event);
+        }
+    }
+
+    fn agentic_handle_event(&mut self, event: AgenticEvent) {
+        self.agentic_state.dirty = true;
+        match event {
+            AgenticEvent::NewChat => self.agentic_new_chat(),
+            AgenticEvent::SelectChat(id) => self.agentic_select(id),
+            AgenticEvent::CloseChat(id) => {
+                if let Some(turn) = self.agentic_state.turns.remove(&id) {
+                    turn.stop();
+                }
+                self.agentic_state.fleet.remove(id);
+                self.agentic_forget_chat(id);
+                self.agentic_save_chats();
+            }
+            AgenticEvent::RenameChat(id, title) => {
+                if let Some(chat) = self.agentic_state.fleet.chat_mut(id) {
+                    chat.title = title;
+                    self.agentic_save_chats();
+                }
+            }
+            AgenticEvent::DuplicateChat(id) => self.agentic_fork_chat(id, None),
+            AgenticEvent::CopyTranscript(id) => self.agentic_copy_transcript(id),
+            AgenticEvent::ClearChat(id) => {
+                if !self.agentic_state.turns.contains_key(&id)
+                    && let Some(chat) = self.agentic_state.fleet.chat_mut(id)
+                {
+                    chat.messages.clear();
+                    chat.plan.clear();
+                    chat.changes.clear();
+                    chat.session = None;
+                    chat.unread = 0;
+                    chat.state = ChatState::Idle;
+                    self.agentic_forget_chat(id);
+                    self.agentic_save_chats();
+                }
+            }
+            AgenticEvent::RetryFrom { chat, message } => {
+                self.agentic_fork_chat(chat, Some(message))
+            }
+            AgenticEvent::PasteComposer => match DesktopClipboard::new().read_text() {
+                Ok(text) => {
+                    if let Some(view) = self
+                        .agentic_state
+                        .widget
+                        .and_then(|id| self.ui.get_mut::<AgenticView>(id))
+                    {
+                        view.paste_composer(&text);
+                    }
+                }
+                Err(_) => self.set_status("No clipboard text available", true),
+            },
+            AgenticEvent::Filter(text) => self.agentic_state.fleet.filter = text,
+            AgenticEvent::Send(text) => self.agentic_send(text),
+            AgenticEvent::Retry => self.agentic_retry_last(),
+            // the widget sends the card's prompt itself
+            AgenticEvent::Starter(_) => {}
+            AgenticEvent::ProviderDetail(kind) => {
+                if kind == ProviderKind::Local {
+                    self.agentic_open_local_ai();
+                }
+            }
+            AgenticEvent::ToggleFleet => {
+                self.agentic_state.fleet_hidden = !self.agentic_state.fleet_hidden
+            }
+            AgenticEvent::Stop => self.agentic_stop_selected(),
+            AgenticEvent::Stage(stage) => self.agentic_state.stage = stage,
+            AgenticEvent::PickProvider(kind) => {
+                self.agentic_state.default_provider = Some(kind);
+                if let Some(id) = self.agentic_state.fleet.selected
+                    && !self.agentic_state.turns.contains_key(&id)
+                    && let Some(chat) = self.agentic_state.fleet.chat_mut(id)
+                    && chat.messages.is_empty()
+                {
+                    chat.provider = kind;
+                    chat.model.clear();
+                }
+            }
+            AgenticEvent::CycleModel => self.agentic_cycle_model(),
+            AgenticEvent::PickModel(model) => {
+                if let Some(id) = self.agentic_state.fleet.selected
+                    && let Some(chat) = self.agentic_state.fleet.chat_mut(id)
+                {
+                    chat.model = model;
+                    self.agentic_save_chats();
+                }
+            }
+            AgenticEvent::CycleEffort => {
+                self.agentic_state.effort = (self.agentic_state.effort + 1) % EFFORTS.len()
+            }
+            AgenticEvent::PickEffort(idx) => {
+                self.agentic_state.effort = idx.min(EFFORTS.len() - 1);
+            }
+            AgenticEvent::CycleMode => {
+                if let Some(id) = self.agentic_state.fleet.selected
+                    && let Some(chat) = self.agentic_state.fleet.chat_mut(id)
+                {
+                    chat.mode = chat.mode.next();
+                    self.agentic_save_chats();
+                }
+            }
+            AgenticEvent::PickMode(mode) => {
+                if let Some(id) = self.agentic_state.fleet.selected
+                    && let Some(chat) = self.agentic_state.fleet.chat_mut(id)
+                {
+                    chat.mode = mode;
+                    self.agentic_save_chats();
+                }
+            }
+            AgenticEvent::AcceptChange(path) => {
+                if let Some(id) = self.agentic_state.fleet.selected
+                    && let Some(chat) = self.agentic_state.fleet.chat_mut(id)
+                {
+                    chat.changes.retain(|c| c.path != path);
+                    self.agentic_save_chats();
+                }
+                self.set_status(format!("Kept changes to {path}"), false);
+            }
+            AgenticEvent::RejectChange(path) => self.agentic_reject_change(&path),
+            AgenticEvent::DismissDiagnostics => {
+                self.agentic_state.diagnostics = None;
+            }
+            AgenticEvent::AgentSystems => self.agentic_show_systems(),
+            AgenticEvent::HarnessCalls => self.agentic_show_harness(),
+            AgenticEvent::AgentData => self.agentic_open_data(),
+            AgenticEvent::AttachFile => self.queue.push(AppAction::OpenFileDialog),
+            AgenticEvent::AttachContext => self.agentic_attach_active_file(),
+            AgenticEvent::OpenSettings => self
+                .queue
+                .push(AppAction::RunCommand("settings.open".into())),
+            AgenticEvent::CopyLast => {
+                if let Some(text) = self
+                    .agentic_state
+                    .fleet
+                    .selected_chat()
+                    .and_then(|c| c.last_agent_text())
+                    .map(str::to_owned)
+                {
+                    self.agentic_state.clipboard.push(text);
+                    self.set_status("Copied the last answer", false);
+                }
+            }
+            AgenticEvent::OpenFile(path) => {
+                let path = self.agentic_file_path(&path);
+                self.queue.push(AppAction::OpenFile(path));
+            }
+            AgenticEvent::UndoTurn(turn) => self.agentic_undo(turn, None, None),
+            AgenticEvent::UndoFile { turn, file } => self.agentic_undo(turn, Some(file), None),
+            AgenticEvent::UndoHunk { turn, file, hunk } => {
+                self.agentic_undo(turn, Some(file), Some(hunk));
+            }
+            AgenticEvent::AnswerQuestion { id, answer } => self.agentic_answer(id, answer),
+            AgenticEvent::OpenQuestion(id) => {
+                let found = self
+                    .agentic_state
+                    .honest
+                    .questions
+                    .iter()
+                    .find(|q| q.id == id)
+                    .map(|q| (q.path.clone(), q.line));
+                if let Some((path, line)) = found {
+                    self.queue.push(AppAction::OpenFileAt {
+                        path,
+                        line: line.saturating_sub(1),
+                        column: 0,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Where a file an agent named is: agents run in the first folder of the workspace.
+    fn agentic_file_path(&self, path: &str) -> PathBuf {
+        agent_path(self.primary_root().as_deref(), path)
+    }
+
+    /// Puts a file back as it was before the agent's edits to it, on disk and in its open tab.
+    /// When that can't be done for certain nothing is touched and the card stays.
+    fn agentic_reject_change(&mut self, path: &str) {
+        let Some(id) = self.agentic_state.fleet.selected else {
+            return;
+        };
+        let Some(chat) = self.agentic_state.fleet.chat(id) else {
+            return;
+        };
+        let edits: Vec<(String, String)> = chat
+            .changes
+            .iter()
+            .filter(|change| change.path == path)
+            .map(|change| (change.old.clone(), change.new.clone()))
+            .collect();
+        if edits.is_empty() {
+            return;
+        }
+        if edits
+            .iter()
+            .any(|(old, new)| old.is_empty() || new.is_empty())
+        {
+            self.set_status(
+                format!(
+                    "Can't revert {path}: what it replaced wasn't recorded. Use Source Control, or Keep."
+                ),
+                true,
+            );
+            return;
+        }
+        let file = self.agentic_file_path(path);
+        let loaded = match read_document_file(&file) {
+            Ok(loaded) => loaded,
+            Err(err) => {
+                self.set_status(format!("Can't revert {path}: {err}"), true);
+                return;
+            }
+        };
+        let changed_since = || {
+            format!(
+                "Can't revert {path}: the agent's text was changed since. Use Source Control, or Keep."
+            )
+        };
+        let Some(on_disk) = revert_edits(&loaded.disk_text, &edits) else {
+            self.set_status(changed_since(), true);
+            return;
+        };
+        // An open tab with unsaved changes is reverted on its own text, so that they stay.
+        let tab = self.with_editor(|ed| {
+            let index = ed.index_of_path(&file)?;
+            let tab = ed.tab(index)?;
+            if tab.is_diff() {
+                return None;
+            }
+            let unsaved = tab
+                .is_dirty()
+                .then(|| (tab.document().text(), tab.document().line_ending()));
+            Some((index, unsaved))
+        });
+        // `with_editor` takes the live widget out; put it back before any of the returns below.
+        self.mount_active_editor();
+        let unsaved = match &tab {
+            Some((_, Some((text, ending)))) => match revert_edits(text, &edits) {
+                Some(text) => Some((text, *ending)),
+                None => {
+                    self.set_status(changed_since(), true);
+                    return;
+                }
+            },
+            _ => None,
+        };
+        if let Err(err) = write_atomic(&file, &encode_text(&on_disk, loaded.encoding)) {
+            self.set_status(format!("Can't revert {path}: {err}"), true);
+            return;
+        }
+        if let Some((index, _)) = tab {
+            let lines = self.with_editor(|ed| {
+                ed.reload_tab(index).ok()?;
+                let doc = ed.tab_mut(index)?.document_mut();
+                if let Some((text, ending)) = &unsaved {
+                    doc.replace(text);
+                    doc.set_line_ending(*ending);
+                }
+                Some(doc.lines().to_vec())
+            });
+            if let Some(lines) = lines {
+                let now = self.now_ms();
+                self.tools.on_document_edited(&file, lines, now);
+            }
+            self.mount_active_editor();
+            self.tabs_dirty = true;
+        }
+        if let Some(chat) = self.agentic_state.fleet.chat_mut(id) {
+            chat.changes.retain(|change| change.path != path);
+            self.agentic_save_chats();
+        }
+        self.set_status(format!("Reverted the changes to {path}"), false);
+    }
+
+    /// Keeps what a finished turn changed, sends the answers that waited for it and checks what it
+    /// claims about the tests.
+    fn agentic_turn_finished(&mut self, id: u64) {
+        if let Some(journal) = self.agentic_state.honest.journals.remove(&id)
+            && let Some(store) = undo_store()
+        {
+            let editor = &self.editor;
+            let known = |path: &Path| {
+                let tab = editor.tab(editor.index_of_path(path)?)?;
+                (!tab.is_diff()).then(|| tab.saved_text().to_owned())
+            };
+            let kept = store.finish(id, journal, known);
+            if let Err(error) = kept {
+                self.set_status(
+                    format!("This turn can't be undone from here, it wasn't kept: {error}"),
+                    true,
+                );
+            }
+            self.agentic_state.honest.shown_turns = None;
+        }
+        self.agentic_check_claim(id);
+        self.agentic_send_answers(id);
+    }
+
+    fn agentic_forget_chat(&mut self, id: u64) {
+        if let Some(store) = undo_store() {
+            store.forget(id);
+        }
+        let honest = &mut self.agentic_state.honest;
+        honest.journals.remove(&id);
+        honest.questions.retain(|q| q.chat != id);
+        honest.checks.retain(|check| check.0 != id);
+        honest.revision += 1;
+        honest.shown_turns = None;
+    }
+
+    /// Takes back a whole turn (`file` is `None`), one of its files or one hunk. Where anything
+    /// was changed since, nothing at all is written.
+    fn agentic_undo(&mut self, turn: u32, file: Option<usize>, hunk: Option<usize>) {
+        let Some(chat) = self.agentic_state.fleet.selected else {
+            return;
+        };
+        if !self.agentic_state.turns.is_empty() {
+            self.set_status("An agent is still working. Stop it first, or wait.", true);
+            return;
+        }
+        let Some(store) = undo_store() else {
+            return;
+        };
+        let listed = store.files(chat, turn);
+        let files = match file {
+            Some(at) => listed.get(at).copied().into_iter().collect(),
+            None => listed,
+        };
+        let mut plan = Vec::new();
+        let mut unrecorded = 0;
+        for file in files {
+            let Some(stored) = store.load(chat, turn, file) else {
+                continue;
+            };
+            // the rest of a turn can still be taken back without the files nothing was kept of
+            if stored.before == undo::Before::Unknown && hunk.is_none() {
+                unrecorded += 1;
+                continue;
+            }
+            match self.agentic_plan_undo(file, &stored, hunk) {
+                Ok(planned) => plan.push(planned),
+                Err(why) => {
+                    let name = stored.path.display();
+                    self.set_status(format!("Nothing was undone. {name}: {why}."), true);
+                    return;
+                }
+            }
+        }
+        if plan.is_empty() {
+            self.set_status(
+                "Nothing to undo: what those files held before wasn't recorded. Use Source Control.",
+                true,
+            );
+            return;
+        }
+        let count = plan.len();
+        let mut undone = Vec::with_capacity(count);
+        for planned in plan {
+            if let Err(why) = self.agentic_apply_undo(&planned) {
+                let name = planned.path.display();
+                self.set_status(format!("Stopped undoing at {name}: {why}"), true);
+                return;
+            }
+            store.taken_back(chat, turn, planned.file, planned.after.as_deref());
+            if planned.after.is_none() {
+                undone.push(planned.path);
+            }
+        }
+        // the change cards of files that no kept turn holds any more
+        let left = store.summaries(chat);
+        undone.retain(|path| {
+            !left
+                .iter()
+                .any(|turn| turn.files.iter().any(|f| &f.path == path))
+        });
+        let root = self.primary_root();
+        if let Some(chat) = self.agentic_state.fleet.chat_mut(chat) {
+            chat.changes.retain(|change| {
+                let path = agent_path(root.as_deref(), &change.path);
+                !undone.contains(&path)
+            });
+        }
+        self.agentic_save_chats();
+        self.agentic_state.honest.shown_turns = None;
+        let skipped = if unrecorded > 0 {
+            format!(" {unrecorded} weren't recorded and stay as they are.")
+        } else {
+            String::new()
+        };
+        let what = match (hunk, count) {
+            (Some(_), _) => "one change".to_owned(),
+            (None, 1) => "1 file".to_owned(),
+            (None, many) => format!("{many} files"),
+        };
+        self.set_status(format!("Undid {what}.{skipped}"), false);
+    }
+
+    /// What taking back one file would write, or why nothing may be.
+    fn agentic_plan_undo(
+        &mut self,
+        file: usize,
+        stored: &Stored,
+        hunk: Option<usize>,
+    ) -> Result<PlannedUndo, String> {
+        let path = stored.path.clone();
+        let current = undo::read_text(&path).map_err(|()| "it can't be read".to_owned())?;
+        let after = stored.after.as_deref();
+        let target = undo::undo_text(&stored.before, after, current.as_deref(), hunk)?;
+        let tab = self.with_editor(|ed| {
+            let index = ed.index_of_path(&path)?;
+            let tab = ed.tab(index)?;
+            if tab.is_diff() {
+                return None;
+            }
+            let unsaved = tab.is_dirty().then(|| tab.document().text());
+            Some((index, unsaved))
+        });
+        // `with_editor` takes the live widget out; put it back before any of the returns below.
+        self.mount_active_editor();
+        // An open tab with unsaved changes is undone on its own text, so that they stay.
+        let tab = match tab {
+            Some((index, Some(text))) => {
+                let text = normalize_to_lf(&text);
+                let undone = undo::undo_text(&stored.before, after, Some(&text), hunk)?;
+                let Some(undone) = undone else {
+                    return Err("it has unsaved changes".to_owned());
+                };
+                Some((index, Some(undone)))
+            }
+            tab => tab,
+        };
+        let windows_ends =
+            std::fs::read(&path).is_ok_and(|bytes| bytes.windows(2).any(|pair| pair == b"\r\n"));
+        let disk = target.map(|text| {
+            if windows_ends {
+                text.replace('\n', "\r\n")
+            } else {
+                text
+            }
+        });
+        let kept = match hunk {
+            Some(_) => undo::undo_text(&stored.before, after, after, hunk)?,
+            None => None,
+        };
+        // the last hunk of a file takes the whole change back
+        let kept = kept
+            .filter(|text| !matches!(&stored.before, undo::Before::Text(before) if before == text));
+        Ok(PlannedUndo {
+            file,
+            path,
+            disk,
+            tab,
+            after: kept,
+        })
+    }
+
+    fn agentic_apply_undo(&mut self, planned: &PlannedUndo) -> Result<(), String> {
+        let path = &planned.path;
+        let Some(text) = &planned.disk else {
+            return std::fs::remove_file(path).map_err(|error| error.to_string());
+        };
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+        }
+        // the text carries its own byte order mark, when the file had one
+        write_atomic(path, text.as_bytes()).map_err(|error| error.to_string())?;
+        if let Some((index, unsaved)) = &planned.tab {
+            let lines = self.with_editor(|ed| {
+                let ending = ed.tab_mut(*index)?.document_mut().line_ending();
+                ed.reload_tab(*index).ok()?;
+                let doc = ed.tab_mut(*index)?.document_mut();
+                if let Some(text) = unsaved {
+                    doc.replace(text);
+                    doc.set_line_ending(ending);
+                }
+                Some(doc.lines().to_vec())
+            });
+            if let Some(lines) = lines {
+                let now = self.now_ms();
+                self.tools.on_document_edited(path, lines, now);
+            }
+            self.mount_active_editor();
+            self.tabs_dirty = true;
+        }
+        Ok(())
+    }
+
+    fn agentic_question_asked(&mut self, asked: mcp::LineQuestion) {
+        // the one agent that is running asked it; with several, the chat in front
+        let running = &self.agentic_state.turns;
+        let chat = match running.keys().next() {
+            Some(&id) if running.len() == 1 => Some(id),
+            _ => self.agentic_state.fleet.selected,
+        };
+        let Some(chat) = chat else {
+            return;
+        };
+        let path = agent_path(
+            self.primary_root().as_deref(),
+            &asked.path.to_string_lossy(),
+        );
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let line = asked.line;
+        let honest = &mut self.agentic_state.honest;
+        if honest.questions.len() >= MOST_QUESTIONS {
+            honest.questions.remove(0);
+        }
+        honest.next_question += 1;
+        honest.revision += 1;
+        honest.questions.push(PendingQuestion {
+            id: honest.next_question,
+            chat,
+            path,
+            line,
+            question: asked.question,
+            answer: None,
+            hidden: false,
+        });
+        self.agentic_state.dirty = true;
+        self.set_status(format!("An agent asks about {name}:{line}"), false);
+    }
+
+    fn agentic_answer(&mut self, id: u64, answer: String) {
+        let honest = &mut self.agentic_state.honest;
+        let Some(question) = honest.questions.iter_mut().find(|q| q.id == id) else {
+            return;
+        };
+        question.answer = Some(answer);
+        question.hidden = true;
+        let chat = question.chat;
+        honest.revision += 1;
+        if self.agentic_state.turns.contains_key(&chat) {
+            self.set_status("The answer is sent when the agent is done", false);
+        } else {
+            self.agentic_send_answers(chat);
+        }
+    }
+
+    /// Sends the answers given to the questions of `chat`, once its agent is free.
+    fn agentic_send_answers(&mut self, chat: u64) {
+        if self.agentic_state.turns.contains_key(&chat)
+            || self.agentic_state.fleet.chat(chat).is_none()
+        {
+            return;
+        }
+        let mut text = String::new();
+        for question in &self.agentic_state.honest.questions {
+            if question.chat != chat {
+                continue;
+            }
+            if let Some(answer) = &question.answer {
+                let _ = writeln!(
+                    text,
+                    "Answer to your question at {}:{} (\"{}\"): {answer}",
+                    question.path.display(),
+                    question.line,
+                    question.question
+                );
+            }
+        }
+        if text.is_empty() {
+            return;
+        }
+        let was = self.agentic_state.fleet.selected;
+        self.agentic_state.fleet.selected = Some(chat);
+        self.agentic_send_with_context(text.trim_end().to_owned(), false);
+        self.agentic_state.fleet.selected = was;
+        // a send that didn't start keeps the answers for another try
+        if self.agentic_state.turns.contains_key(&chat) {
+            let honest = &mut self.agentic_state.honest;
+            honest
+                .questions
+                .retain(|q| q.chat != chat || q.answer.is_none());
+            honest.revision += 1;
+        }
+    }
+
+    /// Shows the questions about the open file as notes in its margin.
+    fn agentic_sync_hints(&mut self) {
+        let honest = &mut self.agentic_state.honest;
+        if honest.questions.is_empty() && honest.hinted.is_none() {
+            return;
+        }
+        {
+            let mut closed = honest.closed_hints.borrow_mut();
+            for closed in closed.drain(..) {
+                if let Some(question) = honest.questions.iter_mut().find(|q| {
+                    closed.strip_prefix("ask:").and_then(|n| n.parse().ok()) == Some(q.id)
+                }) {
+                    question.hidden = true;
+                    honest.revision += 1;
+                }
+            }
+        }
+        let Some(tab) = self.editor.active_tab().map(|tab| tab.id()) else {
+            return;
+        };
+        let Some((version, shown)) = self.with_mounted_editor(|editor| {
+            (editor.document().version(), editor.agent_hints().len())
+        }) else {
+            return;
+        };
+        let revision = self.agentic_state.honest.revision;
+        let now = Hinted {
+            tab,
+            version,
+            revision,
+            count: shown,
+        };
+        if self.agentic_state.honest.hinted == Some(now) {
+            return;
+        }
+        let Some(path) = self.editor.active_tab().and_then(|tab| tab.path()) else {
+            return;
+        };
+        let hints: Vec<AgentHint> = self
+            .agentic_state
+            .honest
+            .questions
+            .iter()
+            .filter(|q| !q.hidden && same_debug_source(&q.path, path))
+            .map(|q| AgentHint {
+                id: format!("ask:{}", q.id),
+                line: q.line.saturating_sub(1),
+                // past the end: the note sits after the line's text
+                column: usize::MAX,
+                text: format!("{} (answer in Agents)", q.question),
+            })
+            .collect();
+        let count = hints.len();
+        let closed = Rc::clone(&self.agentic_state.honest.closed_hints);
+        self.with_mounted_editor(|editor| {
+            editor.on_agent_hint_dismissed = Some(Box::new(move |id| {
+                closed.borrow_mut().push(id.to_owned());
+            }));
+            editor.set_agent_hints(hints);
+        });
+        let honest = &mut self.agentic_state.honest;
+        honest.hinted = (!honest.questions.is_empty()).then_some(Hinted { count, ..now });
+        self.ui.request_redraw();
+    }
+
+    /// The turns and questions the view lists. `true` when it was given something new.
+    fn agentic_push_honesty(&mut self) -> bool {
+        let selected = self.agentic_state.fleet.selected;
+        let honest = &self.agentic_state.honest;
+        let turns_stale = honest.shown_turns != selected;
+        let questions_stale = honest.shown_revision != honest.revision;
+        let Some(widget) = self.agentic_state.widget else {
+            return false;
+        };
+        if !turns_stale && !questions_stale {
+            return false;
+        }
+        let turns = turns_stale.then(|| {
+            selected
+                .zip(undo_store())
+                .map_or_else(Vec::new, |(chat, store)| store.summaries(chat))
+        });
+        let questions = questions_stale.then(|| {
+            honest
+                .questions
+                .iter()
+                .filter(|q| q.answer.is_none())
+                .map(|q| QuestionRow {
+                    id: q.id,
+                    name: q
+                        .path
+                        .file_name()
+                        .map_or_else(String::new, |name| name.to_string_lossy().into_owned()),
+                    line: q.line,
+                    question: q.question.clone(),
+                })
+                .collect::<Vec<_>>()
+        });
+        let revision = honest.revision;
+        let Some(view) = self.ui.get_mut::<AgenticView>(widget) else {
+            return false;
+        };
+        if let Some(turns) = turns {
+            view.set_turns(turns);
+        }
+        if let Some(questions) = questions {
+            view.set_questions(questions);
+        }
+        self.agentic_state.honest.shown_turns = selected;
+        self.agentic_state.honest.shown_revision = revision;
+        true
+    }
+
+    /// A test task ran to its end: what a later claim about the tests is held against.
+    pub(super) fn agentic_note_test_task(&mut self, started: SystemTime, exit_code: i32) {
+        self.agentic_state.honest.task_run = Some(RunReceipt {
+            started,
+            passed: None,
+            failed: usize::from(exit_code != 0),
+        });
+    }
+
+    /// Holds an answer that says the tests pass against the last run Hex saw.
+    fn agentic_check_claim(&mut self, id: u64) {
+        let claims = self.agentic_state.fleet.chat(id).is_some_and(|chat| {
+            chat.messages
+                .iter()
+                .rev()
+                .take_while(|m| m.role != Role::User)
+                .find(|m| m.role == Role::Agent)
+                .is_some_and(|m| receipts::claims_passing_tests(&m.text))
+        });
+        if !claims {
+            return;
+        }
+        let run = [
+            self.testing_last_receipt(),
+            self.agentic_state.honest.task_run,
+        ]
+        .into_iter()
+        .flatten()
+        .max_by_key(|run| run.started);
+        let Some((run, root)) = run.zip(self.primary_root()) else {
+            self.agentic_stamp(id, receipts::stamp(None, false));
+            return;
+        };
+        let (send, stale) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // the chat may be closed by then
+            let _ = send.send(receipts::written_since(&root, run.started));
+        });
+        self.agentic_state.honest.checks.push((id, run, stale));
+    }
+
+    /// `true` while a claim is still being checked.
+    fn agentic_poll_claims(&mut self) -> bool {
+        let mut at = 0;
+        while at < self.agentic_state.honest.checks.len() {
+            let (id, run, stale) = &self.agentic_state.honest.checks[at];
+            let (id, run) = (*id, *run);
+            match stale.try_recv() {
+                Ok(stale) => {
+                    self.agentic_state.honest.checks.remove(at);
+                    self.agentic_stamp(id, receipts::stamp(Some(run), stale));
+                    self.agentic_save_chats();
+                }
+                Err(TryRecvError::Disconnected) => {
+                    self.agentic_state.honest.checks.remove(at);
+                }
+                Err(TryRecvError::Empty) => at += 1,
+            }
+        }
+        !self.agentic_state.honest.checks.is_empty()
+    }
+
+    fn agentic_stamp(&mut self, id: u64, text: String) {
+        let now = self.now_ms();
+        if let Some(chat) = self.agentic_state.fleet.chat_mut(id) {
+            chat.messages.push(Message::new(Role::Notice, text, now));
+            self.agentic_state.dirty = true;
+        }
+    }
+
+    /// Duplicate a transcript, or retry a turn in a new chat with its prior context.
+    fn agentic_fork_chat(&mut self, source: u64, retry_from: Option<usize>) {
+        let Some(original) = self.agentic_state.fleet.chat(source) else {
+            return;
+        };
+        let (messages, prompt) = if let Some(index) = retry_from {
+            let Some((turn, message)) = original.messages.get(..=index).and_then(|history| {
+                history
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find(|(_, m)| m.role == Role::User)
+            }) else {
+                return;
+            };
+            (
+                original.messages[..turn].to_vec(),
+                Some(message.text.clone()),
+            )
+        } else {
+            (original.messages.clone(), None)
+        };
+        let title = if original.title.is_empty() {
+            "New chat"
+        } else {
+            &original.title
+        };
+        let name = if prompt.is_some() {
+            format!("{title} (retry)")
+        } else {
+            format!("{title} (copy)")
+        };
+        let (provider, model, mode) = (original.provider, original.model.clone(), original.mode);
+        let now = self.now_ms();
+        let id = self.agentic_state.fleet.new_chat(provider, now);
+        if let Some(chat) = self.agentic_state.fleet.chat_mut(id) {
+            chat.title = name;
+            chat.model = model;
+            chat.mode = mode;
+            chat.parent = Some(source);
+            chat.messages = messages;
+        }
+        self.agentic_state.stage = Stage::Chat;
+        if let Some(prompt) = prompt {
+            self.agentic_send_with_context(prompt, true);
+        }
+        self.agentic_save_chats();
+    }
+
+    fn agentic_copy_transcript(&mut self, id: u64) {
+        let Some(chat) = self.agentic_state.fleet.chat(id) else {
+            return;
+        };
+        if chat.messages.is_empty() {
+            return;
+        }
+        let title = if chat.title.is_empty() {
+            "New chat"
+        } else {
+            &chat.title
+        };
+        let mut markdown = format!("# {title}\n");
+        for message in &chat.messages {
+            let role = match message.role {
+                Role::User => "You",
+                Role::Agent => "Agent",
+                Role::Tool => "Tool",
+                Role::Notice => "Notice",
+            };
+            let _ = write!(markdown, "\n## {role}\n\n{}\n", message.text);
+        }
+        self.agentic_state.clipboard.push(markdown);
+        self.set_status("Copied chat transcript", false);
+    }
+
+    fn agentic_model_options(&self, provider: ProviderKind) -> Vec<(String, String)> {
+        let local_model = self.settings.borrow().local_ai_chat_model.clone();
+        match provider {
+            ProviderKind::ClaudeCode => vec![
+                (String::new(), "Default model".to_owned()),
+                ("opus".to_owned(), "Opus".to_owned()),
+                ("sonnet".to_owned(), "Sonnet".to_owned()),
+                ("haiku".to_owned(), "Haiku".to_owned()),
+            ],
+            ProviderKind::Codex => vec![
+                (String::new(), "Default model".to_owned()),
+                ("gpt-5".to_owned(), "GPT-5".to_owned()),
+                ("gpt-5-codex".to_owned(), "GPT-5 Codex".to_owned()),
+            ],
+            ProviderKind::Local => vec![(local_model.clone(), {
+                if local_model.is_empty() {
+                    "Local model".to_owned()
+                } else {
+                    local_model
+                }
+            })],
+            ProviderKind::Antigravity => vec![(String::new(), "Default model".to_owned())],
+        }
+    }
+
+    /// Re-sends the most recent user message of the selected chat.
+    fn agentic_retry_last(&mut self) {
+        let prompt = self
+            .agentic_state
+            .fleet
+            .selected_chat()
+            .and_then(|c| c.messages.iter().rev().find(|m| m.role == Role::User))
+            .map(|m| m.text.clone());
+        if let Some(prompt) = prompt {
+            if let Some(id) = self.agentic_state.fleet.selected
+                && let Some(chat) = self.agentic_state.fleet.chat_mut(id)
+            {
+                // Drop trailing error notices so retry doesn't pile up duplicates.
+                while chat.messages.last().is_some_and(|m| m.error) {
+                    chat.messages.pop();
+                }
+            }
+            self.agentic_send(prompt);
+        }
+    }
+
+    /// Cycles the model of the selected chat through what its provider is known for.
+    fn agentic_cycle_model(&mut self) {
+        let Some(id) = self.agentic_state.fleet.selected else {
+            return;
+        };
+        let provider = match self.agentic_state.fleet.chat(id) {
+            Some(c) => c.provider,
+            None => return,
+        };
+        let options: Vec<String> = self
+            .agentic_model_options(provider)
+            .into_iter()
+            .map(|(v, _)| v)
+            .collect();
+        let Some(chat) = self.agentic_state.fleet.chat_mut(id) else {
+            return;
+        };
+        let at = options
+            .iter()
+            .position(|m| *m == chat.model)
+            .map_or(0, |i| i + 1);
+        chat.model = options[at % options.len()].clone();
+        self.agentic_save_chats();
+    }
+
+    fn agentic_attach_active_file(&mut self) {
+        let Some(path) = self.editor.active_path().map(std::path::Path::to_path_buf) else {
+            self.set_status("No file is open to attach", true);
+            return;
+        };
+        let name = self
+            .primary_root()
+            .and_then(|root| {
+                path.strip_prefix(&root)
+                    .ok()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+            })
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        if let Some(id) = self.agentic_state.widget
+            && let Some(view) = self.ui.get_mut::<AgenticView>(id)
+        {
+            let mut text = view.composer_text().to_owned();
+            if !text.is_empty() && !text.ends_with(' ') {
+                text.push(' ');
+            }
+            text.push_str(&format!("@{name} "));
+            view.set_composer_text(&text);
+        }
+    }
+
+    /// Sends `text` as the next turn of the selected chat (a new chat when none is selected).
+    fn agentic_send(&mut self, text: String) {
+        self.agentic_send_with_context(text, false);
+    }
+
+    /// Shows the agents and sends `text` to the selected chat, for a button elsewhere in Hex
+    /// such as a failed command's *Ask Agent*.
+    pub(super) fn agentic_ask(&mut self, text: String) {
+        self.agentic_set_active(true);
+        if self.agentic_state.active {
+            self.agentic_send(text);
+        }
+    }
+
+    fn agentic_send_with_context(&mut self, text: String, replay_history: bool) {
+        if self.agentic_state.fleet.selected_chat().is_none() {
+            self.agentic_new_chat();
+        }
+        let Some(id) = self.agentic_state.fleet.selected else {
+            return;
+        };
+        if self.agentic_state.turns.contains_key(&id) {
+            self.set_status(
+                "The agent is still answering. Stop it first, or wait.",
+                true,
+            );
+            return;
+        }
+        let now = self.now_ms();
+        let local = self.agentic_local_setup();
+        let folder = self.primary_root().unwrap_or_else(|| PathBuf::from("."));
+        let mcp_config = self.agentic_state.mcp_config.clone();
+        let providers = self.agentic_state.providers.clone();
+        let Some(chat) = self.agentic_state.fleet.chat_mut(id) else {
+            return;
+        };
+        let provider = chat.provider;
+        let info = providers.into_iter().find(|p| p.kind == provider);
+        // a program that is not there is said at once, not as a failed run
+        if provider != ProviderKind::Local
+            && let Some(ProviderStatus::Missing(why)) = info.as_ref().map(|p| p.status.clone())
+        {
+            let mut note = Message::new(Role::Notice, why, now);
+            note.error = true;
+            chat.messages.push(note);
+            self.agentic_state.dirty = true;
+            return;
+        }
+        // the local model that isn't where the settings say it is, said before a turn is started
+        if provider == ProviderKind::Local
+            && let LocalCheck::Broken(why) = providers::check_local(&local)
+        {
+            let mut note = Message::new(Role::Notice, why.clone(), now);
+            note.error = true;
+            chat.messages.push(note);
+            chat.state = ChatState::Failed;
+            self.agentic_state.dirty = true;
+            self.set_status(why, true);
+            return;
+        }
+        let mut history: Vec<(String, String)> = Vec::new();
+        let mut asked: Option<String> = None;
+        for m in &chat.messages {
+            match m.role {
+                Role::User => asked = Some(m.text.clone()),
+                Role::Agent => {
+                    if let Some(q) = asked.take() {
+                        history.push(("user".to_owned(), q));
+                        history.push(("assistant".to_owned(), m.text.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if chat.title.is_empty() {
+            chat.title = title_from(&text);
+        }
+        chat.messages
+            .push(Message::new(Role::User, text.clone(), now));
+        chat.state = ChatState::Working;
+        let journal = ActiveTurn::begin(&folder, &text);
+        let prompt = if replay_history && provider != ProviderKind::Local && !history.is_empty() {
+            let mut prompt = String::from("Prior conversation for context:\n");
+            for (role, text) in &history {
+                let speaker = if role == "user" { "User" } else { "Agent" };
+                let _ = write!(prompt, "\n{speaker}: {text}\n");
+            }
+            let _ = write!(prompt, "\nCurrent user message:\n{text}");
+            prompt
+        } else {
+            text
+        };
+        let request = TurnRequest {
+            provider,
+            program: info.and_then(|p| p.program),
+            prompt,
+            folder,
+            model: chat.model.clone(),
+            mode: chat.mode,
+            session: chat.session.clone(),
+            mcp_config,
+            history,
+            local,
+            effort: EFFORT_WORDS[self.agentic_state.effort % EFFORT_WORDS.len()].to_owned(),
+        };
+        let turn = driver::start_turn(request);
+        self.agentic_state.turns.insert(id, turn);
+        self.agentic_state.honest.journals.insert(id, journal);
+        self.agentic_state.stage = Stage::Chat;
+        self.agentic_save_chats();
+    }
+
+    fn agentic_status_line(&self) -> (String, bool) {
+        let state = &self.agentic_state;
+        if !state.status.is_empty() {
+            return (state.status.clone(), state.status_error);
+        }
+        let selected = state.fleet.selected_chat();
+        let provider = selected
+            .map_or(state.default_provider.unwrap_or(ProviderKind::Local), |c| {
+                c.provider
+            });
+        // Show turn errors once inside the transcript's inline error card (with Retry), keeping
+        // the dedicated status header row clean instead of duplicating the error message.
+        if selected
+            .is_some_and(|c| c.messages.iter().any(|m| m.error) && c.state == ChatState::Failed)
+        {
+            return ("failed — see inline error card".to_owned(), true);
+        }
+        match state
+            .providers
+            .iter()
+            .find(|p| p.kind == provider)
+            .map(|p| &p.status)
+        {
+            Some(ProviderStatus::Missing(why)) => (why.clone(), true),
+            Some(ProviderStatus::Checking) | None => {
+                ("Looking for the agent programs...".to_owned(), false)
+            }
+            Some(ProviderStatus::Ready) => {
+                if provider == ProviderKind::Local
+                    && let LocalCheck::Broken(why) =
+                        providers::check_local(&self.agentic_local_setup())
+                {
+                    return (why, true);
+                }
+                ("ready".to_owned(), false)
+            }
+        }
+    }
+
+    fn agentic_push_snapshot(&mut self) {
+        let Some(id) = self.agentic_state.widget else {
+            return;
+        };
+        let (status_line, status_is_error) = self.agentic_status_line();
+        let state = &self.agentic_state;
+        let selected = state.fleet.selected_chat();
+        let provider = selected
+            .map_or(state.default_provider.unwrap_or(ProviderKind::Local), |c| {
+                c.provider
+            });
+        let chats: Vec<ViewChat> = state
+            .fleet
+            .visible()
+            .into_iter()
+            .map(|c| ViewChat {
+                id: c.id,
+                title: c.title.clone(),
+                full_title: if c.title.ends_with('…') {
+                    c.messages
+                        .iter()
+                        .find(|message| message.role == Role::User)
+                        .filter(|message| title_from(&message.text) == c.title)
+                        .and_then(|message| {
+                            message
+                                .text
+                                .lines()
+                                .map(str::trim)
+                                .find(|line| !line.is_empty())
+                        })
+                        .map(str::to_owned)
+                } else {
+                    None
+                },
+                provider: c.provider,
+                selected: state.fleet.selected == Some(c.id),
+                running: state.turns.contains_key(&c.id),
+                has_messages: !c.messages.is_empty(),
+                needs_me: c.state == ChatState::Waiting,
+                unread: c.unread,
+                state: c.state,
+            })
+            .collect();
+        let providers: Vec<ViewProvider> = state
+            .providers
+            .iter()
+            .map(|p| {
+                let (session_pct, weekly_pct, tokens_saved) = state
+                    .provider_limits
+                    .get(&p.kind)
+                    .copied()
+                    .unwrap_or((None, None, 0));
+                ViewProvider {
+                    kind: p.kind,
+                    title: p.row_title(),
+                    ready: p.status.is_ready(),
+                    status: p.status.word().to_owned(),
+                    detail: match &p.status {
+                        ProviderStatus::Missing(why) => Some(why.clone()),
+                        _ => None,
+                    },
+                    session_pct,
+                    weekly_pct,
+                    tokens_saved,
+                }
+            })
+            .collect();
+        let inbox: Vec<ViewInbox> = state
+            .fleet
+            .chats
+            .iter()
+            .filter(|c| c.state == ChatState::Waiting || c.unread > 0)
+            .map(|c| ViewInbox {
+                chat: c.id,
+                title: if c.title.is_empty() {
+                    "New chat".to_owned()
+                } else {
+                    c.title.clone()
+                },
+                why: if c.state == ChatState::Waiting {
+                    "Waiting for you".to_owned()
+                } else {
+                    format!("{} new message(s)", c.unread)
+                },
+            })
+            .collect();
+        let recent_chats = state
+            .fleet
+            .chats
+            .iter()
+            .rev()
+            .take(12)
+            .map(|chat| {
+                let title = if chat.title.is_empty() {
+                    "New chat".to_owned()
+                } else {
+                    chat.title.clone()
+                };
+                (chat.id, title)
+            })
+            .collect();
+        let snapshot = ViewSnapshot {
+            summary: state.fleet.summary(),
+            chats,
+            recent_chats,
+            providers,
+            provider,
+            status_line,
+            status_is_error,
+            stage: state.stage,
+            selected_chat: state.fleet.selected,
+            messages: selected
+                .map(|c| {
+                    c.messages
+                        .iter()
+                        .map(|m| ViewMessage {
+                            role: m.role,
+                            text: m.text.clone(),
+                            error: m.error,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            changes: selected
+                .map(|c| {
+                    c.changes
+                        .iter()
+                        .map(|f| ViewChange {
+                            path: f.path.clone(),
+                            tool: f.tool.clone(),
+                            old: f.old.clone(),
+                            new: f.new.clone(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            plan: selected.map(|c| c.plan.clone()).unwrap_or_default(),
+            inbox,
+            model_label: selected
+                .map(|c| {
+                    if c.model.is_empty() {
+                        "Default model".to_owned()
+                    } else {
+                        c.model.clone()
+                    }
+                })
+                .unwrap_or_else(|| "Default model".to_owned()),
+            model_value: selected.map(|c| c.model.clone()).unwrap_or_default(),
+            model_options: self.agentic_model_options(provider),
+            effort_label: EFFORTS[state.effort % EFFORTS.len()].to_owned(),
+            effort_index: state.effort % EFFORTS.len(),
+            effort_options: EFFORTS.iter().map(|s| (*s).to_owned()).collect(),
+            mode_label: selected
+                .map_or(PermissionMode::Auto, |c| c.mode)
+                .label()
+                .to_owned(),
+            mode_value: selected.map_or(PermissionMode::Auto, |c| c.mode),
+            harness_calls: state.harness_calls,
+            harness_saved_tokens: state.harness_saved_tokens,
+            running: selected.is_some_and(|c| state.turns.contains_key(&c.id)),
+            fleet_visible: !state.fleet_hidden,
+            filter_active: !state.fleet.filter.is_empty(),
+            diagnostics: state.diagnostics.clone(),
+        };
+        if let Some(view) = self.ui.get_mut::<AgenticView>(id) {
+            view.set_snapshot(snapshot);
+        }
+    }
+
+    /// On quit: persists chats, stops every turn, the local llama-server Hex started, and the MCP server.
+    pub(super) fn agentic_shutdown(&mut self) {
+        self.agentic_save_chats();
+        // what running turns had changed can still be taken back next time
+        if let Some(store) = undo_store() {
+            for (id, journal) in self.agentic_state.honest.journals.drain() {
+                let _ = store.finish(id, journal, |_| None);
+            }
+        }
+        // Dropping a turn or the MCP server stops it.
+        for (_, turn) in self.agentic_state.turns.drain() {
+            self.farewell.run("hex-close-agent", move || drop(turn));
+        }
+        self.farewell.run("hex-close-llama", driver::shutdown_local);
+        if let Some(mcp) = self.agentic_state.mcp.take() {
+            self.farewell.run("hex-close-mcp", move || drop(mcp));
+        }
+    }
+}
+
+/// Opens a folder in the system's file manager.
+fn open_in_shell(path: &std::path::Path) -> std::io::Result<()> {
+    let program = if cfg!(windows) {
+        "explorer"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(program)
+        .arg(path)
+        .spawn()
+        .map(|_| ())
+}
+
+impl super::HexApp {
+    /// Directory where agent chat transcripts live (`<data_dir>/agents/chats`).
+    pub(super) fn agentic_data_chats_dir() -> Option<PathBuf> {
+        super::session::rust_hex_data_dir().map(|d| d.join("agents").join("chats"))
+    }
+
+    fn agentic_chats_file() -> Option<PathBuf> {
+        Self::agentic_data_chats_dir().map(|d| d.join("chats.json"))
+    }
+
+    fn agentic_save_chats(&self) {
+        let Some(path) = Self::agentic_chats_file() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let payload = serde_json::json!({
+            "selected": self.agentic_state.fleet.selected,
+            "chats": self.agentic_state.fleet.chats,
+        });
+        let Ok(bytes) = serde_json::to_vec(&payload) else {
+            return;
+        };
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, bytes).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
+
+    fn agentic_load_chats(&mut self) {
+        let Some(path) = Self::agentic_chats_file() else {
+            return;
+        };
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+            return;
+        };
+        let selected = val.get("selected").and_then(serde_json::Value::as_u64);
+        if let Some(chats_val) = val.get("chats")
+            && let Ok(chats) =
+                serde_json::from_value::<Vec<crate::agentic::model::Chat>>(chats_val.clone())
+            && !chats.is_empty()
+        {
+            self.agentic_state.fleet.restore(chats, selected);
+            self.agentic_state.dirty = true;
+        }
+    }
+
+    fn agentic_limits_path() -> Option<PathBuf> {
+        super::session::rust_hex_data_dir().map(|d| d.join("agents").join("limits.tsv"))
+    }
+
+    fn agentic_ensure_limits_loaded(&mut self) {
+        if self.agentic_state.limits_loaded {
+            return;
+        }
+        self.agentic_state.limits_loaded = true;
+        self.agentic_load_chats();
+        let Some(path) = Self::agentic_limits_path() else {
+            return;
+        };
+        let Ok(text) = std::fs::read_to_string(path) else {
+            return;
+        };
+        for line in text.lines() {
+            let mut cols = line.split('\t');
+            let Some(key) = cols.next() else { continue };
+            if key == "harness" {
+                if let Some(calls) = cols.next().and_then(|s| s.parse::<usize>().ok()) {
+                    self.agentic_state.harness_calls = calls;
+                }
+                if let Some(tokens) = cols.next().and_then(|s| s.parse::<u64>().ok()) {
+                    self.agentic_state.harness_saved_tokens = tokens;
+                }
+                continue;
+            }
+            let kind = match key {
+                "local" => ProviderKind::Local,
+                "antigravity" => ProviderKind::Antigravity,
+                "claude" => ProviderKind::ClaudeCode,
+                "codex" => ProviderKind::Codex,
+                _ => continue,
+            };
+            let session = cols.next().and_then(|s| s.parse::<u8>().ok());
+            let weekly = cols.next().and_then(|s| s.parse::<u8>().ok());
+            let saved = cols.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+            self.agentic_state
+                .provider_limits
+                .insert(kind, (session, weekly, saved));
+        }
+    }
+
+    fn agentic_save_limits(&self) {
+        let Some(path) = Self::agentic_limits_path() else {
+            return;
+        };
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let mut out = format!(
+            "harness\t{}\t{}\n",
+            self.agentic_state.harness_calls, self.agentic_state.harness_saved_tokens
+        );
+        for (kind, (session, weekly, saved)) in &self.agentic_state.provider_limits {
+            let key = match kind {
+                ProviderKind::Local => "local",
+                ProviderKind::Antigravity => "antigravity",
+                ProviderKind::ClaudeCode => "claude",
+                ProviderKind::Codex => "codex",
+            };
+            let s = session.map_or_else(String::new, |v| v.to_string());
+            let w = weekly.map_or_else(String::new, |v| v.to_string());
+            out.push_str(&format!("{key}\t{s}\t{w}\t{saved}\n"));
+        }
+        let _ = std::fs::write(path, out);
+    }
+
+    /// Whether the floating `Local AI` window is open.
+    pub(super) fn agentic_local_ai_is_open(&self) -> bool {
+        self.agentic_state
+            .local_ai
+            .is_some_and(|window| self.window_is_open(window))
+    }
+
+    /// Opens the floating `Local AI` (`llama.cpp`) `960×680` subwindow.
+    pub(super) fn agentic_open_local_ai(&mut self) {
+        let window = match self.agentic_state.local_ai {
+            Some(window) => window,
+            None => {
+                let mut page = LocalAiWindow::new();
+                page.set_icon_font(self.theme.icon_font());
+                let frame = FloatingWindow::new("Local AI · llama.cpp")
+                    .with_icon("sparkle")
+                    .with_size(WindowSize::Large)
+                    .with_fixed_height(700.0)
+                    .with_body_padding(0.0);
+                let window = mount_window(&mut self.ui, frame, page);
+                self.agentic_state.local_ai = Some(window);
+                window
+            }
+        };
+        self.agentic_state.local_ai_dirty = true;
+        self.window_show(window);
+        self.agentic_sync_local_ai();
+    }
+
+    fn agentic_sync_local_ai(&mut self) {
+        let Some(id) = self.agentic_state.local_ai.map(|window| window.body) else {
+            return;
+        };
+        let local = self.agentic_local_setup();
+        let (running, status_line, issue) = match providers::check_local(&local) {
+            LocalCheck::Broken(why) => (false, "Stopped".to_owned(), Some(why)),
+            LocalCheck::Running => (true, format!("Ready on port {}", local.port), None),
+            LocalCheck::Startable { .. } => {
+                (false, format!("Configured for port {}", local.port), None)
+            }
+        };
+        let gpu_layers = if local.offload.eq_ignore_ascii_case("cpu") {
+            0
+        } else if local.offload.eq_ignore_ascii_case("gpu") {
+            99
+        } else {
+            32
+        };
+        let snap = LocalAiSnapshot {
+            server_path: local
+                .server
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            model_path: local.model.clone(),
+            port: local.port,
+            context_len: if local.context == 0 {
+                16384
+            } else {
+                local.context
+            },
+            gpu_layers,
+            offload: local.offload.clone(),
+            running,
+            status_line,
+            issue,
+            logs: self.agentic_state.local_ai_logs.clone(),
+        };
+        if let Some(win) = self.ui.get_mut::<LocalAiWindow>(id) {
+            win.set_snapshot(snap);
+        }
+        self.agentic_state.local_ai_dirty = false;
+    }
+
+    fn agentic_poll_local_ai(&mut self) {
+        let Some(id) = self.agentic_state.local_ai.map(|window| window.body) else {
+            return;
+        };
+        let events = self
+            .ui
+            .get_mut::<LocalAiWindow>(id)
+            .map(LocalAiWindow::take_events)
+            .unwrap_or_default();
+        for ev in events {
+            match ev {
+                LocalAiEvent::BrowseServer => {
+                    self.ai_setup_llamacpp(true);
+                    self.agentic_state.local_ai_dirty = true;
+                }
+                LocalAiEvent::BrowseModel => {
+                    self.ai_setup_llamacpp(false);
+                    self.agentic_state.local_ai_dirty = true;
+                }
+                LocalAiEvent::ToggleServer(start) => {
+                    let local = self.agentic_local_setup();
+                    if start {
+                        let cancel = std::sync::atomic::AtomicBool::new(false);
+                        match driver::ensure_local(&local, &|_msg| {}, &cancel) {
+                            Ok(_port) => {
+                                self.agentic_state
+                                    .local_ai_logs
+                                    .push(format!("llama-server ready on port {}", local.port));
+                                self.set_status("Local AI server started", false);
+                            }
+                            Err(why) => {
+                                self.agentic_state.local_ai_logs.push(why.clone());
+                                self.set_status(why, true);
+                            }
+                        }
+                    } else {
+                        self.agentic_state
+                            .local_ai_logs
+                            .push("Stop requested for llama-server".to_owned());
+                        self.set_status("Local AI stop requested", false);
+                    }
+                    self.agentic_state.local_ai_dirty = true;
+                }
+                LocalAiEvent::SetContext(tokens) => {
+                    self.settings.borrow_mut().llamacpp_context = tokens as i32;
+                    self.agentic_state.local_ai_dirty = true;
+                }
+                LocalAiEvent::SetGpuLayers(layers) => {
+                    let mode = if layers == 0 {
+                        "cpu"
+                    } else if layers >= 90 {
+                        "gpu"
+                    } else {
+                        "hybrid"
+                    };
+                    self.settings.borrow_mut().llamacpp_offload = mode.to_owned();
+                    self.agentic_state.local_ai_dirty = true;
+                }
+                LocalAiEvent::RefreshStatus => {
+                    self.agentic_look_for_providers();
+                    self.agentic_state.local_ai_dirty = true;
+                }
+            }
+        }
+        if self.agentic_state.local_ai_dirty && self.agentic_local_ai_is_open() {
+            self.agentic_sync_local_ai();
+        }
+    }
+}
+
+/// The size of the files under a folder, to a depth that a loop of links can't pass.
+fn folder_size(dir: &std::path::Path, depth: usize) -> u64 {
+    if depth > 12 {
+        return 0;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| match entry.file_type() {
+            Ok(t) if t.is_dir() => folder_size(&entry.path(), depth + 1),
+            Ok(t) if t.is_file() => entry.metadata().map_or(0, |m| m.len()),
+            _ => 0,
+        })
+        .sum()
+}
+
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut size = bytes as f64;
+    let mut unit = 0;
+    while size >= 1024.0 && unit + 1 < UNITS.len() {
+        size /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{size:.1} {}", UNITS[unit])
+    }
+}
+
+/// Where a file an agent named is: agents run in the first folder of the workspace.
+fn agent_path(root: Option<&Path>, path: &str) -> PathBuf {
+    let path = PathBuf::from(path);
+    match root {
+        Some(root) if path.is_relative() => root.join(path),
+        _ => path,
+    }
+}
+
+fn undo_store() -> Option<UndoStore> {
+    super::session::rust_hex_data_dir().map(|dir| UndoStore::new(&dir))
+}
+
+/// One file of an undo, worked out before anything is written.
+struct PlannedUndo {
+    file: usize,
+    path: PathBuf,
+    /// What to write; `None` deletes the file.
+    disk: Option<String>,
+    /// The open tab, with its new text when it has unsaved changes.
+    tab: Option<(usize, Option<String>)>,
+    /// The new kept state when only a hunk is taken back.
+    after: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HexApp;
+    use crate::app::args::LaunchOptions;
+    use horizon_core::Rect;
+
+    fn edit(old: &str, new: &str) -> (String, String) {
+        (old.to_owned(), new.to_owned())
+    }
+
+    #[test]
+    fn welcome_comes_back_after_a_mode_covered_the_workbench() {
+        let mut app = HexApp::new(LaunchOptions::default());
+        app.welcome.mount(&mut app.ui, None, &app.theme);
+        let root = app.welcome.root().expect("mounted");
+        let body = Rect::new(0.0, 0.0, 1200.0, 800.0);
+        for covered in [false, true, false, true, false] {
+            app.agentic_state.active = covered;
+            app.chrome_layout_welcome(body);
+            assert_eq!(app.ui.is_visible(root), !covered);
+        }
+    }
+
+    #[test]
+    fn rejected_edits_are_undone_newest_first_keeping_line_endings() {
+        let edits = [edit("one", "two"), edit("two\nend", "three\nend")];
+        assert_eq!(
+            revert_edits("a\r\nthree\r\nend\r\n", &edits).as_deref(),
+            Some("a\r\none\r\nend\r\n")
+        );
+    }
+
+    #[test]
+    fn a_reject_that_is_not_certain_changes_nothing() {
+        // Edited since, there twice, never applied, and nothing recorded to put back.
+        assert_eq!(revert_edits("mine", &[edit("one", "two")]), None);
+        assert_eq!(revert_edits("two two", &[edit("one", "two")]), None);
+        assert_eq!(revert_edits("a\nb", &[edit("a\nb", "a")]), None);
+        assert_eq!(revert_edits("whole file", &[edit("", "whole file")]), None);
+    }
+
+    #[test]
+    fn sizes_are_said_in_the_largest_fitting_unit() {
+        assert_eq!(human_size(512), "512 B");
+        assert_eq!(human_size(1536), "1.5 KB");
+        assert_eq!(human_size(5 * 1024 * 1024), "5.0 MB");
+    }
+}

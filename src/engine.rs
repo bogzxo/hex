@@ -1,0 +1,3097 @@
+//! Retained editor for Horizon scene and prefab documents.
+
+mod anim_editor;
+mod assets_dock;
+mod color_popover;
+mod document;
+mod gizmos;
+mod inspector;
+mod pipeline;
+mod play;
+mod prefabs;
+pub(crate) mod publish;
+pub(crate) mod runtime;
+mod scene_tree;
+pub(crate) mod side_preview;
+mod thumbs;
+mod tools;
+mod trails;
+mod viewport;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use glam::Vec2;
+use horizon_core::{Color, Rect};
+use horizon_graphics::{Canvas, Font};
+use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
+use horizon_ui::{Action, ContextMenuEntry, Cursor, EventCtx, Paint, Widget};
+
+use anim_editor::Control;
+use assets_dock::{AssetsDock, Category, Severity, Tab};
+use color_popover::{Part, Popover};
+use document::{COMPONENTS, Document, Transform, quoted, unquote, vector};
+use gizmos::{Handle, Tool};
+use inspector::{Inspector, Kind, Property};
+use play::PlayState;
+use scene_tree::{ROW, SceneTree};
+use thumbs::ThumbCache;
+use viewport::{Ghost, Overlay, Viewport};
+
+const TOOLBAR: f32 = 40.0;
+
+#[derive(Clone, Debug, PartialEq)]
+enum Hit {
+    Toolbar(&'static str),
+    Tool(Tool),
+    Split(usize),
+    SceneMenu,
+    Scene(usize),
+    SamplesMenu,
+    OpenSample(&'static str),
+    PipelineMenu,
+    /// The render preset with this word.
+    Preset(&'static str),
+    NewFile(bool),
+    AddEntity,
+    Create(Option<String>),
+    Entity(usize),
+    Fold(usize),
+    Visibility(usize),
+    Lock(usize),
+    FilterTree,
+    Remote(bool),
+    OpenPrefab,
+    ApplyPrefab,
+    RevertPrefab,
+    AddComponent,
+    Component(String),
+    FoldComponent(usize),
+    RemoveComponent(usize),
+    Property(Property),
+    Choice(Property, String),
+    DockTab(Tab),
+    AssetCategory(Category),
+    AssetSearch,
+    AssetList,
+    Asset(usize),
+    Severity(Option<Severity>),
+    ConsoleLocation(usize),
+    ProfilerHint,
+    /// A folded run of numbered siblings in the tree.
+    Group(u64),
+    Popover(Part),
+    PopoverBody,
+    PopoverClose,
+    PopoverPreset(usize),
+    PopoverText,
+    ClipStep(Control, i32),
+    ClipPlay,
+    ClipLoop,
+    ClipCopy,
+    ClipSave,
+    ClipApply,
+    Timeline,
+}
+
+/// The tooltip of a region, without copying text that is kept elsewhere.
+enum Hint {
+    Static(&'static str),
+    Owned(String),
+    Kept(Rc<str>),
+    Reason(Arc<str>),
+}
+
+impl Hint {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Static(text) => text,
+            Self::Owned(text) => text,
+            Self::Kept(text) => text,
+            Self::Reason(text) => text,
+        }
+    }
+}
+
+impl From<&'static str> for Hint {
+    fn from(text: &'static str) -> Self {
+        Self::Static(text)
+    }
+}
+
+impl From<String> for Hint {
+    fn from(text: String) -> Self {
+        Self::Owned(text)
+    }
+}
+
+impl From<Rc<str>> for Hint {
+    fn from(text: Rc<str>) -> Self {
+        Self::Kept(text)
+    }
+}
+
+impl From<Arc<str>> for Hint {
+    fn from(text: Arc<str>) -> Self {
+        Self::Reason(text)
+    }
+}
+
+struct Region {
+    area: Rect,
+    hit: Hit,
+    hint: Hint,
+}
+
+impl Region {
+    fn new(area: Rect, hit: Hit, hint: impl Into<Hint>) -> Self {
+        Self {
+            area,
+            hit,
+            hint: hint.into(),
+        }
+    }
+}
+
+fn write_transform(
+    doc: &mut Document,
+    id: usize,
+    key: &str,
+    input: &str,
+    record: bool,
+) -> Result<(), String> {
+    let mut transform = doc.entities[id].transform(&doc.source);
+    if key == "rotation" {
+        transform.rotation = document::number(input)
+            .ok_or("Enter a rotation in degrees")?
+            .to_radians();
+    } else {
+        let vector = vector(input).ok_or("Enter two numbers as (x, y)")?;
+        match key {
+            "at" => transform.position = vector,
+            "scale" => transform.scale = vector,
+            "size" => transform.size = vector.max(Vec2::ONE),
+            "pivot" => transform.pivot = vector.clamp(Vec2::ZERO, Vec2::ONE),
+            _ => return Err("Unknown transform field".into()),
+        }
+    }
+    doc.transform(id, transform, record)
+}
+
+fn label(canvas: &mut Canvas, font: &Font, value: &str, x: f32, y: f32, ink: Color) {
+    canvas.text(font, value, Vec2::new(x, y), 13.0, ink);
+}
+
+fn pill(ctx: &mut Paint<'_>, rect: Rect, text: &str, active: bool) {
+    let t = ctx.theme;
+    // A chosen pill is filled neutrally: the accent is for the one thing to do.
+    let fill = if active {
+        t.text.with_alpha(0.12)
+    } else {
+        t.raised()
+    };
+    ctx.canvas.rounded_rect(rect, 5.0, fill);
+    if active {
+        ctx.canvas.stroke_rect(rect, 5.0, 1.0, t.hairline_strong());
+    }
+    let width = ctx.font.measure(text, 13.0).x;
+    ctx.canvas.clipped(rect, |canvas| {
+        label(
+            canvas,
+            ctx.font,
+            text,
+            rect.x + ((rect.width - width) * 0.5).max(4.0),
+            rect.center().y - 8.0,
+            t.text,
+        )
+    });
+}
+
+/// How a toolbar button looks.
+#[derive(Clone, Copy)]
+enum Button {
+    /// The one filled button at rest: Play.
+    Go,
+    /// The same button while the game runs.
+    Stop,
+    /// A lesser action that is still a button to look at: Publish.
+    Secondary,
+    Plain,
+    /// A toggle that is on, filled neutrally.
+    On,
+    /// It can't be used now.
+    Off,
+}
+
+fn tool_button(ctx: &mut Paint<'_>, rect: Rect, text: &str, look: Button, hovered: bool) {
+    icon_button(ctx, rect, None, text, look, hovered);
+}
+
+/// A button with a codicon, or its fallback glyph, before its text.
+fn icon_button(
+    ctx: &mut Paint<'_>,
+    rect: Rect,
+    glyph: Option<(&str, &str)>,
+    text: &str,
+    look: Button,
+    hovered: bool,
+) {
+    let t = ctx.theme;
+    let on = |fill: Color| {
+        if fill.luminance() > 0.35 {
+            Color::rgb8(14, 20, 16)
+        } else {
+            Color::WHITE
+        }
+    };
+    let (fill, edge, ink) = match look {
+        Button::Go | Button::Stop => {
+            let base = if matches!(look, Button::Go) {
+                t.success
+            } else {
+                t.danger
+            };
+            let fill = if hovered {
+                base.lerp(t.text, 0.12)
+            } else {
+                base
+            };
+            (Some(fill), None, on(fill))
+        }
+        Button::Secondary => (
+            Some(if hovered { t.hover } else { t.raised() }),
+            Some(t.hairline_strong()),
+            t.text,
+        ),
+        Button::Plain => (hovered.then_some(t.hover), Some(t.hairline()), t.text),
+        Button::On => (
+            Some(t.text.with_alpha(0.12)),
+            Some(t.hairline_strong()),
+            t.text,
+        ),
+        Button::Off => (None, Some(t.hairline()), t.text.with_alpha(0.45)),
+    };
+    if let Some(fill) = fill {
+        ctx.canvas.rounded_rect(rect, 5.0, fill);
+    }
+    if let Some(edge) = edge {
+        ctx.canvas.stroke_rect(rect, 5.0, 1.0, edge);
+    }
+    let lead = match glyph {
+        Some(_) if text.is_empty() => 16.0,
+        Some(_) => 19.0,
+        None => 0.0,
+    };
+    let width = ctx.font.measure(text, 13.0).x + lead;
+    let x = rect.x + ((rect.width - width) * 0.5).max(4.0);
+    ctx.canvas.clipped(rect, |canvas| {
+        if let Some((name, fallback)) = glyph {
+            icon(
+                canvas,
+                ctx.font,
+                Rect::new(x, rect.y, 16.0, rect.height),
+                name,
+                fallback,
+                ink,
+            );
+        }
+        label(canvas, ctx.font, text, x + lead, rect.center().y - 8.0, ink)
+    });
+}
+
+fn icon(canvas: &mut Canvas, font: &Font, rect: Rect, name: &str, fallback: &str, color: Color) {
+    let icons = Font::icons();
+    let mut bytes = [0; 4];
+    let (font, text): (&Font, &str) = if let Some(ch) = crate::theme::Theme::codicon(name) {
+        (&icons, ch.encode_utf8(&mut bytes))
+    } else {
+        (font, fallback)
+    };
+    let width = font.measure(text, 13.0).x;
+    label(
+        canvas,
+        font,
+        text,
+        rect.center().x - width * 0.5,
+        rect.center().y - 8.0,
+        color,
+    );
+}
+
+#[derive(Clone, Copy)]
+struct Regions {
+    tree: Rect,
+    view: Rect,
+    inspect: Rect,
+    dock: Rect,
+    splits: [Rect; 3],
+}
+
+#[derive(Clone)]
+enum Edit {
+    Name(usize),
+    Tree,
+    Assets,
+    Component,
+    Field(usize, Property),
+}
+
+struct Pictures {
+    document: PathBuf,
+    revision: u64,
+    entities: Rc<[Option<Rc<Path>>]>,
+}
+
+/// A pane of the workspace that scrolls.
+#[derive(Clone, Copy)]
+enum Pane {
+    Tree,
+    Inspector,
+    Dock,
+}
+
+struct Editor {
+    kind: Edit,
+    text: String,
+    all: bool,
+}
+
+#[derive(Clone)]
+enum Popup {
+    Scenes,
+    Pipeline,
+    Samples,
+    Create,
+    Components,
+    Options(Property, Vec<(String, String)>),
+    Prefabs,
+}
+
+enum Drag {
+    Split(usize),
+    Pan {
+        point: Vec2,
+        pan: Vec2,
+    },
+    Tree {
+        id: usize,
+        start: Vec2,
+    },
+    Asset {
+        index: usize,
+        start: Vec2,
+    },
+    Gizmo {
+        id: usize,
+        handle: Handle,
+        point: Vec2,
+        initial: Transform,
+        before: String,
+    },
+    Scrub {
+        id: usize,
+        property: Property,
+        axis: usize,
+        point: Vec2,
+        raw: String,
+        before: String,
+    },
+    /// The slider of a bounded field, where `bar` was painted.
+    Range {
+        id: usize,
+        property: Property,
+        bar: Rect,
+        before: String,
+    },
+    Popover {
+        part: Part,
+        before: String,
+    },
+    /// The timeline, by the area that was hit.
+    Timeline {
+        area: Rect,
+    },
+}
+
+pub(crate) struct EngineWorkspaceView {
+    root: Option<PathBuf>,
+    document: Option<Document>,
+    open_documents: HashMap<PathBuf, Document>,
+    scenes: Vec<PathBuf>,
+    selected: Option<usize>,
+    tree: SceneTree,
+    viewport: Viewport,
+    inspector: Inspector,
+    dock: AssetsDock,
+    widths: [f32; 3],
+    hits: RefCell<Vec<Region>>,
+    context: Cell<Option<usize>>,
+    context_property: RefCell<Option<Property>>,
+    popup: Option<Popup>,
+    edit: Option<Editor>,
+    drag: Option<Drag>,
+    hover: Option<Vec2>,
+    click: Option<(Hit, f64)>,
+    space: bool,
+    eject: bool,
+    pub(crate) running: bool,
+    pub(crate) paused: bool,
+    pub(crate) frame_ms: f32,
+    play_document: Option<Document>,
+    play_keep: bool,
+    /// The scene that runs, as the preview was last told of it.
+    live: Option<Document>,
+    files_to_open: Vec<(PathBuf, Option<(usize, usize)>)>,
+    scripts: Vec<(String, PathBuf, Vec<document::SchemaField>)>,
+    behaviours: HashMap<String, (PathBuf, (usize, usize))>,
+    prefab_target: Option<Option<usize>>,
+    /// The directory the references of the open document start from.
+    project: Option<PathBuf>,
+    thumbs: ThumbCache,
+    /// The pictures of the scene tree's rows, for a document and its revision.
+    pictures: RefCell<Option<Pictures>>,
+    /// Where each prefab reference of the tree leads, until the files are listed again.
+    located: RefCell<HashMap<String, Option<Rc<Path>>>>,
+    popover: Option<Popover>,
+    /// What a dragged asset would look like, for as long as it is dragged over.
+    ghost: Option<Ghost>,
+    play: PlayState,
+    /// Where the view and the tree were last painted.
+    view_area: Cell<Rect>,
+    tree_area: Cell<Rect>,
+    /// Whether `Shift` was held for the click being handled.
+    shift: bool,
+}
+
+impl EngineWorkspaceView {
+    pub(crate) fn new() -> Self {
+        Self {
+            root: None,
+            document: None,
+            open_documents: HashMap::new(),
+            scenes: Vec::new(),
+            selected: None,
+            tree: SceneTree::default(),
+            viewport: Viewport::default(),
+            inspector: Inspector::default(),
+            dock: AssetsDock::default(),
+            widths: [244.0, 306.0, 202.0],
+            hits: RefCell::new(Vec::new()),
+            context: Cell::new(None),
+            context_property: RefCell::new(None),
+            popup: None,
+            edit: None,
+            drag: None,
+            hover: None,
+            click: None,
+            space: false,
+            eject: false,
+            running: false,
+            paused: false,
+            frame_ms: 0.0,
+            play_document: None,
+            play_keep: false,
+            live: None,
+            files_to_open: Vec::new(),
+            scripts: Vec::new(),
+            behaviours: HashMap::new(),
+            prefab_target: None,
+            project: None,
+            thumbs: ThumbCache::default(),
+            pictures: RefCell::new(None),
+            located: RefCell::new(HashMap::new()),
+            popover: None,
+            ghost: None,
+            play: PlayState::default(),
+            view_area: Cell::new(Rect::ZERO),
+            tree_area: Cell::new(Rect::ZERO),
+            shift: false,
+        }
+    }
+
+    /// The folder whose game is open.
+    pub(crate) fn workspace(&self) -> Option<&Path> {
+        self.root.as_deref()
+    }
+
+    pub(crate) fn set_workspace_data(&mut self, root: Option<PathBuf>, preferred: Option<PathBuf>) {
+        if self.root == root && self.document.is_some() {
+            return;
+        }
+        self.root = root;
+        self.project = self.root.clone();
+        self.thumbs.set_root(self.root.as_deref());
+        if let Some(mut document) = self.document.take() {
+            if self.running && !self.play_keep {
+                if let Some(baseline) = self.play_document.take() {
+                    document = baseline;
+                }
+            }
+            self.open_documents.insert(document.path.clone(), document);
+        }
+        self.selected = None;
+        self.tree = SceneTree::default();
+        self.inspector = Inspector::default();
+        self.viewport.reset_assets();
+        self.play_document = None;
+        self.refresh_files();
+        let first = preferred
+            .filter(|path| self.scenes.contains(path))
+            .or_else(|| {
+                self.scenes
+                    .iter()
+                    .find(|p| Category::path(p) == Some(Category::Scenes))
+                    .or_else(|| self.scenes.first())
+                    .cloned()
+            });
+        if let Some(path) = first {
+            self.load(path);
+        }
+    }
+
+    fn refresh_files(&mut self) {
+        let files = self.root.as_deref().map_or_else(Vec::new, AssetsDock::scan);
+        self.dock.set_files(self.root.as_deref(), files);
+        self.thumbs.clear();
+        self.forget_pictures();
+        self.scenes = self
+            .dock
+            .files
+            .iter()
+            .filter(|p| {
+                matches!(
+                    Category::path(p),
+                    Some(Category::Scenes | Category::Prefabs)
+                )
+            })
+            .cloned()
+            .collect();
+        self.scripts.clear();
+        self.behaviours.clear();
+        self.inspector.ranges.clear();
+        self.inspector.invalidate();
+        for path in self
+            .dock
+            .files
+            .iter()
+            .filter(|p| Category::path(p) == Some(Category::Scripts))
+            .take(512)
+        {
+            if std::fs::metadata(path).map_or(true, |m| m.len() > 512 * 1024) {
+                continue;
+            }
+            let Ok(source) = std::fs::read_to_string(path) else {
+                continue;
+            };
+            for (name, line, column) in document::behaviour_locations(&source) {
+                self.behaviours
+                    .entry(name)
+                    .or_insert_with(|| (path.clone(), (line, column)));
+            }
+            for (name, fields) in document::script_components(&source) {
+                for field in &fields {
+                    if let Some(range) = field.range {
+                        self.inspector
+                            .ranges
+                            .insert((name.clone(), field.name.clone()), range);
+                    }
+                }
+                self.scripts.push((name, path.clone(), fields));
+            }
+        }
+    }
+
+    pub(crate) fn push_console(&mut self, text: String, stderr: bool) {
+        self.dock.push(text, stderr);
+    }
+    pub(crate) fn drain_open(&mut self) -> Vec<(PathBuf, Option<(usize, usize)>)> {
+        std::mem::take(&mut self.files_to_open)
+    }
+
+    pub(crate) fn set_runtime(&mut self, running: bool, paused: bool) {
+        if running && !self.running {
+            self.play_document = self.document.clone();
+            self.play_keep = false;
+            self.play.begin();
+        } else if !running && self.running {
+            self.play.end();
+            if let Some(document) = self.play_document.take()
+                && !self.play_keep
+            {
+                self.document = Some(document);
+                self.result(Ok(()));
+            }
+            self.live = None;
+            self.eject = false;
+            self.tree.remote = false;
+            self.tree.remote_rows.clear();
+            self.dock.metrics = None;
+            self.dock.worker_tasks.clear();
+            self.dock.worker_count = 0;
+        }
+        self.running = running;
+        self.paused = paused;
+    }
+
+    /// From here on edits of the open document go to the preview, when it runs `scene`.
+    pub(crate) fn follow_scene(&mut self, scene: &std::path::Path) {
+        let same = |doc: &&Document| match (doc.path.canonicalize(), scene.canonicalize()) {
+            (Ok(open), Ok(scene)) => open == scene,
+            _ => doc.path == scene,
+        };
+        self.live = self.document.as_ref().filter(same).cloned();
+    }
+
+    /// What the preview has not been told of yet.
+    pub(crate) fn live_edits(&mut self) -> Vec<horizon::bridge::BridgeMessage> {
+        let (Some(live), Some(doc)) = (&mut self.live, &self.document) else {
+            return Vec::new();
+        };
+        if !self.running
+            || live.revision() == doc.revision()
+            || live.source == doc.source
+            || live.path != doc.path
+        {
+            return Vec::new();
+        }
+        let edits = pipeline::live_edits(live, doc);
+        live.clone_from(doc);
+        edits
+    }
+
+    fn set_preset(&mut self, word: &str) {
+        let Some(doc) = &mut self.document else {
+            return;
+        };
+        let result = pipeline::set_preset(doc, word);
+        if let Ok(id) = result {
+            self.select(Some(id));
+        }
+        self.result(result.map(|_| ()));
+    }
+
+    pub(crate) fn runtime_sample(&mut self, sample: runtime::Sample) {
+        if let Some(history) = sample.history {
+            self.play.set_history(history);
+        }
+        if let Some(changes) = &sample.changes {
+            self.take_changes(changes);
+        }
+        if let Some(heat) = sample.heat {
+            self.play.heat = heat;
+        }
+        if let Some(rows) = sample.rows {
+            self.tree.remote_rows = rows;
+        }
+        if let Some(metrics) = sample.metrics {
+            self.dock.metrics = Some(metrics);
+        }
+        if let Some(count) = sample.worker_count {
+            self.dock.worker_count = count;
+        }
+        if let Some(tasks) = sample.worker_tasks {
+            self.dock.worker_tasks = tasks;
+        }
+        for (message, stderr) in sample.logs {
+            // A drag that the preview cannot follow says so once.
+            if stderr
+                && self
+                    .dock
+                    .console
+                    .back()
+                    .is_some_and(|line| line.text == message)
+            {
+                continue;
+            }
+            self.push_console(message, stderr);
+        }
+    }
+
+    /// The scene or prefab on show.
+    pub(crate) fn document_path(&self) -> Option<&Path> {
+        self.document
+            .as_ref()
+            .map(|document| document.path.as_path())
+    }
+
+    pub(crate) fn focus_document(&mut self, path: PathBuf, line: usize) {
+        if !matches!(
+            Category::path(&path),
+            Some(Category::Scenes | Category::Prefabs)
+        ) {
+            return;
+        }
+        if !self
+            .document
+            .as_ref()
+            .is_some_and(|document| document.path == path)
+        {
+            self.load(path.clone());
+        }
+        if let Some(doc) = self.document.as_ref().filter(|doc| doc.path == path)
+            && let Some(id) = doc.entity_at_line(line)
+        {
+            self.select(Some(id));
+            self.reveal(id);
+        }
+    }
+
+    fn entity_behaviour(&self, id: usize) -> Option<&(PathBuf, (usize, usize))> {
+        let node = self.document.as_ref()?.entities.get(id)?;
+        node.components
+            .iter()
+            .find_map(|component| self.behaviours.get(component.kind.rsplit('.').next()?))
+            .or_else(|| {
+                let root = self.project.as_deref()?;
+                let mut base = node.base.clone();
+                for _ in 0..prefabs::MAX_PREFAB_DEPTH {
+                    let path = prefabs::locate(root, base.as_deref()?).ok()?;
+                    let cached = self.open_documents.get(&path);
+                    let stored = if cached.is_none() {
+                        Document::load(&path).ok()
+                    } else {
+                        None
+                    };
+                    let prefab = cached.or(stored.as_ref())?.entities.first()?;
+                    if let Some(script) = prefab.components.iter().find_map(|component| {
+                        self.behaviours.get(component.kind.rsplit('.').next()?)
+                    }) {
+                        return Some(script);
+                    }
+                    base.clone_from(&prefab.base);
+                }
+                None
+            })
+    }
+
+    fn load(&mut self, path: PathBuf) {
+        if self.running {
+            self.push_console("Stop the preview before switching documents.".into(), true);
+            return;
+        }
+        if self.document.as_ref().is_some_and(|doc| doc.path == path) {
+            return;
+        }
+        let next = self
+            .open_documents
+            .remove(&path)
+            .map_or_else(|| Document::load(&path), Ok);
+        match next {
+            Ok(document) => {
+                if let Some(previous) = self.document.take() {
+                    self.open_documents.insert(previous.path.clone(), previous);
+                }
+                self.selected = (!document.entities.is_empty()).then_some(0);
+                self.tree.collapsed.clear();
+                self.tree.offset = 0.0;
+                self.inspector.scroll = 0.0;
+                self.inspector.collapsed.clear();
+                self.project = prefabs::base_dir(self.root.as_deref(), &document.path);
+                self.document = Some(document);
+                self.forget_pictures();
+            }
+            Err(error) => self.push_console(format!("{}: {error}", path.display()), true),
+        }
+    }
+
+    fn create_document(&mut self, prefab: bool) {
+        if self.running {
+            self.push_console("Stop the preview before creating a document.".into(), true);
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        match Document::new_file(&root, prefab) {
+            Ok(document) => {
+                let path = document.path.clone();
+                self.refresh_files();
+                self.load(path);
+            }
+            Err(error) => self.push_console(error, true),
+        }
+    }
+
+    fn result(&mut self, result: Result<(), String>) {
+        // A command may have written a prefab.
+        self.viewport.assets_changed();
+        self.inspector.invalidate();
+        self.play.forget();
+        if let Err(error) = result {
+            self.push_console(error, true);
+        }
+        if self
+            .document
+            .as_ref()
+            .is_none_or(|doc| self.selected.is_some_and(|id| id >= doc.entities.len()))
+        {
+            self.selected = None;
+        }
+    }
+
+    pub(crate) fn save(&mut self) -> bool {
+        if self.running && !self.play_keep {
+            self.push_console(
+                "Keep Changes or stop the preview before saving.".into(),
+                true,
+            );
+            return false;
+        }
+        let result = self.document.as_mut().map_or(Ok(()), Document::save);
+        let saved = result.is_ok();
+        self.result(result);
+        saved
+    }
+
+    pub(crate) fn history(&mut self, redo: bool) {
+        if let Some(doc) = &mut self.document {
+            if redo {
+                doc.redo();
+            } else {
+                doc.undo();
+            }
+        }
+        self.result(Ok(()));
+    }
+
+    fn forget_pictures(&mut self) {
+        *self.pictures.get_mut() = None;
+        self.located.get_mut().clear();
+    }
+
+    /// What each row of the scene tree shows: the prefab an entity instances, else its picture.
+    fn tree_pictures(&self) -> Rc<[Option<Rc<Path>>]> {
+        let Some(doc) = &self.document else {
+            return Rc::from([]);
+        };
+        let mut kept = self.pictures.borrow_mut();
+        if let Some(kept) = kept.as_ref()
+            && kept.revision == doc.revision()
+            && kept.document == doc.path
+        {
+            return Rc::clone(&kept.entities);
+        }
+        let root = self.project.as_deref();
+        let mut located = self.located.borrow_mut();
+        let entities: Rc<[Option<Rc<Path>>]> = (0..doc.entities.len())
+            .map(|id| match doc.entities[id].base.as_deref() {
+                Some(base) => {
+                    if let Some(path) = located.get(base) {
+                        return path.clone();
+                    }
+                    let path: Option<Rc<Path>> = root
+                        .and_then(|root| prefabs::locate(root, base).ok())
+                        .map(Rc::from);
+                    located.insert(base.to_owned(), path.clone());
+                    path
+                }
+                None => prefabs::look(doc, id, &mut |_| None)
+                    .asset_path
+                    .filter(|asset| !asset.is_empty())
+                    .and_then(|asset| Some(Rc::from(root?.join(asset)))),
+            })
+            .collect();
+        *kept = Some(Pictures {
+            document: doc.path.clone(),
+            revision: doc.revision(),
+            entities: Rc::clone(&entities),
+        });
+        entities
+    }
+
+    /// `path` as the open document writes a reference to it.
+    fn reference(&self, path: &Path) -> String {
+        match self
+            .project
+            .as_deref()
+            .and_then(|root| path.strip_prefix(root).ok())
+        {
+            Some(inside) => inside.to_string_lossy().replace('\\', "/"),
+            None => self.short_path(path),
+        }
+    }
+
+    fn layout(&self, bounds: Rect) -> Regions {
+        let head = bounds.y + TOOLBAR;
+        let bottom = self.widths[2].min((bounds.height - TOOLBAR - 135.0).max(48.0));
+        let available = (bounds.width - 140.0).max(20.0);
+        let left = self.widths[0].min(available * 0.45);
+        let right = self.widths[1].min(available - left);
+        let height = (bounds.height - TOOLBAR - bottom).max(0.0);
+        let view = Rect::new(
+            bounds.x + left,
+            head,
+            (bounds.width - left - right).max(0.0),
+            height,
+        );
+        Regions {
+            tree: Rect::new(bounds.x, head, left, height),
+            view,
+            inspect: Rect::new(view.right(), head, right, height),
+            dock: Rect::new(bounds.x, view.bottom(), bounds.width, bottom),
+            splits: [
+                Rect::new(view.x - 4.0, head, 8.0, height),
+                Rect::new(view.right() - 4.0, head, 8.0, height),
+                Rect::new(bounds.x, view.bottom() - 4.0, bounds.width, 8.0),
+            ],
+        }
+    }
+
+    /// The pane under `point` that has something to scroll. None under an open menu or field.
+    fn scroll_pane(&self, bounds: Rect, point: Vec2) -> Option<Pane> {
+        if self.popup.is_some() || self.edit.is_some() || self.drag.is_some() {
+            return None;
+        }
+        let layout = self.layout(bounds);
+        if SceneTree::list(layout.tree).contains(point) {
+            (self.tree.max_scroll(self.document.as_ref(), layout.tree) > 0.0).then_some(Pane::Tree)
+        } else if layout.inspect.contains(point) {
+            (self.inspector.overflow.get() > 0.0).then_some(Pane::Inspector)
+        } else if AssetsDock::body(layout.dock).contains(point) {
+            (self.dock.max_scroll(layout.dock) > 0.0).then_some(Pane::Dock)
+        } else {
+            None
+        }
+    }
+
+    fn hit(&self, point: Vec2) -> Option<Hit> {
+        self.hits
+            .borrow()
+            .iter()
+            .rev()
+            .find(|region| region.area.contains(point))
+            .map(|region| region.hit.clone())
+    }
+
+    fn select(&mut self, id: Option<usize>) {
+        if self.selected != id {
+            self.popover = None;
+        }
+        self.selected = id;
+        self.inspector.scroll = 0.0;
+        self.dock.animation_cell = id.and_then(|id| {
+            let document = self.document.as_ref()?;
+            let node = document.entities.get(id)?;
+            node.components.iter().find_map(|component| {
+                document::field_value(&component.fields, &document.source, &["cell", "frame_size"])
+                    .and_then(vector)
+            })
+        });
+    }
+
+    fn selected(&self) -> Option<usize> {
+        let id = self.selected?;
+        self.document.as_ref()?.entities.get(id).map(|_| id)
+    }
+
+    fn paint_toolbar(&self, ctx: &mut Paint<'_>, bounds: Rect, hits: &mut Vec<Region>) {
+        ctx.canvas.fill_rect(
+            Rect::new(bounds.x, bounds.y, bounds.width, TOOLBAR),
+            ctx.theme.surface,
+        );
+        let mut x = bounds.x + 7.0;
+        let name = self
+            .document
+            .as_ref()
+            .and_then(|d| d.path.file_name())
+            .map_or_else(|| "Scene / Prefab".into(), |n| n.to_string_lossy());
+        let title = if self.document.as_ref().is_some_and(Document::dirty) {
+            format!("{name} * ⌄")
+        } else {
+            format!("{name} ⌄")
+        };
+        // Wide enough for the name with room around it, within reason.
+        let wide = (ctx.font.measure(&title, 13.0).x + 28.0)
+            .clamp(140.0, 250.0)
+            .min(bounds.width * 0.3);
+        let scene = Rect::new(x, bounds.y + 5.0, wide, 29.0);
+        let own_menu = matches!(self.popup, Some(Popup::Samples | Popup::Pipeline));
+        let hover = self.hover;
+        let over = |rect: Rect| hover.is_some_and(|point| rect.contains(point));
+        let toggle = |on: bool| if on { Button::On } else { Button::Plain };
+        tool_button(
+            ctx,
+            scene,
+            &title,
+            toggle(self.popup.is_some() && !own_menu),
+            over(scene),
+        );
+        hits.push(Region::new(scene, Hit::SceneMenu, "Switch scene or prefab"));
+        x = scene.right() + 6.0;
+        let samples_btn = Rect::new(x, scene.y, 90.0, scene.height);
+        if samples_btn.right() <= bounds.right() - 108.0 {
+            tool_button(
+                ctx,
+                samples_btn,
+                "Samples ⌄",
+                toggle(matches!(self.popup, Some(Popup::Samples))),
+                over(samples_btn),
+            );
+            hits.push(Region::new(
+                samples_btn,
+                Hit::SamplesMenu,
+                "Open a bundled sample game",
+            ));
+            x = samples_btn.right() + 7.0;
+        } else {
+            x = scene.right() + 7.0;
+        }
+        let play = [
+            (
+                if self.running { "Stop" } else { "Play" },
+                if self.running {
+                    "engine:stop"
+                } else {
+                    "engine:run"
+                },
+                "Play / stop (F5)",
+                "",
+                74.0,
+            ),
+            (
+                if self.paused { "Resume" } else { "Pause" },
+                "engine:pause",
+                "Pause / resume (F8)",
+                "Pause (F8): start the game first",
+                62.0,
+            ),
+            (
+                "Step",
+                "engine:step",
+                "Step one tick (.)",
+                "Step one tick (.): start the game first",
+                46.0,
+            ),
+            (
+                "Back",
+                "engine:back",
+                "Step back (,)",
+                "Step back (,): start the game first",
+                46.0,
+            ),
+            (
+                "Eject",
+                "eject",
+                "Eject or return to the editor camera",
+                "Eject from the game camera: start the game first",
+                48.0,
+            ),
+            (
+                "Keep Changes",
+                "keep",
+                "Keep authored changes made during preview",
+                "",
+                103.0,
+            ),
+        ];
+        for (name, action, hint, stopped, width) in play {
+            if action == "keep" && !self.running {
+                continue;
+            }
+            if x + width > bounds.right() - 100.0 {
+                break;
+            }
+            let rect = Rect::new(x, scene.y, width, scene.height);
+            let off = !self.running && !stopped.is_empty();
+            let look = match action {
+                "engine:run" => Button::Go,
+                "engine:stop" => Button::Stop,
+                _ if off => Button::Off,
+                "eject" => toggle(self.eject),
+                "keep" => toggle(self.play_keep),
+                _ => Button::Plain,
+            };
+            let glyph = match action {
+                "engine:run" => Some(("debug-start", "\u{25b6}")),
+                "engine:stop" => Some(("debug-stop", "\u{25a0}")),
+                _ => None,
+            };
+            icon_button(ctx, rect, glyph, name, look, over(rect) && !off);
+            hits.push(Region::new(
+                rect,
+                Hit::Toolbar(action),
+                if off { stopped } else { hint },
+            ));
+            x += width + 4.0;
+        }
+        let render = Rect::new(x + 5.0, scene.y, 152.0, scene.height);
+        if self.document.is_some() && render.right() + 62.0 <= bounds.right() - 96.0 {
+            let preset = self.document.as_ref().and_then(pipeline::label);
+            tool_button(
+                ctx,
+                render,
+                &format!("{} ⌄", preset.unwrap_or("Rendering")),
+                toggle(matches!(self.popup, Some(Popup::Pipeline))),
+                over(render),
+            );
+            hits.push(Region::new(
+                render,
+                Hit::PipelineMenu,
+                "How the scene is rendered: lighting, path tracing, bloom. The preview follows",
+            ));
+            x = render.right() + 4.0;
+        }
+        let publish = Rect::new(bounds.right() - 96.0, scene.y, 88.0, scene.height);
+        if publish.x > scene.right() + 4.0 {
+            tool_button(ctx, publish, "Publish…", Button::Secondary, over(publish));
+            hits.push(Region::new(
+                publish,
+                Hit::Toolbar("engine:publish_game"),
+                "Publish Game",
+            ));
+        }
+        if x + 62.0 <= publish.x {
+            let save = Rect::new(x + 5.0, scene.y, 51.0, scene.height);
+            tool_button(ctx, save, "Save", Button::Plain, over(save));
+            hits.push(Region::new(
+                save,
+                Hit::Toolbar("save"),
+                "Save scene or prefab",
+            ));
+        }
+    }
+
+    fn paint_view_tools(&self, ctx: &mut Paint<'_>, view: Rect, hits: &mut Vec<Region>) {
+        let mut x = view.x + 8.0;
+        let y = view.y + 7.0;
+        for (tool, key, _) in Tool::ALL {
+            let (name, hint) = match tool {
+                Tool::Hand => ("grabber", "Hand / Pan (Q)"),
+                Tool::Move => ("move", "Move (W)"),
+                Tool::Rotate => ("sync", "Rotate (E)"),
+                Tool::Scale => ("screen-full", "Scale (R)"),
+                Tool::Rect => ("symbol-ruler", "Rect and pivot (T)"),
+                Tool::Transform => ("target", "Transform (Y)"),
+            };
+            let r = Rect::new(x, y, 26.0, 26.0);
+            pill(ctx, r, "", self.viewport.tool == tool);
+            icon(ctx.canvas, ctx.font, r, name, key, ctx.theme.text);
+            hits.push(Region::new(r, Hit::Tool(tool), hint));
+            x += 29.0;
+        }
+        let zoom = Rect::new(view.right() - 71.0, y, 64.0, 26.0);
+        let zoom_y = if zoom.x <= x { y + 30.0 } else { y };
+        let zoom = Rect::new(zoom.x, zoom_y, zoom.width, zoom.height);
+        pill(
+            ctx,
+            zoom,
+            &format!("{:.0}%", self.viewport.zoom * 100.0),
+            false,
+        );
+        hits.push(Region::new(
+            zoom,
+            Hit::Toolbar("zoom"),
+            "Reset zoom to 100%",
+        ));
+        let mut x = view.x + 8.0;
+        let mut y = y + 30.0;
+        let snap = match self.viewport.snap {
+            Some(1.0) => "1 px",
+            Some(8.0) => "8 px",
+            Some(16.0) => "16 px",
+            Some(_) => "32 px",
+            None => "No snap",
+        };
+        for (name, action, active) in [
+            ("Grid", "grid", self.viewport.grid),
+            ("Colliders", "colliders", self.viewport.colliders),
+            ("Hit/Hurt", "hitboxes", self.viewport.hitboxes),
+            ("Cameras", "cameras", self.viewport.cameras),
+            ("Gizmos", "gizmos", self.viewport.gizmos),
+            (snap, "snap", self.viewport.snap.is_some()),
+        ] {
+            // Room for the check is kept either way, so that the row does not move.
+            let w = ctx.font.measure(name, 13.0).x + 33.0;
+            if x + w >= zoom.x && y == zoom_y || x + w >= view.right() - 7.0 {
+                x = view.x + 8.0;
+                y += 28.0;
+            }
+            let rect = Rect::new(x, y, w, 23.0);
+            // Over the scene a button needs its own backing.
+            ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.raised());
+            let look = if active { Button::On } else { Button::Plain };
+            let over = self.hover.is_some_and(|point| rect.contains(point));
+            let glyph = active.then_some(("check", "\u{2713}"));
+            icon_button(ctx, rect, glyph, name, look, over);
+            hits.push(Region::new(
+                rect,
+                Hit::Toolbar(action),
+                if action == "snap" {
+                    "Cycle pixel or grid snapping. Hold the primary modifier to invert."
+                } else {
+                    name
+                },
+            ));
+            x += w + 4.0;
+        }
+        if self.running {
+            ctx.canvas
+                .stroke_rect(view, 0.0, 1.0, ctx.theme.accent.with_alpha(0.62));
+            label(
+                ctx.canvas,
+                ctx.font,
+                if self.paused { "PAUSED" } else { "PLAYING" },
+                view.x + 10.0,
+                view.bottom() - 24.0,
+                ctx.theme.accent_text(),
+            );
+        }
+    }
+
+    fn options(&self, popup: &Popup) -> Vec<(String, Hit)> {
+        match popup {
+            Popup::Scenes => {
+                let mut items = vec![
+                    ("+ New 2D Scene".into(), Hit::NewFile(false)),
+                    ("+ New Prefab".into(), Hit::NewFile(true)),
+                ];
+                items.extend(
+                    self.scenes
+                        .iter()
+                        .enumerate()
+                        .map(|(i, p)| (self.short_path(p), Hit::Scene(i))),
+                );
+                items
+            }
+            Popup::Samples => crate::hidl_project::samples::BUNDLED_SAMPLES
+                .iter()
+                .map(|s| (s.title.to_owned(), Hit::OpenSample(s.slug)))
+                .collect(),
+            Popup::Pipeline => pipeline::PRESETS
+                .iter()
+                .map(|(name, word)| ((*name).to_owned(), Hit::Preset(word)))
+                .collect(),
+            Popup::Create => std::iter::once(("Create Empty Entity".into(), Hit::Create(None)))
+                .chain(
+                    COMPONENTS
+                        .iter()
+                        .skip(1)
+                        .map(|kind| (format!("Create {kind}"), Hit::Create(Some((*kind).into())))),
+                )
+                .collect(),
+            Popup::Components => {
+                let filter = self
+                    .edit
+                    .as_ref()
+                    .map_or("", |edit| edit.text.as_str())
+                    .to_lowercase();
+                COMPONENTS
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .chain(self.scripts.iter().map(|(name, _, _)| name.clone()))
+                    .filter(|name| name.to_lowercase().contains(&filter))
+                    .map(|name| (name.clone(), Hit::Component(name)))
+                    .collect()
+            }
+            Popup::Options(property, choices) => choices
+                .iter()
+                .map(|(name, value)| (name.clone(), Hit::Choice(property.clone(), value.clone())))
+                .collect(),
+            Popup::Prefabs => self
+                .scenes
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| Category::path(p) == Some(Category::Prefabs))
+                .map(|(i, p)| (self.short_path(p), Hit::Scene(i)))
+                .collect(),
+        }
+    }
+
+    fn short_path(&self, path: &Path) -> String {
+        self.root
+            .as_deref()
+            .and_then(|root| path.strip_prefix(root).ok())
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/")
+    }
+
+    /// The file a line of a menu stands for, to show its picture.
+    fn option_file(&self, hit: &Hit) -> Option<PathBuf> {
+        match hit {
+            Hit::Scene(i) => self.scenes.get(*i).cloned(),
+            Hit::Choice(property, value) if property.kind == Kind::Reference => {
+                let file = unquote(value);
+                if file.is_empty() {
+                    return None;
+                }
+                Some(self.project.as_deref()?.join(file))
+            }
+            _ => None,
+        }
+    }
+
+    fn paint_popup(&self, ctx: &mut Paint<'_>, area: Rect, hits: &mut Vec<Region>) {
+        if let Some(editor) = &self.edit {
+            let title = match &editor.kind {
+                Edit::Name(_) => "Entity name",
+                Edit::Tree => "Filter scene tree",
+                Edit::Assets => "Search assets",
+                Edit::Component => "Find component",
+                Edit::Field(_, property) => &*property.key,
+            };
+            let width = (area.width - 32.0).clamp(130.0, 345.0);
+            let rect = Rect::new(area.center().x - width * 0.5, area.y + 49.0, width, 64.0);
+            if let Edit::Name(id) = &editor.kind
+                && let Some(row) = hits
+                    .iter()
+                    .find_map(|region| (region.hit == Hit::Entity(*id)).then_some(region.area))
+            {
+                let input = Rect::new(
+                    row.x + 21.0,
+                    row.y + 1.0,
+                    (row.width - 63.0).max(40.0),
+                    row.height - 2.0,
+                );
+                ctx.canvas.rounded_rect(
+                    input,
+                    4.0,
+                    if editor.all {
+                        ctx.theme.accent_tint()
+                    } else {
+                        ctx.theme.sunken()
+                    },
+                );
+                ctx.canvas.stroke_rect(input, 4.0, 1.0, ctx.theme.accent);
+                let shift = (ctx.font.measure(&editor.text, 13.0).x - input.width + 12.0).max(0.0);
+                ctx.canvas.clipped(input, |canvas| {
+                    label(
+                        canvas,
+                        ctx.font,
+                        &editor.text,
+                        input.x + 5.0 - shift,
+                        input.y + 2.0,
+                        ctx.theme.text,
+                    )
+                });
+                return;
+            }
+            ctx.canvas.rounded_rect(rect, 6.0, ctx.theme.floating());
+            ctx.canvas
+                .stroke_rect(rect, 6.0, 1.0, ctx.theme.hairline_strong());
+            label(
+                ctx.canvas,
+                ctx.font,
+                title,
+                rect.x + 10.0,
+                rect.y + 8.0,
+                ctx.theme.text,
+            );
+            let input = Rect::new(rect.x + 9.0, rect.y + 29.0, width - 18.0, 27.0);
+            ctx.canvas.rounded_rect(
+                input,
+                5.0,
+                if editor.all {
+                    ctx.theme.accent_tint()
+                } else {
+                    ctx.theme.sunken()
+                },
+            );
+            let shift = (ctx.font.measure(&editor.text, 13.0).x - input.width + 16.0).max(0.0);
+            ctx.canvas.clipped(input, |c| {
+                label(
+                    c,
+                    ctx.font,
+                    &editor.text,
+                    input.x + 7.0 - shift,
+                    input.y + 5.0,
+                    ctx.theme.text,
+                )
+            });
+        }
+        let Some(popup) = &self.popup else { return };
+        let options = self.options(popup);
+        if options.is_empty() {
+            return;
+        }
+        let top = area.y + if self.edit.is_some() { 117.0 } else { 40.0 };
+        let max_rows = ((area.bottom() - top - 12.0) / 25.0).floor().max(1.0) as usize;
+        let columns = options.len().div_ceil(max_rows).min(3);
+        let width = ((area.width - 16.0) / columns as f32).min(288.0);
+        // A menu of the toolbar opens under its button.
+        let button = match popup {
+            Popup::Samples => Some(Hit::SamplesMenu),
+            Popup::Pipeline => Some(Hit::PipelineMenu),
+            _ => None,
+        };
+        let left = hits
+            .iter()
+            .find(|region| button.as_ref() == Some(&region.hit))
+            .map_or(area.x + 8.0, |region| region.area.x)
+            .min(area.right() - 8.0 - width * columns as f32)
+            .max(area.x + 8.0);
+        let rect = Rect::new(
+            left,
+            top,
+            width * columns as f32,
+            8.0 + options.len().min(max_rows) as f32 * 25.0,
+        );
+        ctx.canvas.rounded_rect(rect, 7.0, ctx.theme.floating());
+        ctx.canvas
+            .stroke_rect(rect, 7.0, 1.0, ctx.theme.hairline_strong());
+        for (i, (text, hit)) in options.into_iter().take(max_rows * columns).enumerate() {
+            let row = Rect::new(
+                rect.x + 3.0 + (i / max_rows) as f32 * width,
+                rect.y + 4.0 + (i % max_rows) as f32 * 25.0,
+                width - 6.0,
+                24.0,
+            );
+            if self.hover.is_some_and(|p| row.contains(p)) {
+                ctx.canvas.rounded_rect(row, 4.0, ctx.theme.hover);
+            }
+            let file = self.option_file(&hit);
+            let theme = ctx.theme;
+            ctx.canvas.clipped(row, |c| {
+                let Some(file) = &file else {
+                    label(c, ctx.font, &text, row.x + 7.0, row.y + 4.0, theme.text);
+                    return;
+                };
+                let picture = Rect::new(row.x + 4.0, row.y + 2.0, 20.0, 20.0);
+                let thumb = self.thumbs.of(file);
+                thumbs::paint(c, theme, ctx.font, picture, &thumb, file, false, 1.0);
+                // The file name first, so that it is never the part cut off.
+                let (folder, name) = text.rsplit_once('/').unwrap_or(("", &text));
+                let x = picture.right() + 8.0;
+                label(c, ctx.font, name, x, row.y + 4.0, theme.text);
+                let after = x + ctx.font.measure(name, 13.0).x + 8.0;
+                label(
+                    c,
+                    ctx.font,
+                    folder,
+                    after,
+                    row.y + 4.0,
+                    theme.readable_muted(),
+                );
+            });
+            hits.push(Region::new(row, hit, text));
+        }
+    }
+
+    fn begin_edit(&mut self, kind: Edit, current: String) {
+        self.popover = None;
+        self.edit = Some(Editor {
+            kind,
+            text: current,
+            all: true,
+        });
+    }
+
+    fn edit_text(&mut self, key: Option<Key>, text: Option<&str>) -> bool {
+        let Some(editor) = &mut self.edit else {
+            return false;
+        };
+        match (key, text) {
+            (Some(Key::Escape), _) => {
+                self.edit = None;
+                self.popup = None;
+                return true;
+            }
+            (Some(Key::Enter | Key::KeypadEnter), _) => {
+                let Some(editor) = self.edit.take() else {
+                    return false;
+                };
+                match editor.kind {
+                    Edit::Name(id) => {
+                        let result = self
+                            .document
+                            .as_mut()
+                            .map_or(Ok(()), |doc| doc.rename(id, &editor.text));
+                        self.result(result);
+                    }
+                    Edit::Field(id, property) => self.write_property(id, &property, &editor.text),
+                    Edit::Component => {
+                        let filter = editor.text.to_lowercase();
+                        let kind = COMPONENTS
+                            .iter()
+                            .copied()
+                            .chain(self.scripts.iter().map(|(name, _, _)| name.as_str()))
+                            .find(|kind| kind.to_lowercase().contains(&filter))
+                            .map(str::to_owned);
+                        if let Some(kind) = kind {
+                            self.add_component(&kind);
+                        }
+                    }
+                    Edit::Tree | Edit::Assets => {}
+                }
+                self.popup = None;
+                return true;
+            }
+            (Some(Key::Backspace | Key::Delete), _) => {
+                if editor.all {
+                    editor.text.clear();
+                } else {
+                    editor.text.pop();
+                }
+            }
+            (None, Some(text)) => {
+                if editor.all {
+                    editor.text.clear();
+                }
+                editor
+                    .text
+                    .extend(text.chars().filter(|ch| !ch.is_control()).take(2048));
+            }
+            _ => return false,
+        }
+        editor.all = false;
+        match editor.kind {
+            Edit::Tree => {
+                self.tree.filter.clone_from(&editor.text);
+                self.tree.offset = 0.0;
+            }
+            Edit::Assets => {
+                self.dock.search.clone_from(&editor.text);
+                self.dock.offset = 0.0;
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn write_property(&mut self, id: usize, property: &Property, raw: &str) {
+        if &*property.key == "preset"
+            && self
+                .document
+                .as_ref()
+                .is_some_and(|doc| pipeline::is_component(doc, id, property.component))
+        {
+            self.set_preset(&unquote(raw));
+            return;
+        }
+        let Some(doc) = &mut self.document else {
+            return;
+        };
+        let result = match (property.component, &*property.key) {
+            (None, "name") => doc.rename(id, &unquote(raw)),
+            (None, "at" | "rotation" | "scale" | "size" | "pivot") => {
+                write_transform(doc, id, &property.key, raw, true)
+            }
+            _ => {
+                let raw = match property.kind {
+                    Kind::Text | Kind::Reference => quoted(&unquote(raw)),
+                    Kind::Choice if pipeline::choices(&property.key).is_some() => {
+                        quoted(&unquote(raw))
+                    }
+                    _ => raw.to_owned(),
+                };
+                doc.write_field(id, property.component, &property.key, raw)
+            }
+        };
+        self.result(result);
+    }
+
+    fn add_component(&mut self, kind: &str) {
+        let Some(id) = self.selected() else { return };
+        let Some(doc) = &mut self.document else {
+            return;
+        };
+        let schema = self
+            .scripts
+            .iter()
+            .find(|(name, _, _)| name == kind)
+            .map(|(_, _, fields)| {
+                fields
+                    .iter()
+                    .map(|field| (field.name.as_str(), field.value.as_str()))
+                    .collect::<Vec<_>>()
+            });
+        let result = doc.add_component_with_fields(id, kind, schema.as_deref().unwrap_or_default());
+        self.result(result);
+    }
+
+    fn create(
+        &mut self,
+        parent: Option<usize>,
+        kind: Option<&str>,
+        position: Vec2,
+        reference: Option<(&str, &str)>,
+    ) {
+        let Some(doc) = &mut self.document else {
+            return;
+        };
+        let result = doc.create(
+            parent,
+            kind.unwrap_or(if reference.is_some() {
+                "Instance"
+            } else {
+                "Entity"
+            }),
+            kind,
+            position,
+            reference,
+        );
+        self.result(result);
+    }
+
+    fn activate(&mut self, hit: Hit, point: Vec2, bounds: Rect, ctx: &mut EventCtx, time: f64) {
+        let double = self
+            .click
+            .as_ref()
+            .is_some_and(|(last, then)| *last == hit && (0.0..0.36).contains(&(time - then)));
+        self.click = Some((hit.clone(), time));
+        self.close_popover_for(&hit);
+        match hit {
+            Hit::Toolbar(action) => match action {
+                // Shown disabled until a game runs.
+                "engine:pause" | "engine:step" | "engine:back" | "eject" if !self.running => {}
+                "save" => {
+                    self.save();
+                }
+                "zoom" => self.viewport.reset(self.layout(bounds).view),
+                "grid" => self.viewport.grid = !self.viewport.grid,
+                "colliders" => self.viewport.colliders = !self.viewport.colliders,
+                "hitboxes" => self.viewport.hitboxes = !self.viewport.hitboxes,
+                "cameras" => self.viewport.cameras = !self.viewport.cameras,
+                "gizmos" => self.viewport.gizmos = !self.viewport.gizmos,
+                "snap" => {
+                    self.viewport.snap = match self.viewport.snap {
+                        Some(1.0) => Some(8.0),
+                        Some(8.0) => Some(16.0),
+                        Some(16.0) => Some(32.0),
+                        Some(_) => None,
+                        None => Some(1.0),
+                    }
+                }
+                "eject" => {
+                    self.eject = !self.eject;
+                    ctx.emit(Action::Custom(
+                        if self.eject {
+                            "engine:eject"
+                        } else {
+                            "engine:return"
+                        }
+                        .into(),
+                    ));
+                }
+                "keep" => {
+                    let before = self.play_keep;
+                    self.play_keep = true;
+                    if !self.save() {
+                        self.play_keep = before;
+                    }
+                }
+                _ => ctx.emit(Action::Custom(action.to_owned())),
+            },
+            Hit::Tool(tool) => self.viewport.tool = tool,
+            Hit::Split(which) => self.drag = Some(Drag::Split(which)),
+            Hit::SceneMenu => self.popup = Some(Popup::Scenes),
+            Hit::SamplesMenu => {
+                self.popup = if matches!(self.popup, Some(Popup::Samples)) {
+                    None
+                } else {
+                    Some(Popup::Samples)
+                };
+            }
+            Hit::PipelineMenu => {
+                self.popup = match self.popup {
+                    Some(Popup::Pipeline) => None,
+                    _ => Some(Popup::Pipeline),
+                };
+            }
+            Hit::Preset(word) => {
+                self.set_preset(word);
+                self.popup = None;
+            }
+            Hit::OpenSample(slug) => {
+                self.popup = None;
+                ctx.emit(Action::Custom(format!("engine:open_sample:{slug}")));
+            }
+            Hit::Scene(i) => {
+                if let Some(path) = self.scenes.get(i).cloned() {
+                    if let Some(parent) = self.prefab_target.take() {
+                        self.spawn_asset(path, parent, Vec2::ZERO);
+                    } else {
+                        self.load(path);
+                    }
+                }
+                self.popup = None;
+            }
+            Hit::NewFile(prefab) => {
+                self.create_document(prefab);
+                self.popup = None;
+            }
+            Hit::AddEntity => self.popup = Some(Popup::Create),
+            Hit::Create(kind) => {
+                self.create(self.selected(), kind.as_deref(), Vec2::ZERO, None);
+                self.popup = None;
+            }
+            Hit::Entity(id) => {
+                self.select(Some(id));
+                if double {
+                    if let Some((path, location)) = self.entity_behaviour(id).cloned() {
+                        self.files_to_open.push((path, Some(location)));
+                    } else {
+                        self.rename();
+                    }
+                } else {
+                    self.drag = Some(Drag::Tree { id, start: point });
+                }
+            }
+            Hit::Fold(id) => {
+                if !self.tree.collapsed.remove(&id) {
+                    self.tree.collapsed.insert(id);
+                }
+            }
+            Hit::Visibility(id) | Hit::Lock(id) => {
+                if let Some(doc) = &mut self.document {
+                    let (field, value) = if hit == Hit::Visibility(id) {
+                        ("enabled", !doc.entities[id].visible(&doc.source))
+                    } else {
+                        ("locked", !doc.entities[id].locked(&doc.source))
+                    };
+                    let result = doc.write_field(id, None, field, value.to_string());
+                    self.result(result);
+                }
+            }
+            Hit::FilterTree => self.begin_edit(Edit::Tree, self.tree.filter.clone()),
+            Hit::Remote(remote) => self.tree.remote = remote,
+            Hit::OpenPrefab => self.prefab_command("open"),
+            Hit::ApplyPrefab => self.prefab_command("apply"),
+            Hit::RevertPrefab => self.prefab_command("revert"),
+            Hit::AddComponent => {
+                self.popup = Some(Popup::Components);
+                self.begin_edit(Edit::Component, String::new());
+            }
+            Hit::Component(kind) => {
+                self.add_component(&kind);
+                self.popup = None;
+                self.edit = None;
+            }
+            Hit::FoldComponent(i) => {
+                let source = self
+                    .selected()
+                    .and_then(|id| self.document.as_ref()?.entities[id].components.get(i))
+                    .and_then(|component| self.behaviours.get(component.kind.rsplit('.').next()?))
+                    .cloned();
+                if double && let Some((path, location)) = source {
+                    self.files_to_open.push((path, Some(location)));
+                } else if !self.inspector.collapsed.remove(&i) {
+                    self.inspector.collapsed.insert(i);
+                }
+            }
+            Hit::RemoveComponent(i) => {
+                if let (Some(id), Some(doc)) = (self.selected, self.document.as_mut()) {
+                    let result = doc.remove_component(id, i);
+                    self.result(result);
+                }
+            }
+            Hit::Property(property) => self.edit_property(property, point, bounds, double),
+            Hit::Choice(property, value) => {
+                if let Some(id) = self.selected() {
+                    self.write_property(id, &property, &value);
+                }
+                self.popup = None;
+            }
+            Hit::DockTab(tab) => {
+                self.dock.tab = tab;
+                self.dock.offset = 0.0;
+            }
+            Hit::AssetCategory(category) => {
+                self.dock.category = category;
+                self.dock.offset = 0.0;
+            }
+            Hit::AssetSearch => self.begin_edit(Edit::Assets, self.dock.search.clone()),
+            Hit::AssetList => {
+                self.dock.list = !self.dock.list;
+                self.dock.offset = 0.0;
+            }
+            Hit::Asset(index) => {
+                self.dock.selected = Some(index);
+                if double {
+                    if let Some(path) = self.dock.files.get(index).cloned() {
+                        match Category::path(&path) {
+                            Some(Category::Scenes | Category::Prefabs) => self.load(path),
+                            Some(Category::Scripts) => self.files_to_open.push((path, None)),
+                            Some(Category::Sprites) => self.dock.tab = Tab::Animation,
+                            _ => {}
+                        }
+                    }
+                } else {
+                    self.drag = Some(Drag::Asset {
+                        index,
+                        start: point,
+                    });
+                }
+            }
+            Hit::Severity(severity) => {
+                self.dock.severity = severity;
+                self.dock.offset = 0.0;
+            }
+            Hit::ConsoleLocation(index) => {
+                if let Some((mut path, row, col)) = self
+                    .dock
+                    .console
+                    .get(index)
+                    .and_then(|line| assets_dock::location(&line.text))
+                {
+                    if path.is_relative()
+                        && let Some(root) = &self.root
+                    {
+                        path = root.join(path);
+                    }
+                    self.files_to_open.push((path, Some((row, col))));
+                }
+            }
+            Hit::ProfilerHint | Hit::PopoverBody => {}
+            Hit::Group(key) => {
+                if !self.tree.expanded.remove(&key) {
+                    self.tree.expanded.insert(key);
+                }
+            }
+            Hit::Popover(part) => {
+                if let Some(doc) = &self.document {
+                    self.drag = Some(Drag::Popover {
+                        part,
+                        before: doc.source.clone(),
+                    });
+                    if self
+                        .popover
+                        .as_mut()
+                        .is_some_and(|popover| popover.drag(part, point))
+                    {
+                        self.write_popover(false);
+                    }
+                }
+            }
+            Hit::PopoverClose | Hit::PopoverPreset(_) | Hit::PopoverText => {
+                self.popover_hit(&hit, ctx);
+            }
+            Hit::ClipStep(control, by) => {
+                self.dock
+                    .anim
+                    .step(control, if self.shift { by * 8 } else { by });
+            }
+            Hit::ClipPlay => self.dock.anim.toggle_play(),
+            Hit::ClipLoop => self.dock.anim.toggle_loop(),
+            Hit::ClipCopy => {
+                if let Some(snippet) = self.dock.anim.snippet() {
+                    ctx.copy_text(snippet);
+                    self.push_console("Copied the sprite sheet with this clip.".into(), false);
+                }
+            }
+            Hit::ClipSave => {
+                self.save_clip();
+            }
+            Hit::ClipApply => self.apply_clip(),
+            Hit::Timeline => {
+                let area = self
+                    .hits
+                    .borrow()
+                    .iter()
+                    .rfind(|region| region.hit == Hit::Timeline)
+                    .map(|region| region.area);
+                if let Some(area) = area {
+                    self.drag = Some(Drag::Timeline { area });
+                    self.scrub_timeline(point.x, area);
+                    self.ask_rewind(ctx);
+                }
+            }
+        }
+        if self.drag.is_some() {
+            ctx.capture();
+        }
+        ctx.redraw();
+    }
+
+    fn edit_property(&mut self, property: Property, point: Vec2, bounds: Rect, double: bool) {
+        let Some(id) = self.selected() else { return };
+        // A click picks a colour or shapes a curve; a second one types it.
+        if matches!(property.kind, Kind::Color | Kind::Curve) && !double {
+            self.open_popover(property, bounds);
+            return;
+        }
+        let arc = self.predicted_arc();
+        let Some(doc) = &self.document else { return };
+        let value = inspector::value(doc, id, &property);
+        // The slider of a bounded field follows the pointer itself.
+        if property.kind == Kind::Bounded && property.range.is_some() && !double {
+            let area = self
+                .hits
+                .borrow()
+                .iter()
+                .rfind(|region| matches!(&region.hit, Hit::Property(p) if *p == property))
+                .map(|region| region.area);
+            if let Some(bar) = area.map(inspector::slider)
+                && (bar.x - 6.0..=bar.right() + 6.0).contains(&point.x)
+            {
+                self.drag = Some(Drag::Range {
+                    id,
+                    property,
+                    bar,
+                    before: doc.source.clone(),
+                });
+                self.play.arc_before = arc;
+                self.slide(point.x);
+                return;
+            }
+        }
+        let options = match property.kind {
+            Kind::Toggle => {
+                self.write_property(
+                    id,
+                    &property,
+                    if value == "true" { "false" } else { "true" },
+                );
+                return;
+            }
+            Kind::Choice if &*property.key == "layer" => (0..8)
+                .map(|i| (format!("Layer {i}"), i.to_string()))
+                .collect(),
+            Kind::Choice if pipeline::choices(&property.key).is_some() => {
+                pipeline::choices(&property.key).unwrap_or_default()
+            }
+            Kind::Choice => self
+                .document
+                .as_ref()
+                .into_iter()
+                .flat_map(|doc| {
+                    doc.entities.iter().filter_map(|entity| {
+                        document::field_value(&entity.fields, &doc.source, &[&*property.key])
+                    })
+                })
+                .map(|raw| (unquote(raw), raw.to_owned()))
+                .collect(),
+            Kind::Reference if double => {
+                let path = PathBuf::from(unquote(&value));
+                if !path.as_os_str().is_empty() {
+                    let full = if path.is_absolute() {
+                        path
+                    } else {
+                        self.project
+                            .as_ref()
+                            .map_or(path.clone(), |root| root.join(&path))
+                    };
+                    self.files_to_open.push((full, None));
+                }
+                return;
+            }
+            Kind::Reference if inspector::is_picture(&property.key, &value) => {
+                // Only a surface map can be left empty again from the menu.
+                inspector::is_map(&property.key)
+                    .then(|| ("None".to_owned(), quoted("")))
+                    .into_iter()
+                    .chain(
+                        self.dock
+                            .files
+                            .iter()
+                            .filter(|path| Category::path(path) == Some(Category::Sprites))
+                            .map(|path| self.reference(path))
+                            .map(|path| (path.clone(), quoted(&path))),
+                    )
+                    .take(120)
+                    .collect()
+            }
+            Kind::Reference => self
+                .dock
+                .files
+                .iter()
+                .take(60)
+                .map(|path| {
+                    let path = self.reference(path);
+                    (path.clone(), quoted(&path))
+                })
+                .collect(),
+
+            Kind::Number | Kind::Pair | Kind::Rect | Kind::Bounded if !double => {
+                let axis = if matches!(property.kind, Kind::Pair | Kind::Rect) {
+                    let area = self
+                        .hits
+                        .borrow()
+                        .iter()
+                        .rfind(|region| region.hit == Hit::Property(property.clone()))
+                        .map_or(self.layout(bounds).inspect, |r| r.area);
+                    let n = if property.kind == Kind::Rect { 4 } else { 2 };
+                    (((point.x - area.x) / area.width * n as f32).floor() as usize).min(n - 1)
+                } else {
+                    0
+                };
+                self.drag = Some(Drag::Scrub {
+                    id,
+                    property,
+                    axis,
+                    point,
+                    raw: value,
+                    before: doc.source.clone(),
+                });
+                self.play.arc_before = arc;
+                return;
+            }
+            _ => Vec::new(),
+        };
+        if !options.is_empty() && !double {
+            self.popup = Some(Popup::Options(property, options));
+        } else {
+            self.begin_edit(Edit::Field(id, property), unquote(&value));
+        }
+    }
+
+    fn rename(&mut self) {
+        let Some(id) = self.selected() else { return };
+        let name = self.document.as_ref().unwrap().entities[id].name.clone();
+        self.begin_edit(Edit::Name(id), name);
+    }
+
+    fn prefab_command(&mut self, action: &str) {
+        let Some(id) = self.selected() else { return };
+        let result = (|| -> Result<(), String> {
+            let doc = self.document.as_mut().ok_or("No scene")?;
+            let base = doc.entities[id].base.as_ref().ok_or("No prefab instance")?;
+            let root = self.project.as_deref().ok_or("No workspace")?;
+            let path = prefabs::locate(root, base)?;
+            if action == "open" {
+                self.load(path);
+                return Ok(());
+            }
+            let mut prefab = Document::load(&path)?;
+            if !prefab.format.prefab() || prefab.entities.is_empty() {
+                return Err("The prefab has no editable root".into());
+            }
+            match action {
+                "apply" => {
+                    doc.apply_to_prefab(id, &mut prefab)?;
+                    prefab.save()
+                }
+                "revert" => doc.revert_from_prefab(id, &prefab),
+                "unpack" => doc.unpack_from(id, &prefab),
+                _ => Ok(()),
+            }
+        })();
+        self.result(result);
+    }
+
+    fn context_action(&mut self, id: &str) -> bool {
+        let property = self.context_property.borrow_mut().take();
+        if let Some(property) = property {
+            if id == "edit-curve" {
+                let anchor = self.view_area.get();
+                self.open_popover(property, anchor);
+                return true;
+            }
+            if id == "script"
+                && let Some((_, path, _)) = self.scripts.iter().find(|(kind, _, _)| {
+                    let Some(index) = self.selected else {
+                        return false;
+                    };
+                    let Some(doc) = &self.document else {
+                        return false;
+                    };
+                    property
+                        .component
+                        .is_some_and(|i| doc.entities[index].components[i].kind == *kind)
+                })
+            {
+                self.files_to_open.push((path.clone(), None));
+                return true;
+            }
+            if let Some(index) = self.selected()
+                && matches!(id, "property-revert" | "property-apply")
+            {
+                let result = self.copy_prefab_property(index, &property, id == "property-apply");
+                self.result(result);
+                return true;
+            }
+        }
+        if let Some(id) = self.context.take() {
+            self.select(Some(id).filter(|i| *i != usize::MAX));
+        }
+        match id {
+            "empty" => self.create(self.selected(), None, Vec2::ZERO, None),
+            "instantiate" => {
+                self.prefab_target = Some(self.selected());
+                self.popup = Some(Popup::Prefabs);
+            }
+            "save-prefab" => {
+                if let Some(id) = self.selected() {
+                    let result = self.save_as_prefab(id);
+                    self.result(result);
+                }
+            }
+            "rename" => self.rename(),
+            "open" | "apply" | "revert" | "unpack" => self.prefab_command(id),
+            "duplicate" | "delete" => {
+                if let (Some(index), Some(doc)) = (self.selected, self.document.as_mut()) {
+                    let result = if id == "duplicate" {
+                        doc.duplicate(index)
+                    } else {
+                        doc.delete(index)
+                    };
+                    self.result(result);
+                }
+            }
+            kind if COMPONENTS.contains(&kind) => {
+                self.create(self.selected(), Some(kind), Vec2::ZERO, None)
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn copy_prefab_property(
+        &mut self,
+        index: usize,
+        property: &Property,
+        apply: bool,
+    ) -> Result<(), String> {
+        let doc = self.document.as_mut().ok_or("No scene")?;
+        let base = doc.entities[index]
+            .base
+            .as_ref()
+            .ok_or("No prefab instance")?;
+        let root = self.project.as_deref().ok_or("No workspace")?;
+        let base = prefabs::locate(root, base)?;
+        let mut prefab = Document::load(&base)?;
+        let root_entity = prefab.entities.first().ok_or("No prefab root")?;
+        let component = property.component.and_then(|i| {
+            root_entity
+                .components
+                .iter()
+                .position(|c| c.kind == doc.entities[index].components[i].kind)
+        });
+        if property.component.is_some() && component.is_none() {
+            return Err("The prefab lacks this component".into());
+        }
+        let mut target = property.clone();
+        target.component = component;
+        if apply {
+            let value = inspector::value(doc, index, property);
+            prefab.write_field(0, component, &property.key, value)?;
+            prefab.save()
+        } else {
+            let value = inspector::value(&prefab, 0, &target);
+            doc.write_field(index, property.component, &property.key, value)
+        }
+    }
+
+    fn save_as_prefab(&mut self, id: usize) -> Result<(), String> {
+        use std::io::Write;
+        let doc = self.document.as_ref().ok_or("No scene")?;
+        let root = self.root.as_ref().ok_or("No workspace")?;
+        let name: String = doc.entities[id]
+            .name
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        let path = root.join(format!("{}.prefab.hor", name.trim()));
+        let source = doc.prefab_source(id);
+        Document::parse(path.clone(), source.clone())?;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| e.to_string())?;
+        if let Err(error) = file.write_all(source.as_bytes()) {
+            let _ = std::fs::remove_file(path);
+            return Err(error.to_string());
+        }
+        self.refresh_files();
+        Ok(())
+    }
+}
+
+impl EngineWorkspaceView {
+    fn move_drag(&mut self, at: Vec2, bounds: Rect, modifiers: horizon_input::Modifiers) {
+        let layout = self.layout(bounds);
+        match &self.drag {
+            Some(Drag::Range { .. }) => return self.slide(at.x),
+            Some(Drag::Popover { part, .. }) => {
+                let part = *part;
+                if self
+                    .popover
+                    .as_mut()
+                    .is_some_and(|popover| popover.drag(part, at))
+                {
+                    self.write_popover(false);
+                }
+                return;
+            }
+            Some(Drag::Timeline { area }) => {
+                let area = *area;
+                return self.scrub_timeline(at.x, area);
+            }
+            Some(Drag::Asset { index, start }) => {
+                let (index, start) = (*index, *start);
+                // The picture of the asset is made once, when it is clear that it is dragged.
+                if self.ghost.is_none()
+                    && start.distance(at) > 6.0
+                    && let (Some(root), Some(path)) =
+                        (self.project.as_deref(), self.dock.files.get(index))
+                    && matches!(
+                        Category::path(path),
+                        Some(Category::Sprites | Category::Prefabs)
+                    )
+                {
+                    self.ghost = self.viewport.ghost(root, path);
+                }
+                return;
+            }
+            _ => {}
+        }
+        let Some(drag) = &self.drag else { return };
+        match drag {
+            Drag::Split(which) => {
+                self.widths[*which] = match *which {
+                    0 => (at.x - bounds.x).clamp(180.0, 440.0),
+                    1 => (bounds.right() - at.x).clamp(240.0, 500.0),
+                    _ => (bounds.bottom() - at.y).clamp(140.0, 420.0),
+                };
+            }
+            Drag::Pan { point, pan } => self.viewport.pan = *pan + at - *point,
+            Drag::Gizmo {
+                id,
+                handle,
+                point,
+                initial,
+                ..
+            } => {
+                let Some(doc) = self.document.as_mut() else {
+                    return;
+                };
+                let parent = doc.entities[*id]
+                    .parent
+                    .map_or(glam::Affine2::IDENTITY, |p| doc.world(p));
+                if parent.matrix2.determinant().abs() < 0.00001 {
+                    return;
+                }
+                let inverse = parent.inverse();
+                let initial_world = parent.transform_point2(initial.position);
+                let world_delta = (at - *point) / self.viewport.zoom;
+                let local_delta = inverse.transform_vector2(world_delta);
+                let mut t = *initial;
+                match handle {
+                    Handle::Move | Handle::X | Handle::Y => {
+                        let mut delta = world_delta;
+                        if matches!(handle, Handle::X) {
+                            delta.y = 0.0;
+                        }
+                        if matches!(handle, Handle::Y) {
+                            delta.x = 0.0;
+                        }
+                        let wanted = self.viewport.adjusted(
+                            doc,
+                            *id,
+                            initial_world + delta,
+                            modifiers.primary(),
+                            self.viewport.zoom,
+                        );
+                        let snapped = match handle {
+                            Handle::X => Vec2::new(wanted.x, initial_world.y),
+                            Handle::Y => Vec2::new(initial_world.x, wanted.y),
+                            _ => wanted,
+                        };
+                        t.position = inverse.transform_point2(snapped);
+                    }
+                    Handle::Rotate => {
+                        let center = self.viewport.to_screen(layout.view, initial_world);
+                        let a = *point - center;
+                        let b = at - center;
+                        let angle = a.perp_dot(b).atan2(a.dot(b));
+                        t.rotation = initial.rotation + angle;
+                        if modifiers.shift {
+                            t.rotation = (t.rotation.to_degrees() / 15.0)
+                                .round()
+                                .mul_add(15.0, 0.0)
+                                .to_radians();
+                        }
+                    }
+                    Handle::Scale | Handle::ScaleX | Handle::ScaleY => {
+                        let d = (at - *point) / 60.0;
+                        let factor = match handle {
+                            Handle::ScaleX => Vec2::new((1.0 + d.x).max(0.025), 1.0),
+                            Handle::ScaleY => Vec2::new(1.0, (1.0 - d.y).max(0.025)),
+                            _ => Vec2::splat((1.0 + (d.x + d.y) * 0.5).max(0.025)),
+                        };
+                        t.scale = initial.scale * factor;
+                    }
+                    Handle::Edge(dir) => {
+                        let delta =
+                            glam::Mat2::from_angle(-initial.rotation) * local_delta / initial.scale;
+                        let size = (initial.size + delta * *dir).max(Vec2::ONE);
+                        let shift =
+                            (size - initial.size) * (*dir + initial.pivot * 2.0 - Vec2::ONE) * 0.5;
+                        t.position +=
+                            glam::Mat2::from_angle(initial.rotation) * (shift * initial.scale);
+                        t.size = size;
+                    }
+                    Handle::Pivot => {
+                        let delta =
+                            glam::Mat2::from_angle(-initial.rotation) * local_delta / initial.scale;
+                        t.pivot =
+                            (initial.pivot + delta / initial.size).clamp(Vec2::ZERO, Vec2::ONE);
+                        t.position += glam::Mat2::from_angle(initial.rotation)
+                            * ((t.pivot - initial.pivot) * initial.size * initial.scale);
+                    }
+                }
+                let _ = doc.transform(*id, t, false);
+            }
+            Drag::Scrub {
+                id,
+                property,
+                axis,
+                point,
+                raw,
+                ..
+            } => {
+                let delta = at.x - point.x;
+                if delta.abs() < 1.0 {
+                    return;
+                }
+                let Some(doc) = self.document.as_mut() else {
+                    return;
+                };
+                if property.kind == Kind::Pair || property.kind == Kind::Rect {
+                    let mut values: Vec<f32> = raw
+                        .trim_start_matches("vec")
+                        .trim_start_matches("rect")
+                        .trim_matches(['(', ')', '[', ']'])
+                        .split(',')
+                        .filter_map(document::number)
+                        .collect();
+                    let Some(value) = values.get_mut(*axis) else {
+                        return;
+                    };
+                    *value += delta * if modifiers.shift { 0.1 } else { 1.0 };
+                    let value = format!(
+                        "({})",
+                        values
+                            .iter()
+                            .map(f32::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    );
+                    if property.component.is_none()
+                        && matches!(&*property.key, "at" | "scale" | "size" | "pivot")
+                    {
+                        let _ = write_transform(doc, *id, &property.key, &value, false);
+                    } else {
+                        let _ = doc.preview_field(*id, property.component, &property.key, value);
+                    }
+                } else if let Some(value) = document::number(raw) {
+                    let next = if let Some((minimum, maximum)) = property.range {
+                        let next = value + delta * (maximum - minimum) * 0.01;
+                        let steps = if inspector::whole(&property.key) {
+                            1.0
+                        } else {
+                            1000.0
+                        };
+                        ((next * steps).round() / steps).clamp(minimum, maximum)
+                    } else {
+                        value + delta * if modifiers.shift { 0.025 } else { 0.25 }
+                    };
+                    if property.component.is_none() && &*property.key == "rotation" {
+                        let _ = write_transform(doc, *id, "rotation", &next.to_string(), false);
+                    } else {
+                        let _ = doc.preview_field(
+                            *id,
+                            property.component,
+                            &property.key,
+                            next.to_string(),
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn end_drag(&mut self, at: Vec2, bounds: Rect, event: &Event, cancel: bool) {
+        self.viewport.guides = [None, None];
+        self.ghost = None;
+        self.play.arc_before = None;
+        match self.drag.take() {
+            Some(
+                Drag::Gizmo { before, .. }
+                | Drag::Scrub { before, .. }
+                | Drag::Range { before, .. }
+                | Drag::Popover { before, .. },
+            ) => {
+                if let Some(doc) = &mut self.document {
+                    if cancel {
+                        doc.cancel_edit(before);
+                    } else {
+                        doc.finish_edit(before);
+                    }
+                }
+            }
+            Some(Drag::Tree { id, start }) if !cancel && start.distance(at) > 6.0 => {
+                let target = self
+                    .hits
+                    .borrow()
+                    .iter()
+                    .rev()
+                    .find_map(|region| match region.hit {
+                        Hit::Entity(target) if region.area.contains(at) && target != id => {
+                            Some((target, region.area))
+                        }
+                        _ => None,
+                    });
+                let at_empty_tree = self.layout(bounds).tree.contains(at) && self.hit(at).is_none();
+                if let Some(doc) = &mut self.document {
+                    if let Some((target, row)) = target {
+                        let name = doc.entities[id].name.clone();
+                        let sibling = at.y < row.y + 5.0 || at.y > row.bottom() - 5.0;
+                        let parent = if sibling {
+                            doc.entities[target].parent
+                        } else {
+                            Some(target)
+                        };
+                        let before = if at.y < row.y + 5.0 {
+                            Some(target)
+                        } else if sibling {
+                            ((target + 1)..doc.entities.len())
+                                .find(|i| doc.entities[*i].parent == parent)
+                        } else {
+                            None
+                        };
+                        let result = doc.reparent(id, parent, before, event.modifiers.alt);
+                        self.selected = doc.entities.iter().position(|node| node.name == name);
+                        self.result(result);
+                    } else if at_empty_tree {
+                        let result = doc.reparent(id, None, None, event.modifiers.alt);
+                        self.result(result);
+                    }
+                }
+            }
+            Some(Drag::Asset { index, start }) if !cancel && start.distance(at) > 6.0 => {
+                self.drop_asset(index, at, bounds);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl EngineWorkspaceView {
+    /// Lets the asset card under the pointer act out its frames.
+    fn hover_card(&mut self) {
+        let card = match self.hover.and_then(|point| self.hit(point)) {
+            Some(Hit::Asset(index)) => Some(index),
+            _ => None,
+        };
+        self.dock.hover_card(card, self.project.as_deref());
+    }
+}
+
+impl Widget for EngineWorkspaceView {
+    fn measure(&self, _: &Font, available: Vec2) -> Vec2 {
+        available
+    }
+    fn focusable(&self) -> bool {
+        true
+    }
+    fn accepts_text(&self) -> bool {
+        self.edit.is_some()
+    }
+    fn accepts_scroll(&self) -> bool {
+        true
+    }
+
+    fn paint(&self, ctx: &mut Paint<'_>) {
+        let area = ctx.bounds;
+        ctx.canvas.fill_rect(area, ctx.theme.ground());
+        let layout = self.layout(area);
+        self.thumbs.poll();
+        // The list of the last frame is filled again, so that a steady frame grows nothing.
+        let mut hits = self.hits.take();
+        hits.clear();
+        let selected = self.selected();
+        let doc = self.document.as_ref();
+        let drag = self
+            .hover
+            .filter(|_| matches!(self.drag, Some(Drag::Tree { .. })));
+        let dragged = self.hover.filter(|_| self.ghost.is_some());
+        self.view_area.set(layout.view);
+        self.tree_area.set(layout.tree);
+        self.paint_toolbar(ctx, area, &mut hits);
+        let pictures = self.tree_pictures();
+        self.tree.paint(
+            ctx,
+            layout.tree,
+            doc,
+            &pictures,
+            &self.thumbs,
+            selected,
+            self.running,
+            drag,
+            dragged,
+            &mut hits,
+        );
+        let arc = self.predicted_arc();
+        let tuning = self.tuning();
+        let overlay = Overlay {
+            live: self.live_transforms(),
+            drag: self
+                .ghost
+                .as_ref()
+                .zip(dragged.filter(|point| layout.view.contains(*point)))
+                .map(|(ghost, point)| {
+                    let world = self.viewport.to_world(layout.view, point);
+                    (ghost, self.viewport.snapped(world))
+                }),
+            trails: Some(&self.play.trails),
+            followed: self.followed(),
+            arc: arc.as_ref(),
+            arc_before: self.play.arc_before.as_ref().filter(|_| tuning),
+        };
+        self.viewport.paint(
+            ctx,
+            layout.view,
+            doc,
+            self.project.as_deref(),
+            selected,
+            self.eject,
+            &overlay,
+            &mut hits,
+        );
+        self.paint_view_tools(ctx, layout.view, &mut hits);
+        self.paint_timeline(ctx, layout.view, &mut hits);
+        self.inspector.paint(
+            ctx,
+            layout.inspect,
+            doc,
+            selected,
+            self.project.as_deref(),
+            &self.thumbs,
+            &mut hits,
+        );
+        self.dock
+            .paint(ctx, layout.dock, &self.thumbs, self.frame_ms, &mut hits);
+        for (i, splitter) in layout.splits.into_iter().enumerate() {
+            let active = self.hover.is_some_and(|p| splitter.contains(p))
+                || matches!(self.drag, Some(Drag::Split(which)) if which == i);
+            let width = if active { 2.0 } else { 1.0 };
+            let color = if active {
+                ctx.theme.accent
+            } else {
+                ctx.theme.hairline()
+            };
+            let line = if i == 2 {
+                Rect::new(splitter.x, splitter.center().y, splitter.width, width)
+            } else {
+                Rect::new(splitter.center().x, splitter.y, width, splitter.height)
+            };
+            ctx.canvas.fill_rect(line, color);
+            hits.push(Region::new(splitter, Hit::Split(i), "Resize pane"));
+        }
+        if let (
+            Some(Drag::Gizmo {
+                id,
+                handle: Handle::Rotate,
+                ..
+            }),
+            Some(doc),
+            Some(point),
+        ) = (&self.drag, doc, self.hover)
+        {
+            label(
+                ctx.canvas,
+                ctx.font,
+                &format!(
+                    "{:.1}°",
+                    doc.entities[*id]
+                        .transform(&doc.source)
+                        .rotation
+                        .to_degrees()
+                ),
+                point.x + 10.0,
+                point.y + 8.0,
+                ctx.theme.accent_text(),
+            );
+        }
+        self.paint_popup(ctx, area, &mut hits);
+        if let Some(popover) = &self.popover
+            && selected == Some(popover.id)
+        {
+            popover.paint(ctx, area, &mut hits);
+        }
+        // Over the scene the ghost stands for the asset.
+        if let Some(Drag::Asset { index, start }) = self.drag
+            && let Some(point) = self.hover.filter(|point| {
+                start.distance(*point) > 6.0
+                    && !(self.ghost.is_some() && layout.view.contains(*point))
+            })
+            && let Some(path) = self.dock.files.get(index)
+        {
+            let ghost = Rect::new(point.x + 6.0, point.y + 6.0, 56.0, 56.0);
+            let thumb = self.thumbs.of(path);
+            thumbs::paint(
+                ctx.canvas, ctx.theme, ctx.font, ghost, &thumb, path, false, 0.7,
+            );
+        }
+        *self.hits.borrow_mut() = hits;
+        if self.thumbs.pending() {
+            ctx.redraw_after(0.05);
+        }
+    }
+
+    fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
+        let layout = self.layout(ctx.bounds);
+        let hovered = self.hover.and_then(|p| match self.hit(p) {
+            Some(Hit::Entity(id) | Hit::Visibility(id) | Hit::Lock(id)) => Some(id),
+            _ => None,
+        });
+        let mut changed = self.tree.tick(hovered, dt) | self.viewport.tick(layout.view, dt);
+        let mut smooth = changed;
+        if self.tree.ease.needs_frame() || self.tree.ease.goal.is_some() {
+            let max = self.tree.max_scroll(self.document.as_ref(), layout.tree);
+            self.tree.ease.take_needs_frame();
+            self.tree.ease.clamp(max);
+            let offset = self
+                .tree
+                .ease
+                .step(self.tree.offset, dt, 1.0)
+                .clamp(0.0, max);
+            changed |= offset != self.tree.offset;
+            self.tree.offset = offset;
+            smooth |= self.tree.ease.needs_frame() || self.tree.ease.goal.is_some();
+        }
+        if changed {
+            ctx.redraw();
+        }
+        if smooth {
+            ctx.request_smooth();
+        }
+    }
+
+    fn cursor(&self, _: Rect, point: Vec2) -> Option<Cursor> {
+        match self.drag {
+            Some(Drag::Split(2)) => Some(Cursor::ResizeVertical),
+            Some(Drag::Split(_) | Drag::Scrub { .. }) => Some(Cursor::ResizeHorizontal),
+            Some(_) => Some(Cursor::Grabbing),
+            None => match self.hit(point) {
+                Some(Hit::Split(2)) => Some(Cursor::ResizeVertical),
+                Some(Hit::Split(_) | Hit::Timeline) => Some(Cursor::ResizeHorizontal),
+                Some(Hit::FilterTree | Hit::AssetSearch | Hit::PopoverText) => Some(Cursor::Text),
+                Some(Hit::Popover(_)) => Some(Cursor::Crosshair),
+                Some(Hit::PopoverBody) => Some(Cursor::Default),
+                Some(Hit::Toolbar("engine:pause" | "engine:step" | "engine:back" | "eject"))
+                    if !self.running =>
+                {
+                    Some(Cursor::NotAllowed)
+                }
+                Some(_) => Some(Cursor::Pointer),
+                None => None,
+            },
+        }
+    }
+
+    fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
+        if self.drag.is_some() || !bounds.contains(point) {
+            return None;
+        }
+        self.hits.borrow().iter().rev().find_map(|region| {
+            region
+                .area
+                .contains(point)
+                .then(|| region.hint.as_str().to_string())
+        })
+    }
+
+    fn can_autoscroll_at(&self, bounds: Rect, point: Vec2) -> (bool, bool) {
+        (false, self.scroll_pane(bounds, point).is_some())
+    }
+
+    fn autoscroll_at(&mut self, bounds: Rect, anchor: Vec2, delta: Vec2) -> bool {
+        let Some(pane) = self.scroll_pane(bounds, anchor) else {
+            return false;
+        };
+        let layout = self.layout(bounds);
+        let (offset, max, by) = match pane {
+            Pane::Tree => {
+                let max = self.tree.max_scroll(self.document.as_ref(), layout.tree);
+                self.tree.ease.stop();
+                (&mut self.tree.offset, max, delta.y)
+            }
+            Pane::Inspector => {
+                let max = self.inspector.overflow.get();
+                (&mut self.inspector.scroll, max, delta.y)
+            }
+            Pane::Dock => {
+                let max = self.dock.max_scroll(layout.dock);
+                // The console counts its offset up from the newest line.
+                let by = if self.dock.tab == Tab::Console {
+                    -delta.y
+                } else {
+                    delta.y
+                };
+                (&mut self.dock.offset, max, by)
+            }
+        };
+        let old = *offset;
+        *offset = (old + by).clamp(0.0, max);
+        old != *offset
+    }
+
+    fn context_menu_at(&self, bounds: Rect, point: Vec2) -> Vec<ContextMenuEntry> {
+        self.context.set(None);
+        self.context_property.borrow_mut().take();
+        let layout = self.layout(bounds);
+        if let Some(Hit::Property(property)) = self.hit(point) {
+            let mut entries = Vec::new();
+            if self
+                .selected()
+                .and_then(|i| {
+                    self.document
+                        .as_ref()
+                        .and_then(|d| d.entities[i].base.as_ref())
+                })
+                .is_some()
+            {
+                entries.extend([
+                    ContextMenuEntry::new("property-revert", "Revert Property"),
+                    ContextMenuEntry::new("property-apply", "Apply to Prefab"),
+                ]);
+            }
+            if property.component.is_some() {
+                entries.push(ContextMenuEntry::new("script", "Open Component Source"));
+            }
+            if property.kind == Kind::Curve {
+                entries.push(
+                    ContextMenuEntry::new("edit-curve", "Edit Curve\u{2026}").with_shortcut("F9"),
+                );
+            }
+            *self.context_property.borrow_mut() = Some(property);
+            return entries;
+        }
+        if !layout.tree.contains(point) || self.document.is_none() || self.tree.remote {
+            return Vec::new();
+        }
+        let id = match self.hit(point) {
+            Some(Hit::Entity(id) | Hit::Visibility(id) | Hit::Lock(id) | Hit::Fold(id)) => Some(id),
+            _ => None,
+        };
+        self.context.set(Some(id.unwrap_or(usize::MAX)));
+        let prefab = id.is_some_and(|i| self.document.as_ref().unwrap().entities[i].base.is_some());
+        let mut entries =
+            vec![ContextMenuEntry::new("empty", "Create Empty Entity").with_icon("add")];
+        entries.extend(
+            COMPONENTS
+                .iter()
+                .skip(1)
+                .filter(|kind| **kind != "RigidBody2D" && **kind != "Animator2D")
+                .map(|kind| ContextMenuEntry::new(*kind, format!("Create 2D · {kind}"))),
+        );
+        entries.extend([
+            ContextMenuEntry::new("instantiate", "Instantiate Prefab…").with_separator_before(true),
+            ContextMenuEntry::new("save-prefab", "Save as Prefab…").with_enabled(id.is_some()),
+            ContextMenuEntry::new("open", "Open Prefab").with_enabled(prefab),
+            ContextMenuEntry::new("apply", "Apply Overrides to Prefab").with_enabled(prefab),
+            ContextMenuEntry::new("revert", "Revert Overrides").with_enabled(prefab),
+            ContextMenuEntry::new("unpack", "Unpack Prefab").with_enabled(prefab),
+            ContextMenuEntry::new("duplicate", "Duplicate")
+                .with_shortcut(if cfg!(target_os = "macos") {
+                    "Cmd+D"
+                } else {
+                    "Ctrl+D"
+                })
+                .with_enabled(id.is_some())
+                .with_separator_before(true),
+            ContextMenuEntry::new("rename", "Rename")
+                .with_shortcut("F2")
+                .with_enabled(id.is_some()),
+            ContextMenuEntry::new("delete", "Delete")
+                .with_danger(true)
+                .with_enabled(id.is_some()),
+        ]);
+        entries
+    }
+
+    fn on_context_menu_action(&mut self, id: &str, ctx: &mut EventCtx) -> bool {
+        if self.context_action(id) {
+            ctx.focus();
+            ctx.redraw();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        let area = ctx.bounds;
+        let layout = self.layout(area);
+        match &event.event {
+            InputEvent::Pointer(p) if p.phase == Phase::Move => {
+                self.hover = area.contains(p.position).then_some(p.position);
+                if self.drag.is_some() {
+                    self.move_drag(p.position, area, event.modifiers);
+                    self.ask_rewind(ctx);
+                    ctx.request_smooth();
+                    ctx.consume();
+                } else {
+                    self.hover_card();
+                }
+                ctx.redraw();
+            }
+            InputEvent::MouseMotion(_) => {
+                self.hover = area.contains(event.mouse).then_some(event.mouse);
+                if self.drag.is_none() {
+                    self.hover_card();
+                }
+                ctx.redraw();
+            }
+            InputEvent::Pointer(p)
+                if matches!(p.phase, Phase::Up | Phase::Cancel) && self.drag.is_some() =>
+            {
+                if p.phase == Phase::Up
+                    && matches!(
+                        self.drag,
+                        Some(
+                            Drag::Pan { .. }
+                                | Drag::Gizmo { .. }
+                                | Drag::Split(_)
+                                | Drag::Scrub { .. }
+                                | Drag::Range { .. }
+                                | Drag::Popover { .. }
+                                | Drag::Timeline { .. }
+                        )
+                    )
+                {
+                    self.move_drag(p.position, area, event.modifiers);
+                    self.ask_rewind(ctx);
+                }
+                self.end_drag(p.position, area, event, p.phase == Phase::Cancel);
+                ctx.release();
+                ctx.consume();
+                ctx.redraw();
+            }
+            InputEvent::Focus(false) => {
+                self.space = false;
+                self.dock.hover_card(None, None);
+                self.end_drag(event.mouse, area, event, true);
+                ctx.release();
+            }
+            InputEvent::Pointer(p) if p.phase == Phase::Down => {
+                if p.button == MouseButton::Right {
+                    return;
+                }
+                self.shift = event.modifiers.shift;
+                // A press on the bare scene, with nothing open over it.
+                let bare = layout.view.contains(p.position)
+                    && self.hit(p.position).is_none()
+                    && self.popup.is_none()
+                    && self.edit.is_none();
+                if bare && p.button == MouseButton::Left && event.modifiers.alt {
+                    ctx.focus();
+                    self.popover = None;
+                    self.jump_to_code(p.position, layout.view, ctx);
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                // The ejected camera picks what the game has on screen; bare ground pans.
+                if bare
+                    && p.button == MouseButton::Left
+                    && self.eject
+                    && !self.space
+                    && let Some(doc) = &self.document
+                    && let Some(id) = self.viewport.pick_live(
+                        layout.view,
+                        doc,
+                        p.position,
+                        self.live_transforms(),
+                    )
+                {
+                    ctx.focus();
+                    self.select(Some(id));
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if layout.view.contains(p.position)
+                    && (p.button == MouseButton::Middle
+                        || p.button == MouseButton::Left
+                            && bare
+                            && (self.space || self.eject || self.viewport.tool == Tool::Hand))
+                {
+                    self.drag = Some(Drag::Pan {
+                        point: p.position,
+                        pan: self.viewport.pan,
+                    });
+                    ctx.focus();
+                    ctx.capture();
+                    ctx.consume();
+                    return;
+                }
+                if p.button != MouseButton::Left {
+                    return;
+                }
+                ctx.focus();
+                if let Some(hit) = self.hit(p.position) {
+                    self.activate(hit, p.position, area, ctx, event.time);
+                    ctx.consume();
+                    return;
+                }
+                if self.popup.take().is_some()
+                    || self.edit.take().is_some()
+                    || self.popover.take().is_some()
+                {
+                    ctx.redraw();
+                    ctx.consume();
+                    return;
+                }
+                if layout.view.contains(p.position)
+                    && let Some(doc) = &self.document
+                {
+                    if self.viewport.gizmos
+                        && let Some(id) = self.selected()
+                        && !doc.entities[id].locked(&doc.source)
+                    {
+                        let world = self
+                            .live_transforms()
+                            .map_or_else(|| doc.world(id), |live| play::world_of(doc, id, live));
+                        let origin = self.viewport.to_screen(layout.view, world.translation);
+                        let rect = self.viewport.screen_rect(layout.view, doc, id);
+                        if let Some(handle) =
+                            gizmos::pick(self.viewport.tool, origin, rect, p.position)
+                        {
+                            self.drag = Some(Drag::Gizmo {
+                                id,
+                                handle,
+                                point: p.position,
+                                initial: doc.entities[id].transform(&doc.source),
+                                before: doc.source.clone(),
+                            });
+                            ctx.capture();
+                            ctx.consume();
+                            ctx.redraw();
+                            return;
+                        }
+                    }
+                    let selected = self.viewport.pick(layout.view, doc, p.position);
+                    self.select(selected);
+                    ctx.redraw();
+                    ctx.consume();
+                }
+            }
+            InputEvent::Scroll(scroll) => {
+                // An open menu covers the panes, which must not move under it.
+                if self.popup.is_some() {
+                    ctx.consume();
+                    return;
+                }
+                // The popover stands beside a field that is about to move.
+                self.popover = None;
+                let delta = match scroll.unit {
+                    ScrollUnit::Lines => scroll.delta.y * ROW * 3.0,
+                    _ => scroll.pixels(layout.view.size()).y,
+                };
+                if SceneTree::list(layout.tree).contains(event.mouse) {
+                    let max = self.tree.max_scroll(self.document.as_ref(), layout.tree);
+                    if scroll.unit == ScrollUnit::Lines {
+                        self.tree.ease.wheel(self.tree.offset, -delta, max);
+                        ctx.request_smooth();
+                    } else {
+                        self.tree.offset = (self.tree.offset - delta).clamp(0.0, max);
+                        self.tree.ease.stop();
+                        ctx.redraw();
+                    }
+                    ctx.consume();
+                    return;
+                } else if layout.view.contains(event.mouse) {
+                    self.viewport.zoom_by(event.mouse, delta / (ROW * 3.0));
+                } else if layout.inspect.contains(event.mouse) {
+                    let max = self.inspector.overflow.get();
+                    self.inspector.scroll = (self.inspector.scroll - delta).clamp(0.0, max);
+                } else if layout.dock.contains(event.mouse) {
+                    let max = self.dock.max_scroll(layout.dock);
+                    self.dock.offset = if self.dock.tab == Tab::Console {
+                        (self.dock.offset + delta).clamp(0.0, max)
+                    } else {
+                        (self.dock.offset - delta).clamp(0.0, max)
+                    };
+                } else {
+                    return;
+                }
+                ctx.consume();
+                ctx.request_smooth();
+                ctx.redraw();
+            }
+            InputEvent::Text(text) | InputEvent::Paste(text)
+                if self.edit_text(None, Some(text)) =>
+            {
+                ctx.consume();
+                ctx.redraw();
+            }
+            InputEvent::Key { key, down, .. } => {
+                if let Some(edit) = &mut self.edit {
+                    if *down && event.modifiers.primary() && *key == Key::A {
+                        edit.all = true;
+                    } else if *down {
+                        self.edit_text(Some(*key), None);
+                    }
+                    ctx.consume();
+                    ctx.redraw();
+                    return;
+                }
+                if *key == Key::Space {
+                    self.space = *down;
+                    ctx.consume();
+                    return;
+                }
+                if !*down {
+                    return;
+                }
+                let primary = event.modifiers.primary();
+                match *key {
+                    Key::C if primary && self.popover.is_some() => {
+                        if let Some(popover) = &self.popover {
+                            ctx.copy_text(popover.value());
+                        }
+                    }
+                    Key::F9 if self.edit_curve() => {}
+                    Key::S if primary => ctx.emit(Action::Custom("engine:shortcut-save".into())),
+                    Key::Z if primary => ctx.emit(Action::Custom(
+                        if event.modifiers.shift {
+                            "engine:shortcut-redo"
+                        } else {
+                            "engine:shortcut-undo"
+                        }
+                        .into(),
+                    )),
+                    Key::Y if primary => ctx.emit(Action::Custom("engine:shortcut-redo".into())),
+                    Key::D if primary => {
+                        self.context.set(None);
+                        self.context_property.borrow_mut().take();
+                        self.context_action("duplicate");
+                    }
+                    Key::Delete => {
+                        self.context.set(None);
+                        self.context_property.borrow_mut().take();
+                        self.context_action("delete");
+                    }
+                    Key::F2 | Key::Enter | Key::KeypadEnter if self.selected().is_some() => {
+                        self.rename()
+                    }
+                    Key::Q => self.viewport.tool = Tool::Hand,
+                    Key::W => self.viewport.tool = Tool::Move,
+                    Key::E => self.viewport.tool = Tool::Rotate,
+                    Key::R => self.viewport.tool = Tool::Scale,
+                    Key::T => self.viewport.tool = Tool::Rect,
+                    Key::Y => self.viewport.tool = Tool::Transform,
+                    Key::F => {
+                        if let Some(doc) = &self.document {
+                            self.viewport.frame(layout.view, doc, self.selected());
+                        }
+                    }
+                    Key::Comma => ctx.emit(Action::Custom("engine:back".into())),
+                    Key::Escape => {
+                        self.popup = None;
+                        self.edit = None;
+                        self.popover = None;
+                    }
+                    _ => return,
+                }
+                ctx.consume();
+                ctx.redraw();
+            }
+            _ => {}
+        }
+    }
+}

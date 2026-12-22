@@ -1,0 +1,1553 @@
+//! Hex IDE application integration for documents: the real side-by-side/unified diff viewer as a
+//! tab, the split editor (two live panes with a draggable divider), Back/Forward places, external
+//! change handling and the editor user commands that had no menu entry yet.
+//!
+//! The mounted editor stays authoritative: every widget here is swapped in and out of the center
+//! `Ui` with the same guarded swap as `HexApp::mount_active_editor`, so the `Editor` owns the real
+//! widgets (and so every dirty buffer) whenever `with_editor` runs.
+//!
+//! Host wiring (owned by `src/app.rs`):
+//! - Declare `mod documents;` and add `documents_state: documents::DocumentsState` initialised with
+//!   `documents::DocumentsState::default()` on `HexApp`.
+//! - `unmount_active_editor`: first line `self.documents_unmount();`.
+//! - `mount_active_editor`: call `self.documents_mount();` as the last statement of the method and
+//!   in the `mounted_tab == wanted` early return.
+//! - `focus_editor_slot`: `let slot_id = self.documents_focus_target().or(self.editor_slot);`.
+//! - `update`: after the final `self.mount_active_editor();` call `self.documents_tick(c.input);`.
+//! - The `Action::Changed` block in `drain_ui_actions`: use `self.documents_edit_snapshot()` instead
+//!   of reading the active tab (a diff tab has no language-server document).
+//! - The `poll_external_changes` result in `update`: `self.documents_handle_external(external);`.
+//! - `RunCommand`: try `self.documents_run_command(&cmd)` first; add
+//!   `commands.extend(HexApp::documents_commands())` to the catalog.
+//! - Save (`AppAction::SaveActive` without a dialog): `if !self.documents_save_formatted() { self.save_active(false) }`.
+//! - First line of `tools_handle_lsp_response`: `if self.documents_format_answered(&done) { return; }`.
+//! - The autosave (`preferences_autosave`) saves with `ed.save_active_quietly()`, which does not tidy.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use horizon::layout::{Fill, Style};
+use horizon::prelude::*;
+use horizon::ui::editor::CodeEditor;
+use horizon::ui::{Ui, WidgetId};
+use horizon_input::{InputState, Key, MouseButton};
+use horizon_text::TextPosition;
+use horizon_tooling::{Answer, RequestId};
+use web_time::Instant;
+
+use super::windows::SHEET_Z;
+use crate::bridge::{AppAction, CommandDescriptor};
+use crate::dock::DockWorkbenchHost;
+use crate::editor::{
+    ChangeStep, DiffViewAction, ExternalChangeKind, SPLIT_GAP, SaveOutcome, SideBySideDiff,
+    SplitDrag, SplitHandle, TabId,
+};
+use crate::tools::lsp::{LspCompleted, LspRequestKind};
+
+/// Smallest width either split pane may be dragged to.
+const MIN_PANE_W: f32 = 120.0;
+/// How long a save waits for the server's formatting before it writes the file as it is, VS Code's
+/// `formatOnSaveTimeout` (`HexLanguages.FORMAT_ON_SAVE_TIMEOUT`).
+const FORMAT_ON_SAVE_TIMEOUT: Duration = Duration::from_millis(750);
+/// The most late answers remembered so they are dropped rather than applied to a saved file.
+const MAX_DROPPED_FORMATS: usize = 16;
+/// Pointer distance from an even split within which the divider snaps to the middle.
+const SPLIT_SNAP_UNITS: f32 = 12.0;
+
+#[derive(Clone, Copy, PartialEq)]
+struct AppliedLayout {
+    split: bool,
+    width: i32,
+    height: i32,
+    left_w: i32,
+    active_left: bool,
+}
+
+/// Per-instance host state for document views inside `HexApp`.
+///
+/// Cheap and side-effect-free: builds no widgets and touches no files until the first
+/// [`HexApp::documents_mount`].
+#[derive(Default)]
+pub(super) struct DocumentsState {
+    diff_slot: Option<WidgetId>,
+    mounted_diff: Option<TabId>,
+    secondary_slot: Option<WidgetId>,
+    mounted_secondary: Option<TabId>,
+    handle: Option<WidgetId>,
+    drag: SplitDrag,
+    applied: Option<AppliedLayout>,
+    /// The format a save is waiting for, at most one.
+    format_save: Option<FormatSave>,
+    /// Formatting requests whose save went ahead without them; their late answers are dropped.
+    format_dropped: Vec<RequestId>,
+    /// Active in-compositor top-anchored confirmation sheet (`ShowSheet`).
+    sheet: Option<DocumentsSheet>,
+}
+
+impl DocumentsState {
+    /// Whether the text of a tab other than the one in the editor slot is on screen.
+    pub(super) fn mounted_beside(&self) -> bool {
+        self.mounted_diff.is_some() || self.mounted_secondary.is_some()
+    }
+}
+
+/// Top-anchored in-compositor confirmation sheet (C# `ShowSheet`: `460px` card unfurling over
+/// `0.26s` beneath the titlebar with `UIScrim * 0.75` dim).
+struct DocumentsSheet {
+    widget: WidgetId,
+    previous_focus: Option<WidgetId>,
+    kind: SheetKind,
+}
+
+#[derive(Debug, Clone)]
+enum SheetKind {
+    ReloadExternal {
+        index: usize,
+        name: String,
+        path: Option<PathBuf>,
+    },
+    DirtyClose {
+        title: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SheetOutcome {
+    Save,
+    DontSave,
+    Cancel,
+}
+
+const SHEET_WIDTH: f32 = 460.0;
+const SHEET_HEIGHT: f32 = 168.0;
+const SHEET_UNFURL_SECS: f32 = 0.26;
+
+struct DirtyCloseSheetWidget {
+    title: String,
+    body: String,
+    primary_label: String,
+    danger_label: String,
+    cancel_label: String,
+    progress: f32,
+    closing: bool,
+    outcome: Option<SheetOutcome>,
+    hover: Option<glam::Vec2>,
+}
+
+impl DirtyCloseSheetWidget {
+    fn new(
+        title: impl Into<String>,
+        body: impl Into<String>,
+        primary_label: impl Into<String>,
+        danger_label: impl Into<String>,
+        cancel_label: impl Into<String>,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            body: body.into(),
+            primary_label: primary_label.into(),
+            danger_label: danger_label.into(),
+            cancel_label: cancel_label.into(),
+            progress: 0.0,
+            closing: false,
+            outcome: None,
+            hover: None,
+        }
+    }
+
+    fn card_rect(&self, bounds: horizon_core::Rect) -> horizon_core::Rect {
+        let t = self.progress.clamp(0.0, 1.0);
+        let inv = 1.0 - t;
+        let ease = 1.0 - inv * inv * inv;
+        let x = bounds.x + ((bounds.width - SHEET_WIDTH) * 0.5).max(16.0);
+        let w = SHEET_WIDTH.min((bounds.width - 32.0).max(240.0));
+        let start_y = bounds.y - SHEET_HEIGHT + 8.0;
+        let target_y = bounds.y + 36.0;
+        horizon_core::Rect::new(x, start_y + (target_y - start_y) * ease, w, SHEET_HEIGHT)
+    }
+
+    fn button_rects(
+        card: horizon_core::Rect,
+    ) -> (horizon_core::Rect, horizon_core::Rect, horizon_core::Rect) {
+        let bh = 30.0;
+        let by = card.bottom() - bh - 16.0;
+        let save = horizon_core::Rect::new(card.right() - 16.0 - 88.0, by, 88.0, bh);
+        let cancel = horizon_core::Rect::new(save.x - 8.0 - 84.0, by, 84.0, bh);
+        let danger = horizon_core::Rect::new(card.x + 16.0, by, 108.0, bh);
+        (danger, cancel, save)
+    }
+}
+
+impl horizon_ui::Widget for DirtyCloseSheetWidget {
+    fn measure(&self, _font: &horizon_graphics::Font, available: glam::Vec2) -> glam::Vec2 {
+        available
+    }
+
+    fn paint(&self, ctx: &mut horizon_ui::Paint<'_>) {
+        let b = ctx.bounds;
+        let t = ctx.theme;
+        let c = &mut *ctx.canvas;
+        let a = self.progress.clamp(0.0, 1.0);
+        // UIScrim * 0.75 backdrop dim.
+        c.fill_rect(b, horizon_core::Color::rgba(0.0, 0.0, 0.0, 0.55 * a));
+        let card = self.card_rect(b);
+        c.rounded_rect(
+            horizon_core::Rect::new(
+                card.x - 6.0,
+                card.y + 6.0,
+                card.width + 12.0,
+                card.height + 12.0,
+            ),
+            14.0,
+            horizon_core::Color::rgba(0.0, 0.0, 0.0, 0.42 * a),
+        );
+        c.rounded_rect(card, 10.0, t.surface.with_alpha(0.99 * a));
+        c.stroke_rect(
+            card,
+            10.0,
+            1.0,
+            t.border.with_alpha(t.border.a.max(0.2) * a),
+        );
+
+        c.text(
+            ctx.font,
+            &self.title,
+            glam::Vec2::new(card.x + 18.0, card.y + 18.0),
+            14.5,
+            t.text.with_alpha(a),
+        );
+        let mut by = card.y + 46.0;
+        c.text(
+            ctx.font,
+            &self.body,
+            glam::Vec2::new(card.x + 18.0, by),
+            12.0,
+            t.muted.with_alpha(a),
+        );
+        by += ctx.font.line_height(12.0) + 2.0;
+        let _ = by;
+        let draw_btn = |c: &mut horizon_graphics::Canvas,
+                        rect: horizon_core::Rect,
+                        label: &str,
+                        fill: horizon_core::Color,
+                        ink: horizon_core::Color| {
+            let hovered = self.hover.is_some_and(|p| rect.contains(p));
+            let f = if hovered {
+                fill.with_alpha((fill.a + 0.14).min(1.0) * a)
+            } else {
+                fill.with_alpha(fill.a * a)
+            };
+            c.rounded_rect(rect, 6.0, f);
+            let lw = ctx.font.measure(label, 12.0).x;
+            c.text(
+                ctx.font,
+                label,
+                glam::Vec2::new(
+                    rect.x + (rect.width - lw) * 0.5,
+                    rect.y + (rect.height - ctx.font.line_height(12.0)) * 0.5,
+                ),
+                12.0,
+                ink.with_alpha(a),
+            );
+        };
+
+        let (danger, cancel, save) = Self::button_rects(card);
+        draw_btn(
+            c,
+            danger,
+            &self.danger_label,
+            t.danger,
+            horizon_core::Color::WHITE,
+        );
+        draw_btn(c, cancel, &self.cancel_label, t.elevated, t.text);
+        draw_btn(c, save, &self.primary_label, t.accent, t.on_accent);
+    }
+
+    fn event(&mut self, ctx: &mut horizon_ui::EventCtx, event: &horizon_input::Event) {
+        match &event.event {
+            horizon_input::InputEvent::Pointer(p) if p.phase == horizon_input::Phase::Move => {
+                self.hover = Some(p.position);
+                ctx.redraw();
+            }
+            horizon_input::InputEvent::Scroll(_) => ctx.consume(),
+            horizon_input::InputEvent::Pointer(p)
+                if p.button == horizon_input::MouseButton::Left
+                    && p.phase == horizon_input::Phase::Down =>
+            {
+                let position = p.position;
+                let card = self.card_rect(ctx.bounds);
+                let (danger, cancel, save) = Self::button_rects(card);
+                if danger.contains(position) {
+                    self.outcome = Some(SheetOutcome::DontSave);
+                    self.closing = true;
+                } else if cancel.contains(position) || !card.contains(position) {
+                    self.outcome = Some(SheetOutcome::Cancel);
+                    self.closing = true;
+                } else if save.contains(position) {
+                    self.outcome = Some(SheetOutcome::Save);
+                    self.closing = true;
+                }
+                ctx.consume();
+                ctx.redraw();
+            }
+            horizon_input::InputEvent::Key {
+                key: horizon_input::Key::Escape,
+                down: true,
+                ..
+            } => {
+                self.outcome = Some(SheetOutcome::Cancel);
+                self.closing = true;
+                ctx.consume();
+                ctx.redraw();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A save held up while the language server formats the file (`HexLanguages.FormatThen`).
+struct FormatSave {
+    request: RequestId,
+    tab: TabId,
+    path: PathBuf,
+    /// `TextDocument::version()` it was asked about; typing since makes the answer stale.
+    version: u64,
+    deadline: Instant,
+}
+
+fn fill_both() -> Style {
+    Style {
+        anchor: Origin::TopLeft,
+        pivot: Some(Origin::TopLeft),
+        fill: Fill::Both,
+        ..Default::default()
+    }
+}
+
+fn pane(x: f32, w: f32, h: f32) -> Style {
+    Style {
+        anchor: Origin::TopLeft,
+        pivot: Some(Origin::TopLeft),
+        position: vec2(x, 0.0),
+        size: vec2(w, h),
+        fill: Fill::None,
+        ..Default::default()
+    }
+}
+
+fn show(center: &mut Ui, id: Option<WidgetId>, visible: bool) {
+    if let Some(id) = id
+        && center.is_visible(id) != visible
+    {
+        center.set_visible(id, visible);
+    }
+}
+
+impl super::HexApp {
+    // ------------------------------------------------------------------
+    // Mounting
+    // ------------------------------------------------------------------
+
+    fn documents_ensure_slots(&mut self) {
+        if self.documents_state.diff_slot.is_some() {
+            return;
+        }
+        let Some(wb_id) = self.workbench_host else {
+            return;
+        };
+        let drag = self.documents_state.drag.clone();
+        let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) else {
+            return;
+        };
+        let center = wb.ensure_center_ui();
+
+        let diff = center.add(SideBySideDiff::placeholder());
+        center.set_style(diff, fill_both());
+        center.set_visible(diff, false);
+
+        let secondary = center.add(CodeEditor::new(""));
+        center.set_style(secondary, pane(0.0, 0.0, 0.0));
+        center.set_visible(secondary, false);
+
+        let handle = center.add(SplitHandle::new(drag));
+        center.set_style(handle, pane(0.0, SPLIT_GAP, 0.0));
+        center.set_visible(handle, false);
+
+        self.documents_state.diff_slot = Some(diff);
+        self.documents_state.secondary_slot = Some(secondary);
+        self.documents_state.handle = Some(handle);
+    }
+
+    /// Returns every widget this module mounted to the `Editor`. Call before touching tabs.
+    pub(super) fn documents_unmount(&mut self) {
+        self.documents_sync_mounts(None, None);
+    }
+
+    /// Mounts what the active tab needs beyond the primary editor slot (the diff viewer, the
+    /// second split pane) and lays the center out. Idempotent; call after `mount_active_editor`.
+    pub(super) fn documents_mount(&mut self) {
+        if self.workbench_host.is_none() {
+            return;
+        }
+        self.documents_ensure_slots();
+        let active = self.editor.active_tab();
+        let active_id = active.map(|t| t.id());
+        let want_diff = active.filter(|t| t.is_diff()).map(|t| t.id());
+        let want_secondary = if want_diff.is_none() && self.editor.is_split() {
+            self.editor.split_tabs().1.filter(|id| {
+                Some(*id) != active_id
+                    && self
+                        .editor
+                        .tab_by_id(*id)
+                        .is_some_and(|(_, tab)| tab.can_split())
+            })
+        } else {
+            None
+        };
+        self.documents_sync_mounts(want_diff, want_secondary);
+        self.documents_layout();
+    }
+
+    fn documents_sync_mounts(&mut self, want_diff: Option<TabId>, want_secondary: Option<TabId>) {
+        let Some(wb_id) = self.workbench_host else {
+            return;
+        };
+        let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) else {
+            return;
+        };
+        let center = wb.ensure_center_ui();
+        let state = &mut self.documents_state;
+        let editor = &mut self.editor;
+
+        if state.mounted_diff != want_diff {
+            if let (Some(old), Some(slot_id)) = (state.mounted_diff.take(), state.diff_slot)
+                && let Some(slot) = center.get_mut::<SideBySideDiff>(slot_id)
+                && !editor.swap_tab_diff(old, slot)
+            {
+                // The tab went away while mounted: do not hand its diff to the next tab.
+                *slot = SideBySideDiff::placeholder();
+            }
+            if let (Some(id), Some(slot_id)) = (want_diff, state.diff_slot)
+                && let Some(slot) = center.get_mut::<SideBySideDiff>(slot_id)
+                && editor.swap_tab_diff(id, slot)
+            {
+                state.mounted_diff = Some(id);
+            }
+        }
+
+        if state.mounted_secondary != want_secondary {
+            if let (Some(old), Some(slot_id)) =
+                (state.mounted_secondary.take(), state.secondary_slot)
+                && let Some(slot) = center.get_mut::<CodeEditor>(slot_id)
+                && !editor.swap_tab_widget(old, slot)
+            {
+                *slot = CodeEditor::new("");
+            }
+            if let (Some(id), Some(slot_id)) = (want_secondary, state.secondary_slot)
+                && let Some(slot) = center.get_mut::<CodeEditor>(slot_id)
+                && editor.swap_tab_widget(id, slot)
+            {
+                state.mounted_secondary = Some(id);
+            }
+        }
+    }
+
+    fn documents_body_rect(&self) -> Rect {
+        self.workbench_host
+            .and_then(|id| self.ui.get::<DockWorkbenchHost>(id))
+            .map(|wb| wb.center_rects().1)
+            .unwrap_or(Rect::ZERO)
+    }
+
+    fn documents_layout(&mut self) {
+        let Some(wb_id) = self.workbench_host else {
+            return;
+        };
+        let body = self.documents_body_rect();
+        let has_docs = !self.editor.is_empty();
+        let active_id = self.editor.active_tab().map(|t| t.id());
+        // The extensions manager, a contributed view or the merge editor own the center.
+        let overlay = self.extensions_overlay_active();
+        // A picture, a rendered page or the layout designer fill the center in place of the editor.
+        let covered = self.previews_covers_editor()
+            || self.designer_covers_editor()
+            || self.notebooks_table_covers_editor();
+        let diff_mounted = self.documents_state.mounted_diff.is_some();
+        let diff_shown = diff_mounted && !overlay;
+        let split = self.documents_state.mounted_secondary.is_some()
+            && !diff_mounted
+            && !overlay
+            && !covered;
+        let active_left = match self.editor.split_pair_in_order() {
+            Some((left, _)) => Some(left) == active_id,
+            None => true,
+        };
+        let usable = (body.width - SPLIT_GAP).max(0.0);
+        let left_w = if split && usable > MIN_PANE_W * 2.0 {
+            (usable * self.editor.split_ratio())
+                .round()
+                .clamp(MIN_PANE_W, usable - MIN_PANE_W)
+        } else {
+            (usable * 0.5).round()
+        };
+        let wanted = AppliedLayout {
+            split,
+            width: body.width.round() as i32,
+            height: body.height.round() as i32,
+            left_w: left_w as i32,
+            active_left,
+        };
+
+        let slot = self.editor_slot;
+        let (diff, secondary, handle) = (
+            self.documents_state.diff_slot,
+            self.documents_state.secondary_slot,
+            self.documents_state.handle,
+        );
+        let changed = self.documents_state.applied != Some(wanted);
+        let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) else {
+            return;
+        };
+        let center = wb.ensure_center_ui();
+
+        show(center, diff, diff_shown);
+        show(
+            center,
+            slot,
+            has_docs && !diff_mounted && !overlay && !covered,
+        );
+        show(center, secondary, split);
+        show(center, handle, split);
+
+        if !changed {
+            return;
+        }
+        self.documents_state.applied = Some(wanted);
+        let h = body.height.max(0.0);
+        if split {
+            let right_w = (usable - left_w).max(0.0);
+            let (active_x, active_w, other_x, other_w) = if active_left {
+                (0.0, left_w, left_w + SPLIT_GAP, right_w)
+            } else {
+                (left_w + SPLIT_GAP, right_w, 0.0, left_w)
+            };
+            if let Some(id) = slot {
+                center.set_style(id, pane(active_x, active_w, h));
+            }
+            if let Some(id) = secondary {
+                center.set_style(id, pane(other_x, other_w, h));
+            }
+            if let Some(id) = handle {
+                center.set_style(id, pane(left_w, SPLIT_GAP, h));
+            }
+        } else if let Some(id) = slot {
+            let mut style = fill_both();
+            style.margin.top = center.style(id).map_or(0.0, |s| s.margin.top);
+            center.set_style(id, style);
+        }
+    }
+
+    /// The center widget of the second split pane, once it has been made.
+    pub(super) fn documents_secondary_slot(&self) -> Option<WidgetId> {
+        self.documents_state.secondary_slot
+    }
+
+    /// The center widget of the diff viewer, once it has been made.
+    pub(super) fn documents_diff_slot(&self) -> Option<WidgetId> {
+        self.documents_state.diff_slot
+    }
+
+    /// The center widget that should hold the keyboard for the active tab, when it is not the
+    /// primary editor slot (the diff viewer).
+    pub(super) fn documents_focus_target(&self) -> Option<WidgetId> {
+        if self.documents_state.mounted_diff.is_some() {
+            self.documents_state.diff_slot
+        } else {
+            None
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Per-frame work
+    // ------------------------------------------------------------------
+
+    /// Per-frame: keeps mounts and layout current, applies divider drags, lets the keyboard follow
+    /// the clicked split pane, forwards diff toolbar requests, tracks Back/Forward places and
+    /// handles the document shortcuts.
+    pub(super) fn documents_tick(&mut self, input: &InputState) {
+        self.documents_mount();
+        self.documents_poll_shortcuts(input);
+        self.documents_apply_divider();
+        self.documents_follow_split_focus();
+        self.documents_poll_diff_actions();
+        self.documents_poll_format_save();
+        let caret = self.documents_live_caret();
+        self.editor.note_place(caret);
+    }
+
+    /// Whether the keyboard and pointer belong to something other than the documents: a picker or
+    /// the command palette, whether it was open when the frame began (`self.palette`, which a key
+    /// that closed it this frame has already been spent on) or was opened since by the queue,
+    /// or a view that owns the center.
+    fn documents_input_is_taken(&self) -> bool {
+        self.palette.is_some()
+            || self.nav_picker_open()
+            || self.shell_command_palette_open()
+            || self.extensions_overlay_active()
+    }
+
+    fn documents_poll_shortcuts(&mut self, input: &InputState) {
+        if self.documents_input_is_taken() {
+            return;
+        }
+        // The find bar's own text field uses Alt+Left/Right and Ctrl+\ for editing; only the mouse
+        // buttons stay with the documents while it is open.
+        let typing_in_find = self.find_bar.is_open();
+        let ctrl = input.down(Key::ControlLeft)
+            || input.down(Key::ControlRight)
+            || input.down(Key::SuperLeft)
+            || input.down(Key::SuperRight);
+        let shift = input.down(Key::ShiftLeft) || input.down(Key::ShiftRight);
+        let alt = input.down(Key::AltLeft) || input.down(Key::AltRight);
+
+        let back = (!typing_in_find && alt && !ctrl && !shift && input.pressed(Key::Left))
+            || input.button(MouseButton::Button4).pressed;
+        let forward = (!typing_in_find && alt && !ctrl && !shift && input.pressed(Key::Right))
+            || input.button(MouseButton::Button5).pressed;
+        if back {
+            self.documents_navigate(true);
+        } else if forward {
+            self.documents_navigate(false);
+        } else if typing_in_find {
+            // Nothing else here while the find bar has the keys.
+        } else if ctrl && !alt && !shift && input.pressed(Key::BackSlash) {
+            self.documents_toggle_split();
+        } else if ctrl && shift && !alt && input.pressed(Key::T) {
+            self.documents_reopen_closed();
+        }
+    }
+
+    /// A drag of the divider moves the split ratio; a double click puts it back to the middle.
+    fn documents_apply_divider(&mut self) {
+        let reset = self.documents_state.drag.take_reset();
+        let pointer_x = self.documents_state.drag.take_pointer_x();
+        if !self.editor.is_split() || (!reset && pointer_x.is_none()) {
+            return;
+        }
+        let body = self.documents_body_rect();
+        let usable = body.width - SPLIT_GAP;
+        if usable <= MIN_PANE_W * 2.0 {
+            return;
+        }
+        let mut ratio = match (reset, pointer_x) {
+            (false, Some(x)) => (x - body.x - SPLIT_GAP * 0.5) / usable,
+            _ => 0.5,
+        };
+        if (ratio - 0.5).abs() * usable < SPLIT_SNAP_UNITS {
+            ratio = 0.5;
+        }
+        self.editor.set_split_ratio(ratio);
+        self.layout_dirty = true;
+    }
+
+    /// The side with the keyboard is the file Hex is about: once the pointer is released, a click
+    /// into the other pane makes that tab the active one (panes keep their sides).
+    fn documents_follow_split_focus(&mut self) {
+        let (Some(secondary_id), Some(slot)) = (
+            self.documents_state.mounted_secondary,
+            self.documents_state.secondary_slot,
+        ) else {
+            return;
+        };
+        let Some(wb_id) = self.workbench_host else {
+            return;
+        };
+        let wants_focus = self
+            .ui
+            .get_mut::<DockWorkbenchHost>(wb_id)
+            .map(|wb| {
+                let center = wb.ensure_center_ui();
+                center.focused() == Some(slot) && center.captured().is_none()
+            })
+            .unwrap_or(false);
+        if !wants_focus {
+            return;
+        }
+        if let Some((index, _)) = self.editor.tab_by_id(secondary_id) {
+            self.select_tab(index);
+        }
+    }
+
+    fn documents_poll_diff_actions(&mut self) {
+        let Some(slot) = self.documents_state.diff_slot else {
+            return;
+        };
+        if self.documents_state.mounted_diff.is_none() {
+            return;
+        }
+        let actions = self
+            .with_center_ui(|center| {
+                center
+                    .get_mut::<SideBySideDiff>(slot)
+                    .map(SideBySideDiff::take_actions)
+            })
+            .flatten()
+            .unwrap_or_default();
+        for action in actions {
+            if action == DiffViewAction::SaveWorkingCopy {
+                self.queue.push(AppAction::SaveActive);
+            }
+        }
+    }
+
+    /// Caret of the mounted active editor, for [`crate::editor::Editor::note_place`].
+    fn documents_live_caret(&mut self) -> Option<(TabId, TextPosition)> {
+        let tab = self.mounted_tab?;
+        if self.documents_state.mounted_diff.is_some() {
+            return None;
+        }
+        let slot = self.editor_slot?;
+        let caret = self
+            .with_center_ui(|center| center.get::<CodeEditor>(slot).map(|e| e.caret_position()))
+            .flatten()?;
+        Some((tab, caret))
+    }
+
+    /// `(path, lines)` of the document a language server should hear about after an edit, `None`
+    /// for tabs that have no such document (diff viewers, untitled buffers).
+    pub(super) fn documents_edit_snapshot(&mut self) -> Option<(PathBuf, Vec<String>)> {
+        self.with_editor(|ed| {
+            let tab = ed.active_tab()?;
+            if tab.is_diff() {
+                return None;
+            }
+            let path = tab.path()?.to_path_buf();
+            let lines = tab
+                .document()
+                .text()
+                .lines()
+                .map(ToOwned::to_owned)
+                .collect();
+            Some((path, lines))
+        })
+    }
+
+    // ------------------------------------------------------------------
+    // External changes
+    // ------------------------------------------------------------------
+
+    /// Reloads clean tabs whose file changed on disk, asks before replacing unsaved work, and
+    /// reports deleted files (`DawnScene.DiskChanges`).
+    pub(super) fn documents_handle_external(&mut self, changed: Vec<(TabId, ExternalChangeKind)>) {
+        for (id, kind) in changed {
+            let Some((index, name, dirty, path)) = self.editor.tab_by_id(id).map(|(i, t)| {
+                (
+                    i,
+                    t.name().to_owned(),
+                    t.is_dirty(),
+                    t.path().map(std::path::Path::to_path_buf),
+                )
+            }) else {
+                continue;
+            };
+            match kind {
+                ExternalChangeKind::Modified => {
+                    if dirty {
+                        self.documents_show_reload_sheet(index, name, path);
+                        continue;
+                    }
+                    match self.with_editor(|ed| ed.accept_external_change(index)) {
+                        Ok(()) => {
+                            if let Some(path) = path {
+                                let now = self.now_ms();
+                                let lines = self
+                                    .editor
+                                    .tab(index)
+                                    .map(|t| {
+                                        t.document()
+                                            .text()
+                                            .lines()
+                                            .map(ToOwned::to_owned)
+                                            .collect::<Vec<String>>()
+                                    })
+                                    .unwrap_or_default();
+                                self.tools.on_document_edited(&path, lines, now);
+                            }
+                            self.set_status(format!("Reloaded {name} (changed on disk)"), false);
+                        }
+                        Err(err) => {
+                            self.set_status(format!("Could not reload {name}: {err}"), true);
+                        }
+                    }
+                }
+                ExternalChangeKind::Deleted => {
+                    self.set_status(
+                        format!("{name} was deleted on disk. Save to bring it back."),
+                        true,
+                    );
+                }
+            }
+        }
+        self.mount_active_editor();
+        self.tabs_dirty = true;
+    }
+
+    // ------------------------------------------------------------------
+    // Commands
+    // ------------------------------------------------------------------
+
+    /// Commands for the palette (ids routed by [`Self::documents_run_command`]).
+    pub(super) fn documents_commands() -> Vec<CommandDescriptor> {
+        fn command(
+            id: &'static str,
+            label: &'static str,
+            category: &'static str,
+            shortcut: &'static str,
+        ) -> CommandDescriptor {
+            CommandDescriptor {
+                id,
+                label,
+                category,
+                shortcut,
+                action: AppAction::RunCommand(id.to_owned()),
+            }
+        }
+        vec![
+            command("editor.split", "View: Split Editor", "View", "Ctrl+\\"),
+            command("places.back", "Go: Back", "Go", "Alt+Left"),
+            command("places.forward", "Go: Forward", "Go", "Alt+Right"),
+            command("diff.compare_saved", "File: Compare with Saved", "File", ""),
+            command(
+                "diff.toggle_mode",
+                "Git: Toggle Diff View Mode",
+                "Source Control",
+                "",
+            ),
+            command("diff.next_change", "Go: Next Change", "Go", "Alt+F5"),
+            command(
+                "diff.prev_change",
+                "Go: Previous Change",
+                "Go",
+                "Shift+Alt+F5",
+            ),
+            command(
+                "documents.pin",
+                "File: Pin or Unpin Tab",
+                "File",
+                "Ctrl+K Shift+Enter",
+            ),
+            command(
+                "documents.reopen_closed",
+                "File: Reopen Closed Tab",
+                "File",
+                "Ctrl+Shift+T",
+            ),
+            command(
+                "documents.close_others",
+                "File: Close Other Tabs",
+                "File",
+                "",
+            ),
+            command("documents.close_all", "File: Close All Tabs", "File", ""),
+            command(
+                "edit.duplicate_line",
+                "Edit: Duplicate Line",
+                "Edit",
+                "Ctrl+Shift+D",
+            ),
+            command("edit.move_line_up", "Edit: Move Line Up", "Edit", "Alt+Up"),
+            command(
+                "edit.move_line_down",
+                "Edit: Move Line Down",
+                "Edit",
+                "Alt+Down",
+            ),
+            command(
+                "edit.copy_line_up",
+                "Edit: Copy Line Up",
+                "Edit",
+                "Shift+Alt+Up",
+            ),
+            command(
+                "edit.copy_line_down",
+                "Edit: Copy Line Down",
+                "Edit",
+                "Shift+Alt+Down",
+            ),
+            command(
+                "edit.open_line_below",
+                "Edit: Insert Line Below",
+                "Edit",
+                "",
+            ),
+            command(
+                "edit.toggle_comment",
+                "Edit: Toggle Line Comment",
+                "Edit",
+                "Ctrl+/",
+            ),
+            command(
+                "edit.toggle_block_comment",
+                "Edit: Toggle Block Comment",
+                "Edit",
+                "Shift+Alt+A",
+            ),
+            command(
+                "edit.comment_selection",
+                "Edit: Add Line Comment",
+                "Edit",
+                "Ctrl+K Ctrl+C",
+            ),
+            command(
+                "edit.uncomment_selection",
+                "Edit: Remove Line Comment",
+                "Edit",
+                "Ctrl+K Ctrl+U",
+            ),
+            command("edit.indent", "Edit: Indent Lines", "Edit", ""),
+            command("edit.outdent", "Edit: Outdent Lines", "Edit", ""),
+            command("edit.select_all", "Edit: Select All", "Edit", "Ctrl+A"),
+            command("edit.select_word", "Edit: Select Word", "Edit", ""),
+            command(
+                "edit.expand_selection",
+                "Edit: Select Line",
+                "Edit",
+                "Ctrl+L",
+            ),
+            command(
+                "edit.add_next_occurrence",
+                "Edit: Add Next Occurrence",
+                "Edit",
+                "Ctrl+D",
+            ),
+            command(
+                "edit.select_all_occurrences",
+                "Edit: Select All Occurrences",
+                "Edit",
+                "Ctrl+Shift+L",
+            ),
+            command(
+                "edit.add_caret_above",
+                "Edit: Add Caret Above",
+                "Edit",
+                "Ctrl+Alt+Up",
+            ),
+            command(
+                "edit.add_caret_below",
+                "Edit: Add Caret Below",
+                "Edit",
+                "Ctrl+Alt+Down",
+            ),
+            command(
+                "edit.carets_at_line_ends",
+                "Edit: Add Carets at Line Ends",
+                "Edit",
+                "Shift+Alt+I",
+            ),
+            command(
+                "edit.collapse_carets",
+                "Edit: Collapse to One Caret",
+                "Edit",
+                "Esc",
+            ),
+            command("edit.transpose", "Edit: Transpose Characters", "Edit", ""),
+            command(
+                "edit.delete_word_backward",
+                "Edit: Delete Word Left",
+                "Edit",
+                "",
+            ),
+            command(
+                "edit.delete_word_forward",
+                "Edit: Delete Word Right",
+                "Edit",
+                "",
+            ),
+            command("edit.fold", "Edit: Fold", "Edit", ""),
+            command("edit.unfold", "Edit: Unfold", "Edit", ""),
+            command("edit.unfold_all", "Edit: Unfold All", "Edit", ""),
+        ]
+    }
+
+    /// Runs a document command by id. Returns `false` when `cmd` is not one of ours.
+    pub(super) fn documents_run_command(&mut self, cmd: &str) -> bool {
+        match cmd {
+            "editor.split" => self.documents_toggle_split(),
+            "places.back" => self.documents_navigate(true),
+            "places.forward" => self.documents_navigate(false),
+            "diff.compare_saved" => self.documents_compare_with_saved(),
+            "diff.toggle_mode" => {
+                let mode = self.with_editor(|ed| ed.toggle_active_diff_mode());
+                self.mount_active_editor();
+                if mode.is_none() {
+                    self.set_status("The active tab is not a diff.", true);
+                }
+            }
+            "diff.next_change" | "diff.prev_change" => {
+                let next = cmd == "diff.next_change";
+                let step = self.with_editor(|ed| ed.step_diff_change(next));
+                self.mount_active_editor();
+                match step {
+                    Some(ChangeStep::Moved(_)) => {}
+                    // The C# words (`diff.last_change`, `diff.first_change`).
+                    Some(ChangeStep::AtEnd) => self.set_status(
+                        if next {
+                            "that's the last change"
+                        } else {
+                            "that's the first change"
+                        },
+                        false,
+                    ),
+                    None => self.set_status("The active tab is not a diff.", true),
+                }
+            }
+            "documents.pin" => self.documents_toggle_pin(),
+            "documents.reopen_closed" => self.documents_reopen_closed(),
+            "documents.close_others" => self.documents_close_many(false),
+            "documents.close_all" => self.documents_close_many(true),
+            other => {
+                let Some(name) = other.strip_prefix("edit.") else {
+                    return false;
+                };
+                if !self.documents_edit_command(name) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn documents_toggle_split(&mut self) {
+        let was_split = self.editor.is_split();
+        let split = self.with_editor(|ed| ed.toggle_split());
+        self.mount_active_editor();
+        self.layout_dirty = true;
+        if split {
+            let names = self
+                .editor
+                .split_pair_in_order()
+                .and_then(|(l, r)| {
+                    let left = self.editor.tab_by_id(l)?.1.name().to_owned();
+                    let right = self.editor.tab_by_id(r)?.1.name().to_owned();
+                    Some((left, right))
+                })
+                .map(|(l, r)| format!("Split {l} | {r}"))
+                .unwrap_or_else(|| "Split editor".to_owned());
+            self.set_status(names, false);
+            self.focus_editor_slot();
+        } else if was_split {
+            self.set_status("Editor joined back into one file.", false);
+        } else if self.editor.active_tab().is_some_and(|t| !t.can_split()) {
+            self.set_status("Only code files can be split side by side.", true);
+        } else {
+            self.set_status("Open another code file to split the editor.", true);
+        }
+    }
+
+    /// Opens the tab at `index` beside the active one (the tab menu's "Open to the Side").
+    pub(super) fn documents_open_to_side(&mut self, index: usize) {
+        let Some(id) = self.editor.tab(index).map(|t| t.id()) else {
+            return;
+        };
+        let opened = self.with_editor(|ed| ed.open_to_side(id));
+        self.mount_active_editor();
+        self.layout_dirty = true;
+        if opened {
+            self.tabs_dirty = true;
+        } else {
+            self.set_status("That tab cannot be opened to the side.", true);
+        }
+    }
+
+    fn documents_navigate(&mut self, back: bool) {
+        let result = self.with_editor(|ed| {
+            if back {
+                ed.navigate_back()
+            } else {
+                ed.navigate_forward()
+            }
+        });
+        match result {
+            Ok(true) => {
+                self.vcs
+                    .borrow_mut()
+                    .set_open_file(self.editor.active_path().map(std::path::Path::to_path_buf));
+                self.sync_editor_visibility();
+                self.mount_active_editor();
+                self.focus_editor_slot();
+                self.tabs_dirty = true;
+                self.layout_dirty = true;
+            }
+            Ok(false) => {
+                self.set_status(
+                    if back {
+                        "There is nowhere further back to go."
+                    } else {
+                        "There is nowhere further on to go."
+                    },
+                    false,
+                );
+            }
+            Err(err) => self.set_status(format!("Cannot go there: {err}"), true),
+        }
+    }
+
+    fn documents_compare_with_saved(&mut self) {
+        match self.with_editor(|ed| ed.compare_active_with_saved()) {
+            Ok(Some(_)) => {
+                self.sync_editor_visibility();
+                self.mount_active_editor();
+                self.focus_editor_slot();
+                self.tabs_dirty = true;
+                self.layout_dirty = true;
+            }
+            Ok(None) => self.mount_active_editor(),
+            Err(err) => {
+                self.mount_active_editor();
+                self.set_status(format!("Cannot compare with the saved file: {err}"), true);
+            }
+        }
+    }
+
+    fn documents_toggle_pin(&mut self) {
+        let pinned = self.with_editor(|ed| {
+            let index = ed.active_index()?;
+            let now = ed.tab(index)?.is_pinned();
+            ed.pin_tab(index, !now).then_some(!now)
+        });
+        self.mount_active_editor();
+        self.tabs_dirty = true;
+        match pinned {
+            Some(true) => self.set_status("Pinned tab.", false),
+            Some(false) => self.set_status("Unpinned tab.", false),
+            None => {}
+        }
+    }
+
+    fn documents_reopen_closed(&mut self) {
+        match self.with_editor(|ed| ed.reopen_closed()) {
+            Ok(Some(id)) => {
+                // A picture comes back as a placeholder tab; the previews give it its viewer again
+                // (they open the picture as a tab of their own, so the bare placeholder goes).
+                let placeholder = self
+                    .editor
+                    .tab_by_id(id)
+                    .filter(|(_, tab)| tab.is_placeholder())
+                    .and_then(|(index, tab)| tab.path().map(|p| (index, p.to_path_buf())));
+                if let Some((index, path)) = placeholder {
+                    self.with_editor(|ed| ed.close_tab_force(index));
+                    if !self.previews_open_picture(&path) {
+                        // Not a picture the previews show: nothing to put on the placeholder.
+                        self.set_status(format!("Cannot reopen '{}' here.", path.display()), true);
+                    }
+                }
+                self.vcs
+                    .borrow_mut()
+                    .set_open_file(self.editor.active_path().map(std::path::Path::to_path_buf));
+                self.sync_editor_visibility();
+                self.mount_active_editor();
+                self.focus_editor_slot();
+                self.tabs_dirty = true;
+                self.layout_dirty = true;
+            }
+            Ok(None) => {
+                self.mount_active_editor();
+                self.set_status("No closed tab to reopen.", false);
+            }
+            Err(err) => {
+                self.mount_active_editor();
+                self.set_status(format!("Cannot reopen the closed tab: {err}"), true);
+            }
+        }
+    }
+
+    /// Closes the other tabs (or all of them), keeping pinned tabs, asking before any unsaved
+    /// work is dropped.
+    fn documents_close_many(&mut self, all: bool) {
+        let before = self.editor.open_paths();
+        let prompt = self.with_editor(|ed| {
+            if all {
+                ed.request_close_all(true)
+            } else {
+                ed.request_close_others(true)
+            }
+        });
+        if let Some(prompt) = prompt {
+            self.resolve_dirty_prompt(prompt);
+        }
+        let after = self.editor.open_paths();
+        for path in before.iter().filter(|p| !after.contains(p)) {
+            self.tools.on_document_closed(path);
+        }
+        self.vcs
+            .borrow_mut()
+            .set_open_file(self.editor.active_path().map(std::path::Path::to_path_buf));
+        self.sync_editor_visibility();
+        self.mount_active_editor();
+        if !self.editor.is_empty() {
+            self.focus_editor_slot();
+        }
+        self.tabs_dirty = true;
+        self.layout_dirty = true;
+    }
+
+    /// The editor user commands (`edit.*` ids); `false` for a name that is not one.
+    fn documents_edit_command(&mut self, name: &str) -> bool {
+        let known = self.with_editor(|ed| {
+            match name {
+                "duplicate_line" => ed.duplicate_line(),
+                "move_line_up" => ed.move_lines_up(),
+                "move_line_down" => ed.move_lines_down(),
+                "copy_line_up" => ed.copy_line_up(),
+                "copy_line_down" => ed.copy_line_down(),
+                "open_line_below" => ed.open_line_below(),
+                "toggle_comment" => ed.toggle_comment(),
+                "toggle_block_comment" => ed.toggle_block_comment(),
+                "comment_selection" => ed.comment_selection(),
+                "uncomment_selection" => ed.uncomment_selection(),
+                "carets_at_line_ends" => ed.carets_at_line_ends(),
+                "indent" => ed.indent_lines(),
+                "outdent" => ed.outdent_lines(),
+                "select_all" => ed.select_all(),
+                "select_word" => ed.select_word_at_caret(),
+                "expand_selection" => ed.expand_line_selection(),
+                "add_next_occurrence" => {
+                    ed.add_next_occurrence();
+                }
+                "select_all_occurrences" => {
+                    ed.select_all_occurrences();
+                }
+                "add_caret_above" => ed.add_caret_above(),
+                "add_caret_below" => ed.add_caret_below(),
+                "collapse_carets" => ed.collapse_carets(),
+                "transpose" => ed.transpose_chars(),
+                "delete_word_backward" => ed.delete_word_backward(),
+                "delete_word_forward" => ed.delete_word_forward(),
+                "fold" => {
+                    ed.fold_at_caret();
+                }
+                "unfold" => {
+                    ed.unfold_at_caret();
+                }
+                "unfold_all" => ed.unfold_all(),
+                _ => return false,
+            }
+            true
+        });
+        self.mount_active_editor();
+        if known {
+            self.tabs_dirty = true;
+            self.focus_editor_slot();
+        }
+        known
+    }
+
+    // ------------------------------------------------------------------
+    // Format on save
+    // ------------------------------------------------------------------
+
+    /// Save (Ctrl+S) with `format_on_save` on: the active file is formatted by its language server
+    /// first, as one undo step, and then saved, VS Code's `editor.formatOnSave`. The save does not wait
+    /// longer than 750 ms for the server, and an answer for a file that was typed into meanwhile or
+    /// that came late is dropped, never written over newer text.
+    ///
+    /// False, and nothing done, when the setting is off or the file has nothing to format it (no
+    /// path, read-only, a diff, no server that formats): the caller saves straight away. Save As,
+    /// Save All, closing and the autosave save as they are and never come here.
+    pub(super) fn documents_save_formatted(&mut self) -> bool {
+        let (format_on_save, tab_size) = {
+            let settings = self.settings.borrow();
+            (settings.format_on_save, settings.tab_size.max(1) as u32)
+        };
+        if !format_on_save {
+            return false;
+        }
+        let target = self.with_editor(|ed| {
+            let tab = ed.active_tab()?;
+            if tab.is_diff() || tab.is_read_only() {
+                return None;
+            }
+            let document = tab.document();
+            Some((
+                tab.id(),
+                tab.path()?.to_path_buf(),
+                document.version(),
+                !document.indent().starts_with('\t'),
+            ))
+        });
+        self.mount_active_editor();
+        let Some((tab, path, version, insert_spaces)) = target else {
+            return false;
+        };
+        let Some(request) = self.tools.request_format(&path, tab_size, insert_spaces) else {
+            return false;
+        };
+        // A second Ctrl+S while the first waits keeps waiting for the first answer.
+        if let Some(waiting) = self.documents_state.format_save.take() {
+            self.documents_drop_format(waiting.request);
+            self.documents_finish_format_save(waiting.tab);
+        }
+        self.documents_state.format_save = Some(FormatSave {
+            request,
+            tab,
+            path,
+            version,
+            deadline: Instant::now() + FORMAT_ON_SAVE_TIMEOUT,
+        });
+        true
+    }
+
+    /// For `tools_handle_lsp_response`, first thing: the answer to a format that a save waits for
+    /// is applied here when it is still good and the save goes ahead. True when `done` was the
+    /// save's own (or a late one of it, which is dropped) and Tools has nothing to do with it.
+    pub(super) fn documents_format_answered(&mut self, done: &LspCompleted) -> bool {
+        if let Some(late) = self
+            .documents_state
+            .format_dropped
+            .iter()
+            .position(|id| *id == done.id)
+        {
+            self.documents_state.format_dropped.remove(late);
+            return true;
+        }
+        let Some(pending) = self
+            .documents_state
+            .format_save
+            .take_if(|waiting| waiting.request == done.id)
+        else {
+            return false;
+        };
+        let current = self.with_editor(|ed| {
+            ed.tab_by_id(pending.tab)
+                .map(|(_, tab)| tab.document().version())
+        });
+        self.mount_active_editor();
+        // The file was closed while the server thought about it: nothing to save.
+        let Some(version) = current else {
+            return true;
+        };
+        if version == pending.version
+            && matches!(done.kind, LspRequestKind::Format)
+            && let Answer::Edits(Some(edits)) = &done.answer
+            && !edits.is_empty()
+            && let Err(refusal) = self.tools_apply_text_edits(&pending.path, edits)
+        {
+            self.set_status(format!("Format: {refusal}"), true);
+        }
+        self.documents_finish_format_save(pending.tab);
+        true
+    }
+
+    /// Per frame: a save whose server has not answered in 750 ms goes ahead with the file as it is.
+    fn documents_poll_format_save(&mut self) {
+        let due = self
+            .documents_state
+            .format_save
+            .as_ref()
+            .is_some_and(|waiting| Instant::now() >= waiting.deadline);
+        if !due {
+            return;
+        }
+        if let Some(waiting) = self.documents_state.format_save.take() {
+            self.documents_drop_format(waiting.request);
+            self.documents_finish_format_save(waiting.tab);
+        }
+    }
+
+    fn documents_drop_format(&mut self, request: RequestId) {
+        let dropped = &mut self.documents_state.format_dropped;
+        if dropped.len() >= MAX_DROPPED_FORMATS {
+            dropped.remove(0);
+        }
+        dropped.push(request);
+    }
+
+    /// The save a format was in front of, for that tab whichever is on screen now.
+    fn documents_finish_format_save(&mut self, tab: TabId) {
+        let outcome = self.with_editor(|ed| {
+            let index = ed.tab_by_id(tab).map(|(index, _)| index)?;
+            Some(ed.save_tab(index))
+        });
+        match outcome {
+            Some(Ok(SaveOutcome::Saved(path))) => {
+                self.after_path_saved(&path);
+                self.tabs_dirty = true;
+                self.set_status(format!("Saved {}", path.display()), false);
+            }
+            Some(Ok(SaveOutcome::Unchanged(path))) => {
+                self.set_status(format!("No changes in {}", path.display()), false);
+            }
+            Some(Ok(SaveOutcome::ReadOnly)) => self.set_status("Buffer is read-only", true),
+            Some(Ok(SaveOutcome::NeedsPath)) => {}
+            Some(Ok(SaveOutcome::ExternalConflict(path))) => self.set_status(
+                format!("{} changed on disk. Save again to choose.", path.display()),
+                true,
+            ),
+            Some(Err(err)) => self.set_status(format!("Save failed: {err}"), true),
+            None => {}
+        }
+        self.mount_active_editor();
+    }
+
+    // ------------------------------------------------------------------
+    // In-compositor top-anchored confirmation sheet (`ShowSheet`)
+    // ------------------------------------------------------------------
+
+    /// Shows an in-compositor `460px` sheet beneath the titlebar for a dirty external change
+    /// without blocking the window thread via `PlatformDialogs::confirm_alert`.
+    pub(super) fn documents_show_reload_sheet(
+        &mut self,
+        index: usize,
+        name: String,
+        path: Option<PathBuf>,
+    ) {
+        if self.documents_state.sheet.is_some() {
+            return;
+        }
+        let body = format!(
+            "{name} changed on disk and has unsaved changes here. Reload it and discard your changes?"
+        );
+        let sheet = DirtyCloseSheetWidget::new(
+            "File Changed on Disk",
+            body,
+            "Reload",
+            "Keep Mine",
+            "Cancel",
+        );
+        let previous_focus = self.ui.focused();
+        let widget = self.ui.add(sheet);
+        self.ui.set_z(widget, SHEET_Z);
+        self.ui.set_modal(widget, true);
+        self.ui.set_style(
+            widget,
+            Style {
+                anchor: Origin::TopLeft,
+                pivot: Some(Origin::TopLeft),
+                fill: Fill::Both,
+                ..Style::default()
+            },
+        );
+        self.ui.set_keyboard_focus(Some(widget));
+        self.documents_state.sheet = Some(DocumentsSheet {
+            widget,
+            previous_focus,
+            kind: SheetKind::ReloadExternal { index, name, path },
+        });
+        self.ui.request_redraw();
+    }
+
+    /// Shows the in-compositor dirty-close sheet (`Don't Save` / `Cancel` / `Save`).
+    #[allow(dead_code)] // ready for `resolve_dirty_prompt` hook in `app.rs`
+    pub(super) fn documents_show_dirty_sheet(
+        &mut self,
+        title: impl Into<String>,
+        body: impl Into<String>,
+    ) {
+        if self.documents_state.sheet.is_some() {
+            return;
+        }
+        let title = title.into();
+        let sheet = DirtyCloseSheetWidget::new(title.clone(), body, "Save", "Don't Save", "Cancel");
+        let previous_focus = self.ui.focused();
+        let widget = self.ui.add(sheet);
+        self.ui.set_z(widget, SHEET_Z);
+        self.ui.set_modal(widget, true);
+        self.ui.set_style(
+            widget,
+            Style {
+                anchor: Origin::TopLeft,
+                pivot: Some(Origin::TopLeft),
+                fill: Fill::Both,
+                ..Style::default()
+            },
+        );
+        self.ui.set_keyboard_focus(Some(widget));
+        self.documents_state.sheet = Some(DocumentsSheet {
+            widget,
+            previous_focus,
+            kind: SheetKind::DirtyClose { title },
+        });
+        self.ui.request_redraw();
+    }
+
+    /// Per-frame animation and completion handler for the in-compositor confirmation sheet.
+    pub(super) fn documents_tick_sheet(&mut self, dt: f32) {
+        let Some((widget, closing)) = self.documents_state.sheet.as_ref().map(|s| {
+            let closing = self
+                .ui
+                .get::<DirtyCloseSheetWidget>(s.widget)
+                .is_some_and(|w| w.closing);
+            (s.widget, closing)
+        }) else {
+            return;
+        };
+        let step = (dt.max(0.0) / SHEET_UNFURL_SECS).clamp(0.0, 1.0);
+        let mut done = false;
+        let mut outcome = None;
+        if let Some(sheet) = self.ui.get_mut::<DirtyCloseSheetWidget>(widget) {
+            let before = sheet.progress;
+            if closing {
+                sheet.progress = (sheet.progress - step).max(0.0);
+                if sheet.progress <= 0.001 {
+                    done = true;
+                    outcome = sheet.outcome;
+                }
+            } else {
+                sheet.progress = (sheet.progress + step).min(1.0);
+            }
+            // Open and still, the sheet needs no frames
+            if done || sheet.progress != before {
+                self.ui.request_redraw();
+            }
+        }
+        if !done {
+            return;
+        }
+        let Some(sheet) = self.documents_state.sheet.take() else {
+            return;
+        };
+        self.ui.remove(sheet.widget);
+        self.ui.set_keyboard_focus(sheet.previous_focus);
+        match (sheet.kind, outcome.unwrap_or(SheetOutcome::Cancel)) {
+            (SheetKind::ReloadExternal { index, name, path }, SheetOutcome::Save) => {
+                if self
+                    .with_editor(|ed| ed.accept_external_change(index))
+                    .is_ok()
+                {
+                    if let Some(path) = path {
+                        let now = self.now_ms();
+                        let lines = self
+                            .editor
+                            .tab(index)
+                            .map(|t| {
+                                t.document()
+                                    .text()
+                                    .lines()
+                                    .map(ToOwned::to_owned)
+                                    .collect::<Vec<String>>()
+                            })
+                            .unwrap_or_default();
+                        self.tools.on_document_edited(&path, lines, now);
+                    }
+                    self.set_status(format!("Reloaded {name} (changed on disk)"), false);
+                    self.mount_active_editor();
+                    self.tabs_dirty = true;
+                }
+            }
+            (SheetKind::ReloadExternal { name, .. }, _) => {
+                self.set_status(format!("Kept local edits for {name}."), false);
+            }
+            (SheetKind::DirtyClose { title }, SheetOutcome::Save) => {
+                self.set_status(format!("Saving {title}..."), false);
+                self.queue
+                    .push(crate::bridge::AppAction::RunCommand("file.save".to_owned()));
+            }
+            (SheetKind::DirtyClose { title }, SheetOutcome::DontSave) => {
+                self.set_status(format!("Closed {title} without saving."), false);
+            }
+            (SheetKind::DirtyClose { .. }, SheetOutcome::Cancel) => {
+                self.focus_editor_slot();
+            }
+        }
+    }
+}

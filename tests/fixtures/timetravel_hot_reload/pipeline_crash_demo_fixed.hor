@@ -1,0 +1,40 @@
+// Time-travel and hot-reload demo.
+// Call chain: main -> compute_batch -> adjust_ratio -> narrow_stride -> divide_payload.
+// Fixed: the stride computed in adjust_ratio stays positive for every step.
+
+shape Batch {
+    step: int,
+    payload: int,
+}
+
+func divide_payload(batch: Batch, divisor: int): int {
+    let share = batch.payload / divisor;
+    share
+}
+
+func narrow_stride(batch: Batch, stride: int): int {
+    let clipped = stride;
+    let share = divide_payload(batch, clipped);
+    share
+}
+
+func adjust_ratio(batch: Batch): int {
+    let stride = (5 - batch.step) * 2;
+    let share = narrow_stride(batch, stride);
+    share
+}
+
+func compute_batch(step: int): int {
+    let batch = Batch { step: step, payload: 240 };
+    let share = adjust_ratio(batch);
+    share
+}
+
+func main(): int {
+    var total = 0;
+    for (step in 1..5) {
+        let share = compute_batch(step);
+        total = total + share;
+    }
+    total
+}

@@ -1,0 +1,140 @@
+//! Native desktop entrypoint for Hex IDE.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::process::Command;
+use std::sync::Arc;
+
+use hex_ide::HexApp;
+use hex_ide::app::args::{HELP_TEXT, parse_args};
+use hex_ide::app::single_instance;
+use hex_ide::modules::{ModuleId, ModuleRegistry, resolve_module_binary};
+use horizon::desktop::{BoundsStore, WindowBounds};
+use horizon::prelude::{EngineConfig, GameEngine};
+use horizon::ui::platform::{NativeDialogs, PlatformDialogs};
+
+fn run_external_hidl(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 {
+    let Some(bin) = resolve_module_binary(ModuleId::Hidl, "hidl") else {
+        eprintln!(
+            "hex-ide: external HIDL module not installed (expected hidl executable under modules/hidl/ or D:\\Dev\\rust\\bin)."
+        );
+        return 127;
+    };
+    match Command::new(bin).args(args).status() {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(err) => {
+            eprintln!("hex-ide: failed to launch hidl module: {err}");
+            1
+        }
+    }
+}
+
+fn main() -> Result<(), horizon::RunError> {
+    // External HIDL toolchain dispatch (decoupled from hex-ide.exe so Cranelift/Salsa stay out).
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|a| a == "hidl" || a == "--hidl")
+    {
+        let code = run_external_hidl(std::env::args_os().skip(2));
+        std::process::exit(code.clamp(0, 255));
+    }
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--lsp") {
+        let code = run_external_hidl([std::ffi::OsString::from("lsp")]);
+        std::process::exit(code.clamp(0, 255));
+    }
+
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let options = match parse_args(raw_args.iter().cloned(), &cwd) {
+        Ok(opts) => opts,
+        Err(err) => {
+            eprintln!("hex-ide: {err}");
+            std::process::exit(2);
+        }
+    };
+
+    if options.show_help {
+        print!("{HELP_TEXT}");
+        return Ok(());
+    }
+    if options.show_version {
+        println!("Hex {} (Rust/Horizon)", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+
+    // C# `--mcp`: the MCP server on stdio for agents, no window.
+    if options.mcp {
+        if let Err(err) = hex_ide::app::agentic::run_mcp_stdio() {
+            eprintln!("hex-ide: mcp: {err}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+
+    if options.show_modules {
+        let mut registry = ModuleRegistry::new();
+        registry.apply_cli_overrides(&options.module_overrides);
+        registry.apply_raw_args(&raw_args);
+        registry.discover();
+        println!(
+            "Hex {} (Rust/Horizon) modules (ABI {}):",
+            env!("CARGO_PKG_VERSION"),
+            hex_ide::modules::HOST_ABI
+        );
+        println!(
+            "  {:<12} {:<10} {:<14} {:<10} REPO",
+            "ID", "ENABLED", "INSTALL", "VERSION"
+        );
+        for id in ModuleId::ALL {
+            let enabled = if registry.is_enabled(id) { "yes" } else { "no" };
+            let state = registry.install_state(id);
+            let ver = match state {
+                hex_ide::modules::ModuleInstallState::Installed { version, .. } => version.as_str(),
+                hex_ide::modules::ModuleInstallState::BuiltIn => env!("CARGO_PKG_VERSION"),
+                _ => "-",
+            };
+            println!(
+                "  {:<12} {:<10} {:<14} {:<10} {}",
+                id.id(),
+                enabled,
+                state.badge(),
+                ver,
+                id.github_repo()
+            );
+        }
+        return Ok(());
+    }
+
+    // A Hex already running takes the files and the folder and comes to the front; this process leaves.
+    if !single_instance::bypassed(&raw_args, &options) && single_instance::hand_over(&options) {
+        return Ok(());
+    }
+
+    PlatformDialogs::register(Some(Arc::new(NativeDialogs::new())));
+
+    let (width, height) = options.window_size.unwrap_or((1440, 900));
+    let mut config = EngineConfig::new("Hex", width, height).application();
+    config.window.decorations = false;
+    config.window.resizable = true;
+
+    let mut engine = GameEngine::new(config);
+    // The program draws the frame (C# `DesktopWindow`): resize edges, minimum size, window buttons.
+    engine.desktop.custom_frame = true;
+    // Where the window was left comes back, and --size says otherwise for this run. With nothing
+    // kept and no --size Hex comes up maximised, as C# does.
+    const BOUNDS_FOLDER: &str = "hex-ide";
+    engine.desktop.persist_bounds = Some(BOUNDS_FOLDER.to_owned());
+    match options.window_size {
+        Some((w, h)) => {
+            engine.desktop.initial_bounds = Some(WindowBounds::new(None, [w, h], false));
+        }
+        None => {
+            let kept = BoundsStore::new(BOUNDS_FOLDER).load().ok().flatten();
+            if kept.is_none() {
+                engine.desktop.initial_bounds =
+                    Some(WindowBounds::new(None, [width, height], true));
+            }
+        }
+    }
+
+    engine.run(HexApp::new(options))
+}

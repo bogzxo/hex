@@ -1,0 +1,895 @@
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use horizon_core::Rect;
+use horizon_ui::Paint;
+
+use super::anim_editor::AnimEditor;
+use super::runtime::WorkerTaskSpan;
+use super::thumbs::{self, Performer, Thumb, ThumbCache};
+use super::{Hint, Hit, Region, label, pill};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Tab {
+    #[default]
+    Assets,
+    Animation,
+    Console,
+    Profiler,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Category {
+    #[default]
+    All,
+    Scenes,
+    Prefabs,
+    Scripts,
+    Sprites,
+    Audio,
+    Tilemaps,
+}
+
+impl Category {
+    const ALL: [(Self, &str); 7] = [
+        (Self::All, "All"),
+        (Self::Scenes, "Scenes"),
+        (Self::Prefabs, "Prefabs"),
+        (Self::Scripts, "Scripts"),
+        (Self::Sprites, "Sprites"),
+        (Self::Audio, "Audio"),
+        (Self::Tilemaps, "Tilemaps"),
+    ];
+
+    fn label(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(item, _)| *item == self)
+            .map_or("Asset", |(_, name)| *name)
+    }
+
+    pub fn path(path: &Path) -> Option<Self> {
+        let file = path.file_name()?.to_str()?.to_ascii_lowercase();
+        if file.ends_with(".scene.hor") {
+            return Some(Self::Scenes);
+        }
+        if file.ends_with(".prefab.hor") {
+            return Some(Self::Prefabs);
+        }
+        match file.rsplit_once('.')?.1 {
+            "hor" => Some(Self::Scripts),
+            "png" | "jpg" | "jpeg" | "ase" | "aseprite" => Some(Self::Sprites),
+            "ogg" | "wav" | "mp3" | "flac" => Some(Self::Audio),
+            "tmx" | "tsx" | "ldtk" => Some(Self::Tilemaps),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Severity {
+    #[default]
+    Info,
+    Warn,
+    Error,
+}
+
+pub(super) struct Line {
+    pub text: String,
+    pub severity: Severity,
+}
+
+pub(super) fn location(line: &str) -> Option<(PathBuf, usize, usize)> {
+    for word in line.split_whitespace() {
+        let word = word.trim_matches(['(', ')', ',', '"', '\'']);
+        if let Some((path, coords)) = word.split_once(".hor:") {
+            let mut parts = coords.trim_end_matches(':').split(':');
+            if let (Some(row), Some(col)) = (parts.next(), parts.next())
+                && let (Ok(row), Ok(col)) = (row.parse(), col.parse())
+            {
+                return Some((PathBuf::from(format!("{path}.hor")), row, col));
+            }
+        }
+    }
+    None
+}
+
+/// The texture maps of a sprite, by the ending of their file name, and their badge.
+const MAP_ENDINGS: [(&str, &str); 3] = [("_n", "N"), ("_orm", "ORM"), ("_e", "E")];
+
+/// What a card or row shows of a file, made once when the file list changes.
+struct Row {
+    name: Rc<str>,
+    /// The path inside the workspace, with `/`.
+    relative: Rc<str>,
+    lower: String,
+    category: Option<Category>,
+    /// The maps folded into this sprite, a bit for each of [`MAP_ENDINGS`].
+    maps: u8,
+    /// The sprite this file is a map of.
+    base: Option<usize>,
+}
+
+fn rows(root: Option<&Path>, files: &[PathBuf]) -> Vec<Row> {
+    let mut rows: Vec<Row> = files
+        .iter()
+        .map(|path| {
+            let relative = root
+                .and_then(|root| path.strip_prefix(root).ok())
+                .unwrap_or(path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            Row {
+                name: path
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into(),
+                lower: relative.to_ascii_lowercase(),
+                relative: relative.into(),
+                category: Category::path(path),
+                maps: 0,
+                base: None,
+            }
+        })
+        .collect();
+    let places: HashMap<&Path, usize> = files
+        .iter()
+        .enumerate()
+        .map(|(index, path)| (path.as_path(), index))
+        .collect();
+    for (index, path) in files.iter().enumerate() {
+        if rows[index].category != Some(Category::Sprites) {
+            continue;
+        }
+        let (Some(stem), Some(ext)) = (
+            path.file_stem().and_then(|stem| stem.to_str()),
+            path.extension().and_then(|ext| ext.to_str()),
+        ) else {
+            continue;
+        };
+        for (bit, (ending, _)) in MAP_ENDINGS.iter().enumerate() {
+            if let Some(stem) = stem.strip_suffix(ending)
+                && let Some(&base) =
+                    places.get(path.with_file_name(format!("{stem}.{ext}")).as_path())
+            {
+                rows[index].base = Some(base);
+                rows[base].maps |= 1 << bit;
+                break;
+            }
+        }
+    }
+    rows
+}
+
+/// The columns of the asset list in a body `width` wide, the pitch of its rows and the height of
+/// a card. Scrolling and painting both ask here.
+fn cells(list: bool, width: f32) -> (usize, f32, f32) {
+    if list {
+        (1, 28.0, 26.0)
+    } else {
+        ((width / 189.0).floor().max(1.0) as usize, 60.0, 56.0)
+    }
+}
+
+/// The files the category and the search leave, and what they were picked for.
+struct Shown {
+    category: Category,
+    search: String,
+    files: Rc<[usize]>,
+}
+
+#[derive(Default)]
+pub(super) struct AssetsDock {
+    pub tab: Tab,
+    pub category: Category,
+    pub search: String,
+    pub list: bool,
+    pub offset: f32,
+    pub files: Vec<PathBuf>,
+    rows: Vec<Row>,
+    shown: RefCell<Option<Shown>>,
+    pub selected: Option<usize>,
+    pub severity: Option<Severity>,
+    pub console: VecDeque<Line>,
+    pub metrics: Option<horizon::bridge::Metrics>,
+    pub worker_count: usize,
+    pub worker_tasks: Vec<WorkerTaskSpan>,
+    pub animation_cell: Option<glam::Vec2>,
+    pub anim: AnimEditor,
+    /// The card under the pointer, and its frames if it has any to act out.
+    hovered_card: Option<PathBuf>,
+    performer: Option<Performer>,
+}
+
+impl AssetsDock {
+    pub fn scan(root: &Path) -> Vec<PathBuf> {
+        fn visit(root: &Path, output: &mut Vec<PathBuf>, visited: &mut usize, depth: usize) {
+            if depth > 24 || *visited >= 32_000 {
+                return;
+            }
+            let Ok(entries) = std::fs::read_dir(root) else {
+                return;
+            };
+            let mut entries: Vec<_> = entries.flatten().collect();
+            entries.sort_by_key(|entry| entry.file_name());
+            for entry in entries {
+                *visited += 1;
+                if *visited > 32_000 || output.len() >= 8000 {
+                    break;
+                }
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_symlink() {
+                    continue;
+                }
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with('.')
+                    || matches!(
+                        name.as_ref(),
+                        "target"
+                            | "bin"
+                            | "obj"
+                            | "node_modules"
+                            | "vendor"
+                            | "dist"
+                            | "publish"
+                            | "build"
+                            | "out"
+                    )
+                {
+                    continue;
+                }
+                let path = entry.path();
+                if kind.is_dir() {
+                    visit(&path, output, visited, depth + 1);
+                } else if Category::path(&path).is_some() {
+                    output.push(path);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        visit(root, &mut files, &mut 0, 0);
+        files.sort();
+        files
+    }
+
+    /// Follows the pointer over the cards, so that the one under it performs.
+    pub fn hover_card(&mut self, card: Option<usize>, root: Option<&Path>) -> bool {
+        let path = card
+            .filter(|_| self.tab == Tab::Assets)
+            .and_then(|card| self.files.get(card));
+        if self.hovered_card.as_ref() == path {
+            return false;
+        }
+        self.hovered_card = path.cloned();
+        let was = self.performer.is_some();
+        self.performer = self
+            .hovered_card
+            .as_deref()
+            .and_then(|path| Performer::new(path, root));
+        was || self.performer.is_some()
+    }
+
+    pub fn set_files(&mut self, root: Option<&Path>, files: Vec<PathBuf>) {
+        self.hovered_card = None;
+        self.performer = None;
+        self.rows = rows(root, &files);
+        self.files = files;
+        *self.shown.get_mut() = None;
+    }
+
+    /// The places in `files` of those the category and the search leave. A texture map stays
+    /// folded into its sprite unless the search names the map and not the sprite.
+    fn shown(&self) -> Rc<[usize]> {
+        let mut shown = self.shown.borrow_mut();
+        if let Some(shown) = shown.as_ref()
+            && shown.category == self.category
+            && shown.search == self.search
+        {
+            return Rc::clone(&shown.files);
+        }
+        let needle = self.search.to_ascii_lowercase().replace('\\', "/");
+        let files: Rc<[usize]> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                (self.category == Category::All || row.category == Some(self.category))
+                    && if needle.is_empty() {
+                        row.base.is_none()
+                    } else {
+                        row.lower.contains(&needle)
+                            && row
+                                .base
+                                .is_none_or(|base| !self.rows[base].lower.contains(&needle))
+                    }
+            })
+            .map(|(index, _)| index)
+            .collect();
+        *shown = Some(Shown {
+            category: self.category,
+            search: self.search.clone(),
+            files: Rc::clone(&files),
+        });
+        files
+    }
+
+    pub fn push(&mut self, text: String, stderr: bool) {
+        let lower = text.to_ascii_lowercase();
+        let severity = if lower.contains("error")
+            || lower.starts_with("panic")
+            || stderr && lower.contains("failed")
+        {
+            Severity::Error
+        } else if stderr || lower.contains("warn") {
+            Severity::Warn
+        } else {
+            Severity::Info
+        };
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        for part in normalized.split('\n') {
+            if part.is_empty() {
+                continue;
+            }
+            let mut clean = String::with_capacity(part.len());
+            for ch in part.chars() {
+                match ch {
+                    '\t' => clean.push_str("    "),
+                    c if c.is_control() => {}
+                    c => clean.push(c),
+                }
+            }
+            if self.console.len() >= 500 {
+                self.console.pop_front();
+            }
+            self.console.push_back(Line {
+                text: clean,
+                severity,
+            });
+        }
+    }
+
+    /// The part of the dock under its tabs.
+    pub fn body(bounds: Rect) -> Rect {
+        Rect::new(
+            bounds.x,
+            bounds.y + 35.0,
+            bounds.width,
+            (bounds.height - 35.0).max(0.0),
+        )
+    }
+
+    pub fn max_scroll(&self, bounds: Rect) -> f32 {
+        match self.tab {
+            Tab::Assets => {
+                let count = self.shown().len();
+                let (columns, pitch, _) = cells(self.list, bounds.width - 16.0);
+                (count.div_ceil(columns) as f32 * pitch - (bounds.height - 69.0).max(0.0)).max(0.0)
+            }
+            Tab::Console => {
+                let count = self
+                    .console
+                    .iter()
+                    .filter(|line| self.severity.is_none_or(|s| s == line.severity))
+                    .count();
+                (count as f32 * 22.0 - (bounds.height - 64.0).max(0.0)).max(0.0)
+            }
+            Tab::Profiler => {
+                let worker_lanes = self
+                    .worker_count
+                    .max(
+                        self.worker_tasks
+                            .iter()
+                            .map(|task| task.worker + 1)
+                            .max()
+                            .unwrap_or(0),
+                    )
+                    .max(2);
+                let content_h = 68.0 + worker_lanes as f32 * 22.0;
+                (content_h - (bounds.height - 46.0).max(0.0)).max(0.0)
+            }
+            _ => 0.0,
+        }
+    }
+
+    pub fn paint(
+        &self,
+        ctx: &mut Paint<'_>,
+        bounds: Rect,
+        thumbs: &ThumbCache,
+        frame_ms: f32,
+        hits: &mut Vec<Region>,
+    ) {
+        let t = ctx.theme;
+        let offset = self.offset.min(self.max_scroll(bounds));
+        ctx.canvas.fill_rect(bounds, t.surface);
+        let mut x = bounds.x + 8.0;
+        for (tab, title) in [
+            (Tab::Assets, "Assets"),
+            (Tab::Animation, "Sprite & Anim"),
+            (Tab::Console, "Console"),
+            (Tab::Profiler, "Profiler"),
+        ] {
+            let width = ctx.font.measure(title, 13.0).x + 22.0;
+            let rect = Rect::new(x, bounds.y + 3.0, width, 25.0);
+            pill(ctx, rect, title, self.tab == tab);
+            hits.push(Region::new(rect, Hit::DockTab(tab), title));
+            x += width + 3.0;
+        }
+        let mut body = Rect::new(
+            bounds.x + 8.0,
+            bounds.y + 35.0,
+            bounds.width - 16.0,
+            (bounds.height - 41.0).max(0.0),
+        );
+        match self.tab {
+            Tab::Assets => {
+                let mut x = body.x;
+                for (category, title) in Category::ALL {
+                    let width = ctx.font.measure(title, 13.0).x + 14.0;
+                    let rect = Rect::new(x, body.y, width, 23.0);
+                    pill(ctx, rect, title, self.category == category);
+                    hits.push(Region::new(rect, Hit::AssetCategory(category), title));
+                    x += width + 3.0;
+                }
+                let search = Rect::new(x + 6.0, body.y, (body.right() - x - 77.0).max(0.0), 23.0);
+                if search.width >= 60.0 {
+                    ctx.canvas.rounded_rect(search, 4.0, t.sunken());
+                    ctx.canvas.clipped(search, |canvas| {
+                        label(
+                            canvas,
+                            ctx.font,
+                            if self.search.is_empty() {
+                                "Search assets"
+                            } else {
+                                &self.search
+                            },
+                            search.x + 7.0,
+                            search.y + 3.0,
+                            t.readable_muted(),
+                        )
+                    });
+                    hits.push(Region::new(
+                        search,
+                        Hit::AssetSearch,
+                        "Search workspace assets",
+                    ));
+                }
+                let toggle = Rect::new(body.right() - 63.0, body.y, 63.0, 23.0);
+                pill(ctx, toggle, if self.list { "List" } else { "Grid" }, false);
+                hits.push(Region::new(toggle, Hit::AssetList, "Toggle grid or list"));
+                body.y += 28.0;
+                body.height = (body.height - 28.0).max(0.0);
+                let shown = self.shown();
+                let (columns, pitch, height) = cells(self.list, body.width);
+                let width = body.width / columns as f32;
+                ctx.canvas.clipped(body, |canvas| {
+                    let first = (offset / pitch) as usize * columns;
+                    for (n, &index) in shown.iter().enumerate().skip(first) {
+                        let card = Rect::new(
+                            body.x + (n % columns) as f32 * width,
+                            body.y + (n / columns) as f32 * pitch - offset,
+                            width - 5.0,
+                            height,
+                        );
+                        if card.y > body.bottom() {
+                            break;
+                        }
+                        let Some(visible) = card.intersection(body) else {
+                            continue;
+                        };
+                        let row = &self.rows[index];
+                        let path = &self.files[index];
+                        canvas.rounded_rect(
+                            card,
+                            6.0,
+                            if self.selected == Some(index) {
+                                t.accent.with_alpha(if t.is_dark() { 0.22 } else { 0.15 })
+                            } else {
+                                t.raised()
+                            },
+                        );
+                        if self.selected == Some(index) {
+                            canvas.stroke_rect(card, 6.0, 1.0, t.accent.with_alpha(0.45));
+                        }
+                        let picture = if self.list {
+                            Rect::new(card.x + 4.0, card.y + 3.0, 20.0, 20.0)
+                        } else {
+                            Rect::new(card.x + 8.0, card.y + 8.0, 40.0, 40.0)
+                        };
+                        let thumb = thumbs.of(path);
+                        match self
+                            .performer
+                            .as_ref()
+                            .filter(|acting| acting.path == *path)
+                        {
+                            Some(acting) => acting.paint(canvas, t, picture),
+                            None => thumbs::paint(
+                                canvas, t, ctx.font, picture, &thumb, path, !self.list, 1.0,
+                            ),
+                        }
+                        canvas.clipped(card, |canvas| {
+                            let x = picture.right() + 8.0;
+                            if self.list {
+                                label(canvas, ctx.font, &row.relative, x, card.y + 5.0, t.text);
+                            } else {
+                                label(canvas, ctx.font, &row.name, x, card.y + 10.0, t.text);
+                                label(
+                                    canvas,
+                                    ctx.font,
+                                    row.category.map_or("Asset", Category::label),
+                                    x,
+                                    card.y + 31.0,
+                                    t.readable_muted(),
+                                );
+                            }
+                            let mut right = card.right() - 6.0;
+                            for (bit, (_, badge)) in MAP_ENDINGS.iter().enumerate().rev() {
+                                if row.maps & (1 << bit) == 0 {
+                                    continue;
+                                }
+                                let wide = ctx.font.measure(badge, 10.0).x + 8.0;
+                                right -= wide;
+                                let chip = Rect::new(right, card.bottom() - 18.0, wide, 14.0);
+                                canvas.rounded_rect(chip, 3.0, t.sunken());
+                                canvas.text(
+                                    ctx.font,
+                                    badge,
+                                    glam::Vec2::new(chip.x + 4.0, chip.y + 1.0),
+                                    10.0,
+                                    t.readable_muted(),
+                                );
+                                right -= 3.0;
+                            }
+                        });
+                        let hint: Hint = match thumb {
+                            Thumb::Missing(reason) => reason.into(),
+                            _ => Rc::clone(&row.relative).into(),
+                        };
+                        hits.push(Region::new(visible, Hit::Asset(index), hint));
+                    }
+                });
+                // Frames are asked for only while a card acts.
+                if let Some(acting) = &self.performer {
+                    ctx.redraw_after(acting.wait());
+                }
+            }
+            Tab::Console => {
+                let mut x = body.x;
+                for (value, name) in [
+                    (None, "All"),
+                    (Some(Severity::Info), "Info"),
+                    (Some(Severity::Warn), "Warn"),
+                    (Some(Severity::Error), "Error"),
+                ] {
+                    let rect = Rect::new(x, body.y - 3.0, 57.0, 23.0);
+                    pill(ctx, rect, name, self.severity == value);
+                    hits.push(Region::new(rect, Hit::Severity(value), name));
+                    x += 60.0;
+                }
+                body.y += 23.0;
+                body.height = (body.height - 23.0).max(0.0);
+                let rows: Vec<_> = self
+                    .console
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, l)| self.severity.is_none_or(|s| l.severity == s))
+                    .collect();
+                let origin = body.y - (rows.len() as f32 * 22.0 - body.height).max(0.0) + offset;
+                ctx.canvas.clipped(body, |canvas| {
+                    for (n, (index, line)) in rows.into_iter().enumerate() {
+                        let row = Rect::new(body.x, origin + n as f32 * 22.0, body.width, 22.0);
+                        let Some(visible) = row.intersection(body) else {
+                            continue;
+                        };
+                        label(
+                            canvas,
+                            ctx.font,
+                            &line.text,
+                            row.x + 4.0,
+                            row.y + 3.0,
+                            match line.severity {
+                                Severity::Info => t.text,
+                                Severity::Warn => t.warning(),
+                                Severity::Error => t.danger,
+                            },
+                        );
+                        if location(&line.text).is_some() {
+                            hits.push(Region::new(
+                                visible,
+                                Hit::ConsoleLocation(index),
+                                "Open source location",
+                            ));
+                        }
+                    }
+                });
+            }
+            Tab::Animation => {
+                let selected = self
+                    .selected
+                    .and_then(|i| self.files.get(i))
+                    .filter(|path| Category::path(path) == Some(Category::Sprites));
+                self.anim.paint(
+                    ctx,
+                    body,
+                    selected.map(PathBuf::as_path),
+                    self.animation_cell,
+                    hits,
+                );
+            }
+            Tab::Profiler => {
+                let lane_x = body.x + 148.0;
+                let lane_w = (body.width - 154.0).max(0.0);
+                let scale_ms = 25.0_f32;
+                let worker_lanes = self
+                    .worker_count
+                    .max(
+                        self.worker_tasks
+                            .iter()
+                            .map(|task| task.worker + 1)
+                            .max()
+                            .unwrap_or(0),
+                    )
+                    .max(2);
+                let info = t.info();
+                ctx.canvas.clipped(body, |canvas| {
+                    let y0 = body.y - offset;
+                    let (title, frame_ms) = self.metrics.as_ref().map_or_else(
+                        || ("Editor frame", frame_ms),
+                        |m| ("Runtime frame", m.frame_time_ms as f32),
+                    );
+                    let readout = format!("{title} {frame_ms:.1} ms");
+                    label(canvas, ctx.font, &readout, body.x + 5.0, y0, t.text);
+                    // The bar starts past the readout, so that neither cuts the other.
+                    let from = lane_x.max(body.x + ctx.font.measure(&readout, 13.0).x + 16.0);
+                    let bar = Rect::new(
+                        from,
+                        y0 + 3.0,
+                        (lane_x + lane_w - from).max(0.0) * (frame_ms / scale_ms).clamp(0.0, 1.0),
+                        12.0,
+                    );
+                    canvas.rounded_rect(bar, 3.0, t.accent);
+
+                    // Frame budget vertical guides (120 fps = 8.33 ms, 60 fps = 16.67 ms).
+                    for (time, ink) in [(8.33, t.success), (16.67, t.warning())] {
+                        let x = lane_x + lane_w * (time / scale_ms);
+                        canvas.line(
+                            glam::Vec2::new(x, body.y),
+                            glam::Vec2::new(x, body.bottom()),
+                            1.0,
+                            ink.with_alpha(0.65),
+                        );
+                    }
+
+                    // Primary Simulation lane.
+                    let sim_y = y0 + 22.0;
+                    let sim_track = Rect::new(lane_x, sim_y, lane_w, 18.0);
+                    canvas.rounded_rect(sim_track, 3.0, t.sunken());
+                    label(canvas, ctx.font, "Simulation", body.x + 5.0, sim_y + 1.0, t.text);
+                    if let Some(cpu_ms) = self.metrics.as_ref().and_then(|m| m.cpu_frame_ms) {
+                        canvas.rounded_rect(
+                            Rect::new(
+                                lane_x,
+                                sim_y + 2.0,
+                                lane_w * (cpu_ms as f32 / scale_ms).clamp(0.0, 1.0),
+                                14.0,
+                            ),
+                            3.0,
+                            t.accent.with_alpha(0.28),
+                        );
+                        label(
+                            canvas,
+                            ctx.font,
+                            &format!("Input · FixedTick · Physics2D · HIDL ({cpu_ms:.2} ms)"),
+                            lane_x + 6.0,
+                            sim_y + 1.0,
+                            t.text,
+                        );
+                    } else {
+                        label(
+                            canvas,
+                            ctx.font,
+                            "Input · FixedTick · Physics2D · HIDL Scripts",
+                            lane_x + 6.0,
+                            sim_y + 1.0,
+                            t.readable_muted(),
+                        );
+                    }
+
+                    // Primary Render lane.
+                    let ren_y = sim_y + 22.0;
+                    let ren_track = Rect::new(lane_x, ren_y, lane_w, 18.0);
+                    canvas.rounded_rect(ren_track, 3.0, t.sunken());
+                    label(canvas, ctx.font, "Render", body.x + 5.0, ren_y + 1.0, t.text);
+                    if let Some(metrics) = &self.metrics {
+                        let mut gpu_cursor = lane_x;
+                        if let Some(passes) = metrics.gpu_passes.as_ref().and_then(|v| v.as_array())
+                            && !passes.is_empty()
+                        {
+                            for pass in passes.iter().take(6) {
+                                let name = pass["name"].as_str().unwrap_or("GPU pass");
+                                let ms = pass["ms"]
+                                    .as_f64()
+                                    .or_else(|| pass["durationMs"].as_f64())
+                                    .unwrap_or(0.0);
+                                let pw = (lane_w * (ms as f32 / scale_ms)).max(24.0);
+                                let max_w = (lane_x + lane_w - gpu_cursor).max(0.0);
+                                if max_w <= 2.0 {
+                                    break;
+                                }
+                                let pw = pw.min(max_w);
+                                let pass_rect = Rect::new(gpu_cursor, ren_y + 2.0, pw, 14.0);
+                                canvas.rounded_rect(
+                                    pass_rect,
+                                    3.0,
+                                    t.accent.with_alpha(if t.is_dark() { 0.22 } else { 0.15 }),
+                                );
+                                canvas.stroke_rect(pass_rect, 3.0, 1.0, t.accent.with_alpha(0.45));
+                                canvas.clipped(pass_rect, |c| {
+                                    label(
+                                        c,
+                                        ctx.font,
+                                        &format!("{name} · {ms:.1} ms"),
+                                        pass_rect.x + 4.0,
+                                        ren_y + 1.0,
+                                        t.text,
+                                    );
+                                });
+                                gpu_cursor += pw + 2.0;
+                            }
+                        } else if let Some(gpu_ms) = metrics.gpu_frame_ms {
+                            canvas.rounded_rect(
+                                Rect::new(
+                                    lane_x,
+                                    ren_y + 2.0,
+                                    lane_w * (gpu_ms as f32 / scale_ms).clamp(0.0, 1.0),
+                                    14.0,
+                                ),
+                                3.0,
+                                t.accent.with_alpha(0.22),
+                            );
+                            label(
+                                canvas,
+                                ctx.font,
+                                &format!("RenderExtract · GPU Pass2D ({gpu_ms:.2} ms)"),
+                                lane_x + 6.0,
+                                ren_y + 1.0,
+                                t.text,
+                            );
+                        }
+                    } else {
+                        label(
+                            canvas,
+                            ctx.font,
+                            "RenderExtract · GPU Pass2D (no runtime samples)",
+                            lane_x + 6.0,
+                            ren_y + 1.0,
+                            t.readable_muted(),
+                        );
+                    }
+
+                    // Worker Pool Lanes (Worker 1 .. Worker N) below Simulation and Render.
+                    let worker_top = ren_y + 24.0;
+                    let sim_anchor_y = sim_track.bottom();
+                    for w in 0..worker_lanes {
+                        let wy = worker_top + w as f32 * 22.0;
+                        let track = Rect::new(lane_x, wy, lane_w, 18.0);
+                        canvas.rounded_rect(track, 3.0, t.sunken());
+                        label(
+                            canvas,
+                            ctx.font,
+                            &format!("Worker {}", w + 1),
+                            body.x + 5.0,
+                            wy + 1.0,
+                            info,
+                        );
+                        let has_task = self.worker_tasks.iter().any(|task| task.worker == w);
+                        if !has_task && w == 0 && self.worker_tasks.is_empty() {
+                            label(
+                                canvas,
+                                ctx.font,
+                                "Idle — awaiting thread func / par for",
+                                lane_x + 6.0,
+                                wy + 1.0,
+                                t.readable_muted(),
+                            );
+                        }
+                    }
+
+                    // Render off-thread task spans & spawn -> await dependency connectors.
+                    for task in &self.worker_tasks {
+                        if task.worker >= worker_lanes {
+                            continue;
+                        }
+                        let wy = worker_top + task.worker as f32 * 22.0;
+                        let sx = lane_x + lane_w * (task.start_ms / scale_ms).clamp(0.0, 1.0);
+                        let max_w = (lane_x + lane_w - sx).max(0.0);
+                        if max_w < 2.0 {
+                            continue;
+                        }
+                        let sw = (lane_w * (task.duration_ms / scale_ms))
+                            .max(28.0)
+                            .min(max_w);
+                        let span_rect = Rect::new(sx, wy + 2.0, sw, 14.0);
+                        let mid_y = span_rect.center().y;
+
+                        // Spawn connector: Simulation tick -> task start.
+                        let spawn_x =
+                            lane_x + lane_w * (task.spawn_ms / scale_ms).clamp(0.0, 1.0);
+                        let wire = info.with_alpha(0.55);
+                        canvas.line(
+                            glam::Vec2::new(spawn_x, sim_anchor_y),
+                            glam::Vec2::new(spawn_x, mid_y),
+                            1.0,
+                            wire,
+                        );
+                        canvas.line(
+                            glam::Vec2::new(spawn_x, mid_y),
+                            glam::Vec2::new(span_rect.x, mid_y),
+                            1.0,
+                            wire,
+                        );
+                        canvas.circle(glam::Vec2::new(spawn_x, sim_anchor_y), 2.2, info);
+
+                        // Await connector: task end -> Simulation tick boundary.
+                        let await_x =
+                            lane_x + lane_w * (task.await_ms / scale_ms).clamp(0.0, 1.0);
+                        canvas.line(
+                            glam::Vec2::new(span_rect.right(), mid_y),
+                            glam::Vec2::new(await_x, mid_y),
+                            1.0,
+                            wire,
+                        );
+                        canvas.line(
+                            glam::Vec2::new(await_x, mid_y),
+                            glam::Vec2::new(await_x, sim_anchor_y),
+                            1.0,
+                            wire,
+                        );
+                        // Small upward arrowhead at await arrival on the Simulation lane.
+                        canvas.line(
+                            glam::Vec2::new(await_x - 3.0, sim_anchor_y + 4.0),
+                            glam::Vec2::new(await_x, sim_anchor_y),
+                            1.0,
+                            info,
+                        );
+                        canvas.line(
+                            glam::Vec2::new(await_x + 3.0, sim_anchor_y + 4.0),
+                            glam::Vec2::new(await_x, sim_anchor_y),
+                            1.0,
+                            info,
+                        );
+
+                        // Task span pill in cool theme-derived cyan/teal (theme.info()).
+                        canvas.rounded_rect(span_rect, 3.0, info.with_alpha(0.24));
+                        canvas.stroke_rect(span_rect, 3.0, 1.0, info.with_alpha(0.65));
+                        let text = format!("{} · {:.1} ms", task.name, task.duration_ms);
+                        canvas.clipped(span_rect, |c| {
+                            label(c, ctx.font, &text, span_rect.x + 5.0, wy + 1.0, t.text);
+                        });
+                        if let Some(visible) = span_rect.intersection(body) {
+                            hits.push(Region::new(
+                                visible,
+                                Hit::ProfilerHint,
+                                format!(
+                                    "Task #{} · {}\nSpawn tick {} -> Await tick {}\nDuration: {:.2} ms (Worker {})",
+                                    task.id,
+                                    task.name,
+                                    task.spawn_tick,
+                                    task.await_tick,
+                                    task.duration_ms,
+                                    task.worker + 1
+                                ),
+                            ));
+                        }
+                    }
+                });
+            }
+        }
+    }
+}

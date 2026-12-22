@@ -1,0 +1,2433 @@
+//! The interactive side of language-server intelligence in Hex: the completion list, hover,
+//! signature help, the rename prompt, the code actions picker and the lightbulb. Translated from the
+//! way C# `HexLanguages` (`Hex.Dawn/Languages`) shows what a server says, on top of what
+//! `app/tools.rs` and `app/tools/sessions.rs` already keep.
+//!
+//! Solely owns `src/app/intelligence.rs`. The tools layer asks the servers and keeps every answer as
+//! a session with the document version it was asked about (`self.tools_state.intelligence`); this
+//! module turns those sessions into things the user can see and answer, and hands the answer back to
+//! the guarded accept functions of the tools layer. Nothing here sends an edit to a document except
+//! through them (`tools_accept_code_action`, `tools_confirm_rename`) or through the editor's own
+//! completion popup, which checks the document version and caret it was fed at.
+//!
+//! The mounted editor stays authoritative. Reads and writes of the live `CodeEditor` go through the
+//! widget in the editor slot (the one `tools_poll` already uses) after `mount_primary_editor` made
+//! sure it is the active tab's, and anything that needs the document itself goes through
+//! `with_editor` followed by `mount_active_editor`.
+//!
+//! # What the user gets
+//! * Completion: the list is the editor's own popup (Up, Down, PageUp, PageDown, Enter, Tab, Escape
+//!   and the pointer are the editor's), filled from the completion session with the server's
+//!   replacement ranges and the edits that come with an item (an import). Typing closes it, as in
+//!   the editor, and asks again after a short rest. Asked on its own only after an identifier
+//!   character or a character the server completes after, only for a trusted workspace, only when a
+//!   server runs for the document.
+//! * Hover: the editor's popup at the caret, for the command (`lsp.hover`). A caret that is not on
+//!   a word, and a server with nothing to say, are said in the status bar. A pointer that rests on a
+//!   word for [`DWELL_MS`] asks too, and the answer hangs from that word (`CodeEditor::set_hover_at`)
+//!   until the pointer leaves it or the text changes.
+//! * Completion narrowing: the list is handed over with `CodeEditor::update_completions`, so each
+//!   letter typed narrows it in the editor without closing and opening it; the answer asked after the
+//!   typing rest replaces it in place.
+//! * The extended answers (`ExtrasState`, inlay hints, code lenses): inline values while the debugger
+//!   is stopped, inlay hints, code lenses and semantic highlighting are put on the editor of the
+//!   active file once their answer is for the text that is there.
+//! * Signature help: asked after `(`, `,` and `)` is typed, shown in the editor's popup, closed when the
+//!   caret leaves the line or the popup is dismissed.
+//! * Rename: the prepared rename (`lsp.rename`) opens a dialog with a text box holding the current
+//!   name, selected. Enter or Rename sends the rename, Escape or Cancel drops it. The edit comes back
+//!   through the tools layer, which applies it only to the text it was written for.
+//! * Code actions: the command (`lsp.code_actions`) and a press on the lightbulb open a picker with
+//!   the actions of the caret's line; choosing one applies it through `tools_accept_code_action`.
+//!   The lightbulb itself is drawn only on a line with a diagnostic, after the caret rested 350 ms,
+//!   when the server has a fix for it, as C# does.
+//!
+//! # Wiring in `app.rs` (the lead registers these)
+//! ```ignore
+//! mod intelligence;                                   // next to `mod tools;`
+//! intelligence_state: intelligence::IntelligenceState, // field, `Default::default()` in `new`
+//!
+//! // update(), poll_background_modules, right after `self.tools_poll(c)`:
+//! self.intelligence_poll();
+//!
+//! // drain_ui_actions, per (widget, action), next to `terminal_handle_ui_action`:
+//! if self.intelligence_handle_ui_action(widget, &action) { continue; }
+//!
+//! // Command dispatch, before `if self.tools_handle_command(cmd)`:
+//! if self.intelligence_handle_command(cmd) { /* handled */ }
+//!
+//! // tools_handle_lsp_response(&mut self, done: LspCompleted), first line:
+//! if self.intelligence_handle_response(&done) { return; }
+//!
+//! // tools_poll, the lightbulb press (replaces `self.tools_request_code_actions()`):
+//! if action_pressed { self.intelligence_request_code_actions(); }
+//! // tools_poll(c), before `intelligence_poll` runs (done there, nothing to wire):
+//! self.intelligence_note_pointer(c.input.mouse);
+//! ```
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+
+use glam::Vec2;
+use horizon::layout::Style;
+use horizon::prelude::*;
+use horizon::ui::commands::Choice;
+use horizon::ui::controls::TextBox;
+use horizon::ui::dialogs::{Dialog, DialogChoice};
+use horizon::ui::editor::CodeEditor;
+use horizon::ui::editor_services::{
+    CompletionItem as EditorCompletion, HoverInfo, SemanticToken, SemanticTokenKind,
+    SignatureHelp as EditorSignature, TextRange, lsp_position_to_text_position,
+    lsp_range_to_text_range,
+};
+use horizon::ui::menus::CommandPalette;
+use horizon::ui::{Action, WidgetId};
+use horizon_text::TextPosition;
+use horizon_tooling::{
+    Answer, Completion, CompletionTrigger, LspPosition, LspRange, PositionEncodingKind, RequestId,
+    SemanticKind, SemanticModifiers,
+};
+
+use super::tools::{CodeActionsSession, CompletionSession, HoverSession};
+use crate::editor::TabId;
+use crate::tools::Tools;
+use crate::tools::lifecycle::ServerSelection;
+use crate::tools::lsp::{LspCompleted, LspRequestKind};
+use crate::tools::{ExtensionEvent, ExtensionRoute};
+
+/// How long the caret rests on a line with a problem before the lightbulb asks the server for fixes
+/// (C# `HexLanguages.Lightbulb`).
+const LIGHTBULB_REST_MS: u64 = 350;
+/// How long typing rests before the completion list is asked for again.
+const COMPLETION_REST_MS: u64 = 120;
+/// How many lightbulb answers are kept (C# keeps 64).
+const LIGHTBULB_ANSWERS: usize = 64;
+/// A request that was never answered is let go of after this long.
+const REQUEST_PATIENCE_MS: u64 = 8000;
+/// How long the pointer rests on a word before the server is asked what it is (C# hover delay).
+const DWELL_MS: u64 = 450;
+/// The pointer is at rest while it stays within this many pixels.
+const DWELL_SLOP: f32 = 3.0;
+/// How long the text rests before inlay hints, lenses and semantic tokens are asked for again.
+const EXTRAS_REST_MS: u64 = 600;
+
+/// The code action kind that applies every automatic HIDL fix in a file.
+const FIX_ALL_KIND: &str = "source.fixAll.hidl";
+
+const PICKER_ROW_H: f32 = 28.0;
+const PICKER_MAX_ROWS: usize = 10;
+const RENAME_BODY: Vec2 = Vec2::new(340.0, 30.0);
+
+type BulbKey = (TabId, u64, usize);
+
+/// Per-instance state of the intelligence UI. Cheap to make and holds nothing until a language server
+/// has been used.
+#[derive(Default)]
+pub(super) struct IntelligenceState {
+    last: Option<Last>,
+    /// The editor's completion list was filled from the completion session.
+    completion_fed: bool,
+    /// Where the completion list was dismissed on purpose; an answer for it is not shown again.
+    completion_dismissed: Option<(TabId, u64, TextPosition)>,
+    completion_due: Option<Due>,
+    auto_completion: Option<RequestId>,
+    hover_pending: Option<(RequestId, String, u64)>,
+    hover_shown: Option<(TabId, u64, TextPosition)>,
+    signature_due: Option<Due>,
+    signature_pending: Option<SignatureRequest>,
+    signature_shown: Option<(TabId, usize)>,
+    /// The `source.fixAll.hidl` request whose edit is applied without a picker.
+    fix_all_pending: Option<RequestId>,
+    actions_pending: Option<(RequestId, u64)>,
+    bulb: Bulb,
+    prompt: Option<RenamePrompt>,
+    picker: Option<ActionPicker>,
+    /// Widgets taken off the screen this frame; what they still said is not for anyone.
+    closed: Vec<WidgetId>,
+    /// Where the completion list was last handed to the editor (document version and caret).
+    completion_fed_at: Option<(u64, TextPosition)>,
+    /// The pointer, as the frame saw it, in the editor's coordinates.
+    pointer: Vec2,
+    dwell: Dwell,
+    extras: ExtrasTrack,
+    standard_semantic_pending: Option<(PathBuf, TabId, u64)>,
+    semantic_refresh: bool,
+}
+
+/// The pointer resting on the editor.
+#[derive(Default)]
+struct Dwell {
+    at: Vec2,
+    since: u64,
+    asked: bool,
+    pending: Option<RequestId>,
+    target: Option<DwellTarget>,
+}
+
+struct DwellTarget {
+    tab: TabId,
+    version: u64,
+    range: TextRange,
+    word: String,
+    declaration: String,
+    shown: bool,
+}
+
+/// What of the extended answers is on the editor, and what was asked for the text that is there.
+#[derive(Default)]
+struct ExtrasTrack {
+    /// The (tab, version) the editor-side decorations were last asked for.
+    asked: Option<(TabId, u64)>,
+    inlay_pending: Option<(RequestId, TabId, u64)>,
+    lens_pending: Option<(RequestId, TabId, u64)>,
+    semantic_for: Option<u64>,
+    hidl_semantic_pending: Option<(RequestId, u64)>,
+    /// The (tab, version) each kind of decoration on the editor is for.
+    inlays_on: Option<(TabId, u64)>,
+    lenses_on: Option<(TabId, u64)>,
+    semantic_on: Option<u64>,
+    inline_on: Option<(TabId, u64, usize)>,
+    /// The tab that was in front, to drop decorations when it changes.
+    tab: Option<TabId>,
+    /// The version the text last changed to and when, for the rest before asking again.
+    rest: Option<(u64, u64)>,
+    /// Lenses whose title was asked for: the request and the index in the kept answer.
+    lens_resolving: Vec<(RequestId, usize)>,
+    /// What the kept lenses say changed since they were put on the editor.
+    lenses_dirty: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Last {
+    tab: TabId,
+    version: u64,
+    caret: TextPosition,
+}
+
+#[derive(Clone, Copy)]
+struct Due {
+    at: u64,
+    version: u64,
+    ch: char,
+}
+
+struct SignatureRequest {
+    id: RequestId,
+    tab: TabId,
+    version: u64,
+    line: usize,
+    at: u64,
+}
+
+struct RenamePrompt {
+    dialog: WidgetId,
+    input: WidgetId,
+    previous_focus: Option<WidgetId>,
+    /// The name as it is now.
+    original: String,
+}
+
+struct ActionPicker {
+    widget: WidgetId,
+    previous_focus: Option<WidgetId>,
+}
+
+#[derive(Default)]
+struct Bulb {
+    key: Option<BulbKey>,
+    rest_since: u64,
+    pending: Option<BulbRequest>,
+    /// The line the lightbulb is drawn on and whether it is for a preferred fix.
+    shown: Option<(usize, bool)>,
+    /// What the server said for a place: (any fix or preferred action, any preferred action).
+    answers: VecDeque<(BulbKey, bool, bool)>,
+}
+
+struct BulbRequest {
+    id: RequestId,
+    key: BulbKey,
+    at: u64,
+}
+
+/// What the live editor says this frame.
+struct Snap {
+    tab: TabId,
+    path: PathBuf,
+    version: u64,
+    caret: TextPosition,
+    selecting: bool,
+    read_only: bool,
+    lines: u32,
+    /// The text of the caret's line.
+    line: String,
+    list_open: bool,
+    hover_open: bool,
+    signature_open: bool,
+    /// The editor narrows the list it was handed as typing goes on.
+    narrowing: bool,
+}
+
+impl Snap {
+    fn of(ed: &mut CodeEditor, tab: TabId, path: PathBuf) -> Self {
+        let caret = ed.caret_position();
+        let doc = ed.document();
+        let version = doc.version();
+        let selecting = doc.has_selection();
+        let line = doc.line_at(caret.line).to_owned();
+        let read_only = ed.read_only;
+        let services = ed.services();
+        Self {
+            tab,
+            path,
+            version,
+            caret,
+            selecting,
+            read_only,
+            lines: u32::try_from(doc.line_count()).unwrap_or(u32::MAX),
+            line,
+            list_open: !services.completions().is_empty(),
+            hover_open: services.hover().is_some(),
+            signature_open: services.signature_help().is_some(),
+            narrowing: ed.completions_narrowing(),
+        }
+    }
+}
+
+impl super::HexApp {
+    // -- the frame ----------------------------------------------------------------------------
+
+    /// Once a frame, after `tools_poll`: shows what the servers answered, drops what the text moved
+    /// away from, asks for what the typing and the caret call for, and keeps the overlays in place.
+    pub(super) fn intelligence_poll(&mut self) {
+        self.intelligence_state.closed.clear();
+        self.mount_primary_editor();
+        let active = self.editor.active_tab().map(|t| {
+            (
+                t.id(),
+                t.path().map(Path::to_path_buf),
+                t.diff_kind().is_some(),
+            )
+        });
+        let Some((tab, Some(path), false)) = active else {
+            self.intelligence_reset();
+            return;
+        };
+        let Some(snap) = self.with_mounted_editor({
+            let path = path.clone();
+            move |ed| Snap::of(ed, tab, path)
+        }) else {
+            return;
+        };
+        let now = self.now_ms();
+
+        self.intelligence_follow_tab(&snap);
+        self.intelligence_sync_completion(&snap);
+        self.intelligence_sync_hover(&snap);
+        self.intelligence_sync_signature(&snap);
+        self.intelligence_sync_rename(&snap);
+        self.intelligence_sync_picker(&snap);
+        self.intelligence_place_prompt();
+
+        let modal =
+            self.intelligence_state.prompt.is_some() || self.intelligence_state.picker.is_some();
+        if !modal {
+            self.intelligence_watch_typing(&snap, now);
+            self.intelligence_sync_bulb(&snap, now);
+            self.intelligence_sync_dwell(&snap, now);
+        }
+        self.intelligence_sync_extras(&snap, now);
+        self.intelligence_state.last = Some(Last {
+            tab: snap.tab,
+            version: snap.version,
+            caret: snap.caret,
+        });
+    }
+
+    /// No document to work on: nothing stays on offer and no overlay stays open.
+    fn intelligence_reset(&mut self) {
+        self.tools_dismiss_intelligence();
+        self.intelligence_close_prompt(false);
+        self.intelligence_close_picker(false);
+        let st = &mut self.intelligence_state;
+        st.last = None;
+        st.dwell = Dwell::default();
+        st.completion_fed_at = None;
+        st.completion_fed = false;
+        st.completion_due = None;
+        st.signature_due = None;
+        st.hover_shown = None;
+        st.signature_shown = None;
+        st.bulb.key = None;
+        st.bulb.shown = None;
+    }
+
+    /// Another document is in front: what was on offer for the last one is not for this one.
+    fn intelligence_follow_tab(&mut self, snap: &Snap) {
+        let moved = self
+            .intelligence_state
+            .last
+            .is_some_and(|last| last.tab != snap.tab);
+        if !moved {
+            return;
+        }
+        self.tools_dismiss_intelligence();
+        self.intelligence_close_prompt(false);
+        self.intelligence_close_picker(false);
+        let st = &mut self.intelligence_state;
+        st.dwell = Dwell::default();
+        st.completion_fed_at = None;
+        st.completion_fed = false;
+        st.completion_dismissed = None;
+        st.completion_due = None;
+        st.signature_due = None;
+        st.hover_shown = None;
+        st.signature_shown = None;
+        st.bulb.key = None;
+        st.bulb.shown = None;
+        st.bulb.pending = None;
+    }
+
+    /// Runs `f` on the live editor of the active tab, `None` when it is not the one in the slot.
+    pub(super) fn with_mounted_editor<R>(
+        &mut self,
+        f: impl FnOnce(&mut CodeEditor) -> R,
+    ) -> Option<R> {
+        let wanted = self.editor.active_tab().map(|t| t.id())?;
+        if self.mounted_tab != Some(wanted) {
+            return None;
+        }
+        let (wb_id, slot_id) = (self.workbench_host?, self.editor_slot?);
+        let wb = self.ui.get_mut::<crate::dock::DockWorkbenchHost>(wb_id)?;
+        let center_ui = wb.ensure_center_ui();
+        let slot = center_ui.get_mut::<CodeEditor>(slot_id)?;
+        Some(f(slot))
+    }
+
+    /// Whether a language server runs for `path` that this workspace trusts. Nothing is asked of a
+    /// server on its own before that.
+    fn intelligence_server_ready(&mut self, path: &Path) -> bool {
+        self.tools.lsp.document_server_key(path).is_some()
+            && matches!(
+                self.tools.select_server_for_document(path, None),
+                ServerSelection::Selected {
+                    trusted: true,
+                    needs_satisfied: true,
+                    ..
+                }
+            )
+    }
+
+    // -- completion --------------------------------------------------------------------------
+
+    /// Puts the completion session into the editor's popup, and lets go of it when the popup closes
+    /// or the text moved away from where it was asked.
+    fn intelligence_sync_completion(&mut self, snap: &Snap) {
+        if self.intelligence_state.completion_fed {
+            if !snap.list_open {
+                // Escape, or an item was taken: the list is done with, here
+                self.intelligence_state.completion_fed = false;
+                self.intelligence_state.completion_fed_at = None;
+                self.intelligence_state.completion_dismissed =
+                    Some((snap.tab, snap.version, snap.caret));
+                self.tools_state.intelligence.completion = None;
+                return;
+            }
+            let here = self
+                .tools_state
+                .intelligence
+                .completion
+                .as_ref()
+                .is_some_and(|s| {
+                    s.mark.path == snap.path
+                        && s.mark.doc_version == snap.version
+                        && s.mark.at == snap.caret
+                });
+            let fed_here =
+                self.intelligence_state.completion_fed_at == Some((snap.version, snap.caret));
+            if here && !fed_here {
+                // A newer answer for exactly this caret: replace the list in place
+                self.intelligence_feed(snap);
+            } else if !here && !snap.narrowing {
+                // Typing or moving closes the list; make sure it is not left behind
+                self.with_mounted_editor(|ed| ed.services_mut().close_completions());
+                self.intelligence_state.completion_fed = false;
+                self.intelligence_state.completion_fed_at = None;
+                self.tools_state.intelligence.completion = None;
+            }
+            // else: the editor narrows the list as the word is typed, and the answer asked after
+            // the typing rest replaces it when it comes
+            return;
+        }
+        let Some(session) = self.tools_state.intelligence.completion.as_ref() else {
+            return;
+        };
+        let here = session.mark.path == snap.path
+            && session.mark.doc_version == snap.version
+            && session.mark.at == snap.caret;
+        let dismissed = self.intelligence_state.completion_dismissed
+            == Some((snap.tab, snap.version, snap.caret));
+        if !here || dismissed || snap.read_only {
+            self.tools_state.intelligence.completion = None;
+            return;
+        }
+        self.intelligence_feed(snap);
+    }
+
+    /// Hands the completion session to the editor. Sets `completion_fed` when the list is up.
+    fn intelligence_feed(&mut self, snap: &Snap) {
+        let Some(session) = self.tools_state.intelligence.completion.as_ref() else {
+            return;
+        };
+        let items = session.items.clone();
+        let caret = snap.caret;
+        let encoding = self.tools.lsp.position_encoding_of(&snap.path);
+        let fed = self
+            .with_mounted_editor(|ed| feed_completions(ed, &items, encoding, caret))
+            .unwrap_or(false);
+        if fed {
+            self.intelligence_state.completion_fed = true;
+            self.intelligence_state.completion_fed_at = Some((snap.version, snap.caret));
+        } else {
+            self.intelligence_state.completion_fed = false;
+            self.intelligence_state.completion_fed_at = None;
+            self.tools_state.intelligence.completion = None;
+        }
+    }
+
+    // -- hover -------------------------------------------------------------------------------
+
+    /// Asks for what is known about the word at the caret (`lsp.hover`). The answer is shown by
+    /// `intelligence_poll` as the editor's hover popup.
+    pub(super) fn intelligence_request_hover(&mut self) {
+        let Some(mark) = self.tools_request_origin(None) else {
+            return;
+        };
+        self.mount_active_editor();
+        let word = word_around(&mark.line_text, mark.at.column);
+        if word.is_empty() {
+            self.set_status(
+                "Place the caret on an identifier to use this command.",
+                false,
+            );
+            return;
+        }
+        let id = self
+            .tools
+            .request_hover(&mark.path, mark.lsp.line, mark.lsp.character);
+        match id {
+            Some(id) => {
+                self.tools_keep_mark(Some(id), mark);
+                let now = self.now_ms();
+                self.intelligence_state.hover_pending = Some((id, word, now));
+            }
+            None if self.tools.debug.paused_value(&mark.path, &word).is_some() => {
+                self.tools_state.intelligence.hover = Some(HoverSession {
+                    mark,
+                    text: String::new(),
+                });
+            }
+            // The tools layer says why there is no server.
+            None => self.tools_request_hover(),
+        }
+    }
+
+    fn intelligence_sync_hover(&mut self, snap: &Snap) {
+        if let Some((tab, version, caret)) = self.intelligence_state.hover_shown {
+            let here = snap.tab == tab && snap.version == version && snap.caret == caret;
+            if !here || !snap.hover_open {
+                if !here && snap.hover_open {
+                    self.with_mounted_editor(|ed| ed.services_mut().set_hover(None));
+                }
+                self.intelligence_state.hover_shown = None;
+                self.tools_state.intelligence.hover = None;
+                return;
+            }
+        }
+        let Some(session) = self.tools_state.intelligence.hover.as_ref() else {
+            return;
+        };
+        let here = session.mark.path == snap.path
+            && session.mark.doc_version == snap.version
+            && session.mark.at == snap.caret;
+        if !here {
+            self.tools_state.intelligence.hover = None;
+            return;
+        }
+        let word = word_around(&session.mark.line_text, session.mark.at.column);
+        let column = session.mark.at.column;
+        let start = session.mark.line_text.get(..column).map_or(column, |head| {
+            head.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_')
+                .len()
+        });
+        let span = (session.mark.at.line, start, start + word.len());
+        let contents =
+            self.intelligence_hover_contents(&snap.path, span, &word, &printable(&session.text));
+        if contents.is_empty() {
+            if self.intelligence_state.hover_shown.take().is_some() {
+                self.with_mounted_editor(|ed| ed.clear_hover());
+            }
+            self.tools_state.intelligence.hover = None;
+            return;
+        }
+        let shown = self.with_mounted_editor(|ed| {
+            if ed
+                .services()
+                .hover()
+                .is_none_or(|hover| hover.contents != contents)
+            {
+                ed.services_mut().set_hover(Some(HoverInfo {
+                    range: None,
+                    contents,
+                }));
+            }
+        });
+        if shown.is_some() {
+            self.intelligence_state.hover_shown = Some((snap.tab, snap.version, snap.caret));
+        }
+    }
+
+    /// The text of the hover over `word`, which covers the byte columns `start` to `end` of
+    /// `line`: what is known about a problem there, then the value or declaration of the word.
+    fn intelligence_hover_contents(
+        &self,
+        path: &Path,
+        (line, start, end): (usize, usize, usize),
+        word: &str,
+        declaration: &str,
+    ) -> String {
+        let problem = self.guidance_hover_text(path, line, start, end);
+        let about_word = self.intelligence_word_contents(path, word, declaration);
+        match (problem.is_empty(), about_word.is_empty()) {
+            (true, _) => about_word,
+            (false, true) => problem,
+            (false, false) => format!("{problem}\n\n{about_word}"),
+        }
+    }
+
+    fn intelligence_word_contents(&self, path: &Path, word: &str, declaration: &str) -> String {
+        if let Some(value) = self.tools.debug.paused_value(path, word) {
+            let value_text = value.value.replace(['\r', '\n'], " ");
+            if declaration.is_empty() {
+                if let Some(ty) = value.type_name.as_deref() {
+                    format!("{word} = {value_text}\n{ty}")
+                } else {
+                    format!("{word} = {value_text}")
+                }
+            } else {
+                format!("{word} = {value_text}\n\n{declaration}")
+            }
+        } else {
+            declaration.to_owned()
+        }
+    }
+
+    // -- signature help ----------------------------------------------------------------------
+
+    fn intelligence_fire_signature(&mut self, snap: &Snap, now: u64) {
+        if !self.intelligence_server_ready(&snap.path) {
+            return;
+        }
+        let Some(mark) = self.tools_request_origin(None) else {
+            return;
+        };
+        self.mount_active_editor();
+        if let Some(id) =
+            self.tools
+                .request_signature_help(&mark.path, mark.lsp.line, mark.lsp.character)
+        {
+            self.intelligence_state.signature_pending = Some(SignatureRequest {
+                id,
+                tab: snap.tab,
+                version: snap.version,
+                line: snap.caret.line,
+                at: now,
+            });
+        }
+    }
+
+    fn intelligence_sync_signature(&mut self, snap: &Snap) {
+        if let Some((tab, line)) = self.intelligence_state.signature_shown {
+            if !snap.signature_open {
+                self.intelligence_state.signature_shown = None;
+            } else if snap.tab != tab || snap.caret.line != line {
+                self.with_mounted_editor(|ed| ed.services_mut().set_signature_help(None));
+                self.intelligence_state.signature_shown = None;
+            }
+        }
+    }
+
+    // -- rename ------------------------------------------------------------------------------
+
+    fn intelligence_sync_rename(&mut self, snap: &Snap) {
+        let has_session = self.tools_state.intelligence.rename.is_some();
+        let has_prompt = self.intelligence_state.prompt.is_some();
+        match (has_session, has_prompt) {
+            (true, false) => {
+                if self.intelligence_state.picker.is_some() {
+                    return;
+                }
+                let current = self
+                    .tools_state
+                    .intelligence
+                    .rename
+                    .as_ref()
+                    .is_some_and(|s| {
+                        s.mark.path == snap.path && s.mark.doc_version == snap.version
+                    });
+                if current {
+                    self.intelligence_open_rename(snap);
+                } else {
+                    self.tools_state.intelligence.rename = None;
+                }
+            }
+            (false, true) => {
+                self.intelligence_close_prompt(true);
+            }
+            _ => {}
+        }
+    }
+
+    /// Opens the rename prompt for the prepared rename: the current name in a text box, selected.
+    fn intelligence_open_rename(&mut self, snap: &Snap) {
+        let Some(session) = self.tools_state.intelligence.rename.clone() else {
+            return;
+        };
+        let encoding = self.tools.lsp.position_encoding_of(&snap.path);
+        // The server's placeholder, else the text of the range it prepared, else the word
+        let mut original = session.placeholder.clone();
+        if original.is_empty()
+            && let Some(range) = session.range
+        {
+            original = self
+                .with_mounted_editor(|ed| {
+                    let doc = ed.document();
+                    let range = lsp_range_to_text_range(doc, range, encoding);
+                    (range.start.line == range.end.line)
+                        .then(|| {
+                            doc.line_at(range.start.line)
+                                .get(range.start.column..range.end.column)
+                                .map(str::to_owned)
+                        })
+                        .flatten()
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default();
+        }
+        if original.is_empty() {
+            original = word_around(&snap.line, snap.caret.column);
+        }
+        if original.is_empty() {
+            self.tools_state.intelligence.rename = None;
+            self.set_status(
+                "Place the caret on an identifier to use this command.",
+                false,
+            );
+            return;
+        }
+
+        self.shell_close_command_palette();
+        let previous_focus = self.ui.focused();
+        let mut dialog = Dialog::new(
+            "Rename Symbol",
+            format!("Rename '{original}' to:"),
+            vec![DialogChoice::new("Rename"), DialogChoice::new("Cancel")],
+        )
+        .with_body_size(RENAME_BODY);
+        dialog.set_body_tab_stops(true);
+        let dialog_id = self.ui.add(dialog);
+        let mut input = TextBox::new(original.clone());
+        input.set_max_length(512);
+        input.select(0, usize::MAX);
+        let input_id = self.ui.add_child(dialog_id, input);
+        self.ui.set_style(
+            input_id,
+            Style {
+                anchor: Origin::TopLeft,
+                size: RENAME_BODY,
+                ..Default::default()
+            },
+        );
+        let z = self.popup_next_z();
+        self.ui.set_z(dialog_id, z);
+        self.ui.set_modal(dialog_id, true);
+        self.ui.set_keyboard_focus(Some(input_id));
+        self.intelligence_state.prompt = Some(RenamePrompt {
+            dialog: dialog_id,
+            input: input_id,
+            previous_focus,
+            original,
+        });
+    }
+
+    /// Keeps the text box where the dialog's card says the body is, and the keyboard in it.
+    fn intelligence_place_prompt(&mut self) {
+        let Some((dialog, input)) = self
+            .intelligence_state
+            .prompt
+            .as_ref()
+            .map(|p| (p.dialog, p.input))
+        else {
+            return;
+        };
+        if let Some(container) = self.ui.bounds(dialog)
+            && let Some(rect) = self
+                .ui
+                .get::<Dialog>(dialog)
+                .map(|d| d.body_rect(&self.ui_font, container))
+            && !rect.is_empty()
+            && let Some(mut style) = self.ui.style(input).cloned()
+        {
+            let position = rect.min() - container.min();
+            if style.position != position || style.size != rect.size() {
+                style.anchor = Origin::TopLeft;
+                style.position = position;
+                style.size = rect.size();
+                self.ui.set_style(input, style);
+            }
+        }
+        if self.ui.focused().is_none() {
+            self.ui.set_keyboard_focus(Some(input));
+        }
+    }
+
+    /// Takes the prompt off the screen. `restore_focus` gives the keyboard back to what had it.
+    fn intelligence_close_prompt(&mut self, restore_focus: bool) -> Option<RenamePrompt> {
+        let prompt = self.intelligence_state.prompt.take()?;
+        self.ui.remove(prompt.dialog);
+        self.intelligence_state.closed.push(prompt.dialog);
+        self.intelligence_state.closed.push(prompt.input);
+        if restore_focus {
+            self.intelligence_restore_focus(prompt.previous_focus);
+        }
+        Some(prompt)
+    }
+
+    fn intelligence_restore_focus(&mut self, previous: Option<WidgetId>) {
+        match previous {
+            Some(id) => self.ui.set_keyboard_focus(Some(id)),
+            None => self.focus_editor_slot(),
+        }
+    }
+
+    /// The new name was given: sends the rename.
+    fn intelligence_submit_rename(&mut self, typed: &str) {
+        let Some(prompt) = self.intelligence_close_prompt(true) else {
+            return;
+        };
+        let name = typed.trim();
+        if name.is_empty() || name == prompt.original {
+            self.tools_state.intelligence.rename = None;
+            self.set_status(
+                "Rename: give a new name different from the current one",
+                true,
+            );
+            return;
+        }
+        match self.tools_confirm_rename(name) {
+            Ok(_) => self.set_status(format!("Renaming {} to {name}...", prompt.original), false),
+            Err(refusal) => {
+                self.tools_state.intelligence.rename = None;
+                self.set_status(format!("Rename: {refusal}"), true);
+            }
+        }
+    }
+
+    fn intelligence_cancel_rename(&mut self) {
+        self.intelligence_close_prompt(true);
+        self.tools_state.intelligence.rename = None;
+    }
+
+    // -- code actions ------------------------------------------------------------------------
+
+    /// Asks for the fixes and refactorings of the caret's whole line (`lsp.code_actions`, a press
+    /// on the lightbulb). The answer opens the picker.
+    pub(super) fn intelligence_request_code_actions(&mut self) {
+        let Some(mark) = self.tools_request_origin(None) else {
+            return;
+        };
+        self.mount_active_editor();
+        let encoding = self.tools.lsp.position_encoding_of(&mark.path);
+        let line = mark.at.line as u32;
+        let range = LspRange::new(
+            LspPosition::new(line, 0),
+            LspPosition::new(line, lsp_len(&mark.line_text, encoding)),
+        );
+        match self.tools.request_code_actions(&mark.path, range, None) {
+            Some(id) => {
+                self.tools_keep_mark(Some(id), mark);
+                let now = self.now_ms();
+                self.intelligence_state.actions_pending = Some((id, now));
+            }
+            // The tools layer says why there is no server
+            None => self.tools_request_code_actions(),
+        }
+    }
+
+    /// Asks for `source.fixAll.hidl` over the whole file (`hidl.fix_all_performance`).
+    fn intelligence_fix_all_performance(&mut self) {
+        let Some(mark) = self.tools_request_origin(None) else {
+            return;
+        };
+        if mark.path.extension().is_none_or(|e| e != "hor") {
+            self.set_status(
+                "Fix All Performance Issues works on HIDL (.hor) files",
+                true,
+            );
+            return;
+        }
+        self.mount_active_editor();
+        let lines = u32::try_from(mark.line_count).unwrap_or(u32::MAX);
+        let range = LspRange::new(LspPosition::new(0, 0), LspPosition::new(lines, 0));
+        match self
+            .tools
+            .request_code_actions(&mark.path, range, Some(FIX_ALL_KIND))
+        {
+            Some(id) => {
+                self.tools_keep_mark(Some(id), mark);
+                self.intelligence_state.fix_all_pending = Some(id);
+            }
+            None => self.set_status(
+                "Fix All Performance Issues needs the HIDL language server running",
+                true,
+            ),
+        }
+    }
+
+    fn intelligence_take_fix_all(&mut self, done: &LspCompleted) {
+        let mark = self.tools_state.intelligence.marks.remove(&done.id);
+        let actions = match &done.answer {
+            Answer::Actions(actions) => actions,
+            Answer::Failed(err) => {
+                self.set_status(format!("LSP error: {err}"), true);
+                return;
+            }
+            _ => return,
+        };
+        // A server may answer with more than was asked for
+        let Some(action) = actions.iter().find(|a| a.kind == FIX_ALL_KIND) else {
+            self.set_status("No issues in this file can be fixed automatically", false);
+            return;
+        };
+        let Some(mark) = mark else {
+            return;
+        };
+        if !self.tools_mark_is_current(&mark) {
+            self.set_status(
+                "The file changed, run Fix All Performance Issues again",
+                true,
+            );
+            return;
+        }
+        self.tools_state.intelligence.code_actions = Some(CodeActionsSession {
+            mark,
+            actions: vec![action.clone()],
+        });
+        self.intelligence_run_action(0);
+        self.mount_active_editor();
+    }
+
+    fn intelligence_sync_picker(&mut self, snap: &Snap) {
+        let has_session = self.tools_state.intelligence.code_actions.is_some();
+        let has_picker = self.intelligence_state.picker.is_some();
+        match (has_session, has_picker) {
+            (true, false) => {
+                if self.intelligence_state.prompt.is_some() {
+                    return;
+                }
+                let current = self
+                    .tools_state
+                    .intelligence
+                    .code_actions
+                    .as_ref()
+                    .is_some_and(|s| {
+                        s.mark.path == snap.path && s.mark.doc_version == snap.version
+                    });
+                if current {
+                    self.intelligence_open_picker();
+                } else {
+                    self.tools_state.intelligence.code_actions = None;
+                }
+            }
+            (false, true) => {
+                self.intelligence_close_picker(true);
+            }
+            _ => {}
+        }
+    }
+
+    /// The picker: the title of every action, preferred first as the server ordered them, and what
+    /// else each one touches.
+    fn intelligence_open_picker(&mut self) {
+        let Some(session) = self.tools_state.intelligence.code_actions.clone() else {
+            return;
+        };
+        let rows: Vec<Choice> = session
+            .actions
+            .iter()
+            .enumerate()
+            .map(|(index, action)| {
+                let mut choice = Choice::new(format!("act:{index}"), action.title.clone());
+                let mut detail = Vec::new();
+                if action.preferred {
+                    detail.push("preferred".to_owned());
+                }
+                if !action.kind.is_empty() {
+                    detail.push(action.kind.clone());
+                }
+                let others = action.edit.edits.len().saturating_sub(1);
+                if others > 0 {
+                    detail.push(format!("Also modifies {others} other file(s)"));
+                }
+                choice.detail = detail.join(" - ");
+                choice
+            })
+            .collect();
+        let shown = rows.len().min(PICKER_MAX_ROWS);
+
+        self.shell_close_command_palette();
+        let screen = self.ui.viewport();
+        let size = vec2(
+            560.0_f32.min(screen.width.max(320.0)),
+            (110.0 + PICKER_ROW_H * shown as f32).min(screen.height.max(200.0)),
+        );
+        let previous_focus = self.ui.focused();
+        let top = self.shell_frame_insets().top + 12.0;
+        let widget = self.ui.add(CommandPalette::new("Code Actions", rows));
+        self.ui.set_style(
+            widget,
+            Style {
+                anchor: Origin::Top,
+                pivot: Some(Origin::Top),
+                position: vec2(0.0, top),
+                size,
+                ..Default::default()
+            },
+        );
+        let z = self.popup_next_z();
+        self.ui.set_z(widget, z);
+        self.ui.set_modal(widget, true);
+        self.ui.set_keyboard_focus(Some(widget));
+        self.intelligence_state.picker = Some(ActionPicker {
+            widget,
+            previous_focus,
+        });
+    }
+
+    fn intelligence_close_picker(&mut self, restore_focus: bool) {
+        let Some(picker) = self.intelligence_state.picker.take() else {
+            return;
+        };
+        self.ui.dismiss(picker.widget);
+        self.intelligence_state.closed.push(picker.widget);
+        if restore_focus {
+            self.intelligence_restore_focus(picker.previous_focus);
+        }
+    }
+
+    /// Carries out the action `index` of the picker.
+    fn intelligence_run_action(&mut self, index: usize) {
+        let Some(action) = self
+            .tools_state
+            .intelligence
+            .code_actions
+            .as_ref()
+            .and_then(|s| s.actions.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        // An action the server only named, which needs resolving to have an edit, cannot be
+        // applied as it is: there is no resolve request in the tools layer
+        let empty = action.edit.edits.is_empty()
+            && action.edit.operations.is_empty()
+            && action.command.is_none();
+        if empty {
+            self.tools_state.intelligence.code_actions = None;
+            self.set_status(
+                "The language server could not prepare this fix. Request quick fixes again.",
+                true,
+            );
+            return;
+        }
+        match self.tools_accept_code_action(index) {
+            Ok(files) if files > 1 => {
+                self.set_status(format!("{}: changed {files} files", action.title), false)
+            }
+            Ok(_) => self.set_status(action.title.clone(), false),
+            Err(refusal) => {
+                self.tools_state.intelligence.code_actions = None;
+                self.set_status(format!("Code action: {refusal}"), true);
+            }
+        }
+    }
+
+    // -- the lightbulb -----------------------------------------------------------------------
+
+    fn intelligence_sync_bulb(&mut self, snap: &Snap, now: u64) {
+        let key: BulbKey = (snap.tab, snap.version, snap.caret.line);
+        if self.intelligence_state.bulb.key != Some(key) {
+            self.intelligence_state.bulb.key = Some(key);
+            self.intelligence_state.bulb.rest_since = now;
+            self.intelligence_hide_bulb();
+        }
+        if self
+            .intelligence_state
+            .bulb
+            .pending
+            .as_ref()
+            .is_some_and(|p| now.saturating_sub(p.at) > REQUEST_PATIENCE_MS)
+        {
+            self.intelligence_state.bulb.pending = None;
+        }
+        // Only a line with a problem on it is worth asking about
+        let line = snap.caret.line;
+        let has_problem = self
+            .editor
+            .active_tab()
+            .is_some_and(|t| t.diagnostics().iter().any(|d| d.line == line));
+        if !has_problem {
+            return;
+        }
+        let known = self
+            .intelligence_state
+            .bulb
+            .answers
+            .iter()
+            .find(|(k, _, _)| *k == key)
+            .map(|&(_, any, preferred)| (any, preferred));
+        if let Some((any, preferred)) = known {
+            if any {
+                self.intelligence_show_bulb(line, preferred);
+            }
+            return;
+        }
+        let rested =
+            now.saturating_sub(self.intelligence_state.bulb.rest_since) >= LIGHTBULB_REST_MS;
+        if !rested
+            || self.intelligence_state.bulb.pending.is_some()
+            || snap.selecting
+            || self.tools.lsp.change_pending(&snap.path)
+            || !self.intelligence_server_ready(&snap.path)
+        {
+            return;
+        }
+        let encoding = self.tools.lsp.position_encoding_of(&snap.path);
+        let range = LspRange::new(
+            LspPosition::new(line as u32, 0),
+            LspPosition::new(line as u32, lsp_len(&snap.line, encoding)),
+        );
+        if let Some(id) = self.tools.request_code_actions(&snap.path, range, None) {
+            self.intelligence_state.bulb.pending = Some(BulbRequest { id, key, at: now });
+        }
+    }
+
+    fn intelligence_show_bulb(&mut self, line: usize, preferred: bool) {
+        if self.intelligence_state.bulb.shown == Some((line, preferred)) {
+            return;
+        }
+        if self
+            .with_mounted_editor(|ed| ed.set_action_line(Some(line), preferred))
+            .is_some()
+        {
+            self.intelligence_state.bulb.shown = Some((line, preferred));
+            self.tools_state.action_line = Some(line);
+        }
+    }
+
+    fn intelligence_hide_bulb(&mut self) {
+        if self.intelligence_state.bulb.shown.take().is_some() {
+            self.with_mounted_editor(|ed| ed.set_action_line(None, false));
+        }
+        self.tools_state.action_line = None;
+    }
+
+    // -- typing ------------------------------------------------------------------------------
+
+    /// Notices what was typed since the last frame and asks for completion or signature help once
+    /// typing rests.
+    fn intelligence_watch_typing(&mut self, snap: &Snap, now: u64) {
+        let last = self.intelligence_state.last;
+        if let Some(last) = last
+            && last.tab == snap.tab
+            && last.version != snap.version
+        {
+            let typed = if snap.selecting || snap.read_only {
+                None
+            } else {
+                typed_char(&snap.line, last.caret, snap.caret)
+            };
+            match typed {
+                Some(ch) => {
+                    if matches!(ch, '(' | ',' | ')') {
+                        self.intelligence_state.signature_due = Some(Due {
+                            at: now,
+                            version: snap.version,
+                            ch,
+                        });
+                    }
+                    if is_identifier(ch) || self.tools.lsp.triggers_completion(&snap.path, ch) {
+                        self.intelligence_state.completion_due = Some(Due {
+                            at: now + COMPLETION_REST_MS,
+                            version: snap.version,
+                            ch,
+                        });
+                    } else {
+                        self.intelligence_state.completion_due = None;
+                    }
+                }
+                // Deleted, pasted, undone: nothing to follow up
+                None => {
+                    self.intelligence_state.completion_due = None;
+                    self.intelligence_state.signature_due = None;
+                }
+            }
+        }
+
+        if let Some(due) = self.intelligence_state.signature_due
+            && due.version == snap.version
+            && now >= due.at
+        {
+            self.intelligence_state.signature_due = None;
+            self.intelligence_fire_signature(snap, now);
+        }
+        if let Some(due) = self.intelligence_state.completion_due
+            && due.version == snap.version
+            && now >= due.at
+        {
+            self.intelligence_state.completion_due = None;
+            self.intelligence_fire_completion(snap, due.ch);
+        }
+        if self
+            .intelligence_state
+            .signature_pending
+            .as_ref()
+            .is_some_and(|p| now.saturating_sub(p.at) > REQUEST_PATIENCE_MS)
+        {
+            self.intelligence_state.signature_pending = None;
+        }
+    }
+
+    fn intelligence_fire_completion(&mut self, snap: &Snap, ch: char) {
+        if snap.selecting || snap.read_only || !self.intelligence_server_ready(&snap.path) {
+            return;
+        }
+        let Some(mark) = self.tools_request_origin(Some(word_start_of)) else {
+            return;
+        };
+        self.mount_active_editor();
+        let trigger = if self.tools.lsp.triggers_completion(&mark.path, ch) {
+            CompletionTrigger::Character(ch)
+        } else {
+            CompletionTrigger::Invoked
+        };
+        let id = self.tools.request_completion(
+            &mark.path,
+            mark.lsp.line,
+            mark.lsp.character,
+            mark.word_start_lsp,
+            trigger,
+        );
+        if let Some(id) = id {
+            self.tools_keep_mark(Some(id), mark);
+            self.intelligence_state.auto_completion = Some(id);
+        }
+    }
+
+    // -- what the servers answered --------------------------------------------------------------
+
+    /// First look at every answer of a language server. Returns `true` for the answers to the
+    /// requests this module made itself (completion and signature help after typing, the hover and
+    /// the code actions of the commands, the lightbulb), which then need nothing more; `false` for
+    /// all others.
+    pub(super) fn intelligence_handle_response(&mut self, done: &LspCompleted) -> bool {
+        let id = done.id;
+        let st = &self.intelligence_state;
+        if st.auto_completion == Some(id) {
+            self.intelligence_state.auto_completion = None;
+            self.intelligence_take_completion(done);
+        } else if st.signature_pending.as_ref().is_some_and(|p| p.id == id) {
+            if let Some(request) = self.intelligence_state.signature_pending.take() {
+                self.intelligence_take_signature(done, &request);
+            }
+        } else if st.hover_pending.as_ref().is_some_and(|p| p.0 == id) {
+            if let Some((_, word, _)) = self.intelligence_state.hover_pending.take() {
+                self.intelligence_take_hover(done, &word);
+            }
+        } else if st.fix_all_pending == Some(id) {
+            self.intelligence_state.fix_all_pending = None;
+            self.intelligence_take_fix_all(done);
+        } else if st.actions_pending.is_some_and(|p| p.0 == id) {
+            self.intelligence_state.actions_pending = None;
+            self.intelligence_take_actions(done);
+        } else if st.bulb.pending.as_ref().is_some_and(|p| p.id == id) {
+            if let Some(request) = self.intelligence_state.bulb.pending.take() {
+                self.intelligence_take_bulb(done, request.key);
+            }
+        } else if st.dwell.pending == Some(id) {
+            self.intelligence_state.dwell.pending = None;
+            if let Answer::Hover(Some(text)) = &done.answer
+                && let Some(target) = self.intelligence_state.dwell.target.as_mut()
+            {
+                target.declaration = printable(text);
+            }
+        } else if st.extras.inlay_pending.is_some_and(|p| p.0 == id) {
+            if let Some((_, tab, version)) = self.intelligence_state.extras.inlay_pending.take() {
+                self.intelligence_take_inlays(done, tab, version);
+            }
+        } else if st.extras.lens_pending.is_some_and(|p| p.0 == id) {
+            if let Some((_, tab, version)) = self.intelligence_state.extras.lens_pending.take() {
+                self.intelligence_take_lenses(done, tab, version);
+            }
+        } else {
+            return false;
+        }
+        debug_assert!(matches!(
+            done.kind,
+            LspRequestKind::Completion
+                | LspRequestKind::Hover
+                | LspRequestKind::SignatureHelp
+                | LspRequestKind::CodeActions
+                | LspRequestKind::InlayHints
+                | LspRequestKind::CodeLenses
+        ));
+        true
+    }
+
+    fn intelligence_take_completion(&mut self, done: &LspCompleted) {
+        let mark = self.tools_state.intelligence.marks.remove(&done.id);
+        if let (Answer::Completions(Some(list)), Some(mark)) = (&done.answer, mark)
+            && !list.items.is_empty()
+            && self.tools_mark_is_current(&mark)
+        {
+            self.tools_state.last_completions = list.items.iter().map(|i| i.text.clone()).collect();
+            self.tools_state.intelligence.completion = Some(CompletionSession {
+                mark,
+                items: list.items.clone(),
+                incomplete: list.incomplete,
+                selected: 0,
+            });
+        }
+        self.mount_active_editor();
+    }
+
+    fn intelligence_take_hover(&mut self, done: &LspCompleted, word: &str) {
+        let Some(mark) = self.tools_state.intelligence.marks.remove(&done.id) else {
+            return;
+        };
+        if !self.tools_mark_is_current(&mark) {
+            return;
+        }
+        match &done.answer {
+            Answer::Hover(Some(text)) => {
+                self.tools_state.last_hover = Some(text.clone());
+                self.tools_state.intelligence.hover = Some(HoverSession {
+                    mark,
+                    text: text.clone(),
+                });
+            }
+            _ if self.tools.debug.paused_value(&mark.path, word).is_some() => {
+                self.tools_state.intelligence.hover = Some(HoverSession {
+                    mark,
+                    text: String::new(),
+                });
+            }
+            Answer::Hover(_) => {
+                self.set_status(format!("No symbol information available for {word}"), false)
+            }
+            Answer::Failed(err) => self.set_status(format!("LSP error: {err}"), true),
+            _ => {}
+        }
+    }
+
+    fn intelligence_take_actions(&mut self, done: &LspCompleted) {
+        let mark = self.tools_state.intelligence.marks.remove(&done.id);
+        match &done.answer {
+            Answer::Actions(actions) if actions.is_empty() => {
+                self.tools_state.intelligence.code_actions = None;
+                self.set_status(
+                    "Nothing to do here: no fixes, refactorings or agent actions for this line",
+                    false,
+                );
+            }
+            Answer::Actions(actions) => {
+                if let Some(mark) = mark
+                    && self.tools_mark_is_current(&mark)
+                {
+                    self.tools_state.intelligence.code_actions = Some(CodeActionsSession {
+                        mark,
+                        actions: actions.clone(),
+                    });
+                }
+                self.mount_active_editor();
+            }
+            Answer::Failed(err) => self.set_status(format!("LSP error: {err}"), true),
+            _ => {}
+        }
+    }
+
+    fn intelligence_take_bulb(&mut self, done: &LspCompleted, key: BulbKey) {
+        let (any, preferred) = match &done.answer {
+            Answer::Actions(actions) => (
+                actions.iter().any(|a| a.fixes() || a.preferred),
+                actions.iter().any(|a| a.preferred),
+            ),
+            // A server that could not say has nothing to show; the line is not asked again as it is
+            _ => (false, false),
+        };
+        let answers = &mut self.intelligence_state.bulb.answers;
+        if answers.len() >= LIGHTBULB_ANSWERS {
+            answers.pop_front();
+        }
+        answers.push_back((key, any, preferred));
+    }
+
+    fn intelligence_take_signature(&mut self, done: &LspCompleted, request: &SignatureRequest) {
+        let Answer::Signature(help) = &done.answer else {
+            return;
+        };
+        let current = self.editor.active_tab().map(|t| t.id()) == Some(request.tab);
+        let shown = help.as_ref().and_then(|h| h.current()).map(|signature| {
+            let active: String = signature
+                .text
+                .chars()
+                .skip(signature.start)
+                .take(signature.length)
+                .collect();
+            let has_active = signature.length > 0 && !active.is_empty();
+            let mut docs = Vec::new();
+            if !signature.documentation.is_empty() {
+                docs.push(signature.documentation.clone());
+            }
+            if !signature.parameter_documentation.is_empty() {
+                docs.push(signature.parameter_documentation.clone());
+            }
+            EditorSignature {
+                label: signature.text.clone(),
+                documentation: (!docs.is_empty()).then(|| docs.join("\n\n")),
+                parameters: if has_active { vec![active] } else { Vec::new() },
+                active_parameter: has_active.then_some(0),
+            }
+        });
+        if !current {
+            return;
+        }
+        let (version, line) = (request.version, request.line);
+        let applied = self
+            .with_mounted_editor(|ed| {
+                // The caret is where it was asked, in the text it was asked about
+                if ed.document().version() != version || ed.caret_position().line != line {
+                    return false;
+                }
+                let open = shown.is_some();
+                ed.services_mut().set_signature_help(shown);
+                open
+            })
+            .unwrap_or(false);
+        self.intelligence_state.signature_shown = applied.then_some((request.tab, line));
+    }
+
+    // -- overlay actions and commands --------------------------------------------------------
+
+    /// Routes the actions of the rename prompt and of the code actions picker. Returns `true` when
+    /// `widget` is one of them (or was, this frame), so nothing else handles it.
+    pub(super) fn intelligence_handle_ui_action(
+        &mut self,
+        widget: WidgetId,
+        action: &Action,
+    ) -> bool {
+        if self.intelligence_state.closed.contains(&widget) {
+            return true;
+        }
+        if let Some((dialog, input)) = self
+            .intelligence_state
+            .prompt
+            .as_ref()
+            .map(|p| (p.dialog, p.input))
+            && (widget == dialog || widget == input)
+        {
+            match action {
+                Action::Submitted(text) if widget == input => {
+                    let text = text.clone();
+                    self.intelligence_submit_rename(&text);
+                }
+                Action::Submitted(label) if label == "Rename" => {
+                    let typed = self
+                        .ui
+                        .get::<TextBox>(input)
+                        .map(|b| b.text().to_owned())
+                        .unwrap_or_default();
+                    self.intelligence_submit_rename(&typed);
+                }
+                Action::Submitted(_) => self.intelligence_cancel_rename(),
+                Action::Custom(name) if name == "dialog.cancel" || name == "dialog.closed" => {
+                    self.intelligence_cancel_rename();
+                }
+                _ => {}
+            }
+            return true;
+        }
+        if self
+            .intelligence_state
+            .picker
+            .as_ref()
+            .is_some_and(|p| p.widget == widget)
+        {
+            match action {
+                Action::Submitted(id) => {
+                    let index = id
+                        .strip_prefix("act:")
+                        .and_then(|n| n.parse::<usize>().ok());
+                    self.intelligence_close_picker(true);
+                    match index {
+                        Some(index) => self.intelligence_run_action(index),
+                        None => self.tools_state.intelligence.code_actions = None,
+                    }
+                }
+                Action::Custom(name) if name == "close" || name == "dismiss" => {
+                    self.intelligence_close_picker(true);
+                    self.tools_state.intelligence.code_actions = None;
+                }
+                _ => {}
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Peek Definition (`Alt+F12`) / Peek References (`Shift+F12`): requests the target
+    /// locations from the active language server (and shows a DAP `DataTip` if stopped in the
+    /// debugger when inspecting a symbol).
+    fn intelligence_request_peek(&mut self, references: bool) {
+        if references {
+            self.tools_find_references();
+            self.set_status("Peek References: querying language server…", false);
+        } else {
+            self.tools_go_to_definition();
+            self.set_status("Peek Definition: querying language server…", false);
+        }
+    }
+
+    /// Organize Imports (`Shift+Alt+O`): requests `source.organizeImports` code actions and
+    /// opens the picker / applies the fix when returned.
+    fn intelligence_organize_imports(&mut self) {
+        self.intelligence_request_code_actions();
+        self.set_status(
+            "Organize Imports: requesting source.organizeImports…",
+            false,
+        );
+    }
+
+    /// The commands this module answers for: `lsp.hover`, `lsp.code_actions`, `editor.peek_definition`,
+    /// `editor.peek_references`, and `code_server.organize_imports`.
+    pub(super) fn intelligence_handle_command(&mut self, cmd_id: &str) -> bool {
+        match Tools::normalize_command_id(cmd_id) {
+            "lsp.hover" => {
+                self.intelligence_request_hover();
+                true
+            }
+            "lsp.code_actions" => {
+                self.intelligence_request_code_actions();
+                true
+            }
+            "hidl.fix_all_performance" => {
+                self.intelligence_fix_all_performance();
+                true
+            }
+            "lsp.semantic_tokens" => {
+                self.intelligence_state.semantic_refresh = true;
+                true
+            }
+            "editor.peek_definition" | "lsp.peek_definition" => {
+                self.intelligence_request_peek(false);
+                true
+            }
+            "editor.peek_references" | "lsp.peek_references" => {
+                self.intelligence_request_peek(true);
+                true
+            }
+            "code_server.organize_imports" | "lsp.organize_imports" => {
+                self.intelligence_organize_imports();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Lists the server's items as the editor's list, with the ranges and the edits that come with them.
+/// Done in one go so the list is the one for this document version and caret.
+fn feed_completions(
+    ed: &mut CodeEditor,
+    items: &[Completion],
+    encoding: PositionEncodingKind,
+    caret: TextPosition,
+) -> bool {
+    let rows: Vec<EditorCompletion> = items
+        .iter()
+        .map(|item| EditorCompletion {
+            label: item.text.clone(),
+            detail: (!item.detail.is_empty()).then(|| item.detail.clone()),
+            documentation: (!item.documentation.is_empty()).then(|| item.documentation.clone()),
+            insert_text: item.insert_text.clone(),
+            kind: (!item.kind.is_empty()).then(|| item.kind.to_owned()),
+        })
+        .collect();
+    let (ranges, extras) = {
+        let doc = ed.document();
+        let ranges: Vec<Option<TextRange>> = items
+            .iter()
+            .map(|item| {
+                let start = lsp_position_to_text_position(doc, item.replacement_start?, encoding);
+                let end = item
+                    .replacement_end
+                    .map_or(caret, |p| lsp_position_to_text_position(doc, p, encoding));
+                // A range the caret is not in is not what the user is completing
+                let fits = start.line == caret.line
+                    && end.line == caret.line
+                    && start.column <= caret.column
+                    && caret.column <= end.column;
+                fits.then(|| TextRange::new(start, end))
+            })
+            .collect();
+        let extras: Vec<Vec<horizon_tooling::TextEdit>> =
+            items.iter().map(|i| i.additional_edits.clone()).collect();
+        (ranges, extras)
+    };
+    // One range for every item (the usual answer) lets the editor keep the list up and narrow it
+    // as the word is typed, without closing and opening it in between.
+    let uniform = ranges
+        .first()
+        .copied()
+        .filter(|first| ranges.iter().all(|r| *r == *first));
+    if let Some(replace) = uniform {
+        let any_extra = extras.iter().any(|e| !e.is_empty());
+        ed.update_completions(rows, replace, if any_extra { extras } else { Vec::new() });
+        return !ed.services().completions().is_empty();
+    }
+    let token = ed.begin_completion_request();
+    if !ed.complete_request(token, rows) {
+        return false;
+    }
+    let services = ed.services_mut();
+    services.set_completion_replace_ranges(ranges);
+    services.set_completion_additional_lsp_edits(extras);
+    true
+}
+
+impl super::HexApp {
+    // -- the pointer -------------------------------------------------------------------------
+
+    /// Tells the module where the pointer is, in the coordinates the editor is hit-tested in. Called
+    /// once a frame by `tools_poll`, before `intelligence_poll`.
+    pub(super) fn intelligence_note_pointer(&mut self, mouse: Vec2) {
+        self.intelligence_state.pointer = mouse;
+    }
+
+    /// Follows the pointer's word and updates its hover when the debugger or LSP answers.
+    fn intelligence_sync_dwell(&mut self, snap: &Snap, now: u64) {
+        let mouse = self.intelligence_state.pointer;
+        let moved = (mouse - self.intelligence_state.dwell.at).length() > DWELL_SLOP;
+        let target = self.intelligence_state.dwell.target.as_ref();
+        if let Some(target) = target {
+            let range = target.range;
+            let here = target.tab == snap.tab && target.version == snap.version;
+            let still_over = !moved
+                || self
+                    .with_mounted_editor(|ed| {
+                        ed.text_position_over(mouse)
+                            .and_then(|pos| ed.word_range_at(pos))
+                            == Some(range)
+                    })
+                    .unwrap_or(false);
+            if here && still_over {
+                self.intelligence_render_dwell(snap);
+                return;
+            }
+            self.with_mounted_editor(|ed| {
+                if ed.hover_anchor().is_some() {
+                    ed.clear_hover();
+                }
+            });
+            self.intelligence_state.dwell = Dwell {
+                at: mouse,
+                since: now,
+                ..Dwell::default()
+            };
+            return;
+        }
+
+        let d = &mut self.intelligence_state.dwell;
+        if moved || d.since == 0 {
+            d.at = mouse;
+            d.since = now;
+            d.asked = false;
+            return;
+        }
+        if d.asked
+            || now.saturating_sub(d.since) < DWELL_MS
+            || snap.list_open
+            || snap.signature_open
+            || snap.hover_open
+        {
+            return;
+        }
+        d.asked = true;
+        let over = self
+            .with_mounted_editor(|ed| {
+                let pos = ed.text_position_over(mouse)?;
+                let range = ed.word_range_at(pos)?;
+                let line = ed.document().line_at(pos.line);
+                let word = line.get(range.start.column..range.end.column)?;
+                if word.is_empty() || !word.chars().all(is_identifier) {
+                    return None;
+                }
+                let encoding = line.get(..pos.column)?;
+                Some((pos, range, word.to_owned(), encoding.to_owned()))
+            })
+            .flatten();
+        let Some((pos, range, word, prefix)) = over else {
+            return;
+        };
+        self.intelligence_state.dwell.target = Some(DwellTarget {
+            tab: snap.tab,
+            version: snap.version,
+            range,
+            word,
+            declaration: String::new(),
+            shown: false,
+        });
+        if self.intelligence_server_ready(&snap.path) {
+            let encoding = self.tools.lsp.position_encoding_of(&snap.path);
+            self.intelligence_state.dwell.pending =
+                self.tools
+                    .request_hover(&snap.path, pos.line as u32, lsp_len(&prefix, encoding));
+        }
+        self.intelligence_render_dwell(snap);
+    }
+
+    fn intelligence_render_dwell(&mut self, snap: &Snap) {
+        let Some(target) = self.intelligence_state.dwell.target.as_ref() else {
+            return;
+        };
+        let span = (
+            target.range.start.line,
+            target.range.start.column,
+            target.range.end.column,
+        );
+        let contents =
+            self.intelligence_hover_contents(&snap.path, span, &target.word, &target.declaration);
+        let (range, shown) = (target.range, target.shown);
+        let visible = self
+            .with_mounted_editor(|ed| {
+                if shown && ed.services().hover().is_none() {
+                    return None; // The user dismissed the hover.
+                }
+                if contents.is_empty() {
+                    if shown && ed.hover_anchor().is_some() {
+                        ed.clear_hover();
+                    }
+                    return Some(false);
+                }
+                if ed.services().hover().is_some() && (!shown || ed.hover_anchor().is_none()) {
+                    return Some(false);
+                }
+                if ed
+                    .services()
+                    .hover()
+                    .is_none_or(|hover| hover.contents != contents)
+                {
+                    ed.set_hover_at(
+                        HoverInfo {
+                            range: Some(range),
+                            contents,
+                        },
+                        range.start,
+                    );
+                }
+                Some(true)
+            })
+            .flatten();
+        if let Some(visible) = visible {
+            if let Some(target) = self.intelligence_state.dwell.target.as_mut() {
+                target.shown = visible;
+            }
+        } else {
+            self.intelligence_state.dwell.target = None;
+            self.intelligence_state.dwell.pending = None;
+        }
+    }
+
+    // -- the extended answers ------------------------------------------------------------------
+
+    /// Keeps the editor's decorations (inline values, inlay hints, lenses, semantic highlighting) for
+    /// the active tab, asks for them again when the text has rested, and applies what the answers of
+    /// `ExtrasState` say once they are for the text that is there.
+    fn intelligence_sync_extras(&mut self, snap: &Snap, now: u64) {
+        if self.intelligence_state.extras.tab != Some(snap.tab) {
+            self.intelligence_state.extras = ExtrasTrack {
+                tab: Some(snap.tab),
+                ..ExtrasTrack::default()
+            };
+            self.tools_state.extras.lenses = None;
+            self.with_mounted_editor(|ed| {
+                ed.services_mut().set_inlays(Vec::new());
+                ed.services_mut().set_semantic_tokens(Vec::new());
+                ed.set_lenses(Vec::new());
+                ed.set_inline_hints(Vec::new());
+            });
+        }
+
+        // asked again once the text rests
+        match self.intelligence_state.extras.rest {
+            Some((version, _)) if version == snap.version => {}
+            _ => self.intelligence_state.extras.rest = Some((snap.version, now)),
+        }
+        let rested = self
+            .intelligence_state
+            .extras
+            .rest
+            .is_some_and(|(_, at)| now.saturating_sub(at) >= EXTRAS_REST_MS);
+        let wanted = Some((snap.tab, snap.version));
+        if rested
+            && self.intelligence_state.extras.asked != wanted
+            && !snap.read_only
+            && self.intelligence_server_ready(&snap.path)
+        {
+            self.intelligence_state.extras.asked = wanted;
+            self.intelligence_ask_extras(snap);
+        }
+
+        self.intelligence_sync_semantic(snap, rested);
+        self.intelligence_apply_lens_titles();
+        self.intelligence_apply_lenses(snap);
+        self.intelligence_apply_inline_values(snap);
+        self.intelligence_take_lens_click(snap);
+    }
+
+    fn intelligence_ask_extras(&mut self, snap: &Snap) {
+        let (inlays, lenses) = {
+            let s = self.settings.borrow();
+            (s.inlay_hints, s.code_lens_references)
+        };
+        let window = self
+            .with_mounted_editor(|ed| {
+                (
+                    ed.first_visible_line(),
+                    ed.visible_line_count(),
+                    ed.document().line_count(),
+                )
+            })
+            .unwrap_or((0, 0, 0));
+        let (first, visible, lines) = window;
+        if inlays && lines > 0 {
+            let from = first.saturating_sub(100) as u32;
+            let to = (first + visible + 100).min(lines) as u32;
+            if let Some(id) = self.tools.request_inlay_hints(&snap.path, from, to) {
+                self.intelligence_state.extras.inlay_pending = Some((id, snap.tab, snap.version));
+            }
+        }
+        if lenses && let Some(id) = self.tools.request_code_lenses(&snap.path) {
+            self.intelligence_state.extras.lens_pending = Some((id, snap.tab, snap.version));
+        }
+    }
+
+    fn intelligence_take_inlays(&mut self, done: &LspCompleted, tab: TabId, version: u64) {
+        let Answer::InlayHints(hints) = &done.answer else {
+            return;
+        };
+        if self.editor.active_tab().map(|t| t.id()) != Some(tab) {
+            return;
+        }
+        let path = done.path.clone();
+        let encoding = path.as_deref().map_or(PositionEncodingKind::Utf16, |p| {
+            self.tools.lsp.position_encoding_of(p)
+        });
+        let hints = hints.clone();
+        let applied = self.with_mounted_editor(|ed| {
+            if ed.document().version() != version {
+                return false;
+            }
+            let inlays: Vec<horizon::ui::editor_services::InlayHint> = {
+                let doc = ed.document();
+                hints
+                    .iter()
+                    .filter(|h| !h.text.is_empty())
+                    .map(|h| horizon::ui::editor_services::InlayHint {
+                        position: lsp_position_to_text_position(
+                            doc,
+                            LspPosition::new(h.line, h.character),
+                            encoding,
+                        ),
+                        label: h.text.clone(),
+                        padding_left: h.pad_left,
+                        padding_right: h.pad_right,
+                    })
+                    .collect()
+            };
+            ed.services_mut().set_inlays(inlays);
+            true
+        });
+        if applied == Some(true) {
+            self.intelligence_state.extras.inlays_on = Some((tab, version));
+        }
+    }
+
+    fn intelligence_take_lenses(&mut self, done: &LspCompleted, tab: TabId, version: u64) {
+        let Answer::CodeLenses(lenses) = &done.answer else {
+            return;
+        };
+        if self.editor.active_tab().map(|t| t.id()) != Some(tab) {
+            return;
+        }
+        let current = self
+            .with_mounted_editor(|ed| ed.document().version() == version)
+            .unwrap_or(false);
+        if !current {
+            return;
+        }
+        let path = done.path.clone();
+        // a lens that says nothing yet is asked for its title, a few at a time
+        let mut resolving = Vec::new();
+        if let Some(path) = path.as_deref() {
+            for (index, lens) in lenses
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| l.title.is_empty())
+                .take(24)
+            {
+                if let Some(id) = self.tools.resolve_code_lens_item(path, lens) {
+                    resolving.push((id, index));
+                }
+            }
+        }
+        self.tools_state.extras.lenses = Some(super::tools::FileAnswer {
+            path,
+            stale: false,
+            items: lenses.clone(),
+        });
+        let track = &mut self.intelligence_state.extras;
+        track.lens_resolving = resolving;
+        track.lenses_dirty = true;
+        track.lenses_on = Some((tab, version));
+    }
+
+    /// Takes the titles `codeLens/resolve` answered into the kept lenses.
+    fn intelligence_apply_lens_titles(&mut self) {
+        if self.intelligence_state.extras.lens_resolving.is_empty() {
+            return;
+        }
+        let resolving = std::mem::take(&mut self.intelligence_state.extras.lens_resolving);
+        let mut waiting = Vec::new();
+        let mut changed = false;
+        for (id, index) in resolving {
+            match self.tools_state.extras.take_lens_title(id) {
+                Some(title) => {
+                    if let (Some(title), Some(answer)) =
+                        (title, self.tools_state.extras.lenses.as_mut())
+                        && let Some(lens) = answer.items.get_mut(index)
+                    {
+                        lens.title = title;
+                        changed = true;
+                    }
+                }
+                None => waiting.push((id, index)),
+            }
+        }
+        let track = &mut self.intelligence_state.extras;
+        track.lens_resolving = waiting;
+        track.lenses_dirty |= changed;
+    }
+
+    fn intelligence_apply_lenses(&mut self, snap: &Snap) {
+        if !self.intelligence_state.extras.lenses_dirty {
+            return;
+        }
+        self.intelligence_state.extras.lenses_dirty = false;
+        let Some(answer) = self.tools_state.extras.lenses.as_ref() else {
+            return;
+        };
+        if answer.path.as_deref() != Some(snap.path.as_path()) {
+            return;
+        }
+        let encoding = self.tools.lsp.position_encoding_of(&snap.path);
+        let items: Vec<(u32, u32, String)> = answer
+            .items
+            .iter()
+            .filter(|l| !l.title.is_empty())
+            .map(|l| (l.line, l.character, l.title.clone()))
+            .collect();
+        self.with_mounted_editor(|ed| {
+            let lenses: Vec<horizon::ui::editor::CodeLensItem> = {
+                let doc = ed.document();
+                items
+                    .iter()
+                    .map(|(line, character, title)| {
+                        let at = lsp_position_to_text_position(
+                            doc,
+                            LspPosition::new(*line, *character),
+                            encoding,
+                        );
+                        horizon::ui::editor::CodeLensItem {
+                            line: at.line,
+                            title: title.clone(),
+                            above: true,
+                            command: "lsp.find_references".to_owned(),
+                        }
+                    })
+                    .collect()
+            };
+            ed.set_lenses(lenses);
+        });
+    }
+
+    /// A press on a lens runs its command at the lens's line (references of the declaration).
+    fn intelligence_take_lens_click(&mut self, snap: &Snap) {
+        let Some(lens) = self
+            .with_mounted_editor(|ed| ed.take_clicked_lens())
+            .flatten()
+        else {
+            return;
+        };
+        let (column, path) = {
+            let line = self
+                .with_mounted_editor(|ed| ed.document().line_at(lens.line).to_owned())
+                .unwrap_or_default();
+            (line.len() - line.trim_start().len(), snap.path.clone())
+        };
+        self.queue.push(crate::bridge::AppAction::OpenFileAt {
+            path,
+            line: lens.line,
+            column,
+        });
+        if !lens.command.is_empty() {
+            self.queue
+                .push(crate::bridge::AppAction::RunCommand(lens.command));
+        }
+    }
+
+    fn intelligence_sync_semantic(&mut self, snap: &Snap, rested: bool) {
+        let enabled = self.settings.borrow().semantic_highlighting;
+        let refresh = std::mem::take(&mut self.intelligence_state.semantic_refresh);
+        let ready = enabled
+            && self
+                .tools
+                .lsp
+                .server_offers(&snap.path, "semanticTokensProvider");
+        if (!ready || self.intelligence_state.extras.semantic_on != Some(snap.version))
+            && self.intelligence_state.extras.semantic_on.take().is_some()
+        {
+            self.with_mounted_editor(|ed| ed.services_mut().set_semantic_tokens(Vec::new()));
+        }
+
+        self.intelligence_take_standard_semantic(snap, ready);
+        self.intelligence_take_hidl_semantic(snap, ready);
+        if !ready {
+            self.intelligence_state.extras.semantic_for = None;
+            self.intelligence_state.extras.hidl_semantic_pending = None;
+            return;
+        }
+
+        let first = self.intelligence_state.extras.semantic_for.is_none();
+        if !refresh
+            && (self.intelligence_state.extras.semantic_for == Some(snap.version)
+                || (!first && !rested))
+        {
+            return;
+        }
+
+        if !self.intelligence_server_ready(&snap.path) {
+            return;
+        }
+        if self
+            .tools
+            .lsp
+            .server_name_of_document(&snap.path)
+            .as_deref()
+            == Some(crate::tools::HIDL_SERVER_NAME)
+        {
+            // The generic decoder filters out HIDL-specific token kinds and modifiers.
+            // Use the existing raw request route to preserve the full response.
+            let params = serde_json::json!({
+                "textDocument": { "uri": horizon_tooling::file_uri(&snap.path.to_string_lossy()) },
+                "includeLegend": true,
+            });
+            let id = self
+                .tools
+                .extension_request(
+                    &ExtensionRoute::Document(snap.path.clone()),
+                    "textDocument/semanticTokens/full",
+                    params,
+                )
+                .into_iter()
+                .find_map(Result::ok);
+            if let Some(id) = id {
+                self.intelligence_state.extras.hidl_semantic_pending = Some((id, snap.version));
+                self.intelligence_state.extras.semantic_for = Some(snap.version);
+            }
+        } else if self.intelligence_state.standard_semantic_pending.is_none()
+            && self
+                .tools
+                .request_semantic_tokens(&snap.path, snap.lines)
+                .is_some()
+        {
+            self.tools_state.extras.semantic = None;
+            self.tools_state.extras.semantic_wants_full = false;
+            self.intelligence_state.standard_semantic_pending =
+                Some((snap.path.clone(), snap.tab, snap.version));
+            self.intelligence_state.extras.semantic_for = Some(snap.version);
+        }
+    }
+
+    fn intelligence_take_standard_semantic(&mut self, snap: &Snap, ready: bool) {
+        let Some((path, tab, version)) = self.intelligence_state.standard_semantic_pending.as_ref()
+        else {
+            return;
+        };
+        let current = ready && *tab == snap.tab && *version == snap.version && *path == snap.path;
+        let answer = self.tools_state.extras.semantic.take();
+        // A failed request completes the current attempt just like an empty answer.
+        let failed = std::mem::take(&mut self.tools_state.extras.semantic_wants_full);
+        if answer.is_none() && !failed && self.tools.lsp.document_server_key(path).is_some() {
+            return;
+        }
+        self.intelligence_state.standard_semantic_pending = None;
+        if !current {
+            return;
+        }
+        if let Some((path, spans)) = answer
+            && path == snap.path
+        {
+            self.intelligence_apply_semantic(
+                snap,
+                spans.into_iter().map(|span| {
+                    (
+                        span.line,
+                        span.start,
+                        span.length,
+                        standard_semantic_kind(span.kind, span.modifiers),
+                    )
+                }),
+            );
+        }
+    }
+
+    fn intelligence_take_hidl_semantic(&mut self, snap: &Snap, ready: bool) {
+        let events = &mut self.tools_state.intelligence.extension_events;
+        let pending = self.intelligence_state.extras.hidl_semantic_pending;
+        let mut answer = None;
+        events.retain_mut(|event| {
+            if let ExtensionEvent::Custom {
+                id,
+                method,
+                path,
+                stale,
+                value,
+                ..
+            } = event
+                && method == "textDocument/semanticTokens/full"
+            {
+                if let Some((request, version)) = pending
+                    && *id == request
+                    && path.as_ref() == Some(&snap.path)
+                {
+                    self.intelligence_state.extras.hidl_semantic_pending = None;
+                    if ready && !*stale && version == snap.version {
+                        answer = value.as_mut().ok().map(std::mem::take);
+                    }
+                }
+                false
+            } else {
+                true
+            }
+        });
+        if let Some(answer) = answer
+            && let Some(spans) = hidl_semantic_spans(&answer)
+        {
+            self.intelligence_apply_semantic(snap, spans);
+        }
+    }
+
+    fn intelligence_apply_semantic(
+        &mut self,
+        snap: &Snap,
+        spans: impl IntoIterator<Item = (u32, u32, u32, SemanticTokenKind)>,
+    ) {
+        let encoding = self.tools.lsp.position_encoding_of(&snap.path);
+        let applied = self.with_mounted_editor(|ed| {
+            let doc = ed.document();
+            if doc.version() != snap.version {
+                return false;
+            }
+            let tokens = spans
+                .into_iter()
+                .filter_map(|(line, start, length, kind)| {
+                    if line as usize >= doc.line_count() {
+                        return None;
+                    }
+                    let end = start.checked_add(length)?;
+                    let start =
+                        lsp_position_to_text_position(doc, LspPosition::new(line, start), encoding);
+                    let end =
+                        lsp_position_to_text_position(doc, LspPosition::new(line, end), encoding);
+                    (start != end).then_some(SemanticToken {
+                        range: TextRange::new(start, end),
+                        kind,
+                    })
+                })
+                .collect();
+            ed.services_mut()
+                .set_semantic_tokens_for_version(snap.version, tokens)
+        });
+        if applied == Some(true) {
+            self.intelligence_state.extras.semantic_on = Some(snap.version);
+        }
+    }
+
+    /// The values a server wants at the end of lines while the debugger is stopped.
+    fn intelligence_apply_inline_values(&mut self, snap: &Snap) {
+        let stopped = matches!(
+            self.tools.debug.state(),
+            Some(crate::tools::debug::DapState::Stopped)
+        );
+        let mut hints: Vec<horizon::ui::editor::InlineHint> = Vec::new();
+        if stopped
+            && let Some(answer) = self.tools_state.extras.inline_values.as_ref()
+            && !answer.stale
+            && answer.path.as_deref() == Some(snap.path.as_path())
+        {
+            let variables: Vec<(String, String)> = self
+                .tools
+                .debug
+                .scopes()
+                .iter()
+                .flat_map(|scope| self.tools.debug.cached_variables(scope.reference))
+                .map(|v| (v.name.clone(), v.value.clone()))
+                .collect();
+            let encoding = self.tools.lsp.position_encoding_of(&snap.path);
+            let items = answer.items.clone();
+            hints = self
+                .with_mounted_editor(|ed| inline_hints_of(ed, &items, &variables, encoding))
+                .unwrap_or_default();
+        }
+        let same = self
+            .with_mounted_editor(|ed| {
+                let now = ed.inline_hints();
+                now.len() == hints.len()
+                    && now
+                        .iter()
+                        .zip(&hints)
+                        .all(|(a, b)| a.line == b.line && a.text == b.text.replace('\n', " "))
+            })
+            .unwrap_or(true);
+        if !same {
+            self.with_mounted_editor(|ed| ed.set_inline_hints(hints));
+        }
+    }
+}
+
+/// `name = value` pills for the lines a server gave inline values for.
+fn inline_hints_of(
+    ed: &CodeEditor,
+    items: &[horizon_tooling::InlineValue],
+    variables: &[(String, String)],
+    encoding: PositionEncodingKind,
+) -> Vec<horizon::ui::editor::InlineHint> {
+    use horizon_tooling::InlineValue;
+    let doc = ed.document();
+    let mut out: Vec<horizon::ui::editor::InlineHint> = Vec::new();
+    for item in items.iter().take(64) {
+        let range = item.range();
+        let start = lsp_position_to_text_position(doc, range.start, encoding);
+        if start.line >= doc.line_count() {
+            continue;
+        }
+        let text = match item {
+            InlineValue::Text(v) => v.text.clone(),
+            other => {
+                let name = other.expression().map(str::to_owned).unwrap_or_else(|| {
+                    let end = lsp_position_to_text_position(doc, range.end, encoding);
+                    doc.line_at(start.line)
+                        .get(start.column..end.column.max(start.column))
+                        .unwrap_or("")
+                        .to_owned()
+                });
+                match variables.iter().find(|(n, _)| *n == name) {
+                    Some((n, value)) => format!("{n} = {value}"),
+                    None => continue,
+                }
+            }
+        };
+        if text.is_empty() || out.iter().any(|h| h.line == start.line && h.text == text) {
+            continue;
+        }
+        out.push(horizon::ui::editor::InlineHint {
+            line: start.line,
+            text,
+        });
+    }
+    out
+}
+
+fn standard_semantic_kind(kind: SemanticKind, modifiers: SemanticModifiers) -> SemanticTokenKind {
+    use SemanticKind as S;
+    use SemanticTokenKind as K;
+    match kind {
+        S::Namespace => K::Namespace,
+        S::Class
+        | S::Record
+        | S::Struct
+        | S::Interface
+        | S::Enum
+        | S::Delegate
+        | S::TypeParameter => K::Type,
+        S::Method | S::ExtensionMethod => K::Function,
+        S::Property | S::Field | S::EnumMember | S::NamedConstant => K::Property,
+        S::Event => K::Event,
+        S::Local if modifiers.contains(SemanticModifiers::READONLY) => K::ReadonlyVariable,
+        S::Local | S::Label => K::Variable,
+        S::Parameter => K::Parameter,
+    }
+}
+
+fn hidl_semantic_spans(
+    answer: &serde_json::Value,
+) -> Option<impl Iterator<Item = (u32, u32, u32, SemanticTokenKind)> + '_> {
+    let legend = answer.get("legend")?;
+    let types = legend.get("tokenTypes")?.as_array()?;
+    let modifiers = legend.get("tokenModifiers")?.as_array()?;
+    let tokens = horizon_tooling::lsp_semantic::parse_tokens(answer)?;
+    let (mut line, mut start) = (0u32, 0u32);
+    Some((0..tokens.data.len() / 5).filter_map(move |i| {
+        let token = &tokens.data[i * 5..][..5];
+        line = line.saturating_add(token[0]);
+        start = if token[0] == 0 {
+            start.saturating_add(token[1])
+        } else {
+            token[1]
+        };
+        let kind = types.get(token[3] as usize)?.as_str()?;
+        let has = |name: &str| {
+            modifiers
+                .iter()
+                .take(32)
+                .enumerate()
+                .any(|(bit, modifier)| {
+                    modifier.as_str() == Some(name) && token[4] & (1 << bit) != 0
+                })
+        };
+        let kind = hidl_semantic_kind(kind, has)?;
+        Some((line, start, token[2], kind))
+    }))
+}
+
+fn hidl_semantic_kind(kind: &str, has: impl Fn(&str) -> bool) -> Option<SemanticTokenKind> {
+    use SemanticTokenKind as K;
+    Some(match kind {
+        _ if has("worldScope") => K::WorldScope,
+        "entity" => K::Entity,
+        "component" => K::Component,
+        "prefab" => K::Prefab,
+        "event" => K::Event,
+        "asset" => K::Asset,
+        "unit" => K::Unit,
+        "function" | "method" if has("effect") => K::EffectCall,
+        "function" | "method" => K::Function,
+        "type" | "class" | "struct" | "enum" | "interface" | "typeParameter" => K::Type,
+        "property" | "field" if has("exported") => K::ExportedProperty,
+        "property" | "field" | "enumMember" => K::Property,
+        "parameter" => K::Parameter,
+        "variable" if has("readonly") => K::ReadonlyVariable,
+        "variable" => K::Variable,
+        "namespace" => K::Namespace,
+        "keyword" => K::Keyword,
+        "string" => K::String,
+        "number" => K::Number,
+        "operator" => K::Operator,
+        "comment" => K::Comment,
+        "decorator" | "macro" => K::Macro,
+        _ => return None,
+    })
+}
+
+fn is_identifier(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The 0-based UTF-8 byte start of the identifier before `column`.
+fn word_start_of(line: &str, column: usize) -> usize {
+    let mut clamped = column.min(line.len());
+    while clamped > 0 && !line.is_char_boundary(clamped) {
+        clamped -= 1;
+    }
+    line[..clamped]
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !is_identifier(*c))
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0)
+}
+
+/// The identifier the column is in or at the end of, empty when there is none.
+fn word_around(line: &str, column: usize) -> String {
+    let mut column = column.min(line.len());
+    while column > 0 && !line.is_char_boundary(column) {
+        column -= 1;
+    }
+    let before: Vec<char> = line[..column]
+        .chars()
+        .rev()
+        .take_while(|c| is_identifier(*c))
+        .collect();
+    let after = line[column..].chars().take_while(|c| is_identifier(*c));
+    before.into_iter().rev().chain(after).collect()
+}
+
+/// The one character that was typed to take the caret from `before` to `now`, `None` when the
+/// caret got there any other way (a paste, a completion, a deletion, a click).
+fn typed_char(line: &str, before: TextPosition, now: TextPosition) -> Option<char> {
+    if before.line != now.line || now.column <= before.column {
+        return None;
+    }
+    let ch = line.get(..now.column)?.chars().next_back()?;
+    (now.column - before.column == ch.len_utf8()).then_some(ch)
+}
+
+/// The length of a line in the units the server counts columns in.
+fn lsp_len(line: &str, encoding: PositionEncodingKind) -> u32 {
+    match encoding {
+        PositionEncodingKind::Utf8 => line.len() as u32,
+        PositionEncodingKind::Utf16 => line.encode_utf16().count() as u32,
+        PositionEncodingKind::Utf32 => line.chars().count() as u32,
+    }
+}
+
+/// What a hover says as the popup shows it: tabs as spaces, nothing a font cannot draw, the code
+/// fences of the markdown gone, a run of blank lines one blank line (C# `Printable`).
+fn printable(text: &str) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut blank = true;
+    for raw in text.lines() {
+        if raw.trim_start().starts_with("```") {
+            continue;
+        }
+        let cleaned: String = raw
+            .trim_end()
+            .replace('\t', "    ")
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect();
+        if cleaned.trim().is_empty() {
+            if !blank {
+                lines.push(String::new());
+            }
+            blank = true;
+        } else {
+            lines.push(cleaned);
+            blank = false;
+        }
+    }
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines.join("\n")
+}

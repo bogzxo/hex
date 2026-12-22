@@ -1,0 +1,2738 @@
+//! Multi-tab document editor controller built directly on Horizon's `CodeEditor`
+//! and `TextDocument`.
+//!
+//! Covers open/save/save-as/revert, dirty tab tracking, Unicode encoding/BOM
+//! handling, uniform and mixed line-ending preservation, undo/redo, selection and
+//! editing commands, language mode overrides/associations, external disk-change
+//! handling, and diagnostics hooks with `tools`.
+
+mod breadcrumbs;
+mod diagnostics;
+mod diff;
+mod file_io;
+mod nav;
+mod split;
+mod watch;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use horizon_syntax::{CodeLanguage, PLAIN_TEXT};
+use horizon_text::{FindOptions, LineEnding, TextDocument, TextEdit, TextPosition};
+use horizon_tooling::Diagnostic;
+use horizon_ui::editor::{CodeEditor, WhitespaceMode};
+use web_time::Instant;
+
+use crate::bridge::{
+    ActionQueue, AppAction, DiagnosticItem, DocumentLocation, Severity, StatusInfo,
+};
+
+pub use self::breadcrumbs::{
+    Crumb, CrumbKind, CrumbTarget, OutlineCrumb, breadcrumbs, folder_names, outline_chain,
+};
+pub use self::diagnostics::{count_diagnostics, diagnostics_for_path, to_lsp_diagnostic};
+pub use self::diff::{
+    ChangeStep, DiffKind, DiffMode, DiffRowKind, DiffViewAction, SideBySideDiff, SideBySideRow,
+};
+pub use self::file_io::{
+    EditorError, FileStamp, LoadedFile, NUL_DISPLAY_CHAR, TextEncoding, decode_bytes,
+    detect_encoding, detect_line_ending, encode_text, has_mixed_line_endings, line_ending_label,
+    normalize_to_lf, paths_equal, read_document_file, with_line_endings, write_atomic,
+};
+pub use self::nav::{NavLocation, NavigationHistory};
+pub use self::split::{SPLIT_GAP, SplitDrag, SplitHandle};
+pub use self::watch::{ExternalChangeKind, ExternalChangeState};
+
+const EXTERNAL_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const MIN_ZOOM: f32 = 0.5;
+const MAX_ZOOM: f32 = 3.0;
+const ZOOM_STEP: f32 = 0.1;
+const MAX_CLOSED_HISTORY: usize = 32;
+/// How far (in lines) the caret has to go in one frame to count as a jump worth a place.
+const PLACE_JUMP_LINES: usize = 12;
+
+/// Stable identifier for an open editor tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TabId(pub u64);
+
+/// Result of [`Editor::open_checked`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenOutcome {
+    Opened(TabId),
+    AlreadyOpen(TabId),
+    /// Matches C# `DawnScene.Documents.cs`: prompt before opening files with NUL bytes.
+    BinaryPrompt {
+        path: PathBuf,
+        encoding: TextEncoding,
+    },
+}
+
+/// Result of saving a tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveOutcome {
+    Saved(PathBuf),
+    Unchanged(PathBuf),
+    NeedsPath,
+    ReadOnly,
+    ExternalConflict(PathBuf),
+}
+
+/// Result of closing a tab with dirty-state checking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseOutcome {
+    Closed(TabId),
+    NeedsConfirmation(TabId),
+    NotFound,
+}
+
+/// User choice resolving a [`PendingClosePrompt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosePromptChoice {
+    Save,
+    DontSave,
+    Cancel,
+}
+
+/// Confirmation state for closing one or more dirty tabs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingClosePrompt {
+    pub tab_ids: Vec<TabId>,
+    pub names: Vec<String>,
+    pub closing_all: bool,
+}
+
+/// Lightweight read-only view of a tab for rendering the tab bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabSummary {
+    pub id: TabId,
+    pub index: usize,
+    pub name: String,
+    pub path: Option<PathBuf>,
+    pub dirty: bool,
+    pub pinned: bool,
+    pub read_only: bool,
+    pub external_change: Option<ExternalChangeKind>,
+    pub language_label: String,
+    pub encoding_label: &'static str,
+    pub line_ending_label: &'static str,
+}
+
+/// What a save does to a file's text first (`trim_whitespace`, `final_newline` in the settings). Both
+/// are applied as one undoable step and only by saves the user asked for, never by the autosave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SaveTransforms {
+    /// Strip spaces and tabs from the ends of lines.
+    pub trim_whitespace: bool,
+    /// End a non-empty file with a newline.
+    pub final_newline: bool,
+}
+
+impl Default for SaveTransforms {
+    /// The settings' own defaults: trim on, final newline off.
+    fn default() -> Self {
+        Self {
+            trim_whitespace: true,
+            final_newline: false,
+        }
+    }
+}
+
+impl SaveTransforms {
+    /// The edits that tidy `document`, none when it is already tidy. Port of `Tidied` in
+    /// `DawnScene.Conveniences.cs`: lines are `'\n'`-separated and only `' '` and `'\t'` are trimmed.
+    pub fn edits_for(self, document: &TextDocument) -> Vec<TextEdit> {
+        let mut edits = Vec::new();
+        if !self.trim_whitespace && !self.final_newline {
+            return edits;
+        }
+        let count = document.line_count();
+        for line in 0..count {
+            let text = document.line_at(line);
+            let kept = if self.trim_whitespace {
+                text.trim_end_matches([' ', '\t']).len()
+            } else {
+                text.len()
+            };
+            let last = line + 1 == count;
+            // The last line has text left only when the file doesn't already end in a newline.
+            let needs_newline = self.final_newline && last && kept > 0;
+            if kept == text.len() && !needs_newline {
+                continue;
+            }
+            edits.push(TextEdit {
+                start: TextPosition::new(line, kept),
+                end: TextPosition::new(line, text.len()),
+                text: if needs_newline {
+                    "\n".to_owned()
+                } else {
+                    String::new()
+                },
+            });
+        }
+        edits
+    }
+}
+
+/// View configuration pushed from `settings` into open and newly created tabs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EditorViewConfig {
+    pub base_font_px: f32,
+    pub tab_size: usize,
+    pub word_wrap: bool,
+    pub minimap: bool,
+    pub whitespace: WhitespaceMode,
+    pub ligatures: bool,
+    pub rulers: Vec<usize>,
+    pub indent_guides: bool,
+    pub bracket_scope_guides: bool,
+    pub highlight_todos: bool,
+    pub line_numbers: bool,
+    pub sticky_scroll: bool,
+}
+
+impl Default for EditorViewConfig {
+    fn default() -> Self {
+        Self {
+            base_font_px: 14.0,
+            tab_size: 4,
+            word_wrap: false,
+            minimap: true,
+            whitespace: WhitespaceMode::None,
+            ligatures: false,
+            rulers: Vec::new(),
+            indent_guides: true,
+            bracket_scope_guides: true,
+            highlight_todos: true,
+            line_numbers: true,
+            sticky_scroll: true,
+        }
+    }
+}
+
+/// One open document tab backed directly by Horizon's [`CodeEditor`].
+pub struct EditorTab {
+    id: TabId,
+    name: String,
+    path: Option<PathBuf>,
+    pinned: bool,
+    saved_text: Arc<str>,
+    /// The same copy as `saved_text` when the file has the line ends the editor works with.
+    disk_text: Option<Arc<str>>,
+    encoding: TextEncoding,
+    saved_encoding: TextEncoding,
+    line_ending: LineEnding,
+    saved_line_ending: LineEnding,
+    disk_stamp: Option<FileStamp>,
+    external_change: ExternalChangeState,
+    language_override: Option<String>,
+    contains_nul_lossy: bool,
+    diagnostics: Vec<DiagnosticItem>,
+    diff: Option<Box<SideBySideDiff>>,
+    /// A path-bound read-only stand-in for a file shown by something other than the text editor (a
+    /// picture, a custom viewer). It carries the real path and name but holds no file text, so it
+    /// is never read as UTF-8, saved, reloaded or watched, and it is never dirty.
+    placeholder: bool,
+    widget: CodeEditor,
+}
+
+impl EditorTab {
+    pub fn id(&self) -> TabId {
+        self.id
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Gives a tab with no file a name of its own (a multibuffer, a notebook) in place of `Untitled N`.
+    pub fn set_display_name(&mut self, name: impl Into<String>) {
+        self.name = name.into();
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub fn is_pinned(&self) -> bool {
+        self.pinned
+    }
+
+    pub fn set_pinned(&mut self, pinned: bool) {
+        self.pinned = pinned;
+    }
+
+    /// Whether this tab only stands for a file shown by a preview (see [`Editor::open_placeholder`]).
+    pub fn is_placeholder(&self) -> bool {
+        self.placeholder
+    }
+
+    pub fn is_read_only(&self) -> bool {
+        if self.placeholder {
+            return true;
+        }
+        match self.diff.as_deref() {
+            Some(diff) => !diff.is_editable(),
+            None => self.widget.read_only,
+        }
+    }
+
+    pub fn set_read_only(&mut self, read_only: bool) {
+        if self.placeholder {
+            return;
+        }
+        match self.diff.as_deref_mut() {
+            // A diff tab's editability follows its kind; only the working copy can be toggled.
+            Some(diff) if diff.is_editable() => diff.right_editor_mut().read_only = read_only,
+            Some(_) => {}
+            None => self.widget.read_only = read_only,
+        }
+    }
+
+    pub fn encoding(&self) -> TextEncoding {
+        self.encoding
+    }
+
+    pub fn saved_encoding(&self) -> TextEncoding {
+        self.saved_encoding
+    }
+
+    pub fn line_ending(&self) -> LineEnding {
+        self.line_ending
+    }
+
+    pub fn saved_line_ending(&self) -> LineEnding {
+        self.saved_line_ending
+    }
+
+    pub fn contains_nul_lossy(&self) -> bool {
+        self.contains_nul_lossy
+    }
+
+    pub fn external_change(&self) -> &ExternalChangeState {
+        &self.external_change
+    }
+
+    pub fn language_override(&self) -> Option<&str> {
+        self.language_override.as_deref()
+    }
+
+    fn set_texts(&mut self, saved: &str, disk: &str) {
+        let (saved, disk) = shared_texts(saved, disk);
+        self.saved_text = saved;
+        self.disk_text = Some(disk);
+    }
+
+    pub fn saved_text(&self) -> &str {
+        &self.saved_text
+    }
+
+    pub fn disk_text(&self) -> Option<&str> {
+        self.disk_text.as_deref()
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        if self.placeholder {
+            return false;
+        }
+        if let Some(diff) = &self.diff {
+            return diff.is_right_dirty();
+        }
+        self.is_dirty_in(&self.widget)
+    }
+
+    /// Whether the text in `widget`, the one of this tab wherever it is now, has unsaved changes.
+    /// For a tab that is neither a diff nor a placeholder.
+    pub(crate) fn is_dirty_in(&self, widget: &CodeEditor) -> bool {
+        !widget.document().text_equals(&self.saved_text)
+            || self.encoding != self.saved_encoding
+            || self.line_ending != self.saved_line_ending
+    }
+
+    pub fn is_diff(&self) -> bool {
+        self.diff.is_some()
+    }
+
+    pub fn diff(&self) -> Option<&SideBySideDiff> {
+        self.diff.as_deref()
+    }
+
+    pub fn diff_mut(&mut self) -> Option<&mut SideBySideDiff> {
+        self.diff.as_deref_mut()
+    }
+
+    pub fn diff_kind(&self) -> Option<DiffKind> {
+        self.diff.as_deref().map(|d| d.kind)
+    }
+
+    pub fn can_split(&self) -> bool {
+        self.diff.is_none() && !self.placeholder
+    }
+
+    pub fn caret(&self) -> TextPosition {
+        match self.diff.as_deref() {
+            Some(diff) => diff.focused_caret(),
+            None => self.widget.caret_position(),
+        }
+    }
+
+    /// 1-based `(line, column)` for status-bar display.
+    pub fn line_col_1based(&self) -> (usize, usize) {
+        let pos = self.caret();
+        (pos.line + 1, pos.column + 1)
+    }
+
+    pub fn language_id(&self) -> String {
+        if let Some(id) = &self.language_override {
+            return id.clone();
+        }
+        let first_line = self.widget.document().lines().first().map(String::as_str);
+        if let Some(path) = &self.path {
+            let path_str = path.to_string_lossy();
+            if let Some(lang) = self
+                .widget
+                .registry()
+                .language_for_file(&path_str, first_line)
+            {
+                return lang.id;
+            }
+        }
+        PLAIN_TEXT.to_owned()
+    }
+
+    pub fn language_label(&self) -> String {
+        let id = self.language_id();
+        if id.eq_ignore_ascii_case(PLAIN_TEXT) {
+            return "Plain Text".to_owned();
+        }
+        self.widget
+            .registry()
+            .language_for_id(&id)
+            .map(|l| l.name)
+            .unwrap_or(id)
+    }
+
+    pub fn diagnostics(&self) -> &[DiagnosticItem] {
+        &self.diagnostics
+    }
+
+    pub fn diagnostic_counts(&self) -> (usize, usize) {
+        count_diagnostics(&self.diagnostics)
+    }
+
+    /// The editor holding this tab's text. A diff tab answers with its working-copy pane, so
+    /// commands, status and symbol lookups see the real source rather than the empty stand-in.
+    pub fn editor(&self) -> &CodeEditor {
+        match self.diff.as_deref() {
+            Some(diff) => diff.right_editor(),
+            None => &self.widget,
+        }
+    }
+
+    pub fn editor_mut(&mut self) -> &mut CodeEditor {
+        match self.diff.as_deref_mut() {
+            Some(diff) => diff.right_editor_mut(),
+            None => &mut self.widget,
+        }
+    }
+
+    pub fn document(&self) -> &TextDocument {
+        self.editor().document()
+    }
+
+    pub fn document_mut(&mut self) -> &mut TextDocument {
+        self.editor_mut().document_mut()
+    }
+
+    pub fn summary(&self, index: usize) -> TabSummary {
+        TabSummary {
+            id: self.id,
+            index,
+            name: self.name.clone(),
+            path: self.path.clone(),
+            dirty: self.is_dirty(),
+            pinned: self.pinned,
+            read_only: self.is_read_only(),
+            external_change: self.external_change.kind(),
+            language_label: self.language_label(),
+            encoding_label: self.encoding.label(),
+            line_ending_label: line_ending_label(self.line_ending),
+        }
+    }
+
+    pub fn status_info(&self, errors: usize, warnings: usize) -> StatusInfo {
+        let (line, column) = self.line_col_1based();
+        StatusInfo {
+            branch: None,
+            file_label: self.name.clone(),
+            language: self.language_label(),
+            line,
+            column,
+            encoding: format!(
+                "{} {}",
+                self.encoding.label(),
+                line_ending_label(self.line_ending)
+            ),
+            errors,
+            warnings,
+            message: String::new(),
+            message_is_error: false,
+        }
+    }
+}
+
+/// Multi-document editor state manager for Hex IDE.
+///
+/// Cheap and side-effect-free on [`Editor::default`]: opens no files and performs
+/// no disk I/O until explicitly instructed.
+pub struct Editor {
+    tabs: Vec<EditorTab>,
+    active: Option<usize>,
+    next_id: u64,
+    next_untitled: u64,
+    config: EditorViewConfig,
+    save_transforms: SaveTransforms,
+    zoom: f32,
+    file_associations: Vec<(String, String)>,
+    language_overrides: Vec<(PathBuf, String)>,
+    diagnostics: Arc<[DiagnosticItem]>,
+    closed_history: Vec<PathBuf>,
+    /// The entries of `closed_history` that were placeholder tabs (reopened as placeholders).
+    closed_placeholders: Vec<PathBuf>,
+    nav_history: NavigationHistory,
+    place_was: Option<NavLocation>,
+    going_places: bool,
+    split_enabled: bool,
+    split_secondary: Option<TabId>,
+    split_ratio: f32,
+    split_focused_secondary: bool,
+    pending_close: Option<PendingClosePrompt>,
+    last_external_poll: Option<Instant>,
+    actions: ActionQueue,
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        Self {
+            tabs: Vec::new(),
+            active: None,
+            next_id: 1,
+            next_untitled: 1,
+            config: EditorViewConfig::default(),
+            save_transforms: SaveTransforms::default(),
+            zoom: 1.0,
+            file_associations: Vec::new(),
+            language_overrides: Vec::new(),
+            diagnostics: Vec::new().into(),
+            closed_history: Vec::new(),
+            closed_placeholders: Vec::new(),
+            nav_history: NavigationHistory::default(),
+            place_was: None,
+            going_places: false,
+            split_enabled: false,
+            split_secondary: None,
+            split_ratio: 0.5,
+            split_focused_secondary: false,
+            pending_close: None,
+            last_external_poll: None,
+            actions: ActionQueue::new(),
+        }
+    }
+}
+
+impl Editor {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    // ---------------------------------------------------------------------
+    // Tab queries & host widget access
+    // ---------------------------------------------------------------------
+
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+
+    pub fn active_index(&self) -> Option<usize> {
+        self.active
+    }
+
+    pub fn active_tab(&self) -> Option<&EditorTab> {
+        self.active.and_then(|i| self.tabs.get(i))
+    }
+
+    pub fn active_tab_mut(&mut self) -> Option<&mut EditorTab> {
+        self.active.and_then(|i| self.tabs.get_mut(i))
+    }
+
+    pub fn tab(&self, index: usize) -> Option<&EditorTab> {
+        self.tabs.get(index)
+    }
+
+    pub fn tab_mut(&mut self, index: usize) -> Option<&mut EditorTab> {
+        self.tabs.get_mut(index)
+    }
+
+    pub fn tab_by_id(&self, id: TabId) -> Option<(usize, &EditorTab)> {
+        self.tabs.iter().enumerate().find(|(_, t)| t.id == id)
+    }
+
+    pub fn tab_by_id_mut(&mut self, id: TabId) -> Option<&mut EditorTab> {
+        self.tabs.iter_mut().find(|t| t.id == id)
+    }
+
+    pub fn tabs(&self) -> &[EditorTab] {
+        &self.tabs
+    }
+
+    pub fn tab_summaries(&self) -> Vec<TabSummary> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(i, tab)| tab.summary(i))
+            .collect()
+    }
+
+    pub fn active_path(&self) -> Option<&Path> {
+        self.active_tab().and_then(EditorTab::path)
+    }
+
+    /// The breadcrumbs of the active tab (`UpdateCrumbs`): folders from the workspace folder down,
+    /// the file, then the `outline` entries the caret's line is inside of. Empty without a tab, and
+    /// for a diff (its title says where it is) only the file.
+    pub fn active_breadcrumbs(&self, roots: &[PathBuf], outline: &[OutlineCrumb]) -> Vec<Crumb> {
+        let Some(tab) = self.active_tab() else {
+            return Vec::new();
+        };
+        if tab.diff.is_some() || tab.placeholder {
+            return breadcrumbs(tab.path(), &tab.name, roots, &[], 0);
+        }
+        breadcrumbs(tab.path(), &tab.name, roots, outline, tab.caret().line)
+    }
+
+    pub fn open_paths(&self) -> Vec<PathBuf> {
+        self.tabs.iter().filter_map(|t| t.path.clone()).collect()
+    }
+
+    pub fn has_dirty_tabs(&self) -> bool {
+        self.tabs.iter().any(EditorTab::is_dirty)
+    }
+
+    pub fn index_of_path(&self, path: &Path) -> Option<usize> {
+        self.tabs
+            .iter()
+            .position(|t| t.path.as_deref().is_some_and(|p| paths_equal(p, path)))
+    }
+
+    pub fn active_widget(&self) -> Option<&CodeEditor> {
+        self.active_tab().map(EditorTab::editor)
+    }
+
+    pub fn active_widget_mut(&mut self) -> Option<&mut CodeEditor> {
+        self.active_tab_mut().map(EditorTab::editor_mut)
+    }
+
+    /// Swaps the real Horizon [`CodeEditor`] widget of tab `id` with `slot`.
+    /// Lets a host mount the active tab's widget inside a `Ui` tree without
+    /// losing undo history, folds, scroll, selections, or diagnostics.
+    pub fn swap_tab_widget(&mut self, id: TabId, slot: &mut CodeEditor) -> bool {
+        let Some(tab) = self.tab_by_id_mut(id) else {
+            return false;
+        };
+        std::mem::swap(&mut tab.widget, slot);
+        true
+    }
+
+    /// Swaps the real diff viewer of tab `id` with `slot` (the `Ui`-mounted stand-in), the way
+    /// [`Self::swap_tab_widget`] mounts a [`CodeEditor`]. Returns `false` when `id` is not a diff tab.
+    pub fn swap_tab_diff(&mut self, id: TabId, slot: &mut SideBySideDiff) -> bool {
+        let Some(tab) = self.tab_by_id_mut(id) else {
+            return false;
+        };
+        let Some(diff) = tab.diff.as_deref_mut() else {
+            return false;
+        };
+        std::mem::swap(diff, slot);
+        true
+    }
+
+    pub fn status_info(&self) -> StatusInfo {
+        let (errors, warnings) = self.diagnostic_counts();
+        match self.active_tab() {
+            Some(tab) => tab.status_info(errors, warnings),
+            None => StatusInfo {
+                errors,
+                warnings,
+                ..StatusInfo::default()
+            },
+        }
+    }
+
+    pub fn take_actions(&mut self) -> Vec<AppAction> {
+        self.actions.drain().collect()
+    }
+
+    // ---------------------------------------------------------------------
+    // Opening, creating, switching, and closing tabs
+    // ---------------------------------------------------------------------
+
+    /// Creates a new empty untitled text tab and makes it active.
+    pub fn new_file(&mut self) -> TabId {
+        let seq = self.next_untitled;
+        self.next_untitled += 1;
+        let name = if seq == 1 {
+            "Untitled".to_owned()
+        } else {
+            format!("Untitled {seq}")
+        };
+        let id = self.alloc_id();
+        let mut widget = CodeEditor::new("");
+        self.configure_widget(&mut widget, None);
+        widget.set_language_id(PLAIN_TEXT);
+
+        let tab = EditorTab {
+            id,
+            name,
+            path: None,
+            pinned: false,
+            saved_text: "".into(),
+            disk_text: None,
+            encoding: TextEncoding::Utf8,
+            saved_encoding: TextEncoding::Utf8,
+            line_ending: LineEnding::Lf,
+            saved_line_ending: LineEnding::Lf,
+            disk_stamp: None,
+            external_change: ExternalChangeState::Clean,
+            language_override: Some(PLAIN_TEXT.to_owned()),
+            contains_nul_lossy: false,
+            diagnostics: Vec::new(),
+            diff: None,
+            placeholder: false,
+            widget,
+        };
+        self.tabs.push(tab);
+        self.active = Some(self.tabs.len() - 1);
+        id
+    }
+
+    /// Opens a path-bound, read-only placeholder tab for `path` (a picture or other custom preview
+    /// the text editor does not show). The tab carries the real path and file name and is never
+    /// dirty, so session restore, Copy Path, Copy Relative Path, Reveal in Explorer and rename
+    /// retargeting treat it as the file it stands for, and the file's bytes are never read as text.
+    /// An existing tab for `path` is activated instead.
+    pub fn open_placeholder(&mut self, path: &Path) -> TabId {
+        if let Some(existing) = self.index_of_path(path) {
+            self.select_tab(existing);
+            return self.tabs[existing].id;
+        }
+        let id = self.alloc_id();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let mut widget = CodeEditor::new("");
+        widget.read_only = true;
+        self.configure_widget(&mut widget, Some(path));
+        widget.set_language_id(PLAIN_TEXT);
+        let prev = self.active_tab().map(EditorTab::id);
+        if prev.is_some() {
+            self.record_nav_point();
+        }
+        self.tabs.push(EditorTab {
+            id,
+            name,
+            path: Some(path.to_path_buf()),
+            pinned: false,
+            saved_text: "".into(),
+            disk_text: None,
+            encoding: TextEncoding::Utf8,
+            saved_encoding: TextEncoding::Utf8,
+            line_ending: LineEnding::Lf,
+            saved_line_ending: LineEnding::Lf,
+            disk_stamp: FileStamp::from_path(path),
+            external_change: ExternalChangeState::Clean,
+            language_override: Some(PLAIN_TEXT.to_owned()),
+            contains_nul_lossy: false,
+            diagnostics: Vec::new(),
+            diff: None,
+            placeholder: true,
+            widget,
+        });
+        let index = self.tabs.len() - 1;
+        self.active = Some(index);
+        self.sync_split_after_select(prev, id);
+        id
+    }
+
+    /// Opens `path` in a tab (or activates the existing tab if already open).
+    /// Returns [`EditorError::BinaryFile`] for files containing NUL bytes; use
+    /// [`Editor::open_binary_as_text`] if the user chooses to open anyway.
+    pub fn open(&mut self, path: &Path) -> Result<TabId, EditorError> {
+        match self.open_checked(path)? {
+            OpenOutcome::Opened(id) | OpenOutcome::AlreadyOpen(id) => Ok(id),
+            OpenOutcome::BinaryPrompt { path, encoding } => {
+                Err(EditorError::BinaryFile { path, encoding })
+            }
+        }
+    }
+
+    /// Opens `path` and distinguishes new tabs, already-open tabs, and binary prompts.
+    pub fn open_checked(&mut self, path: &Path) -> Result<OpenOutcome, EditorError> {
+        if let Some(existing) = self.index_of_path(path) {
+            self.active = Some(existing);
+            return Ok(OpenOutcome::AlreadyOpen(self.tabs[existing].id));
+        }
+
+        let loaded = read_document_file(path)?;
+        if loaded.contains_nul {
+            return Ok(OpenOutcome::BinaryPrompt {
+                path: path.to_path_buf(),
+                encoding: loaded.encoding,
+            });
+        }
+
+        let id = self.insert_loaded_tab(path, loaded, false);
+        Ok(OpenOutcome::Opened(id))
+    }
+
+    /// Opens a file even if it contains NUL bytes, replacing `\0` with `'\u{2400}'`
+    /// just like C# Hex (`OpenTextWithEncoding(path, source.Replace('\0', '\u2400'), encoding)`).
+    pub fn open_binary_as_text(&mut self, path: &Path) -> Result<TabId, EditorError> {
+        if let Some(existing) = self.index_of_path(path) {
+            self.active = Some(existing);
+            return Ok(self.tabs[existing].id);
+        }
+
+        let mut loaded = read_document_file(path)?;
+        let lossy = loaded.contains_nul;
+        if lossy {
+            loaded.text = loaded.text.replace('\0', &NUL_DISPLAY_CHAR.to_string());
+        }
+        Ok(self.insert_loaded_tab(path, loaded, lossy))
+    }
+
+    /// Opens `path` and moves the caret to the requested 0-based `line` and `column`.
+    pub fn open_at(
+        &mut self,
+        path: &Path,
+        line: usize,
+        column: usize,
+    ) -> Result<TabId, EditorError> {
+        self.record_nav_point();
+        let id = self.open(path)?;
+        self.go_to_position_raw(line, column);
+        Ok(id)
+    }
+
+    pub fn jump_to_location(&mut self, location: &DocumentLocation) -> Result<TabId, EditorError> {
+        self.open_at(&location.path, location.line, location.column)
+    }
+
+    pub fn select_tab(&mut self, index: usize) -> bool {
+        if index < self.tabs.len() {
+            let prev = self.active_tab().map(EditorTab::id);
+            let next = self.tabs[index].id;
+            if prev != Some(next) {
+                self.record_nav_point();
+            }
+            self.active = Some(index);
+            self.sync_split_after_select(prev, next);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn select_tab_id(&mut self, id: TabId) -> bool {
+        if let Some(idx) = self.tabs.iter().position(|t| t.id == id) {
+            self.select_tab(idx)
+        } else {
+            false
+        }
+    }
+
+    pub fn next_tab(&mut self) -> bool {
+        self.cycle_tabs(1)
+    }
+
+    pub fn prev_tab(&mut self) -> bool {
+        self.cycle_tabs(-1)
+    }
+
+    pub fn pin_tab(&mut self, index: usize, pinned: bool) -> bool {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return false;
+        };
+        tab.pinned = pinned;
+        // Keep pinned tabs grouped at the front of the strip, matching C# Hex.
+        let active_id = self.active_tab().map(EditorTab::id);
+        let tab = self.tabs.remove(index);
+        let target = self.tabs.iter().take_while(|t| t.pinned).count();
+        self.tabs.insert(target, tab);
+        self.active = active_id.and_then(|id| self.tabs.iter().position(|t| t.id == id));
+        true
+    }
+
+    pub fn close_active(&mut self) -> CloseOutcome {
+        match self.active {
+            Some(i) => self.close_tab(i),
+            None => CloseOutcome::NotFound,
+        }
+    }
+
+    pub fn close_tab(&mut self, index: usize) -> CloseOutcome {
+        let Some(tab) = self.tabs.get(index) else {
+            return CloseOutcome::NotFound;
+        };
+        if tab.is_dirty() {
+            return CloseOutcome::NeedsConfirmation(tab.id);
+        }
+        let id = tab.id;
+        self.close_tab_force(index);
+        CloseOutcome::Closed(id)
+    }
+
+    pub fn close_tab_force(&mut self, index: usize) -> Option<PathBuf> {
+        if index >= self.tabs.len() {
+            return None;
+        }
+        let removed = self.tabs.remove(index);
+        let closed_id = removed.id;
+        let closed_path = removed.path.clone();
+        if let Some(path) = &closed_path {
+            if removed.diff.is_none() {
+                self.push_closed_history(path.clone(), removed.placeholder);
+            }
+        }
+        self.nav_history.prune_closed_untitled(closed_id);
+        if self.tabs.is_empty() {
+            self.active = None;
+        } else if let Some(act) = self.active {
+            if act >= self.tabs.len() {
+                self.active = Some(self.tabs.len() - 1);
+            } else if index < act {
+                self.active = Some(act - 1);
+            }
+        }
+        self.sync_split_after_close(closed_id);
+        closed_path
+    }
+
+    /// Closes all clean tabs except `active` (and pinned tabs when `keep_pinned` is true).
+    /// Returns IDs of dirty tabs that still need user confirmation.
+    pub fn close_others(&mut self, keep_pinned: bool) -> Vec<TabId> {
+        let keep_id = self.active_tab().map(EditorTab::id);
+        self.close_matching(keep_pinned, |tab| Some(tab.id) != keep_id)
+    }
+
+    /// Closes all clean tabs (keeping pinned tabs when `keep_pinned` is true).
+    /// Returns IDs of dirty tabs that still need user confirmation.
+    pub fn close_all(&mut self, keep_pinned: bool) -> Vec<TabId> {
+        self.close_matching(keep_pinned, |_| true)
+    }
+
+    pub fn reopen_closed(&mut self) -> Result<Option<TabId>, EditorError> {
+        while let Some(path) = self.closed_history.pop() {
+            if path.exists() {
+                self.record_nav_point();
+                // A picture or other preview comes back as its stand-in, never read as text.
+                let was_placeholder = self
+                    .closed_placeholders
+                    .iter()
+                    .any(|p| paths_equal(p, &path));
+                self.closed_placeholders.retain(|p| !paths_equal(p, &path));
+                if was_placeholder {
+                    return Ok(Some(self.open_placeholder(&path)));
+                }
+                return self.open(&path).map(Some);
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn closed_history_len(&self) -> usize {
+        self.closed_history.len()
+    }
+
+    pub fn closed_history(&self) -> &[PathBuf] {
+        &self.closed_history
+    }
+
+    pub fn dirty_tabs(&self) -> Vec<(usize, TabId, String)> {
+        self.tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.is_dirty())
+            .map(|(i, t)| (i, t.id, t.name.clone()))
+            .collect()
+    }
+
+    pub fn pending_close_prompt(&self) -> Option<&PendingClosePrompt> {
+        self.pending_close.as_ref()
+    }
+
+    pub fn request_close_tab(&mut self, index: usize) -> Option<PendingClosePrompt> {
+        let tab = self.tabs.get(index)?;
+        if !tab.is_dirty() {
+            self.close_tab_force(index);
+            return None;
+        }
+        let prompt = PendingClosePrompt {
+            tab_ids: vec![tab.id],
+            names: vec![tab.name.clone()],
+            closing_all: false,
+        };
+        self.pending_close = Some(prompt.clone());
+        Some(prompt)
+    }
+
+    pub fn request_close_active(&mut self) -> Option<PendingClosePrompt> {
+        let index = self.active?;
+        self.request_close_tab(index)
+    }
+
+    pub fn request_close_others(&mut self, keep_pinned: bool) -> Option<PendingClosePrompt> {
+        let dirty_ids = self.close_others(keep_pinned);
+        if dirty_ids.is_empty() {
+            return None;
+        }
+        let names = dirty_ids
+            .iter()
+            .filter_map(|&id| self.tab_by_id(id).map(|(_, t)| t.name.clone()))
+            .collect();
+        let prompt = PendingClosePrompt {
+            tab_ids: dirty_ids,
+            names,
+            closing_all: false,
+        };
+        self.pending_close = Some(prompt.clone());
+        Some(prompt)
+    }
+
+    pub fn request_close_all(&mut self, keep_pinned: bool) -> Option<PendingClosePrompt> {
+        let dirty_ids = self.close_all(keep_pinned);
+        if dirty_ids.is_empty() {
+            return None;
+        }
+        let names = dirty_ids
+            .iter()
+            .filter_map(|&id| self.tab_by_id(id).map(|(_, t)| t.name.clone()))
+            .collect();
+        let prompt = PendingClosePrompt {
+            tab_ids: dirty_ids,
+            names,
+            closing_all: true,
+        };
+        self.pending_close = Some(prompt.clone());
+        Some(prompt)
+    }
+
+    /// Resolves the active close-confirmation prompt. Returns `true` when all targeted
+    /// tabs were closed (or `false` if cancelled or waiting on Save As / conflict).
+    pub fn resolve_close_prompt(&mut self, choice: ClosePromptChoice) -> Result<bool, EditorError> {
+        let Some(prompt) = self.pending_close.take() else {
+            return Ok(true);
+        };
+        match choice {
+            ClosePromptChoice::Cancel => Ok(false),
+            ClosePromptChoice::DontSave => {
+                for id in prompt.tab_ids {
+                    if let Some((idx, _)) = self.tab_by_id(id) {
+                        self.close_tab_force(idx);
+                    }
+                }
+                Ok(true)
+            }
+            ClosePromptChoice::Save => {
+                let mut blocked = Vec::new();
+                for id in prompt.tab_ids {
+                    let Some((idx, _)) = self.tab_by_id(id) else {
+                        continue;
+                    };
+                    match self.save_tab_inner(idx, None, false)? {
+                        SaveOutcome::Saved(_) | SaveOutcome::Unchanged(_) => {
+                            if let Some((still, _)) = self.tab_by_id(id) {
+                                self.close_tab_force(still);
+                            }
+                        }
+                        SaveOutcome::NeedsPath
+                        | SaveOutcome::ExternalConflict(_)
+                        | SaveOutcome::ReadOnly => {
+                            blocked.push(id);
+                        }
+                    }
+                }
+                if blocked.is_empty() {
+                    Ok(true)
+                } else {
+                    let names = blocked
+                        .iter()
+                        .filter_map(|&id| self.tab_by_id(id).map(|(_, t)| t.name.clone()))
+                        .collect();
+                    self.pending_close = Some(PendingClosePrompt {
+                        tab_ids: blocked,
+                        names,
+                        closing_all: prompt.closing_all,
+                    });
+                    Ok(false)
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Diff viewer (unified & side-by-side)
+    // ---------------------------------------------------------------------
+
+    /// Opens or refreshes a diff tab for `path` using real `before` and `after` source text.
+    pub fn open_diff(
+        &mut self,
+        path: &Path,
+        kind: DiffKind,
+        title: impl Into<String>,
+        before: &str,
+        after: &str,
+        line: Option<usize>,
+    ) -> TabId {
+        let title = title.into();
+        let existing = self.tabs.iter().position(|t| {
+            t.diff
+                .as_deref()
+                .is_some_and(|d| d.kind == kind && paths_equal(d.path(), path))
+        });
+
+        let tab_idx = if let Some(idx) = existing {
+            let mut diff_view = SideBySideDiff::new(path, title.clone(), kind, before, after);
+            diff_view.set_font_size((self.config.base_font_px * self.zoom).clamp(6.0, 96.0));
+            diff_view.set_tab_size(self.config.tab_size);
+            if let Some(target_line) = line {
+                diff_view.jump_to_line(target_line);
+            }
+            let tab = &mut self.tabs[idx];
+            tab.name = title;
+            tab.diff = Some(Box::new(diff_view));
+            idx
+        } else {
+            let id = self.alloc_id();
+            let mut diff_view = SideBySideDiff::new(path, title.clone(), kind, before, after);
+            diff_view.set_font_size((self.config.base_font_px * self.zoom).clamp(6.0, 96.0));
+            diff_view.set_tab_size(self.config.tab_size);
+            if let Some(target_line) = line {
+                diff_view.jump_to_line(target_line);
+            }
+            let mut placeholder = CodeEditor::new("");
+            placeholder.read_only = true;
+            self.configure_widget(&mut placeholder, Some(path));
+            self.tabs.push(EditorTab {
+                id,
+                name: title,
+                path: Some(path.to_path_buf()),
+                pinned: false,
+                saved_text: after.into(),
+                disk_text: None,
+                encoding: TextEncoding::Utf8,
+                saved_encoding: TextEncoding::Utf8,
+                line_ending: LineEnding::Lf,
+                saved_line_ending: LineEnding::Lf,
+                disk_stamp: None,
+                external_change: ExternalChangeState::Clean,
+                language_override: None,
+                contains_nul_lossy: false,
+                diagnostics: Vec::new(),
+                diff: Some(Box::new(diff_view)),
+                placeholder: false,
+                widget: placeholder,
+            });
+            self.tabs.len() - 1
+        };
+
+        let id = self.tabs[tab_idx].id;
+        self.select_tab(tab_idx);
+        id
+    }
+
+    /// Host convenience: opens a side-by-side comparison of `before` and `after` for `path`.
+    pub fn open_side_by_side_diff(
+        &mut self,
+        path: &Path,
+        title: impl Into<String>,
+        before: &str,
+        after: &str,
+    ) -> TabId {
+        let id = self.open_diff(path, DiffKind::Compare, title, before, after, None);
+        if let Some(tab) = self.tab_by_id_mut(id)
+            && let Some(d) = tab.diff.as_deref_mut()
+        {
+            d.set_mode(DiffMode::SideBySide);
+        }
+        id
+    }
+
+    /// Compares the active document buffer against its file on disk (`DawnScene.CompareWithSaved`).
+    pub fn compare_active_with_saved(&mut self) -> Result<Option<TabId>, EditorError> {
+        let Some(tab) = self.active_tab() else {
+            return Ok(None);
+        };
+        if tab.is_diff() {
+            return Ok(None);
+        }
+        let Some(path) = tab.path.clone() else {
+            return Ok(None);
+        };
+        let loaded = read_document_file(&path)?;
+        let after = tab.widget.document().text();
+        if after == loaded.text {
+            self.actions.push(AppAction::StatusMessage {
+                text: format!("No unsaved changes in '{}'", tab.name),
+                is_error: false,
+            });
+            return Ok(None);
+        }
+        let title = format!("{} (Saved ↔ Buffer)", tab.name);
+        let line = Some(tab.caret().line);
+        Ok(Some(self.open_diff(
+            &path,
+            DiffKind::Saved,
+            title,
+            &loaded.text,
+            &after,
+            line,
+        )))
+    }
+
+    pub fn active_diff(&self) -> Option<&SideBySideDiff> {
+        self.active_tab().and_then(EditorTab::diff)
+    }
+
+    pub fn active_diff_mut(&mut self) -> Option<&mut SideBySideDiff> {
+        self.active_tab_mut().and_then(EditorTab::diff_mut)
+    }
+
+    pub fn toggle_active_diff_mode(&mut self) -> Option<DiffMode> {
+        let diff = self.active_diff_mut()?;
+        Some(diff.toggle_mode())
+    }
+
+    /// Alt+F5 / Shift+Alt+F5 in a diff tab: the next change after the caret or the one before it,
+    /// without wrapping. `None` when the active tab is not a diff.
+    pub fn step_diff_change(&mut self, forward: bool) -> Option<ChangeStep> {
+        Some(self.active_diff_mut()?.step_change(forward))
+    }
+
+    pub fn next_diff_hunk(&mut self) -> Option<usize> {
+        self.active_diff_mut()?.next_hunk()
+    }
+
+    pub fn prev_diff_hunk(&mut self) -> Option<usize> {
+        self.active_diff_mut()?.prev_hunk()
+    }
+
+    /// Closes any unstaged `Changes` diff tabs referencing `path` (matches `CloseChangesOf`).
+    pub fn close_diffs_for_path(&mut self, path: &Path) {
+        let mut i = 0;
+        while i < self.tabs.len() {
+            let matches = self.tabs[i]
+                .diff
+                .as_deref()
+                .is_some_and(|d| d.kind == DiffKind::Changes && paths_equal(d.path(), path));
+            if matches {
+                self.close_tab_force(i);
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Back / Forward navigation history
+    // ---------------------------------------------------------------------
+
+    pub fn record_nav_point(&mut self) {
+        if let Some(loc) = self.current_nav_location() {
+            self.nav_history.record(loc);
+        }
+    }
+
+    pub fn can_navigate_back(&self) -> bool {
+        self.nav_history.can_go_back()
+    }
+
+    pub fn can_navigate_forward(&self) -> bool {
+        self.nav_history.can_go_forward()
+    }
+
+    /// Alt+Left: back to the place the caret was. Places in files that are gone are skipped.
+    pub fn navigate_back(&mut self) -> Result<bool, EditorError> {
+        self.navigate(true)
+    }
+
+    /// Alt+Right: on to the place left by going back.
+    pub fn navigate_forward(&mut self) -> Result<bool, EditorError> {
+        self.navigate(false)
+    }
+
+    fn navigate(&mut self, back: bool) -> Result<bool, EditorError> {
+        let open: Vec<TabId> = self.tabs.iter().map(|t| t.id).collect();
+        self.nav_history.prune_top(back, |loc| {
+            open.contains(&loc.tab_id) || loc.path.as_deref().is_some_and(Path::exists)
+        });
+        let current = self.current_nav_location();
+        let target = if back {
+            self.nav_history.go_back(current)
+        } else {
+            self.nav_history.go_forward(current)
+        };
+        let Some(target) = target else {
+            return Ok(false);
+        };
+        self.going_places = true;
+        self.apply_nav_location(&target)?;
+        Ok(true)
+    }
+
+    /// Per-frame place tracking (`DawnScene.UpdatePlaces`): feed it where the caret of the mounted
+    /// active document is (`None` when there is none, or it is a diff). A place is noted when the
+    /// caret jumps into another tab or [`PLACE_JUMP_LINES`] lines away in one go; typing and stepping
+    /// about do not count. Hosts that mount the live widget elsewhere pass its caret here.
+    pub fn note_place(&mut self, caret: Option<(TabId, TextPosition)>) {
+        // Asked every frame: a caret that stood still in the same file is not a new place.
+        if let (Some((id, pos)), Some(was)) = (caret, &self.place_was)
+            && was.tab_id == id
+            && was.line == pos.line
+            && was.column == pos.column
+            && self.tab_by_id(id).is_some_and(|(_, tab)| {
+                tab.diff.is_none() && !tab.placeholder && tab.path == was.path
+            })
+        {
+            return;
+        }
+        let now = caret.and_then(|(id, pos)| {
+            let (_, tab) = self.tab_by_id(id)?;
+            if tab.diff.is_some() || tab.placeholder {
+                return None;
+            }
+            Some(NavLocation {
+                tab_id: id,
+                path: tab.path.clone(),
+                line: pos.line,
+                column: pos.column,
+            })
+        });
+        if now == self.place_was {
+            return;
+        }
+        if !self.going_places
+            && let (Some(was), Some(here)) = (&self.place_was, &now)
+            && (was.tab_id != here.tab_id || was.line.abs_diff(here.line) >= PLACE_JUMP_LINES)
+        {
+            self.nav_history.remember(was.clone());
+        }
+        self.going_places = false;
+        self.place_was = now;
+    }
+
+    /// The tabs shown in a split, ordered left to right (by position in the tab strip), so the
+    /// panes keep their sides while the keyboard moves between them.
+    pub fn split_pair_in_order(&self) -> Option<(TabId, TabId)> {
+        if !self.is_split() {
+            return None;
+        }
+        let active = self.active?;
+        let primary = self.tabs.get(active)?.id;
+        let secondary = self.split_secondary?;
+        let secondary_index = self.tabs.iter().position(|t| t.id == secondary)?;
+        if secondary_index < active {
+            Some((secondary, primary))
+        } else {
+            Some((primary, secondary))
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Split-editor current-document consistency
+    // ---------------------------------------------------------------------
+
+    pub fn is_split(&self) -> bool {
+        self.split_enabled && self.split_secondary.is_some()
+    }
+
+    pub fn split_tabs(&self) -> (Option<TabId>, Option<TabId>) {
+        let primary = self.active_tab().map(EditorTab::id);
+        (primary, self.split_secondary.filter(|_| self.split_enabled))
+    }
+
+    pub fn split_ratio(&self) -> f32 {
+        self.split_ratio
+    }
+
+    pub fn set_split_ratio(&mut self, ratio: f32) {
+        self.split_ratio = ratio.clamp(0.15, 0.85);
+    }
+
+    pub fn focused_tab_id(&self) -> Option<TabId> {
+        if self.is_split() && self.split_focused_secondary {
+            return self.split_secondary;
+        }
+        self.active_tab().map(EditorTab::id)
+    }
+
+    pub fn focus_split_pane(&mut self, secondary: bool) -> bool {
+        if secondary && !self.is_split() {
+            return false;
+        }
+        self.split_focused_secondary = secondary;
+        true
+    }
+
+    /// Splits the active document with the most recent other splittable tab, or collapses back.
+    pub fn toggle_split(&mut self) -> bool {
+        if self.is_split() {
+            self.unsplit();
+            return false;
+        }
+        let Some(active) = self.active_tab() else {
+            return false;
+        };
+        if !active.can_split() {
+            return false;
+        }
+        let active_id = active.id;
+        let other = self
+            .tabs
+            .iter()
+            .rev()
+            .find(|t| t.id != active_id && t.can_split())
+            .map(EditorTab::id);
+        let Some(other_id) = other else {
+            return false;
+        };
+        self.split_enabled = true;
+        self.split_secondary = Some(other_id);
+        self.split_focused_secondary = false;
+        true
+    }
+
+    pub fn open_to_side(&mut self, id: TabId) -> bool {
+        let Some((_, target)) = self.tab_by_id(id) else {
+            return false;
+        };
+        if !target.can_split() {
+            return false;
+        }
+        let active_id = self.active_tab().map(EditorTab::id);
+        if active_id == Some(id) {
+            return false;
+        }
+        self.split_enabled = true;
+        self.split_secondary = Some(id);
+        self.split_focused_secondary = true;
+        true
+    }
+
+    pub fn unsplit(&mut self) {
+        self.split_enabled = false;
+        self.split_secondary = None;
+        self.split_focused_secondary = false;
+    }
+
+    // ---------------------------------------------------------------------
+    // Saving, Save As, and Reverting
+    // ---------------------------------------------------------------------
+
+    /// Re-points the open tab for `old` at `new` after the caller confirmed the filesystem rename.
+    ///
+    /// Keeps `TabId`, dirty state, buffer, selection, undo history, saved/disk snapshots and the
+    /// change-watch stamp. Performs no file I/O and never saves. Diff tabs, jump history and the
+    /// reopen list that reference `old` follow along. Returns `true` when anything was retargeted;
+    /// returns `false` (changing nothing) when `old` is not open, or when `new` is already open
+    /// in another tab (or would duplicate an existing diff tab).
+    pub fn retarget_path(&mut self, old: &Path, new: &Path) -> bool {
+        if old.as_os_str().is_empty() || new.as_os_str().is_empty() {
+            return false;
+        }
+        let primary = self.tabs.iter().position(|t| {
+            t.diff.is_none() && t.path.as_deref().is_some_and(|p| paths_equal(p, old))
+        });
+
+        // Validate everything before mutating so a rejection leaves all tabs untouched.
+        for (i, tab) in self.tabs.iter().enumerate() {
+            let Some(tab_path) = tab.path.as_deref() else {
+                continue;
+            };
+            match tab.diff.as_deref() {
+                None => {
+                    if Some(i) != primary && paths_equal(tab_path, new) {
+                        return false;
+                    }
+                }
+                Some(diff) => {
+                    if paths_equal(diff.path(), old) {
+                        let clash = self.tabs.iter().enumerate().any(|(j, other)| {
+                            j != i
+                                && other.diff.as_deref().is_some_and(|d| {
+                                    d.kind == diff.kind
+                                        && paths_equal(d.path(), new)
+                                        && !paths_equal(d.path(), old)
+                                })
+                        });
+                        if clash {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut changed = false;
+        let new_name = new
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| new.to_string_lossy().into_owned());
+
+        if let Some(index) = primary {
+            let new_key = new.to_string_lossy().into_owned();
+            let old_key = self.tabs[index]
+                .path
+                .as_deref()
+                .map(|p| p.to_string_lossy().into_owned());
+            let had_override = self.tabs[index].language_override.clone();
+            let tab = &mut self.tabs[index];
+            tab.path = Some(new.to_path_buf());
+            tab.name = new_name.clone();
+            if let Some(old_key) = old_key {
+                tab.widget.registry_mut().set_override(&old_key, None);
+            }
+            match &had_override {
+                Some(lang_id) => {
+                    tab.widget
+                        .registry_mut()
+                        .set_override(&new_key, Some(lang_id.as_str()));
+                }
+                None => tab.widget.set_file_path(&new_key),
+            }
+            tab.diagnostics = diagnostics::apply_bridge_diagnostics(
+                &mut tab.widget,
+                Some(new),
+                &self.diagnostics,
+            );
+            if let Some(lang_id) = had_override {
+                self.set_stored_override(old.to_path_buf(), None);
+                self.set_stored_override(new.to_path_buf(), Some(lang_id));
+            } else {
+                self.language_overrides
+                    .retain(|(p, _)| !paths_equal(p, old) || paths_equal(p, new));
+            }
+            changed = true;
+        }
+
+        for tab in &mut self.tabs {
+            let Some(diff) = tab.diff.as_deref_mut() else {
+                continue;
+            };
+            if paths_equal(diff.path(), old) {
+                diff.retarget_path(new);
+                tab.path = Some(new.to_path_buf());
+                changed = true;
+            }
+        }
+
+        if changed {
+            self.nav_history.retarget_path(old, new);
+            for entry in self
+                .closed_history
+                .iter_mut()
+                .chain(self.closed_placeholders.iter_mut())
+            {
+                if paths_equal(entry, old) {
+                    *entry = new.to_path_buf();
+                }
+            }
+            let mut seen: Vec<PathBuf> = Vec::new();
+            for entry in self.closed_history.drain(..).rev().collect::<Vec<_>>() {
+                if !seen.iter().any(|p| paths_equal(p, &entry)) {
+                    seen.push(entry);
+                }
+            }
+            seen.reverse();
+            self.closed_history = seen;
+        }
+        changed
+    }
+
+    pub fn save_active(&mut self) -> Result<SaveOutcome, EditorError> {
+        let Some(index) = self.active else {
+            return Err(EditorError::MissingPath);
+        };
+        self.save_tab_inner(index, None, false)
+    }
+
+    /// The save settings the next saves tidy files with.
+    pub fn save_transforms(&self) -> SaveTransforms {
+        self.save_transforms
+    }
+
+    /// Sets `trim_whitespace` and `final_newline` from the settings, to be pushed with
+    /// [`Editor::apply_editor_settings`] whenever they change.
+    pub fn set_save_transforms(&mut self, transforms: SaveTransforms) {
+        self.save_transforms = transforms;
+    }
+
+    /// Saves the active tab as it is, without tidying it. The autosave goes through here, a file
+    /// being typed into is never rewritten behind the caret (`savingQuietly` in the C# save).
+    pub fn save_active_quietly(&mut self) -> Result<SaveOutcome, EditorError> {
+        let Some(index) = self.active else {
+            return Err(EditorError::MissingPath);
+        };
+        self.save_tab_core(index, None, false, false)
+    }
+
+    pub fn save_active_force(&mut self) -> Result<SaveOutcome, EditorError> {
+        let Some(index) = self.active else {
+            return Err(EditorError::MissingPath);
+        };
+        self.save_tab_inner(index, None, true)
+    }
+
+    pub fn save_tab(&mut self, index: usize) -> Result<SaveOutcome, EditorError> {
+        self.save_tab_inner(index, None, false)
+    }
+
+    pub fn save_active_as(&mut self, path: &Path) -> Result<SaveOutcome, EditorError> {
+        let Some(index) = self.active else {
+            return Err(EditorError::MissingPath);
+        };
+        self.save_tab_inner(index, Some(path), false)
+    }
+
+    pub fn save_as(&mut self, index: usize, path: &Path) -> Result<SaveOutcome, EditorError> {
+        self.save_tab_inner(index, Some(path), false)
+    }
+
+    pub fn save_all(&mut self) -> Vec<(TabId, Result<SaveOutcome, EditorError>)> {
+        let mut results = Vec::new();
+        for index in 0..self.tabs.len() {
+            let tab = &self.tabs[index];
+            if !tab.is_dirty() || tab.path.is_none() || tab.is_read_only() {
+                continue;
+            }
+            let id = tab.id;
+            let outcome = self.save_tab_inner(index, None, false);
+            results.push((id, outcome));
+        }
+        results
+    }
+
+    pub fn revert_active(&mut self) -> Result<bool, EditorError> {
+        let Some(index) = self.active else {
+            return Ok(false);
+        };
+        if self.tabs[index].path.is_none() {
+            return Ok(false);
+        }
+        self.reload_tab(index)?;
+        Ok(true)
+    }
+
+    pub fn reload_tab(&mut self, index: usize) -> Result<(), EditorError> {
+        let Some(path) = self.tabs.get(index).and_then(|t| t.path.clone()) else {
+            return Err(EditorError::InvalidTab(index));
+        };
+        if self.tabs[index].placeholder {
+            // Nothing of the file is held as text; the preview reloads its own picture.
+            return Ok(());
+        }
+        let mut loaded = read_document_file(&path)?;
+        let lossy = loaded.contains_nul;
+        if lossy {
+            loaded.text = loaded.text.replace('\0', &NUL_DISPLAY_CHAR.to_string());
+        }
+        let tab = &mut self.tabs[index];
+        tab.set_texts(&loaded.text, &loaded.disk_text);
+        tab.encoding = loaded.encoding;
+        tab.saved_encoding = loaded.encoding;
+        tab.line_ending = loaded.line_ending;
+        tab.saved_line_ending = loaded.line_ending;
+        tab.disk_stamp = loaded.stamp;
+        tab.contains_nul_lossy = lossy;
+        tab.external_change = ExternalChangeState::Clean;
+        // Preserve undo when reverting so an accidental reload can be undone.
+        tab.widget.document_mut().replace(&loaded.text);
+        tab.widget
+            .document_mut()
+            .set_line_ending(loaded.line_ending);
+        Ok(())
+    }
+
+    // ---------------------------------------------------------------------
+    // Encoding / BOM / Line endings
+    // ---------------------------------------------------------------------
+
+    pub fn active_encoding(&self) -> Option<TextEncoding> {
+        self.active_tab().map(EditorTab::encoding)
+    }
+
+    pub fn active_line_ending(&self) -> Option<LineEnding> {
+        self.active_tab().map(EditorTab::line_ending)
+    }
+
+    pub fn set_active_encoding(&mut self, encoding: TextEncoding) -> bool {
+        let Some(tab) = self.active_tab_mut() else {
+            return false;
+        };
+        tab.encoding = encoding;
+        true
+    }
+
+    pub fn set_active_line_ending(&mut self, ending: LineEnding) -> bool {
+        let Some(tab) = self.active_tab_mut() else {
+            return false;
+        };
+        tab.line_ending = ending;
+        tab.document_mut().set_line_ending(ending);
+        true
+    }
+
+    // ---------------------------------------------------------------------
+    // Undo/redo, selection, and editing commands (delegated to Horizon)
+    // ---------------------------------------------------------------------
+
+    pub fn can_undo(&self) -> bool {
+        self.active_widget()
+            .is_some_and(|w| w.document().can_undo())
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.active_widget()
+            .is_some_and(|w| w.document().can_redo())
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(w) = self.active_widget_mut() else {
+            return false;
+        };
+        if !w.document().can_undo() {
+            return false;
+        }
+        w.document_mut().undo();
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(w) = self.active_widget_mut() else {
+            return false;
+        };
+        if !w.document().can_redo() {
+            return false;
+        }
+        w.document_mut().redo();
+        true
+    }
+
+    pub fn select_all(&mut self) {
+        if let Some(w) = self.active_widget_mut() {
+            w.document_mut().select_all();
+        }
+    }
+
+    pub fn expand_line_selection(&mut self) {
+        if let Some(w) = self.active_widget_mut() {
+            w.document_mut().expand_line_selection();
+        }
+    }
+
+    pub fn add_next_occurrence(&mut self) -> bool {
+        self.active_widget_mut()
+            .is_some_and(|w| w.document_mut().add_next_occurrence())
+    }
+
+    pub fn select_all_occurrences(&mut self) -> bool {
+        self.active_widget_mut()
+            .is_some_and(|w| w.document_mut().select_all_occurrences())
+    }
+
+    pub fn add_caret_above(&mut self) {
+        if let Some(w) = self.active_widget_mut() {
+            w.document_mut().add_caret_vertically(-1);
+        }
+    }
+
+    pub fn add_caret_below(&mut self) {
+        if let Some(w) = self.active_widget_mut() {
+            w.document_mut().add_caret_vertically(1);
+        }
+    }
+
+    pub fn carets_at_line_ends(&mut self) {
+        if let Some(w) = self.active_widget_mut() {
+            w.document_mut().carets_at_line_ends();
+        }
+    }
+
+    pub fn collapse_carets(&mut self) {
+        if let Some(w) = self.active_widget_mut() {
+            w.document_mut().collapse_carets();
+        }
+    }
+
+    pub fn copy_selection(&self) -> Option<String> {
+        let w = self.active_widget()?;
+        let doc = w.document();
+        if !doc.has_selection() && !doc.has_extra_carets() {
+            return None;
+        }
+        Some(if doc.has_extra_carets() {
+            doc.selected_text_of_every()
+        } else {
+            doc.selected_text()
+        })
+    }
+
+    pub fn cut_selection(&mut self) -> Option<String> {
+        let w = self.active_widget_mut()?;
+        if w.read_only {
+            return None;
+        }
+        let doc = w.document();
+        if !doc.has_selection() && !doc.has_extra_carets() {
+            return None;
+        }
+        let text = if doc.has_extra_carets() {
+            doc.selected_text_of_every()
+        } else {
+            doc.selected_text()
+        };
+        w.document_mut().delete();
+        Some(text)
+    }
+
+    pub fn paste_text(&mut self, text: &str) {
+        self.insert_text(text);
+    }
+
+    pub fn insert_text(&mut self, text: &str) {
+        if let Some(w) = self.active_widget_mut() {
+            w.insert_text(text);
+        }
+    }
+
+    pub fn delete_word_backward(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().delete_word(-1);
+        }
+    }
+
+    pub fn delete_word_forward(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().delete_word(1);
+        }
+    }
+
+    pub fn toggle_comment(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().toggle_comment();
+        }
+    }
+
+    pub fn toggle_block_comment(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().toggle_block_comment();
+        }
+    }
+
+    pub fn indent_lines(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().indent_lines();
+        }
+    }
+
+    pub fn outdent_lines(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().outdent();
+        }
+    }
+
+    pub fn duplicate_line(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().duplicate();
+        }
+    }
+
+    pub fn move_lines_up(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().move_lines(-1);
+        }
+    }
+
+    pub fn move_lines_down(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().move_lines(1);
+        }
+    }
+
+    pub fn go_to_line(&mut self, line_1based: usize) {
+        self.record_nav_point();
+        let line = line_1based.saturating_sub(1);
+        self.go_to_position_raw(line, 0);
+    }
+
+    pub fn go_to_position(&mut self, line_0based: usize, col_0based: usize) {
+        self.record_nav_point();
+        self.go_to_position_raw(line_0based, col_0based);
+    }
+
+    pub fn move_to_start(&mut self, selecting: bool) {
+        if let Some(w) = self.active_widget_mut() {
+            w.document_mut().move_to_start(selecting);
+        }
+    }
+
+    pub fn move_to_end(&mut self, selecting: bool) {
+        if let Some(w) = self.active_widget_mut() {
+            w.document_mut().move_to_end(selecting);
+        }
+    }
+
+    pub fn move_word(&mut self, direction: i32, selecting: bool) {
+        if let Some(w) = self.active_widget_mut() {
+            w.document_mut().move_word(direction, selecting);
+        }
+    }
+
+    pub fn move_home(&mut self, selecting: bool) {
+        if let Some(w) = self.active_widget_mut() {
+            w.document_mut().move_home(selecting);
+        }
+    }
+
+    pub fn move_end(&mut self, selecting: bool) {
+        if let Some(w) = self.active_widget_mut() {
+            w.document_mut().move_end(selecting);
+        }
+    }
+
+    pub fn select_word_at_caret(&mut self) {
+        if let Some(w) = self.active_widget_mut() {
+            let caret = w.caret_position();
+            w.document_mut().select_word_at(caret);
+        }
+    }
+
+    pub fn copy_line_up(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().copy_lines_dir(-1);
+        }
+    }
+
+    pub fn copy_line_down(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().copy_lines_dir(1);
+        }
+    }
+
+    pub fn open_line_below(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().open_line();
+        }
+    }
+
+    pub fn transpose_chars(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().transpose();
+        }
+    }
+
+    pub fn kill_to_line_end(&mut self) -> Option<String> {
+        let w = self.active_widget_mut()?;
+        if w.read_only {
+            return None;
+        }
+        Some(w.document_mut().kill_to_line_end())
+    }
+
+    pub fn comment_selection(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().comment_selection();
+        }
+    }
+
+    pub fn uncomment_selection(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().uncomment_selection();
+        }
+    }
+
+    pub fn caret_count(&self) -> usize {
+        self.active_widget()
+            .map_or(0, |w| w.document().caret_count())
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.active_widget()
+            .is_some_and(|w| w.document().has_selection())
+    }
+
+    pub fn selected_text(&self) -> String {
+        self.active_widget()
+            .map(|w| w.document().selected_text())
+            .unwrap_or_default()
+    }
+
+    pub fn open_find(&mut self, replace: bool) {
+        if let Some(w) = self.active_widget_mut() {
+            w.open_find(replace);
+        }
+    }
+
+    pub fn close_find(&mut self) {
+        if let Some(w) = self.active_widget_mut() {
+            w.close_find();
+        }
+    }
+
+    pub fn set_find_query(
+        &mut self,
+        query: &str,
+        replace: &str,
+        options: FindOptions,
+        in_selection: bool,
+    ) {
+        if let Some(w) = self.active_widget_mut() {
+            w.set_find_query(query, replace, options, in_selection);
+        }
+    }
+
+    pub fn find_next(&mut self, forward: bool) -> bool {
+        self.active_widget_mut()
+            .is_some_and(|w| w.find_next(forward))
+    }
+
+    pub fn replace_next(&mut self) -> bool {
+        self.active_widget_mut()
+            .is_some_and(CodeEditor::replace_next)
+    }
+
+    pub fn replace_all(&mut self) -> usize {
+        self.active_widget_mut().map_or(0, CodeEditor::replace_all)
+    }
+
+    pub fn fold_at_caret(&mut self) -> bool {
+        self.active_widget_mut()
+            .is_some_and(CodeEditor::fold_at_caret)
+    }
+
+    pub fn unfold_at_caret(&mut self) -> bool {
+        self.active_widget_mut()
+            .is_some_and(CodeEditor::unfold_at_caret)
+    }
+
+    pub fn unfold_all(&mut self) {
+        if let Some(w) = self.active_widget_mut() {
+            w.unfold_all();
+        }
+    }
+
+    pub fn toggle_fold_at(&mut self, line: usize) {
+        if let Some(w) = self.active_widget_mut() {
+            w.toggle_fold_at(line);
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Language mode (mirrors DawnScene.LanguageMode.cs)
+    // ---------------------------------------------------------------------
+
+    pub fn available_languages(&self) -> Vec<CodeLanguage> {
+        if let Some(tab) = self.active_tab() {
+            return tab.widget.registry().languages();
+        }
+        horizon_syntax::LanguageRegistry::new().languages()
+    }
+
+    pub fn active_language_id(&self) -> String {
+        self.active_tab()
+            .map_or_else(|| PLAIN_TEXT.to_owned(), EditorTab::language_id)
+    }
+
+    pub fn active_language_label(&self) -> String {
+        self.active_tab()
+            .map_or_else(|| "Plain Text".to_owned(), EditorTab::language_label)
+    }
+
+    /// Sets the language mode of the active tab. Pass `None` to return to Auto Detect.
+    pub fn set_active_language_id(&mut self, language_id: Option<&str>) -> bool {
+        let Some(index) = self.active else {
+            return false;
+        };
+        if self.tabs[index].diff.is_some() || self.tabs[index].placeholder {
+            return false;
+        }
+        let path_opt = self.tabs[index].path.clone();
+        match language_id {
+            Some(id) => {
+                let ok = self.tabs[index].widget.set_language_id(id);
+                if !ok {
+                    return false;
+                }
+                self.tabs[index].language_override = Some(id.to_owned());
+                if let Some(path) = path_opt {
+                    let key = path.to_string_lossy().to_string();
+                    self.tabs[index]
+                        .widget
+                        .registry_mut()
+                        .set_override(&key, Some(id));
+                    self.set_stored_override(path, Some(id.to_owned()));
+                }
+                true
+            }
+            None => {
+                self.tabs[index].language_override = None;
+                if let Some(path) = path_opt {
+                    let key = path.to_string_lossy().to_string();
+                    self.tabs[index]
+                        .widget
+                        .registry_mut()
+                        .set_override(&key, None);
+                    self.tabs[index].widget.set_file_path(&key);
+                    self.set_stored_override(path, None);
+                } else {
+                    self.tabs[index].widget.set_language_id(PLAIN_TEXT);
+                }
+                true
+            }
+        }
+    }
+
+    /// Applies `files.associations` globs across all open and future tabs.
+    pub fn set_file_associations(&mut self, entries: Vec<(String, String)>) {
+        self.file_associations = entries;
+        for tab in &mut self.tabs {
+            tab.widget
+                .registry_mut()
+                .set_associations(self.file_associations.clone());
+            if tab.language_override.is_none()
+                && let Some(path) = &tab.path
+            {
+                let key = path.to_string_lossy().to_string();
+                tab.widget.set_file_path(&key);
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // External change handling
+    // ---------------------------------------------------------------------
+
+    /// Rate-limited poll across open file-backed tabs for external edits/deletions.
+    /// Returns only tabs whose external-change status newly transitioned.
+    pub fn poll_external_changes(&mut self) -> Vec<(TabId, ExternalChangeKind)> {
+        let now = Instant::now();
+        if let Some(last) = self.last_external_poll
+            && now.duration_since(last) < EXTERNAL_POLL_INTERVAL
+        {
+            return Vec::new();
+        }
+        self.last_external_poll = Some(now);
+
+        let mut changed = Vec::new();
+        for index in 0..self.tabs.len() {
+            let prev = self.tabs[index].external_change.kind();
+            if let Some(next) = self.check_tab_external_change(index)
+                && Some(next) != prev
+            {
+                changed.push((self.tabs[index].id, next));
+            }
+        }
+        changed
+    }
+
+    /// Immediately inspects the disk file for `index` and updates its
+    /// [`ExternalChangeState`]. Clean tabs with matching `disk_text` stay clean.
+    pub fn check_tab_external_change(&mut self, index: usize) -> Option<ExternalChangeKind> {
+        let tab = self.tabs.get_mut(index)?;
+        if tab.diff.is_some() || tab.placeholder {
+            // A diff compares two snapshots, a placeholder holds no file text: neither has a disk
+            // baseline to go stale (the preview watches its own file).
+            return None;
+        }
+        let path = tab.path.as_deref()?;
+        let state =
+            watch::check_disk_change(path, tab.disk_text.as_deref(), tab.encoding, tab.disk_stamp)?;
+        let kind = state.kind();
+        tab.external_change = state;
+        kind
+    }
+
+    /// Accepts a pending external change by loading the updated bytes from disk.
+    pub fn accept_external_change(&mut self, index: usize) -> Result<(), EditorError> {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return Err(EditorError::InvalidTab(index));
+        };
+        if tab.placeholder {
+            return Ok(());
+        }
+        if matches!(tab.external_change, ExternalChangeState::Modified { .. })
+            && let ExternalChangeState::Modified {
+                disk_text,
+                text,
+                encoding,
+                line_ending,
+                stamp,
+            } = std::mem::take(&mut tab.external_change)
+        {
+            tab.set_texts(&text, &disk_text);
+            tab.encoding = encoding;
+            tab.saved_encoding = encoding;
+            tab.line_ending = line_ending;
+            tab.saved_line_ending = line_ending;
+            tab.disk_stamp = stamp;
+            tab.widget.document_mut().replace(&text);
+            tab.widget.document_mut().set_line_ending(line_ending);
+            return Ok(());
+        }
+        self.reload_tab(index)
+    }
+
+    pub fn dismiss_external_change(&mut self, index: usize) {
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.external_change = ExternalChangeState::Clean;
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Diagnostics hooks (coordination with `tools`)
+    // ---------------------------------------------------------------------
+
+    /// Routes shared bridge diagnostics into every matching open tab's `CodeEditor`.
+    pub fn set_diagnostics(&mut self, items: &[DiagnosticItem]) {
+        self.set_shared_diagnostics(items.into());
+    }
+
+    /// [`Self::set_diagnostics`] with a list others hold as well.
+    pub(crate) fn set_shared_diagnostics(&mut self, items: Arc<[DiagnosticItem]>) {
+        for tab in &mut self.tabs {
+            tab.diagnostics =
+                diagnostics::apply_bridge_diagnostics(&mut tab.widget, tab.path.as_deref(), &items);
+        }
+        self.diagnostics = items;
+    }
+
+    /// Applies LSP diagnostics directly to the open tab matching `path`.
+    pub fn set_tab_lsp_diagnostics(&mut self, path: &Path, items: &[Diagnostic]) -> bool {
+        let Some(index) = self.index_of_path(path) else {
+            return false;
+        };
+        let tab = &mut self.tabs[index];
+        diagnostics::apply_lsp_diagnostics(&mut tab.widget, items);
+        tab.diagnostics = items
+            .iter()
+            .map(|d| DiagnosticItem {
+                path: path.to_path_buf(),
+                line: d.range.start.line as usize,
+                column: d.range.start.character as usize,
+                message: d.message.clone(),
+                severity: match d.severity {
+                    None | Some(horizon_tooling::DiagnosticSeverity::Error) => Severity::Error,
+                    Some(horizon_tooling::DiagnosticSeverity::Warning) => Severity::Warning,
+                    Some(horizon_tooling::DiagnosticSeverity::Information) => Severity::Info,
+                    Some(horizon_tooling::DiagnosticSeverity::Hint) => Severity::Hint,
+                },
+            })
+            .collect();
+        true
+    }
+
+    pub fn clear_diagnostics(&mut self) {
+        self.diagnostics = Vec::new().into();
+        for tab in &mut self.tabs {
+            tab.diagnostics.clear();
+            diagnostics::clear_diagnostics(&mut tab.widget);
+        }
+    }
+
+    pub fn diagnostic_counts(&self) -> (usize, usize) {
+        count_diagnostics(&self.diagnostics)
+    }
+
+    pub fn active_diagnostic_counts(&self) -> (usize, usize) {
+        self.active_tab()
+            .map_or((0, 0), EditorTab::diagnostic_counts)
+    }
+
+    // ---------------------------------------------------------------------
+    // Settings & zoom
+    // ---------------------------------------------------------------------
+
+    pub fn config(&self) -> &EditorViewConfig {
+        &self.config
+    }
+
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    /// The font size at zoom 1.
+    pub fn base_font_px(&self) -> f32 {
+        self.config.base_font_px
+    }
+
+    pub fn set_base_font_size(&mut self, px: f32) {
+        self.config.base_font_px = px.clamp(8.0, 48.0);
+        self.apply_zoom_to_tabs();
+    }
+
+    pub fn set_zoom(&mut self, zoom: f32) {
+        self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
+        self.apply_zoom_to_tabs();
+    }
+
+    pub fn zoom_in(&mut self) {
+        self.set_zoom(self.zoom + ZOOM_STEP);
+    }
+
+    pub fn zoom_out(&mut self) {
+        self.set_zoom(self.zoom - ZOOM_STEP);
+    }
+
+    pub fn zoom_reset(&mut self) {
+        self.set_zoom(1.0);
+    }
+
+    pub fn apply_editor_settings(&mut self, config: EditorViewConfig) {
+        self.config = config;
+        let zoom = self.zoom;
+        let cfg = self.config.clone();
+        for tab in &mut self.tabs {
+            apply_view_config(&mut tab.widget, &cfg, zoom);
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Private helpers
+    // ---------------------------------------------------------------------
+
+    fn alloc_id(&mut self) -> TabId {
+        let id = TabId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    fn insert_loaded_tab(&mut self, path: &Path, loaded: LoadedFile, lossy: bool) -> TabId {
+        let id = self.alloc_id();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let mut widget = CodeEditor::new(&loaded.text);
+        widget.document_mut().set_line_ending(loaded.line_ending);
+        self.configure_widget(&mut widget, Some(path));
+
+        let language_override = self
+            .language_overrides
+            .iter()
+            .find(|(p, _)| paths_equal(p, path))
+            .map(|(_, id)| id.clone());
+        if let Some(ref lang_id) = language_override {
+            widget.set_language_id(lang_id);
+        }
+
+        let diags =
+            diagnostics::apply_bridge_diagnostics(&mut widget, Some(path), &self.diagnostics);
+
+        let (saved_text, disk_text) = shared_texts(&loaded.text, &loaded.disk_text);
+        let tab = EditorTab {
+            id,
+            name,
+            path: Some(path.to_path_buf()),
+            pinned: false,
+            saved_text,
+            disk_text: Some(disk_text),
+            encoding: loaded.encoding,
+            saved_encoding: loaded.encoding,
+            line_ending: loaded.line_ending,
+            saved_line_ending: loaded.line_ending,
+            disk_stamp: loaded.stamp,
+            external_change: ExternalChangeState::Clean,
+            language_override,
+            contains_nul_lossy: lossy,
+            diagnostics: diags,
+            diff: None,
+            placeholder: false,
+            widget,
+        };
+        self.tabs.push(tab);
+        self.active = Some(self.tabs.len() - 1);
+        id
+    }
+
+    fn configure_widget(&self, widget: &mut CodeEditor, path: Option<&Path>) {
+        apply_view_config(widget, &self.config, self.zoom);
+        if !self.file_associations.is_empty() {
+            widget
+                .registry_mut()
+                .set_associations(self.file_associations.clone());
+        }
+        for (override_path, lang_id) in &self.language_overrides {
+            let key = override_path.to_string_lossy();
+            widget.registry_mut().set_override(&key, Some(lang_id));
+        }
+        if let Some(path) = path {
+            let key = path.to_string_lossy();
+            widget.set_file_path(&key);
+        }
+    }
+
+    fn apply_zoom_to_tabs(&mut self) {
+        let px = (self.config.base_font_px * self.zoom).clamp(6.0, 96.0);
+        for tab in &mut self.tabs {
+            tab.widget.set_font_size(px);
+            if let Some(diff) = tab.diff.as_deref_mut() {
+                diff.set_font_size(px);
+            }
+        }
+    }
+
+    fn go_to_position_raw(&mut self, line_0based: usize, col_0based: usize) {
+        if let Some(w) = self.active_widget_mut() {
+            let doc = w.document_mut();
+            let clamped = doc.clamp(TextPosition::new(line_0based, col_0based));
+            doc.move_to(clamped, false);
+            w.reveal_caret();
+        }
+    }
+
+    fn current_nav_location(&self) -> Option<NavLocation> {
+        let tab = self.active_tab()?;
+        if tab.is_diff() || tab.placeholder {
+            return None;
+        }
+        let pos = tab.caret();
+        Some(NavLocation {
+            tab_id: tab.id,
+            path: tab.path.clone(),
+            line: pos.line,
+            column: pos.column,
+        })
+    }
+
+    fn apply_nav_location(&mut self, target: &NavLocation) -> Result<(), EditorError> {
+        if let Some(idx) = self.tabs.iter().position(|t| t.id == target.tab_id) {
+            let prev = self.active_tab().map(EditorTab::id);
+            self.active = Some(idx);
+            self.sync_split_after_select(prev, target.tab_id);
+            self.go_to_position_raw(target.line, target.column);
+            return Ok(());
+        }
+        if let Some(path) = &target.path
+            && path.exists()
+        {
+            self.open(path)?;
+            self.go_to_position_raw(target.line, target.column);
+        }
+        Ok(())
+    }
+
+    fn sync_split_after_select(&mut self, prev: Option<TabId>, next: TabId) {
+        if !self.split_enabled {
+            return;
+        }
+        let can_split = self.tab_by_id(next).is_some_and(|(_, t)| t.can_split());
+        if !can_split {
+            self.unsplit();
+            return;
+        }
+        if self.split_secondary == Some(next) {
+            // Keep the two panes showing distinct tabs when swapping focus onto the secondary tab.
+            self.split_secondary = prev.filter(|&id| id != next);
+            self.split_focused_secondary = false;
+        }
+        if self.split_secondary.is_none() {
+            self.unsplit();
+        }
+    }
+
+    fn sync_split_after_close(&mut self, closed_id: TabId) {
+        if !self.split_enabled {
+            return;
+        }
+        if self.split_secondary == Some(closed_id) {
+            let active_id = self.active_tab().map(EditorTab::id);
+            self.split_secondary = self
+                .tabs
+                .iter()
+                .rev()
+                .find(|t| Some(t.id) != active_id && t.can_split())
+                .map(EditorTab::id);
+        }
+        if self.split_secondary.is_none() || self.tabs.len() < 2 {
+            self.unsplit();
+        }
+    }
+
+    fn cycle_tabs(&mut self, by: isize) -> bool {
+        let len = self.tabs.len();
+        if len <= 1 {
+            return false;
+        }
+        let current = self.active.unwrap_or(0) as isize;
+        let next = (current + by).rem_euclid(len as isize) as usize;
+        self.select_tab(next)
+    }
+
+    fn close_matching<F>(&mut self, keep_pinned: bool, should_close: F) -> Vec<TabId>
+    where
+        F: Fn(&EditorTab) -> bool,
+    {
+        let mut dirty = Vec::new();
+        let active_id = self.active_tab().map(EditorTab::id);
+        let mut kept = Vec::with_capacity(self.tabs.len());
+        let mut closed_paths: Vec<(PathBuf, bool)> = Vec::new();
+
+        for tab in self.tabs.drain(..) {
+            let keep = !should_close(&tab) || (keep_pinned && tab.pinned);
+            if keep {
+                kept.push(tab);
+            } else if tab.is_dirty() {
+                dirty.push(tab.id);
+                kept.push(tab);
+            } else if tab.diff.is_none()
+                && let Some(path) = tab.path
+            {
+                closed_paths.push((path, tab.placeholder));
+            }
+        }
+
+        for (path, placeholder) in closed_paths {
+            self.push_closed_history(path, placeholder);
+        }
+        self.tabs = kept;
+        self.active = active_id
+            .and_then(|id| self.tabs.iter().position(|t| t.id == id))
+            .or_else(|| (!self.tabs.is_empty()).then_some(self.tabs.len() - 1));
+        if self.split_enabled {
+            let still_has_secondary = self
+                .split_secondary
+                .is_some_and(|sid| self.tabs.iter().any(|t| t.id == sid && t.can_split()));
+            let active_ok = self.active_tab().is_some_and(EditorTab::can_split);
+            if !still_has_secondary || !active_ok || self.tabs.len() < 2 {
+                self.unsplit();
+            }
+        }
+        dirty
+    }
+
+    fn push_closed_history(&mut self, path: PathBuf, placeholder: bool) {
+        self.closed_placeholders.retain(|p| !paths_equal(p, &path));
+        if placeholder {
+            self.closed_placeholders.push(path.clone());
+        }
+        self.closed_history.retain(|p| !paths_equal(p, &path));
+        if self.closed_history.len() >= MAX_CLOSED_HISTORY {
+            self.closed_history.remove(0);
+        }
+        self.closed_history.push(path);
+    }
+
+    fn set_stored_override(&mut self, path: PathBuf, lang_id: Option<String>) {
+        self.language_overrides
+            .retain(|(p, _)| !paths_equal(p, &path));
+        if let Some(id) = lang_id {
+            self.language_overrides.push((path, id));
+        }
+    }
+
+    fn save_tab_inner(
+        &mut self,
+        index: usize,
+        save_as_path: Option<&Path>,
+        force: bool,
+    ) -> Result<SaveOutcome, EditorError> {
+        self.save_tab_core(index, save_as_path, force, true)
+    }
+
+    /// The one guarded write path. `tidy` applies the save transforms first, as one undo step.
+    fn save_tab_core(
+        &mut self,
+        index: usize,
+        save_as_path: Option<&Path>,
+        force: bool,
+        tidy: bool,
+    ) -> Result<SaveOutcome, EditorError> {
+        let transforms = self.save_transforms;
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return Err(EditorError::InvalidTab(index));
+        };
+        if tab.placeholder {
+            return Ok(SaveOutcome::ReadOnly);
+        }
+        if let Some(diff) = tab.diff.as_deref_mut() {
+            if !diff.is_editable() {
+                return Ok(SaveOutcome::ReadOnly);
+            }
+            let target = save_as_path
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| diff.path().to_path_buf());
+            let working_text = diff.right_editor().document().text();
+            let on_disk = with_line_endings(
+                &working_text,
+                tab.disk_text.as_deref(),
+                tab.line_ending,
+                tab.saved_line_ending,
+            );
+            let bytes = encode_text(&on_disk, tab.encoding);
+            write_atomic(&target, &bytes)?;
+            diff.mark_saved();
+            tab.set_texts(&working_text, &on_disk);
+            tab.disk_stamp = FileStamp::from_path(&target);
+            self.actions.push(AppAction::StatusMessage {
+                text: format!("Saved '{}'", target.display()),
+                is_error: false,
+            });
+            return Ok(SaveOutcome::Saved(target));
+        }
+        if tab.widget.read_only {
+            return Ok(SaveOutcome::ReadOnly);
+        }
+
+        let target = match save_as_path.or(tab.path.as_deref()) {
+            Some(p) => p.to_path_buf(),
+            None => return Ok(SaveOutcome::NeedsPath),
+        };
+
+        let same_path = tab
+            .path
+            .as_deref()
+            .is_some_and(|existing| paths_equal(existing, &target));
+
+        if !force
+            && same_path
+            && watch::has_external_conflict(
+                &target,
+                tab.disk_text.as_deref(),
+                tab.encoding,
+                tab.disk_stamp,
+            )
+        {
+            return Ok(SaveOutcome::ExternalConflict(target));
+        }
+
+        // Tidied after the conflict check and before the unchanged one, as a save in C# is: a clean file
+        // with trailing spaces is tidied and so written. One step to undo, the caret goes where its text goes.
+        if tidy {
+            let edits = transforms.edits_for(tab.widget.document());
+            if !edits.is_empty() {
+                tab.widget.document_mut().apply_edits(&edits);
+            }
+        }
+
+        let current_text = tab.widget.document().text();
+        let unchanged = same_path
+            && *current_text == *tab.saved_text
+            && tab.encoding == tab.saved_encoding
+            && tab.line_ending == tab.saved_line_ending
+            && tab.disk_text.is_some();
+
+        if unchanged {
+            tab.external_change = ExternalChangeState::Clean;
+            return Ok(SaveOutcome::Unchanged(target));
+        }
+
+        let on_disk = with_line_endings(
+            &current_text,
+            tab.disk_text.as_deref(),
+            tab.line_ending,
+            tab.saved_line_ending,
+        );
+        let bytes = encode_text(&on_disk, tab.encoding);
+        write_atomic(&target, &bytes)?;
+
+        let stamp = FileStamp::from_path(&target);
+        tab.path = Some(target.clone());
+        tab.name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| target.to_string_lossy().into_owned());
+        tab.set_texts(&current_text, &on_disk);
+        tab.saved_encoding = tab.encoding;
+        tab.saved_line_ending = tab.line_ending;
+        tab.disk_stamp = stamp;
+        tab.external_change = ExternalChangeState::Clean;
+
+        if !same_path && tab.language_override.is_none() {
+            let key = target.to_string_lossy();
+            tab.widget.set_file_path(&key);
+        }
+        if !same_path {
+            tab.diagnostics = diagnostics::apply_bridge_diagnostics(
+                &mut tab.widget,
+                Some(&target),
+                &self.diagnostics,
+            );
+        }
+
+        self.actions.push(AppAction::StatusMessage {
+            text: format!("Saved '{}'", target.display()),
+            is_error: false,
+        });
+        Ok(SaveOutcome::Saved(target))
+    }
+}
+
+/// The text of a file as the editor holds it and as the disk does: one copy when they are the same.
+fn shared_texts(saved: &str, disk: &str) -> (Arc<str>, Arc<str>) {
+    let saved: Arc<str> = saved.into();
+    let disk = if *saved == *disk {
+        Arc::clone(&saved)
+    } else {
+        disk.into()
+    };
+    (saved, disk)
+}
+
+fn apply_view_config(widget: &mut CodeEditor, cfg: &EditorViewConfig, zoom: f32) {
+    widget.set_font_size((cfg.base_font_px * zoom).clamp(6.0, 96.0));
+    widget.set_tab_size(cfg.tab_size);
+    widget.set_word_wrap(cfg.word_wrap);
+    widget.set_minimap(cfg.minimap);
+    widget.set_whitespace(cfg.whitespace);
+    widget.set_ligatures(cfg.ligatures);
+    widget.set_rulers(cfg.rulers.clone());
+    widget.set_indent_guides(cfg.indent_guides);
+    widget.set_bracket_scope_guides(cfg.bracket_scope_guides);
+    widget.set_highlight_todos(cfg.highlight_todos);
+    widget.line_numbers = cfg.line_numbers;
+    widget.sticky_scroll = cfg.sticky_scroll;
+}

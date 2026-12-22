@@ -1,0 +1,1196 @@
+//! Local Git repository operations (port of C# `Hex.Core.Git.{GitRepository, GitCommits}`).
+//!
+//! All calls execute `git` synchronously through [`super::process`], which disables credential
+//! prompts, editors, and optional index locks. Designed exclusively for background threads.
+//! Fetch, pull and push run through the same prompt-free runner, so a remote that needs a
+//! password fails with git's own words (plus a hint) instead of hanging on a prompt nobody sees.
+
+use std::path::{Path, PathBuf};
+
+use super::blame::{GitBlameLine, parse_blame_porcelain};
+use super::diff::{DiffText, UnifiedDiff};
+use super::graph::{GIT_GRAPH_LOG_FORMAT, GitGraphRow, build_graph_layout, parse_graph_log};
+use super::line_staging::build_patch_for_line_range;
+use super::merge::{
+    DiskKind, DiskStamp, GitOperation, GitUnmergedFile, MergeModel, MergeRefusal,
+    MergeRefusalKind, MergeSessionData, TextEncoding, parse_unmerged_stages,
+};
+use super::process::{self, DEFAULT_TIMEOUT, NETWORK_TIMEOUT};
+use super::stash::{GitStashEntry, STASH_LIST_FORMAT};
+use super::status::{
+    GitBranch, GitCommitOfFile, GitLogCommit, GitStatus, GitTag, find_repository_root,
+    repo_relative,
+};
+
+const MAX_PATHS_PER_CALL: usize = 200;
+
+/// `GIT_EDITOR` outranks `-c core.editor`, so work that would open an editor for a message git
+/// already has (continue, rebase, cherry-pick, revert) says `true` there.
+const EDITOR_ACCEPTS: [(&str, &str); 2] = [("GIT_EDITOR", "true"), ("GIT_SEQUENCE_EDITOR", "true")];
+
+/// Handle to a local Git repository root.
+#[derive(Clone, Debug)]
+pub struct GitRepository {
+    root: PathBuf,
+}
+
+impl GitRepository {
+    /// Wraps a known repository root without running `git`.
+    #[must_use]
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// Discovers the nearest containing repository root from `path` (`.git` dir or file).
+    /// Performs filesystem metadata checks only; does not execute `git`.
+    #[must_use]
+    pub fn find(path: &Path) -> Option<Self> {
+        if !process::is_enabled() {
+            return None;
+        }
+        find_repository_root(path).map(Self::new)
+    }
+
+    #[must_use]
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    #[must_use]
+    pub fn name(&self) -> String {
+        self.root
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.root.to_string_lossy().into_owned())
+    }
+
+    #[must_use]
+    pub fn relative(&self, path: &Path) -> String {
+        repo_relative(&self.root, path)
+    }
+
+    /// Reads repository status via `git status --porcelain=v2 -z --branch`.
+    pub fn status(&self) -> Result<GitStatus, String> {
+        let res = process::run(
+            &self.root,
+            &[
+                "status",
+                "--porcelain=v2",
+                "-z",
+                "--branch",
+                "--untracked-files=all",
+                "--ignored=matching",
+            ],
+            None,
+            DEFAULT_TIMEOUT,
+        );
+        if res.ok() {
+            Ok(GitStatus::parse(&self.root, &res.output))
+        } else {
+            Err(res.said())
+        }
+    }
+
+    /// Reads local and remote branch refs, ordered current first, then local, then remote.
+    pub fn branches(&self) -> Result<Vec<GitBranch>, String> {
+        let res = process::run(
+            &self.root,
+            &[
+                "for-each-ref",
+                "--sort=-committerdate",
+                "--format=%(HEAD)%00%(refname)%00%(refname:short)%00%(upstream:short)%00%(committerdate:relative)%00%(subject)",
+                "refs/heads",
+                "refs/remotes",
+            ],
+            None,
+            DEFAULT_TIMEOUT,
+        );
+        if res.ok() {
+            Ok(GitBranch::parse_list(&res.output))
+        } else {
+            Err(res.said())
+        }
+    }
+
+    /// Reads tags sorted newest first.
+    pub fn tags(&self) -> Result<Vec<GitTag>, String> {
+        let res = process::run(
+            &self.root,
+            &[
+                "for-each-ref",
+                "refs/tags",
+                "--sort=-creatordate",
+                "--format=%(refname:short)%00%(creatordate:relative)%00%(subject)",
+            ],
+            None,
+            DEFAULT_TIMEOUT,
+        );
+        if res.ok() {
+            Ok(GitTag::parse_list(&res.output))
+        } else {
+            Err(res.said())
+        }
+    }
+
+    /// Reads commit history for `revision` (defaults to `"HEAD"` when empty), up to `max_count`.
+    pub fn log(&self, revision: &str, max_count: usize) -> Result<Vec<GitLogCommit>, String> {
+        let rev = if revision.trim().is_empty() {
+            "HEAD"
+        } else {
+            revision
+        };
+        process::validate_ref(rev)?;
+        let limit = format!("--max-count={}", max_count.max(1));
+        let res = process::run(
+            &self.root,
+            &["log", &limit, "--format=%H%x00%an%x00%at%x00%s", rev, "--"],
+            None,
+            DEFAULT_TIMEOUT,
+        );
+        if res.ok() {
+            Ok(GitLogCommit::parse_list(&res.output))
+        } else {
+            Err(res.said())
+        }
+    }
+
+    /// Reads commits that touched `path`, following renames.
+    pub fn file_log(&self, path: &Path, max_count: usize) -> Result<Vec<GitCommitOfFile>, String> {
+        let limit = format!("--max-count={}", max_count.max(1));
+        let rel = self.relative(path);
+        let res = process::run(
+            &self.root,
+            &[
+                "log",
+                "--follow",
+                &limit,
+                "--format=%x01%H%x00%an%x00%at%x00%s",
+                "--name-only",
+                "--",
+                &rel,
+            ],
+            None,
+            DEFAULT_TIMEOUT,
+        );
+        if res.ok() {
+            Ok(GitCommitOfFile::parse_list(&res.output))
+        } else {
+            Err(res.said())
+        }
+    }
+
+    /// Returns whether HEAD resolves to a commit (`false` in an unborn repository).
+    #[must_use]
+    pub fn has_commit(&self) -> bool {
+        process::run(
+            &self.root,
+            &["rev-parse", "--verify", "--quiet", "HEAD"],
+            None,
+            DEFAULT_TIMEOUT,
+        )
+        .ok()
+    }
+
+    /// Counts files currently in unmerged conflict state.
+    #[must_use]
+    pub fn conflict_count(&self) -> usize {
+        let res = process::run(
+            &self.root,
+            &["diff", "--name-only", "--diff-filter=U"],
+            None,
+            DEFAULT_TIMEOUT,
+        );
+        if !res.ok() {
+            return 0;
+        }
+        res.output.lines().filter(|l| !l.trim().is_empty()).count()
+    }
+
+    /// Reads the staged index contents of `path`, or `None` if absent from the index.
+    #[must_use]
+    pub fn staged_content(&self, path: &Path) -> Option<String> {
+        let spec = format!(":{}", self.relative(path));
+        let res = process::run(&self.root, &["show", &spec], None, DEFAULT_TIMEOUT);
+        res.ok().then_some(res.output)
+    }
+
+    /// Reads `path` as it existed at `commit`.
+    #[must_use]
+    pub fn at_commit(&self, path: &Path, commit: &str) -> Option<String> {
+        process::validate_ref(commit).ok()?;
+        let spec = format!("{commit}:{}", self.relative(path));
+        let res = process::run(&self.root, &["show", &spec], None, DEFAULT_TIMEOUT);
+        res.ok().then_some(res.output)
+    }
+
+    /// Reads a unified diff for `path` (staged index vs HEAD when `staged`, else worktree vs index).
+    pub fn diff_file(&self, path: &Path, staged: bool) -> Result<UnifiedDiff, String> {
+        self.diff_raw(Some(path), staged, 3)
+            .map(|raw| UnifiedDiff::parse(&raw))
+    }
+
+    /// Reads raw unified diff text for `path` (or the whole repo when `None`).
+    pub fn diff_raw(
+        &self,
+        path: Option<&Path>,
+        staged: bool,
+        context: u32,
+    ) -> Result<String, String> {
+        let unified_arg = format!("--unified={}", context.min(20));
+        let target = path.map(|p| self.relative(p));
+        let mut args = vec!["diff", "--no-color", "--no-ext-diff", &unified_arg];
+        if staged {
+            args.push("--cached");
+        }
+        args.push("--");
+        args.push(target.as_deref().unwrap_or("."));
+        let res = process::run(&self.root, &args, None, DEFAULT_TIMEOUT);
+        if res.ok() {
+            Ok(res.output)
+        } else {
+            Err(res.said())
+        }
+    }
+
+    /// Runs `git blame --porcelain --contents - -- <path>` against the supplied buffer text.
+    pub fn blame(&self, path: &Path, text: &str) -> Result<Vec<GitBlameLine>, String> {
+        let rel = self.relative(path);
+        let res = process::run(
+            &self.root,
+            &["blame", "--porcelain", "--contents", "-", "--", &rel],
+            Some(text),
+            DEFAULT_TIMEOUT,
+        );
+        if res.ok() {
+            Ok(parse_blame_porcelain(&res.output))
+        } else {
+            Err(res.said())
+        }
+    }
+
+    /// Loads commit DAG graph rows across all branches (or `revision` when provided).
+    pub fn graph(
+        &self,
+        max_count: usize,
+        revision: Option<&str>,
+    ) -> Result<Vec<GitGraphRow>, String> {
+        if max_count == 0 {
+            return Ok(Vec::new());
+        }
+        let rev = revision.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(r) = rev {
+            process::validate_ref(r)?;
+        }
+        let limit = format!("--max-count={max_count}");
+        let fmt = format!("--format={GIT_GRAPH_LOG_FORMAT}");
+        let mut args = vec!["log", &limit, "--topo-order", "--decorate=short", &fmt];
+        args.push(rev.unwrap_or("--all"));
+        let res = process::run(&self.root, &args, None, DEFAULT_TIMEOUT);
+        if res.ok() {
+            Ok(build_graph_layout(parse_graph_log(&res.output)))
+        } else {
+            Err(res.said())
+        }
+    }
+
+    /// Reads full commit details and patch for `hash`.
+    pub fn show_commit(&self, hash: &str) -> Result<String, String> {
+        process::validate_ref(hash)?;
+        let res = process::run(
+            &self.root,
+            &[
+                "show",
+                "--stat",
+                "--patch",
+                "--no-color",
+                "--format=%H%n%an <%ae>%n%ad%n%n%B",
+                hash,
+            ],
+            None,
+            DEFAULT_TIMEOUT,
+        );
+        if res.ok() {
+            Ok(res.output)
+        } else {
+            Err(res.said())
+        }
+    }
+
+    /// Lists stash entries newest first.
+    pub fn stash_list(&self) -> Result<Vec<GitStashEntry>, String> {
+        let fmt = format!("--format={STASH_LIST_FORMAT}");
+        let res = process::run(&self.root, &["stash", "list", &fmt], None, DEFAULT_TIMEOUT);
+        if res.ok() {
+            Ok(GitStashEntry::parse_list(&res.output))
+        } else {
+            Err(res.said())
+        }
+    }
+
+    /// Creates a stash. Returns `Ok(Some(msg))` when Git reports nothing to save, `Ok(None)` when created.
+    pub fn stash_push(
+        &self,
+        message: Option<&str>,
+        include_untracked: bool,
+    ) -> Result<Option<String>, String> {
+        let mut args = vec!["stash", "push"];
+        if include_untracked {
+            args.push("--include-untracked");
+        }
+        let trimmed = message.map(str::trim).filter(|s| !s.is_empty());
+        if let Some(msg) = trimmed {
+            args.push("-m");
+            args.push(msg);
+        }
+        let res = process::run(&self.root, &args, None, DEFAULT_TIMEOUT);
+        if !res.ok() {
+            return Err(res.said());
+        }
+        if res.output.contains("No local changes to save") {
+            Ok(Some(res.output.trim().to_owned()))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// Applies `stash@{index}` while keeping it in the stash list.
+    pub fn stash_apply(&self, index: usize) -> Result<(), String> {
+        self.run_stash_verb("apply", index)
+    }
+
+    /// Pops `stash@{index}` (Git keeps it if conflicts prevent a clean apply).
+    pub fn stash_pop(&self, index: usize) -> Result<(), String> {
+        self.run_stash_verb("pop", index)
+    }
+
+    /// Drops `stash@{index}`.
+    pub fn stash_drop(&self, index: usize) -> Result<(), String> {
+        self.run_stash_verb("drop", index)
+    }
+
+    /// Returns the unified patch for `stash@{index}` (including untracked files).
+    pub fn stash_show(&self, index: usize) -> Result<String, String> {
+        let spec = format!("stash@{{{index}}}");
+        let res = process::run(
+            &self.root,
+            &["stash", "show", "-p", "--no-color", "--include-untracked", &spec],
+            None,
+            DEFAULT_TIMEOUT,
+        );
+        if res.ok() {
+            Ok(res.output)
+        } else {
+            Err(res.said())
+        }
+    }
+
+    /// Applies a unified diff patch directly to the index (`git apply --cached --unidiff-zero -`).
+    pub fn stage_patch(&self, patch: &str) -> Result<(), String> {
+        self.apply_patch(patch, &["apply", "--cached", "--unidiff-zero", "-"])
+    }
+
+    /// Unstages a unified diff patch from the index (`git apply --cached -R --unidiff-zero -`).
+    pub fn unstage_patch(&self, patch: &str) -> Result<(), String> {
+        self.apply_patch(patch, &["apply", "--cached", "-R", "--unidiff-zero", "-"])
+    }
+
+    /// Reverts a unified diff patch in the working tree (`git apply -R --unidiff-zero -`).
+    pub fn revert_patch(&self, patch: &str) -> Result<(), String> {
+        self.apply_patch(patch, &["apply", "-R", "--unidiff-zero", "-"])
+    }
+
+    /// Stages only lines intersecting `[start_line..=end_line]` (0-based in `after`).
+    pub fn stage_line_range(
+        &self,
+        path: &Path,
+        before: &str,
+        after: &str,
+        start_line: usize,
+        end_line: usize,
+    ) -> Result<(), String> {
+        let rel = self.relative(path);
+        let patch = build_patch_for_line_range(&rel, before, after, start_line, end_line, false)
+            .ok_or_else(|| "No changed lines in selection.".to_owned())?;
+        self.stage_patch(&patch)
+    }
+
+    /// Unstages only lines intersecting `[start_line..=end_line]` (0-based in `after`).
+    pub fn unstage_line_range(
+        &self,
+        path: &Path,
+        before: &str,
+        after: &str,
+        start_line: usize,
+        end_line: usize,
+    ) -> Result<(), String> {
+        let rel = self.relative(path);
+        let patch = build_patch_for_line_range(&rel, before, after, start_line, end_line, true)
+            .ok_or_else(|| "No changed lines in selection.".to_owned())?;
+        self.unstage_patch(&patch)
+    }
+
+    /// Reverts only lines intersecting `[start_line..=end_line]` (0-based in `after`).
+    pub fn revert_line_range(
+        &self,
+        path: &Path,
+        before: &str,
+        after: &str,
+        start_line: usize,
+        end_line: usize,
+    ) -> Result<(), String> {
+        let rel = self.relative(path);
+        let patch = build_patch_for_line_range(&rel, before, after, start_line, end_line, true)
+            .ok_or_else(|| "No changed lines in selection.".to_owned())?;
+        self.revert_patch(&patch)
+    }
+
+    /// Computes an inline [`DiffText`] between the index/HEAD version and current working-tree file.
+    pub fn inline_diff_file(&self, path: &Path, staged: bool) -> Result<DiffText, String> {
+        let (before, after) = self.diff_texts(path, staged);
+        Ok(DiffText::of(&before, &after))
+    }
+
+    /// Reads the raw `(before, after)` text pair for a file diff (`staged`: HEAD vs index; else index vs worktree).
+    #[must_use]
+    pub fn diff_texts(&self, path: &Path, staged: bool) -> (String, String) {
+        if staged {
+            let before = if self.has_commit() {
+                self.at_commit(path, "HEAD").unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let after = self.staged_content(path).unwrap_or_default();
+            (before, after)
+        } else {
+            let before = self.staged_content(path).unwrap_or_default();
+            let after = std::fs::read_to_string(path).unwrap_or_default();
+            (before, after)
+        }
+    }
+
+    /// Reads the commit message of HEAD, or `None` if no commits exist yet.
+    #[must_use]
+    pub fn last_message(&self) -> Option<String> {
+        let res = process::run(
+            &self.root,
+            &["log", "-1", "--format=%B"],
+            None,
+            DEFAULT_TIMEOUT,
+        );
+        res.ok().then(|| res.output.trim_end().to_owned())
+    }
+
+    /// Reads `MERGE_MSG` with `#` comment lines removed, or `None` when no merge is active.
+    #[must_use]
+    pub fn merge_message(&self) -> Option<String> {
+        let res = process::run(
+            &self.root,
+            &["rev-parse", "--git-path", "MERGE_MSG"],
+            None,
+            DEFAULT_TIMEOUT,
+        );
+        if !res.ok() {
+            return None;
+        }
+        let rel = res.output.trim();
+        if rel.is_empty() {
+            return None;
+        }
+        let path = self.root.join(rel);
+        let raw = std::fs::read_to_string(path).ok()?;
+        let lines: Vec<&str> = raw
+            .lines()
+            .map(|l| l.trim_end_matches('\r'))
+            .filter(|l| !l.starts_with('#'))
+            .collect();
+        let cleaned = lines.join("\n").trim().to_owned();
+        (!cleaned.is_empty()).then_some(cleaned)
+    }
+
+    /// Stages the given paths (`git add --all -- ...`), batched at 200 paths per call.
+    pub fn stage(&self, paths: &[PathBuf]) -> Result<(), String> {
+        self.run_batched(paths, &["add", "--all", "--"])
+    }
+
+    /// Unstages the given paths without modifying working-tree contents.
+    pub fn unstage(&self, paths: &[PathBuf]) -> Result<(), String> {
+        if self.has_commit() {
+            self.run_batched(paths, &["restore", "--staged", "--"])
+        } else {
+            self.run_batched(paths, &["rm", "--cached", "-r", "-q", "--"])
+        }
+    }
+
+    /// Discards unstaged changes in tracked files (`git restore --worktree -- ...`).
+    pub fn discard(&self, paths: &[PathBuf]) -> Result<(), String> {
+        self.run_batched(paths, &["restore", "--worktree", "--"])
+    }
+
+    /// Commits staged changes with `message` using `--cleanup=whitespace` (preserves `#` headings).
+    pub fn commit(&self, message: &str, no_verify: bool, sign_off: bool) -> Result<(), String> {
+        if message.trim().is_empty() {
+            return Err("Commit message cannot be empty.".to_owned());
+        }
+        let mut args = vec!["commit", "--file=-", "--cleanup=whitespace"];
+        if no_verify {
+            args.push("--no-verify");
+        }
+        if sign_off {
+            args.push("--signoff");
+        }
+        let res = process::run(&self.root, &args, Some(message), DEFAULT_TIMEOUT);
+        if res.ok() { Ok(()) } else { Err(res.said()) }
+    }
+
+    /// Amends HEAD with `message` and any currently staged changes.
+    pub fn amend(&self, message: &str) -> Result<(), String> {
+        if message.trim().is_empty() {
+            return Err("Commit message cannot be empty.".to_owned());
+        }
+        let res = process::run(
+            &self.root,
+            &["commit", "--amend", "--file=-", "--cleanup=whitespace"],
+            Some(message),
+            DEFAULT_TIMEOUT,
+        );
+        if res.ok() { Ok(()) } else { Err(res.said()) }
+    }
+
+    /// Undoes HEAD via `git reset --soft HEAD~1`, refusing unborn or initial commits.
+    pub fn undo_last_commit(&self) -> Result<(), String> {
+        if !self.has_commit() {
+            return Err("There's no commit to undo yet.".to_owned());
+        }
+        let has_parent = process::run(
+            &self.root,
+            &["rev-parse", "--verify", "--quiet", "HEAD~1"],
+            None,
+            DEFAULT_TIMEOUT,
+        )
+        .ok();
+        if !has_parent {
+            return Err("That's the first commit; there's nothing before it to go back to.".to_owned());
+        }
+        let res = process::run(
+            &self.root,
+            &["reset", "--soft", "HEAD~1"],
+            None,
+            DEFAULT_TIMEOUT,
+        );
+        if res.ok() { Ok(()) } else { Err(res.said()) }
+    }
+
+    /// Switches to `branch`, creating a tracking local branch when `remote` is true.
+    pub fn switch_branch(&self, branch: &str, remote: bool) -> Result<(), String> {
+        process::validate_ref(branch)?;
+        let args: &[&str] = if remote {
+            &["switch", "--track", "--", branch]
+        } else {
+            &["switch", "--", branch]
+        };
+        let res = process::run(&self.root, args, None, DEFAULT_TIMEOUT);
+        if res.ok() { Ok(()) } else { Err(res.said()) }
+    }
+
+    /// Creates a new branch at HEAD and switches to it.
+    pub fn create_branch(&self, name: &str) -> Result<(), String> {
+        process::validate_ref(name)?;
+        let res = process::run(&self.root, &["switch", "-c", name], None, DEFAULT_TIMEOUT);
+        if res.ok() { Ok(()) } else { Err(res.said()) }
+    }
+
+    /// Deletes a local branch (`-D` when `force`, else `-d`).
+    pub fn delete_branch(&self, name: &str, force: bool) -> Result<(), String> {
+        process::validate_ref(name)?;
+        let flag = if force { "-D" } else { "-d" };
+        let res = process::run(&self.root, &["branch", flag, "--", name], None, DEFAULT_TIMEOUT);
+        if res.ok() { Ok(()) } else { Err(res.said()) }
+    }
+
+    /// Renames a local branch from `from` to `to`.
+    pub fn rename_branch(&self, from: &str, to: &str) -> Result<(), String> {
+        process::validate_ref(from)?;
+        process::validate_ref(to)?;
+        let res = process::run(&self.root, &["branch", "-m", "--", from, to], None, DEFAULT_TIMEOUT);
+        if res.ok() { Ok(()) } else { Err(res.said()) }
+    }
+
+    /// Detects a paused merge, rebase, cherry-pick, or revert operation.
+    #[must_use]
+    pub fn operation(&self) -> GitOperation {
+        const MARKERS: [(&str, GitOperation); 5] = [
+            ("rebase-merge", GitOperation::Rebasing),
+            ("rebase-apply", GitOperation::Rebasing),
+            ("MERGE_HEAD", GitOperation::Merging),
+            ("CHERRY_PICK_HEAD", GitOperation::CherryPicking),
+            ("REVERT_HEAD", GitOperation::Reverting),
+        ];
+        let res = process::run(
+            &self.root,
+            &[
+                "rev-parse",
+                "--git-path",
+                "rebase-merge",
+                "--git-path",
+                "rebase-apply",
+                "--git-path",
+                "MERGE_HEAD",
+                "--git-path",
+                "CHERRY_PICK_HEAD",
+                "--git-path",
+                "REVERT_HEAD",
+            ],
+            None,
+            DEFAULT_TIMEOUT,
+        );
+        if !res.ok() {
+            return GitOperation::None;
+        }
+        for (line, (_, op)) in res.output.lines().zip(MARKERS.iter()) {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let at = self.root.join(trimmed);
+            if at.exists() {
+                return *op;
+            }
+        }
+        GitOperation::None
+    }
+
+    /// Aborts a paused merge, rebase, cherry-pick, or revert operation.
+    pub fn abort_operation(&self, op: GitOperation) -> Result<(), String> {
+        let Some(verb) = op.verb() else {
+            return Ok(());
+        };
+        let res = process::run(&self.root, &[verb, "--abort"], None, DEFAULT_TIMEOUT);
+        if res.ok() { Ok(()) } else { Err(res.said()) }
+    }
+
+    /// Continues a paused operation using the existing message without opening an editor.
+    pub fn continue_operation(&self, op: GitOperation) -> Result<(), String> {
+        let Some(verb) = op.verb() else {
+            return Ok(());
+        };
+        let res = process::run_env(
+            &self.root,
+            &["-c", "core.editor=true", verb, "--continue"],
+            None,
+            DEFAULT_TIMEOUT,
+            &EDITOR_ACCEPTS,
+        );
+        if res.ok() { Ok(()) } else { Err(res.said()) }
+    }
+
+    /// Lists all unmerged index stage entries via `git ls-files -u -z`.
+    pub fn unmerged_files(&self) -> Result<Vec<GitUnmergedFile>, String> {
+        let res = process::run(&self.root, &["ls-files", "-u", "-z"], None, DEFAULT_TIMEOUT);
+        if res.ok() {
+            Ok(parse_unmerged_stages(&res.output, None))
+        } else {
+            Err(res.said())
+        }
+    }
+
+    /// Reads the unmerged index stages for a single path inside this repository.
+    pub fn read_unmerged_stages(&self, path: &Path) -> Result<Option<GitUnmergedFile>, String> {
+        let rel = self.relative(path);
+        let res = process::run(
+            &self.root,
+            &["--literal-pathspecs", "ls-files", "-u", "-z", "--", &rel],
+            None,
+            DEFAULT_TIMEOUT,
+        );
+        if res.ok() {
+            Ok(parse_unmerged_stages(&res.output, Some(&rel))
+                .into_iter()
+                .next())
+        } else {
+            Err(res.said())
+        }
+    }
+
+    /// Reads raw bytes for a Git object id (used by 3-way merge without touching the working tree).
+    pub fn read_blob(&self, object_id: &str) -> Result<Vec<u8>, String> {
+        process::validate_ref(object_id)?;
+        process::run_bytes(&self.root, &["show", object_id], DEFAULT_TIMEOUT)
+    }
+
+    /// Builds a read-only [`MergeSessionData`] from index stages (or working-tree conflict markers).
+    pub fn open_merge_session(&self, path: &Path) -> Result<MergeSessionData, String> {
+        let Some(rel) = self.file_relative(path) else {
+            return Err("The file is outside the repository.".to_owned());
+        };
+        let disk = DiskStamp::capture(path)?;
+        let stages = self.read_unmerged_stages(path)?;
+        let title = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| rel.clone());
+        if let Some(st) = &stages {
+            if st.base.as_ref().is_some_and(|s| s.is_unsupported_mode())
+                || st.mine.as_ref().is_some_and(|s| s.is_unsupported_mode())
+                || st.theirs.as_ref().is_some_and(|s| s.is_unsupported_mode())
+            {
+                return Err("Resolve this symbolic link, folder, or submodule with Git.".to_owned());
+            }
+            let base = match &st.base {
+                Some(b) => self.read_blob(&b.object_id)?,
+                None => Vec::new(),
+            };
+            let mine = match &st.mine {
+                Some(m) => self.read_blob(&m.object_id)?,
+                None => Vec::new(),
+            };
+            let theirs = match &st.theirs {
+                Some(t) => self.read_blob(&t.object_id)?,
+                None => Vec::new(),
+            };
+            let mine_deleted = st.mine.is_none();
+            let theirs_deleted = st.theirs.is_none();
+            let model = if mine_deleted || theirs_deleted {
+                MergeModel::binary(base, mine, theirs)
+            } else {
+                MergeModel::from_three_bytes(&base, &mine, &theirs, "Mine", "Base", "Theirs")
+            };
+            return Ok(MergeSessionData {
+                repo: Some(self.root.clone()),
+                path: path.to_path_buf(),
+                title,
+                mine_label: "Mine (HEAD)".to_owned(),
+                theirs_label: "Theirs (Incoming)".to_owned(),
+                base_label: "Base".to_owned(),
+                model,
+                stages,
+                mine_deleted,
+                theirs_deleted,
+                disk,
+            });
+        }
+
+        let raw = std::fs::read(path).map_err(|e| e.to_string())?;
+        // Fingerprint the exact bytes the markers were parsed from, not a second read.
+        let disk = DiskStamp {
+            hash: Some(DiskStamp::content_hash(&raw)),
+            len: raw.len() as u64,
+            ..disk
+        };
+        let (text, enc) = TextEncoding::decode(&raw)
+            .ok_or_else(|| "File is not valid UTF-8 or UTF-16 text.".to_owned())?;
+        let model = MergeModel::from_markers(&text, enc);
+        if model.conflict_count() == 0 {
+            return Err("No merge conflict markers found in file.".to_owned());
+        }
+        Ok(MergeSessionData {
+            repo: Some(self.root.clone()),
+            path: path.to_path_buf(),
+            title,
+            mine_label: "Mine".to_owned(),
+            theirs_label: "Theirs".to_owned(),
+            base_label: "Base".to_owned(),
+            model,
+            stages: None,
+            mine_deleted: false,
+            theirs_deleted: false,
+            disk,
+        })
+    }
+
+    /// Repository-relative forward-slash path of a file inside this repository, or `None` when
+    /// `path` is the root itself, lies outside it, or contains `.`/`..` components.
+    fn file_relative(&self, path: &Path) -> Option<String> {
+        let rel = self.relative(path);
+        if rel.is_empty() {
+            return None;
+        }
+        Path::new(&rel)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+            .then_some(rel)
+    }
+
+    /// Verifies, without changing anything, that saving a merge result for `path` is still safe:
+    /// the path belongs to this repository and to the session, the unmerged index stages are
+    /// exactly `expected_stages`, and the working-tree file still matches `expected_disk`.
+    ///
+    /// Returns the current disk fingerprint on success.
+    pub fn verify_merge_state(
+        &self,
+        path: &Path,
+        expected_stages: Option<&GitUnmergedFile>,
+        expected_disk: &DiskStamp,
+    ) -> Result<DiskStamp, MergeRefusal> {
+        let name = path
+            .file_name()
+            .map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let Some(rel) = self.file_relative(path) else {
+            return Err(MergeRefusal::new(
+                MergeRefusalKind::WrongPath,
+                format!(
+                    "{} is not a file inside repository {}; nothing was changed.",
+                    path.display(),
+                    self.root.display()
+                ),
+            ));
+        };
+        if let Some(expected) = expected_stages {
+            if expected.path != rel {
+                return Err(MergeRefusal::new(
+                    MergeRefusalKind::WrongPath,
+                    format!(
+                        "This merge session is for {} but the save targets {rel}; nothing was changed.",
+                        expected.path
+                    ),
+                ));
+            }
+        }
+        let current = self.read_unmerged_stages(path).map_err(|error| {
+            MergeRefusal::new(
+                MergeRefusalKind::Git,
+                format!("Could not read the Git index for {name}: {error}"),
+            )
+        })?;
+        match (expected_stages, current.as_ref()) {
+            (Some(_), None) => {
+                return Err(MergeRefusal::new(
+                    MergeRefusalKind::IndexResolved,
+                    format!(
+                        "{name} is no longer conflicted in the Git index (it was resolved, or the \
+                         merge/rebase ended, outside this editor). Nothing was saved. Your choices \
+                         stay in this editor; copy what you need, then refresh Source Control."
+                    ),
+                ));
+            }
+            (Some(expected), Some(now)) if expected != now => {
+                return Err(MergeRefusal::new(
+                    MergeRefusalKind::IndexChanged,
+                    format!(
+                        "The Git conflict stages for {name} changed since the merge editor opened \
+                         (another merge, rebase step, or checkout). Nothing was saved. Reopen the \
+                         merge editor from Source Control; your choices stay here until you close it."
+                    ),
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(MergeRefusal::new(
+                    MergeRefusalKind::IndexChanged,
+                    format!(
+                        "Git now reports {name} as unmerged, but this session was opened from \
+                         conflict markers. Nothing was saved. Reopen the merge editor from Source Control."
+                    ),
+                ));
+            }
+            _ => {}
+        }
+        let now = DiskStamp::capture(path).map_err(|error| {
+            MergeRefusal::new(
+                MergeRefusalKind::DiskUnreadable,
+                format!("Could not read {name} to check it before saving: {error}"),
+            )
+        })?;
+        if !matches!(now.kind, DiskKind::File | DiskKind::Missing) {
+            return Err(MergeRefusal::new(
+                MergeRefusalKind::DiskChanged,
+                format!(
+                    "{name} is now {} on disk; refusing to write through it. Nothing was saved.",
+                    now.kind.label()
+                ),
+            ));
+        }
+        if !now.matches(expected_disk) {
+            return Err(MergeRefusal::new(
+                MergeRefusalKind::DiskChanged,
+                format!(
+                    "{name} was changed outside the merge editor ({}). Nothing was saved. Close this \
+                     editor and reopen the conflict to merge against the current file; your choices \
+                     stay here until you close it.",
+                    now.difference_from(expected_disk)
+                ),
+            ));
+        }
+        Ok(now)
+    }
+
+    /// Stages exactly the resolution the host just wrote (`git add --all -- <file>`), after
+    /// re-verifying that the index stages and the file on disk are still the ones that were saved.
+    pub fn stage_merge_resolution(
+        &self,
+        path: &Path,
+        expected_stages: Option<&GitUnmergedFile>,
+        written: &DiskStamp,
+    ) -> Result<(), MergeRefusal> {
+        self.verify_merge_state(path, expected_stages, written)?;
+        let rel = self.file_relative(path).ok_or_else(|| {
+            MergeRefusal::new(MergeRefusalKind::WrongPath, "The file is outside the repository.")
+        })?;
+        let res = process::run(
+            &self.root,
+            &["--literal-pathspecs", "add", "--all", "--", &rel],
+            None,
+            DEFAULT_TIMEOUT,
+        );
+        if !res.ok() {
+            return Err(MergeRefusal::new(
+                MergeRefusalKind::Git,
+                format!("git add failed for {rel}: {}", res.said()),
+            ));
+        }
+        match self.read_unmerged_stages(path) {
+            Ok(None) => Ok(()),
+            Ok(Some(_)) => Err(MergeRefusal::new(
+                MergeRefusalKind::Git,
+                format!("Git still reports {rel} as unmerged after staging."),
+            )),
+            Err(error) => Err(MergeRefusal::new(
+                MergeRefusalKind::Git,
+                format!("Staged {rel} but could not confirm the index: {error}"),
+            )),
+        }
+    }
+
+    /// Initializes a new repository in `folder` (`git init`).
+    pub fn init(folder: &Path) -> Result<(), String> {
+        let res = process::run(folder, &["init"], None, DEFAULT_TIMEOUT);
+        if res.ok() { Ok(()) } else { Err(res.said()) }
+    }
+
+    fn run_stash_verb(&self, verb: &str, index: usize) -> Result<(), String> {
+        let spec = format!("stash@{{{index}}}");
+        let res = process::run(
+            &self.root,
+            &["stash", verb, "--quiet", &spec],
+            None,
+            DEFAULT_TIMEOUT,
+        );
+        if res.ok() { Ok(()) } else { Err(res.said()) }
+    }
+
+    fn apply_patch(&self, patch: &str, args: &[&str]) -> Result<(), String> {
+        if patch.is_empty() {
+            return Err("Empty patch.".to_owned());
+        }
+        let res = process::run(&self.root, args, Some(patch), DEFAULT_TIMEOUT);
+        if res.ok() { Ok(()) } else { Err(res.said()) }
+    }
+
+    fn run_batched(&self, paths: &[PathBuf], prefix: &[&str]) -> Result<(), String> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        for chunk in paths.chunks(MAX_PATHS_PER_CALL) {
+            let mut args: Vec<String> = prefix.iter().map(|s| (*s).to_owned()).collect();
+            for path in chunk {
+                args.push(self.relative(path));
+            }
+            let res = process::run_owned(&self.root, &args, None, DEFAULT_TIMEOUT);
+            if !res.ok() {
+                return Err(res.said());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Remotes, branch work, tags, picked and reverted commits, and single-change staging
+/// (ports of C# `GitRepository` remote section, `GitRepository.Branches` and `StageText`).
+impl GitRepository {
+    /// Whether the repository has a remote at all (nothing to fetch from or push to without one).
+    #[must_use]
+    pub fn has_remote(&self) -> bool {
+        let res = process::run(&self.root, &["remote"], None, DEFAULT_TIMEOUT);
+        res.ok() && !res.output.trim().is_empty()
+    }
+
+    /// What the remotes have that this has not, fetched without touching a branch.
+    pub fn fetch(&self) -> Result<(), String> {
+        self.network(&["fetch", "--all", "--prune", "--quiet"])
+    }
+
+    /// What `git pull` is told for a mode: `--no-rebase`, `--rebase`, `--ff-only`, or `None` to
+    /// leave it to git config.
+    #[must_use]
+    pub fn pull_flag(mode: &str) -> Option<&'static str> {
+        match mode {
+            "merge" => Some("--no-rebase"),
+            "rebase" => Some("--rebase"),
+            "ff_only" => Some("--ff-only"),
+            _ => None,
+        }
+    }
+
+    /// The branch brought up to date with what it follows (`mode`: merge, rebase, ff_only, or
+    /// anything else for the way git pull is set up to).
+    pub fn pull(&self, mode: &str) -> Result<(), String> {
+        match Self::pull_flag(mode) {
+            Some(flag) => self.network(&["pull", "--quiet", flag]),
+            None => self.network(&["pull", "--quiet"]),
+        }
+    }
+
+    /// The branch's commits sent to what it follows, or a branch that follows nothing yet
+    /// published to the first remote and set to follow it there.
+    pub fn push(&self, branch: &str, has_upstream: bool) -> Result<(), String> {
+        if has_upstream {
+            return self.network(&["push", "--quiet"]);
+        }
+        process::validate_ref(branch)?;
+        let remotes = process::run(&self.root, &["remote"], None, DEFAULT_TIMEOUT);
+        let remote = remotes
+            .output
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("origin")
+            .to_owned();
+        process::validate_ref(&remote)?;
+        self.network(&["push", "--quiet", "--set-upstream", "--", &remote, branch])
+    }
+
+    fn network(&self, args: &[&str]) -> Result<(), String> {
+        let res = process::run(&self.root, args, None, NETWORK_TIMEOUT);
+        if res.ok() {
+            Ok(())
+        } else {
+            Err(explain_network(res.said()))
+        }
+    }
+
+    /// Runs a branch-level command with no editor to stop in; what git said when it went wrong.
+    fn did(&self, args: &[&str]) -> Result<(), String> {
+        let res = process::run_env(&self.root, args, None, DEFAULT_TIMEOUT, &EDITOR_ACCEPTS);
+        if res.ok() { Ok(()) } else { Err(res.said()) }
+    }
+
+    /// Merges a branch into the one checked out, git's own message for it.
+    pub fn merge_branch(&self, name: &str) -> Result<(), String> {
+        process::validate_ref(name)?;
+        self.did(&["merge", "--no-edit", "--", name])
+    }
+
+    /// The branch checked out rebased onto another. Never interactive.
+    pub fn rebase_onto(&self, name: &str) -> Result<(), String> {
+        process::validate_ref(name)?;
+        self.did(&["-c", "core.editor=true", "rebase", "--", name])
+    }
+
+    /// Tags where HEAD is: a lightweight tag, or an annotated one when `message` says something.
+    pub fn create_tag(&self, name: &str, message: Option<&str>) -> Result<(), String> {
+        process::validate_ref(name)?;
+        match message.map(str::trim).filter(|m| !m.is_empty()) {
+            Some(text) => self.did(&["tag", "-a", "-m", text, "--", name]),
+            None => self.did(&["tag", "--", name]),
+        }
+    }
+
+    /// Deletes a tag here (the remotes keep theirs).
+    pub fn delete_tag(&self, name: &str) -> Result<(), String> {
+        process::validate_ref(name)?;
+        self.did(&["tag", "-d", "--", name])
+    }
+
+    /// A commit from somewhere else made again on the branch checked out.
+    pub fn cherry_pick(&self, commit: &str) -> Result<(), String> {
+        process::validate_ref(commit)?;
+        self.did(&["-c", "core.editor=true", "cherry-pick", commit])
+    }
+
+    /// A new commit that takes back what another one did.
+    pub fn revert_commit(&self, commit: &str) -> Result<(), String> {
+        process::validate_ref(commit)?;
+        self.did(&["-c", "core.editor=true", "revert", "--no-edit", commit])
+    }
+
+    /// Puts `text` into the index as the staged version of `path` without touching the file on
+    /// disk (how a single change is staged: the index's text with just that change made to it).
+    /// Git's own filters (line endings) run on it on the way in, the same as for `git add`.
+    pub fn stage_text(&self, path: &Path, text: &str) -> Result<(), String> {
+        let rel = self.relative(path);
+        let path_arg = format!("--path={rel}");
+        let hashed = process::run(
+            &self.root,
+            &["hash-object", "-w", "--stdin", &path_arg],
+            Some(text),
+            DEFAULT_TIMEOUT,
+        );
+        if !hashed.ok() {
+            return Err(hashed.said());
+        }
+        let id = hashed.output.trim().to_owned();
+
+        // The file's mode as the index has it (an executable script stays one), a plain file's
+        // for one the index has not got.
+        let listed = process::run(
+            &self.root,
+            &["--literal-pathspecs", "ls-files", "-s", "--", &rel],
+            None,
+            DEFAULT_TIMEOUT,
+        );
+        let mode = if listed.ok() {
+            listed
+                .output
+                .split(' ')
+                .next()
+                .filter(|mode| mode.len() == 6)
+                .unwrap_or("100644")
+                .to_owned()
+        } else {
+            "100644".to_owned()
+        };
+
+        let info = format!("{mode} {id}\t{rel}\0");
+        let updated = process::run(
+            &self.root,
+            &["update-index", "-z", "--index-info"],
+            Some(&info),
+            DEFAULT_TIMEOUT,
+        );
+        if updated.ok() { Ok(()) } else { Err(updated.said()) }
+    }
+
+    /// The messages of the last `max` commits, the newest first, each once (for the commit box's
+    /// message history).
+    #[must_use]
+    pub fn recent_messages(&self, max: usize) -> Vec<String> {
+        let count = format!("--max-count={}", max.max(1));
+        let res = process::run(
+            &self.root,
+            &["log", &count, "--format=%B%x00"],
+            None,
+            DEFAULT_TIMEOUT,
+        );
+        if !res.ok() {
+            return Vec::new();
+        }
+        let mut seen: Vec<String> = Vec::new();
+        for raw in res.output.split('\0') {
+            let message = raw.trim().to_owned();
+            if !message.is_empty() && !seen.contains(&message) {
+                seen.push(message);
+            }
+        }
+        seen
+    }
+}
+
+/// Adds a hint to a network failure that is really "git cannot ask for a password here".
+fn explain_network(said: String) -> String {
+    let lower = said.to_lowercase();
+    let signs_in = [
+        "authentication failed",
+        "could not read username",
+        "could not read password",
+        "terminal prompts disabled",
+        "permission denied (publickey",
+        "invalid credentials",
+        "http basic: access denied",
+    ];
+    if signs_in.iter().any(|sign| lower.contains(sign)) {
+        format!(
+            "{said}\n\nHex runs git without a terminal, so it cannot ask for a password here. Sign in once from a terminal with Git Credential Manager (or use an SSH key), then try again."
+        )
+    } else {
+        said
+    }
+}

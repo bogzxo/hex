@@ -1,0 +1,1379 @@
+//! `Publish Game…`: cooks a project into a `.hpak` and packages it with the lean player.
+//!
+//! Six stages run on a worker thread: strict check, bake, reachability strip (D16), cook, bundle
+//! player, platform package. The IDE binary is never part of a package: the player is the
+//! `horizon-player` that ships next to it.
+//!
+//! Scripts ship as bytecode, or also as a NativeAOT machine-code image (`__hpak__/native/<arch>.hni`,
+//! `horizon-player --emit-hni`, no `cargo` or linker) compiled for this computer's OS and CPU. The
+//! player makes it because it adds its gameplay prelude to the scripts, and only takes an image of
+//! the very program it runs.
+
+mod dialog;
+mod package;
+mod reach;
+mod readiness;
+
+pub(crate) use dialog::{CLOSE, PublishDialog};
+pub(crate) use reach::Manifest;
+pub(crate) use readiness::Readiness;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
+use std::time::Instant;
+
+use package::{Entries, META};
+use reach::{Inventory, Kind};
+
+/// A project this large is refused rather than held in memory.
+const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// What a NativeAOT image starts with.
+const HNI_MAGIC: &[u8; 8] = b"HZNI0001";
+
+/// How many diagnostics of a check go into the log.
+const MOST_DIAGNOSTICS: usize = 40;
+
+pub(crate) const STAGES: [&str; 6] = [
+    "Strict check",
+    "Bake",
+    "Reachability strip",
+    "Cook .hpak",
+    "Bundle player",
+    "Platform package",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    MacApp,
+    Standalone,
+    PackOnly,
+    Windows,
+    Linux,
+}
+
+impl Target {
+    pub const ALL: [Self; 5] = [
+        Self::MacApp,
+        Self::Standalone,
+        Self::PackOnly,
+        Self::Windows,
+        Self::Linux,
+    ];
+
+    /// What a game is by default here: an `.app` on macOS, a program folder elsewhere.
+    pub fn host_default() -> Self {
+        if cfg!(target_os = "macos") {
+            Self::MacApp
+        } else {
+            Self::Standalone
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MacApp => "macOS Application (.app)",
+            Self::Standalone => "Standalone Executable (Current OS)",
+            Self::PackOnly => "Cooked .hpak Content Pack Only",
+            Self::Windows => "Windows (.exe)",
+            Self::Linux => "Linux",
+        }
+    }
+
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::MacApp => "Game.app with the player, the pack and the baked project",
+            Self::Standalone => "A folder with a launcher, the player and the pack",
+            Self::PackOnly => "Only game.hpak, for a player you already have",
+            Self::Windows => "Needs a Windows horizon-player.exe in targets/windows-x64",
+            Self::Linux => "Needs a Linux horizon-player in targets/linux-x64",
+        }
+    }
+
+    fn is_host(self) -> bool {
+        match self {
+            Self::MacApp => cfg!(target_os = "macos"),
+            Self::Standalone => true,
+            Self::PackOnly => false,
+            Self::Windows => cfg!(windows),
+            Self::Linux => cfg!(target_os = "linux"),
+        }
+    }
+
+    fn windows(self) -> bool {
+        self == Self::Windows || (self == Self::Standalone && cfg!(windows))
+    }
+
+    /// The folder of a player built for this target beside the IDE, and the `hidl build` target.
+    fn triple(self) -> Option<&'static str> {
+        match self {
+            Self::MacApp => Some("macos-arm64"),
+            Self::Windows => Some("windows-x64"),
+            Self::Linux => Some("linux-x64"),
+            Self::Standalone | Self::PackOnly => None,
+        }
+    }
+
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::MacApp => ".app",
+            Self::PackOnly => ".hpak",
+            Self::Windows => "-windows",
+            Self::Linux => "-linux",
+            Self::Standalone => {
+                if cfg!(windows) {
+                    "-windows"
+                } else if cfg!(target_os = "macos") {
+                    "-macos"
+                } else {
+                    "-linux"
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tier {
+    /// The lean player runs the scripts on the bytecode VM.
+    Bytecode,
+    /// A NativeAOT `.hni` image is cooked in as well.
+    AotImage,
+}
+
+impl Tier {
+    /// The `script.generator` of the pack's manifest.
+    pub fn generator(self) -> &'static str {
+        match self {
+            Self::Bytecode => "bytecode",
+            Self::AotImage => "aot-image",
+        }
+    }
+}
+
+/// Where the pack holds the image for this computer's CPU.
+fn hni_entry() -> String {
+    format!("{META}native/{}.hni", std::env::consts::ARCH)
+}
+
+/// The pack's `__hpak__/manifest.json`. `script` is additive: a player that does not read it
+/// compiles the sources as before.
+fn pack_manifest(options: &Options, tier: Tier, cooked: &Manifest) -> serde_json::Value {
+    let mut manifest = serde_json::json!({
+        "format": "HZPAK001",
+        "name": options.name,
+        "version": options.version,
+        "entry_scene": cooked.entry_scene,
+        "tier": tier.generator(),
+        "scenes": cooked.scenes,
+        "prefabs": cooked.prefabs,
+        "scripts": cooked.scripts,
+        "assets": cooked.assets,
+    });
+    if cooked.scripts > 0 {
+        manifest["script"] = match tier {
+            Tier::Bytecode => serde_json::json!({ "generator": tier.generator() }),
+            Tier::AotImage => serde_json::json!({
+                "generator": tier.generator(),
+                "arch": std::env::consts::ARCH,
+                "hni_entry": hni_entry(),
+            }),
+        };
+    }
+    manifest
+}
+
+#[derive(Clone)]
+pub(crate) struct Options {
+    pub root: PathBuf,
+    pub name: String,
+    pub version: String,
+    pub target: Target,
+    pub tier: Tier,
+    pub output: PathBuf,
+    /// The entry scene when `project.hor` names none.
+    pub scene: Option<String>,
+    /// The player to ship; found beside the IDE when not given.
+    pub player: Option<PathBuf>,
+    /// An executable that answers `hidl check` and `hidl build` (the IDE itself).
+    pub hidl: Option<PathBuf>,
+    pub cancel: Option<Arc<AtomicBool>>,
+}
+
+impl Options {
+    /// What to publish from `root`, named and versioned by its `project.hor`.
+    pub fn for_project(root: &Path) -> Self {
+        let source = fs::read_to_string(root.join("project.hor")).unwrap_or_default();
+        let folder = root
+            .file_name()
+            .map_or_else(|| "Game".into(), |n| n.to_string_lossy().into_owned());
+        Self {
+            root: root.to_owned(),
+            name: reach::project_value(&source, "name").unwrap_or(folder),
+            version: reach::project_value(&source, "version").unwrap_or_else(|| "0.1.0".into()),
+            target: Target::host_default(),
+            tier: Tier::Bytecode,
+            output: root.join("dist"),
+            scene: None,
+            player: None,
+            hidl: crate::modules::resolve_module_binary(crate::modules::ModuleId::Hidl, "hidl"),
+            cancel: None,
+        }
+    }
+
+    /// The name used for files: no separators or anything a shell would read.
+    fn file_name(&self) -> String {
+        let clean: String = self
+            .name
+            .chars()
+            .map(|c| {
+                if c.is_alphanumeric() || matches!(c, '-' | '_') {
+                    c
+                } else if c == ' ' {
+                    '_'
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let clean = clean.trim_matches(['-', '_']);
+        if clean.is_empty() {
+            "Game".into()
+        } else {
+            clean.to_owned()
+        }
+    }
+
+    /// Where the game ends up.
+    pub fn product(&self) -> PathBuf {
+        self.output
+            .join(format!("{}{}", self.file_name(), self.target.suffix()))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Stage {
+    Running,
+    Passed(u64),
+    Skipped,
+    Failed(String),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Report {
+    pub output: PathBuf,
+    pub bytes: u64,
+    pub sha256: String,
+    pub millis: u64,
+    pub manifest: Manifest,
+    pub entries: usize,
+}
+
+pub(crate) enum Event {
+    Preview(Result<Manifest, String>),
+    Stage(usize, Stage),
+    Readiness(Box<Readiness>),
+    Log(String),
+    Done(Result<Report, String>),
+}
+
+/// What publishing `root` would ship, without writing anything.
+pub(crate) fn preview(root: &Path, scene: Option<&str>) -> Result<Manifest, String> {
+    let inventory = Inventory::scan(root, &[root.join("dist")]).map_err(|e| e.to_string())?;
+    reach::plan(root, &inventory, scene).map(|plan| plan.manifest)
+}
+
+/// Runs `options` on a thread, reporting through `events`.
+pub(crate) fn spawn(options: Options, events: Sender<Event>) {
+    std::thread::spawn(move || {
+        let mut emit = |event| {
+            let _ = events.send(event);
+        };
+        let result = publish(&options, &mut emit);
+        emit(Event::Done(result));
+    });
+}
+
+/// A scratch folder that goes away with this value.
+struct Work(PathBuf);
+
+impl Work {
+    fn new() -> Result<Self, String> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "hex-publish-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn step<T>(
+    options: &Options,
+    emit: &mut dyn FnMut(Event),
+    index: usize,
+    body: impl FnOnce(&mut dyn FnMut(Event)) -> Result<Option<T>, String>,
+) -> Result<Option<T>, String> {
+    if options
+        .cancel
+        .as_ref()
+        .is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+    {
+        return Err("Cancelled".into());
+    }
+    emit(Event::Stage(index, Stage::Running));
+    let started = Instant::now();
+    match body(emit) {
+        Ok(value) => {
+            let stage = match &value {
+                Some(_) => Stage::Passed(started.elapsed().as_millis() as u64),
+                None => Stage::Skipped,
+            };
+            emit(Event::Stage(index, stage));
+            Ok(value)
+        }
+        Err(error) => {
+            emit(Event::Stage(index, Stage::Failed(error.clone())));
+            Err(format!("{}: {error}", STAGES[index]))
+        }
+    }
+}
+
+fn read_text(root: &Path, path: &str) -> Result<String, String> {
+    fs::read_to_string(root.join(path)).map_err(|e| format!("{path}: {e}"))
+}
+
+/// Whether a document is written in the v2 syntax (`scene 2d` / `prefab`).
+fn is_v2(text: &str) -> bool {
+    let stripped = reach::strip_comments(text);
+    matches!(stripped.split_whitespace().next(), Some("scene" | "prefab"))
+}
+
+/// Whether `text` loads as a scene or prefab, in either syntax.
+fn validate_document(path: &str, text: &str) -> Result<(), String> {
+    if is_v2(text) {
+        return horizon::assets2d::DocumentV2::parse(text)
+            .map(|_| ())
+            .map_err(|e| format!("{path}: {e}"));
+    }
+    super::document::Document::parse(PathBuf::from(path), text.to_owned())
+        .map(|_| ())
+        .map_err(|e| format!("{path}: {e}"))
+}
+
+struct Run {
+    code: Option<i32>,
+    out: String,
+    err: String,
+}
+
+/// Runs `<exe> <args>` (standalone `hidl.exe`) or `<exe> hidl <args>` (IDE self-reexec), reading
+/// both streams to the end.
+fn run_hidl(exe: &Path, args: &[&str], env: &[(&str, &Path)]) -> Result<Run, String> {
+    let mut command = Command::new(exe);
+    let is_standalone_hidl = exe
+        .file_stem()
+        .is_some_and(|s| s.eq_ignore_ascii_case("hidl"));
+    if !is_standalone_hidl {
+        command.arg("hidl");
+    }
+    command.args(args);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    run(command)
+}
+
+/// Runs `command` without a window or input, reading both streams to the end.
+fn run(mut command: Command) -> Result<Run, String> {
+    let exe = PathBuf::from(command.get_program());
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Could not start {}: {e}", exe.display()))?;
+    let mut stderr = child.stderr.take();
+    let errors = std::thread::spawn(move || {
+        let mut text = String::new();
+        if let Some(stream) = stderr.as_mut() {
+            let _ = std::io::Read::read_to_string(stream, &mut text);
+        }
+        text
+    });
+    let mut out = String::new();
+    if let Some(stream) = child.stdout.as_mut() {
+        let _ = std::io::Read::read_to_string(stream, &mut out);
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    Ok(Run {
+        code: status.code(),
+        out,
+        err: errors.join().unwrap_or_default(),
+    })
+}
+
+fn log_lines(emit: &mut dyn FnMut(Event), text: &str, most: usize) {
+    for line in text.lines().filter(|l| !l.trim().is_empty()).take(most) {
+        emit(Event::Log(line.to_owned()));
+    }
+}
+
+/// The project as `hidl check` and `hidl build` read it: its manifest and script modules.
+/// Scenes, prefabs, and `.layout.hor` UI layouts are documents, not script modules (`.layout.hor`
+/// files remain packaged in `.hpak`).
+fn stage_modules(
+    work: &Work,
+    root: &Path,
+    inventory: &Inventory,
+) -> Result<Option<PathBuf>, String> {
+    if !inventory.files.iter().any(|f| f.kind == Kind::Project) {
+        return Ok(None);
+    }
+    let stage = work.0.join("modules");
+    for file in inventory
+        .files
+        .iter()
+        .filter(|f| {
+            matches!(f.kind, Kind::Project | Kind::Script)
+                && !f.path.split('/').any(|seg| seg.starts_with('.'))
+        })
+    {
+        let to = stage.join(&file.path);
+        if let Some(parent) = to.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        fs::copy(root.join(&file.path), &to).map_err(|e| format!("{}: {e}", file.path))?;
+    }
+    Ok(Some(stage))
+}
+
+/// What `hidl check` said of the staged modules.
+struct Checked {
+    diagnostics: Vec<crate::tools::problems::HidlDiagnostic>,
+    readiness: Readiness,
+    /// Lines that are neither diagnostics nor the report, such as a usage or load failure.
+    other: Vec<String>,
+}
+
+fn check_modules(exe: &Path, stage: &Path) -> Result<Checked, String> {
+    let folder = stage.to_string_lossy();
+    let run = run_hidl(
+        exe,
+        &["check", "--message-format=json", "--perf-report", &folder],
+        &[],
+    )?;
+    let output = format!("{}\n{}", run.out, run.err);
+    let diagnostics = readiness::diagnostics(&output, stage);
+    let mut readiness = Readiness::of(&diagnostics, &run.out, stage);
+    let mut other = Vec::new();
+    if run.code != Some(0) {
+        other = run
+            .err
+            .lines()
+            .chain(run.out.lines())
+            .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('{'))
+            .map(|l| readiness::project_line(l, stage))
+            .collect();
+        readiness.failure = Some(
+            diagnostics
+                .iter()
+                .find(|d| d.severity == crate::bridge::Severity::Error)
+                .map(readiness::describe)
+                .or_else(|| other.first().cloned())
+                .unwrap_or_else(|| "hidl check failed".into()),
+        );
+    }
+    Ok(Checked {
+        diagnostics,
+        readiness,
+        other,
+    })
+}
+
+/// The readiness of `root` before anything is published; `None` when it has no modules or they
+/// cannot be checked.
+pub(crate) fn analyse(root: &Path, hidl: &Path) -> Option<Readiness> {
+    let work = Work::new().ok()?;
+    let inventory = Inventory::scan(root, &[root.join("dist")]).ok()?;
+    let stage = stage_modules(&work, root, &inventory).ok()??;
+    check_modules(hidl, &stage).ok().map(|c| c.readiness)
+}
+
+/// Has the player compile the scripts of the `baked` documents to a NativeAOT image for this
+/// computer.
+///
+/// The image comes from a pack of what is shipped, not from the project folder: the player turns
+/// down an image of any other text, and baking took the comments out.
+fn build_image(
+    player: &Path,
+    baked: &Entries,
+    work: &Work,
+    emit: &mut dyn FnMut(Event),
+) -> Result<Vec<u8>, String> {
+    check_player(player)?;
+    let folder = work.0.join("native");
+    fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let sources = folder.join("scripts.hpak");
+    let file = fs::File::create(&sources).map_err(|e| e.to_string())?;
+    let mut writer = std::io::BufWriter::new(file);
+    package::write_pack(&mut writer, baked).map_err(|e| e.to_string())?;
+    std::io::Write::flush(&mut writer).map_err(|e| e.to_string())?;
+    drop(writer);
+    let image = folder.join(format!("{}.hni", std::env::consts::ARCH));
+    let mut command = Command::new(player);
+    command
+        .arg("--pack")
+        .arg(&sources)
+        .arg("--emit-hni")
+        .arg(&image);
+    let run = run(command)?;
+    if run.code != Some(0) {
+        let said = run.err.lines().map(str::trim).find(|l| !l.is_empty());
+        return Err(said.map_or_else(
+            || format!("{} --emit-hni failed", player.display()),
+            str::to_owned,
+        ));
+    }
+    let bytes = fs::read(&image)
+        .map_err(|_| format!("{} wrote no NativeAOT image", player.display()))?;
+    if !bytes.starts_with(HNI_MAGIC) {
+        return Err(format!(
+            "{} wrote something that is not a NativeAOT image",
+            player.display()
+        ));
+    }
+    // `wrote NativeAOT image <path> (N bytes, a of b functions native, t ms)`
+    let said = run
+        .out
+        .lines()
+        .find(|l| l.starts_with("wrote NativeAOT image"))
+        .and_then(|l| l.rsplit_once('('))
+        .map_or_else(String::new, |(_, detail)| format!(" ({detail}"));
+    emit(Event::Log(format!(
+        "NativeAOT image {}.hni: {}{said}",
+        std::env::consts::ARCH,
+        reach::bytes(bytes.len() as u64)
+    )));
+    Ok(bytes)
+}
+
+fn executable_name(target: Target) -> &'static str {
+    if target.windows() {
+        "horizon-player.exe"
+    } else {
+        "horizon-player"
+    }
+}
+
+/// Where a lean player for `target` may be, given the IDE at `exe`: beside it, in `bin`, or in
+/// `targets/<platform>` for another platform.
+pub(crate) fn player_candidates(exe: &Path, target: Target) -> Vec<PathBuf> {
+    let Some(folder) = exe.parent() else {
+        return Vec::new();
+    };
+    let name = executable_name(target);
+    let mut folders = Vec::new();
+    match target.triple() {
+        Some(triple) if !target.is_host() => {
+            folders.push(folder.join("targets").join(triple));
+            folders.push(folder.join("bin").join("targets").join(triple));
+            folders.push(folder.join("..").join("targets").join(triple));
+        }
+        _ => {
+            folders.push(folder.to_owned());
+            folders.push(folder.join("bin"));
+            folders.push(folder.join("..").join("bin"));
+            folders.push(folder.join("..").join("Resources").join("bin"));
+        }
+    }
+    folders.into_iter().map(|f| f.join(name)).collect()
+}
+
+pub(crate) fn locate_player(target: Target) -> Result<PathBuf, String> {
+    if target.is_host() {
+        if let Some(path) = std::env::var_os("HORIZON_PLAYER").map(PathBuf::from)
+            && path.is_file()
+        {
+            return Ok(path);
+        }
+        if let Some(path) = crate::modules::resolve_module_binary(
+            crate::modules::ModuleId::Engine,
+            "horizon-player",
+        ) {
+            return Ok(path);
+        }
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut candidates = player_candidates(&exe, target);
+    #[cfg(target_os = "windows")]
+    if target.is_host() {
+        candidates.push(PathBuf::from(r"D:\Dev\rust\bin\horizon-player.exe"));
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let base = PathBuf::from(local).join("HorizonNativePhase1");
+            candidates.push(base.join("release").join("horizon-player.exe"));
+            candidates.push(base.join("fast").join("horizon-player.exe"));
+        }
+        candidates.push(PathBuf::from(
+            r"C:\Users\bogdan\AppData\Local\HorizonNativePhase1\release\horizon-player.exe",
+        ));
+        candidates.push(PathBuf::from(
+            r"C:\Users\bogdan\AppData\Local\HorizonNativePhase1\fast\horizon-player.exe",
+        ));
+    }
+    candidates
+        .iter()
+        .find(|path| path.is_file())
+        .cloned()
+        .ok_or_else(|| {
+            let looked: Vec<_> = candidates.iter().map(|p| p.display().to_string()).collect();
+            format!(
+                "No {} found. Looked in: {}. Build it with `cargo build -p horizon --bin horizon-player` or choose the .hpak-only target.",
+                executable_name(target),
+                looked.join(", ")
+            )
+        })
+}
+
+/// The entry scene of a HIDL game project (`entry_scene` in `project.hor`), if it names one.
+pub(crate) fn entry_scene(root: &Path) -> Option<String> {
+    let source = std::fs::read_to_string(root.join("project.hor")).ok()?;
+    reach::project_value(&source, "entry_scene").filter(|scene| !scene.is_empty())
+}
+
+/// The lean player may never be the IDE: refuses a file that is the running program or is not
+/// named like the player.
+fn check_player(path: &Path) -> Result<(), String> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase());
+    if !name.is_some_and(|n| n.starts_with("horizon-player")) {
+        return Err(format!(
+            "{} is not horizon-player; the IDE binary is never shipped",
+            path.display()
+        ));
+    }
+    if let (Ok(a), Ok(b)) = (
+        path.canonicalize(),
+        std::env::current_exe().and_then(|e| e.canonicalize()),
+    ) && a == b
+    {
+        return Err("Refusing to ship the IDE binary as the player".into());
+    }
+    Ok(())
+}
+
+fn executable_format(path: &Path) -> &'static str {
+    match package::executable_magic(path) {
+        Ok([0xcf | 0xce | 0xca | 0xfe, 0xfa | 0xed | 0xfe | 0xba, ..]) => "Mach-O",
+        Ok([0x7f, b'E', b'L', b'F']) => "ELF",
+        Ok([b'M', b'Z', ..]) => "PE",
+        Ok([b'#', b'!', ..]) => "script",
+        _ => "unknown format",
+    }
+}
+
+fn dir_size(path: &Path) -> u64 {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return 0;
+    };
+    if meta.is_dir() {
+        fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| dir_size(&entry.path()))
+            .sum()
+    } else {
+        meta.len()
+    }
+}
+
+/// Cooks and packages `options.root`.
+pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<Report, String> {
+    let started = Instant::now();
+    let work = Work::new()?;
+    let root = options.root.as_path();
+    let inventory = Inventory::scan(root, &[options.output.clone()])
+        .map_err(|e| format!("{}: {e}", root.display()))?;
+    emit(Event::Log(format!(
+        "Publishing {} {} for {}",
+        options.name,
+        options.version,
+        options.target.label()
+    )));
+
+    // 1. Strict check: every document parses and `hidl check` accepts the modules.
+    let modules = step(options, emit, 0, |emit| {
+        let mut documents = 0;
+        for file in inventory
+            .files
+            .iter()
+            .filter(|f| matches!(f.kind, Kind::Scene | Kind::Prefab))
+        {
+            validate_document(&file.path, &read_text(root, &file.path)?)?;
+            documents += 1;
+        }
+        emit(Event::Log(format!(
+            "{documents} scene and prefab document(s) are valid"
+        )));
+        // An image holds machine code for the OS and CPU that compiled it
+        if options.tier == Tier::AotImage
+            && options.target != Target::PackOnly
+            && !options.target.is_host()
+        {
+            return Err(format!(
+                "NativeAOT images are compiled for this computer; publish {} as bytecode",
+                options.target.label()
+            ));
+        }
+        let staged = stage_modules(&work, root, &inventory)?;
+        if let (Some(exe), Some(stage)) = (&options.hidl, &staged) {
+            let checked = check_modules(exe, stage)?;
+            for diagnostic in checked.diagnostics.iter().take(MOST_DIAGNOSTICS) {
+                emit(Event::Log(readiness::describe(diagnostic)));
+                if let Some(help) = &diagnostic.help {
+                    emit(Event::Log(format!("  help: {help}")));
+                }
+            }
+            let unshown = checked.diagnostics.len().saturating_sub(MOST_DIAGNOSTICS);
+            if unshown > 0 {
+                emit(Event::Log(format!("... and {unshown} more diagnostic(s)")));
+            }
+            for line in checked.other.iter().take(MOST_DIAGNOSTICS) {
+                emit(Event::Log(line.clone()));
+            }
+            let readiness = checked.readiness;
+            emit(Event::Readiness(Box::new(readiness.clone())));
+            if let Some(failure) = &readiness.failure {
+                return Err(failure.clone());
+            }
+            emit(Event::Log(format!(
+                "hidl check passed: {}",
+                readiness.coverage()
+            )));
+            emit(Event::Log(readiness.summary()));
+        } else if staged.is_none() {
+            emit(Event::Log("hidl check skipped (no project.hor)".into()));
+        } else {
+            emit(Event::Log(
+                "hidl check skipped (hidl module not installed)".into(),
+            ));
+        }
+        Ok(Some(staged))
+    })?
+    .flatten();
+
+    // 2. Bake: comments out, line endings and blanks normalised, documents re-validated.
+    let mut baked: Entries = Entries::new();
+    step(options, emit, 1, |emit| {
+        for file in inventory.files.iter().filter(|f| f.kind != Kind::Asset) {
+            let text = read_text(root, &file.path)?;
+            let mut compact = reach::strip_comments(&text);
+            if matches!(file.kind, Kind::Scene | Kind::Prefab)
+                && validate_document(&file.path, &compact).is_err()
+            {
+                compact = text.replace("\r\n", "\n");
+            }
+            baked.insert(file.path.clone(), compact.into_bytes());
+        }
+        let before: u64 = inventory
+            .files
+            .iter()
+            .filter(|f| f.kind != Kind::Asset)
+            .map(|f| f.size)
+            .sum();
+        let after: u64 = baked.values().map(|b| b.len() as u64).sum();
+        emit(Event::Log(format!(
+            "Baked {} file(s): {} -> {}",
+            baked.len(),
+            reach::bytes(before),
+            reach::bytes(after)
+        )));
+        Ok(Some(()))
+    })?;
+
+    // 3. Reachability strip (D16).
+    let plan = step(options, emit, 2, |emit| {
+        let plan = reach::plan(root, &inventory, options.scene.as_deref())?;
+        let m = &plan.manifest;
+        emit(Event::Log(format!("Entry scene: {}", m.entry_scene)));
+        emit(Event::Log(format!(
+            "Keeping {} scene(s), {} prefab(s), {} script(s), {} asset(s) ({})",
+            m.scenes,
+            m.prefabs,
+            m.scripts,
+            m.assets,
+            reach::bytes(m.asset_bytes)
+        )));
+        emit(Event::Log(format!(
+            "Stripped {} unreferenced file(s), saving {}",
+            m.stripped,
+            reach::bytes(m.stripped_bytes)
+        )));
+        for path in m.stripped_paths.iter().take(30) {
+            emit(Event::Log(format!("  - {path}")));
+        }
+        Ok(Some(plan))
+    })?
+    .ok_or("No plan")?;
+    baked.retain(|path, _| plan.kept.contains(path));
+    let total: u64 = plan
+        .manifest
+        .asset_bytes
+        .saturating_add(baked.values().map(|b| b.len() as u64).sum());
+    if total > MOST_BYTES {
+        return Err("The game is larger than 2 GiB".into());
+    }
+
+    // 4. Cook the pack: baked documents, reachable assets, program bytecode, a manifest.
+    let pack_path = work.0.join("game.hpak");
+    let (entries, sha256, tier) = step(options, emit, 3, |emit| {
+        let mut tier = options.tier;
+        let mut entries = baked.clone();
+        for file in inventory
+            .files
+            .iter()
+            .filter(|f| f.kind == Kind::Asset && plan.kept.contains(&f.path))
+        {
+            let bytes =
+                fs::read(root.join(&file.path)).map_err(|e| format!("{}: {e}", file.path))?;
+            entries.insert(file.path.clone(), bytes);
+        }
+        let scripts = plan.manifest.scripts;
+        if let (Some(exe), Some(stage)) = (&options.hidl, &modules)
+            && scripts > 0
+        {
+            let run = run_hidl(exe, &["build", &stage.to_string_lossy()], &[])?;
+            if run.code != Some(0) || run.out.trim().is_empty() {
+                log_lines(emit, &readiness::strip_stage(&run.err, stage), 20);
+                return Err("hidl build produced no program".into());
+            }
+            emit(Event::Log(format!(
+                "Program bytecode: {}",
+                reach::bytes(run.out.len() as u64)
+            )));
+            entries.insert(format!("{META}program.mir"), run.out.into_bytes());
+            if tier == Tier::AotImage {
+                // A pack alone names no player, and the image is for this computer in any case.
+                let image = match &options.player {
+                    Some(player) => Ok(player.clone()),
+                    None => locate_player(Target::Standalone),
+                }
+                .and_then(|player| build_image(&player, &baked, &work, emit));
+                match image {
+                    Ok(image) => {
+                        entries.insert(hni_entry(), image);
+                    }
+                    Err(why) => {
+                        tier = Tier::Bytecode;
+                        emit(Event::Log(format!(
+                            "No NativeAOT image, the game ships as bytecode: {why}"
+                        )));
+                    }
+                }
+            }
+        } else if options.tier == Tier::AotImage {
+            return Err(
+                "NativeAOT needs the hidl module, project.hor and at least one script".into(),
+            );
+        } else {
+            emit(Event::Log("No scripts: the pack carries no program".into()));
+        }
+        let manifest = pack_manifest(options, tier, &plan.manifest);
+        entries.insert(
+            format!("{META}manifest.json"),
+            serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
+        );
+        let file = fs::File::create(&pack_path).map_err(|e| e.to_string())?;
+        let mut writer = std::io::BufWriter::new(file);
+        package::write_pack(&mut writer, &entries).map_err(|e| e.to_string())?;
+        std::io::Write::flush(&mut writer).map_err(|e| e.to_string())?;
+        let bytes = fs::read(&pack_path).map_err(|e| e.to_string())?;
+        let sha256 = crate::modules::sha256_hex(&bytes);
+        emit(Event::Log(format!(
+            "Cooked {} entries, {} (sha256 {})",
+            entries.len(),
+            reach::bytes(bytes.len() as u64),
+            &sha256[..16]
+        )));
+        Ok(Some((entries, sha256, tier)))
+    })?
+    .ok_or("No pack")?;
+
+    // 5. The lean player.
+    let player = step(options, emit, 4, |emit| {
+        if options.target == Target::PackOnly {
+            return Ok(None);
+        }
+        let player = match &options.player {
+            Some(path) => path.clone(),
+            None => locate_player(options.target)?,
+        };
+        check_player(&player)?;
+        let size = fs::metadata(&player)
+            .map_err(|e| format!("{}: {e}", player.display()))?
+            .len();
+        emit(Event::Log(format!(
+            "Player {} ({}, {})",
+            player.display(),
+            executable_format(&player),
+            reach::bytes(size)
+        )));
+        Ok(Some(player))
+    })?;
+
+    // 6. Package for the platform.
+    let output = step(options, emit, 5, |emit| {
+        fs::create_dir_all(&options.output)
+            .map_err(|e| format!("{}: {e}", options.output.display()))?;
+        let product = options.product();
+        if product.is_dir() {
+            fs::remove_dir_all(&product).map_err(|e| e.to_string())?;
+        } else if product.exists() {
+            fs::remove_file(&product).map_err(|e| e.to_string())?;
+        }
+        let name = options.file_name();
+        let scene = plan.manifest.entry_scene.as_str();
+        // The image is only in the pack, so a NativeAOT game starts from it
+        let from_pack = tier == Tier::AotImage;
+        match (options.target, &player) {
+            (Target::PackOnly, _) => {
+                fs::copy(&pack_path, &product).map_err(|e| e.to_string())?;
+            }
+            (Target::MacApp, Some(player)) => {
+                package::bundle_mac(
+                    &product,
+                    &name,
+                    &options.version,
+                    player,
+                    scene,
+                    &pack_path,
+                    &entries,
+                    from_pack,
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            (target, Some(player)) => {
+                package::bundle_native(
+                    &product,
+                    &name,
+                    target.windows(),
+                    player,
+                    scene,
+                    &pack_path,
+                    &entries,
+                    from_pack,
+                )
+                .map_err(|e| e.to_string())?;
+            }
+            (_, None) => return Err("No player to bundle".into()),
+        }
+        emit(Event::Log(format!("Wrote {}", product.display())));
+        Ok(Some(product))
+    })?
+    .ok_or("No output")?;
+
+    Ok(Report {
+        bytes: dir_size(&output),
+        output,
+        sha256,
+        millis: started.elapsed().as_millis() as u64,
+        manifest: plan.manifest,
+        entries: entries.len(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU64;
+
+    use super::*;
+
+    fn project() -> PathBuf {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "hex-publish-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let files = [
+            (
+                "project.hor",
+                "project { name: \"Dash\", namespace: Dash, version: 1.2.3, entry_scene: \"scenes/Main.scene.hor\" }\n",
+            ),
+            (
+                "scenes/Main.scene.hor",
+                "// the level\nscene 2d\nentity Hero : prefabs.player { at: (0, 0) }\n",
+            ),
+            (
+                "prefabs/player.prefab.hor",
+                "prefab\nentity Player {\n    Sprite2D sprite { asset_path: assets.sprites.player_idle }\n    entity Drop : prefabs.coin { at: (4, 4) }\n}\n",
+            ),
+            (
+                "prefabs/coin.prefab.hor",
+                "prefab\nentity Coin { Sprite2D sprite { asset_path: \"assets/sprites/coin.png\" } }\n",
+            ),
+            (
+                "prefabs/unused.prefab.hor",
+                "prefab\nentity Unused { Sprite2D sprite { asset_path: \"assets/sprites/unused_junk.png\" } }\n",
+            ),
+            ("assets/sprites/player_idle.png", "player"),
+            ("assets/sprites/coin.png", "coin"),
+            ("assets/sprites/unused_junk.png", "junk junk junk"),
+        ];
+        for (path, text) in files {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        root
+    }
+
+    fn options(root: &Path, target: Target) -> Options {
+        let mut options = Options::for_project(root);
+        options.hidl = None;
+        options.target = target;
+        options.output = root.join("dist");
+        options
+    }
+
+    #[test]
+    fn reachability_keeps_referenced_and_transitive_assets_and_strips_the_rest() {
+        let root = project();
+        let manifest = preview(&root, None).unwrap();
+        assert_eq!(manifest.entry_scene, "scenes/Main.scene.hor");
+        assert_eq!(
+            (manifest.scenes, manifest.prefabs, manifest.assets),
+            (1, 2, 2)
+        );
+        assert_eq!(manifest.stripped, 2);
+        assert!(
+            manifest
+                .stripped_paths
+                .contains(&"assets/sprites/unused_junk.png".to_owned())
+        );
+        assert!(
+            manifest
+                .stripped_paths
+                .contains(&"prefabs/unused.prefab.hor".to_owned())
+        );
+        let size = |path: &str| fs::metadata(root.join(path)).unwrap().len();
+        assert_eq!(
+            manifest.stripped_bytes,
+            size("assets/sprites/unused_junk.png") + size("prefabs/unused.prefab.hor")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_cooked_pack_omits_what_nothing_references() {
+        let root = project();
+        let report = publish(&options(&root, Target::PackOnly), &mut |_| {}).unwrap();
+        let pack = package::read_pack(&fs::read(&report.output).unwrap()).unwrap();
+        assert!(pack.contains_key("assets/sprites/player_idle.png"));
+        assert!(pack.contains_key("assets/sprites/coin.png"));
+        assert!(pack.contains_key("prefabs/coin.prefab.hor"));
+        assert!(!pack.contains_key("assets/sprites/unused_junk.png"));
+        assert!(!pack.contains_key("prefabs/unused.prefab.hor"));
+        assert!(!String::from_utf8_lossy(&pack["scenes/Main.scene.hor"]).contains("the level"));
+        assert!(pack.contains_key("__hpak__/manifest.json"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn hpak_round_trips_the_index_and_every_payload() {
+        let mut entries = Entries::new();
+        entries.insert("a.txt".into(), b"alpha".to_vec());
+        entries.insert("assets/sprites/b.png".into(), (0..=255).collect());
+        entries.insert("empty".into(), Vec::new());
+        entries.insert("scenes/ünï.scene.hor".into(), "scene 2d\n".into());
+        let mut bytes = Vec::new();
+        package::write_pack(&mut bytes, &entries).unwrap();
+        assert_eq!(&bytes[..8], b"HZPAK001");
+        assert_eq!(package::read_pack(&bytes).unwrap(), entries);
+        let mut again = Vec::new();
+        package::write_pack(&mut again, &entries).unwrap();
+        assert_eq!(bytes, again, "the pack is deterministic");
+        let last = bytes.len() - 1;
+        bytes[last] ^= 1;
+        assert!(
+            package::read_pack(&bytes).is_err(),
+            "a changed payload fails its SHA-256"
+        );
+        let mut bad = Entries::new();
+        bad.insert("../escape".into(), Vec::new());
+        assert!(package::write_pack(&mut Vec::new(), &bad).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_mac_bundle_has_the_standard_layout_and_an_executable_launcher() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = project();
+        let player = root.join("horizon-player");
+        fs::write(&player, b"#!/bin/sh\n").unwrap();
+        let mut options = options(&root, Target::MacApp);
+        options.player = Some(player);
+        let report = publish(&options, &mut |_| {}).unwrap();
+        let app = root.join("dist/Dash.app");
+        assert_eq!(report.output, app);
+        let plist = fs::read_to_string(app.join("Contents/Info.plist")).unwrap();
+        assert!(plist.contains("<key>CFBundleExecutable</key><string>Dash</string>"));
+        assert!(plist.contains("<string>1.2.3</string>"));
+        let launcher = app.join("Contents/MacOS/Dash");
+        assert_eq!(
+            fs::metadata(&launcher).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(
+            fs::metadata(app.join("Contents/MacOS/horizon-player"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755
+        );
+        let pack = fs::read(app.join("Contents/Resources/game.hpak")).unwrap();
+        assert!(package::read_pack(&pack).is_ok());
+        assert!(
+            app.join("Contents/Resources/project/scenes/Main.scene.hor")
+                .is_file()
+        );
+        assert!(
+            !app.join("Contents/Resources/project/assets/sprites/unused_junk.png")
+                .exists()
+        );
+        assert!(
+            fs::read_to_string(&launcher)
+                .unwrap()
+                .contains("--scene 'scenes/Main.scene.hor'")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn stage_modules_skips_dot_hex_and_layouts() {
+        let root = std::env::temp_dir().join(format!(
+            "hex_publish_skip_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join(".hex")).unwrap();
+        fs::create_dir_all(root.join("layouts")).unwrap();
+        fs::create_dir_all(root.join("scripts")).unwrap();
+        fs::create_dir_all(root.join("build")).unwrap();
+        fs::create_dir_all(root.join("out")).unwrap();
+        fs::write(root.join("project.hor"), "name: \"Demo\"\nentry_scene: \"scenes/Main.scene.hor\"\n").unwrap();
+        fs::write(root.join(".hex/settings.hor"), "#define dusk\n").unwrap();
+        fs::write(root.join("layouts/hud.layout.hor"), "layout hud {}\n").unwrap();
+        fs::write(root.join("scripts/main.hor"), "func init() {}\n").unwrap();
+        fs::write(root.join("build/junk.hor"), "func bad() {}\n").unwrap();
+        fs::write(root.join("out/junk.hor"), "func bad() {}\n").unwrap();
+
+        let inventory = Inventory::scan(&root, &[]).unwrap();
+        assert!(inventory.files.iter().all(|f| !f.path.starts_with(".hex")));
+        assert!(inventory.files.iter().all(|f| !f.path.starts_with("build/")));
+        assert!(inventory.files.iter().all(|f| !f.path.starts_with("out/")));
+
+        let work = Work::new().unwrap();
+        let staged = stage_modules(&work, &root, &inventory).unwrap().unwrap();
+        assert!(staged.join("project.hor").is_file());
+        assert!(staged.join("scripts/main.hor").is_file());
+        assert!(!staged.join(".hex/settings.hor").exists());
+        assert!(!staged.join("layouts/hud.layout.hor").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_manifest_names_the_aot_image_or_the_bytecode() {
+        let root = project();
+        let cooked = preview(&root, None).unwrap();
+        let options = options(&root, Target::PackOnly);
+        let cooked = Manifest {
+            scripts: 1,
+            ..cooked
+        };
+        let manifest = pack_manifest(&options, Tier::AotImage, &cooked);
+        let arch = std::env::consts::ARCH;
+        assert_eq!(manifest["tier"], "aot-image");
+        assert_eq!(manifest["script"]["generator"], "aot-image");
+        assert_eq!(manifest["script"]["arch"], arch);
+        assert_eq!(
+            manifest["script"]["hni_entry"],
+            format!("__hpak__/native/{arch}.hni")
+        );
+        assert!(package::relative_path(&hni_entry()));
+        let manifest = pack_manifest(&options, Tier::Bytecode, &cooked);
+        assert_eq!(manifest["tier"], "bytecode");
+        assert_eq!(manifest["script"]["generator"], "bytecode");
+        assert!(manifest["script"].get("hni_entry").is_none());
+        let without = Manifest {
+            scripts: 0,
+            ..cooked
+        };
+        assert!(pack_manifest(&options, Tier::Bytecode, &without).get("script").is_none());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn check_output_is_read_with_project_paths_and_performance_counts() {
+        let root = project();
+        let stage = root.join("modules");
+        fs::create_dir_all(stage.join("scripts")).unwrap();
+        fs::write(stage.join("scripts/go.hor"), "").unwrap();
+        let staged = stage.join("scripts/go.hor").to_string_lossy().into_owned();
+        let json = |code: &str, severity: &str, hot: bool, file: &str| {
+            serde_json::json!({
+                "code": code,
+                "severity": severity,
+                "file": file,
+                "line": 3,
+                "col": 9,
+                "message": "said",
+                "help": null,
+                "hot": hot,
+            })
+            .to_string()
+        };
+        let report = [
+            json("P001", "info", false, &staged),
+            json("P005", "warning", true, "Dash/scripts/go.hor"),
+            json("W002", "warning", false, "Dash/scripts/go.hor"),
+            "Performance report:".into(),
+            "  Dash/scripts/go.hor::step [hot] [AOT+SIMD]: 4/4 static ops (100%), 0 dynamic".into(),
+            "  scripts/go.hor::draw [cold] [VM-Fallback: closure]: 1/3 static ops (33%), 2 dynamic"
+                .into(),
+            "  info[P016]: Dash/scripts/go.hor::draw stays on VM interpreter (closure)".into(),
+            "Summary: 2 functions (1 hot), 1/2 AOT (1 SIMD)".into(),
+        ]
+        .join("\n");
+        let diagnostics = readiness::diagnostics(&report, &stage);
+        assert_eq!(diagnostics.len(), 3);
+        assert!(diagnostics.iter().all(|d| d.file == "scripts/go.hor"));
+        let found = Readiness::of(&diagnostics, &report, &stage);
+        assert_eq!(
+            (found.functions, found.hot, found.native, found.simd),
+            (2, 1, 1, 1)
+        );
+        assert_eq!(found.dynamic_ops, 2);
+        assert_eq!((found.errors, found.warnings, found.performance), (0, 2, 3));
+        assert_eq!(
+            found.codes.keys().collect::<Vec<_>>(),
+            ["P001", "P005", "P016"]
+        );
+        assert_eq!(found.sites[0], "warning[P005] scripts/go.hor:3:9: said");
+        assert_eq!(
+            found.fallbacks,
+            ["scripts/go.hor::draw stays on VM interpreter (closure)"]
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_player_that_makes_no_image_leaves_the_reason() {
+        let work = Work::new().unwrap();
+        let mut baked = Entries::new();
+        baked.insert("scripts/A.hor".into(), b"func a() {}".to_vec());
+        let mut build = |player: &Path| build_image(player, &baked, &work, &mut |_| {});
+        // Never run anything that is not the player.
+        let error = build(&work.0.join("hidl")).unwrap_err();
+        assert!(error.contains("is not horizon-player"), "{error}");
+        let error = build(&work.0.join("horizon-player-missing")).unwrap_err();
+        assert!(error.contains("Could not start"), "{error}");
+    }
+
+    /// Publishes the racer, whose course is made by a `thread` function, with the player and `hidl`
+    /// that are installed, then plays the pack.
+    #[test]
+    #[ignore = "needs horizon-player and hidl (HORIZON_PLAYER, HIDL)"]
+    fn a_published_native_game_runs_its_image() {
+        let from = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/rad_horizon_racer");
+        let work = Work::new().unwrap();
+        let mut options = options(&root, Target::PackOnly);
+        options.hidl = Some(from("HIDL"));
+        options.player = Some(from("HORIZON_PLAYER"));
+        options.tier = Tier::AotImage;
+        options.output = work.0.join("dist");
+        let mut log = Vec::new();
+        let report = publish(&options, &mut |event| {
+            if let Event::Log(line) = event {
+                log.push(line);
+            }
+        });
+        let report = report.unwrap_or_else(|e| panic!("{e}\n{}", log.join("\n")));
+        assert!(
+            log.iter().any(|l| l.starts_with("NativeAOT image")),
+            "{}",
+            log.join("\n")
+        );
+        let mut command = Command::new(from("HORIZON_PLAYER"));
+        command
+            .arg("--pack")
+            .arg(&report.output)
+            .args(["--headless-ticks", "300"]);
+        let run = run(command).unwrap();
+        println!("{}\n{}{}", log.join("\n"), run.out, run.err);
+        assert_eq!(run.code, Some(0), "{}", run.err);
+        assert!(run.out.contains("scripts: NativeAOT image"), "{}", run.out);
+        assert!(!run.err.contains("fault"), "{}", run.err);
+    }
+
+    #[test]
+    fn a_native_game_starts_from_its_pack() {
+        let root = project();
+        let player = root.join("horizon-player");
+        fs::write(&player, b"player").unwrap();
+        let mut entries = Entries::new();
+        entries.insert("project.hor".into(), Vec::new());
+        for from_pack in [false, true] {
+            let folder = root.join(format!("out-{from_pack}"));
+            package::bundle_native(
+                &folder, "Dash", true, &player, "s.hor", &player, &entries, from_pack,
+            )
+            .unwrap();
+            let launcher = fs::read_to_string(folder.join("Dash.cmd")).unwrap();
+            assert_eq!(launcher.contains("--pack \"%~dp0game.hpak\""), from_pack);
+            assert_eq!(launcher.contains("--project \"%~dp0project\""), !from_pack);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_ide_binary_is_never_a_player() {
+        assert!(check_player(&std::env::current_exe().unwrap()).is_err());
+        assert!(check_player(Path::new("/x/horizon-player")).is_ok());
+        let candidates = player_candidates(Path::new("/opt/hex/hex-ide"), Target::Standalone);
+        assert!(candidates.contains(
+            &Path::new("/opt/hex")
+                .join("bin")
+                .join(executable_name(Target::Standalone))
+        ));
+        let windows = player_candidates(Path::new("/opt/hex/hex-ide"), Target::Windows);
+        assert!(
+            windows
+                .iter()
+                .all(|p| p.to_string_lossy().ends_with("horizon-player.exe"))
+        );
+    }
+}

@@ -1,0 +1,1414 @@
+//! Host integration for `crate::workspace` (`Workspace` & `ExplorerPanel`) inside `HexApp`.
+//!
+//! Solely owns `src/app/workspace.rs`. Uses explicit `crate::` paths and existing private
+//! `HexApp` fields without editing `app.rs`, `panels.rs`, `commands.rs`, or `bridge.rs`.
+//!
+//! Per-instance state lives in [`WorkspaceState`] (cheap `Default`, no global state).
+//! Keeps the mounted editor authoritative via `self.with_editor` / `self.mount_active_editor`,
+//! preserves unsaved editor buffers on external edits/deletes/renames, avoids duplicating
+//! `open_folder` or launch logic, and never launches external processes unasked.
+
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf};
+
+use horizon::ui::file_browser::FileDialogRequest;
+use horizon::ui::panels::TitleBar;
+use horizon::ui::platform::PlatformDialogs;
+use horizon_tooling::FileChange;
+
+use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::editor::ExternalChangeKind;
+use crate::search::SearchPanel;
+use crate::terminal::Terminal;
+use crate::workspace::{
+    ExplorerFolderRequest, ExplorerPanel, QUICKLOOK_HEIGHT, QUICKLOOK_WIDTH, QuickLookView,
+    WORKSPACE_EXTENSION, WorkspaceEvent,
+};
+
+/// Per-instance host state for workspace integration.
+/// Add `workspace_state: WorkspaceState` to `HexApp` and initialize with `WorkspaceState::default()`.
+#[derive(Debug, Default)]
+pub(super) struct WorkspaceState {
+    /// Cached list of dirty open file paths last pushed to `ExplorerPanel::set_unsaved_files`.
+    pub(super) last_dirty_paths: Vec<PathBuf>,
+    /// Last active file path revealed in the explorer to avoid redundant tree expansion.
+    pub(super) last_revealed_path: Option<PathBuf>,
+    /// Last solution file (`.sln`/`.slnx`) synced to `Tools`.
+    pub(super) last_solution_path: Option<PathBuf>,
+    /// Dirty tabs whose backing file/folder was renamed or moved on disk.
+    /// Old/new path pairs `Editor::retarget_path` could not apply (collision). Tabs stay open at the old path.
+    pub(super) pending_retargets: Vec<(PathBuf, PathBuf)>,
+    /// Dirty tabs with pending external disk modifications or deletions.
+    pub(super) conflicted_files: Vec<PathBuf>,
+    /// Tracks the current single-click preview file path when opened via `ExplorerOpenRequest`.
+    pub(super) preview_tab: Option<PathBuf>,
+    /// Coalesced flag requesting an async re-scan in `SearchPanel` when an active query exists.
+    pub(super) search_refresh_pending: bool,
+    /// When git's status was last handed to the explorer for its tints.
+    pub(super) git_pushed: Option<std::time::Instant>,
+    /// Last `(repo_root, status_serial)` pushed to the explorer, so unchanged `GitStatus` maps are
+    /// never cloned again on idle ticks.
+    pub(super) last_git_serial: Option<(PathBuf, u64)>,
+    /// Floating QuickLook preview modal widget (`Space` in Explorer).
+    pub(super) quicklook_widget: Option<horizon::ui::WidgetId>,
+    pub(super) quicklook_open: bool,
+}
+
+impl super::HexApp {
+    /// Opens or closes the floating `QuickLook` preview card for the selected Explorer row.
+    #[allow(dead_code)] // for `explorer.quicklook` command routing in `app.rs`
+    pub(super) fn workspace_toggle_quicklook(&mut self) {
+        if self.workspace_state.quicklook_open {
+            self.workspace_quicklook_close();
+            return;
+        }
+        let exp_id = self.explorer_panel;
+        let path = self
+            .with_sidebar_ui(|pane_ui| {
+                exp_id
+                    .and_then(|id| pane_ui.get::<ExplorerPanel>(id))
+                    .and_then(ExplorerPanel::selected_file_path)
+            })
+            .flatten();
+        let Some(path) = path else {
+            return;
+        };
+        let widget = match self.workspace_state.quicklook_widget {
+            Some(id) => id,
+            None => {
+                let id = self.ui.add(QuickLookView::new());
+                self.workspace_state.quicklook_widget = Some(id);
+                id
+            }
+        };
+        if let Some(view) = self.ui.get_mut::<QuickLookView>(widget) {
+            view.show_path(path);
+        }
+        let z = self.popup_next_z();
+        self.ui.set_z(widget, z);
+        self.ui.set_visible(widget, true);
+        self.workspace_state.quicklook_open = true;
+        self.layout_dirty = true;
+        self.ui.request_redraw();
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn workspace_quicklook_visible(&self) -> bool {
+        self.workspace_state.quicklook_open
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn workspace_quicklook_layout(&mut self, viewport: horizon_core::Rect) {
+        if !self.workspace_state.quicklook_open {
+            return;
+        }
+        let Some(id) = self.workspace_state.quicklook_widget else {
+            return;
+        };
+        let w = QUICKLOOK_WIDTH.min((viewport.width - 40.0).max(240.0));
+        let h = QUICKLOOK_HEIGHT.min((viewport.height - 40.0).max(180.0));
+        if let Some(style) = self.ui.style_mut(id) {
+            style.position = glam::vec2(
+                viewport.x + (viewport.width - w) * 0.5,
+                viewport.y + (viewport.height - h) * 0.5,
+            );
+            style.size = glam::vec2(w, h);
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn workspace_quicklook_close(&mut self) {
+        self.workspace_state.quicklook_open = false;
+        if let Some(id) = self.workspace_state.quicklook_widget {
+            self.ui.set_visible(id, false);
+        }
+        self.ui.request_redraw();
+    }
+
+    #[allow(dead_code)]
+    pub(super) fn workspace_handle_quicklook_action(
+        &mut self,
+        widget: horizon::ui::WidgetId,
+        action: &horizon::ui::Action,
+    ) -> bool {
+        if self.workspace_state.quicklook_widget != Some(widget) {
+            return false;
+        }
+        let horizon::ui::Action::Custom(cmd) = action else {
+            return false;
+        };
+        match cmd.as_str() {
+            "quicklook:close" => self.workspace_quicklook_close(),
+            "quicklook:open" => {
+                let target = self
+                    .ui
+                    .get::<QuickLookView>(widget)
+                    .and_then(|v| v.path().map(Path::to_path_buf));
+                self.workspace_quicklook_close();
+                if let Some(path) = target {
+                    self.queue.push(AppAction::OpenFile(path));
+                }
+            }
+            "quicklook:prev" | "quicklook:next" => {
+                let delta = if cmd == "quicklook:prev" { -1 } else { 1 };
+                let exp_id = self.explorer_panel;
+                let next = self
+                    .with_sidebar_ui(|pane_ui| {
+                        exp_id
+                            .and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))
+                            .and_then(|p| p.step_selection(delta))
+                    })
+                    .flatten();
+                if let Some(path) = next
+                    && let Some(view) = self.ui.get_mut::<QuickLookView>(widget)
+                {
+                    view.show_path(path);
+                    self.ui.request_redraw();
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Open a folder, `.hex-workspace`, `.sln`, `.slnx`, or `*.*proj` only when it is not
+    /// already the active workspace/sole root/solution (prevents double-opening and preserves
+    /// expansion/selection state). Returns `true` if a new workspace was opened.
+    ///
+    /// A real switch first asks about unsaved merge choices (`confirm_merge_choices_loss`); on
+    /// cancel nothing changes. Already being on `path` neither asks nor reopens.
+    pub(super) fn workspace_open_if_changed(&mut self, path: PathBuf) -> bool {
+        let exp_id = self.explorer_panel;
+        let current = self
+            .with_sidebar_ui(|pane_ui| {
+                exp_id
+                    .and_then(|id| pane_ui.get::<ExplorerPanel>(id))
+                    .is_some_and(|panel| panel.is_current(&path))
+            })
+            .unwrap_or(false);
+        if current || !self.confirm_merge_choices_loss(false) {
+            return false;
+        }
+        let open_res = self.with_sidebar_ui(|pane_ui| {
+            let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
+            let res = panel.open_if_changed(&path);
+            // `open` queues a `WorkspaceSwitched` that `workspace_after_switch` already applies.
+            let rest = if matches!(res, Ok(true)) {
+                switched_rest(panel.take_events())
+            } else {
+                Vec::new()
+            };
+            Some((res, rest))
+        });
+
+        match open_res.flatten() {
+            Some((Ok(false), _)) => false,
+            Some((Ok(true), rest)) => {
+                self.workspace_after_switch(Some(&path));
+                self.workspace_handle_events(rest);
+                true
+            }
+            Some((Err(err), _)) => {
+                self.set_status(format!("Cannot open {}: {err}", path.display()), true);
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Explicitly open or reload a workspace path, resetting stale UI edit/menu/trash state.
+    /// The single guarded entry for every folder, `.hex-workspace`, solution and project open
+    /// (Open Folder, recents, session, CLI): unsaved merge choices are asked about once before
+    /// anything changes, and cancelling leaves the current workspace untouched (returns `false`).
+    pub(super) fn workspace_open_path(&mut self, path: PathBuf) -> bool {
+        if !self.confirm_merge_choices_loss(false) {
+            return false;
+        }
+        let exp_id = self.explorer_panel;
+        let open_res = self.with_sidebar_ui(|pane_ui| {
+            let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
+            let res = panel.open(&path);
+            let rest = if res.is_ok() {
+                switched_rest(panel.take_events())
+            } else {
+                Vec::new()
+            };
+            Some((res, rest))
+        });
+
+        match open_res.flatten() {
+            Some((Ok(()), rest)) => {
+                self.workspace_after_switch(Some(&path));
+                self.workspace_handle_events(rest);
+                true
+            }
+            Some((Err(err), _)) => {
+                self.set_status(format!("Cannot open {}: {err}", path.display()), true);
+                false
+            }
+            None => false,
+        }
+    }
+
+    /// Refresh project/solution metadata and explorer rows while preserving expansion and
+    /// selection, then drain any resulting events.
+    /// Can replace the `AppAction::RefreshWorkspace` arm in `src/app.rs`.
+    pub(super) fn workspace_refresh(&mut self) {
+        let exp_id = self.explorer_panel;
+        let events = self
+            .with_sidebar_ui(|pane_ui| {
+                let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
+                panel.refresh();
+                Some(panel.take_events())
+            })
+            .flatten()
+            .unwrap_or_default();
+        self.workspace_handle_events(events);
+        self.set_status("Workspace refreshed", false);
+    }
+
+    /// Immediately scan expanded directories and project/solution manifests (e.g. on window
+    /// focus regain) and apply all resulting events.
+    pub(super) fn workspace_on_window_focus(&mut self) {
+        self.workspace_sync_unsaved_guard();
+        let exp_id = self.explorer_panel;
+        let events = self
+            .with_sidebar_ui(|pane_ui| {
+                let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
+                Some(panel.check_changes_now())
+            })
+            .flatten()
+            .unwrap_or_default();
+        self.workspace_handle_events(events);
+    }
+
+    /// Drain `ExplorerPanel` actions, open requests, and incremental `WorkspaceEvent`s,
+    /// keeping the unsaved-buffer guard in sync and refreshing dependent panes.
+    /// Can replace block `// 1. ExplorerPanel actions` in `HexApp::poll_background_modules`.
+    /// Hands git's status of the active repository to the explorer a little over once a second,
+    /// for the tints and dots of its rows.
+    fn workspace_push_git_status(&mut self) {
+        let due = self
+            .workspace_state
+            .git_pushed
+            .is_none_or(|at| at.elapsed() >= std::time::Duration::from_millis(1200));
+        if !due {
+            return;
+        }
+        self.workspace_state.git_pushed = Some(std::time::Instant::now());
+        let next = {
+            let vcs = self.vcs.borrow();
+            let active = vcs.active_repository();
+            let repo = active
+                .and_then(|root| vcs.repositories().iter().find(|r| r.root == root))
+                .or_else(|| vcs.repositories().first());
+            match repo {
+                Some(r) => {
+                    let key = (r.root.clone(), r.status_serial);
+                    if self.workspace_state.last_git_serial.as_ref() == Some(&key) {
+                        return;
+                    }
+                    Some((Some(key), r.status.clone()))
+                }
+                None => {
+                    if self.workspace_state.last_git_serial.is_none() {
+                        return;
+                    }
+                    Some((None, None))
+                }
+            }
+        };
+        if let Some((key, status)) = next {
+            self.workspace_state.last_git_serial = key;
+            let exp_id = self.explorer_panel;
+            self.with_sidebar_ui(|pane_ui| {
+                if let Some(panel) = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id)) {
+                    panel.set_git_status(status);
+                }
+            });
+        }
+    }
+
+    pub(super) fn workspace_poll_tick(&mut self) {
+        self.workspace_sync_unsaved_guard();
+        self.workspace_push_git_status();
+
+        let exp_id = self.explorer_panel;
+        let drained = self.with_sidebar_ui(|pane_ui| {
+            let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
+            Some((
+                panel.take_actions(),
+                panel.take_open_requests(),
+                panel.take_events(),
+                panel.take_folder_requests(),
+            ))
+        });
+
+        let Some(Some((actions, open_requests, events, folder_requests))) = drained else {
+            return;
+        };
+
+        for request in folder_requests {
+            self.workspace_handle_folder_request(request);
+        }
+
+        for req in open_requests {
+            if req.permanent {
+                if self
+                    .workspace_state
+                    .preview_tab
+                    .as_deref()
+                    .is_some_and(|p| same_path(p, &req.path))
+                {
+                    self.workspace_state.preview_tab = None;
+                }
+            } else {
+                self.workspace_state.preview_tab = Some(req.path);
+            }
+        }
+
+        // Preserve bridge action routing without double-opening files.
+        self.queue.extend(actions);
+
+        if !events.is_empty() {
+            self.workspace_handle_events(events);
+        }
+
+        if self.workspace_state.search_refresh_pending {
+            self.workspace_state.search_refresh_pending = false;
+            self.workspace_refresh_active_search();
+        }
+    }
+
+    /// Carries out one request the Explorer cannot (see [`ExplorerFolderRequest`]): the dialogs
+    /// for adding a folder, opening and saving a workspace file, moving files, and the hand-offs
+    /// to the system file manager, the terminal and Find in Files.
+    pub(super) fn workspace_handle_folder_request(&mut self, request: ExplorerFolderRequest) {
+        match request {
+            ExplorerFolderRequest::Remove(path) => {
+                self.workspace_remove_folder(&path);
+            }
+            ExplorerFolderRequest::AddFolderDialog => self.workspace_add_folder_dialog(),
+            ExplorerFolderRequest::OpenWorkspaceDialog => self.workspace_open_workspace_dialog(),
+            ExplorerFolderRequest::SaveWorkspace { save_as } => {
+                let _ = self.workspace_save(save_as);
+            }
+            ExplorerFolderRequest::CloseWorkspace => {
+                self.workspace_close();
+            }
+            ExplorerFolderRequest::Reveal(paths) => self.workspace_reveal_in_system(&paths),
+            ExplorerFolderRequest::OpenInTerminal(folder) => {
+                self.workspace_open_terminal_in(&folder);
+            }
+            ExplorerFolderRequest::FindInFolder { folder, scope } => {
+                self.workspace_find_in_folder(&folder, &scope);
+            }
+            ExplorerFolderRequest::MoveTo(paths) => self.workspace_move_to_dialog(&paths),
+        }
+    }
+
+    /// Where a workspace dialog starts: the first workspace folder, else nothing.
+    fn workspace_dialog_start(&self) -> String {
+        self.primary_root()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
+    /// "Add Folder to Workspace...": ask for a folder and add it.
+    pub(super) fn workspace_add_folder_dialog(&mut self) {
+        let req =
+            FileDialogRequest::folder("Add Folder to Workspace", self.workspace_dialog_start());
+        if let Some(picked) = PlatformDialogs::open_folder(&req) {
+            self.workspace_add_folder(PathBuf::from(picked));
+        }
+    }
+
+    /// Adds a folder to the workspace (the Explorer says why when it cannot) and lets Tools,
+    /// Source Control, the terminal and the title follow through the `WorkspaceSwitched` event.
+    pub(super) fn workspace_add_folder(&mut self, folder: PathBuf) -> bool {
+        let exp_id = self.explorer_panel;
+        let added = self
+            .with_sidebar_ui(|pane_ui| {
+                let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
+                let ok = panel.add_folder(&folder);
+                Some((ok, panel.take_events()))
+            })
+            .flatten();
+        let Some((ok, events)) = added else {
+            return false;
+        };
+        self.workspace_handle_events(events);
+        if ok {
+            self.nav_invalidate_index();
+            self.layout_dirty = true;
+        }
+        ok
+    }
+
+    /// "Open Workspace...": ask for a `.hex-workspace` file and open it like any other path
+    /// (unsaved merge choices are asked about first).
+    pub(super) fn workspace_open_workspace_dialog(&mut self) {
+        let req = FileDialogRequest::open("Open Workspace", self.workspace_dialog_start());
+        if let Some(picked) = PlatformDialogs::open_file(&req) {
+            if self.workspace_open_path(PathBuf::from(picked)) {
+                self.reveal_explorer_sidebar();
+            }
+        }
+    }
+
+    /// "Save Workspace" saves to the file the workspace has, "Save Workspace As..." (and a
+    /// workspace without a file) asks for one. What is open in tabs is saved with it.
+    pub(super) fn workspace_save(&mut self, save_as: bool) -> Option<PathBuf> {
+        let open_files: Vec<PathBuf> = self
+            .editor
+            .tabs()
+            .iter()
+            .filter_map(|tab| tab.path().map(Path::to_path_buf))
+            .collect();
+        let exp_id = self.explorer_panel;
+        // Where it is saved already, and what a new file would be called, asked of the Explorer first
+        // so the dialog (if any) runs with no UI borrowed.
+        let (has_file, default_name) = self
+            .with_sidebar_ui(|pane_ui| {
+                let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
+                if panel.workspace().is_empty() {
+                    return None;
+                }
+                panel.workspace_mut().set_open_files(open_files);
+                Some((
+                    panel.workspace_file().is_some(),
+                    format!("{}{WORKSPACE_EXTENSION}", panel.workspace().name()),
+                ))
+            })
+            .flatten()?;
+
+        let target = if !save_as && has_file {
+            None
+        } else {
+            let req = FileDialogRequest::save(
+                "Save Workspace As",
+                self.workspace_dialog_start(),
+                default_name,
+            );
+            Some(PathBuf::from(PlatformDialogs::save_file(&req)?))
+        };
+
+        self.with_sidebar_ui(|pane_ui| {
+            let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
+            panel.save_workspace(target.as_deref())
+        })
+        .flatten()
+    }
+
+    /// "Close Workspace": no folders, the Explorer empty; asks about unsaved merge choices first.
+    pub(super) fn workspace_close(&mut self) -> bool {
+        if !self.confirm_merge_choices_loss(false) {
+            return false;
+        }
+        let exp_id = self.explorer_panel;
+        let closed = self
+            .with_sidebar_ui(|pane_ui| {
+                let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
+                panel.close_workspace();
+                Some(switched_rest(panel.take_events()))
+            })
+            .flatten();
+        let Some(rest) = closed else {
+            return false;
+        };
+        self.workspace_after_switch(None);
+        self.workspace_handle_events(rest);
+        self.set_status("The workspace is closed.", false);
+        true
+    }
+
+    /// "Move To...": ask for a folder and move the paths into it.
+    fn workspace_move_to_dialog(&mut self, paths: &[PathBuf]) {
+        let start = paths
+            .first()
+            .and_then(|p| p.parent())
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.workspace_dialog_start());
+        let req = FileDialogRequest::folder("Move To", start);
+        let Some(picked) = PlatformDialogs::open_folder(&req) else {
+            return;
+        };
+        let folder = PathBuf::from(picked);
+        let exp_id = self.explorer_panel;
+        let events = self
+            .with_sidebar_ui(|pane_ui| {
+                let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
+                panel.move_paths_to(paths, &folder);
+                Some(panel.take_events())
+            })
+            .flatten();
+        if let Some(events) = events {
+            self.workspace_handle_events(events);
+        }
+    }
+
+    /// "Reveal in File Explorer" (Finder on macOS, the file manager elsewhere): the item selected
+    /// in a window of the system's own file manager. Only ever started by that menu item.
+    fn workspace_reveal_in_system(&mut self, paths: &[PathBuf]) {
+        let Some(first) = paths.first() else {
+            return;
+        };
+        match reveal_in_system(first, paths) {
+            Ok(()) => {}
+            Err(why) => {
+                let name = first
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| first.display().to_string());
+                self.set_status(format!("{name} couldn't be shown, {why}"), true);
+            }
+        }
+    }
+
+    /// "Open in Terminal": a new terminal tab with a shell started in `folder`.
+    fn workspace_open_terminal_in(&mut self, folder: &Path) {
+        self.terminal_state.user_shown = true;
+        self.queue
+            .push(AppAction::ShowBottomTab(BottomTab::Terminal));
+        let cwd = folder.to_string_lossy().into_owned();
+        let started = self.terminal_with(|term| open_terminal_tab_in(term, &cwd));
+        match started {
+            Some(Ok(())) => {}
+            Some(Err(message)) => self.set_status(message, true),
+            None => self.set_status("The terminal is not available yet.", true),
+        }
+    }
+
+    /// "Find in Folder...": Find in Files with the folder in its include box (`scope` is what
+    /// the box says, empty for a whole workspace folder), the query box focused.
+    fn workspace_find_in_folder(&mut self, _folder: &Path, scope: &str) {
+        let srch_id = self.search_panel;
+        let scope = scope.to_owned();
+        self.with_sidebar_ui(|pane_ui| {
+            let Some(panel) = srch_id.and_then(|id| pane_ui.get_mut::<SearchPanel>(id)) else {
+                return;
+            };
+            let state = panel.state_mut();
+            state.set_include_glob(scope.clone());
+            state.set_scope_expanded(!scope.is_empty());
+            panel.focus_query();
+        });
+        self.queue
+            .push(AppAction::ShowSidebarView(SidebarView::Search));
+    }
+
+    /// Removes a root folder from the workspace after the unsaved merge choices question
+    /// (cancel leaves the workspace as it was). Driven by the Explorer's "Remove Folder from
+    /// Workspace" request; Tools, VCS, Terminal and the title follow through the
+    /// `WorkspaceSwitched` event it raises.
+    pub(super) fn workspace_remove_folder(&mut self, path: &Path) -> bool {
+        if !self.confirm_merge_choices_loss(false) {
+            return false;
+        }
+        let exp_id = self.explorer_panel;
+        let removed = self
+            .with_sidebar_ui(|pane_ui| {
+                let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
+                panel.remove_folder(path).then(|| panel.take_events())
+            })
+            .flatten();
+        let Some(events) = removed else {
+            return false;
+        };
+        self.workspace_handle_events(events);
+        self.vcs_teardown_merge();
+        self.nav_invalidate_index();
+        self.set_status(
+            format!("Removed '{}' from workspace", display_name(path)),
+            false,
+        );
+        true
+    }
+
+    /// Expand ancestors and select the currently active editor file in the Explorer tree
+    /// when it has changed since the last reveal.
+    pub(super) fn workspace_reveal_active_file(&mut self) -> bool {
+        let Some(active) = self.editor.active_path().map(Path::to_path_buf) else {
+            return false;
+        };
+        if self
+            .workspace_state
+            .last_revealed_path
+            .as_deref()
+            .is_some_and(|prev| same_path(prev, &active))
+        {
+            return false;
+        }
+        self.workspace_reveal_path(&active)
+    }
+
+    /// Explicitly expand ancestors and select `path` in the Explorer tree.
+    pub(super) fn workspace_reveal_path(&mut self, path: &Path) -> bool {
+        let exp_id = self.explorer_panel;
+        let revealed = self
+            .with_sidebar_ui(|pane_ui| {
+                let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
+                Some(panel.reveal_active_file(path))
+            })
+            .flatten()
+            .unwrap_or(false);
+        if revealed {
+            self.workspace_state.last_revealed_path = Some(path.to_path_buf());
+        }
+        revealed
+    }
+
+    /// Returns `true` if any dirty tab has an unresolved external conflict or pending rename.
+    pub(super) fn workspace_has_unsaved_conflicts(&self) -> bool {
+        !self.workspace_state.conflicted_files.is_empty()
+            || !self.workspace_state.pending_retargets.is_empty()
+    }
+
+    /// Dirty tabs whose underlying file/folder moved while unsaved edits were present.
+    /// Old/new path pairs whose tab retarget was refused (destination already open); nothing was lost.
+    pub(super) fn workspace_pending_retargets(&self) -> &[(PathBuf, PathBuf)] {
+        &self.workspace_state.pending_retargets
+    }
+
+    /// Dirty tabs whose disk file was externally modified or removed.
+    pub(super) fn workspace_conflicted_files(&self) -> &[PathBuf] {
+        &self.workspace_state.conflicted_files
+    }
+
+    // -------------------------------------------------------------------------
+    // Internal coordination helpers
+    // -------------------------------------------------------------------------
+
+    fn workspace_sync_unsaved_guard(&mut self) {
+        let dirty_count = self
+            .editor
+            .tabs()
+            .iter()
+            .filter(|tab| tab.is_dirty() && tab.path().is_some())
+            .count();
+        if dirty_count == 0 && self.workspace_state.last_dirty_paths.is_empty() {
+            return;
+        }
+        if dirty_count == self.workspace_state.last_dirty_paths.len()
+            && self
+                .editor
+                .tabs()
+                .iter()
+                .filter(|tab| tab.is_dirty())
+                .filter_map(|tab| tab.path())
+                .all(|p| {
+                    self.workspace_state
+                        .last_dirty_paths
+                        .binary_search_by(|cached| cached.as_path().cmp(p))
+                        .is_ok()
+                })
+        {
+            return;
+        }
+        let mut dirty_paths: Vec<PathBuf> = self
+            .editor
+            .tabs()
+            .iter()
+            .filter(|tab| tab.is_dirty())
+            .filter_map(|tab| tab.path().map(Path::to_path_buf))
+            .collect();
+        dirty_paths.sort();
+
+        if dirty_paths == self.workspace_state.last_dirty_paths {
+            return;
+        }
+        self.workspace_state.last_dirty_paths = dirty_paths.clone();
+
+        let exp_id = self.explorer_panel;
+        self.with_sidebar_ui(|pane_ui| {
+            if let Some(panel) = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id)) {
+                panel.set_unsaved_files(dirty_paths);
+            }
+        });
+    }
+
+    fn workspace_after_switch(&mut self, opened_path: Option<&Path>) {
+        // Clear stale per-workspace transient tracking (never closes unsaved editor tabs).
+        self.testing_reset();
+        self.workspace_state.last_dirty_paths.clear();
+        self.workspace_state.last_revealed_path = None;
+        self.workspace_state.pending_retargets.clear();
+        self.workspace_state.conflicted_files.clear();
+        self.workspace_state.preview_tab = None;
+        self.workspace_state.search_refresh_pending = false;
+        self.workspace_state.last_git_serial = None;
+        self.workspace_state.git_pushed = None;
+
+        let (roots, solution_path) = self.workspace_roots_and_solution();
+
+        self.workspace_sync_panes(&roots, solution_path.clone(), opened_path);
+        if let Some(root) = roots.first() {
+            // Records the folder in the session history; recents are rebuilt from it below.
+            self.session_on_workspace_opened(root);
+        }
+        // The merge editor belongs to the old workspace (its choices stay as a draft, and the
+        // switch was confirmed by the caller); the file index must be walked again.
+        self.vcs_teardown_merge();
+        self.nav_invalidate_index();
+        self.refresh_welcome_recents();
+        self.workspace_sync_unsaved_guard();
+
+        let display_label = opened_path
+            .or_else(|| roots.first().map(PathBuf::as_path))
+            .map(|p| p.display().to_string());
+        // Tools/session hooks go through `with_editor`, which unmounts the live widget.
+        self.mount_active_editor();
+        self.tabs_dirty = true;
+        self.layout_dirty = true;
+        if let Some(label) = display_label {
+            self.set_status(format!("Opened {label}"), false);
+        }
+    }
+
+    fn workspace_roots_and_solution(&self) -> (Vec<PathBuf>, Option<PathBuf>) {
+        let Some(wb_id) = self.workbench_host else {
+            return (Vec::new(), None);
+        };
+        let Some(wb) = self.ui.get::<crate::dock::DockWorkbenchHost>(wb_id) else {
+            return (Vec::new(), None);
+        };
+        let pane_ui = wb.dock_host.ensure_pane_ui(crate::dock::SIDEBAR_ID);
+        self.explorer_panel
+            .and_then(|id| pane_ui.get::<ExplorerPanel>(id))
+            .map(|panel| {
+                let ws = panel.workspace();
+                (
+                    ws.folders().to_vec(),
+                    ws.solution_path().map(Path::to_path_buf),
+                )
+            })
+            .unwrap_or_default()
+    }
+
+    fn workspace_sync_panes(
+        &mut self,
+        roots: &[PathBuf],
+        solution_path: Option<PathBuf>,
+        title_hint: Option<&Path>,
+    ) {
+        let primary = roots.first().cloned();
+        let extra: Vec<PathBuf> = roots.iter().skip(1).cloned().collect();
+
+        // Update Source Control roots.
+        self.vcs.borrow_mut().attach_workspace(roots.to_vec());
+
+        // Update Tools roots, solution selection and task discovery via the Tools host hook
+        // (`tools_on_workspace_opened` rebinds LSP documents; nothing is executed).
+        self.tools.set_selected_solution(solution_path.clone());
+        self.tools_on_workspace_opened(primary.clone(), extra);
+        self.workspace_state.last_solution_path = solution_path;
+
+        // Update Terminal start directory and workspace folders.
+        self.terminal_sync_workspace();
+
+        // Update window title bar.
+        if let Some(title_bar) = self
+            .title_bar
+            .and_then(|id| self.ui.get_mut::<TitleBar>(id))
+        {
+            let label = title_hint
+                .or(primary.as_deref())
+                .map(|p| {
+                    p.file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| p.display().to_string())
+                })
+                .unwrap_or_default();
+            title_bar.title = if label.is_empty() {
+                "Hex".to_owned()
+            } else {
+                format!("{label} — Hex")
+            };
+        }
+
+        // Refresh active search if a query is already present.
+        self.workspace_state.search_refresh_pending = true;
+    }
+
+    fn workspace_handle_events(&mut self, events: Vec<WorkspaceEvent>) {
+        let mut editor_changed = false;
+        let mut notice: Option<(String, bool)> = None;
+
+        for event in events {
+            match event {
+                WorkspaceEvent::WorkspaceSwitched { roots } => {
+                    let (_, solution) = self.workspace_roots_and_solution();
+                    self.workspace_sync_panes(&roots, solution, None);
+                }
+                WorkspaceEvent::FileCreated { path, is_dir } => {
+                    if !is_dir {
+                        let now_ms = self.now_ms();
+                        self.tools
+                            .on_files_changed(&[(path, FileChange::Created)], now_ms);
+                        self.workspace_state.search_refresh_pending = true;
+                    }
+                }
+                WorkspaceEvent::FileChanged {
+                    path,
+                    is_dir,
+                    unsaved,
+                } => {
+                    if !is_dir {
+                        let now_ms = self.now_ms();
+                        self.tools
+                            .on_files_changed(&[(path.clone(), FileChange::Changed)], now_ms);
+                        self.workspace_state.search_refresh_pending = true;
+                        let (changed, msg) = self.workspace_handle_disk_change(&path, unsaved);
+                        editor_changed |= changed;
+                        if msg.is_some() {
+                            notice = msg;
+                        }
+                    }
+                }
+                WorkspaceEvent::FileRemoved { path, is_dir } => {
+                    if is_dir {
+                        self.tools_on_folder_deleting(&path);
+                    } else {
+                        let now_ms = self.now_ms();
+                        self.tools
+                            .on_files_changed(&[(path.clone(), FileChange::Deleted)], now_ms);
+                    }
+                    self.workspace_dismiss_search_matches(&path, is_dir);
+                    self.workspace_state.search_refresh_pending = true;
+                    let (changed, msg) = self.workspace_handle_removal(&path, is_dir);
+                    editor_changed |= changed;
+                    if msg.is_some() {
+                        notice = msg;
+                    }
+                }
+                WorkspaceEvent::PathRenamed { from, to, is_dir } => {
+                    self.workspace_dismiss_search_matches(&from, is_dir);
+                    self.workspace_state.search_refresh_pending = true;
+                    if !is_dir {
+                        let now_ms = self.now_ms();
+                        self.tools.on_files_changed(
+                            &[
+                                (from.clone(), FileChange::Deleted),
+                                (to.clone(), FileChange::Created),
+                            ],
+                            now_ms,
+                        );
+                    }
+                    if self
+                        .workspace_state
+                        .preview_tab
+                        .as_deref()
+                        .is_some_and(|p| same_path(p, &from))
+                    {
+                        self.workspace_state.preview_tab = Some(to.clone());
+                    }
+                    let (changed, msg) = self.workspace_handle_rename(&from, &to, is_dir);
+                    editor_changed |= changed;
+                    if msg.is_some() {
+                        notice = msg;
+                    }
+                }
+                WorkspaceEvent::ProjectFilesChanged { paths } => {
+                    let now_ms = self.now_ms();
+                    let changes: Vec<(PathBuf, FileChange)> = paths
+                        .iter()
+                        .map(|p| {
+                            let kind = if p.exists() {
+                                FileChange::Changed
+                            } else {
+                                FileChange::Deleted
+                            };
+                            (p.clone(), kind)
+                        })
+                        .collect();
+                    self.tools.on_files_changed(&changes, now_ms);
+
+                    let (_, solution) = self.workspace_roots_and_solution();
+                    if solution != self.workspace_state.last_solution_path {
+                        self.tools.set_selected_solution(solution.clone());
+                        self.workspace_state.last_solution_path = solution;
+                    }
+                    let active_file = self.editor.active_path().map(Path::to_path_buf);
+                    let _ = self.tools.refresh_tasks(active_file.as_deref(), None);
+                    self.diagnostics_dirty = true;
+                    self.workspace_state.search_refresh_pending = true;
+                }
+                WorkspaceEvent::WorkspaceFileChanged { path } => {
+                    notice = Some((
+                        format!(
+                            "Workspace file changed externally: {}",
+                            path.file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_else(|| path.display().to_string())
+                        ),
+                        false,
+                    ));
+                }
+            }
+        }
+
+        // `with_editor` unmounts the live widget, so always restore it (no-op when unchanged).
+        if editor_changed {
+            self.sync_editor_visibility();
+            self.tabs_dirty = true;
+            self.layout_dirty = true;
+        }
+        self.mount_active_editor();
+        if let Some((text, is_error)) = notice {
+            self.set_status(text, is_error);
+        }
+    }
+
+    fn workspace_handle_disk_change(
+        &mut self,
+        path: &Path,
+        unsaved_hint: bool,
+    ) -> (bool, Option<(String, bool)>) {
+        let Some(index) = self
+            .editor
+            .tabs()
+            .iter()
+            .position(|t| t.path().is_some_and(|p| same_path(p, path)))
+        else {
+            return (false, None);
+        };
+
+        let (is_dirty, kind) = self.with_editor(|ed| {
+            let kind = ed.check_tab_external_change(index);
+            let dirty = ed.tabs().get(index).is_some_and(|t| t.is_dirty());
+            (dirty, kind)
+        });
+
+        match kind {
+            Some(ExternalChangeKind::Modified) => {
+                if unsaved_hint || is_dirty {
+                    remember_unique_path(&mut self.workspace_state.conflicted_files, path);
+                    let name = display_name(path);
+                    (
+                        true,
+                        Some((
+                            format!("'{name}' changed on disk (unsaved edits preserved)"),
+                            true,
+                        )),
+                    )
+                } else {
+                    let reloaded = self.with_editor(|ed| ed.accept_external_change(index));
+                    match reloaded {
+                        Ok(()) => {
+                            remove_matching_path(&mut self.workspace_state.conflicted_files, path);
+                            (true, None)
+                        }
+                        Err(err) => (
+                            false,
+                            Some((
+                                format!("Could not reload '{}': {err}", display_name(path)),
+                                true,
+                            )),
+                        ),
+                    }
+                }
+            }
+            Some(ExternalChangeKind::Deleted) => {
+                remember_unique_path(&mut self.workspace_state.conflicted_files, path);
+                (
+                    true,
+                    Some((
+                        format!(
+                            "'{}' was deleted on disk (buffer kept open)",
+                            display_name(path)
+                        ),
+                        true,
+                    )),
+                )
+            }
+            None => {
+                remove_matching_path(&mut self.workspace_state.conflicted_files, path);
+                (false, None)
+            }
+        }
+    }
+
+    fn workspace_handle_removal(
+        &mut self,
+        target: &Path,
+        is_dir: bool,
+    ) -> (bool, Option<(String, bool)>) {
+        let mut matches: Vec<(usize, PathBuf, bool)> = self
+            .editor
+            .tabs()
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, tab)| {
+                let p = tab.path()?;
+                let hit = if is_dir {
+                    path_is_under(p, target)
+                } else {
+                    same_path(p, target)
+                };
+                hit.then(|| (idx, p.to_path_buf(), tab.is_dirty()))
+            })
+            .collect();
+
+        if matches.is_empty() {
+            return (false, None);
+        }
+
+        // Process descending so closing clean tabs never shifts remaining indices.
+        matches.sort_by(|a, b| b.0.cmp(&a.0));
+
+        let mut changed = false;
+        let mut kept_dirty = 0usize;
+        for (idx, tab_path, is_dirty) in matches {
+            if is_dirty {
+                // Guard unsaved content: never close a dirty tab when its file disappears.
+                self.with_editor(|ed| {
+                    let _ = ed.check_tab_external_change(idx);
+                });
+                remember_unique_path(&mut self.workspace_state.conflicted_files, &tab_path);
+                kept_dirty += 1;
+                changed = true;
+            } else {
+                self.with_editor(|ed| {
+                    ed.close_diffs_for_path(&tab_path);
+                    let _ = ed.close_tab_force(idx);
+                });
+                self.tools_on_document_closed(&tab_path);
+                remove_matching_path(&mut self.workspace_state.conflicted_files, &tab_path);
+                changed = true;
+            }
+        }
+
+        let notice = if kept_dirty > 0 {
+            Some((
+                format!(
+                    "{kept_dirty} unsaved tab(s) kept open after '{}' was removed",
+                    display_name(target)
+                ),
+                true,
+            ))
+        } else {
+            None
+        };
+        (changed, notice)
+    }
+
+    /// Retargets every open tab at `from` (file) or under `from` (folder move) to its new path
+    /// with `Editor::retarget_path`, keeping dirty state, caret and undo history. A collision
+    /// (destination already open, or the editor refusing) never closes or overwrites a tab:
+    /// the old path stays open and the mapping is kept in `pending_retargets`.
+    fn workspace_handle_rename(
+        &mut self,
+        from: &Path,
+        to: &Path,
+        is_dir: bool,
+    ) -> (bool, Option<(String, bool)>) {
+        let affected: Vec<(PathBuf, PathBuf, bool)> = self
+            .editor
+            .tabs()
+            .iter()
+            .filter_map(|tab| {
+                let old_path = tab.path()?;
+                let new_path = if is_dir {
+                    to.join(strip_path_prefix(old_path, from)?)
+                } else if same_path(old_path, from) {
+                    to.to_path_buf()
+                } else {
+                    return None;
+                };
+                Some((old_path.to_path_buf(), new_path, tab.is_dirty()))
+            })
+            .collect();
+
+        if affected.is_empty() {
+            return (false, None);
+        }
+
+        let mut moved = 0usize;
+        let mut collisions: Vec<String> = Vec::new();
+        let mut backup_warnings: Vec<String> = Vec::new();
+        let mut kept_dirty = 0usize;
+
+        for (old_path, new_path, is_dirty) in affected {
+            // Another tab (never this one: case-only renames match themselves) already owns
+            // the destination.
+            let occupied = self.editor.tabs().iter().any(|t| {
+                t.path()
+                    .is_some_and(|p| same_path(p, &new_path) && !same_path(p, &old_path))
+            });
+            let retargeted = !occupied
+                && self.with_editor(|ed| {
+                    let ok = ed.retarget_path(&old_path, &new_path);
+                    if ok {
+                        ed.close_diffs_for_path(&old_path);
+                    }
+                    ok
+                });
+
+            if retargeted {
+                moved += 1;
+                self.workspace_state
+                    .pending_retargets
+                    .retain(|(p, _)| !same_path(p, &old_path));
+                if self
+                    .workspace_state
+                    .conflicted_files
+                    .iter()
+                    .any(|p| same_path(p, &old_path))
+                {
+                    remove_matching_path(&mut self.workspace_state.conflicted_files, &old_path);
+                    remember_unique_path(&mut self.workspace_state.conflicted_files, &new_path);
+                }
+                if self
+                    .editor
+                    .active_path()
+                    .is_some_and(|p| same_path(p, &new_path))
+                {
+                    self.vcs.borrow_mut().set_open_file(Some(new_path.clone()));
+                }
+                // Tools: LSP closes the old URI and reopens the buffer text at the new one.
+                self.tools_on_document_moved(&old_path, &new_path);
+                // Session: move the recovery backup; a failed write keeps the old backup.
+                if let Some(warning) = self.session_on_document_retargeted(&old_path, &new_path) {
+                    backup_warnings.push(warning);
+                }
+            } else {
+                // Non-destructive conflict: tab (and any unsaved edits) stay at the old path.
+                self.workspace_state
+                    .pending_retargets
+                    .retain(|(p, _)| !same_path(p, &old_path));
+                self.workspace_state
+                    .pending_retargets
+                    .push((old_path.clone(), new_path.clone()));
+                if is_dirty {
+                    kept_dirty += 1;
+                }
+                collisions.push(display_name(&new_path));
+            }
+        }
+
+        let notice = if let Some(warning) = backup_warnings.first() {
+            Some((
+                format!(
+                    "Renamed, but {} recovery backup(s) kept at the old name: {warning}{}",
+                    backup_warnings.len(),
+                    if collisions.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({} tab(s) could not be retargeted)", collisions.len())
+                    }
+                ),
+                true,
+            ))
+        } else if !collisions.is_empty() {
+            Some((
+                format!(
+                    "Could not retarget {} tab(s) to {} ({}); open tabs kept at the old path{}",
+                    collisions.len(),
+                    collisions.join(", "),
+                    if kept_dirty > 0 {
+                        "unsaved edits preserved"
+                    } else {
+                        "destination already open"
+                    },
+                    if moved > 0 {
+                        format!(" — {moved} other tab(s) moved")
+                    } else {
+                        String::new()
+                    },
+                ),
+                true,
+            ))
+        } else if moved > 0 && is_dir {
+            Some((
+                format!("Moved {moved} open tab(s) to '{}'", display_name(to)),
+                false,
+            ))
+        } else {
+            None
+        };
+        (moved > 0 || !collisions.is_empty(), notice)
+    }
+
+    fn workspace_dismiss_search_matches(&mut self, path: &Path, is_dir: bool) {
+        let srch_id = self.search_panel;
+        self.with_sidebar_ui(|pane_ui| {
+            let Some(panel) = srch_id.and_then(|id| pane_ui.get_mut::<SearchPanel>(id)) else {
+                return;
+            };
+            let state = panel.state_mut();
+            if is_dir {
+                let to_drop: Vec<PathBuf> = state
+                    .groups()
+                    .iter()
+                    .filter(|g| path_is_under(&g.path, path))
+                    .map(|g| g.path.clone())
+                    .collect();
+                for file in to_drop {
+                    state.dismiss_file(&file);
+                }
+            } else {
+                state.dismiss_file(path);
+            }
+        });
+    }
+
+    fn workspace_refresh_active_search(&mut self) {
+        let roots = self.workspace_folders();
+        let open_buffers: HashMap<String, String> = self
+            .editor
+            .tabs()
+            .iter()
+            .filter_map(|t| {
+                let p = t.path()?;
+                Some((p.to_string_lossy().into_owned(), t.document().text()))
+            })
+            .collect();
+        let srch_id = self.search_panel;
+        self.with_sidebar_ui(|pane_ui| {
+            let Some(panel) = srch_id.and_then(|id| pane_ui.get_mut::<SearchPanel>(id)) else {
+                return;
+            };
+            if !panel.state().query().is_empty() && !panel.state().is_scanning() {
+                panel.search_now(&roots, &open_buffers);
+            }
+        });
+    }
+}
+
+/// Drops the `WorkspaceSwitched` events a fresh open queued (the host applies that switch
+/// directly, exactly once) and keeps everything else for normal handling.
+fn switched_rest(events: Vec<WorkspaceEvent>) -> Vec<WorkspaceEvent> {
+    events
+        .into_iter()
+        .filter(|e| !matches!(e, WorkspaceEvent::WorkspaceSwitched { .. }))
+        .collect()
+}
+
+fn display_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+fn remember_unique_path(list: &mut Vec<PathBuf>, path: &Path) {
+    if !list.iter().any(|p| same_path(p, path)) {
+        list.push(path.to_path_buf());
+    }
+}
+
+fn remove_matching_path(list: &mut Vec<PathBuf>, path: &Path) {
+    list.retain(|p| !same_path(p, path));
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) {
+        a.to_string_lossy()
+            .trim_end_matches(['/', '\\'])
+            .eq_ignore_ascii_case(b.to_string_lossy().trim_end_matches(['/', '\\']))
+    } else {
+        a == b
+    }
+}
+
+fn path_is_under(path: &Path, root: &Path) -> bool {
+    strip_path_prefix(path, root).is_some()
+}
+
+fn strip_path_prefix(path: &Path, root: &Path) -> Option<PathBuf> {
+    let p_comps: Vec<Component<'_>> = path.components().collect();
+    let r_comps: Vec<Component<'_>> = root.components().collect();
+    if p_comps.len() < r_comps.len() {
+        return None;
+    }
+    for (a, b) in p_comps.iter().zip(r_comps.iter()) {
+        let eq = if cfg!(windows) {
+            a.as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&b.as_os_str().to_string_lossy())
+        } else {
+            a == b
+        };
+        if !eq {
+            return None;
+        }
+    }
+    let mut rel = PathBuf::new();
+    for comp in &p_comps[r_comps.len()..] {
+        rel.push(comp.as_os_str());
+    }
+    Some(rel)
+}
+
+/// Starts a tab in `cwd` with the usual shell. A first terminal action discovers the machine's
+/// shells (no shell starts until one is asked for, as `terminal_show` does).
+#[cfg(not(target_arch = "wasm32"))]
+fn open_terminal_tab_in(term: &mut Terminal, cwd: &str) -> Result<(), String> {
+    if term.profiles().is_empty() {
+        term.discover_machine_profiles(true);
+    }
+    let Some(profile) = term.usual_profile().cloned() else {
+        return Err("No shell profile is available".to_owned());
+    };
+    let id = term.open_tab(Some(&profile), Some(cwd), false);
+    term.start_shell_in_tab(id, &profile, Some(cwd))
+        .map_err(|err| format!("Cannot start {}: {err}", profile.name))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn open_terminal_tab_in(_term: &mut Terminal, _cwd: &str) -> Result<(), String> {
+    Err("A native shell is not available in the browser".to_owned())
+}
+
+/// Shows `path` in the system's file manager with it selected (Windows `explorer /select`,
+/// macOS `open -R`, otherwise the folder opened with `xdg-open`). Several paths select all of
+/// them on macOS; the others show the first.
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(target_os = "macos", allow(unused_variables))]
+fn reveal_in_system(path: &Path, all: &[PathBuf]) -> Result<(), String> {
+    use std::process::Command;
+
+    let _ = all;
+
+    let mut command;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command = Command::new("explorer.exe");
+        let full = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        // The canonical form carries a `\\?\` prefix explorer does not understand.
+        let shown = full.display().to_string();
+        let shown = shown.strip_prefix(r"\\?\").unwrap_or(&shown).to_owned();
+        command.raw_arg(format!("/select,\"{shown}\""));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        command = Command::new("open");
+        command.arg("-R");
+        for item in all {
+            command.arg(item);
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        command = Command::new("xdg-open");
+        command.arg(if path.is_dir() {
+            path.to_path_buf()
+        } else {
+            path.parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| path.to_path_buf())
+        });
+    }
+
+    let mut child = command.spawn().map_err(|err| err.to_string())?;
+    // The file manager outlives the call; something has to collect it when it ends.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn reveal_in_system(_path: &Path, _all: &[PathBuf]) -> Result<(), String> {
+    Err("the system file manager is not available in the browser".to_owned())
+}
