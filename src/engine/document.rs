@@ -1210,6 +1210,13 @@ impl Document {
         self.patch(vec![self.insertion(parent, &text)], true)
     }
 
+    /// A new entity of a 3D document with the lines of its children.
+    pub fn create_group(&mut self, name: &str, position: Vec3, children: &str) -> Result<(), String> {
+        let label = entity_label(&self.free_name(None, name));
+        let text = format!("entity {label} {{\n    at: {}{children}\n  }}", triple(position));
+        self.patch(vec![self.insertion(None, &text)], true)
+    }
+
     /// `name`, or with a number behind it when a sibling has it. The world is matched to the text by names.
     pub fn free_name(&self, parent: Option<usize>, name: &str) -> String {
         let taken = |name: &str| {

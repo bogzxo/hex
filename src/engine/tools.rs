@@ -144,7 +144,7 @@ impl EngineWorkspaceView {
         if self.is_3d() {
             // A picture is nothing by itself there.
             if kind.is_none() {
-                self.create_3d(parent, None, Some(reference));
+                self.create_3d(parent, None, Some(reference), None);
             }
             return;
         }
@@ -169,7 +169,9 @@ impl EngineWorkspaceView {
         let Some(path) = self.dock.files.get(index).cloned() else {
             return;
         };
-        if layout.view.contains(at) {
+        if layout.view.contains(at) && self.is_3d() {
+            self.drop_3d(path, at, layout.view);
+        } else if layout.view.contains(at) {
             let world = self
                 .viewport
                 .snapped(self.viewport.to_world(layout.view, at));

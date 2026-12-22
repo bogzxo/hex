@@ -5,7 +5,9 @@ mod assets_dock;
 mod camera3d;
 mod color_popover;
 mod document;
+mod blockout;
 mod gizmos;
+mod gizmos3d;
 mod inspector;
 pub(crate) mod morph;
 mod pipeline;
@@ -1405,6 +1407,7 @@ impl EngineWorkspaceView {
                 .map(|(name, word)| ((*name).to_owned(), Hit::Preset(word)))
                 .collect(),
             Popup::Create => std::iter::once(("Create Empty Entity".into(), Hit::Create(None)))
+                .chain(self.block_menu())
                 .chain(
                     self.component_kinds()
                         .into_iter()
@@ -1748,7 +1751,7 @@ impl EngineWorkspaceView {
         reference: Option<(&str, &str)>,
     ) {
         if self.is_3d() {
-            self.create_3d(parent, kind, reference);
+            self.create_3d(parent, kind, reference, None);
             return;
         }
         let Some(doc) = &mut self.document else {
@@ -1858,7 +1861,9 @@ impl EngineWorkspaceView {
             }
             Hit::AddEntity => self.popup = Some(Popup::Create),
             Hit::Create(kind) => {
-                self.create(self.selected(), kind.as_deref(), Vec2::ZERO, None);
+                if !kind.as_deref().is_some_and(|kind| self.create_blocks(kind)) {
+                    self.create(self.selected(), kind.as_deref(), Vec2::ZERO, None);
+                }
                 self.popup = None;
             }
             Hit::Entity(id) => {

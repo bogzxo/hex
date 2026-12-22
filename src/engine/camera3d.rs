@@ -132,6 +132,17 @@ impl Eye {
         })
     }
 
+    /// Metres that one logical pixel covers at a place.
+    pub fn metres_per_pixel(&self, place: Vec3, size: Vec2) -> f32 {
+        let away = if self.flat { self.reach } else { (place - self.at).dot(self.ahead()).max(1e-3) };
+        2.0 * self.half() * away / size.y.max(1.0)
+    }
+
+    /// The direction in which a place is seen.
+    pub fn way_to(&self, place: Vec3) -> Vec3 {
+        if self.flat { self.ahead() } else { (place - self.at).normalize_or(self.ahead()) }
+    }
+
     fn stop(&mut self) {
         (self.velocity, self.goal) = (Vec3::ZERO, None);
     }
