@@ -471,8 +471,10 @@ fn suggest(window: &mut Window, prefix: usize) {
                 label: format!("step_chunk_{n}"),
                 detail: Some("fn(&mut State, f32) -> Result<f32, Error>".to_owned()),
                 documentation: Some("Moves the chunk a step on.".to_owned()),
-                insert_text: None,
                 kind: Some("function".to_owned()),
+                parameters: "(state: &mut State, by: f32)".to_owned(),
+                id: n,
+                ..CompletionItem::default()
             })
             .collect();
         editor.update_completions(items, Some(TextRange::new(start, caret)), Vec::new());

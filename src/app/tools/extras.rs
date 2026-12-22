@@ -14,8 +14,8 @@ use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
 use horizon::ui::WidgetId;
 use horizon_tooling::{
-    Answer, CodeAction, ColorInformation, CompletionDocumentation, DocumentLink, InlineValue,
-    RawColorPresentation, RequestId, SemanticSpan,
+    Answer, CodeAction, ColorInformation, DocumentLink, InlineValue, RawColorPresentation,
+    RequestId, SemanticSpan,
 };
 
 use crate::app::outline::CRUMB_H;
@@ -262,8 +262,6 @@ pub(in crate::app) struct ExtrasState {
     pub(in crate::app) semantic: Option<(PathBuf, Vec<SemanticSpan>)>,
     /// A delta did not fit what was kept: ask again for the whole file.
     pub(in crate::app) semantic_wants_full: bool,
-    /// The documentation `completionItem/resolve` gave the item last asked about.
-    pub(in crate::app) resolved_completion: Option<CompletionDocumentation>,
     /// The action `codeAction/resolve` completed (with its edit).
     pub(in crate::app) resolved_action: Option<CodeAction>,
     /// What `codeLens/resolve` said, by the request that asked.
@@ -1257,10 +1255,6 @@ impl super::super::HexApp {
                 self.tools_state.extras.semantic_wants_full = true;
                 true
             }
-            (LspRequestKind::ResolveCompletion, Answer::CompletionResolved(doc)) => {
-                self.tools_state.extras.resolved_completion = doc.clone();
-                true
-            }
             (LspRequestKind::ResolveCodeAction, Answer::ActionResolved(action)) => {
                 self.tools_state.extras.resolved_action = action.clone();
                 true
@@ -1273,7 +1267,6 @@ impl super::super::HexApp {
             }
             (
                 LspRequestKind::SemanticTokens
-                | LspRequestKind::ResolveCompletion
                 | LspRequestKind::ResolveCodeAction
                 | LspRequestKind::ResolveCodeLens,
                 Answer::Failed(_),
