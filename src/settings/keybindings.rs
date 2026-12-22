@@ -363,6 +363,13 @@ pub fn default_hex_commands() -> Vec<CommandDescriptor> {
             action: AppAction::TriggerCompletion,
         },
         CommandDescriptor {
+            id: "lsp.code_actions",
+            label: "Quick Fixes and Actions",
+            category: "Edit",
+            shortcut: "Ctrl+.",
+            action: AppAction::RunCommand("lsp.code_actions".to_owned()),
+        },
+        CommandDescriptor {
             id: "code_server.go_to_definition",
             label: "Go to Definition",
             category: "Go",

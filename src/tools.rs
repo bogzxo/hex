@@ -1424,6 +1424,13 @@ impl Tools {
                 action: AppAction::FindReferences,
             },
             CommandDescriptor {
+                id: "lsp.code_actions",
+                label: "Quick Fixes and Actions",
+                category: "Language",
+                shortcut: "Ctrl+.",
+                action: AppAction::RunCommand("lsp.code_actions".into()),
+            },
+            CommandDescriptor {
                 id: "lsp.format_document",
                 label: "Format Document",
                 category: "Language",
@@ -1445,7 +1452,9 @@ impl Tools {
             "tools.references" | "code_server.find_references" => "lsp.find_references",
             "tools.hover" | "code_server.hover" => "lsp.hover",
             "tools.rename" | "code_server.rename" => "lsp.rename",
-            "tools.code_actions" | "code_server.code_actions" => "lsp.code_actions",
+            "tools.code_actions" | "code_server.code_actions" | "code_server.quick_fix" => {
+                "lsp.code_actions"
+            }
             "tools.document_symbols" | "code_server.document_symbols" => "lsp.document_symbols",
             "debug.back" | "debug.stepback" => "debug.step_back",
             "debug.rewind" | "debug.reverse" => "debug.reverse_continue",

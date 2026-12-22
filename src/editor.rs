@@ -2308,6 +2308,14 @@ impl Editor {
         tab.diagnostics = items
             .iter()
             .map(|d| DiagnosticItem {
+                length: if d.range.end.line == d.range.start.line {
+                    d.range
+                        .end
+                        .character
+                        .saturating_sub(d.range.start.character) as usize
+                } else {
+                    0
+                },
                 path: path.to_path_buf(),
                 line: d.range.start.line as usize,
                 column: d.range.start.character as usize,

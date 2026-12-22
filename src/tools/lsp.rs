@@ -554,6 +554,7 @@ impl LspManager {
                     Severity::of(!d.warning)
                 };
                 items.push(DiagnosticItem {
+                    length: d.length as usize,
                     path: path.clone(),
                     line: d.line as usize,
                     column: d.column as usize,

@@ -32,7 +32,7 @@ mod setup_f5;
 pub(super) use extras::{ExtrasState, FileAnswer, PanelIds};
 pub(super) use sessions::{
     CodeActionsSession, CompletionSession, HoverSession, IntelligenceState, LayoutSnapshot,
-    MigrationProposal, RenameSession,
+    MigrationProposal, RenameSession, RequestMark,
 };
 
 /// Per-instance host state for tools integration (add `tools_state: ToolsState` to `HexApp`).
@@ -430,6 +430,19 @@ impl super::HexApp {
     }
 
     pub(super) fn tools_trigger_completion(&mut self) {
+        // With the list up, the same key shows what the items are or puts that away.
+        let listed = self.with_mounted_editor(|ed| {
+            let services = ed.services_mut();
+            let listed = !services.completions().is_empty();
+            if listed {
+                services.toggle_completion_card();
+            }
+            listed
+        });
+        if listed == Some(true) {
+            self.mount_active_editor();
+            return;
+        }
         let Some(mark) = self.tools_request_origin(Some(compute_word_start)) else {
             return;
         };
@@ -968,7 +981,9 @@ impl super::HexApp {
                             selected: 0,
                         });
                 }
-                self.set_status(format!("{count} completion(s) available"), false);
+                if count == 0 {
+                    self.set_status("Nothing fits here", false);
+                }
             }
             (LspRequestKind::Hover, Answer::Hover(Some(text))) => {
                 let first = text.lines().next().unwrap_or("").trim().to_owned();

@@ -211,6 +211,8 @@ pub struct DiagnosticItem {
     pub path: PathBuf,
     pub line: usize,
     pub column: usize,
+    /// How much of the line it is about, 0 when that is not known.
+    pub length: usize,
     /// What is wrong, with the code after it in brackets when it has one.
     pub message: String,
     pub severity: Severity,

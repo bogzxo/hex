@@ -724,6 +724,7 @@ impl HostValue for HexHostValue {
                         .map(|n| (n.max(1.0) as usize).saturating_sub(1))
                         .unwrap_or(0);
                     diags.push(DiagnosticItem {
+                        length: 0,
                         path: file_path.clone(),
                         line,
                         column,

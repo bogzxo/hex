@@ -2,7 +2,8 @@
 
 use std::path::Path;
 
-use horizon_tooling::{Diagnostic, DiagnosticSeverity, LspRange};
+use horizon_text::TextDocument;
+use horizon_tooling::{Diagnostic, DiagnosticSeverity, LspPosition, LspRange};
 use horizon_ui::editor::CodeEditor;
 
 use crate::bridge::{DiagnosticItem, Severity};
@@ -26,9 +27,13 @@ pub fn count_diagnostics(items: &[DiagnosticItem]) -> (usize, usize) {
 pub fn to_lsp_diagnostic(item: &DiagnosticItem) -> Diagnostic {
     let line = u32::try_from(item.line).unwrap_or(u32::MAX);
     let col = u32::try_from(item.column).unwrap_or(u32::MAX);
+    let length = u32::try_from(item.length).unwrap_or(0);
     let code = item.code();
     Diagnostic {
-        range: LspRange::point(line, col),
+        range: LspRange::new(
+            LspPosition::new(line, col),
+            LspPosition::new(line, col.saturating_add(length)),
+        ),
         // Only an error tints its line and marks the gutter red; information is a blue squiggle
         // and a hint is dotted.
         severity: Some(match item.severity {
@@ -42,6 +47,29 @@ pub fn to_lsp_diagnostic(item: &DiagnosticItem) -> Diagnostic {
         message: item.message.clone(),
         related_information: Vec::new(),
     }
+}
+
+/// A range that says only where it starts goes to the end of the word there, and none goes past its line.
+fn under_words(mut said: Diagnostic, doc: &TextDocument) -> Diagnostic {
+    let (start, end) = (said.range.start, &mut said.range.end);
+    let Some(line) = doc.lines().get(start.line as usize) else {
+        return said;
+    };
+    let after = || {
+        line.chars().scan(0, |at, ch| {
+            let here = *at;
+            *at += ch.len_utf16() as u32;
+            Some((here, ch))
+        })
+    };
+    if end.character <= start.character {
+        let word = after().skip_while(|(at, _)| *at < start.character);
+        let word = word.take_while(|(_, ch)| ch.is_alphanumeric() || *ch == '_');
+        end.character = start.character + word.map(|(_, ch)| ch.len_utf16() as u32).sum::<u32>();
+    }
+    let whole = line.trim_end().encode_utf16().count() as u32;
+    end.character = end.character.min(whole).max(start.character);
+    said
 }
 
 /// Applies matching [`DiagnosticItem`] entries to a tab's `CodeEditor` overlay.
@@ -59,8 +87,11 @@ pub fn apply_bridge_diagnostics(
         editor.services_mut().clear_diagnostics();
         return matching;
     }
-    let lsp: Vec<Diagnostic> = matching.iter().map(to_lsp_diagnostic).collect();
     let doc = editor.document().clone();
+    let lsp: Vec<Diagnostic> = matching
+        .iter()
+        .map(|item| under_words(to_lsp_diagnostic(item), &doc))
+        .collect();
     editor.services_mut().set_diagnostics_from_lsp(&doc, &lsp);
     matching
 }
@@ -99,6 +130,7 @@ mod tests {
         editor.set_text(&text);
 
         let item = DiagnosticItem {
+            length: 0,
             path: PathBuf::from(r"\\?\D:\foo\bar.hor"),
             line: 17,
             column: 22,
@@ -117,6 +149,7 @@ mod tests {
     #[test]
     fn performance_information_is_never_an_error_in_the_editor() {
         let item = DiagnosticItem {
+            length: 0,
             path: PathBuf::from("go.hor"),
             line: 0,
             column: 0,
@@ -127,5 +160,27 @@ mod tests {
         assert_eq!(diagnostic.severity, Some(DiagnosticSeverity::Information));
         assert_eq!(diagnostic.code, Some("P001".into()));
         assert_eq!(count_diagnostics(&[item]), (0, 0));
+    }
+
+    #[test]
+    fn a_problem_is_underlined_as_far_as_it_goes() {
+        let mut editor = CodeEditor::new("me.sprite.order = 1;");
+        let mut end = |column, length| {
+            let item = DiagnosticItem {
+                path: PathBuf::from("a.hor"),
+                line: 0,
+                column,
+                length,
+                message: "No such member".to_owned(),
+                severity: Severity::Error,
+            };
+            apply_bridge_diagnostics(&mut editor, Some(Path::new("a.hor")), &[item]);
+            editor.services().diagnostics()[0].range.end.column
+        };
+        assert_eq!(end(3, 12), 15);
+        // The compiler's own output only says where it begins.
+        assert_eq!(end(10, 0), 15);
+        // Nothing goes past the end of the line.
+        assert_eq!(end(10, 200), 20);
     }
 }

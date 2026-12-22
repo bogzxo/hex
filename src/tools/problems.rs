@@ -215,6 +215,7 @@ fn cmake_problems(
             body = caps[0].trim().to_owned();
         }
         out.push(DiagnosticItem {
+            length: 0,
             path: file,
             line: line_number.saturating_sub(1),
             column: 0,
@@ -260,6 +261,7 @@ fn linker_problems(
             located = true;
             let file = at.get(3).map_or(&at[1], |m| m.as_str());
             let item = DiagnosticItem {
+                length: 0,
                 path: resolve(file, base_dir),
                 line: number - 1,
                 column: 0,
@@ -272,6 +274,7 @@ fn linker_problems(
         }
         if !located && let Some(file) = built_file {
             let item = DiagnosticItem {
+                length: 0,
                 path: file.to_path_buf(),
                 line: 0,
                 column: 0,
@@ -312,6 +315,7 @@ fn dotnet_sdk_problem(text: &str, built_file: Option<&Path>) -> Option<Diagnosti
         .map(String::as_str)
         .collect();
     Some(DiagnosticItem {
+        length: 0,
         path: file,
         line: 0,
         column: 0,
@@ -403,6 +407,7 @@ fn hidl_problems(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticItem> {
     let mut out: Vec<DiagnosticItem> = parse_hidl_json(text)
         .into_iter()
         .map(|d| DiagnosticItem {
+            length: 0,
             path: place(&d.file),
             line: d.line,
             column: d.column,
@@ -421,6 +426,7 @@ fn hidl_problems(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticItem> {
                 .unwrap_or(1)
                 .saturating_sub(1);
             out.push(DiagnosticItem {
+                length: 0,
                 path: place(&caps[1]),
                 line: number,
                 column,
@@ -432,6 +438,7 @@ fn hidl_problems(text: &str, base_dir: Option<&Path>) -> Vec<DiagnosticItem> {
             });
         } else if let Some(caps) = note.captures(line) {
             out.push(DiagnosticItem {
+                length: 0,
                 path: place(&caps[3]),
                 line: 0,
                 column: 0,

@@ -65,7 +65,7 @@
 //! self.intelligence_note_pointer(c.input.mouse);
 //! ```
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use glam::Vec2;
@@ -88,7 +88,7 @@ use horizon_tooling::{
     SemanticKind, SemanticModifiers,
 };
 
-use super::tools::{CodeActionsSession, CompletionSession, HoverSession};
+use super::tools::{CodeActionsSession, CompletionSession, HoverSession, RequestMark};
 use crate::bridge::DiagnosticItem;
 use crate::editor::TabId;
 use crate::tools::Tools;
@@ -99,8 +99,10 @@ use crate::tools::{ExtensionEvent, ExtensionRoute};
 /// How long the caret rests on a line with a problem before the lightbulb asks the server for fixes
 /// (C# `HexLanguages.Lightbulb`).
 const LIGHTBULB_REST_MS: u64 = 350;
-/// How long typing rests before the completion list is asked for again.
-const COMPLETION_REST_MS: u64 = 120;
+/// How long typing rests before a list the server only sent a part of is asked for again.
+const COMPLETION_REST_MS: u64 = 50;
+/// How many of the completions taken last come before the others.
+const RECENT_COMPLETIONS: usize = 32;
 /// How many lightbulb answers are kept (C# keeps 64).
 const LIGHTBULB_ANSWERS: usize = 64;
 /// A request that was never answered is let go of after this long.
@@ -134,6 +136,13 @@ pub(super) struct IntelligenceState {
     completion_dismissed: Option<(TabId, u64, TextPosition)>,
     completion_due: Option<Due>,
     auto_completion: Option<RequestId>,
+    /// The completions taken, the last one first.
+    recent: VecDeque<String>,
+    resolving: Option<Resolving>,
+    /// What the server knows about the items of the list that is up, by their number. `None` for no answer.
+    resolved: HashMap<usize, bool>,
+    /// The imports of the item just taken, which the server is still finding.
+    late_import: Option<(RequestId, TabId, u64, usize)>,
     hover_pending: Option<(RequestId, String, u64)>,
     hover_shown: Option<(TabId, u64, TextPosition)>,
     /// The problem the button on the hover that is up would fix.
@@ -157,6 +166,12 @@ pub(super) struct IntelligenceState {
     extras: ExtrasTrack,
     standard_semantic_pending: Option<(PathBuf, TabId, u64)>,
     semantic_refresh: bool,
+}
+
+/// A question about one item of the list.
+struct Resolving {
+    id: RequestId,
+    item: usize,
 }
 
 /// The pointer resting on the editor.
@@ -330,6 +345,7 @@ impl super::HexApp {
 
         self.intelligence_follow_tab(&snap);
         self.intelligence_sync_completion(&snap);
+        self.intelligence_follow_list(&snap, now);
         self.intelligence_sync_hover(&snap);
         self.intelligence_sync_signature(&snap);
         self.intelligence_sync_rename(&snap);
@@ -481,16 +497,119 @@ impl super::HexApp {
         self.intelligence_feed(snap);
     }
 
+    /// Asks what the chosen item of the list is, and learns from the one that was taken.
+    fn intelligence_follow_list(&mut self, snap: &Snap, now: u64) {
+        let Some((taken, chosen)) = self.with_mounted_editor(|ed| {
+            let services = ed.services_mut();
+            let taken = services.take_accepted();
+            (taken, services.chosen_completion().map(|item| item.id))
+        }) else {
+            return;
+        };
+        if let Some(taken) = taken {
+            let st = &mut self.intelligence_state;
+            st.recent.retain(|label| *label != taken.label);
+            st.recent.push_front(taken.label);
+            st.recent.truncate(RECENT_COMPLETIONS);
+            if let Some(asked) = st.resolving.take_if(|asked| asked.item == taken.id) {
+                st.late_import = Some((asked.id, snap.tab, snap.version, snap.caret.line));
+            }
+            // Its brackets were written with it, or the character that took it.
+            let before = snap.line[..snap.caret.column.min(snap.line.len())]
+                .chars()
+                .next_back();
+            let due = before.map(|ch| Due {
+                at: now,
+                version: snap.version,
+                ch,
+            });
+            match before {
+                Some('(' | ',') => st.signature_due = due,
+                Some(ch) if self.tools.lsp.triggers_completion(&snap.path, ch) => {
+                    self.intelligence_state.completion_due = due;
+                }
+                _ => {}
+            }
+        }
+        let Some(chosen) = chosen.filter(|_| self.intelligence_state.completion_fed) else {
+            return;
+        };
+        let st = &self.intelligence_state;
+        if st.resolved.contains_key(&chosen)
+            || st
+                .resolving
+                .as_ref()
+                .is_some_and(|asked| asked.item == chosen)
+        {
+            return;
+        }
+        let session = self.tools_state.intelligence.completion.as_ref();
+        let item = session.and_then(|session| session.items.get(chosen)?.resolve_item.clone());
+        let asked = item.and_then(|item| self.tools.resolve_completion_item(&snap.path, item));
+        match asked {
+            Some(id) => self.intelligence_state.resolving = Some(Resolving { id, item: chosen }),
+            None => _ = self.intelligence_state.resolved.insert(chosen, false),
+        }
+    }
+
+    fn intelligence_take_resolved(&mut self, done: &LspCompleted, item: usize) {
+        let Answer::CompletionResolved(Some(said)) = &done.answer else {
+            self.intelligence_state.resolved.insert(item, false);
+            return;
+        };
+        self.intelligence_state.resolved.insert(item, true);
+        let session = self.tools_state.intelligence.completion.as_ref();
+        let language = session.map_or("", |session| language_of(&session.mark.path));
+        let text = completion_card(language, &said.detail, &said.documentation);
+        let edits = said.additional_edits.clone();
+        self.with_mounted_editor(|ed| ed.document_completion(item, &text, edits));
+        self.mount_active_editor();
+    }
+
+    /// The import of an item that was taken before the server had found it. It goes in when it is above the line
+    /// that was written, which nothing typed since has moved.
+    fn intelligence_take_late_import(&mut self, done: &LspCompleted, tab: TabId, line: usize) {
+        let Answer::CompletionResolved(Some(said)) = &done.answer else {
+            return;
+        };
+        let above = said
+            .additional_edits
+            .iter()
+            .all(|edit| (edit.range.end.line as usize) < line);
+        if said.additional_edits.is_empty()
+            || !above
+            || self.editor.active_tab().map(|t| t.id()) != Some(tab)
+        {
+            return;
+        }
+        let path = self
+            .editor
+            .active_path()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let encoding = self.tools.lsp.position_encoding_of(&path);
+        self.with_mounted_editor(|ed| ed.apply_import(&said.additional_edits, encoding));
+        self.mount_active_editor();
+    }
+
     /// Hands the completion session to the editor. Sets `completion_fed` when the list is up.
     fn intelligence_feed(&mut self, snap: &Snap) {
         let Some(session) = self.tools_state.intelligence.completion.as_ref() else {
             return;
         };
+        self.intelligence_state.resolving = None;
+        self.intelligence_state.resolved.clear();
         let items = session.items.clone();
         let caret = snap.caret;
         let encoding = self.tools.lsp.position_encoding_of(&snap.path);
+        let recent: HashMap<String, i64> = (self.intelligence_state.recent.iter().enumerate())
+            .map(|(age, label)| (label.clone(), (RECENT_COMPLETIONS - age) as i64))
+            .collect();
+        let language = language_of(&snap.path);
         let fed = self
-            .with_mounted_editor(|ed| feed_completions(ed, &items, encoding, caret))
+            .with_mounted_editor(|ed| {
+                feed_completions(ed, &items, encoding, caret, &recent, language)
+            })
             .unwrap_or(false);
         if fed {
             self.intelligence_state.completion_fed = true;
@@ -1200,9 +1319,20 @@ impl super::HexApp {
                             ch,
                         });
                     }
-                    if is_identifier(ch) || self.tools.lsp.triggers_completion(&snap.path, ch) {
+                    let triggers = self.tools.lsp.triggers_completion(&snap.path, ch);
+                    let session = self.tools_state.intelligence.completion.as_ref();
+                    let whole = session.is_some_and(|session| !session.incomplete);
+                    // The editor narrows a list that is whole. One that is on its way is narrowed when it comes.
+                    let narrows = snap.list_open && whole
+                        || self.intelligence_state.auto_completion.is_some();
+                    if triggers || is_identifier(ch) && !narrows {
+                        let rest = if triggers || !snap.list_open {
+                            0
+                        } else {
+                            COMPLETION_REST_MS
+                        };
                         self.intelligence_state.completion_due = Some(Due {
-                            at: now + COMPLETION_REST_MS,
+                            at: now + rest,
                             version: snap.version,
                             ch,
                         });
@@ -1212,8 +1342,10 @@ impl super::HexApp {
                 }
                 // Deleted, pasted, undone: nothing to follow up
                 None => {
-                    self.intelligence_state.completion_due = None;
-                    self.intelligence_state.signature_due = None;
+                    // What was taken from the list has asked for its own just now.
+                    let st = &mut self.intelligence_state;
+                    st.completion_due.take_if(|due| due.version != snap.version);
+                    st.signature_due.take_if(|due| due.version != snap.version);
                 }
             }
         }
@@ -1280,7 +1412,28 @@ impl super::HexApp {
         if st.auto_completion == Some(id) {
             self.intelligence_state.auto_completion = None;
             self.intelligence_take_completion(done);
-        } else if st.signature_pending.as_ref().is_some_and(|p| p.id == id) {
+        } else if let Some(asked) = self
+            .intelligence_state
+            .resolving
+            .take_if(|asked| asked.id == id)
+        {
+            self.intelligence_take_resolved(done, asked.item);
+        } else if let Some((_, tab, _, line)) = self
+            .intelligence_state
+            .late_import
+            .take_if(|late| late.0 == id)
+        {
+            self.intelligence_take_late_import(done, tab, line);
+        } else {
+            return self.intelligence_handle_other_response(done);
+        }
+        true
+    }
+
+    fn intelligence_handle_other_response(&mut self, done: &LspCompleted) -> bool {
+        let id = done.id;
+        let st = &self.intelligence_state;
+        if st.signature_pending.as_ref().is_some_and(|p| p.id == id) {
             if let Some(request) = self.intelligence_state.signature_pending.take() {
                 self.intelligence_take_signature(done, &request);
             }
@@ -1332,7 +1485,7 @@ impl super::HexApp {
         let mark = self.tools_state.intelligence.marks.remove(&done.id);
         if let (Answer::Completions(Some(list)), Some(mark)) = (&done.answer, mark)
             && !list.items.is_empty()
-            && self.tools_mark_is_current(&mark)
+            && let Some(mark) = self.intelligence_mark_now(mark)
         {
             self.tools_state.last_completions = list.items.iter().map(|i| i.text.clone()).collect();
             self.tools_state.intelligence.completion = Some(CompletionSession {
@@ -1343,6 +1496,29 @@ impl super::HexApp {
             });
         }
         self.mount_active_editor();
+    }
+
+    /// The mark as it is now when nothing but more letters of the same word were typed since, for the list to be
+    /// narrowed by them. `None` when the text or the caret went elsewhere.
+    fn intelligence_mark_now(&mut self, mut mark: RequestMark) -> Option<RequestMark> {
+        if self.tools_mark_is_current(&mark) {
+            return Some(mark);
+        }
+        let now = self
+            .tools_request_origin(None)
+            .filter(|now| now.path == mark.path)?;
+        let (asked, at) = (mark.at.column, now.at.column);
+        let grown = now.at.line == mark.at.line
+            && now.line_count == mark.line_count
+            && now.line_text.get(..asked) == mark.line_text.get(..asked)
+            && now.line_text.get(asked..at)?.chars().all(is_identifier)
+            && now.line_text.get(at..) == mark.line_text.get(asked..);
+        grown.then(|| {
+            mark.doc_version = now.doc_version;
+            mark.at = now.at;
+            mark.line_text = now.line_text;
+            mark
+        })
     }
 
     fn intelligence_take_hover(&mut self, done: &LspCompleted, word: &str) {
@@ -1421,6 +1597,10 @@ impl super::HexApp {
             return;
         };
         let current = self.editor.active_tab().map(|t| t.id()) == Some(request.tab);
+        let language = self
+            .editor
+            .active_path()
+            .map_or(String::new(), |path| language_of(path).to_owned());
         let shown = help.as_ref().and_then(|h| h.current()).map(|signature| {
             let active: String = signature
                 .text
@@ -1441,6 +1621,7 @@ impl super::HexApp {
                 documentation: (!docs.is_empty()).then(|| docs.join("\n\n")),
                 parameters: if has_active { vec![active] } else { Vec::new() },
                 active_parameter: has_active.then_some(0),
+                language: language.clone(),
             }
         });
         if !current {
@@ -1623,6 +1804,23 @@ fn on_the_way(point: Vec2, word: Rect, card: Rect) -> bool {
     point.x >= left - HOVER_REACH && point.x <= right + HOVER_REACH
 }
 
+/// The name of a file's language as Markdown says it before code.
+fn language_of(path: &Path) -> &str {
+    path.extension().and_then(|end| end.to_str()).unwrap_or("")
+}
+
+/// The card of an item: its declaration in the colours of the code, and what is written about it.
+fn completion_card(language: &str, declaration: &str, documentation: &str) -> String {
+    let declaration = declaration.trim();
+    // Some servers begin with the declaration themselves.
+    if declaration.is_empty()
+        || documentation.contains(declaration) && documentation.starts_with("```")
+    {
+        return documentation.to_owned();
+    }
+    format!("```{language}\n{declaration}\n```\n\n{documentation}")
+}
+
 /// Lists the server's items as the editor's list, with the ranges and the edits that come with them.
 /// Done in one go so the list is the one for this document version and caret.
 fn feed_completions(
@@ -1630,15 +1828,34 @@ fn feed_completions(
     items: &[Completion],
     encoding: PositionEncodingKind,
     caret: TextPosition,
+    recent: &HashMap<String, i64>,
+    language: &str,
 ) -> bool {
     let rows: Vec<EditorCompletion> = items
         .iter()
-        .map(|item| EditorCompletion {
+        .enumerate()
+        .map(|(id, item)| EditorCompletion {
             label: item.text.clone(),
-            detail: (!item.detail.is_empty()).then(|| item.detail.clone()),
-            documentation: (!item.documentation.is_empty()).then(|| item.documentation.clone()),
+            detail: (!item.origin.is_empty()).then(|| item.origin.clone()),
+            documentation: Some(completion_card(
+                language,
+                if item.detail == item.kind {
+                    ""
+                } else {
+                    &item.detail
+                },
+                &item.documentation,
+            ))
+            .filter(|_| item.resolve_item.is_none() || !item.documentation.is_empty()),
             insert_text: item.insert_text.clone(),
             kind: (!item.kind.is_empty()).then(|| item.kind.to_owned()),
+            parameters: item.parameters.clone(),
+            filter: item.filter.clone(),
+            snippet: item.snippet.clone(),
+            commit: item.commit.clone(),
+            id,
+            boost: recent.get(&item.text).copied().unwrap_or(0)
+                + if item.preselect { 50 } else { 0 },
         })
         .collect();
     let (ranges, extras) = {
