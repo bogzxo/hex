@@ -846,7 +846,8 @@ impl Editor {
         }
         let id = self.insert_loaded_tab(path, loaded, lossy);
         if let Some(tab) = self.tabs.last_mut() {
-            tab.bytes_lost = bytes_lost;
+            // A NUL shown as a sign would be saved as that sign.
+            tab.bytes_lost = bytes_lost || lossy;
         }
         Ok(id)
     }
@@ -1695,6 +1696,7 @@ impl Editor {
         tab.saved_line_ending = loaded.line_ending;
         tab.disk_stamp = loaded.stamp;
         tab.contains_nul_lossy = lossy;
+        tab.bytes_lost |= lossy;
         tab.external_change = ExternalChangeState::Clean;
         // Preserve undo when reverting so an accidental reload can be undone.
         tab.widget.document_mut().replace(&loaded.text);
@@ -2409,7 +2411,15 @@ impl Editor {
         let diags =
             diagnostics::apply_bridge_diagnostics(&mut widget, Some(path), &self.diagnostics);
 
-        let (saved_text, disk_text) = shared_texts(&loaded.text, &loaded.disk_text);
+        // The editor breaks a line at a lone carriage return too, which binary files are full of.
+        // Nothing was typed, so what it holds is what counts as saved.
+        let shown = if lossy {
+            widget.document().text().to_string()
+        } else {
+            String::new()
+        };
+        let saved = if lossy { &shown } else { &loaded.text };
+        let (saved_text, disk_text) = shared_texts(saved, &loaded.disk_text);
         let tab = EditorTab {
             id,
             name,

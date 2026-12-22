@@ -297,3 +297,88 @@ fn a_binary_file_on_the_command_line_is_asked_about() {
     app.save_active(false);
     assert_eq!(fs::read(&blob).expect("the file"), bytes);
 }
+
+/// The names of the tabs, and of the one in front its path, text and whether it counts as changed.
+fn front_tab(app: &mut HexApp) -> (Vec<String>, Option<PathBuf>, String, bool) {
+    app.with_editor(|editor| {
+        let names = editor
+            .tabs()
+            .iter()
+            .map(|tab| tab.name().to_owned())
+            .collect();
+        let tab = editor.active_tab().expect("a tab");
+        (
+            names,
+            tab.path().map(Path::to_path_buf),
+            tab.document().text().to_string(),
+            tab.is_dirty(),
+        )
+    })
+}
+
+#[test]
+fn a_binary_file_opened_as_text_comes_back_as_itself_without_a_question() {
+    let folder = Folder::new("binary-restart");
+    // Once no text in any encoding, once UTF-8 with a NUL, and once with a bare carriage return.
+    let kinds: [(&str, &[u8]); 3] = [
+        ("blob.dat", &[0x4d, 0x5a, 0x00, 0x80, 0xff, 0x0a]),
+        ("zero.dat", b"one\x00two\n"),
+        ("return.dat", &[0x4d, 0x00, 0x0d, 0x41, 0x0d, 0x0a, 0x80]),
+    ];
+    for (name, bytes) in kinds {
+        let data = folder.path().join(format!("data-{name}"));
+        let blob = folder.path().join(name);
+        fs::write(&blob, bytes).expect("a binary file");
+
+        let dialogs = Arc::new(InjectableDialogs::default());
+        let _scope = PlatformDialogs::use_scoped(Some(dialogs.clone()));
+        let run = || {
+            let mut app = HexApp::new(LaunchOptions::default());
+            app.test_data_dir = Some(data.clone());
+            app.build_ui();
+            app
+        };
+
+        dialogs.push_confirm(true);
+        let mut app = run();
+        app.dispatch(AppAction::OpenFile(blob.clone()));
+        let (_, _, text, dirty) = front_tab(&mut app);
+        assert!(!dirty, "{name} counts as changed at once");
+        app.session_tick(3.0);
+        drop(app.session_shutdown());
+
+        // Nothing is queued, so any question now is answered "no".
+        let mut again = run();
+        assert!(again.ask_once_shown.is_empty(), "{name} is asked about");
+        let (names, path, restored, dirty) = front_tab(&mut again);
+        assert_eq!(names, [name], "what {name} came back as");
+        assert_eq!(path.as_deref(), Some(blob.as_path()));
+        assert_eq!(restored, text);
+        assert!(!dirty, "{name} counts as changed after a restart");
+
+        // An edit is kept across a restart, and never reaches the file.
+        again.with_editor(|editor| editor.insert_text("edited "));
+        again.save_active(false);
+        assert_eq!(
+            fs::read(&blob).expect("the file"),
+            bytes,
+            "{name} was saved over"
+        );
+        assert!(front_tab(&mut again).3);
+        again.session_tick(3.0);
+        drop(again.session_shutdown());
+
+        let mut third = run();
+        let (names, _, edited, dirty) = front_tab(&mut third);
+        assert_eq!(names, [name], "what the edited {name} came back as");
+        assert!(edited.contains("edited "), "{name} lost the edit");
+        assert!(dirty);
+        third.save_active(false);
+        assert_eq!(
+            fs::read(&blob).expect("the file"),
+            bytes,
+            "{name} was saved over"
+        );
+        drop(third.session_shutdown());
+    }
+}

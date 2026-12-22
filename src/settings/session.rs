@@ -1547,7 +1547,12 @@ impl SessionController {
                     report.restored_documents += 1;
                     continue;
                 }
-                match editor.open(&doc.path) {
+                // A binary file that was open was opened as text, so it is not asked about again.
+                let opened = match editor.open(&doc.path) {
+                    Err(EditorError::BinaryFile { .. }) => editor.open_binary_as_text(&doc.path),
+                    opened => opened,
+                };
+                match opened {
                     Ok(tab_id) => {
                         if let Some((tab_pos, _)) = editor.tab_by_id(tab_id) {
                             // Only pinned tabs: unpinning a tab also moves it, to the front.

@@ -4,7 +4,7 @@
 //! [`SettingsStorage`]. Never writes over real user files on disk.
 
 use super::session::SessionError;
-use crate::editor::Editor;
+use crate::editor::{Editor, EditorError, NUL_DISPLAY_CHAR};
 use horizon_ui::settings::SettingsStorage;
 use std::{
     collections::HashMap,
@@ -43,6 +43,13 @@ pub struct BackupRestoreReport {
 fn written_after(file: &Path, backup: &Path) -> bool {
     let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified());
     matches!((modified(file), modified(backup)), (Ok(file), Ok(backup)) if file > backup)
+}
+
+/// `text` with the line ends and the NULs as a tab shows them.
+fn as_shown(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .replace('\0', &NUL_DISPLAY_CHAR.to_string())
 }
 
 /// Deterministic portable backup file stem matching `HexBackups.KeyOf`.
@@ -347,7 +354,7 @@ impl UnsavedBackups {
             match entry.path.as_deref() {
                 Some(path) if storage.exists(path) => {
                     if let Ok(on_disk) = storage.read(path)
-                        && on_disk.replace("\r\n", "\n") == normalized_backup
+                        && as_shown(&on_disk) == as_shown(&normalized_backup)
                     {
                         report.skipped_clean += 1;
                         continue;
@@ -356,7 +363,11 @@ impl UnsavedBackups {
                         report.skipped_newer += 1;
                         continue;
                     }
-                    match editor.open(path) {
+                    let opened = match editor.open(path) {
+                        Err(EditorError::BinaryFile { .. }) => editor.open_binary_as_text(path),
+                        opened => opened,
+                    };
+                    match opened {
                         Ok(tab_id) => {
                             if let Some(tab) = editor.tab_by_id_mut(tab_id) {
                                 tab.document_mut().select_all();
