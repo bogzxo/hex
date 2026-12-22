@@ -984,6 +984,14 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
                     from_pack,
                 )
                 .map_err(|e| e.to_string())?;
+                if target.windows() && package::is_3d(&entries) {
+                    let with = package::add_compiler(&product, player).map_err(|e| e.to_string())?;
+                    emit(Event::Log(if with {
+                        "3D: dxcompiler.dll ships with the game".into()
+                    } else {
+                        "3D: no dxcompiler.dll beside the player, so the game draws without mesh shaders".into()
+                    }));
+                }
             }
             (_, None) => return Err("No player to bundle".into()),
         }
@@ -1357,6 +1365,25 @@ mod tests {
             assert_eq!(launcher.contains("--project \"%~dp0project\""), !from_pack);
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_3d_game_brings_the_shader_compiler() {
+        let folder = std::env::temp_dir().join(format!("hex-publish-3d-{}", std::process::id()));
+        let (from, to) = (folder.join("from"), folder.join("to"));
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&to).unwrap();
+        let player = from.join("horizon-player.exe");
+        assert!(!package::add_compiler(&to, &player).unwrap());
+        fs::write(from.join("dxcompiler.dll"), "MZ").unwrap();
+        fs::write(from.join("LICENSE.rtf"), "text").unwrap();
+        assert!(package::add_compiler(&to, &player).unwrap());
+        assert!(to.join("dxcompiler.dll").is_file() && to.join("dxcompiler-LICENSE.rtf").is_file());
+        let _ = fs::remove_dir_all(&folder);
+
+        let pack = |text: &str| [("scenes/Main.scene.hor".to_owned(), text.as_bytes().to_vec())].into_iter().collect();
+        assert!(package::is_3d(&pack("// the hall\nscene 3d\n")));
+        assert!(!package::is_3d(&pack("scene 2d\n// not scene 3d\n")));
     }
 
     #[test]
