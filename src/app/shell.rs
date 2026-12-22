@@ -1108,11 +1108,16 @@ fn key_strokes(input: &InputState) -> impl Iterator<Item = KeyStroke> + '_ {
         }
         Some(KeyStroke::new(
             key,
-            ev.modifiers.primary(),
+            ev.modifiers.primary() || ev.modifiers.control && stays_with_control(key),
             ev.modifiers.shift,
             ev.modifiers.alt,
         ))
     })
+}
+
+/// The keys that macOS takes for itself together with Command. Every editor there has them with Control.
+fn stays_with_control(key: Key) -> bool {
+    matches!(key, Key::Space | Key::Tab | Key::GraveAccent)
 }
 
 /// `Ctrl+Shift+P` or `F1`: the keys that toggle the palette.
