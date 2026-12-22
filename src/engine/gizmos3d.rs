@@ -289,6 +289,27 @@ pub(super) fn paint(canvas: &mut Canvas, theme: &Theme, tool: Tool, eye: &Eye, v
     }
 }
 
+/// Where something that is held over the picture would stand: a ring on the surface, and which way is up for it.
+pub(super) fn paint_spot(canvas: &mut Canvas, theme: &Theme, eye: &Eye, view: horizon_core::Rect, at: Vec3, turn: Quat) {
+    let size = view.size();
+    let reach = eye.metres_per_pixel(at, size) * 26.0;
+    let seen = |place: Vec3| eye.on_screen(place, size).map(|place| view.min() + place);
+    let ring: Option<Vec<_>> = (0..48)
+        .map(|step| {
+            let (sin, cos) = (step as f32 * std::f32::consts::TAU / 48.0).sin_cos();
+            seen(at + turn * Vec3::new(cos, 0.0, sin) * reach)
+        })
+        .collect();
+    if let Some(ring) = ring {
+        canvas.fill_polygon(&ring, theme.accent.with_alpha(0.25));
+        canvas.stroke_polyline(&ring, 2.0, theme.accent, true);
+    }
+    if let (Some(from), Some(to)) = (seen(at), seen(at + turn * Vec3::Y * reach * 1.5)) {
+        canvas.line(from, to, 2.0, theme.accent);
+        canvas.circle(from, 3.0, theme.accent);
+    }
+}
+
 /// A drag under way: where everything was when it began.
 #[derive(Clone, Debug)]
 pub(super) struct Pull {

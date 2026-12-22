@@ -182,6 +182,17 @@ struct Dropped {
     free: bool,
 }
 
+/// Something from the assets while it is held over the picture.
+#[derive(Default)]
+struct Carried {
+    /// What is asked about right now, and where the pointer went since. One question at a time, as the answer
+    /// takes some frames.
+    asked: Option<Dropped>,
+    next: Option<(Vec2, Modifiers)>,
+    /// Where it would stand if it was let go now, and how it would be turned.
+    spot: Option<(Vec3, Quat)>,
+}
+
 /// A model that was let go, until its mesh is there and says how far below its origin it reaches.
 struct Landing {
     index: usize,
@@ -229,6 +240,7 @@ pub(super) struct Viewport3D {
     pick: Option<PickTicket>,
     dragged: Option<Dragged>,
     dropped: Option<Dropped>,
+    carried: Option<Carried>,
     landing: Option<Landing>,
     /// Metres.
     grid: Option<f32>,
@@ -291,6 +303,7 @@ impl Viewport3D {
             pick: None,
             dragged: None,
             dropped: None,
+            carried: None,
             landing: None,
             grid: Some(0.25),
             own_axes: false,
@@ -332,7 +345,7 @@ impl Viewport3D {
         }
         self.kept.insert(before_path, before);
         (self.pick, self.marked) = (None, None);
-        (self.dragged, self.dropped, self.landing) = (None, None, None);
+        (self.dragged, self.dropped, self.landing, self.carried) = (None, None, None, None);
         self.extractor.mark([]);
         self.let_go();
     }
@@ -474,6 +487,47 @@ impl Viewport3D {
         self.eye.ray(point - area.min(), area.size())
     }
 
+    /// Asks what is under the pointer, for something that is let go there.
+    fn ask_place(&self, path: PathBuf, at: Vec2, area: Rect, held: Modifiers) -> Dropped {
+        let (ticket, ray) = (self.extractor.pick(0, self.pixel(at, area)), self.ray(at, area));
+        Dropped { path, ticket, ray, aligned: held.shift, free: held.primary() }
+    }
+
+    /// Where it stands and how it is turned, once it is known what is under it.
+    fn answer(&self, dropped: &Dropped) -> Option<(Vec3, Quat)> {
+        let (at, normal) = match self.extractor.picked(dropped.ticket) {
+            PickAnswer::Pending => return None,
+            PickAnswer::Hit(hit) => (hit.position, hit.normal),
+            PickAnswer::Nothing => {
+                let ground = gizmos3d::meets(dropped.ray, Vec3::ZERO, Vec3::Y);
+                let near = |place: &Vec3| place.distance(self.eye.at) < 200.0;
+                (ground.filter(near).unwrap_or(self.eye.at + dropped.ray.1 * self.eye.reach), Vec3::Y)
+            }
+        };
+        // The height is the surface's own. On a slope it is another one a step of the grid further.
+        let grid = self.grid.filter(|_| !dropped.free && (normal.y > 0.999 || !dropped.aligned));
+        let at = Vec3::new(gizmos3d::snapped(at.x, grid), at.y, gizmos3d::snapped(at.z, grid));
+        Some((at, standing(normal, dropped.aligned)))
+    }
+
+    /// Follows something that is held over the picture. Whether an answer is still to come.
+    fn follow(&mut self, area: Rect) -> bool {
+        let Some(mut carried) = self.carried.take() else { return false };
+        if let Some(asked) = &carried.asked
+            && let Some(spot) = self.answer(asked)
+        {
+            (carried.spot, carried.asked) = (Some(spot), None);
+        }
+        if carried.asked.is_none()
+            && let Some((at, held)) = carried.next.take()
+        {
+            carried.asked = Some(self.ask_place(PathBuf::new(), at, area, held));
+        }
+        let open = carried.asked.is_some();
+        self.carried = Some(carried);
+        open
+    }
+
     /// Where something new is put: on the ground in the middle of the picture, or else ahead.
     fn free_place(&self) -> Vec3 {
         let ahead = (self.eye.at, self.eye.ahead());
@@ -607,6 +661,10 @@ impl EngineWorkspaceView {
             icon_button(ctx, rect, on.then_some(("check", "\u{2713}")), name, look, over);
             hits.push(Region::new(rect, Hit::View3D(chip), hint));
             x += width + 4.0;
+        }
+        if let Some((at, turn)) = view.carried.as_ref().and_then(|carried| carried.spot) {
+            let eye = &view.eye;
+            ctx.canvas.clipped(area, |canvas| gizmos3d::paint_spot(canvas, ctx.theme, eye, area, at, turn));
         }
         if let (Some(document), Some(index)) = (&self.document, self.selected())
             && !document.entities[index].locked(&document.source)
@@ -751,21 +809,13 @@ impl EngineWorkspaceView {
             }
             ctx.redraw();
         }
+        let area = self.view_area.get();
+        if self.view3d.get_mut().as_mut().is_some_and(|view| view.follow(area)) {
+            ctx.redraw();
+        }
         let landed = self.view3d.get_mut().as_mut().and_then(|view| {
             let dropped = view.dropped.as_ref()?;
-            let (at, normal) = match view.extractor.picked(dropped.ticket) {
-                PickAnswer::Pending => return None,
-                PickAnswer::Hit(hit) => (hit.position, hit.normal),
-                PickAnswer::Nothing => {
-                    let ground = gizmos3d::meets(dropped.ray, Vec3::ZERO, Vec3::Y);
-                    let near = |place: &Vec3| place.distance(view.eye.at) < 200.0;
-                    (ground.filter(near).unwrap_or(view.eye.at + dropped.ray.1 * view.eye.reach), Vec3::Y)
-                }
-            };
-            let turn = standing(normal, dropped.aligned);
-            // The height is the surface's own. On a slope it is another one a step of the grid further.
-            let grid = view.grid.filter(|_| !dropped.free && (normal.y > 0.999 || !dropped.aligned));
-            let at = Vec3::new(gizmos3d::snapped(at.x, grid), at.y, gizmos3d::snapped(at.z, grid));
+            let (at, turn) = view.answer(dropped)?;
             Some((view.dropped.take()?.path, at, turn))
         });
         if let Some((path, at, turn)) = landed {
@@ -927,8 +977,19 @@ impl EngineWorkspaceView {
     /// aligns it to the surface, Ctrl leaves the grid.
     pub(super) fn drop_3d(&mut self, path: PathBuf, at: Vec2, area: Rect, held: Modifiers) {
         if let Some(view) = self.view3d.get_mut() {
-            let (ticket, ray) = (view.extractor.pick(0, view.pixel(at, area)), view.ray(at, area));
-            view.dropped = Some(Dropped { path, ticket, ray, aligned: held.shift, free: held.primary() });
+            view.dropped = Some(view.ask_place(path, at, area, held));
+        }
+    }
+
+    /// Shows where something from the assets would stand if it was let go there. Nothing once it is no longer held
+    /// over the picture, or is nothing a scene can show.
+    pub(super) fn carry_3d(&mut self, path: Option<&Path>, at: Vec2, area: Rect, held: Modifiers) {
+        let shows = path.is_some_and(|path| matches!(Category::path(path), Some(Category::Models | Category::Prefabs)));
+        let Some(view) = self.view3d.get_mut() else { return };
+        if shows && area.contains(at) {
+            view.carried.get_or_insert_default().next = Some((at, held));
+        } else {
+            view.carried = None;
         }
     }
 
@@ -1410,6 +1471,27 @@ mod tests {
         assert!(wall.position.distance(Vec3::new(1.0, 2.0, 0.0)) < 0.05, "{}", wall.position);
         assert!((wall.turn() * Vec3::Y).distance(Vec3::X) < 1e-3);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn what_is_held_over_the_view_shows_its_spot() {
+        let mut view = view();
+        let area = view.layout(BOUNDS).view;
+        let (at, held) = (area.center(), Modifiers::default());
+        let asks = |view: &mut EngineWorkspaceView| {
+            let view = view.view3d.get_mut().as_mut().unwrap();
+            view.follow(area);
+            view.carried.as_ref().map(|carried| (carried.asked.is_some(), carried.next.is_some()))
+        };
+        view.carry_3d(Some(Path::new("models/chair.glb")), at, area, held);
+        assert_eq!(asks(&mut view), Some((true, false)));
+        // The next place waits until there is an answer about the last one.
+        view.carry_3d(Some(Path::new("models/chair.glb")), at + Vec2::ONE, area, held);
+        assert_eq!(asks(&mut view), Some((true, true)));
+        view.carry_3d(Some(Path::new("models/chair.glb")), area.min() - Vec2::ONE, area, held);
+        assert_eq!(asks(&mut view), None);
+        view.carry_3d(Some(Path::new("sounds/step.wav")), at, area, held);
+        assert_eq!(asks(&mut view), None);
     }
 
     #[test]
