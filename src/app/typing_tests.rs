@@ -63,6 +63,17 @@ impl Window {
         self.frame();
     }
 
+    /// Holds the key this system gives its shortcuts, Command on macOS and Control elsewhere.
+    fn holding_shortcut_key(&mut self) {
+        let mac = cfg!(target_os = "macos");
+        self.0.push_input(InputEvent::Modifiers(Modifiers {
+            control: !mac,
+            super_key: mac,
+            ..Modifiers::default()
+        }));
+        self.frame();
+    }
+
     fn text(&mut self) -> String {
         let app = self.0.top_scene_mut::<HexApp>().expect("the app");
         app.with_mounted_editor(|editor| editor.document().text())
@@ -122,7 +133,7 @@ fn what_is_typed_and_composed_reaches_the_editor() {
     assert_eq!(window.text(), typed);
 
     // Undo takes typing back, redo brings it again. Neither key types its letter.
-    window.holding(true, false);
+    window.holding_shortcut_key();
     window.key(Key::Z, Some("\u{1a}"));
     let undone = window.text();
     assert!(
