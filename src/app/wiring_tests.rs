@@ -107,7 +107,7 @@ fn a_dismissed_save_question_keeps_the_window_and_the_edits() {
     fs::write(&file, "old\n").expect("a file to edit");
 
     let dialogs = Arc::new(InjectableDialogs::default());
-    let _scope = PlatformDialogs::use_scoped(Some(dialogs.clone()));
+    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
     let mut app = started(&folder.path().join("data"));
     app.open_file_at(file.clone(), None, None);
     app.with_editor(|editor| editor.insert_text("new "));
@@ -265,7 +265,7 @@ fn a_binary_file_on_the_command_line_is_asked_about() {
     fs::write(&blob, bytes).expect("a binary file");
 
     let dialogs = Arc::new(InjectableDialogs::default());
-    let _scope = PlatformDialogs::use_scoped(Some(dialogs.clone()));
+    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
     dialogs.push_confirm(true);
     let mut app = HexApp::new(LaunchOptions {
         files: vec![FileArg {
@@ -331,7 +331,7 @@ fn a_binary_file_opened_as_text_comes_back_as_itself_without_a_question() {
         fs::write(&blob, bytes).expect("a binary file");
 
         let dialogs = Arc::new(InjectableDialogs::default());
-        let _scope = PlatformDialogs::use_scoped(Some(dialogs.clone()));
+        let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
         let run = || {
             let mut app = HexApp::new(LaunchOptions::default());
             app.test_data_dir = Some(data.clone());
