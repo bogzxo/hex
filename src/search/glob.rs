@@ -514,17 +514,26 @@ fn covers(globs: &[Glob], relative: &str) -> bool {
 
 /// Case-insensitive wildcard match (`*` = any run, `?` = one char) matching C# `HexGlob.Wild`.
 fn wild_match(pattern: &str, name: &str) -> bool {
+    // Nearly every name is ASCII, and a walk asks this about a hundred times for each file.
+    if pattern.is_ascii() && name.is_ascii() {
+        let (p, n) = (pattern.as_bytes(), name.as_bytes());
+        return wild(p, n, (&b'*', &b'?'), u8::eq_ignore_ascii_case);
+    }
     let p: Vec<char> = pattern.chars().flat_map(char::to_lowercase).collect();
     let n: Vec<char> = name.chars().flat_map(char::to_lowercase).collect();
+    wild(&p, &n, (&'*', &'?'), char::eq)
+}
+
+fn wild<T: PartialEq>(p: &[T], n: &[T], (run, one): (&T, &T), same: fn(&T, &T) -> bool) -> bool {
     let (mut pi, mut ni) = (0usize, 0usize);
     let mut star: Option<usize> = None;
     let mut resume = 0usize;
 
     while ni < n.len() {
-        if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
+        if pi < p.len() && (p[pi] == *one || same(&p[pi], &n[ni])) {
             pi += 1;
             ni += 1;
-        } else if pi < p.len() && p[pi] == '*' {
+        } else if pi < p.len() && p[pi] == *run {
             star = Some(pi);
             pi += 1;
             resume = ni;
@@ -536,7 +545,7 @@ fn wild_match(pattern: &str, name: &str) -> bool {
             return false;
         }
     }
-    while pi < p.len() && p[pi] == '*' {
+    while pi < p.len() && p[pi] == *run {
         pi += 1;
     }
     pi == p.len()
@@ -675,4 +684,35 @@ fn push_regex_escaped(out: &mut String, ch: char) {
         out.push('\\');
     }
     out.push(ch);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wildcards_match_names_in_any_case_and_script() {
+        for (pattern, name, fits) in [
+            ("target", "Target", true),
+            ("target", "targets", false),
+            ("*.log", "BUILD.LOG", true),
+            ("*.log", ".log", true),
+            ("*.log", "log", false),
+            ("a*b*c", "a-b-b-c", true),
+            ("a*b*c", "a-b-b-d", false),
+            ("a?c", "abc", true),
+            ("a?c", "ac", false),
+            ("**", "", true),
+            ("", "", true),
+            ("", "a", false),
+            // One of the two is not ASCII.
+            ("\u{c4}*", "\u{e4}pfel", true),
+            ("?pfel", "\u{e4}pfel", true),
+            ("*.txt", "\u{e4}.TXT", true),
+            ("k", "\u{212a}", true),
+            ("\u{e4}", "a", false),
+        ] {
+            assert_eq!(wild_match(pattern, name), fits, "{pattern} {name}");
+        }
+    }
 }

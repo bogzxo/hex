@@ -1877,19 +1877,20 @@ mod tests {
     }
 
     #[test]
-    fn locate_in_dirs_prefers_windows_cmd_over_extensionless_npm_shim() {
+    fn locate_in_dirs_takes_the_shim_of_npm_that_the_system_can_start() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let dir = std::env::temp_dir().join(format!("hex_locate_pathext_{nanos}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("pyright-langserver"), "#!/bin/sh\n").unwrap();
+        let sh_shim = dir.join("pyright-langserver");
+        std::fs::write(&sh_shim, "#!/bin/sh\n").unwrap();
         let cmd_shim = dir.join("pyright-langserver.cmd");
         std::fs::write(&cmd_shim, "@echo off\r\n").unwrap();
 
         let found = locate_in_dirs("pyright-langserver", std::slice::from_ref(&dir));
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(found, Some(cmd_shim));
+        assert_eq!(found, Some(if cfg!(windows) { cmd_shim } else { sh_shim }));
     }
 }

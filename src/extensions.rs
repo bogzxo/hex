@@ -13,6 +13,7 @@ mod view_host;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use horizon_hidl::Value;
 
@@ -410,6 +411,26 @@ impl Extensions {
             results.push((id, res));
         }
         results
+    }
+
+    /// Takes the lines of the last snapshot back from the extensions, so that the next one can
+    /// change them where the text was edited instead of copying all of it.
+    pub fn take_editor_lines(&mut self) -> Arc<Vec<String>> {
+        for entry in &mut self.entries {
+            if let Some(rt) = entry.runtime.as_mut() {
+                rt.effects_mut().editor.lines = Arc::default();
+            }
+        }
+        std::mem::take(&mut self.editor_snapshot.lines)
+    }
+
+    /// The lines each active extension was given.
+    #[cfg(test)]
+    pub(crate) fn given_lines(&self) -> Vec<Arc<Vec<String>>> {
+        let running = self.entries.iter().filter_map(|e| e.runtime.as_ref());
+        running
+            .map(|rt| rt.effects_mut().editor.lines.clone())
+            .collect()
     }
 
     /// Updates the read-only snapshot of the active editor document exposed to extensions.

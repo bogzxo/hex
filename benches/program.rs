@@ -41,7 +41,7 @@ fn cost(child: &Child) -> Cost {
     #[cfg(not(windows))]
     let (program, args) = (
         "ps",
-        ["-o", "cputimes=,rss=,rss=", "-p", &id.to_string()]
+        ["-o", "cputime=,rss=,rss=", "-p", &id.to_string()]
             .map(str::to_owned)
             .to_vec(),
     );
@@ -52,7 +52,11 @@ fn cost(child: &Child) -> Cost {
     let said = String::from_utf8_lossy(&said.stdout).into_owned();
     let numbers: Vec<f64> = said
         .split_whitespace()
-        .filter_map(|n| n.parse().ok())
+        // `ps` writes minutes and seconds, with hours before them after an hour.
+        .filter_map(|n| {
+            n.split(':')
+                .try_fold(0.0, |all, part| Some(all * 60.0 + part.parse::<f64>().ok()?))
+        })
         .collect();
     let at = |i: usize| numbers.get(i).copied().unwrap_or(f64::NAN);
     let (ticks, bytes) = if cfg!(windows) {
@@ -110,7 +114,11 @@ fn main() {
             .args(&open)
             .env("HEX_RUST_DATA_DIR", home.join("data"))
             .env("LOCALAPPDATA", home.join("local"))
+            // Where macOS and Linux keep the window's place, which has no variable of its own.
+            .env(if cfg!(windows) { "HEX_BENCH_HOME" } else { "HOME" }, &home)
             .env("HORIZON_LOG_STARTUP", "1")
+            // Somebody may be working at this computer.
+            .env("HORIZON_WINDOW", "background")
             // Every frame drawn after a rest says so.
             .env("HORIZON_LOG_LOOPS", "0.1")
             .stderr(Stdio::piped())
@@ -138,21 +146,23 @@ fn main() {
         }
 
         let lines: Vec<(f64, String)> = rx.into_iter().collect();
-        if run == 0 {
+        if run < 2 {
             for (at, line) in lines.iter().filter(|(_, line)| line.contains("[Startup]")) {
                 println!("  {:>7.0} ms  {line}", at * 1000.0);
             }
         }
-        if let Some((at, _)) = lines
-            .iter()
-            .find(|(_, line)| line.contains("first submitted frame"))
-        {
+        // A program from before the window was shown late ends its start with the frame.
+        let ended = |step: &str| lines.iter().find(|(_, line)| line.contains(step));
+        if let Some((at, _)) = ended("window shown").or_else(|| ended("first submitted frame")) {
             shown.push(at * 1000.0);
         }
         let woken = lines
             .iter()
             .filter(|(at, line)| *at > from && *at < to && line.contains("Render at"))
             .count();
+        for (at, line) in lines.iter().filter(|(_, line)| line.contains("No rest")) {
+            println!("  {:>7.0} ms  {line}", at * 1000.0);
+        }
         println!(
             "run {run}: first frame {:.0} ms, idle for {:.0} s: {:.2} % of a core, woken {woken} times, \
              {:.0} MB private, {:.0} MB in memory",

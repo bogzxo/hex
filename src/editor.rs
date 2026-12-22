@@ -914,6 +914,15 @@ impl Editor {
         true
     }
 
+    /// Moves a tab along the strip. Pinned tabs stay in front of the others, and the tab in front stays there.
+    pub fn move_tab(&mut self, from: usize, to: usize) -> bool {
+        let active_id = self.active_tab().map(EditorTab::id);
+        let (moved, _) =
+            crate::dock::reorder_tabs(&mut self.tabs, |tab| tab.pinned, false, &mut 0, from, to);
+        self.active = active_id.and_then(|id| self.tabs.iter().position(|t| t.id == id));
+        moved
+    }
+
     pub fn close_active(&mut self) -> CloseOutcome {
         match self.active {
             Some(i) => self.close_tab(i),

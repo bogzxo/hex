@@ -78,7 +78,7 @@ pub(super) struct ToolsState {
 }
 
 impl super::HexApp {
-    /// Handles workspace open/change: updates tool roots, runs read-only discovery, refreshes
+    /// Handles workspace open/change: updates tool roots, refreshes
     /// `tasks.hor`, and rebinds already-open documents whose server root/solution changed.
     /// Does NOT auto-trust the workspace or execute any workspace command.
     pub(super) fn tools_on_workspace_opened(
@@ -88,9 +88,8 @@ impl super::HexApp {
     ) {
         self.tools
             .set_workspace_roots(primary.clone(), extra.clone());
-        self.tools_state.project_summary = primary
-            .as_deref()
-            .map(|root| self.tools.discover_project(root));
+        // What asks for the project reads it then, see `tools_refresh_launch_summary`.
+        self.tools_state.project_summary = None;
         let active_path = self.editor.active_path().map(Path::to_path_buf);
         let _ = self.tools.refresh_tasks(active_path.as_deref(), None);
 
@@ -590,6 +589,7 @@ impl super::HexApp {
                 self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
             }
             Ok(None) => {
+                self.tools_refresh_launch_summary();
                 let suggested = self
                     .tools_state
                     .project_summary

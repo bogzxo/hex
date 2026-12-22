@@ -124,6 +124,22 @@ fn a_dismissed_save_question_keeps_the_window_and_the_edits() {
 }
 
 #[test]
+fn a_command_finds_the_project_that_opening_its_folder_did_not_read() {
+    let folder = Folder::new("project");
+    let project = folder.path().join("project");
+    fs::create_dir_all(&project).expect("a folder");
+    fs::write(project.join("Cargo.toml"), "[package]\nname = \"a\"\n").expect("a manifest");
+
+    let mut app = started(&folder.path().join("data"));
+    app.build_ui();
+    app.open_folder(project);
+    assert!(app.tools_state.project_summary.is_none());
+    app.tools_run_build_task();
+    let said = &app.status_info().message;
+    assert!(said.contains("cargo build"), "{said}");
+}
+
+#[test]
 fn the_scale_option_and_the_interface_size_reach_the_engine() {
     let folder = Folder::new("scale");
     let options = LaunchOptions {
@@ -381,4 +397,31 @@ fn a_binary_file_opened_as_text_comes_back_as_itself_without_a_question() {
         );
         drop(third.session_shutdown());
     }
+}
+
+#[test]
+fn a_dragged_tab_stays_where_it_was_dropped() {
+    let folder = Folder::new("dragged-tab");
+    let mut app = started(&folder.path().join("data"));
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        let file = folder.path().join(name);
+        fs::write(&file, name).expect("a file");
+        app.dispatch(AppAction::OpenFile(file));
+    }
+    let names = |app: &mut HexApp| front_tab(app).0;
+    assert_eq!(names(&mut app), ["a.txt", "b.txt", "c.txt"]);
+
+    app.dispatch(AppAction::MoveTab(2, 0));
+    assert_eq!(names(&mut app), ["c.txt", "a.txt", "b.txt"]);
+    let front = |app: &mut HexApp| app.with_editor(|ed| ed.active_index());
+    assert_eq!(front(&mut app), Some(0), "the tab in front moves along");
+    app.dispatch(AppAction::SelectTab(1));
+    assert_eq!(names(&mut app), ["c.txt", "a.txt", "b.txt"]);
+
+    // A pinned tab stays first, whatever is dragged before it.
+    app.with_editor(|ed| ed.pin_tab(0, true));
+    app.dispatch(AppAction::MoveTab(2, 0));
+    assert_eq!(names(&mut app), ["c.txt", "b.txt", "a.txt"]);
+    app.dispatch(AppAction::MoveTab(7, 0));
+    assert_eq!(names(&mut app), ["c.txt", "b.txt", "a.txt"]);
 }
