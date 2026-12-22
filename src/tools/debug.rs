@@ -526,6 +526,8 @@ struct InFlightDebug {
 pub struct DebugManager {
     session: Option<Arc<DebugSession>>,
     last_launch: Option<DebugLaunchConfig>,
+    /// Counts the sessions started, to tell what one reported from the next one's.
+    sessions: u64,
     breakpoints: BTreeMap<PathBuf, Vec<BreakpointSpec>>,
     function_breakpoints: Vec<String>,
     selected_exception_filters: Option<Vec<String>>,
@@ -593,6 +595,7 @@ impl DebugManager {
         Self {
             session: None,
             last_launch: None,
+            sessions: 0,
             breakpoints: BTreeMap::new(),
             function_breakpoints: Vec::new(),
             selected_exception_filters: None,
@@ -1010,6 +1013,11 @@ impl DebugManager {
     // -----------------------------------------------------------------------
     // Session lifecycle & execution controls (explicit host calls only)
 
+    /// Which session this is, counted from the first one started.
+    pub fn session_number(&self) -> u64 {
+        self.sessions
+    }
+
     pub fn launch(&mut self, config: DebugLaunchConfig) -> Result<(), String> {
         self.stop();
         self.start(config)
@@ -1113,6 +1121,7 @@ impl DebugManager {
         if self.watched.is_none() {
             self.last_launch = Some(config);
         }
+        self.sessions += 1;
         self.session = Some(session);
         Ok(())
     }
@@ -1135,6 +1144,7 @@ impl DebugManager {
         }
         options.just_my_code = self.just_my_code;
         session.attach(options, self.enabled_dap_breakpoints());
+        self.sessions += 1;
         self.session = Some(session);
         Ok(())
     }

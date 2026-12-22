@@ -121,9 +121,10 @@ impl LiveValues {
     }
 }
 
-/// The line heat a running game reported, by [`debug_source_identity`] of the script.
+/// The line heat a running program reported, the game's or the debugger's, by
+/// [`debug_source_identity`] of the script.
 #[derive(Debug, Default)]
-pub(in crate::app) struct GameHeat {
+pub(in crate::app) struct FileHeat {
     files: HashMap<PathBuf, ScriptHeat>,
 }
 
@@ -181,7 +182,7 @@ fn moved_lines(from: &[String], to: &[String]) -> Vec<Option<usize>> {
     moved
 }
 
-impl GameHeat {
+impl FileHeat {
     pub(super) fn of(&self, path: &Path) -> Option<&Vec<LineHeat>> {
         if self.files.is_empty() {
             return None;
@@ -189,6 +190,22 @@ impl GameHeat {
         self.files
             .get(&debug_source_identity(path))
             .map(|script| &script.shown)
+    }
+
+    /// Takes the counts of one script. `script` gives its text as the program has it, the first
+    /// time the program speaks of it.
+    fn take(&mut self, path: &Path, rows: Vec<LineHeat>, script: impl FnOnce() -> ScriptHeat) {
+        let kept = self
+            .files
+            .entry(debug_source_identity(path))
+            .or_insert_with(script);
+        kept.rows = rows;
+        kept.place();
+    }
+
+    /// Whether any script has counts.
+    pub(super) fn is_empty(&self) -> bool {
+        self.files.is_empty()
     }
 
     /// The buffer of `path` changed. Returns whether it has counts to move.
@@ -205,7 +222,7 @@ impl GameHeat {
         }
     }
 
-    /// The game now has `text` for `path`, so what it reports next counts those lines.
+    /// The program now has `text` for `path`, so what it reports next counts those lines.
     pub(in crate::app) fn reloaded(&mut self, path: &Path, text: &str) {
         if self.files.is_empty() {
             return;
@@ -314,7 +331,6 @@ impl super::super::HexApp {
         extras.heat_request.asked = Some((active.to_path_buf(), stops, up_to));
         if extras.heatmap.path.as_deref() != Some(active) {
             extras.heatmap.path = Some(active.to_path_buf());
-            extras.heatmap.hits.clear();
             extras.heatmap.dirty = true;
         }
         extras.heat_request.id = debug.request_heatmap(active, up_to);
@@ -373,10 +389,7 @@ impl super::super::HexApp {
             return rows.to_vec();
         }
         let extras = &self.tools_state.extras;
-        let hits = (extras.heatmap.path.as_deref() == Some(path)
-            && !extras.heatmap.hits.is_empty())
-        .then_some(&extras.heatmap.hits)
-        .or_else(|| extras.game_heat.of(path));
+        let hits = extras.line_heat(path);
         let Some(hits) = hits else {
             return Vec::new();
         };
@@ -813,14 +826,32 @@ impl super::super::HexApp {
         script
     }
 
+    /// Keeps the line heat the debugger answered with for `path`. A new session runs the
+    /// scripts as they are now, so the counts and texts of the one before go.
+    pub(in crate::app) fn tools_take_debug_heat(&mut self, path: &Path, rows: Vec<LineHeat>) {
+        let session = self.tools.debug.session_number();
+        if self.tools_state.extras.debug_heat_session != session {
+            self.tools_state.extras.debug_heat = FileHeat::default();
+            self.tools_state.extras.debug_heat_session = session;
+        }
+        let new = self.tools_state.extras.debug_heat.of(path).is_none();
+        let script = new.then(|| self.tools_script_as_run(&debug_source_identity(path)));
+        self.tools_state
+            .extras
+            .debug_heat
+            .take(path, rows, || script.unwrap_or_default());
+        self.tools_state.extras.heatmap.dirty = true;
+        self.tools_state.last_gutter_path = None;
+    }
+
     /// `F7`: shows or hides the execution heat of the lines.
     pub(super) fn tools_toggle_heatmap(&mut self) {
         let on = self.tools_state.extras.heatmap.toggle();
         self.tools_state.last_gutter_path = None;
         self.tools_state.debug_panel_dirty = true;
         self.tools_sync_active_editor_gutter();
-        let has_heat = !self.tools_state.extras.heatmap.hits.is_empty()
-            || !self.tools_state.extras.game_heat.files.is_empty();
+        let has_heat = !self.tools_state.extras.debug_heat.is_empty()
+            || !self.tools_state.extras.game_heat.is_empty();
         self.set_status(
             match (on, has_heat) {
                 (true, true) => "Execution heatmap shown",
@@ -994,6 +1025,47 @@ mod tests {
         let shown = app.tools_state.extras.game_heat.of(&file).expect("kept");
         assert_eq!((shown[0].line, shown[0].count), (2, 7));
         std::fs::remove_file(folder.join("note.hor")).expect("own file");
+    }
+
+    #[test]
+    fn the_debuggers_counts_move_with_their_lines_through_edits_and_a_save() {
+        let folder = std::env::temp_dir().join(format!("hex-debug-heat-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("paused.hor");
+        std::fs::write(&file, "var a = 0;\nvar b = 0;\n").expect("a script");
+        let mut app = crate::app::HexApp::new(crate::app::LaunchOptions::default());
+        app.session_startup(Some(folder.join("data")), None, None);
+        app.build_ui();
+        app.open_file_at(file.clone(), None, None);
+        let shown = |app: &crate::app::HexApp| {
+            app.tools_state
+                .extras
+                .line_heat(&file)
+                .expect("counts")
+                .iter()
+                .map(|row| (row.line, row.count))
+                .collect::<Vec<_>>()
+        };
+        let edited = |app: &mut crate::app::HexApp| {
+            let (path, lines) = app.documents_edit_snapshot().expect("the script");
+            app.tools_on_document_edited(&path, lines);
+        };
+        let answer = vec![LineHeat::new(0, 3, 0), LineHeat::new(1, 7, 0)];
+        app.tools_take_debug_heat(&file, answer.clone());
+        assert_eq!(shown(&app), [(0, 3), (1, 7)]);
+
+        app.with_editor(|editor| editor.insert_text("// top\n"));
+        edited(&mut app);
+        assert_eq!(shown(&app), [(1, 3), (2, 7)]);
+        app.tools_on_document_saved(&file, None);
+        // The program still runs the text it was started with and says the same again.
+        app.tools_take_debug_heat(&file, answer);
+        assert_eq!(shown(&app), [(1, 3), (2, 7)]);
+
+        app.with_editor(|editor| editor.undo());
+        edited(&mut app);
+        assert_eq!(shown(&app), [(0, 3), (1, 7)]);
+        std::fs::remove_file(folder.join("paused.hor")).expect("own file");
     }
 
     #[test]

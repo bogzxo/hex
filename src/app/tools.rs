@@ -175,8 +175,10 @@ impl super::HexApp {
 
     /// Schedules debounced LSP document sync (300ms) for an edited buffer.
     pub(super) fn tools_on_document_edited(&mut self, path: &Path, lines: Vec<String>) {
-        // A running game's counts stay with their lines.
-        if self.tools_state.extras.game_heat.follow(path, &lines) {
+        // The counts of a running game and of the debugger stay with their lines.
+        let extras = &mut self.tools_state.extras;
+        let game = extras.game_heat.follow(path, &lines);
+        if extras.debug_heat.follow(path, &lines) || game {
             self.tools_state.extras.heatmap.dirty = true;
         }
         let now_ms = self.now_ms();
@@ -668,13 +670,7 @@ impl super::HexApp {
         let heat_payload = extras
             .heatmap
             .enabled
-            .then(|| {
-                (extras.heatmap.path.as_deref() == Some(active_path.as_path())
-                    && !extras.heatmap.hits.is_empty())
-                .then_some(&extras.heatmap.hits)
-                .or_else(|| extras.game_heat.of(&active_path))
-                .cloned()
-            })
+            .then(|| extras.line_heat(&active_path).cloned())
             .flatten();
         // Always about the file on screen, and empty unless the program is paused in it
         let values_payload = extras.heatmap.line_values.clone();
@@ -788,9 +784,19 @@ impl super::HexApp {
                         && self.tools_state.extras.heat_request.take(done.id) =>
                     {
                         let parsed = extras::parse_hidl_heatmap_value(body);
-                        self.tools_state.extras.heatmap.hits = parsed;
-                        self.tools_state.extras.heatmap.dirty = true;
-                        self.tools_state.last_gutter_path = None;
+                        if let Some(path) = self.tools_state.extras.heatmap.path.clone() {
+                            self.tools_take_debug_heat(&path, parsed);
+                        }
+                    }
+                    (
+                        crate::tools::debug::DebugRequestKind::FixAndResume(path),
+                        horizon_tooling::DebugAnswer::Custom { .. },
+                    ) => {
+                        // The session runs the saved text from here on.
+                        if let Ok(text) = std::fs::read_to_string(path) {
+                            let extras = &mut self.tools_state.extras;
+                            extras.debug_heat.reloaded(path, &text);
+                        }
                     }
                     (
                         crate::tools::debug::DebugRequestKind::JumpToTick(_)

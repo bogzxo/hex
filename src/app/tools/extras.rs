@@ -79,7 +79,6 @@ pub(in crate::app) struct HeatmapState {
     pub(in crate::app) enabled: bool,
     pub(in crate::app) path: Option<PathBuf>,
     pub(in crate::app) dimmed_last_run: bool,
-    pub(in crate::app) hits: Vec<horizon_ui::LineHeat>,
     pub(in crate::app) marker: Option<(usize, horizon_ui::ExecutionMarkerKind)>,
     pub(in crate::app) line_values: Vec<horizon_ui::InlineLineValue>,
     pub(in crate::app) dirty: bool,
@@ -91,7 +90,6 @@ impl Default for HeatmapState {
             enabled: true,
             path: None,
             dimmed_last_run: false,
-            hits: Vec::new(),
             marker: None,
             line_values: Vec::new(),
             dirty: false,
@@ -107,19 +105,29 @@ impl HeatmapState {
         self.enabled
     }
 
-    /// Clears cached hit counts when the inspected file is edited after a run completes.
+    /// Clears what the paused program showed beside the inspected file when it is saved. The line
+    /// heat stays and moves with its lines.
     pub(in crate::app) fn clear_if_path(&mut self, path: &Path) {
         if self
             .path
             .as_deref()
             .is_some_and(|own| crate::tools::debug::same_debug_source(own, path))
         {
-            self.hits.clear();
             self.marker = None;
             self.line_values.clear();
             self.dimmed_last_run = false;
             self.dirty = true;
         }
+    }
+}
+
+impl ExtrasState {
+    /// The line heat of `path`: the debugger's first, else what a running game reported.
+    pub(super) fn line_heat(&self, path: &Path) -> Option<&Vec<horizon_ui::LineHeat>> {
+        self.debug_heat
+            .of(path)
+            .filter(|rows| !rows.is_empty())
+            .or_else(|| self.game_heat.of(path))
     }
 }
 
@@ -244,7 +252,10 @@ pub(in crate::app) struct ExtrasState {
     /// When the test task that is running was started.
     test_task_started: Option<SystemTime>,
     /// The line heat of a game that runs in the Engine workspace.
-    pub(in crate::app) game_heat: super::overlays::GameHeat,
+    pub(in crate::app) game_heat: super::overlays::FileHeat,
+    /// The line heat the debugger answered with, and the session it is of.
+    pub(in crate::app) debug_heat: super::overlays::FileHeat,
+    pub(super) debug_heat_session: u64,
     /// The code lenses of the last file asked, with the titles that were resolved for them.
     pub(in crate::app) lenses: Option<FileAnswer<horizon_tooling::CodeLens>>,
     /// The semantic spans of the last file asked (the server's encoding of columns).
