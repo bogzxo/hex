@@ -144,15 +144,14 @@ fn main() {
         }
 
         let lines: Vec<(f64, String)> = rx.into_iter().collect();
-        if run == 0 {
+        if run < 2 {
             for (at, line) in lines.iter().filter(|(_, line)| line.contains("[Startup]")) {
                 println!("  {:>7.0} ms  {line}", at * 1000.0);
             }
         }
-        if let Some((at, _)) = lines
-            .iter()
-            .find(|(_, line)| line.contains("first submitted frame"))
-        {
+        // A program from before the window was shown late ends its start with the frame.
+        let ended = |step: &str| lines.iter().find(|(_, line)| line.contains(step));
+        if let Some((at, _)) = ended("window shown").or_else(|| ended("first submitted frame")) {
             shown.push(at * 1000.0);
         }
         let woken = lines

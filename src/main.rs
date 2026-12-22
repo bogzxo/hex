@@ -111,6 +111,8 @@ fn main() -> Result<(), horizon::RunError> {
         return Ok(());
     }
 
+    // The longest part of a start, so it begins before the settings and the session are read.
+    horizon::prepare_graphics();
     PlatformDialogs::register(Some(Arc::new(NativeDialogs::new())));
 
     let (width, height) = options.window_size.unwrap_or((1440, 900));
