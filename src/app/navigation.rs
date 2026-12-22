@@ -1716,11 +1716,8 @@ impl super::HexApp {
                     panel.focus_query();
                 }
             }
-            ui.set_keyboard_focus(panel_id);
         });
-        if let Some(host) = self.workbench_host {
-            self.ui.set_keyboard_focus(Some(host));
-        }
+        self.sidebar_take_keyboard(panel_id);
         self.layout_dirty = true;
     }
 

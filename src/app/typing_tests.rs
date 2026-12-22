@@ -9,7 +9,8 @@
 use std::fs;
 
 use horizon::{GameEngine, Typed};
-use horizon_input::{InputEvent, Key, Modifiers};
+use horizon_core::Vec2;
+use horizon_input::{InputEvent, Key, Modifiers, MouseButton, Phase, Pointer};
 
 use crate::HexApp;
 use crate::app::args::LaunchOptions;
@@ -38,6 +39,18 @@ impl Window {
     fn types(&mut self, text: &str) {
         for c in text.chars() {
             self.key(Key::Unknown, Some(c.encode_utf8(&mut [0; 4])));
+        }
+    }
+
+    /// Presses and lets go of the left button, which gives what is under it the keyboard.
+    fn click(&mut self, x: f32, y: f32) {
+        for phase in [Phase::Down, Phase::Up] {
+            self.0.push_input(InputEvent::Pointer(Pointer::mouse(
+                phase,
+                Vec2::new(x, y),
+                MouseButton::Left,
+            )));
+            self.frame();
         }
     }
 
@@ -119,6 +132,103 @@ fn what_is_typed_and_composed_reaches_the_editor() {
     window.key(Key::Y, Some("\u{19}"));
     window.holding(false, false);
     assert_eq!(window.text(), typed);
+
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_command_that_opens_a_side_panels_box_gives_it_the_keyboard() {
+    use crate::bridge::AppAction;
+    use crate::search::SearchPanel;
+    use crate::testing::panel::TestExplorerPanel;
+
+    let folder = std::env::temp_dir().join(format!("hex-typing-panel-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    let project = folder.join("project");
+    fs::create_dir_all(&project).expect("a temporary folder");
+    let file = project.join("note.txt");
+    fs::write(&file, "text\n").expect("a file");
+
+    let mut app = HexApp::new(LaunchOptions::default());
+    app.test_data_dir = Some(folder.join("data"));
+    let mut window = Window(GameEngine::new(Default::default()));
+    window.0.set_scene(app);
+    window.frame();
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    app.open_folder(project.clone());
+    window.frame();
+
+    fn searched(window: &mut Window) -> (String, String) {
+        let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+        let id = app.search_panel.expect("a search panel");
+        app.with_sidebar_ui(|ui| {
+            let state = ui.get::<SearchPanel>(id).expect("mounted").state();
+            (state.query().to_owned(), state.include_glob().to_owned())
+        })
+        .expect("a side bar")
+    }
+    fn run(window: &mut Window, action: AppAction) {
+        let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+        app.dispatch(action);
+        window.frame();
+        window.frame();
+    }
+
+    // No file open, the keyboard last in the middle of the window.
+    window.click(800.0, 300.0);
+    run(&mut window, AppAction::OpenFindInFiles);
+    window.types("jump");
+    assert_eq!(searched(&mut window).0, "jump", "with no file open");
+
+    // A file open and typed into, then the command again.
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    app.open_file_at(file, None, None);
+    window.frame();
+    window.frame();
+    window.click(800.0, 300.0);
+    window.types("a");
+    run(&mut window, AppAction::OpenFindInFiles);
+    window.types("s");
+    assert!(
+        !window.text().contains('s'),
+        "the letter went into the file"
+    );
+    assert!(searched(&mut window).0.contains('s'));
+
+    // Find in Folder, with the search already showing, keeps it showing.
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    window.click(800.0, 300.0);
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    app.workspace_find_in_folder(&project, "sub/**");
+    window.frame();
+    window.frame();
+    window.types("x");
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    assert!(app.sidebar_visible, "the search was closed");
+    let (query, include) = searched(&mut window);
+    assert!(query.contains('x'), "{query}");
+    assert_eq!(include, "sub/**");
+
+    // The test explorer's filter.
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    window.click(800.0, 300.0);
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    app.testing_run_command("test.filter");
+    window.frame();
+    window.types("q");
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    let id = app.testing_state.panel.expect("a test explorer");
+    let filter = app
+        .with_sidebar_ui(|ui| {
+            let panel = ui.get::<TestExplorerPanel>(id).expect("mounted");
+            panel.filter().to_owned()
+        })
+        .expect("a side bar");
+    assert_eq!(filter, "q");
+    assert!(
+        !window.text().contains('q'),
+        "the letter went into the file"
+    );
 
     let _ = fs::remove_dir_all(&folder);
 }

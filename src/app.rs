@@ -476,6 +476,19 @@ impl HexApp {
         Some(f(&mut pane_ui))
     }
 
+    /// Gives the keyboard to `widget` of the side bar: the side pane of the workbench, then the
+    /// widget in it. Without the first the keys keep going to the editor in the centre.
+    fn sidebar_take_keyboard(&mut self, widget: Option<WidgetId>) {
+        self.dock.focus_tool_panel(SIDEBAR_ID);
+        if let Some(host) = self.workbench_host {
+            if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(host) {
+                wb.focus_pane(SIDEBAR_ID);
+            }
+            self.ui.set_keyboard_focus(Some(host));
+        }
+        self.with_sidebar_ui(|pane_ui| pane_ui.set_keyboard_focus(widget));
+    }
+
     /// The panel's tabs keep their accent only while the panel has the keyboard. The strip is
     /// touched when that changes, since touching it draws it again.
     fn quiet_bottom_tabs(&mut self) {

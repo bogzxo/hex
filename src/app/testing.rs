@@ -59,7 +59,7 @@ pub(super) struct TestDebugRequest {
 pub(super) struct TestingState {
     controller: TestController,
     /// The explorer widget, mounted on first use in the side bar's pane.
-    panel: Option<WidgetId>,
+    pub(super) panel: Option<WidgetId>,
     /// The explorer is what the side bar shows.
     explorer_shown: bool,
     /// The side bar view the explorer was shown over, to notice another one was picked.
@@ -156,6 +156,7 @@ impl super::HexApp {
             "test.filter" => {
                 self.testing_show_explorer();
                 self.testing_with_panel(TestExplorerPanel::focus_filter);
+                self.sidebar_take_keyboard(self.testing_state.panel);
             }
             "test.collapse_all" => {
                 self.testing_with_panel(TestExplorerPanel::collapse_all);

@@ -584,7 +584,7 @@ impl super::HexApp {
 
     /// "Find in Folder...": Find in Files with the folder in its include box (`scope` is what
     /// the box says, empty for a whole workspace folder), the query box focused.
-    fn workspace_find_in_folder(&mut self, _folder: &Path, scope: &str) {
+    pub(super) fn workspace_find_in_folder(&mut self, _folder: &Path, scope: &str) {
         let srch_id = self.search_panel;
         let scope = scope.to_owned();
         self.with_sidebar_ui(|pane_ui| {
@@ -594,10 +594,11 @@ impl super::HexApp {
             let state = panel.state_mut();
             state.set_include_glob(scope.clone());
             state.set_scope_expanded(!scope.is_empty());
-            panel.focus_query();
         });
-        self.queue
-            .push(AppAction::ShowSidebarView(SidebarView::Search));
+        // Not `ShowSidebarView`, which closes the search when it is what already shows.
+        self.outline_hide();
+        self.dawn_leave_focus_modes();
+        self.nav_show_search(false);
     }
 
     /// Removes a root folder from the workspace after the unsaved merge choices question
