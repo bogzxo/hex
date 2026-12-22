@@ -1382,9 +1382,13 @@ pub(super) fn script_components(source: &str) -> Vec<(String, Vec<SchemaField>)>
     };
     let mut components = Vec::new();
     for at in 0..parser.tokens.len() {
-        if !matches!(parser.text(at), "behaviour" | "behavior" | "component")
-            || parser.text(at + 2) != "{"
-        {
+        // A behaviour declares its fields in a body or as parameters after its name.
+        let declares = match parser.text(at) {
+            "component" => parser.text(at + 2) == "{",
+            "behaviour" | "behavior" => matches!(parser.text(at + 2), "{" | "("),
+            _ => false,
+        };
+        if !declares {
             continue;
         }
         let name = parser.text(at + 1);
@@ -1467,6 +1471,25 @@ mod tests {
 
     fn doc(source: &str) -> Document {
         Document::parse("test.scene.hor".into(), source.into()).unwrap()
+    }
+
+    #[test]
+    fn a_behaviours_parameters_are_its_fields() {
+        let source = "behaviour Hero(\n    @range(80, 260) walk_speed: f32 = 145,\n    jump_velocity: f32 = 375,\n) for prefabs.player {\n    var facing: f32 = 1.0;\n}\n";
+        let found = script_components(source);
+        let fields: Vec<_> = found[0]
+            .1
+            .iter()
+            .map(|field| (field.name.as_str(), field.value.as_str(), field.range))
+            .collect();
+        assert_eq!(found[0].0, "Hero");
+        assert_eq!(
+            fields,
+            [
+                ("walk_speed", "145", Some((80.0, 260.0))),
+                ("jump_velocity", "375", None),
+            ]
+        );
     }
 
     #[test]

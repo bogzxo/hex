@@ -581,35 +581,70 @@ impl EngineWorkspaceView {
         self.behaviours.clear();
         self.inspector.ranges.clear();
         self.inspector.invalidate();
-        for path in self
+        let scripts: Vec<PathBuf> = self
             .dock
             .files
             .iter()
             .filter(|p| Category::path(p) == Some(Category::Scripts))
             .take(512)
-        {
-            if std::fs::metadata(path).map_or(true, |m| m.len() > 512 * 1024) {
+            .cloned()
+            .collect();
+        for path in scripts {
+            if std::fs::metadata(&path).map_or(true, |m| m.len() > 512 * 1024) {
                 continue;
             }
-            let Ok(source) = std::fs::read_to_string(path) else {
-                continue;
-            };
-            for (name, line, column) in document::behaviour_locations(&source) {
-                self.behaviours
-                    .entry(name)
-                    .or_insert_with(|| (path.clone(), (line, column)));
-            }
-            for (name, fields) in document::script_components(&source) {
-                for field in &fields {
-                    if let Some(range) = field.range {
-                        self.inspector
-                            .ranges
-                            .insert((name.clone(), field.name.clone()), range);
-                    }
-                }
-                self.scripts.push((name, path.clone(), fields));
+            if let Ok(source) = std::fs::read_to_string(&path) {
+                self.read_script(&path, &source);
             }
         }
+    }
+
+    /// Takes what the script at `path` declares: its behaviours and their fields.
+    fn read_script(&mut self, path: &Path, source: &str) {
+        for (name, line, column) in document::behaviour_locations(source) {
+            self.behaviours
+                .entry(name)
+                .or_insert_with(|| (path.to_path_buf(), (line, column)));
+        }
+        for (name, fields) in document::script_components(source) {
+            for field in &fields {
+                if let Some(range) = field.range {
+                    self.inspector
+                        .ranges
+                        .insert((name.clone(), field.name.clone()), range);
+                }
+            }
+            self.scripts.push((name, path.to_path_buf(), fields));
+        }
+    }
+
+    /// A script of this project was written. What it declares is read again, so the inspector
+    /// and the jump arc go by the new defaults.
+    pub(crate) fn script_saved(&mut self, path: &Path, source: &str) {
+        if Category::path(path) != Some(Category::Scripts) || source.len() > 512 * 1024 {
+            return;
+        }
+        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        let written = real(path);
+        if !self
+            .root
+            .as_deref()
+            .is_some_and(|root| written.starts_with(real(root)))
+        {
+            return;
+        }
+        let ranges = &mut self.inspector.ranges;
+        self.scripts.retain(|(name, held, _)| {
+            let stale = real(held) == written;
+            if stale {
+                ranges.retain(|(component, _), _| component != name);
+            }
+            !stale
+        });
+        self.behaviours.retain(|_, (held, _)| real(held) != written);
+        self.read_script(path, source);
+        self.inspector.invalidate();
+        self.play.forget();
     }
 
     pub(crate) fn push_console(&mut self, text: String, stderr: bool) {
@@ -3174,5 +3209,50 @@ impl Widget for EngineWorkspaceView {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod script_saved_tests {
+    use super::EngineWorkspaceView;
+
+    fn hop(jump: u32) -> String {
+        format!("behaviour Hop(jump_velocity: f32 = {jump}) {{\n}}\n")
+    }
+
+    #[test]
+    fn the_jump_arc_follows_a_saved_default() {
+        let root = std::env::temp_dir().join(format!("hex-arc-default-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for folder in ["scripts", "scenes", "prefabs"] {
+            std::fs::create_dir_all(root.join(folder)).expect("a project folder");
+        }
+        let script = root.join("scripts/Hop.hor");
+        std::fs::write(&script, hop(300)).expect("a script");
+        std::fs::write(
+            root.join("prefabs/frog.prefab.hor"),
+            "prefab\nentity Frog {\n  Hop hop {\n  }\n}\n",
+        )
+        .expect("a prefab");
+        std::fs::write(
+            root.join("scenes/Main.scene.hor"),
+            "scene 2d\nentity One : prefabs.frog {\n  at: (0, 0)\n}\n",
+        )
+        .expect("a scene");
+
+        let mut view = EngineWorkspaceView::new();
+        view.set_workspace_data(Some(root.clone()), None);
+        view.selected = Some(0);
+        assert_eq!(view.tunables(0).jump, Some(300.0));
+        let low = view.predicted_arc().expect("an arc");
+
+        std::fs::write(&script, hop(500)).expect("the new default");
+        view.script_saved(&script, &hop(500));
+        assert_eq!(view.tunables(0).jump, Some(500.0));
+        let high = view.predicted_arc().expect("an arc");
+        let top = |arc: &[glam::Vec2]| arc.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+        assert!(top(&high) > top(&low));
+        assert_eq!(view.scripts.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

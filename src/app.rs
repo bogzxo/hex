@@ -1798,6 +1798,7 @@ impl HexApp {
         };
         self.dawn_on_saved(p, text.as_deref());
         self.testing_file_saved(p);
+        self.engine_script_saved(p, text.as_deref());
         self.tools_on_document_saved(p, text);
         self.session_on_document_saved(Some(p), &name);
         self.notify_extension_save(p);

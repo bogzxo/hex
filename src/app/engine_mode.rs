@@ -1128,6 +1128,25 @@ impl super::HexApp {
         script_name(&self.engine_root()?, path)
     }
 
+    /// Tells the Engine view that `path` was written, for it to read a script's defaults again.
+    pub(super) fn engine_script_saved(&mut self, path: &Path, text: Option<&str>) {
+        let Some(id) = self.engine_state.widget else {
+            return;
+        };
+        let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id) else {
+            return;
+        };
+        match text {
+            Some(text) => view.script_saved(path, text),
+            None => {
+                if let Ok(text) = std::fs::read_to_string(path) {
+                    view.script_saved(path, &text);
+                }
+            }
+        }
+        self.ui.request_redraw();
+    }
+
     /// Hot reloads one script of the running game from `text`. With `replay`, the path the
     /// followed entity would have taken with the new code is asked for first.
     pub(super) fn engine_reload_script(&mut self, name: &str, text: &str, replay: bool) {
