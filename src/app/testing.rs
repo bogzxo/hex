@@ -592,3 +592,17 @@ impl super::HexApp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_test_menu_reaches_the_test_explorer() {
+        let mut app = crate::HexApp::new(crate::app::args::LaunchOptions::default());
+        app.build_ui();
+        assert!(!app.testing_sidebar_active());
+        app.dispatch(crate::bridge::AppAction::RunCommand(
+            "test.explorer".to_owned(),
+        ));
+        assert!(app.sidebar_visible && app.testing_sidebar_active());
+    }
+}

@@ -909,7 +909,9 @@ impl HexApp {
                 self.terminal_run_group(TaskGroup::Test);
                 true
             }
-            other if other.starts_with("test.") || other.starts_with("agents.") => {
+            // The rest of the Test menu is the Test Explorer's.
+            other if other.starts_with("test.") => self.testing_run_command(other),
+            other if other.starts_with("agents.") => {
                 self.set_status("That needs a module this build does not have yet.", false);
                 true
             }
