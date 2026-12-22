@@ -206,6 +206,11 @@ impl DocumentWorld3D {
         self.indices.extend(self.ids.iter().enumerate().filter_map(|(at, id)| Some(((*id)?, at))));
     }
 
+    /// Whether it shows the document as it is now, so that the two count the same way.
+    pub fn is_up_to_date(&self, document: &Document) -> bool {
+        self.revision == document.revision()
+    }
+
     pub fn id_of(&self, index: usize) -> Option<EntityId> {
         *self.ids.get(index)?
     }
