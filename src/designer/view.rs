@@ -2318,7 +2318,7 @@ impl DesignerView {
                 }
             }
             Key::F5 => {
-                if event.modifiers.control {
+                if event.modifiers.primary() {
                     self.actions.push(DesignerAction::RunLivePreview);
                 } else {
                     self.actions.push(DesignerAction::DebugLayout);

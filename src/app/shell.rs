@@ -55,7 +55,7 @@ const PALETTE_GAP: f32 = 56.0;
 #[derive(Default)]
 pub(super) struct ShellState {
     router: CommandRouter,
-    menus: MainMenuController,
+    pub(super) menus: MainMenuController,
     palette: PaletteController,
     last_menu_state: Option<MenuState>,
     menu_dirty: bool,
@@ -86,6 +86,9 @@ pub(super) struct ShellState {
     /// Paste was asked for by a menu; the host reads the clipboard and calls
     /// [`HexApp::shell_paste_text`].
     paste_requested: bool,
+    /// What the keys would have started, kept instead of started while a test listens.
+    #[cfg(test)]
+    pub(super) heard: Option<Vec<AppAction>>,
 }
 
 /// Editor state read from the tab widgets (not valid while a tab widget is mounted in the slot).
@@ -106,6 +109,7 @@ struct EditorProbe {
 struct FocusProbe {
     terminal: bool,
     editor: bool,
+    find: bool,
     settings: bool,
     text: bool,
     capturing_key: bool,
@@ -262,7 +266,10 @@ impl HexApp {
         let ctx = self.shell_command_context();
 
         // The overlay is modal and blocks commands, so its own toggle keys are handled here.
-        if self.shell_state.palette.is_open() && key_strokes(input).any(is_palette_toggle) {
+        if self.shell_state.palette.is_open()
+            && let Some(stroke) = key_strokes(input).find(|stroke| is_palette_toggle(*stroke))
+        {
+            self.ui.take_key(stroke.key);
             self.shell_close_command_palette();
             return;
         }
@@ -301,15 +308,19 @@ impl HexApp {
                 ctx,
                 &can_pick,
             );
+            // The text would otherwise do something with the key as well, such as cut the line.
+            if !matches!(outcome, CommandOutcome::None) {
+                self.ui.take_key(stroke.key);
+            }
             match outcome {
                 CommandOutcome::Action(action) => {
                     self.shell_state.ext_pending = None;
                     fired = Some(action);
                     break;
                 }
+                // The second key of a chord can come in the same frame.
                 CommandOutcome::Consumed | CommandOutcome::ChordPending { .. } => {
                     self.shell_state.ext_pending = None;
-                    break;
                 }
                 CommandOutcome::ChordMissed {
                     first,
@@ -325,6 +336,7 @@ impl HexApp {
                 }
                 CommandOutcome::None => {
                     if stroke == KeyStroke::new(Key::F1, false, false, false) {
+                        self.ui.take_key(stroke.key);
                         fired = Some(AppAction::ToggleCommandPalette);
                         break;
                     }
@@ -341,14 +353,17 @@ impl HexApp {
                         && ctx.now_seconds - at <= CHORD_WAIT_SECONDS
                         && let Some(action) = match_extension(exts, first, Some(stroke))
                     {
+                        self.ui.take_key(stroke.key);
                         fired = Some(action);
                         break;
                     }
                     if let Some(action) = match_extension(exts, stroke, None) {
+                        self.ui.take_key(stroke.key);
                         fired = Some(action);
                         break;
                     }
                     if extension_chord_starts(exts, stroke) {
+                        self.ui.take_key(stroke.key);
                         self.shell_state.ext_pending = Some((stroke, ctx.now_seconds));
                     }
                 }
@@ -362,6 +377,11 @@ impl HexApp {
                 && self.tools_f7_is_heatmap()
             {
                 action = AppAction::RunCommand("hidl.toggle_heatmap".to_owned());
+            }
+            #[cfg(test)]
+            if let Some(heard) = &mut self.shell_state.heard {
+                heard.push(action);
+                return;
             }
             self.queue.push(action);
         }
@@ -390,7 +410,7 @@ impl HexApp {
     /// Live focus and workbench state for the router (mirrors C# `DawnScene.Keys.cs`).
     fn shell_command_context(&mut self) -> CommandContext {
         let focus = self.shell_probe_focus();
-        let find_bar_focused = self.find_bar.is_focused();
+        let find_bar_focused = focus.find;
         let modal_open =
             focus.capturing_key || self.ui.focused().is_some_and(|id| self.ui.is_modal(id));
         CommandContext {
@@ -400,7 +420,7 @@ impl HexApp {
                 || self.shell_picker_open(),
             popup_open: self.shell_state.menus.is_open(&self.ui) || self.shell_tab_menu_open(),
             terminal_focused: focus.terminal,
-            editor_focused: focus.editor && !find_bar_focused,
+            editor_focused: focus.editor,
             find_bar_focused,
             settings_focused: focus.settings,
             designer_active: self.designer_active(),
@@ -408,6 +428,10 @@ impl HexApp {
             has_active_document: !self.editor.is_empty(),
             is_debugging: self.tools.debug.is_debugging(),
             game_running: self.engine_has_child(),
+            engine_active: self.engine_active(),
+            notebook_active: self.notebooks_is_active(),
+            ai_editing: self.ai_edit_busy(),
+            macro_ready: self.dawn_macro_can_replay(),
             now_seconds: self.started_at.elapsed().as_secs_f64(),
         }
     }
@@ -461,6 +485,11 @@ impl HexApp {
                 {
                     probe.editor = slot_id.is_some() && center.focused() == slot_id;
                     probe.text = !probe.editor && center.wants_text_input();
+                    probe.find = probe.editor
+                        && slot_id
+                            .and_then(|id| center.get::<horizon_ui::editor::CodeEditor>(id))
+                            .is_some_and(horizon_ui::editor::CodeEditor::is_find_focused);
+                    probe.editor &= !probe.find;
                 }
             }
         }

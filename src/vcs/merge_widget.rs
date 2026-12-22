@@ -860,13 +860,14 @@ impl Widget for MergeConflictView {
                     self.accept_block(self.selected_block, MergeChoice::BothTheirsFirst);
                 } else if m.alt && *key == Key::F5 {
                     self.step_conflict(if m.shift { -1 } else { 1 });
-                } else if m.control && *key == Key::S {
+                } else if m.primary() && *key == Key::S {
                     if self.queue_save(true) {
                         ctx.emit(Action::Custom("vcs:merge_save".to_owned()));
                     }
-                } else if m.control && *key == Key::Z && !m.shift {
+                } else if m.primary() && *key == Key::Z && !m.shift {
                     let _ = self.undo();
-                } else if (m.control && *key == Key::Y) || (m.control && m.shift && *key == Key::Z)
+                } else if (m.primary() && *key == Key::Y)
+                    || (m.primary() && m.shift && *key == Key::Z)
                 {
                     let _ = self.redo();
                 } else if *key == Key::Escape {

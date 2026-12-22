@@ -17,10 +17,10 @@ use crate::HexApp;
 use crate::app::args::LaunchOptions;
 use crate::bridge::AppAction;
 
-struct Window(GameEngine);
+pub(super) struct Window(pub(super) GameEngine);
 
 impl Window {
-    fn frame(&mut self) {
+    pub(super) fn frame(&mut self) {
         self.0.tick(0.016);
     }
 
@@ -45,7 +45,7 @@ impl Window {
     }
 
     /// Presses and lets go of the left button, which gives what is under it the keyboard.
-    fn click(&mut self, x: f32, y: f32) {
+    pub(super) fn click(&mut self, x: f32, y: f32) {
         for phase in [Phase::Down, Phase::Up] {
             self.0.push_input(InputEvent::Pointer(Pointer::mouse(
                 phase,

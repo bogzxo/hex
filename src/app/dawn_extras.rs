@@ -36,7 +36,7 @@ mod scratch;
 
 use std::path::PathBuf;
 
-use horizon_input::{InputState, Key};
+use horizon_input::InputState;
 use horizon_ui::editor::CodeEditor;
 
 use super::HexApp;
@@ -115,9 +115,6 @@ pub(super) struct DawnState {
     focus: focus::FocusState,
     onboarding: onboarding::OnboardingState,
     live: live::LiveState,
-    /// `Ctrl+Shift+E` was pressed this frame: Replay Last Macro takes it from Explorer when there
-    /// is a macro (C# `replayMacro.IsEnabled`).
-    replay_chord: bool,
     started: bool,
 }
 
@@ -137,12 +134,9 @@ impl HexApp {
         self.dawn_state.focus.rail_hidden()
     }
 
-    /// First thing in `update`: what the frame's keys mean to the macro recorder, the clipboard
-    /// history and `Ctrl+Shift+E`, read while the editor still holds the selection.
+    /// First thing in `update`: what the frame's keys mean to the macro recorder and the
+    /// clipboard history, read while the editor still holds the selection.
     pub(super) fn dawn_pre_update(&mut self, input: &InputState) {
-        let ctrl = input.down(Key::ControlLeft) || input.down(Key::ControlRight);
-        let shift = input.down(Key::ShiftLeft) || input.down(Key::ShiftRight);
-        self.dawn_state.replay_chord = ctrl && shift && input.pressed(Key::E);
         self.dawn_clips_capture(input);
         self.dawn_macro_record(input);
     }
@@ -203,17 +197,6 @@ impl HexApp {
     /// A shown side bar view while a mode hid the panels leaves that mode.
     pub(super) fn dawn_leave_focus_modes(&mut self) {
         self.dawn_focus_leave_quietly();
-    }
-
-    /// `ShowSidebarView(Explorer)` raised by `Ctrl+Shift+E` while a macro waits is a replay. `true`
-    /// when it was one.
-    pub(super) fn dawn_take_replay_chord(&mut self) -> bool {
-        if self.dawn_state.replay_chord && self.dawn_macro_can_replay() {
-            self.dawn_state.replay_chord = false;
-            self.dawn_macro_replay(1);
-            return true;
-        }
-        false
     }
 
     /// A command ran: while a macro records, it is a step of it.

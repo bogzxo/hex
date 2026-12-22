@@ -957,7 +957,7 @@ impl MainMenuController {
                 "Keyboard Shortcuts...",
                 "Ctrl+K Ctrl+S",
                 "keyboard",
-                run("settings.keybindings"),
+                run("open_shortcuts"),
                 Rule::Always,
             );
         }
@@ -1500,7 +1500,7 @@ impl MainMenuController {
             "Terminal",
             "Ctrl+`",
             "terminal",
-            AppAction::ShowBottomTab(BottomTab::Terminal),
+            AppAction::ToggleOrFocusTerminal,
             Rule::BottomChecked(BottomTab::Terminal),
         );
         self.add(
@@ -1726,7 +1726,7 @@ impl MainMenuController {
             "Start Debugging",
             "F5",
             "debug-alt",
-            run("run.start"),
+            run("debug.continue"),
             Rule::Workspace,
         );
         self.add(

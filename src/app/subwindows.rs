@@ -429,7 +429,7 @@ impl Widget for KeybindingsWindow {
                 }
                 if let Some(ri) = self.recording {
                     let mut parts = Vec::new();
-                    if event.modifiers.control {
+                    if event.modifiers.primary() {
                         parts.push("Ctrl");
                     }
                     if event.modifiers.alt {

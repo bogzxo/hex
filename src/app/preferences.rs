@@ -24,6 +24,7 @@ use horizon_graphics::Font;
 use horizon_ui::editor::{CaretStyle, CodeEditor, FastCaret, WhitespaceMode};
 use horizon_ui::settings::{DiskStorage, SettingsStorage};
 
+use super::commands::canonical_command_id;
 use crate::bridge::{AppAction, SidebarView};
 use crate::editor::{EditorViewConfig, SaveOutcome, SaveTransforms, TabId};
 use crate::palette::PaletteSignal;
@@ -352,10 +353,11 @@ impl super::HexApp {
                     let before: Vec<_> = keys.entries().to_vec();
                     let mut next = seeded;
                     for entry in before {
+                        let id = canonical_command_id(&entry.command_id);
                         let known = next
                             .entries()
                             .iter()
-                            .any(|e| e.command_id == entry.command_id || e.label == entry.label);
+                            .any(|e| e.command_id == id || e.label == entry.label);
                         if !known {
                             next.register(entry);
                         }

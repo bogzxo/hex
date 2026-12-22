@@ -388,7 +388,7 @@ impl HexApp {
         if !history.asked && !history.armed && history.scrub.is_none() {
             return;
         }
-        let ctrl = input.down(Key::ControlLeft) || input.down(Key::ControlRight);
+        let ctrl = input.modifiers.primary();
         let alt = input.down(Key::AltLeft) || input.down(Key::AltRight);
         let held = ctrl && alt && input.down(Key::H);
 

@@ -4,6 +4,7 @@
 //! Port of `DawnScene.Keys.cs`, `DawnScene.Keys.VisualStudio.cs`, and
 //! `DawnScene.KeysWindow.Conflicts.cs`.
 
+use crate::app::commands::canonical_command_id;
 use crate::bridge::{AppAction, CommandDescriptor};
 use horizon_hidl::{HidlDocument, HidlObject, Value, run_with_host};
 use horizon_ui::commands::{KeyChord, format_chord, parse_chord, tidy_shortcut};
@@ -429,7 +430,7 @@ pub fn default_hex_commands() -> Vec<CommandDescriptor> {
             id: "menus.problems",
             label: "Problems",
             category: "View",
-            shortcut: "",
+            shortcut: "Ctrl+Shift+M",
             action: AppAction::ShowBottomTab(crate::bridge::BottomTab::Problems),
         },
         CommandDescriptor {
@@ -635,7 +636,9 @@ impl Keybindings {
                 if let Some(label) = self
                     .entries
                     .iter()
-                    .find(|e| e.command_id == cmd_id)
+                    .find(|e| {
+                        e.command_id == cmd_id || e.command_id == canonical_command_id(cmd_id)
+                    })
                     .map(|e| e.label.clone())
                 {
                     let _ = self.rebind(&label, key, false);

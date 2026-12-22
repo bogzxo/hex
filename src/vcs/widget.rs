@@ -1172,7 +1172,7 @@ impl SourceControlView {
         }
 
         // Ctrl+Alt+Enter or Ctrl+Enter commits from anywhere inside the sidebar.
-        if key == Key::Enter && mods.control {
+        if key == Key::Enter && mods.primary() {
             let commit_box = self.controller.borrow().commit_box();
             if let Some(repo) = commit_box.repo {
                 self.trigger_action(

@@ -190,6 +190,8 @@ pub struct EditorViewConfig {
     pub highlight_todos: bool,
     pub line_numbers: bool,
     pub sticky_scroll: bool,
+    /// Tab leaves the text and goes to the next control, for people who work without a mouse.
+    pub tab_moves_focus: bool,
 }
 
 impl Default for EditorViewConfig {
@@ -207,6 +209,7 @@ impl Default for EditorViewConfig {
             highlight_todos: true,
             line_numbers: true,
             sticky_scroll: true,
+            tab_moves_focus: false,
         }
     }
 }
@@ -2113,6 +2116,29 @@ impl Editor {
         }
     }
 
+    pub fn fold_all(&mut self) {
+        if let Some(w) = self.active_widget_mut() {
+            w.fold_all(1);
+        }
+    }
+
+    /// Folds everything, or opens everything when something is folded.
+    pub fn toggle_all_folds(&mut self) {
+        if let Some(w) = self.active_widget_mut() {
+            if w.folded_lines().is_empty() {
+                w.fold_all(1);
+            } else {
+                w.unfold_all();
+            }
+        }
+    }
+
+    pub fn go_to_bracket(&mut self) {
+        if let Some(w) = self.active_widget_mut() {
+            w.go_to_bracket();
+        }
+    }
+
     pub fn toggle_fold_at(&mut self, line: usize) {
         if let Some(w) = self.active_widget_mut() {
             w.toggle_fold_at(line);
@@ -2354,6 +2380,16 @@ impl Editor {
 
     pub fn config(&self) -> &EditorViewConfig {
         &self.config
+    }
+
+    /// Let Tab leave the text, or type again. Returns what it does from now on.
+    pub fn toggle_tab_moves_focus(&mut self) -> bool {
+        let leaves = !self.config.tab_moves_focus;
+        self.config.tab_moves_focus = leaves;
+        for tab in &mut self.tabs {
+            tab.widget.set_tab_moves_focus(leaves);
+        }
+        leaves
     }
 
     pub fn zoom(&self) -> f32 {
@@ -2804,4 +2840,5 @@ fn apply_view_config(widget: &mut CodeEditor, cfg: &EditorViewConfig, zoom: f32)
     widget.set_highlight_todos(cfg.highlight_todos);
     widget.line_numbers = cfg.line_numbers;
     widget.sticky_scroll = cfg.sticky_scroll;
+    widget.set_tab_moves_focus(cfg.tab_moves_focus);
 }
