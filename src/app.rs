@@ -34,6 +34,8 @@ mod reveal;
 mod rooms;
 pub(crate) mod session;
 mod shell;
+#[cfg(test)]
+mod shortcut_tests;
 pub mod single_instance;
 mod subwindows;
 mod terminal;
