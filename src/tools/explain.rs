@@ -163,10 +163,12 @@ use Mend::{AddMut, Align, Append, AppendAbove, DidYouMean, Import, Indent, Swap}
 /// More specific rules come before general ones: the first that matches is used.
 static RULES: &[Rule] = &[
     // ----- Python -----------------------------------------------------------------------------
+    // A traceback says `NameError: name 'x' is not defined`, a language server `"x" is not
+    // defined`.
     rule(
         Python,
         "",
-        &["NameError", "is not defined"],
+        &["is not defined"],
         "Python does not know the name '{0}': it is misspelled, or used before it is given a value.",
         DidYouMean,
     ),
@@ -1305,6 +1307,23 @@ mod tests {
         assert!(found.plain.ends_with("Did you mean 'total'?"));
         let fix = found.fix.expect("fix");
         assert_eq!((fix.start, fix.end, fix.insert.as_str()), (6, 10, "total"));
+    }
+
+    #[test]
+    fn explains_a_name_a_language_server_does_not_know() {
+        let lines = ["name = 'Ada'", "print(nmae)"];
+        let found = explain(
+            Python,
+            Problem {
+                message: "\"nmae\" is not defined",
+                code: Some("reportUndefinedVariable"),
+                line: 1,
+            },
+            &lines,
+        )
+        .expect("known");
+        let fix = found.fix.expect("fix");
+        assert_eq!((fix.start, fix.end, fix.insert.as_str()), (6, 10, "name"));
     }
 
     #[test]
