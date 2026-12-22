@@ -294,27 +294,15 @@ pub fn version_in(text: &str) -> Option<String> {
 /// A command for a program found on PATH: a `.cmd` or `.bat` (npm's) goes through `cmd`, which is how
 /// Windows runs them; no console window opens for it.
 pub fn command_for(program: &Path) -> Command {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let script = program
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
-        let mut command = if script {
-            let mut c = Command::new("cmd");
-            c.arg("/C").arg(program);
-            c
-        } else {
-            Command::new(program)
-        };
-        command.creation_flags(CREATE_NO_WINDOW);
-        command
+    let script = program
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
+    if cfg!(windows) && script {
+        let mut command = horizon_tooling::process::hidden("cmd");
+        command.arg("/C").arg(program);
+        return command;
     }
-    #[cfg(not(windows))]
-    {
-        Command::new(program)
-    }
+    horizon_tooling::process::hidden(program)
 }
 
 #[cfg(test)]

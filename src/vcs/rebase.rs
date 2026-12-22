@@ -95,7 +95,7 @@ pub struct RebasePlan {
 }
 
 fn git_cmd(repo: &Path) -> Command {
-    let mut cmd = Command::new("git");
+    let mut cmd = horizon_tooling::process::hidden("git");
     cmd.current_dir(repo)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
@@ -105,11 +105,6 @@ fn git_cmd(repo: &Path) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
     cmd
 }
 

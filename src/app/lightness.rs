@@ -157,11 +157,8 @@ fn sample(helpers: &[Helper]) -> Sample {
 
 #[cfg(windows)]
 fn resident_bytes(pids: &[u32]) -> Vec<(u32, u64)> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let Ok(output) = std::process::Command::new("tasklist")
+    let Ok(output) = horizon_tooling::process::hidden("tasklist")
         .args(["/FO", "CSV", "/NH"])
-        .creation_flags(CREATE_NO_WINDOW)
         .output()
     else {
         return Vec::new();
@@ -180,7 +177,7 @@ fn resident_bytes(pids: &[u32]) -> Vec<(u32, u64)> {
         .map(u32::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let Ok(output) = std::process::Command::new("ps")
+    let Ok(output) = horizon_tooling::process::hidden("ps")
         .args(["-o", "pid=,rss=", "-p", &list])
         .output()
     else {

@@ -1,7 +1,6 @@
 //! Native desktop entrypoint for Hex IDE.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::process::Command;
 use std::sync::Arc;
 
 use hex_ide::HexApp;
@@ -20,7 +19,7 @@ fn run_external_hidl(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 
         );
         return 127;
     };
-    match Command::new(bin).args(args).status() {
+    match horizon_tooling::process::hidden(bin).args(args).status() {
         Ok(status) => status.code().unwrap_or(1),
         Err(err) => {
             eprintln!("hex-ide: failed to launch hidl module: {err}");

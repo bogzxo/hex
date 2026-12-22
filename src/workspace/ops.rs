@@ -278,10 +278,6 @@ pub(crate) fn move_to_trash(path: &Path) -> io::Result<TrashRecord> {
 /// file system, the path passed in an environment variable so no quoting can change it.
 #[cfg(windows)]
 pub(crate) fn recycle_on_system(path: &Path) -> io::Result<()> {
-    use std::os::windows::process::CommandExt;
-    use std::process::Command;
-
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const SCRIPT: &str = "$ErrorActionPreference = 'Stop'; \
         Add-Type -AssemblyName Microsoft.VisualBasic; \
         $p = $env:HEX_RECYCLE_PATH; \
@@ -289,7 +285,7 @@ pub(crate) fn recycle_on_system(path: &Path) -> io::Result<()> {
         [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($p, 'OnlyErrorDialogs', 'SendToRecycleBin') } \
         else { [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin') }";
 
-    let output = Command::new("powershell.exe")
+    let output = horizon_tooling::process::hidden("powershell.exe")
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -299,7 +295,6 @@ pub(crate) fn recycle_on_system(path: &Path) -> io::Result<()> {
             SCRIPT,
         ])
         .env("HEX_RECYCLE_PATH", path)
-        .creation_flags(CREATE_NO_WINDOW)
         .output()?;
     if output.status.success() {
         return Ok(());

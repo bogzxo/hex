@@ -18,7 +18,7 @@ pub mod runners;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -1095,7 +1095,7 @@ fn run_command(
     tx: &Sender<RunMsg>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(Option<i32>, bool), String> {
-    let mut process = Command::new(&command.program);
+    let mut process = horizon_tooling::process::hidden(&command.program);
     process
         .args(&command.args)
         .current_dir(&command.cwd)
@@ -1108,11 +1108,6 @@ fn run_command(
         .env("DOTNET_CLI_UI_LANGUAGE", "en")
         .env("PYTHONUNBUFFERED", "1")
         .env("PYTHONIOENCODING", "utf-8");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        process.creation_flags(0x0800_0000);
-    }
     let mut child = process
         .spawn()
         .map_err(|e| format!("Couldn't start {}: {e}", command.program))?;

@@ -372,7 +372,7 @@ fn evaluate_python(_source: &str, _cancel: &Arc<AtomicBool>) -> Vec<LineResult> 
 #[cfg(not(target_arch = "wasm32"))]
 fn evaluate_python(source: &str, cancel: &Arc<AtomicBool>) -> Vec<LineResult> {
     use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     use std::time::Instant;
 
     const MOST_OUTPUT: u64 = 64 * 1024;
@@ -382,19 +382,13 @@ fn evaluate_python(source: &str, cancel: &Arc<AtomicBool>) -> Vec<LineResult> {
         &["python3", "python"]
     };
     let child = candidates.iter().find_map(|program| {
-        let mut command = Command::new(program);
+        let mut command = horizon_tooling::process::hidden(program);
         command
             .args(["-I", "-B", "-X", "utf8", "-c", PYTHON_DRIVER])
             .current_dir(std::env::temp_dir())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            // CREATE_NO_WINDOW
-            command.creation_flags(0x0800_0000);
-        }
         command.spawn().ok()
     });
     let Some(mut child) = child else {

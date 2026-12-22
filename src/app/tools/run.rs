@@ -182,7 +182,7 @@ impl super::super::HexApp {
         if self.tools_state.python_with_debugpy.as_deref() == Some(python) {
             return true;
         }
-        let mut cmd = std::process::Command::new(python);
+        let mut cmd = horizon_tooling::process::hidden(python);
         cmd.args([
             "-c",
             "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('debugpy') else 3)",
@@ -191,11 +191,6 @@ impl super::super::HexApp {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        }
         let Ok(mut child) = cmd.spawn() else {
             return false;
         };
@@ -690,13 +685,8 @@ impl super::super::HexApp {
         let ext = if cfg!(windows) { ".exe" } else { "" };
         let output = out_dir.join(format!("{stem}{ext}"));
         let started = std::time::Instant::now();
-        let mut cmd = std::process::Command::new(&hidl_bin);
+        let mut cmd = horizon_tooling::process::hidden(&hidl_bin);
         cmd.arg("build").arg(&input).arg("-o").arg(&output);
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
         cmd.env("HIDL_RUNNER_STUB", &hidl_bin);
         match cmd.output() {
             Ok(res) if res.status.success() => {

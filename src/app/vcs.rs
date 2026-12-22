@@ -297,16 +297,11 @@ impl super::HexApp {
             let (tx, rx) = std::sync::mpsc::channel();
             self.vcs_state.ci_rx = Some(rx);
             std::thread::spawn(move || {
-                let mut cmd = std::process::Command::new("gh");
+                let mut cmd = horizon_tooling::process::hidden("gh");
                 cmd.args(["pr", "checks", "--json", "state"])
                     .current_dir(&root)
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::null());
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    cmd.creation_flags(0x0800_0000);
-                }
                 let label = cmd
                     .output()
                     .ok()
