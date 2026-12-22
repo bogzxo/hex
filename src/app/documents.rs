@@ -408,6 +408,21 @@ impl super::HexApp {
         self.documents_layout();
     }
 
+    /// The tab whose editor is in the second split pane.
+    pub(super) fn documents_split_tab(&self) -> Option<TabId> {
+        self.documents_state.mounted_secondary
+    }
+
+    /// Runs `work` on the editor in the second split pane.
+    pub(super) fn documents_with_split_editor<R>(
+        &mut self,
+        work: impl FnOnce(&mut CodeEditor) -> R,
+    ) -> Option<R> {
+        let slot = self.documents_state.secondary_slot?;
+        let wb = self.ui.get_mut::<DockWorkbenchHost>(self.workbench_host?)?;
+        wb.ensure_center_ui().get_mut::<CodeEditor>(slot).map(work)
+    }
+
     fn documents_sync_mounts(&mut self, want_diff: Option<TabId>, want_secondary: Option<TabId>) {
         let Some(wb_id) = self.workbench_host else {
             return;

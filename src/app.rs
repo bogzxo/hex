@@ -298,6 +298,7 @@ impl HexApp {
         all_commands.extend(host_commands());
         all_commands.extend(commands::dawn_catalog());
         all_commands.extend(HexApp::testing_commands());
+        all_commands.extend(HexApp::rooms_commands());
         if modules.is_enabled(ModuleId::Dusk) {
             all_commands.extend(HexApp::dusk_commands());
         }
@@ -1977,7 +1978,8 @@ impl HexApp {
                 }
             }
             AppAction::SaveActive => {
-                if self.multibuffer_is_active() {
+                if self.rooms_save() {
+                } else if self.multibuffer_is_active() {
                     self.multibuffer_save_all();
                 } else if self.notebooks_is_active() {
                     self.notebooks_save();
@@ -2287,7 +2289,7 @@ impl HexApp {
             self.workspace_toggle_quicklook();
             return true;
         }
-        if self.intelligence_handle_command(cmd) {
+        if self.intelligence_handle_command(cmd) || self.rooms_run_command(cmd) {
             return true;
         }
         if self.dusk_run_command(cmd)
@@ -3418,6 +3420,7 @@ impl Scene for HexApp {
             self.sync_editor_tabs();
         }
         self.sync_status_bar();
+        self.rooms_sync();
         self.shell_frame(dt);
         if self.module_enabled(crate::modules::ModuleId::Dusk) {
             self.dusk_tick(dt);

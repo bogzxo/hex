@@ -380,7 +380,7 @@ impl super::super::HexApp {
             .filter(|mark| !mark.passed)
             .map(|mark| InlineLineValue {
                 line: mark.line,
-                text: format!("\u{2717} {}", mark.summary),
+                text: format!("\u{d7} {}", mark.summary),
                 changed: true,
             })
             .collect();

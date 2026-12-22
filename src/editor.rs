@@ -799,6 +799,18 @@ impl Editor {
         Ok(OpenOutcome::Opened(id))
     }
 
+    /// Opens `path` in a tab behind the one in front, for a change made to a file that is not on
+    /// show. `None` when it cannot be read as text.
+    pub fn open_background(&mut self, path: &Path) -> Option<TabId> {
+        let front = self.active;
+        let opened = match self.open_checked(path) {
+            Ok(OpenOutcome::Opened(id) | OpenOutcome::AlreadyOpen(id)) => Some(id),
+            _ => None,
+        };
+        self.active = front;
+        opened
+    }
+
     /// Opens a file even if it contains NUL bytes, replacing `\0` with `'\u{2400}'`
     /// just like C# Hex (`OpenTextWithEncoding(path, source.Replace('\0', '\u2400'), encoding)`).
     pub fn open_binary_as_text(&mut self, path: &Path) -> Result<TabId, EditorError> {

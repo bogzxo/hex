@@ -1493,6 +1493,16 @@ impl SourceControl {
         true
     }
 
+    /// The text as it would be without the change at `line`, for showing what was there. Unlike
+    /// reverting, it says nothing and changes nothing. `None` while `path` has not been measured
+    /// or the line has no change.
+    #[must_use]
+    pub fn text_before_change(&self, path: &Path, text: &str, line: usize) -> Option<String> {
+        let entry = self.gutter.get(&path_key(path))?;
+        let staged = entry.staged.as_deref().map_or("", String::as_str);
+        line_diff::text_with_change_reverted(staged, text, line)
+    }
+
     /// The editor's `text` with the change line `line` is in put back to git's lines, for the
     /// host to apply as one undoable replacement. `None` (and a note) when the line is in no change.
     pub fn text_with_change_reverted(

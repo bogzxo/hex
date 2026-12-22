@@ -1609,10 +1609,8 @@ impl super::HexApp {
         });
         if let Some(Some(change)) = pressed {
             self.vcs_state.change_line = Some(change.line);
-            self.set_status(
-                "Change selected. Use Git: Stage Change at Caret or Git: Revert Change at Caret.",
-                false,
-            );
+            // What was there before opens under the change, for the two Git commands to act on.
+            self.rooms_peek_change(Some(change.line));
         }
     }
 

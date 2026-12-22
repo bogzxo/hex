@@ -1500,6 +1500,9 @@ pub fn poll_global_shortcut(input: &InputState) -> Option<AppAction> {
             if !shift && input.pressed(Key::F12) {
                 return Some(AppAction::RunCommand("editor.peek_definition".to_string()));
             }
+            if !shift && input.pressed(Key::F8) {
+                return Some(AppAction::RunCommand("editor.peek_problem".to_string()));
+            }
             return None;
         }
         if !shift && input.pressed(Key::F1) {

@@ -163,7 +163,7 @@ fn is_entity_document(path: &Path) -> bool {
 
 /// The one replacement that turns `old` into `new`: the bytes of `old` it takes the place of and
 /// the text that goes there.
-fn replacement<'a>(old: &str, new: &'a str) -> (usize, usize, &'a str) {
+pub(super) fn replacement<'a>(old: &str, new: &'a str) -> (usize, usize, &'a str) {
     let mut start = old
         .bytes()
         .zip(new.bytes())
@@ -187,7 +187,7 @@ fn replacement<'a>(old: &str, new: &'a str) -> (usize, usize, &'a str) {
 }
 
 /// The line and byte column of `byte` in `text`.
-fn position(text: &str, byte: usize) -> TextPosition {
+pub(super) fn position(text: &str, byte: usize) -> TextPosition {
     let before = &text[..byte];
     let line = before.matches('\n').count();
     let column = byte - before.rfind('\n').map_or(0, |at| at + 1);

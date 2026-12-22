@@ -239,6 +239,17 @@ impl super::HexApp {
         self.testing_state.controller.file_marks(file, lines)
     }
 
+    pub(super) fn testing_failure_report(
+        &self,
+        file: &Path,
+        lines: &[String],
+        line: usize,
+    ) -> Option<(usize, String)> {
+        self.testing_state
+            .controller
+            .failure_report(file, lines, line)
+    }
+
     /// The last test run Hex watched to its end, to hold an agent's claim against.
     pub(super) fn testing_last_receipt(&self) -> Option<crate::agentic::receipts::RunReceipt> {
         self.testing_state.controller.last_receipt()

@@ -580,6 +580,63 @@ impl TestController {
         marks
     }
 
+    /// What is known of the failed test whose header is nearest at or above `line`: the header's
+    /// line and the words of the failure.
+    #[must_use]
+    pub fn failure_report(
+        &self,
+        file: &Path,
+        lines: &[String],
+        line: usize,
+    ) -> Option<(usize, String)> {
+        let mut nearest: Option<(usize, String)> = None;
+        for project in &self.projects {
+            for test in &project.tests {
+                if !test.file.as_deref().is_some_and(|f| same_path(f, file)) {
+                    continue;
+                }
+                let Some(case) = self
+                    .results
+                    .get(&test_key(&project.id, &test.full_name))
+                    .and_then(|cases| {
+                        cases
+                            .iter()
+                            .find(|c| c.result.outcome == TestOutcome::Failed)
+                    })
+                else {
+                    continue;
+                };
+                let header = if project.kind == TestKind::Hidl {
+                    let source = lines.join("\n");
+                    let culprit = hidl_function_of(&case.result.message);
+                    let functions = crate::tools::debug::hidl_test_functions(&source);
+                    functions
+                        .iter()
+                        .find(|(_, name)| culprit.is_none_or(|culprit| culprit == *name))
+                        .map(|&(at, _)| at as usize)
+                } else {
+                    test.line.checked_sub(1)
+                };
+                let Some(header) = header.filter(|&header| header <= line) else {
+                    continue;
+                };
+                if nearest.as_ref().is_some_and(|(at, _)| *at > header) {
+                    continue;
+                }
+                let mut text = format!("{} failed\n\n{}", test.full_name, case.result.message);
+                if !case.result.frames.is_empty() {
+                    text.push('\n');
+                    for frame in &case.result.frames {
+                        text.push('\n');
+                        text.push_str(&frame.text);
+                    }
+                }
+                nearest = Some((header, text));
+            }
+        }
+        nearest
+    }
+
     /// For a failed HIDL test file: the `test_*` function the failure names, when it names one.
     /// `None` when the file is no failed HIDL test.
     #[must_use]
