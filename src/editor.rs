@@ -2579,7 +2579,7 @@ impl Editor {
         self.tabs = kept;
         self.active = active_id
             .and_then(|id| self.tabs.iter().position(|t| t.id == id))
-            .or_else(|| (!self.tabs.is_empty()).then_some(self.tabs.len() - 1));
+            .or_else(|| self.tabs.len().checked_sub(1));
         if self.split_enabled {
             let still_has_secondary = self
                 .split_secondary
