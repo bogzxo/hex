@@ -1061,6 +1061,8 @@ impl HexApp {
         };
         self.bottom_mounted = true;
         self.bottom_tabs = Some(btabs);
+        // Problems that arrived before the panel existed have not reached it.
+        self.diagnostics_dirty = true;
         self.bottom_collapse = Some(bcollapse);
         self.terminal_panel = Some(term_w);
         self.problems_panel = Some(prob_w);
