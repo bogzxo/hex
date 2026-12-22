@@ -1526,7 +1526,12 @@ impl super::HexApp {
                 self.queue.push(AppAction::RunCommand(command.into()));
             }
         }
+        // The heat is beside the code of a script, which the Engine view covers.
+        let shows_heat = self.tools_state.extras.heatmap.enabled
+            && !self.engine_state.active
+            && self.editor.active_path().is_some_and(|path| path.extension().is_some_and(|kind| kind == "hor"));
         if let Some(runtime) = &mut self.engine_state.runtime {
+            runtime.show_heat(shows_heat);
             let pins = self.tools.debug.pins().rows();
             runtime.set_pinned(pins.iter().map(|pin| pin.name()));
         }

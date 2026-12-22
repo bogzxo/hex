@@ -115,6 +115,9 @@ pub(crate) struct Runtime {
     checkpoints: VecDeque<Value>,
     pending_step: Option<(i64, Instant)>,
     request: i64,
+    /// Whether the line heat is on screen. A game counts lines while it is asked for them, and runs its
+    /// scripts as compiled code while it is not.
+    shows_heat: bool,
     /// When the line heat is asked for next.
     heat_due: Instant,
     live_due: Instant,
@@ -146,6 +149,7 @@ impl Runtime {
             checkpoints: VecDeque::new(),
             pending_step: None,
             request: 0,
+            shows_heat: false,
             heat_due: Instant::now(),
             live_due: Instant::now(),
             status_due: Instant::now(),
@@ -182,6 +186,9 @@ impl Runtime {
             .is_some_and(|(link, _)| link.send(message).is_ok())
     }
 
+    pub fn show_heat(&mut self, shown: bool) {
+        self.shows_heat = shown;
+    }
     /// Whether the game has said hello, before which it takes no messages.
     pub fn connected(&self) -> bool {
         self.connected
@@ -526,7 +533,7 @@ impl Runtime {
                 gpu_passes: true,
             });
         }
-        if self.connected && Instant::now() >= self.heat_due {
+        if self.connected && self.shows_heat && Instant::now() >= self.heat_due {
             self.heat_due = Instant::now() + HEAT_EVERY;
             self.travel("heatmap", Value::Null, Ask::Quiet);
         }
