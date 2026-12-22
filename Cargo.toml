@@ -35,6 +35,11 @@ thiserror = "2.0.21"
 unicode-segmentation = "1.14.0"
 web-time = "1.1.0"
 
+# Horizon's dialogs are rfd's. Its task dialog is what gives a question's buttons their own words,
+# and `build.rs` supplies the manifest it needs.
+[target.'cfg(windows)'.dependencies]
+rfd = { version = "0.18", default-features = false, features = ["common-controls-v6"] }
+
 [lints.rust]
 unsafe_code = "forbid"
 

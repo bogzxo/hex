@@ -1468,7 +1468,8 @@ impl HexApp {
                         "{} contains NUL bytes. Open as text anyway?",
                         path.display()
                     ),
-                );
+                )
+                .with_labels("Open as Text", "Cancel");
                 if PlatformDialogs::confirm_alert(&req) {
                     let res = self.with_editor(|ed| ed.open_binary_as_text(&path));
                     match res {
@@ -1851,7 +1852,8 @@ impl HexApp {
                 let req = ConfirmAlertRequest::new(
                     "File Changed on Disk",
                     format!("{} changed on disk. Overwrite anyway?", p.display()),
-                );
+                )
+                .with_labels("Overwrite", "Cancel");
                 if PlatformDialogs::confirm_alert(&req) {
                     match self.with_editor(|ed| ed.save_active_force()) {
                         Ok(SaveOutcome::Saved(saved)) => {
