@@ -553,7 +553,7 @@ impl super::HexApp {
                 continue;
             };
             let m = event.modifiers;
-            if key == Key::D && m.control && m.alt && m.shift {
+            if key == Key::D && m.primary() && m.alt && m.shift {
                 self.dusk_toggle();
                 handled = true;
             } else if key == Key::F6

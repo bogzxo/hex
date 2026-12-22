@@ -467,7 +467,7 @@ pub fn catalog() -> Vec<CommandDescriptor> {
             id: "panel.problems",
             label: "Panel: Show Problems",
             category: "Terminal",
-            shortcut: "",
+            shortcut: "Ctrl+Shift+M",
             action: AppAction::ShowBottomTab(BottomTab::Problems),
         },
         CommandDescriptor {
@@ -735,6 +735,14 @@ pub struct CommandContext {
     pub is_debugging: bool,
     /// A game Hex started is running, so Shift+F5 has something to stop without a debug session.
     pub game_running: bool,
+    /// The Engine is in front.
+    pub engine_active: bool,
+    /// A notebook is the tab in front.
+    pub notebook_active: bool,
+    /// An edit by the AI is asked for or waits for an answer.
+    pub ai_editing: bool,
+    /// A recorded macro can be replayed, which goes before the Explorer on the same key.
+    pub macro_ready: bool,
     /// Monotonic time in seconds used for chord wait and missed-hint expiration.
     pub now_seconds: f64,
 }
@@ -976,8 +984,24 @@ impl CommandRouter {
         let typing = ctx.is_typing();
 
         // While typing, keep plain text-producing keys (no Ctrl/Alt) with the focused control.
-        if typing && !stroke.control && !stroke.alt && types_text(stroke.key) {
+        let runs_cell = ctx.notebook_active && stroke.shift && stroke.key == Key::Enter;
+        if typing && !stroke.control && !stroke.alt && types_text(stroke.key) && !runs_cell {
             return CommandOutcome::None;
+        }
+
+        // What only counts in a mode comes before the chords that start with the same key.
+        let of_mode = keybindings.entries().iter().find(|entry| {
+            let single = || {
+                parse_chord(&entry.shortcut)
+                    .is_some_and(|c| c.second.is_none() && c.first == stroke)
+            };
+            belongs_to_a_mode(&entry.command_id) && can_pick(&entry.command_id) && single()
+        });
+        if let Some(action) =
+            of_mode.and_then(|entry| resolve_command_action(&entry.command_id, commands))
+        {
+            self.hint = None;
+            return CommandOutcome::Action(action);
         }
 
         // A pending-chord prefix takes precedence over a single-stroke binding on the same key.
@@ -1006,6 +1030,22 @@ impl CommandRouter {
         }
         CommandOutcome::None
     }
+}
+
+/// The commands whose keys mean something else, or nothing, outside of their mode.
+fn belongs_to_a_mode(command_id: &str) -> bool {
+    matches!(
+        command_id,
+        "engine.run"
+            | "engine.step"
+            | "engine.pause_resume"
+            | "notebook.run_cell"
+            | "notebook.run_and_next"
+            | "notebook.run_and_insert"
+            | "ai.accept"
+            | "ai.retry"
+            | "dawn.macro_replay"
+    )
 }
 
 /// Default availability guard matching C# `IsEnabled` / `IsVisible` checks for built-in commands.
@@ -1037,7 +1077,21 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
         | "go.next_tab"
         | "go.prev_tab" => ctx.has_active_document,
         "debug.stop" => ctx.is_debugging || ctx.game_running,
+        // The file tree, the designer and tables rename with the same key.
+        "lsp.rename" | "lsp.hover" => ctx.editor_focused,
+        // The fields for text use these keys to move by words.
+        "places.back" | "places.forward" | "editor.split" => {
+            !ctx.find_bar_focused && !ctx.text_focused
+        }
+        id if belongs_to_a_mode(id) => match id.split('.').next() {
+            Some("engine") => ctx.engine_active,
+            Some("notebook") => ctx.notebook_active,
+            Some("dawn") => ctx.macro_ready,
+            _ => ctx.ai_editing,
+        },
         "debug.restart"
+        | "debug.step_back"
+        | "debug.reverse_continue"
         | "debug.step_over"
         | "debug.step_into"
         | "debug.step_out"
@@ -1055,7 +1109,10 @@ pub fn resolve_command_action(
     if let Some(found) = commands.iter().find(|c| c.id == command_id) {
         return Some(found.action.clone());
     }
-    for alias in command_id_aliases(command_id) {
+    for alias in command_id_aliases(command_id)
+        .iter()
+        .chain(&[canonical_command_id(command_id)])
+    {
         if let Some(found) = commands.iter().find(|c| c.id == *alias) {
             return Some(found.action.clone());
         }
@@ -1075,23 +1132,6 @@ pub fn is_extension_command_id(command_id: &str) -> bool {
         .strip_prefix("ext:")
         .or_else(|| command_id.strip_prefix("ext-view:"))
         .is_some_and(|rest| !rest.is_empty())
-}
-
-/// Whether `documents.rs` reads this stroke from the keyboard itself for `command_id`. The router
-/// leaves those strokes alone, otherwise one key press would run the command twice. They are
-/// back/forward (Alt+Left / Alt+Right), split (Ctrl+\\) and reopen closed tab (Ctrl+Shift+T).
-/// Ctrl+T (Go to All) is a different stroke and stays with the router.
-fn documents_owns_stroke(stroke: KeyStroke, command_id: &str) -> bool {
-    let id = canonical_command_id(command_id);
-    match (stroke.key, stroke.control, stroke.shift, stroke.alt) {
-        (Key::Left, false, false, true) => id == "places.back",
-        (Key::Right, false, false, true) => id == "places.forward",
-        (Key::BackSlash, true, false, false) => id == "editor.split",
-        // Hex binds Ctrl+Shift+T to reopen the last closed tab; a Go to File binding on the same
-        // stroke would otherwise also open Quick Open.
-        (Key::T, true, true, false) => matches!(id, "documents.reopen_closed" | "view.quick_open"),
-        _ => false,
-    }
 }
 
 /// Look up the active shortcut string in `keybindings` for a command ID (checking aliases).
@@ -1155,7 +1195,7 @@ fn menu_command_id(menu_id: u64) -> Option<&'static str> {
     })
 }
 
-fn canonical_command_id(command_id: &str) -> &str {
+pub(crate) fn canonical_command_id(command_id: &str) -> &str {
     match command_id {
         "welcome.open_folder" => "file.open_folder",
         "documents.close" => "file.close_tab",
@@ -1163,6 +1203,24 @@ fn canonical_command_id(command_id: &str) -> &str {
         "file.exit" => "app.quit",
         "edit.find" | "code_findbar.find" => "edit.find_in_file",
         "code_findbar.replace" => "edit.replace_in_file",
+        "designer_selection.zoom_in" => "designer.zoom_in",
+        "designer_selection.zoom_out" => "designer.zoom_out",
+        "code.collapse_to_definitions" => "edit.fold_all",
+        "code.toggle_all_outlining" => "edit.toggle_all_folds",
+        "code.duplicate_line" => "edit.duplicate_line",
+        "code.add_next_occurrence" => "edit.add_next_occurrence",
+        "code.select_all_occurrences" => "edit.select_all_occurrences",
+        "code.copy_line_up" => "edit.copy_line_up",
+        "code.copy_line_down" => "edit.copy_line_down",
+        "code.toggle_comment" => "edit.toggle_comment",
+        "code.go_to_bracket" => "edit.go_to_bracket",
+        "code.next_problem" => "dawn.next_problem",
+        "code.rename_symbol" => "lsp.rename",
+        "code_server.show_hover" => "lsp.hover",
+        "tests.show" => "test.explorer",
+        "menus.split_editor" => "editor.split",
+        "menus.tab_moves_focus" => "view.toggle_tab_moves_focus",
+        "menus.shortcuts" => "open_shortcuts",
         "find_menu.find_in_files" => "edit.find_in_files",
         "find_menu.replace_in_files" => "edit.replace_in_files",
         "find_menu.go_to_line" => "go.line",
@@ -1389,9 +1447,6 @@ fn match_chord(
         if chord != target {
             continue;
         }
-        if !is_second && documents_owns_stroke(first, &entry.command_id) {
-            continue;
-        }
         let Some(action) = is_available_entry(&entry.command_id, commands, can_pick) else {
             continue;
         };
@@ -1410,9 +1465,6 @@ fn match_chord(
             continue;
         };
         if chord != target {
-            continue;
-        }
-        if !is_second && documents_owns_stroke(first, cmd_id) {
             continue;
         }
         if let Some(action) = is_available_entry(cmd_id, commands, can_pick) {

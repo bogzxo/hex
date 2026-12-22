@@ -1431,6 +1431,20 @@ impl Tools {
                 action: AppAction::RunCommand("lsp.code_actions".into()),
             },
             CommandDescriptor {
+                id: "lsp.rename",
+                label: "Rename Symbol...",
+                category: "Language",
+                shortcut: "F2",
+                action: AppAction::RunCommand("lsp.rename".into()),
+            },
+            CommandDescriptor {
+                id: "lsp.hover",
+                label: "Show Hover",
+                category: "Language",
+                shortcut: "Ctrl+Shift+I",
+                action: AppAction::RunCommand("lsp.hover".into()),
+            },
+            CommandDescriptor {
                 id: "lsp.format_document",
                 label: "Format Document",
                 category: "Language",

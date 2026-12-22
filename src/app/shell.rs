@@ -55,7 +55,7 @@ const PALETTE_GAP: f32 = 56.0;
 #[derive(Default)]
 pub(super) struct ShellState {
     router: CommandRouter,
-    menus: MainMenuController,
+    pub(super) menus: MainMenuController,
     palette: PaletteController,
     last_menu_state: Option<MenuState>,
     menu_dirty: bool,
@@ -86,6 +86,9 @@ pub(super) struct ShellState {
     /// Paste was asked for by a menu; the host reads the clipboard and calls
     /// [`HexApp::shell_paste_text`].
     paste_requested: bool,
+    /// What the keys would have started, kept instead of started while a test listens.
+    #[cfg(test)]
+    pub(super) heard: Option<Vec<AppAction>>,
 }
 
 /// Editor state read from the tab widgets (not valid while a tab widget is mounted in the slot).
@@ -363,6 +366,11 @@ impl HexApp {
             {
                 action = AppAction::RunCommand("hidl.toggle_heatmap".to_owned());
             }
+            #[cfg(test)]
+            if let Some(heard) = &mut self.shell_state.heard {
+                heard.push(action);
+                return;
+            }
             self.queue.push(action);
         }
     }
@@ -408,6 +416,10 @@ impl HexApp {
             has_active_document: !self.editor.is_empty(),
             is_debugging: self.tools.debug.is_debugging(),
             game_running: self.engine_has_child(),
+            engine_active: self.engine_active(),
+            notebook_active: self.notebooks_is_active(),
+            ai_editing: self.ai_edit_busy(),
+            macro_ready: self.dawn_macro_can_replay(),
             now_seconds: self.started_at.elapsed().as_secs_f64(),
         }
     }

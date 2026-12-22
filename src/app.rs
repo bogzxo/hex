@@ -2091,9 +2091,6 @@ impl HexApp {
                 self.subwindows_open_settings();
             }
             AppAction::ShowSidebarView(view) => {
-                if view == SidebarView::Explorer && self.dawn_take_replay_chord() {
-                    return;
-                }
                 // A rail view always replaces the outline and a mode that hid the panels.
                 if self.outline_state.shown {
                     self.outline_state.shown = false;
@@ -2292,7 +2289,10 @@ impl HexApp {
                 if let Some(found) = self.commands.iter().find(|c| c.id == cmd).cloned() {
                     if matches!(&found.action, AppAction::RunCommand(inner) if inner == &cmd) {
                         if !self.run_host_command(&cmd) {
-                            self.set_status(format!("Executed command {cmd}"), false);
+                            self.set_status(
+                                format!("{} has nothing to work on here.", found.label),
+                                false,
+                            );
                         }
                     } else {
                         self.dispatch(found.action);
@@ -2406,11 +2406,38 @@ impl HexApp {
                 self.terminal_choose_shell();
                 return true;
             }
-            "view.show_all_tools" => self.guidance_toggle_show_all(),
-            "hex.lightness" => self.guidance_open_card(),
-            "errors.fix_it" => self.guidance_fix_at_caret(),
-            "errors.toggle_explanations" => self.guidance_toggle_explain(false),
-            "errors.toggle_raw_first" => self.guidance_toggle_explain(true),
+            "view.show_all_tools" => {
+                self.guidance_toggle_show_all();
+                return true;
+            }
+            "hex.lightness" => {
+                self.guidance_open_card();
+                return true;
+            }
+            "errors.fix_it" => {
+                self.guidance_fix_at_caret();
+                return true;
+            }
+            "errors.toggle_explanations" => {
+                self.guidance_toggle_explain(false);
+                return true;
+            }
+            "errors.toggle_raw_first" => {
+                self.guidance_toggle_explain(true);
+                return true;
+            }
+            "view.toggle_tab_moves_focus" => {
+                let leaves = self.with_editor(|ed| ed.toggle_tab_moves_focus());
+                self.set_status(
+                    if leaves {
+                        "Tab goes to the next control"
+                    } else {
+                        "Tab indents the text"
+                    },
+                    false,
+                );
+                return true;
+            }
             "vcs.toggle_blame" => {
                 self.vcs_toggle_blame();
                 return true;
@@ -3594,6 +3621,26 @@ fn host_commands() -> Vec<CommandDescriptor> {
             shortcut: "Ctrl+K Ctrl+T",
             action: AppAction::RunCommand("preferences.color_theme".to_owned()),
         },
+        CommandDescriptor {
+            id: "view.toggle_tab_moves_focus",
+            label: "View: Tab Key Moves Focus",
+            category: "View",
+            shortcut: "Ctrl+M",
+            action: AppAction::RunCommand("view.toggle_tab_moves_focus".to_owned()),
+        },
+        CommandDescriptor {
+            id: "file.copy_path",
+            label: "File: Copy Path",
+            category: "File",
+            shortcut: "Shift+Alt+C",
+            action: AppAction::RunCommand("file.copy_path".to_owned()),
+        },
+        make(
+            "file.copy_relative_path",
+            "File: Copy Relative Path",
+            "File",
+        ),
+        make("file.reveal", "File: Show in Folder", "File"),
         make(
             "preferences.look",
             "Preferences: Look / Material...",

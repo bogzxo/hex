@@ -1552,7 +1552,7 @@ impl TestExplorerPanel {
                 let handled = if self.filter_focus {
                     self.filter_key(*key)
                 } else {
-                    self.tree_key(*key, event.modifiers.control)
+                    self.tree_key(*key, event.modifiers.primary())
                 };
                 if handled {
                     ctx.consume();

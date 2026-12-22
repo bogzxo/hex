@@ -29,7 +29,7 @@ use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
 use horizon::ui::editor::CodeEditor;
 use horizon::ui::{Ui, WidgetId};
-use horizon_input::{InputState, Key, MouseButton};
+use horizon_input::{InputState, MouseButton};
 use horizon_text::TextPosition;
 use horizon_tooling::{Answer, RequestId};
 use web_time::Instant;
@@ -38,7 +38,7 @@ use super::windows::SHEET_Z;
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::dock::DockWorkbenchHost;
 use crate::editor::{
-    ChangeStep, DiffViewAction, ExternalChangeKind, SPLIT_GAP, SaveOutcome, SideBySideDiff,
+    ChangeStep, DiffViewAction, Editor, ExternalChangeKind, SPLIT_GAP, SaveOutcome, SideBySideDiff,
     SplitDrag, SplitHandle, TabId,
 };
 use crate::tools::lsp::{LspCompleted, LspRequestKind};
@@ -592,7 +592,7 @@ impl super::HexApp {
     /// handles the document shortcuts.
     pub(super) fn documents_tick(&mut self, input: &InputState) {
         self.documents_mount();
-        self.documents_poll_shortcuts(input);
+        self.documents_poll_side_buttons(input);
         self.documents_apply_divider();
         self.documents_follow_split_focus();
         self.documents_poll_diff_actions();
@@ -612,34 +612,14 @@ impl super::HexApp {
             || self.extensions_overlay_active()
     }
 
-    fn documents_poll_shortcuts(&mut self, input: &InputState) {
+    fn documents_poll_side_buttons(&mut self, input: &InputState) {
         if self.documents_input_is_taken() {
             return;
         }
-        // The find bar's own text field uses Alt+Left/Right and Ctrl+\ for editing; only the mouse
-        // buttons stay with the documents while it is open.
-        let typing_in_find = self.find_bar.is_open();
-        let ctrl = input.down(Key::ControlLeft)
-            || input.down(Key::ControlRight)
-            || input.down(Key::SuperLeft)
-            || input.down(Key::SuperRight);
-        let shift = input.down(Key::ShiftLeft) || input.down(Key::ShiftRight);
-        let alt = input.down(Key::AltLeft) || input.down(Key::AltRight);
-
-        let back = (!typing_in_find && alt && !ctrl && !shift && input.pressed(Key::Left))
-            || input.button(MouseButton::Button4).pressed;
-        let forward = (!typing_in_find && alt && !ctrl && !shift && input.pressed(Key::Right))
-            || input.button(MouseButton::Button5).pressed;
-        if back {
+        if input.button(MouseButton::Button4).pressed {
             self.documents_navigate(true);
-        } else if forward {
+        } else if input.button(MouseButton::Button5).pressed {
             self.documents_navigate(false);
-        } else if typing_in_find {
-            // Nothing else here while the find bar has the keys.
-        } else if ctrl && !alt && !shift && input.pressed(Key::BackSlash) {
-            self.documents_toggle_split();
-        } else if ctrl && shift && !alt && input.pressed(Key::T) {
-            self.documents_reopen_closed();
         }
     }
 
@@ -1017,7 +997,7 @@ impl super::HexApp {
                 "edit.carets_at_line_ends",
                 "Edit: Add Carets at Line Ends",
                 "Edit",
-                "Shift+Alt+I",
+                "",
             ),
             command(
                 "edit.collapse_carets",
@@ -1038,9 +1018,27 @@ impl super::HexApp {
                 "Edit",
                 "",
             ),
-            command("edit.fold", "Edit: Fold", "Edit", ""),
-            command("edit.unfold", "Edit: Unfold", "Edit", ""),
-            command("edit.unfold_all", "Edit: Unfold All", "Edit", ""),
+            command("edit.fold", "Edit: Fold", "Edit", "Ctrl+Shift+["),
+            command("edit.unfold", "Edit: Unfold", "Edit", "Ctrl+Shift+]"),
+            command("edit.fold_all", "Edit: Fold All", "Edit", "Ctrl+K Ctrl+0"),
+            command(
+                "edit.unfold_all",
+                "Edit: Unfold All",
+                "Edit",
+                "Ctrl+K Ctrl+J",
+            ),
+            command(
+                "edit.toggle_all_folds",
+                "Edit: Fold or Unfold All",
+                "Edit",
+                "",
+            ),
+            command(
+                "edit.go_to_bracket",
+                "Go: Matching Bracket",
+                "Go",
+                "Ctrl+Shift+\\",
+            ),
         ]
     }
 
@@ -1269,6 +1267,8 @@ impl super::HexApp {
     /// The editor user commands (`edit.*` ids); `false` for a name that is not one.
     fn documents_edit_command(&mut self, name: &str) -> bool {
         let known = self.with_editor(|ed| {
+            let caret = |ed: &mut Editor| Some(ed.active_widget_mut()?.document().caret());
+            let before = caret(ed);
             match name {
                 "duplicate_line" => ed.duplicate_line(),
                 "move_line_up" => ed.move_lines_up(),
@@ -1305,7 +1305,17 @@ impl super::HexApp {
                     ed.unfold_at_caret();
                 }
                 "unfold_all" => ed.unfold_all(),
+                "fold_all" => ed.fold_all(),
+                "toggle_all_folds" => ed.toggle_all_folds(),
+                "go_to_bracket" => ed.go_to_bracket(),
                 _ => return false,
+            }
+            // The view follows the caret, but stays where it is when everything was selected.
+            if !name.starts_with("select_all")
+                && caret(ed) != before
+                && let Some(widget) = ed.active_widget_mut()
+            {
+                widget.reveal_caret();
             }
             true
         });

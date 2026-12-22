@@ -87,7 +87,7 @@ impl HexApp {
     /// A copy or cut in the editor this frame (`Ctrl+C`, `Ctrl+X`, `Ctrl+Insert`, `Shift+Delete`)
     /// puts the selection in the history. Read before the editor handles the key, as a cut removes it.
     pub(super) fn dawn_clips_capture(&mut self, input: &InputState) {
-        let ctrl = input.down(Key::ControlLeft) || input.down(Key::ControlRight);
+        let ctrl = input.modifiers.primary();
         let shift = input.down(Key::ShiftLeft) || input.down(Key::ShiftRight);
         let alt = input.down(Key::AltLeft) || input.down(Key::AltRight);
         let copy = (ctrl && !shift && !alt && (input.pressed(Key::C) || input.pressed(Key::X) || input.pressed(Key::Insert)))

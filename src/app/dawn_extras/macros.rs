@@ -157,7 +157,7 @@ impl HexApp {
     }
 
     /// Whether Replay Last Macro has a macro to replay.
-    pub(super) fn dawn_macro_can_replay(&self) -> bool {
+    pub(in crate::app) fn dawn_macro_can_replay(&self) -> bool {
         self.dawn_state.macros.recording.is_none() && !self.dawn_state.macros.saved.is_empty()
     }
 
@@ -166,7 +166,7 @@ impl HexApp {
         if self.dawn_state.macros.recording.is_none() || self.dawn_picker_open() || self.palette.is_some() {
             return;
         }
-        let ctrl = input.down(Key::ControlLeft) || input.down(Key::ControlRight);
+        let ctrl = input.modifiers.primary();
         let shift = input.down(Key::ShiftLeft) || input.down(Key::ShiftRight);
         let alt = input.down(Key::AltLeft) || input.down(Key::AltRight);
         if alt {
