@@ -1591,6 +1591,38 @@ impl super::HexApp {
     }
 }
 
+/// Whether `point` is on the card, on the word it is about, or between the two, each with
+/// [`HOVER_REACH`] around it.
+fn on_the_way(point: Vec2, word: Rect, card: Rect) -> bool {
+    let (upper, lower) = if word.y <= card.y {
+        (word, card)
+    } else {
+        (card, word)
+    };
+    if point.y < upper.y - HOVER_REACH || point.y > lower.bottom() + HOVER_REACH {
+        return false;
+    }
+    // Between the two the sides run straight from the one to the other.
+    let gap = lower.y - upper.bottom();
+    let t = if gap > 0.0 {
+        ((point.y - upper.bottom()) / gap).clamp(0.0, 1.0)
+    } else if point.y < lower.y {
+        0.0
+    } else {
+        1.0
+    };
+    let (mut left, mut right) = (
+        upper.x + (lower.x - upper.x) * t,
+        upper.right() + (lower.right() - upper.right()) * t,
+    );
+    // Where the two share a row, both are there.
+    if gap <= 0.0 && point.y >= lower.y && point.y <= upper.bottom() {
+        left = upper.x.min(lower.x);
+        right = upper.right().max(lower.right());
+    }
+    point.x >= left - HOVER_REACH && point.x <= right + HOVER_REACH
+}
+
 /// Lists the server's items as the editor's list, with the ranges and the edits that come with them.
 /// Done in one go so the list is the one for this document version and caret.
 fn feed_completions(
@@ -1671,15 +1703,11 @@ impl super::HexApp {
             let still_over = !moved
                 || self
                     .with_mounted_editor(|ed| {
-                        // The pointer may also be on its way to the card's button.
+                        // The pointer may also be on its way to the card's button, which can be
+                        // far off when an open room holds the card away from the word.
                         let on_card = ed.services().hover_card().is_some_and(|card| {
-                            Rect::new(
-                                card.x - HOVER_REACH,
-                                card.y - HOVER_REACH,
-                                card.width + 2.0 * HOVER_REACH,
-                                card.height + 2.0 * HOVER_REACH,
-                            )
-                            .contains(mouse)
+                            ed.word_bounds(range)
+                                .is_some_and(|word| on_the_way(mouse, word, card))
                         });
                         on_card
                             || ed
@@ -2478,4 +2506,125 @@ fn printable(text: &str) -> String {
         lines.pop();
     }
     lines.join("\n")
+}
+
+#[cfg(test)]
+mod hover_walk_tests {
+    use horizon::GameEngine;
+    use horizon_core::{Rect, Vec2};
+    use horizon_input::{InputEvent, MouseButton, Phase, Pointer};
+
+    use crate::HexApp;
+    use crate::app::args::LaunchOptions;
+
+    struct Window(GameEngine);
+
+    impl Window {
+        fn app(&mut self) -> &mut HexApp {
+            self.0.top_scene_mut::<HexApp>().expect("the app")
+        }
+
+        fn frame(&mut self) {
+            self.0.tick(0.016);
+        }
+
+        fn move_to(&mut self, point: Vec2) {
+            self.0.push_input(InputEvent::Pointer(Pointer::mouse(
+                Phase::Move,
+                point,
+                MouseButton::Left,
+            )));
+            self.frame();
+            self.frame();
+        }
+
+        fn card(&mut self) -> Option<Rect> {
+            self.app()
+                .with_mounted_editor(|ed| ed.services().hover_card())
+                .flatten()
+        }
+    }
+
+    #[test]
+    fn the_card_stays_while_the_pointer_crosses_a_room_to_reach_it() {
+        let folder = std::env::temp_dir().join(format!("hex-hover-walk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a temporary folder");
+        let front = folder.join("front.txt");
+        let other = folder.join("other.txt");
+        std::fs::write(&front, "a_rather_long_word here\n".repeat(30)).expect("front written");
+        std::fs::write(&other, "alpha\nbeta\ngamma\ndelta\nepsilon\n").expect("other written");
+
+        let mut app = HexApp::new(LaunchOptions::default());
+        app.test_data_dir = Some(folder.join("data"));
+        let mut window = Window(GameEngine::new(Default::default()));
+        window.0.set_scene(app);
+        window.frame();
+        window.app().open_file_at(front, None, None);
+        window.frame();
+        window.frame();
+        let app = window.app();
+        app.rooms_await_peek();
+        assert!(app.rooms_take_definition(&other, 0));
+        window.frame();
+        window.frame();
+
+        // The word of the first line, which has no room for a card above it.
+        let word = window
+            .app()
+            .with_mounted_editor(|ed| {
+                let range = ed.word_range_at(horizon_text::TextPosition::new(0, 3))?;
+                (0..2000)
+                    .step_by(2)
+                    .flat_map(|y| {
+                        (0..1600)
+                            .step_by(8)
+                            .map(move |x| Vec2::new(x as f32, y as f32))
+                    })
+                    .find(|&point| {
+                        ed.text_position_over(point)
+                            .and_then(|pos| ed.word_range_at(pos))
+                            == Some(range)
+                    })
+            })
+            .flatten()
+            .expect("the word on screen")
+            + Vec2::new(16.0, 4.0);
+        window.move_to(word);
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        window.frame();
+        // There is no server here to say what the word is.
+        window
+            .app()
+            .intelligence_state
+            .dwell
+            .target
+            .as_mut()
+            .expect("the dwell")
+            .declaration = "fn value()".to_owned();
+        for _ in 0..4 {
+            window.move_to(word + Vec2::new(4.0, 0.0));
+        }
+        let card = window.card().expect("the card");
+        assert!(
+            card.y > word.y + 40.0,
+            "the room is between {word:?} and {card:?}"
+        );
+
+        // Straight to where its button is, at its foot.
+        let goal = Vec2::new(card.x + 30.0, card.y + card.height - 18.0);
+        for step in 1..=20 {
+            let at = word.lerp(goal, step as f32 / 20.0);
+            window.move_to(at);
+            assert!(
+                window.card().is_some(),
+                "gone at {at:?}, on the way to {card:?}"
+            );
+        }
+
+        // Away from both, it goes.
+        window.move_to(Vec2::new(card.x + card.width + 200.0, word.y));
+        assert!(window.card().is_none());
+        let _ = std::fs::remove_dir_all(folder);
+    }
 }
