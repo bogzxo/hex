@@ -87,6 +87,8 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    // The two spellings of one path are Windows' own, and elsewhere they are two files.
+    #[cfg(windows)]
     #[test]
     fn apply_bridge_diagnostics_matches_windows_extended_and_slash_paths() {
         let mut editor = CodeEditor::new("");
