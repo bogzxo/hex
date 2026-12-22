@@ -1031,6 +1031,7 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
         | "lsp.format_document"
         | "lsp.trigger_completion"
         | "lsp.go_to_definition"
+        | "lsp.code_actions"
         | "lsp.find_references"
         | "hidl.fix_all_performance"
         | "go.next_tab"
@@ -1170,6 +1171,7 @@ fn canonical_command_id(command_id: &str) -> &str {
         "code_server.format_document" => "lsp.format_document",
         "code_server.trigger_completion" => "lsp.trigger_completion",
         "code_server.go_to_definition" => "lsp.go_to_definition",
+        "code_server.quick_fix" => "lsp.code_actions",
         "code_server.find_references" => "lsp.find_references",
         "find_menu.go_to_file" => "view.quick_open",
         "menus.command_palette" => "view.command_palette",
@@ -1215,6 +1217,8 @@ fn command_id_aliases(command_id: &str) -> &'static [&'static str] {
         "lsp.trigger_completion" => &["code_server.trigger_completion"],
         "code_server.trigger_completion" => &["lsp.trigger_completion"],
         "lsp.go_to_definition" => &["code_server.go_to_definition"],
+        "lsp.code_actions" => &["code_server.quick_fix"],
+        "code_server.quick_fix" => &["lsp.code_actions"],
         "code_server.go_to_definition" => &["lsp.go_to_definition"],
         "lsp.find_references" => &["code_server.find_references"],
         "code_server.find_references" => &["lsp.find_references"],
@@ -1282,6 +1286,7 @@ fn is_conditional_command(command_id: &str) -> bool {
             | "lsp.format_document"
             | "lsp.trigger_completion"
             | "lsp.go_to_definition"
+            | "lsp.code_actions"
             | "lsp.find_references"
             | "go.next_tab"
             | "go.prev_tab"
