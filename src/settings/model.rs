@@ -1029,7 +1029,7 @@ impl Default for HexSettings {
             middle_scroll_speed: 1.0,
             canvas_handles: true,
 
-            reopen_last: false,
+            reopen_last: true,
             whats_changed_on_update: true,
             persistent_process: false,
             persistent_at_login: false,

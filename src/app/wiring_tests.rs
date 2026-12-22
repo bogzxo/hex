@@ -190,3 +190,66 @@ fn the_panels_tabs_are_quiet_until_the_panel_has_the_keyboard() {
     );
     assert!(!quiet(&mut app));
 }
+
+#[test]
+fn a_plain_restart_reopens_the_last_folder_and_its_tabs() {
+    let folder = Folder::new("restart");
+    let data = folder.path().join("data");
+    let project = folder.path().join("project");
+    let other = folder.path().join("other");
+    fs::create_dir_all(&project).expect("a folder to open");
+    fs::create_dir_all(&other).expect("another folder");
+    let first = project.join("first.txt");
+    let second = project.join("second.txt");
+    fs::write(&first, "one\n").expect("a file");
+    fs::write(&second, "two\n").expect("a second file");
+
+    let run = |options: LaunchOptions| {
+        let mut app = HexApp::new(options);
+        app.test_data_dir = Some(data.clone());
+        app.build_ui();
+        app
+    };
+    let tabs = |app: &HexApp| {
+        app.editor
+            .tabs()
+            .iter()
+            .filter_map(|tab| tab.path().map(Path::to_path_buf))
+            .collect::<Vec<_>>()
+    };
+
+    let mut app = run(LaunchOptions::default());
+    app.open_folder(project.clone());
+    app.open_file_at(first.clone(), None, None);
+    app.open_file_at(second.clone(), None, None);
+    app.open_file_at(first.clone(), None, None);
+    drop(app.session_shutdown());
+
+    let mut again = run(LaunchOptions::default());
+    assert_eq!(again.workspace_folders(), vec![project.clone()]);
+    assert_eq!(tabs(&again), vec![first.clone(), second.clone()]);
+    assert_eq!(
+        again.editor.active_tab().and_then(|tab| tab.path()),
+        Some(first.as_path())
+    );
+    assert!(again.sidebar_visible);
+    drop(again.session_shutdown());
+
+    // Another folder on the command line leaves the last folder's tabs behind.
+    let elsewhere = run(LaunchOptions {
+        folder: Some(other.clone()),
+        ..LaunchOptions::default()
+    });
+    assert_eq!(elsewhere.workspace_folders(), vec![other]);
+    assert!(tabs(&elsewhere).is_empty());
+
+    // The setting turns it off.
+    let mut off = run(LaunchOptions::default());
+    off.settings.borrow_mut().reopen_last = false;
+    off.open_folder(project);
+    off.open_file_at(first, None, None);
+    drop(off.session_shutdown());
+    let after = run(LaunchOptions::default());
+    assert!(tabs(&after).is_empty());
+    assert!(after.workspace_folders().is_empty());
+}

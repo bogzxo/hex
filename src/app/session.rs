@@ -570,6 +570,8 @@ impl super::HexApp {
     /// Attaches the restored workspace folder into Explorer, VCS, Tools, and Terminal
     /// (called from `session_startup`, avoiding duplicate workspace settings loads).
     fn apply_restored_workspace(&mut self, folder: PathBuf) {
+        // The panels of the side bar are built when first shown, and at startup none may be.
+        self.ensure_sidebar_page_mounted(SidebarView::Explorer);
         let exp_id = self.explorer_panel;
         let open_res = self.with_sidebar_ui(|pane_ui| {
             let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;

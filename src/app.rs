@@ -170,6 +170,9 @@ pub struct HexApp {
 
     // Host-side state owned by the per-feature app submodules (all cheap, inert defaults)
     session_state: session::SessionState,
+    /// The profile a test hands to `build_ui`, so its startup runs in the order a launch does.
+    #[cfg(test)]
+    test_data_dir: Option<PathBuf>,
     extensions_state: extensions::ExtensionsState,
     vcs_state: vcs::VcsState,
     tools_state: tools::ToolsState,
@@ -356,6 +359,8 @@ impl HexApp {
             extensions: Extensions::default(),
 
             session_state: session::SessionState::default(),
+            #[cfg(test)]
+            test_data_dir: None,
             extensions_state: extensions::ExtensionsState::default(),
             vcs_state: vcs::VcsState::default(),
             tools_state: tools::ToolsState::default(),
@@ -1279,7 +1284,10 @@ impl HexApp {
 
         // Restore the previous session (separate Rust data dir, never C# Hex's folder) and apply
         // CLI folder/files/scale on top of it; without a data dir only the CLI is applied.
-        self.session_startup(session::rust_hex_data_dir(), None, None);
+        let data_dir = session::rust_hex_data_dir();
+        #[cfg(test)]
+        let data_dir = self.test_data_dir.clone().or(data_dir);
+        self.session_startup(data_dir, None, None);
         self.modules
             .sync_from_settings(|id| self.settings.borrow().module_enabled(id));
         for id in crate::modules::ModuleId::ALL {

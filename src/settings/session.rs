@@ -1515,11 +1515,22 @@ impl SessionController {
                 }
             }
 
+            // Another folder on the command line starts with its own tabs, not with the last one's.
+            let elsewhere = matches!(
+                (cli_folder, session.last_workspace.as_deref()),
+                (Some(asked), Some(last)) if !same_path(asked, last)
+            );
+            let documents: &[OpenDocumentRef] = if elsewhere {
+                &[]
+            } else {
+                &session.open_documents
+            };
+
             // Restore open documents in exact persisted order with pin, caret, scroll, language.
             let mut active_target_index: Option<usize> = None;
             // Tab id of each restored entry by its place in the saved list, for the split.
-            let mut restored_tabs: Vec<Option<TabId>> = vec![None; session.open_documents.len()];
-            for (saved_idx, doc) in session.open_documents.iter().enumerate() {
+            let mut restored_tabs: Vec<Option<TabId>> = vec![None; documents.len()];
+            for (saved_idx, doc) in documents.iter().enumerate() {
                 if !storage.exists(&doc.path) {
                     report.skipped_documents.push(doc.path.clone());
                     continue;
@@ -1536,7 +1547,10 @@ impl SessionController {
                 match editor.open(&doc.path) {
                     Ok(tab_id) => {
                         if let Some((tab_pos, _)) = editor.tab_by_id(tab_id) {
-                            let _ = editor.pin_tab(tab_pos, doc.pinned);
+                            // Only pinned tabs: unpinning a tab also moves it, to the front.
+                            if doc.pinned {
+                                let _ = editor.pin_tab(tab_pos, true);
+                            }
                             if let Some(lang) = &doc.language_override {
                                 let _ = editor.set_active_language_id(Some(lang));
                             }
