@@ -136,7 +136,6 @@ impl super::HexApp {
         self.tools_apply_fix_on_save(path, text.clone());
         // Clear any dimmed last-run heatmap once the file is edited/saved.
         self.tools_state.extras.heatmap.clear_if_path(path);
-        self.tools_state.extras.game_heat.forget(path);
         self.tools_state.last_gutter_path = None;
         self.diagnostics_dirty = true;
         self.tools.on_document_saved(path, text);
@@ -176,6 +175,10 @@ impl super::HexApp {
 
     /// Schedules debounced LSP document sync (300ms) for an edited buffer.
     pub(super) fn tools_on_document_edited(&mut self, path: &Path, lines: Vec<String>) {
+        // A running game's counts stay with their lines.
+        if self.tools_state.extras.game_heat.follow(path, &lines) {
+            self.tools_state.extras.heatmap.dirty = true;
+        }
         let now_ms = self.now_ms();
         self.tools.on_document_edited(path, lines, now_ms);
     }

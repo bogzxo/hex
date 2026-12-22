@@ -18,6 +18,7 @@ use crate::bridge::AppAction;
 use crate::testing::FileTestMark;
 use crate::tools::debug::{FunctionCost, debug_source_identity, function_costs, same_debug_source};
 use crate::tools::debug_ui::{CausalAction, CausalLayer, TestDot, ValueZone};
+use crate::vcs::line_diff;
 
 /// How far above the paused line a variable is looked for.
 const MOST_LINES_ABOVE: usize = 400;
@@ -123,7 +124,61 @@ impl LiveValues {
 /// The line heat a running game reported, by [`debug_source_identity`] of the script.
 #[derive(Debug, Default)]
 pub(in crate::app) struct GameHeat {
-    files: HashMap<PathBuf, Vec<LineHeat>>,
+    files: HashMap<PathBuf, ScriptHeat>,
+}
+
+/// One script's counts, kept on their lines while the buffer is edited.
+#[derive(Debug, Default)]
+struct ScriptHeat {
+    /// The script as the game has it, which is what its line numbers count.
+    ran: Vec<String>,
+    /// Where each line of `ran` is in the buffer now, `None` for one that was changed or taken
+    /// out. Empty while the buffer matches `ran`.
+    moved: Vec<Option<usize>>,
+    /// As the game reported them.
+    rows: Vec<LineHeat>,
+    /// `rows` on the buffer's lines.
+    shown: Vec<LineHeat>,
+}
+
+impl ScriptHeat {
+    fn place(&mut self) {
+        let moved = &self.moved;
+        self.shown.clear();
+        self.shown.extend(self.rows.iter().filter_map(|row| {
+            if moved.is_empty() {
+                return Some(*row);
+            }
+            let line = moved.get(row.line).copied().flatten()?;
+            Some(LineHeat { line, ..*row })
+        }));
+    }
+
+    fn follow(&mut self, buffer: &[String]) {
+        self.moved = moved_lines(&self.ran, buffer);
+        self.place();
+    }
+}
+
+/// Where each line of `from` is in `to`. Empty when the two are the same.
+fn moved_lines(from: &[String], to: &[String]) -> Vec<Option<usize>> {
+    if from == to {
+        return Vec::new();
+    }
+    let hunks = line_diff::diff(&line_diff::as_strs(from), &line_diff::as_strs(to));
+    let mut hunks = hunks.iter().peekable();
+    let mut moved = Vec::with_capacity(from.len());
+    let mut new = 0;
+    while moved.len() < from.len() {
+        if let Some(hunk) = hunks.next_if(|hunk| hunk.old_start == moved.len()) {
+            moved.extend(std::iter::repeat_n(None, hunk.old_count));
+            new = hunk.new_start + hunk.new_count;
+        } else {
+            moved.push(Some(new));
+            new += 1;
+        }
+    }
+    moved
 }
 
 impl GameHeat {
@@ -131,12 +186,34 @@ impl GameHeat {
         if self.files.is_empty() {
             return None;
         }
-        self.files.get(&debug_source_identity(path))
+        self.files
+            .get(&debug_source_identity(path))
+            .map(|script| &script.shown)
     }
 
-    pub(super) fn forget(&mut self, path: &Path) {
-        if !self.files.is_empty() {
-            self.files.remove(&debug_source_identity(path));
+    /// The buffer of `path` changed. Returns whether it has counts to move.
+    pub(super) fn follow(&mut self, path: &Path, buffer: &[String]) -> bool {
+        if self.files.is_empty() {
+            return false;
+        }
+        match self.files.get_mut(&debug_source_identity(path)) {
+            Some(script) => {
+                script.follow(buffer);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The game now has `text` for `path`, so what it reports next counts those lines.
+    pub(in crate::app) fn reloaded(&mut self, path: &Path, text: &str) {
+        if self.files.is_empty() {
+            return;
+        }
+        if let Some(script) = self.files.get_mut(&debug_source_identity(path)) {
+            script.rows.clone_from(&script.shown);
+            script.ran = line_diff::lines(text);
+            script.moved.clear();
         }
     }
 }
@@ -688,11 +765,52 @@ impl super::super::HexApp {
                 (debug_source_identity(&path), heat)
             })
             .collect();
-        let extras = &mut self.tools_state.extras;
-        if extras.game_heat.files != files {
-            extras.game_heat.files = files;
-            extras.heatmap.dirty = true;
+        // Nothing at all is a new run, so the texts of the one before go too.
+        if files.is_empty() {
+            let game = &mut self.tools_state.extras.game_heat;
+            if !game.files.is_empty() {
+                game.files.clear();
+                self.tools_state.extras.heatmap.dirty = true;
+            }
+            return;
         }
+        for path in files.keys() {
+            if !self.tools_state.extras.game_heat.files.contains_key(path) {
+                let script = self.tools_script_as_run(path);
+                self.tools_state
+                    .extras
+                    .game_heat
+                    .files
+                    .insert(path.clone(), script);
+            }
+        }
+        let extras = &mut self.tools_state.extras;
+        for (path, script) in &mut extras.game_heat.files {
+            let rows = files.get(path).map_or(&[][..], Vec::as_slice);
+            if script.rows != rows {
+                script.rows.clear();
+                script.rows.extend_from_slice(rows);
+                script.place();
+                extras.heatmap.dirty = true;
+            }
+        }
+    }
+
+    /// The text the game took `path` from: the file as saved. An open buffer with edits of its own
+    /// is followed from there.
+    fn tools_script_as_run(&mut self, path: &Path) -> ScriptHeat {
+        let mut script = ScriptHeat {
+            ran: std::fs::read_to_string(path)
+                .map(|text| line_diff::lines(&text))
+                .unwrap_or_default(),
+            ..ScriptHeat::default()
+        };
+        if let Some((open, buffer)) = self.documents_edit_snapshot()
+            && debug_source_identity(&open) == path
+        {
+            script.follow(&buffer);
+        }
+        script
     }
 
     /// `F7`: shows or hides the execution heat of the lines.
@@ -818,6 +936,63 @@ mod tests {
             })
             .flatten();
         assert_eq!(shown, Some((false, true)));
+        std::fs::remove_file(folder.join("note.hor")).expect("own file");
+    }
+
+    #[test]
+    fn game_counts_move_with_their_lines_and_leave_changed_ones() {
+        let lines = |code: &str| code.lines().map(str::to_owned).collect::<Vec<_>>();
+        let mut script = ScriptHeat {
+            ran: lines("one\ntwo\nthree\nfour"),
+            ..ScriptHeat::default()
+        };
+        script.rows = vec![
+            LineHeat::new(0, 1, 0),
+            LineHeat::new(1, 2, 0),
+            LineHeat::new(3, 4, 0),
+        ];
+        let at = |script: &ScriptHeat| {
+            script
+                .shown
+                .iter()
+                .map(|row| (row.line, row.count))
+                .collect::<Vec<_>>()
+        };
+        script.place();
+        assert_eq!(at(&script), [(0, 1), (1, 2), (3, 4)]);
+
+        script.follow(&lines("added\none\ntwo, changed\nthree\nfour"));
+        assert_eq!(at(&script), [(1, 1), (4, 4)]);
+
+        script.follow(&lines("one\nfour"));
+        assert_eq!(at(&script), [(0, 1), (1, 4)]);
+
+        // Undone, every count is back where it was.
+        script.follow(&lines("one\ntwo\nthree\nfour"));
+        assert_eq!(at(&script), [(0, 1), (1, 2), (3, 4)]);
+    }
+
+    #[test]
+    fn a_running_games_counts_survive_an_edit_and_a_save() {
+        let folder = std::env::temp_dir().join(format!("hex-heat-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("note.hor");
+        std::fs::write(&file, "var a = 0;\nvar b = 0;\n").expect("a script");
+        let mut app = crate::app::HexApp::new(crate::app::LaunchOptions::default());
+        app.session_startup(Some(folder.join("data")), None, None);
+        app.build_ui();
+        app.open_file_at(file.clone(), None, None);
+        let rows = vec![(file.to_string_lossy().into_owned(), LineHeat::new(1, 7, 0))];
+        app.tools_take_game_heat(rows.clone());
+
+        app.with_editor(|editor| editor.insert_text("// top\n"));
+        let (path, lines) = app.documents_edit_snapshot().expect("the script");
+        app.tools_on_document_edited(&path, lines);
+        app.tools_on_document_saved(&path, None);
+        // The game still runs the old text and says the same again.
+        app.tools_take_game_heat(rows);
+        let shown = app.tools_state.extras.game_heat.of(&file).expect("kept");
+        assert_eq!((shown[0].line, shown[0].count), (2, 7));
         std::fs::remove_file(folder.join("note.hor")).expect("own file");
     }
 

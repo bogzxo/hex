@@ -163,6 +163,7 @@ impl HexApp {
         let Some(name) = self.engine_script_name(path) else {
             return;
         };
+        let path = path.to_path_buf();
         let Some(text) = self
             .read_center_ui(|ui| {
                 ui.get::<CodeEditor>(slot)
@@ -173,5 +174,6 @@ impl HexApp {
             return;
         };
         self.engine_reload_script(&name, &text, replay);
+        self.tools_state.extras.game_heat.reloaded(&path, &text);
     }
 }

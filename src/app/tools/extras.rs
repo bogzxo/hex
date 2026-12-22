@@ -244,7 +244,7 @@ pub(in crate::app) struct ExtrasState {
     /// When the test task that is running was started.
     test_task_started: Option<SystemTime>,
     /// The line heat of a game that runs in the Engine workspace.
-    pub(super) game_heat: super::overlays::GameHeat,
+    pub(in crate::app) game_heat: super::overlays::GameHeat,
     /// The code lenses of the last file asked, with the titles that were resolved for them.
     pub(in crate::app) lenses: Option<FileAnswer<horizon_tooling::CodeLens>>,
     /// The semantic spans of the last file asked (the server's encoding of columns).
