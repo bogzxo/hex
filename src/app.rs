@@ -1307,15 +1307,16 @@ impl HexApp {
         self.layout_dirty = true;
     }
 
-    /// Where the palette's recently used commands live: next to the session, in the Rust Hex
-    /// data folder (never C# Hex's).
-    fn palette_recents_path() -> Option<PathBuf> {
-        Some(session::rust_hex_data_dir()?.join("palette-recents.json"))
+    /// Where the palette's recently used commands live: beside the session this run started
+    /// with, so a run with a data folder of its own never writes into the user's.
+    fn palette_recents_path(&self) -> Option<PathBuf> {
+        let session = self.session_state.terminal_file.as_ref()?;
+        Some(session.with_file_name("palette-recents.json"))
     }
 
     /// Restores the palette's recently used commands saved by the last run.
     fn load_palette_recents(&mut self) {
-        let Some(path) = Self::palette_recents_path() else {
+        let Some(path) = self.palette_recents_path() else {
             return;
         };
         if let Ok(raw) = std::fs::read_to_string(path) {
@@ -1325,7 +1326,7 @@ impl HexApp {
 
     /// Saves the palette's recently used commands; a failed write only loses the ordering.
     fn save_palette_recents(&mut self) {
-        let Some(path) = Self::palette_recents_path() else {
+        let Some(path) = self.palette_recents_path() else {
             return;
         };
         let json = self.shell_palette_recents_json();

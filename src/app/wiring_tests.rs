@@ -119,4 +119,5 @@ fn a_dismissed_save_question_keeps_the_window_and_the_edits() {
     assert!(app.confirm_and_shutdown());
     let saved = fs::read_to_string(&file).expect("saved");
     assert!(saved.starts_with("new old"));
+    assert!(folder.path().join("data/palette-recents.json").is_file());
 }

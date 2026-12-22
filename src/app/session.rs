@@ -44,7 +44,7 @@ pub(super) struct SessionState {
     pub(super) initialized: bool,
     pub(super) shutting_down: bool,
     /// `sessions.hor` in the Rust data folder: the terminal's tabs and splits (never a PTY).
-    terminal_file: Option<PathBuf>,
+    pub(super) terminal_file: Option<PathBuf>,
     /// Text last written to (or read back from) `terminal_file`, so an unchanged session is not
     /// written again.
     terminal_written: Option<String>,
@@ -100,6 +100,11 @@ pub(super) fn rust_hex_data_dir() -> Option<PathBuf> {
             let data = root.join("data");
             return Some(if data.is_dir() { data } else { root });
         }
+    }
+    // Tests start the whole app, so without this they would write into the user's own folder.
+    if cfg!(test) {
+        let name = format!("hex-test-data-{}", std::process::id());
+        return Some(std::env::temp_dir().join(name));
     }
     if let Ok(exe) = std::env::current_exe()
         && let Some(dir) = exe.parent()
