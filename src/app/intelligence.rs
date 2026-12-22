@@ -644,12 +644,12 @@ impl super::HexApp {
             let value_text = value.value.replace(['\r', '\n'], " ");
             if declaration.is_empty() {
                 if let Some(ty) = value.type_name.as_deref() {
-                    format!("{word} = {value_text}\n{ty}")
+                    format!("```\n{word} = {value_text}\n{ty}\n```")
                 } else {
-                    format!("{word} = {value_text}")
+                    format!("```\n{word} = {value_text}\n```")
                 }
             } else {
-                format!("{word} = {value_text}\n\n{declaration}")
+                format!("```\n{word} = {value_text}\n```\n\n{declaration}")
             }
         } else {
             declaration.to_owned()
@@ -2458,9 +2458,6 @@ fn printable(text: &str) -> String {
     let mut lines: Vec<String> = Vec::new();
     let mut blank = true;
     for raw in text.lines() {
-        if raw.trim_start().starts_with("```") {
-            continue;
-        }
         let cleaned: String = raw
             .trim_end()
             .replace('\t', "    ")

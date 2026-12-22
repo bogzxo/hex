@@ -632,10 +632,11 @@ impl HexApp {
         let Some((item, explanation)) = self.guidance_hover_problem(path, line, start, end) else {
             return String::new();
         };
+        let (message, plain) = (prose(&item.message), prose(&explanation.plain));
         if self.guidance.prefs.raw_first {
-            format!("{}\n\n{}", item.message, explanation.plain)
+            format!("{message}\n\n{plain}")
         } else {
-            format!("{}\n\n{}", explanation.plain, item.message)
+            format!("{plain}\n\n{message}")
         }
     }
 
@@ -760,5 +761,37 @@ impl HexApp {
             self.set_status(message, false);
         }
         self.diagnostics_dirty = true;
+    }
+}
+
+/// `text` for the hover card, which reads Markdown: each line stays a line of its own, and the
+/// characters of a compiler's message are not taken for marks.
+fn prose(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut code = false;
+    for c in text.trim().chars() {
+        match c {
+            '`' => code = !code,
+            '\n' => {
+                out.push_str("\n\n");
+                continue;
+            }
+            '\r' => continue,
+            '\\' | '*' | '_' | '[' | '#' | '-' | '>' | '|' if !code => out.push('\\'),
+            _ => {}
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod prose_tests {
+    #[test]
+    fn a_compilers_message_keeps_its_stars_and_lines() {
+        assert_eq!(
+            super::prose("'char *' to 'int *'\nuse `my_cast`"),
+            "'char \\*' to 'int \\*'\n\nuse `my_cast`"
+        );
     }
 }
