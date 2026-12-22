@@ -1052,6 +1052,10 @@ fn belongs_to_a_mode(command_id: &str) -> bool {
 pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
     let canonical = canonical_command_id(command_id);
     // Keep Ctrl+Z / Ctrl+Y owned by the focused editor, find bar, or text input.
+    // Escape closes the suggestions or ends a snippet before it gives up the carets, and the text knows that order.
+    if canonical == "edit.collapse_carets" && ctx.editor_focused {
+        return false;
+    }
     if matches!(canonical, "edit.undo" | "edit.redo")
         && (ctx.editor_focused || ctx.find_bar_focused || ctx.text_focused)
     {
@@ -1082,6 +1086,12 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
         // The fields for text use these keys to move by words.
         "places.back" | "places.forward" | "editor.split" => {
             !ctx.find_bar_focused && !ctx.text_focused
+        }
+        // Someone who types into a box does not mean the text of the file.
+        id if id.starts_with("edit.") || id.starts_with("dawn.carets") => {
+            id == "edit.find_in_files"
+                || id == "edit.replace_in_files"
+                || (!ctx.find_bar_focused && !ctx.text_focused)
         }
         id if belongs_to_a_mode(id) => match id.split('.').next() {
             Some("engine") => ctx.engine_active,

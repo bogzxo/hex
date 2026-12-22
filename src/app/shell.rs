@@ -109,6 +109,7 @@ struct EditorProbe {
 struct FocusProbe {
     terminal: bool,
     editor: bool,
+    find: bool,
     settings: bool,
     text: bool,
     capturing_key: bool,
@@ -409,7 +410,7 @@ impl HexApp {
     /// Live focus and workbench state for the router (mirrors C# `DawnScene.Keys.cs`).
     fn shell_command_context(&mut self) -> CommandContext {
         let focus = self.shell_probe_focus();
-        let find_bar_focused = self.find_bar.is_focused();
+        let find_bar_focused = focus.find;
         let modal_open =
             focus.capturing_key || self.ui.focused().is_some_and(|id| self.ui.is_modal(id));
         CommandContext {
@@ -419,7 +420,7 @@ impl HexApp {
                 || self.shell_picker_open(),
             popup_open: self.shell_state.menus.is_open(&self.ui) || self.shell_tab_menu_open(),
             terminal_focused: focus.terminal,
-            editor_focused: focus.editor && !find_bar_focused,
+            editor_focused: focus.editor,
             find_bar_focused,
             settings_focused: focus.settings,
             designer_active: self.designer_active(),
@@ -484,6 +485,11 @@ impl HexApp {
                 {
                     probe.editor = slot_id.is_some() && center.focused() == slot_id;
                     probe.text = !probe.editor && center.wants_text_input();
+                    probe.find = probe.editor
+                        && slot_id
+                            .and_then(|id| center.get::<horizon_ui::editor::CodeEditor>(id))
+                            .is_some_and(horizon_ui::editor::CodeEditor::is_find_focused);
+                    probe.editor &= !probe.find;
                 }
             }
         }

@@ -9,6 +9,7 @@ use horizon_input::{InputEvent, Key, Modifiers};
 use horizon_text::TextPosition;
 use horizon_ui::Action;
 use horizon_ui::commands::{KeyChord, KeyStroke, MenuModel, parse_chord};
+use horizon_ui::editor_services::CompletionItem;
 use horizon_ui::menus::MenuBar;
 
 use crate::HexApp;
@@ -78,6 +79,7 @@ fn press(window: &mut Window, stroke: KeyStroke) {
 const TAKEN_ELSEWHERE: &[(&str, &str)] = &[
     ("edit.undo", "the text with the keyboard undoes itself"),
     ("edit.redo", "the text with the keyboard redoes itself"),
+    ("edit.collapse_carets", "the text closes its list first"),
     ("preview.toggle", "F7 is the preview only in Markdown"),
 ];
 
@@ -331,4 +333,91 @@ fn every_command_is_known_to_somebody() {
     drop(window);
     let _ = fs::remove_dir_all(&folder);
     assert!(nobody.is_empty(), "{nobody:?}");
+}
+
+#[test]
+fn keys_in_the_find_box_leave_the_text_alone() {
+    let (mut window, folder) = with_a_file("find");
+    begin_again(&mut window);
+    app(&mut window).dispatch(AppAction::FindInFile);
+    window.frame();
+    app(&mut window).shell_state.heard = Some(Vec::new());
+    let entries = app(&mut window).keybindings.borrow().entries().to_vec();
+    let edits = entries.iter().filter(|entry| {
+        let id = entry.command_id.as_str();
+        (id.starts_with("edit.") && !id.contains("find") && !id.contains("replace"))
+            || id.starts_with("dawn.carets")
+    });
+    let mut wrong = Vec::new();
+    for entry in edits {
+        let Some(chord) = parse_chord(&entry.shortcut) else {
+            continue;
+        };
+        if chord.first.key == Key::Escape {
+            continue;
+        }
+        press(&mut window, chord.first);
+        if let Some(second) = chord.second {
+            press(&mut window, second);
+        }
+        let app = app(&mut window);
+        let heard = std::mem::take(app.shell_state.heard.as_mut().expect("listening"));
+        if !heard.is_empty() {
+            wrong.push(format!("{} starts {heard:?}", entry.shortcut));
+        }
+        let text = app.with_mounted_editor(|code| code.document().text());
+        assert_eq!(text.as_deref(), Some(TEXT), "{}", entry.shortcut);
+    }
+    let open = |window: &mut Window| {
+        app(window).with_mounted_editor(|code| (code.is_find_open(), code.is_find_focused()))
+    };
+    assert_eq!(open(&mut window), Some((true, true)));
+    press(
+        &mut window,
+        KeyStroke::new(Key::Escape, false, false, false),
+    );
+    let closed = open(&mut window);
+    let _ = fs::remove_dir_all(&folder);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert_eq!(closed, Some((false, false)));
+}
+
+#[test]
+fn escape_closes_the_suggestions_before_it_gives_up_the_carets() {
+    let (mut window, folder) = with_a_file("escape");
+    begin_again(&mut window);
+    let shown = app(&mut window).with_mounted_editor(|code| {
+        code.document_mut().add_caret_vertically(1);
+        let request = code.begin_completion_request();
+        let item = CompletionItem {
+            label: "two".to_owned(),
+            ..CompletionItem::default()
+        };
+        code.complete_request(request, vec![item])
+    });
+    assert_eq!(shown, Some(true));
+    window.frame();
+    let state = |window: &mut Window| {
+        app(window).with_mounted_editor(|code| {
+            let list = !code.services().completions().is_empty();
+            (list, code.document().has_extra_carets())
+        })
+    };
+    let mut seen = vec![state(&mut window)];
+    for _ in 0..2 {
+        press(
+            &mut window,
+            KeyStroke::new(Key::Escape, false, false, false),
+        );
+        seen.push(state(&mut window));
+    }
+    let _ = fs::remove_dir_all(&folder);
+    assert_eq!(
+        seen,
+        [
+            Some((true, true)),
+            Some((false, true)),
+            Some((false, false))
+        ]
+    );
 }
