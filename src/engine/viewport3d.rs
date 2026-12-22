@@ -730,6 +730,7 @@ impl EngineWorkspaceView {
         for news in news {
             match news {
                 News::Says(file, text) => self.dock.say(file, &text),
+                News::Picture(file, picture) => self.thumbs.give(file, picture),
                 News::Problem(problem) => problems.push(problem),
             }
             ctx.redraw();

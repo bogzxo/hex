@@ -9,6 +9,7 @@ mod blockout;
 mod character;
 mod gizmos;
 mod gizmos3d;
+mod model_picture;
 mod models;
 mod inspector;
 pub(crate) mod morph;
