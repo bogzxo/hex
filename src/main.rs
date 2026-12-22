@@ -8,6 +8,7 @@ use hex_ide::HexApp;
 use hex_ide::app::args::{HELP_TEXT, parse_args};
 use hex_ide::app::single_instance;
 use hex_ide::modules::{ModuleId, ModuleRegistry, resolve_module_binary};
+use horizon::core::diagnostics::StartupTrace;
 use horizon::desktop::{BoundsStore, WindowBounds};
 use horizon::prelude::{EngineConfig, GameEngine};
 use horizon::ui::platform::{NativeDialogs, PlatformDialogs};
@@ -29,6 +30,7 @@ fn run_external_hidl(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 
 }
 
 fn main() -> Result<(), horizon::RunError> {
+    StartupTrace::begin();
     // External HIDL toolchain dispatch (decoupled from hex-ide.exe so Cranelift/Salsa stay out).
     if std::env::args_os()
         .nth(1)
