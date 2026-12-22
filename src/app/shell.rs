@@ -443,7 +443,7 @@ impl HexApp {
     }
 
     /// Live focus and workbench state for the router (mirrors C# `DawnScene.Keys.cs`).
-    fn shell_command_context(&mut self) -> CommandContext {
+    pub(super) fn shell_command_context(&mut self) -> CommandContext {
         let focus = self.shell_probe_focus();
         let find_bar_focused = focus.find;
         let modal_open =
@@ -529,8 +529,9 @@ impl HexApp {
             }
         }
         // A top-level text field, prompt or dialog input (welcome page, rename box, ...) that
-        // holds the keyboard keeps plain keys and Ctrl+Z/Ctrl+Y.
-        if self.ui.wants_text_input() {
+        // holds the keyboard keeps plain keys and Ctrl+Z/Ctrl+Y. The workbench takes text for what is
+        // in it, which was looked at above.
+        if top_focus != Some(wb_id) && self.ui.wants_text_input() {
             probe.text = true;
         }
         probe
