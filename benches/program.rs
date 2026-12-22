@@ -117,6 +117,8 @@ fn main() {
             // Where macOS and Linux keep the window's place, which has no variable of its own.
             .env(if cfg!(windows) { "HEX_BENCH_HOME" } else { "HOME" }, &home)
             .env("HORIZON_LOG_STARTUP", "1")
+            // Somebody may be working at this computer.
+            .env("HORIZON_WINDOW", "background")
             // Every frame drawn after a rest says so.
             .env("HORIZON_LOG_LOOPS", "0.1")
             .stderr(Stdio::piped())
@@ -144,15 +146,14 @@ fn main() {
         }
 
         let lines: Vec<(f64, String)> = rx.into_iter().collect();
-        if run == 0 {
+        if run < 2 {
             for (at, line) in lines.iter().filter(|(_, line)| line.contains("[Startup]")) {
                 println!("  {:>7.0} ms  {line}", at * 1000.0);
             }
         }
-        if let Some((at, _)) = lines
-            .iter()
-            .find(|(_, line)| line.contains("first submitted frame"))
-        {
+        // A program from before the window was shown late ends its start with the frame.
+        let ended = |step: &str| lines.iter().find(|(_, line)| line.contains(step));
+        if let Some((at, _)) = ended("window shown").or_else(|| ended("first submitted frame")) {
             shown.push(at * 1000.0);
         }
         let woken = lines
