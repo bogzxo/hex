@@ -424,6 +424,15 @@ impl Extensions {
         std::mem::take(&mut self.editor_snapshot.lines)
     }
 
+    /// The lines each active extension was given.
+    #[cfg(test)]
+    pub(crate) fn given_lines(&self) -> Vec<Arc<Vec<String>>> {
+        let running = self.entries.iter().filter_map(|e| e.runtime.as_ref());
+        running
+            .map(|rt| rt.effects_mut().editor.lines.clone())
+            .collect()
+    }
+
     /// Updates the read-only snapshot of the active editor document exposed to extensions.
     pub fn set_editor_snapshot(&mut self, snapshot: EditorContextSnapshot) {
         self.editor_snapshot = snapshot;

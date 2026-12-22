@@ -7,6 +7,7 @@
 //! here.
 
 use std::fs;
+use std::sync::Arc;
 
 use horizon::{GameEngine, Typed};
 use horizon_core::Vec2;
@@ -296,5 +297,42 @@ fn the_first_frame_of_an_opened_file_is_in_the_code_font() {
     window.frame();
     let app = window.0.top_scene_mut::<HexApp>().expect("the app");
     assert_eq!(app.read_center_ui(|center| center.font.id()), Some(code));
+    let _ = fs::remove_dir_all(&folder);
+}
+
+/// A copy of a long file for each extension and each key took longer than the frame has.
+#[test]
+fn a_key_changes_the_lines_the_extensions_share_and_copies_none_of_the_others() {
+    let folder = std::env::temp_dir().join(format!("hex-typing-shared-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).expect("a temporary folder");
+    let file = folder.join("typed.rs");
+    fs::write(&file, "let a = 1;\n".repeat(1000)).expect("a file");
+
+    let mut app = HexApp::new(LaunchOptions::default());
+    app.test_data_dir = Some(folder.join("data"));
+    let mut window = Window(GameEngine::new(Default::default()));
+    window.0.set_scene(app);
+    window.frame();
+    let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+    app.open_file_at(file, None, None);
+    window.frame();
+    window.frame();
+    window.types("a");
+
+    // The list of all of them, and the text of a line far from the caret.
+    let given = |window: &mut Window| {
+        let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+        let given = app.extensions.given_lines();
+        assert!(given.len() > 1, "{} extensions run", given.len());
+        assert!(given.iter().all(|lines| Arc::ptr_eq(lines, &given[0])));
+        let lines = &given[0];
+        assert_eq!(lines.join("\n"), window.text());
+        (Arc::as_ptr(lines), lines[900].as_ptr())
+    };
+    let before = given(&mut window);
+    window.types("bc");
+    assert_eq!(given(&mut window), before);
+
     let _ = fs::remove_dir_all(&folder);
 }
