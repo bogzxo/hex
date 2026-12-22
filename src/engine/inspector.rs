@@ -710,6 +710,32 @@ pub(super) fn value(doc: &Document, id: usize, property: &Property) -> String {
         })
 }
 
+/// What the row of a field an instance takes from its prefab shows. `None` once the instance
+/// has a value of its own, and for every other property, which [`value`] already answers.
+pub(super) fn inherited(
+    doc: &Document,
+    id: usize,
+    property: &Property,
+    root: Option<&Path>,
+) -> Option<String> {
+    let node = &doc.entities[id];
+    let (prefix, field) = property.key.split_once('.')?;
+    if property.component.is_some()
+        || field_value(&node.fields, &doc.source, &[&property.key]).is_some()
+    {
+        return None;
+    }
+    let prefab = Document::load(&prefabs::locate(root?, node.base.as_deref()?).ok()?).ok()?;
+    let component = prefab.entities.first()?.components.iter().find(|component| {
+        component.name.eq_ignore_ascii_case(prefix) || component.kind.eq_ignore_ascii_case(prefix)
+    })?;
+    let by_kind = format!("{}.{field}", component.kind);
+    field_value(&node.fields, &doc.source, &[&by_kind])
+        .or_else(|| field_value(&component.fields, &prefab.source, &[field]))
+        .map(str::to_owned)
+        .or_else(|| default_value(component, &prefab.source, field))
+}
+
 impl Inspector {
     #[allow(clippy::too_many_arguments)]
     pub fn paint(
@@ -1048,5 +1074,42 @@ fn paint_value(
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod inherited_tests {
+    use super::*;
+
+    #[test]
+    fn a_prefab_field_without_an_override_has_the_prefabs_value() {
+        let root = std::env::temp_dir().join(format!("hex-inherited-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("prefabs")).unwrap();
+        let prefab = root.join("prefabs").join("hero.prefab.hor");
+        std::fs::write(
+            &prefab,
+            "prefab\nentity Hero {\n  Mover controller {\n    jump_velocity: 420\n  }\n}\n",
+        )
+        .unwrap();
+        let scene = |body: &str| {
+            let source = format!(
+                "scene 2d\nentity Player: prefabs.hero {{\n  at: (0, 0)\n{body}}}\n"
+            );
+            Document::parse(root.join("a.scene.hor"), source).unwrap()
+        };
+        let property = Property::new(None, "controller.jump_velocity", "420");
+
+        let plain = scene("");
+        assert_eq!(
+            inherited(&plain, 0, &property, Some(&root)).as_deref(),
+            Some("420")
+        );
+        let own = scene("  controller.jump_velocity: 300\n");
+        assert_eq!(inherited(&own, 0, &property, Some(&root)), None);
+        assert_eq!(value(&own, 0, &property), "300");
+
+        let _ = std::fs::remove_file(prefab);
+        let _ = std::fs::remove_dir(root.join("prefabs"));
+        let _ = std::fs::remove_dir(root);
     }
 }

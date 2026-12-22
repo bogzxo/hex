@@ -1985,7 +1985,8 @@ impl EngineWorkspaceView {
         }
         let arc = self.predicted_arc();
         let Some(doc) = &self.document else { return };
-        let value = inspector::value(doc, id, &property);
+        let value = inspector::inherited(doc, id, &property, self.project.as_deref())
+            .unwrap_or_else(|| inspector::value(doc, id, &property));
         // The slider of a bounded field follows the pointer itself.
         if property.kind == Kind::Bounded && property.range.is_some() && !double {
             let area = self
