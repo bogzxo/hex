@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use glam::{Vec2, Vec3};
 use horizon::assets3d::CookService;
+use horizon::components3d::PrototypeBlock3D;
 use horizon::core::threading::WorkScheduler;
 use horizon::Frame;
 use horizon::render3d::{DebugView, GpuLayer, PickAnswer, PickTicket, Settings3D, Stats3D};
@@ -428,12 +429,23 @@ impl Viewport3D {
     fn stand(&self, document: &Document, index: usize) -> Stand {
         let world = document.world3(index);
         let (_, own, _) = world.to_scale_rotation_translation();
-        let block = document.entities[index].component(BLOCK).map(|block| {
+        let own_block = document.entities[index].component(BLOCK);
+        let block = own_block.map(|block| {
             let size = document::field_value(&block.fields, &document.source, &["size"]).and_then(document::vector3);
             (world, size.unwrap_or(Vec3::ONE) * 0.5)
         });
+        let hole = own_block.and_then(|block| {
+            let value = |key| document::field_value(&block.fields, &document.source, &[key]);
+            let sill = match value("shape")?.trim() {
+                "doorway_wall" => false,
+                "window_wall" => true,
+                _ => return None,
+            };
+            let opening = value("opening").map_or(Some(PrototypeBlock3D::default().opening), document::vector4)?;
+            Some(gizmos3d::Hole { opening, sill })
+        });
         let axes = if self.own_axes { own } else { glam::Quat::IDENTITY };
-        Stand { at: world.translation.into(), own, axes, block }
+        Stand { at: world.translation.into(), own, axes, block, hole }
     }
 
     /// The pixel of the picture under a point of the window.
@@ -975,6 +987,9 @@ impl EngineWorkspaceView {
             let size = document::triple(pulled.size);
             result = result.and(document.preview_field(dragged.index, Some(block), "size", size));
         }
+        if let (Some(opening), Some(block)) = (pulled.opening, dragged.block) {
+            result = result.and(document.preview_field(dragged.index, Some(block), "opening", document::quadruple(opening)));
+        }
         dragged.says = pulled.says;
         self.hover = Some(point);
         self.result(result);
@@ -1239,6 +1254,29 @@ mod tests {
         assert!(place.distance(Vec3::new(2.0, 0.0, -5.0)) < 1e-3, "{place}");
         document.undo();
         assert_eq!(document.source, before);
+    }
+
+    #[test]
+    fn a_window_is_made_wider_in_the_view() {
+        let mut view = view();
+        let source = "scene 3d\nentity Wall {\n  at: (0, 0, -5)\n  PrototypeBlock3D block {\n    shape: window_wall\n    size: (4, 3, 0.2)\n    opening: (0, 1, 1, 1)\n  }\n}\n";
+        view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
+        let area = view.layout(BOUNDS).view;
+        view.select(Some(0));
+        view.viewport.tool = Tool::Rect;
+        let on = |view: &mut EngineWorkspaceView, x: f32| {
+            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
+            area.min() + eye.on_screen(Vec3::new(x, 0.0, -5.0), area.size()).unwrap()
+        };
+        let (from, to) = (on(&mut view, 0.5), on(&mut view, 1.0));
+        assert!(view.grab_3d(from, area, false));
+        view.pull_3d(to, area, false, false);
+        view.release_3d(true);
+        let document = view.document.as_mut().unwrap();
+        assert!(document.source.contains("opening: (0.25, 1, 1.5, 1)"), "{}", document.source);
+        assert!(document.source.contains("size: (4, 3, 0.2)"));
+        document.undo();
+        assert_eq!(document.source, source);
     }
 
     #[test]
