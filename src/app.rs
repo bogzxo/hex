@@ -22,6 +22,7 @@ mod hidl_project;
 mod intelligence;
 mod lightness;
 mod live_edit;
+pub mod measure;
 mod multibuffer;
 mod navigation;
 mod notebooks;

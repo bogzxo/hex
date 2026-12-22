@@ -277,6 +277,8 @@ struct OpenTabInfo {
 #[derive(Default)]
 pub(super) struct NavigationState {
     picker: Option<PickerState>,
+    /// The key press whose rows are listed.
+    answered: u64,
     files: FileIndex,
     symbols: SymbolIndex,
     /// Outline of every open document, read again only when its version changes.
@@ -1136,9 +1138,27 @@ impl super::HexApp {
         )
     }
 
+    /// The files in the index and the rows of the open picker, for `measure.rs`.
+    pub(super) fn nav_measure(&self) -> (Option<usize>, Option<usize>) {
+        let state = &self.navigation_state;
+        (
+            state.files.files.as_ref().map(|files| files.iter().count()),
+            state.picker.as_ref().map(|picker| picker.targets.len()),
+        )
+    }
+
+    /// Whether the rows for the last key press are still being looked for, for `measure.rs`.
+    pub(super) fn nav_measure_waits(&self) -> bool {
+        let state = &self.navigation_state;
+        state
+            .picker
+            .as_ref()
+            .is_some_and(|picker| picker.generation != state.answered)
+    }
+
     /// Starts reading the files of `roots` in the background when the index is missing, stale or
     /// for other folders.
-    fn nav_ensure_file_index(&mut self, roots: &[PathBuf]) {
+    pub(super) fn nav_ensure_file_index(&mut self, roots: &[PathBuf]) {
         let rules = self.nav_exclude_rules();
         let index = &mut self.navigation_state.files;
         let roots_changed = index.roots != roots;
@@ -1339,6 +1359,7 @@ impl super::HexApp {
             card.set_rows(choices, hint);
         }
         self.nav_fit_picker(widget);
+        self.navigation_state.answered = generation;
     }
 
     /// `:` rows, from the active document.
