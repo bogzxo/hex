@@ -1,0 +1,89 @@
+//! The starting points of a level made of prototype blocks. Each is some lines of a scene, so that what it
+//! makes is edited like everything else.
+
+/// A block of a seed: its name, place, turn about the upright, shape and size, and further fields.
+type Block = (&'static str, [f32; 3], f32, &'static str, [f32; 3], &'static str);
+
+pub(super) struct Seed {
+    pub name: &'static str,
+    blocks: &'static [Block],
+}
+
+pub(super) const SEEDS: &[Seed] = &[
+    Seed {
+        name: "Room",
+        blocks: &[
+            ("Floor", [0.0, -0.1, 0.0], 0.0, "box", [8.0, 0.2, 6.0], "material: \"slate\""),
+            ("Back", [0.0, 1.5, -2.9], 0.0, "window_wall", [8.0, 3.0, 0.2], "opening: (0, 1, 2.5, 1.2)"),
+            ("Front", [0.0, 1.5, 2.9], 0.0, "doorway_wall", [8.0, 3.0, 0.2], "opening: (0, 0, 1.2, 2.2)"),
+            ("Left", [-3.9, 1.5, 0.0], 90.0, "box", [5.6, 3.0, 0.2], ""),
+            ("Right", [3.9, 1.5, 0.0], 90.0, "box", [5.6, 3.0, 0.2], ""),
+        ],
+    },
+    Seed {
+        name: "Corridor with corner",
+        blocks: &[
+            ("Floor", [0.0, -0.1, 0.0], 0.0, "box", [2.4, 0.2, 8.0], "material: \"slate\""),
+            ("Outer", [-1.1, 1.5, 0.0], 90.0, "box", [8.0, 3.0, 0.2], ""),
+            ("Inner", [1.1, 1.5, 1.2], 90.0, "box", [5.6, 3.0, 0.2], ""),
+            ("End", [2.5, 1.5, -3.9], 0.0, "box", [7.0, 3.0, 0.2], ""),
+            ("FloorTurn", [3.6, -0.1, -2.8], 0.0, "box", [4.8, 0.2, 2.4], "material: \"slate\""),
+            ("InnerTurn", [3.6, 1.5, -1.7], 0.0, "box", [4.8, 3.0, 0.2], ""),
+        ],
+    },
+    Seed {
+        name: "Two floors with stairs",
+        blocks: &[
+            ("Ground", [0.0, -0.1, 0.0], 0.0, "box", [10.0, 0.2, 8.0], "material: \"slate\""),
+            ("Upper", [-2.5, 2.9, 0.0], 0.0, "box", [5.0, 0.2, 8.0], ""),
+            ("Stairs", [2.0, 1.5, 0.0], 90.0, "linear_stairs", [2.0, 3.0, 4.0], "steps: 16"),
+            ("Pillar1", [-0.3, 1.4, -3.6], 0.0, "pillar", [0.4, 2.8, 0.4], ""),
+            ("Pillar2", [-0.3, 1.4, 3.6], 0.0, "pillar", [0.4, 2.8, 0.4], ""),
+            ("Back", [0.0, 2.9, -4.1], 0.0, "box", [10.0, 6.0, 0.2], ""),
+        ],
+    },
+    Seed {
+        name: "Courtyard",
+        blocks: &[
+            ("Ground", [0.0, -0.1, 0.0], 0.0, "box", [16.0, 0.2, 16.0], "material: \"slate\""),
+            ("North", [0.0, 2.0, -7.8], 0.0, "doorway_wall", [16.0, 4.0, 0.4], "opening: (0, 0, 3, 3)"),
+            ("South", [0.0, 2.0, 7.8], 0.0, "box", [16.0, 4.0, 0.4], ""),
+            ("West", [-7.8, 2.0, 0.0], 90.0, "box", [15.2, 4.0, 0.4], ""),
+            ("East", [7.8, 2.0, 0.0], 90.0, "box", [15.2, 4.0, 0.4], ""),
+            ("Pillar1", [-4.0, 2.0, -4.0], 0.0, "pillar", [0.7, 4.0, 0.7], ""),
+            ("Pillar2", [4.0, 2.0, -4.0], 0.0, "pillar", [0.7, 4.0, 0.7], ""),
+            ("Pillar3", [-4.0, 2.0, 4.0], 0.0, "pillar", [0.7, 4.0, 0.7], ""),
+            ("Pillar4", [4.0, 2.0, 4.0], 0.0, "pillar", [0.7, 4.0, 0.7], ""),
+            ("Basin", [0.0, 0.3, 0.0], 0.0, "cylinder", [2.4, 0.6, 2.4], ""),
+        ],
+    },
+];
+
+/// The shapes a block can have that are offered by themselves, by their name in a scene.
+pub(super) const SHAPES: &[(&str, &str, [f32; 3])] = &[
+    ("Box", "box", [1.0, 1.0, 1.0]),
+    ("Wedge", "wedge", [2.0, 1.0, 2.0]),
+    ("Cylinder", "cylinder", [1.0, 2.0, 1.0]),
+    ("Sphere", "sphere", [1.0, 1.0, 1.0]),
+    ("Stairs", "linear_stairs", [2.0, 2.0, 3.0]),
+    ("Doorway", "doorway_wall", [4.0, 3.0, 0.2]),
+    ("Window", "window_wall", [4.0, 3.0, 0.2]),
+    ("Arch", "archway", [3.0, 3.0, 0.4]),
+    ("Pillar", "pillar", [0.6, 3.0, 0.6]),
+];
+
+impl Seed {
+    /// The children of the entity it makes, as the text of a scene.
+    pub fn text(&self) -> String {
+        let mut text = String::new();
+        for (name, at, turn, shape, size, more) in self.blocks {
+            let turn = if *turn == 0.0 { String::new() } else { format!("\n      rotation: (0, {turn}, 0)") };
+            let more = if more.is_empty() { String::new() } else { format!("\n        {more}") };
+            text.push_str(&format!(
+                "\n    entity {name} {{\n      at: ({}, {}, {}){turn}\n      PrototypeBlock3D block {{\n        shape: {shape}\n        size: ({}, {}, {}){more}\n      }}\n    }}",
+                at[0], at[1], at[2], size[0], size[1], size[2]
+            ));
+        }
+        text
+    }
+}

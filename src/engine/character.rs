@@ -1,0 +1,134 @@
+//! Gives a project a player of its own: a copy of the engine's default character with its script, which one can
+//! then change. Nothing that is there already is overwritten.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const PREFAB: &str = include_str!("character/player.prefab.hor");
+const SCRIPT: &str = include_str!("character/PlayerController.hor");
+/// What the script asks a project for.
+const NEEDS: [(&str, &[&str]); 3] = [
+    ("layers", &["world", "actors", "camera_blockers"]),
+    ("tags", &["player"]),
+    ("actions", &["move_x", "move_y", "look_x", "look_y", "sprint", "jump", "crouch", "toggle_view"]),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Character {
+    pub prefab: PathBuf,
+    pub script: PathBuf,
+}
+
+/// The value behind `name:` in a project file, as a place in the text.
+fn value_at(text: &str, name: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(at) = text[from..].find(name).map(|at| at + from) {
+        let free = !text[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
+        let rest = &text[at + name.len()..];
+        if free && rest.trim_start().starts_with(':') {
+            return Some(at + name.len() + rest.find(':')? + 1);
+        }
+        from = at + name.len();
+    }
+    None
+}
+
+fn namespace(project: &str) -> &str {
+    let word = value_at(project, "namespace").map_or("", |at| project[at..].trim_start());
+    let end = word.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).unwrap_or(word.len());
+    if end == 0 { "Game" } else { &word[..end] }
+}
+
+/// The project file with every name in it that the character needs. The rest stays as it is.
+fn completed(project: &str) -> Option<String> {
+    let mut text = project.to_owned();
+    for (list, names) in NEEDS {
+        if let Some(at) = value_at(&text, list) {
+            let open = at + text[at..].find('[')? + 1;
+            let close = open + text[open..].find(']')?;
+            let there: Vec<_> = text[open..close].split(',').map(|name| name.trim().trim_matches('"')).collect();
+            let missing: Vec<_> = names.iter().copied().filter(|name| !there.contains(name)).collect();
+            if missing.is_empty() {
+                continue;
+            }
+            let end = open + text[open..close].trim_end().trim_end_matches(',').len();
+            let empty = text[open..end].trim().is_empty();
+            text.replace_range(end..close, &format!("{}{}", if empty { "" } else { ", " }, missing.join(", ")));
+        } else {
+            let end = text.rfind('}')?;
+            let end = text[..end].trim_end().len();
+            let comma = if text[..end].ends_with([',', '{']) { "" } else { "," };
+            text.insert_str(end, &format!("{comma}\n    {list}: [{}],", names.join(", ")));
+        }
+    }
+    Some(text)
+}
+
+/// Copies the character into the project in `root`.
+pub(super) fn duplicate(root: &Path) -> Result<Character, String> {
+    let manifest = root.join("project.hor");
+    let project = fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let project_after = completed(&project).ok_or("project.hor could not be read")?;
+    let names = |number: u32| match number {
+        1 => ("player".to_owned(), "PlayerController".to_owned(), "Player".to_owned()),
+        _ => (format!("player_{number}"), format!("PlayerController{number}"), format!("Player{number}")),
+    };
+    let (prefab_name, script_name, entity) = (1..1000)
+        .map(names)
+        .find(|(prefab, script, _)| {
+            !root.join(format!("prefabs/{prefab}.prefab.hor")).exists()
+                && !root.join(format!("scripts/{script}.hor")).exists()
+        })
+        .ok_or("There are too many players")?;
+    let fill = |text: &str| {
+        text.replace("{{namespace}}", namespace(&project))
+            .replace("{{prefab}}", &prefab_name)
+            .replace("{{script}}", &script_name)
+            .replace("{{entity}}", &entity)
+    };
+    let made = Character {
+        prefab: root.join(format!("prefabs/{prefab_name}.prefab.hor")),
+        script: root.join(format!("scripts/{script_name}.hor")),
+    };
+    let write = |path: &Path, text: &str| {
+        path.parent().map_or(Ok(()), fs::create_dir_all).map_err(|e| e.to_string())?;
+        fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    write(&made.prefab, &fill(PREFAB))?;
+    write(&made.script, &fill(SCRIPT))?;
+    if project_after != project {
+        write(&manifest, &project_after)?;
+    }
+    Ok(made)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_second_copy_gets_new_names() {
+        let root = std::env::temp_dir().join(format!("hex-character-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let project = "project {\n    name: \"Mine\",\n    namespace: Mine.Game,\n    layers: [world, props],\n}\n";
+        fs::write(root.join("project.hor"), project).unwrap();
+        let first = duplicate(&root).unwrap();
+        let text = fs::read_to_string(&first.script).unwrap();
+        assert!(text.contains("namespace Mine.Game;") && text.contains("behaviour PlayerController("));
+        assert!(text.contains("for prefabs.player {") && !text.contains("{{"));
+        let after = fs::read_to_string(root.join("project.hor")).unwrap();
+        assert!(after.contains("layers: [world, props, actors, camera_blockers]"), "{after}");
+        assert!(after.contains("tags: [player]") && after.contains("toggle_view]"), "{after}");
+
+        fs::write(&first.script, "mine now").unwrap();
+        let second = duplicate(&root).unwrap();
+        assert!(second.prefab.ends_with("player_2.prefab.hor"));
+        assert!(second.script.ends_with("PlayerController2.hor"));
+        assert_eq!(fs::read_to_string(&first.script).unwrap(), "mine now");
+        assert_eq!(fs::read_to_string(root.join("project.hor")).unwrap(), after);
+        let prefab = super::super::document::Document::load(&second.prefab).unwrap();
+        assert!(prefab.is_3d() && prefab.entities[0].name == "Player2");
+        assert!(prefab.entities[0].component("PlayerController2").is_some());
+        let _ = fs::remove_dir_all(&root);
+    }
+}

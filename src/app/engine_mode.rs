@@ -314,6 +314,11 @@ impl super::HexApp {
             ),
             command("engine.edit_curve", "Engine: Edit Curve (F9)", ""),
             command(
+                "engine.duplicate_character",
+                "Engine: Add a 3D Player with Its Own Script",
+                "",
+            ),
+            command(
                 "sample.open_super_solstice",
                 "Sample: Open Super Solstice (2D Side-Scroller)",
                 "",
@@ -340,6 +345,17 @@ impl super::HexApp {
     #[allow(dead_code)] // for `fit_layout` in `app.rs`
     pub(super) fn engine_covers_workbench(&self) -> bool {
         self.engine_state.active
+    }
+
+    /// Gives the frame the world of the 3D document that is on show, after the interface was painted.
+    pub(super) fn engine_draw_3d(&self, frame: &mut horizon::Frame) {
+        if self.engine_state.active
+            && let Some(id) = self.engine_state.widget
+            && self.ui.is_visible(id)
+            && let Some(view) = self.ui.get::<EngineWorkspaceView>(id)
+        {
+            view.draw_3d(frame);
+        }
     }
 
     /// Mounts the Engine workspace widget on first use and returns its `WidgetId`.
@@ -859,6 +875,17 @@ impl super::HexApp {
                     self.ui.request_redraw();
                 }
             }
+            "engine.duplicate_character" => {
+                self.engine_enter();
+                if let Some(view) = self
+                    .engine_state
+                    .widget
+                    .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+                {
+                    view.add_character();
+                    self.ui.request_redraw();
+                }
+            }
             "engine.publish_game" => self.engine_publish_open(),
             "engine.open_in_engine" => self.engine_open_in_engine(),
             "engine.hot_reload" => self.engine_hot_reload(),
@@ -1265,6 +1292,13 @@ impl super::HexApp {
         {
             self.set_status("Save the Engine document before starting preview", true);
             return;
+        }
+        if let Some(view) = self
+            .engine_state
+            .widget
+            .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
+        {
+            view.warn_before_play();
         }
         let runtime = Runtime::listen().ok();
         let mut cmd = Command::new(&program);

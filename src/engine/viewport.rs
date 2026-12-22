@@ -942,7 +942,7 @@ impl Viewport {
                 if let Some(visible) = btn.intersection(area) {
                     hits.push(Region::new(
                         visible,
-                        Hit::NewFile(false),
+                        Hit::NewFile { prefab: false, solid: false },
                         "Create a new 2D scene",
                     ));
                 }

@@ -2,9 +2,14 @@
 
 mod anim_editor;
 mod assets_dock;
+mod camera3d;
 mod color_popover;
 mod document;
+mod blockout;
+mod character;
 mod gizmos;
+mod gizmos3d;
+mod models;
 mod inspector;
 pub(crate) mod morph;
 mod pipeline;
@@ -13,12 +18,15 @@ pub(crate) use play::movement_override;
 mod prefabs;
 pub(crate) mod publish;
 pub(crate) mod runtime;
+mod schema3d;
 mod scene_tree;
 pub(crate) mod side_preview;
 mod thumbs;
 mod tools;
 mod trails;
 mod viewport;
+mod viewport3d;
+mod world3d;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -60,7 +68,7 @@ enum Hit {
     PipelineMenu,
     /// The render preset with this word.
     Preset(&'static str),
-    NewFile(bool),
+    NewFile { prefab: bool, solid: bool },
     AddEntity,
     Create(Option<String>),
     Entity(usize),
@@ -100,6 +108,8 @@ enum Hit {
     ClipSave,
     ClipApply,
     Timeline,
+    /// A button over the 3D view.
+    View3D(viewport3d::Chip),
 }
 
 /// The tooltip of a region, without copying text that is kept elsewhere.
@@ -168,6 +178,17 @@ fn write_transform(
     input: &str,
     record: bool,
 ) -> Result<(), String> {
+    if doc.is_3d() {
+        let mut place = doc.entities[id].place(&doc.source);
+        let value = document::vector3(input).ok_or("Enter three numbers as (x, y, z)")?;
+        match key {
+            "at" => place.position = value,
+            "rotation" => place.rotation = value,
+            "scale" => place.scale = value,
+            _ => return Err("A 3D entity has no such field".into()),
+        }
+        return doc.set_place(id, place, record);
+    }
     let mut transform = doc.entities[id].transform(&doc.source);
     if key == "rotation" {
         transform.rotation = document::number(input)
@@ -373,6 +394,8 @@ enum Popup {
     Components,
     Options(Property, Vec<(String, String)>),
     Prefabs,
+    /// What the 3D view can show in place of the finished picture.
+    Views,
 }
 
 enum Drag {
@@ -429,6 +452,7 @@ pub(crate) struct EngineWorkspaceView {
     selected: Option<usize>,
     tree: SceneTree,
     viewport: Viewport,
+    view3d: viewport3d::Held,
     inspector: Inspector,
     dock: AssetsDock,
     widths: [f32; 3],
@@ -483,6 +507,7 @@ impl EngineWorkspaceView {
             selected: None,
             tree: SceneTree::default(),
             viewport: Viewport::default(),
+            view3d: Default::default(),
             inspector: Inspector::default(),
             dock: AssetsDock::default(),
             widths: [244.0, 306.0, 202.0],
@@ -565,6 +590,7 @@ impl EngineWorkspaceView {
         self.dock.set_files(self.root.as_deref(), files);
         self.thumbs.clear();
         self.forget_pictures();
+        self.models_changed();
         self.scenes = self
             .dock
             .files
@@ -777,7 +803,11 @@ impl EngineWorkspaceView {
         let (Some(document), Some(id)) = (&self.document, self.selected) else {
             return middle;
         };
-        let on_screen = self.viewport.screen_rect(view, document, id);
+        let on_screen = if document.is_3d() {
+            self.place_3d(view, document, id).unwrap_or(middle)
+        } else {
+            self.viewport.screen_rect(view, document, id)
+        };
         if on_screen.width >= ICON_MIN
             && on_screen.height >= ICON_MIN
             && view.contains(on_screen.center())
@@ -883,7 +913,7 @@ impl EngineWorkspaceView {
         }
     }
 
-    fn create_document(&mut self, prefab: bool) {
+    fn create_document(&mut self, prefab: bool, solid: bool) {
         if self.running {
             self.push_console("Stop the preview before creating a document.".into(), true);
             return;
@@ -891,7 +921,7 @@ impl EngineWorkspaceView {
         let Some(root) = self.root.clone() else {
             return;
         };
-        match Document::new_file(&root, prefab) {
+        match Document::new_file(&root, prefab, solid) {
             Ok(document) => {
                 let path = document.path.clone();
                 self.refresh_files();
@@ -1234,19 +1264,29 @@ impl EngineWorkspaceView {
         }
         let render = Rect::new(x + 5.0, scene.y, 152.0, scene.height);
         if self.document.is_some() && render.right() + 62.0 <= bounds.right() - 96.0 {
-            let preset = self.document.as_ref().and_then(pipeline::label);
-            tool_button(
-                ctx,
-                render,
-                &format!("{} ⌄", preset.unwrap_or("Rendering")),
-                toggle(matches!(self.popup, Some(Popup::Pipeline))),
-                over(render),
-            );
-            hits.push(Region::new(
-                render,
-                Hit::PipelineMenu,
-                "How the scene is rendered: lighting, path tracing, bloom. The preview follows",
-            ));
+            if self.is_3d() {
+                // The presets of the 2D renderer mean nothing there.
+                tool_button(ctx, render, "3D detail ⌄", toggle(self.shows_detail_3d()), over(render));
+                hits.push(Region::new(
+                    render,
+                    Hit::View3D(viewport3d::Chip::Detail),
+                    "How fine the 3D view is: pixel error, triangle budget and distance of full detail",
+                ));
+            } else {
+                let preset = self.document.as_ref().and_then(pipeline::label);
+                tool_button(
+                    ctx,
+                    render,
+                    &format!("{} ⌄", preset.unwrap_or("Rendering")),
+                    toggle(matches!(self.popup, Some(Popup::Pipeline))),
+                    over(render),
+                );
+                hits.push(Region::new(
+                    render,
+                    Hit::PipelineMenu,
+                    "How the scene is rendered: lighting, path tracing, bloom. The preview follows",
+                ));
+            }
             x = render.right() + 4.0;
         }
         let publish = Rect::new(bounds.right() - 96.0, scene.y, 88.0, scene.height);
@@ -1360,8 +1400,10 @@ impl EngineWorkspaceView {
         match popup {
             Popup::Scenes => {
                 let mut items = vec![
-                    ("+ New 2D Scene".into(), Hit::NewFile(false)),
-                    ("+ New Prefab".into(), Hit::NewFile(true)),
+                    ("+ New 2D Scene".into(), Hit::NewFile { prefab: false, solid: false }),
+                    ("+ New 3D Scene".into(), Hit::NewFile { prefab: false, solid: true }),
+                    ("+ New Prefab".into(), Hit::NewFile { prefab: true, solid: false }),
+                    ("+ New 3D Prefab".into(), Hit::NewFile { prefab: true, solid: true }),
                 ];
                 items.extend(
                     self.scenes
@@ -1380,11 +1422,12 @@ impl EngineWorkspaceView {
                 .map(|(name, word)| ((*name).to_owned(), Hit::Preset(word)))
                 .collect(),
             Popup::Create => std::iter::once(("Create Empty Entity".into(), Hit::Create(None)))
+                .chain(self.block_menu())
                 .chain(
-                    COMPONENTS
-                        .iter()
-                        .skip(1)
-                        .map(|kind| (format!("Create {kind}"), Hit::Create(Some((*kind).into())))),
+                    self.component_kinds()
+                        .into_iter()
+                        .filter(|kind| kind != "Transform2D")
+                        .map(|kind| (format!("Create {kind}"), Hit::Create(Some(kind)))),
                 )
                 .collect(),
             Popup::Components => {
@@ -1393,9 +1436,8 @@ impl EngineWorkspaceView {
                     .as_ref()
                     .map_or("", |edit| edit.text.as_str())
                     .to_lowercase();
-                COMPONENTS
-                    .iter()
-                    .map(|s| (*s).to_owned())
+                self.component_kinds()
+                    .into_iter()
                     .chain(self.scripts.iter().map(|(name, _, _)| name.clone()))
                     .filter(|name| name.to_lowercase().contains(&filter))
                     .map(|name| (name.clone(), Hit::Component(name)))
@@ -1405,6 +1447,7 @@ impl EngineWorkspaceView {
                 .iter()
                 .map(|(name, value)| (name.clone(), Hit::Choice(property.clone(), value.clone())))
                 .collect(),
+            Popup::Views => self.view_menu(),
             Popup::Prefabs => self
                 .scenes
                 .iter()
@@ -1530,11 +1573,18 @@ impl EngineWorkspaceView {
         let button = match popup {
             Popup::Samples => Some(Hit::SamplesMenu),
             Popup::Pipeline => Some(Hit::PipelineMenu),
+            Popup::Views => Some(Hit::View3D(viewport3d::Chip::Views)),
             _ => None,
         };
-        let left = hits
+        let button = hits
             .iter()
-            .find(|region| button.as_ref() == Some(&region.hit))
+            .find(|region| button.as_ref() == Some(&region.hit));
+        // This one is not in the toolbar but over the picture.
+        let top = match (popup, button) {
+            (Popup::Views, Some(region)) => region.area.bottom() + 4.0,
+            _ => top,
+        };
+        let left = button
             .map_or(area.x + 8.0, |region| region.area.x)
             .min(area.right() - 8.0 - width * columns as f32)
             .max(area.x + 8.0);
@@ -1619,12 +1669,11 @@ impl EngineWorkspaceView {
                     Edit::Field(id, property) => self.write_property(id, &property, &editor.text),
                     Edit::Component => {
                         let filter = editor.text.to_lowercase();
-                        let kind = COMPONENTS
-                            .iter()
-                            .copied()
-                            .chain(self.scripts.iter().map(|(name, _, _)| name.as_str()))
-                            .find(|kind| kind.to_lowercase().contains(&filter))
-                            .map(str::to_owned);
+                        let kind = self
+                            .component_kinds()
+                            .into_iter()
+                            .chain(self.scripts.iter().map(|(name, _, _)| name.clone()))
+                            .find(|kind| kind.to_lowercase().contains(&filter));
                         if let Some(kind) = kind {
                             self.add_component(&kind);
                         }
@@ -1687,7 +1736,7 @@ impl EngineWorkspaceView {
             _ => {
                 let raw = match property.kind {
                     Kind::Text | Kind::Reference => quoted(&unquote(raw)),
-                    Kind::Choice if pipeline::choices(&property.key).is_some() => {
+                    Kind::Choice if !doc.is_3d() && pipeline::choices(&property.key).is_some() => {
                         quoted(&unquote(raw))
                     }
                     _ => raw.to_owned(),
@@ -1724,6 +1773,10 @@ impl EngineWorkspaceView {
         position: Vec2,
         reference: Option<(&str, &str)>,
     ) {
+        if self.is_3d() {
+            self.create_3d(parent, kind, reference, None);
+            return;
+        }
         let Some(doc) = &mut self.document else {
             return;
         };
@@ -1791,6 +1844,7 @@ impl EngineWorkspaceView {
                 _ => ctx.emit(Action::Custom(action.to_owned())),
             },
             Hit::Tool(tool) => self.viewport.tool = tool,
+            Hit::View3D(chip) => self.press_3d(chip),
             Hit::Split(which) => self.drag = Some(Drag::Split(which)),
             Hit::SceneMenu => self.popup = Some(Popup::Scenes),
             Hit::SamplesMenu => {
@@ -1824,13 +1878,15 @@ impl EngineWorkspaceView {
                 }
                 self.popup = None;
             }
-            Hit::NewFile(prefab) => {
-                self.create_document(prefab);
+            Hit::NewFile { prefab, solid } => {
+                self.create_document(prefab, solid);
                 self.popup = None;
             }
             Hit::AddEntity => self.popup = Some(Popup::Create),
             Hit::Create(kind) => {
-                self.create(self.selected(), kind.as_deref(), Vec2::ZERO, None);
+                if !kind.as_deref().is_some_and(|kind| self.create_blocks(kind)) {
+                    self.create(self.selected(), kind.as_deref(), Vec2::ZERO, None);
+                }
                 self.popup = None;
             }
             Hit::Entity(id) => {
@@ -2053,6 +2109,10 @@ impl EngineWorkspaceView {
                 );
                 return;
             }
+            Kind::Choice if let Some(words) = self.words_of(id, &property) => words
+                .iter()
+                .map(|word| ((*word).to_owned(), (*word).to_owned()))
+                .collect(),
             Kind::Choice if &*property.key == "layer" => (0..8)
                 .map(|i| (format!("Layer {i}"), i.to_string()))
                 .collect(),
@@ -2111,15 +2171,14 @@ impl EngineWorkspaceView {
                 })
                 .collect(),
 
-            Kind::Number | Kind::Pair | Kind::Rect | Kind::Bounded if !double => {
-                let axis = if matches!(property.kind, Kind::Pair | Kind::Rect) {
+            Kind::Number | Kind::Pair | Kind::Triple | Kind::Rect | Kind::Bounded if !double => {
+                let axis = if let Some(n) = property.kind.axes() {
                     let area = self
                         .hits
                         .borrow()
                         .iter()
                         .rfind(|region| region.hit == Hit::Property(property.clone()))
                         .map_or(self.layout(bounds).inspect, |r| r.area);
-                    let n = if property.kind == Kind::Rect { 4 } else { 2 };
                     (((point.x - area.x) / area.width * n as f32).floor() as usize).min(n - 1)
                 } else {
                     0
@@ -2141,6 +2200,22 @@ impl EngineWorkspaceView {
             self.popup = Some(Popup::Options(property, options));
         } else {
             self.begin_edit(Edit::Field(id, property), unquote(&value));
+        }
+    }
+
+    /// The words a field of a 3D component takes.
+    fn words_of(&self, id: usize, property: &Property) -> Option<&'static [&'static str]> {
+        let doc = self.document.as_ref()?;
+        let component = doc.entities[id].components.get(property.component?)?;
+        schema3d::choices(&component.kind, &property.key)
+    }
+
+    /// The components that an entity of the open document can have.
+    fn component_kinds(&self) -> Vec<String> {
+        if self.is_3d() {
+            schema3d::components().to_vec()
+        } else {
+            COMPONENTS.iter().map(|kind| (*kind).to_owned()).collect()
         }
     }
 
@@ -2237,7 +2312,7 @@ impl EngineWorkspaceView {
                     self.result(result);
                 }
             }
-            kind if COMPONENTS.contains(&kind) => {
+            kind if self.component_kinds().iter().any(|known| known == kind) => {
                 self.create(self.selected(), Some(kind), Vec2::ZERO, None)
             }
             _ => return false,
@@ -2463,7 +2538,14 @@ impl EngineWorkspaceView {
                 let Some(doc) = self.document.as_mut() else {
                     return;
                 };
-                if property.kind == Kind::Pair || property.kind == Kind::Rect {
+                // Metres are far larger than the pixels of a 2D scene, and degrees lie between.
+                let solid = doc.is_3d();
+                let unit = match &*property.key {
+                    _ if !solid => 1.0,
+                    "rotation" => 0.5,
+                    _ => 0.01,
+                };
+                if property.kind.axes().is_some() {
                     let mut values: Vec<f32> = raw
                         .trim_start_matches("vec")
                         .trim_start_matches("rect")
@@ -2474,7 +2556,10 @@ impl EngineWorkspaceView {
                     let Some(value) = values.get_mut(*axis) else {
                         return;
                     };
-                    *value += delta * if modifiers.shift { 0.1 } else { 1.0 };
+                    *value += delta * unit * if modifiers.shift { 0.1 } else { 1.0 };
+                    if solid {
+                        *value = (*value * 1000.0).round() / 1000.0;
+                    }
                     let value = format!(
                         "({})",
                         values
@@ -2484,7 +2569,10 @@ impl EngineWorkspaceView {
                             .join(", ")
                     );
                     if property.component.is_none()
-                        && matches!(&*property.key, "at" | "scale" | "size" | "pivot")
+                        && matches!(
+                            &*property.key,
+                            "at" | "rotation" | "scale" | "size" | "pivot"
+                        )
                     {
                         let _ = write_transform(doc, *id, &property.key, &value, false);
                     } else {
@@ -2499,10 +2587,15 @@ impl EngineWorkspaceView {
                             1000.0
                         };
                         ((next * steps).round() / steps).clamp(minimum, maximum)
+                    } else if solid {
+                        // A lamp has thousands and a roughness has less than one.
+                        let step = (value.abs() * 0.01).max(0.01);
+                        let next = value + delta * step * if modifiers.shift { 0.1 } else { 1.0 };
+                        (next * 1000.0).round() / 1000.0
                     } else {
                         value + delta * if modifiers.shift { 0.025 } else { 0.25 }
                     };
-                    if property.component.is_none() && &*property.key == "rotation" {
+                    if !solid && property.component.is_none() && &*property.key == "rotation" {
                         let _ = write_transform(doc, *id, "rotation", &next.to_string(), false);
                     } else {
                         let _ = doc.preview_field(
@@ -2656,18 +2749,22 @@ impl Widget for EngineWorkspaceView {
             arc: arc.as_ref(),
             arc_before: self.play.arc_before.as_ref().filter(|_| tuning),
         };
-        self.viewport.paint(
-            ctx,
-            layout.view,
-            doc,
-            self.project.as_deref(),
-            selected,
-            self.eject,
-            &overlay,
-            &mut hits,
-        );
-        self.paint_view_tools(ctx, layout.view, &mut hits);
-        self.paint_timeline(ctx, layout.view, &mut hits);
+        if self.is_3d() {
+            self.paint_3d(ctx, layout.view, &mut hits);
+        } else {
+            self.viewport.paint(
+                ctx,
+                layout.view,
+                doc,
+                self.project.as_deref(),
+                selected,
+                self.eject,
+                &overlay,
+                &mut hits,
+            );
+            self.paint_view_tools(ctx, layout.view, &mut hits);
+            self.paint_timeline(ctx, layout.view, &mut hits);
+        }
         self.inspector.paint(
             ctx,
             layout.inspect,
@@ -2748,6 +2845,9 @@ impl Widget for EngineWorkspaceView {
     }
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
+        if self.is_3d() {
+            self.tick_3d(ctx, dt);
+        }
         let layout = self.layout(ctx.bounds);
         let hovered = self.hover.and_then(|p| match self.hit(p) {
             Some(Hit::Entity(id) | Hit::Visibility(id) | Hit::Lock(id)) => Some(id),
@@ -2888,11 +2988,15 @@ impl Widget for EngineWorkspaceView {
         let mut entries =
             vec![ContextMenuEntry::new("empty", "Create Empty Entity").with_icon("add")];
         entries.extend(
-            COMPONENTS
-                .iter()
-                .skip(1)
-                .filter(|kind| **kind != "RigidBody2D" && **kind != "Animator2D")
-                .map(|kind| ContextMenuEntry::new(*kind, format!("Create 2D · {kind}"))),
+            self.component_kinds()
+                .into_iter()
+                .filter(|kind| {
+                    !matches!(&**kind, "Transform2D" | "RigidBody2D" | "Animator2D" | "RigidBody3D")
+                })
+                .map(|kind| {
+                    let title = format!("Create {} · {kind}", if self.is_3d() { "3D" } else { "2D" });
+                    ContextMenuEntry::new(kind, title)
+                }),
         );
         entries.extend([
             ContextMenuEntry::new("instantiate", "Instantiate Prefab…").with_separator_before(true),
@@ -2932,6 +3036,9 @@ impl Widget for EngineWorkspaceView {
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let area = ctx.bounds;
         let layout = self.layout(area);
+        if self.is_3d() && self.event_3d(ctx, event, layout.view) {
+            return;
+        }
         match &event.event {
             InputEvent::Pointer(p) if p.phase == Phase::Move => {
                 self.hover = area.contains(p.position).then_some(p.position);

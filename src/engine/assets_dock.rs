@@ -30,10 +30,11 @@ pub(super) enum Category {
     Sprites,
     Audio,
     Tilemaps,
+    Models,
 }
 
 impl Category {
-    const ALL: [(Self, &str); 7] = [
+    const ALL: [(Self, &str); 8] = [
         (Self::All, "All"),
         (Self::Scenes, "Scenes"),
         (Self::Prefabs, "Prefabs"),
@@ -41,6 +42,7 @@ impl Category {
         (Self::Sprites, "Sprites"),
         (Self::Audio, "Audio"),
         (Self::Tilemaps, "Tilemaps"),
+        (Self::Models, "Models"),
     ];
 
     fn label(self) -> &'static str {
@@ -62,6 +64,7 @@ impl Category {
             "hor" => Some(Self::Scripts),
             "png" | "jpg" | "jpeg" | "ase" | "aseprite" => Some(Self::Sprites),
             "ogg" | "wav" | "mp3" | "flac" => Some(Self::Audio),
+            "glb" | "gltf" | "obj" => Some(Self::Models),
             "tmx" | "tsx" | "ldtk" => Some(Self::Tilemaps),
             _ => None,
         }
@@ -202,9 +205,16 @@ pub(super) struct AssetsDock {
     /// The card under the pointer, and its frames if it has any to act out.
     hovered_card: Option<PathBuf>,
     performer: Option<Performer>,
+    /// What there is to say about a file beside its kind.
+    notes: HashMap<PathBuf, Rc<str>>,
 }
 
 impl AssetsDock {
+    /// Puts a line on the card of a file, in place of its kind.
+    pub fn say(&mut self, file: PathBuf, text: &str) {
+        self.notes.insert(file, text.into());
+    }
+
     pub fn scan(root: &Path) -> Vec<PathBuf> {
         fn visit(root: &Path, output: &mut Vec<PathBuf>, visited: &mut usize, depth: usize) {
             if depth > 24 || *visited >= 32_000 {
@@ -522,7 +532,10 @@ impl AssetsDock {
                                 label(
                                     canvas,
                                     ctx.font,
-                                    row.category.map_or("Asset", Category::label),
+                                    match self.notes.get(path) {
+                                        Some(note) => note,
+                                        None => row.category.map_or("Asset", Category::label),
+                                    },
                                     x,
                                     card.y + 31.0,
                                     t.readable_muted(),
