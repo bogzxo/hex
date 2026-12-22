@@ -161,3 +161,32 @@ fn a_saved_interface_size_applies_at_the_next_start() {
     again.preferences_apply();
     assert_eq!(again.interface_scale, 1.5);
 }
+
+#[test]
+fn the_panels_tabs_are_quiet_until_the_panel_has_the_keyboard() {
+    use horizon::ui::lists::TabStripView;
+
+    use crate::dock::DockWorkbenchHost;
+
+    let folder = Folder::new("quiet");
+    let mut app = started(folder.path());
+    app.build_ui();
+    app.ensure_bottom_mounted();
+    let quiet = |app: &mut HexApp| {
+        app.quiet_bottom_tabs();
+        let strip = app.bottom_tabs.expect("mounted");
+        app.with_bottom_ui(|ui| ui.get::<TabStripView>(strip).map(TabStripView::is_quiet))
+            .flatten()
+            .expect("the strip")
+    };
+    assert!(quiet(&mut app));
+
+    let workbench = app.workbench_host.expect("built");
+    assert!(
+        app.ui
+            .get_mut::<DockWorkbenchHost>(workbench)
+            .expect("the workbench")
+            .focus_pane(crate::dock::BOTTOM_ID)
+    );
+    assert!(!quiet(&mut app));
+}

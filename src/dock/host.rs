@@ -1287,6 +1287,8 @@ impl Widget for DockWorkbenchHost {
         }
         // 1. Paint dock host (tool panels, splitters, floating windows).
         //    This also ensures the dock layout matches `ctx.bounds` after any toggle/resize.
+        self.dock_host
+            .set_center_working(self.center_has_keyboard());
         self.dock_host.paint(ctx);
 
         // 2. Paint center tab strip and embedded document UI inside the freshly arranged
@@ -1304,6 +1306,8 @@ impl Widget for DockWorkbenchHost {
                 && let Some(view) = tabs_ui.get_mut::<TabStripView>(id)
             {
                 view.set_trailing_inset(self.tab_trailing_reserve);
+                // The editor's tabs step back while a tool pane has the keyboard.
+                view.set_quiet(!self.center_has_keyboard());
             }
             let full_strip = strip_rect(tab_rect, 0.0);
             if tabs_ui.viewport() != full_strip {

@@ -465,6 +465,26 @@ impl HexApp {
         Some(f(&mut pane_ui))
     }
 
+    /// The panel's tabs keep their accent only while the panel has the keyboard. The strip is
+    /// touched when that changes, since touching it draws it again.
+    fn quiet_bottom_tabs(&mut self) {
+        let (Some(wb_id), Some(strip)) = (self.workbench_host, self.bottom_tabs) else {
+            return;
+        };
+        let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id) else {
+            return;
+        };
+        let quiet = wb.keyboard_pane().as_deref() != Some(BOTTOM_ID);
+        let mut pane_ui = wb.dock_host.ensure_pane_ui(BOTTOM_ID);
+        if pane_ui
+            .get::<TabStripView>(strip)
+            .is_some_and(|view| view.is_quiet() != quiet)
+            && let Some(view) = pane_ui.get_mut::<TabStripView>(strip)
+        {
+            view.set_quiet(quiet);
+        }
+    }
+
     fn with_bottom_ui<R>(&mut self, f: impl FnOnce(&mut Ui) -> R) -> Option<R> {
         let wb_id = self.workbench_host?;
         let wb = self.ui.get_mut::<DockWorkbenchHost>(wb_id)?;
@@ -3473,6 +3493,7 @@ impl Scene for HexApp {
         if panes_moving || self.ui.needs_redraw() {
             c.request_redraw();
         }
+        self.quiet_bottom_tabs();
         if let Some(after) = self.engine_poll_delay() {
             c.commands.request_redraw_after(after);
         }
