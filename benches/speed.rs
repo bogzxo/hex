@@ -479,8 +479,16 @@ fn suggest(window: &mut Window, prefix: usize) {
     });
 }
 
+/// Whether the grammar has read all of the text.
+fn coloured(editor: &mut horizon::ui::editor::CodeEditor) -> bool {
+    let lines = editor.document().line_count();
+    editor
+        .textmate_highlighter()
+        .is_none_or(|grammar| grammar.lexed_line_count() >= lines)
+}
+
 fn typing(report: &mut Report, mut card: Option<Card>, name: &str, path: &Path) -> Option<Card> {
-    if !["open", "type", "scroll", "still"]
+    if !["open", "jump", "type", "scroll", "still"]
         .iter()
         .any(|kind| report.wants(&format!("{kind}/{name}")))
     {
@@ -498,6 +506,24 @@ fn typing(report: &mut Report, mut card: Option<Card>, name: &str, path: &Path) 
         report.add(&format!("open/{name} · longest frame"), [first]);
         window.app().measure_editor(|_| ()).expect("the file");
         report.add(&format!("open/{name} · shown"), [ms(began)]);
+        if report.wants(&format!("jump/{name}")) {
+            window.app().enqueue(AppAction::OpenFileAt {
+                path: path.to_path_buf(),
+                line: lines * 9 / 10,
+                column: 0,
+            });
+            report.frames(&format!("jump/{name}"), &window.frames(10));
+            // As often as a screen shows one, because the frames decide how fast it goes on.
+            let mut frames = Vec::new();
+            while !window.app().measure_editor(coloured).expect("the file") {
+                std::thread::sleep(Duration::from_millis(16));
+                frames.push(window.frame());
+            }
+            report.add(&format!("jump/{name} · all coloured"), [ms(began)]);
+            if !frames.is_empty() {
+                report.frames(&format!("jump/{name} · until then"), &frames);
+            }
+        }
         window.app().measure_problems(problems(path, lines));
         window.open(path, lines / 2);
 
