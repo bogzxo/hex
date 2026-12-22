@@ -910,6 +910,18 @@ impl super::HexApp {
                 "Edit",
                 "Ctrl+Shift+D",
             ),
+            command(
+                "edit.delete_line",
+                "Edit: Delete Line",
+                "Edit",
+                "Ctrl+Shift+K",
+            ),
+            command(
+                "edit.join_lines",
+                "Edit: Join Lines",
+                "Edit",
+                "Ctrl+Shift+J",
+            ),
             command("edit.move_line_up", "Edit: Move Line Up", "Edit", "Alt+Up"),
             command(
                 "edit.move_line_down",
@@ -1271,6 +1283,8 @@ impl super::HexApp {
             let before = caret(ed);
             match name {
                 "duplicate_line" => ed.duplicate_line(),
+                "delete_line" => ed.delete_lines(),
+                "join_lines" => ed.join_lines(),
                 "move_line_up" => ed.move_lines_up(),
                 "move_line_down" => ed.move_lines_down(),
                 "copy_line_up" => ed.copy_line_up(),

@@ -2006,6 +2006,22 @@ impl Editor {
         }
     }
 
+    pub fn delete_lines(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().delete_lines();
+        }
+    }
+
+    pub fn join_lines(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().join_lines();
+        }
+    }
+
     pub fn open_line_below(&mut self) {
         if let Some(w) = self.active_widget_mut()
             && !w.read_only

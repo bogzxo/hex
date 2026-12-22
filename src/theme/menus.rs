@@ -1121,6 +1121,20 @@ impl MainMenuController {
                 "edit.duplicate_line",
             ),
             (
+                "Edit/selection/selection:lines",
+                "Delete Line",
+                "Ctrl+Shift+K",
+                "trash",
+                "edit.delete_line",
+            ),
+            (
+                "Edit/selection/selection:lines",
+                "Join Lines",
+                "Ctrl+Shift+J",
+                "link",
+                "edit.join_lines",
+            ),
+            (
                 "Edit/selection/selection:carets",
                 "Add Next Occurrence",
                 "Ctrl+D",
