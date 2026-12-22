@@ -190,6 +190,8 @@ pub struct EditorViewConfig {
     pub highlight_todos: bool,
     pub line_numbers: bool,
     pub sticky_scroll: bool,
+    /// What is wrong with a line stands after its text.
+    pub problems_in_lines: bool,
     /// Tab leaves the text and goes to the next control, for people who work without a mouse.
     pub tab_moves_focus: bool,
 }
@@ -209,6 +211,7 @@ impl Default for EditorViewConfig {
             highlight_todos: true,
             line_numbers: true,
             sticky_scroll: true,
+            problems_in_lines: true,
             tab_moves_focus: false,
         }
     }
@@ -2856,5 +2859,6 @@ fn apply_view_config(widget: &mut CodeEditor, cfg: &EditorViewConfig, zoom: f32)
     widget.set_highlight_todos(cfg.highlight_todos);
     widget.line_numbers = cfg.line_numbers;
     widget.sticky_scroll = cfg.sticky_scroll;
+    widget.problem_text = cfg.problems_in_lines;
     widget.set_tab_moves_focus(cfg.tab_moves_focus);
 }

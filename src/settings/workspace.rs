@@ -28,6 +28,7 @@ pub const WORKSPACE_KEYS: &[&str] = &[
     "render_whitespace",
     "cursor_style",
     "sticky_scroll",
+    "problems_in_lines",
     "format_on_save",
     "format_on_type",
     "wrap_code",
