@@ -117,6 +117,8 @@ fn main() {
             // Where macOS and Linux keep the window's place, which has no variable of its own.
             .env(if cfg!(windows) { "HEX_BENCH_HOME" } else { "HOME" }, &home)
             .env("HORIZON_LOG_STARTUP", "1")
+            // Somebody may be working at this computer.
+            .env("HORIZON_WINDOW", "background")
             // Every frame drawn after a rest says so.
             .env("HORIZON_LOG_LOOPS", "0.1")
             .stderr(Stdio::piped())
