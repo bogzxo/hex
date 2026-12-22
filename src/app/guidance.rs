@@ -553,7 +553,11 @@ impl HexApp {
         let changed = self.guidance.lightness.tick(dt, || {
             let helper = |name: &str, pid: u32| Helper {
                 pid,
-                name: name.to_owned(),
+                // A server taken from a path is named by its file, not by where it lives.
+                name: std::path::Path::new(name).file_stem().map_or_else(
+                    || name.to_owned(),
+                    |stem| stem.to_string_lossy().into_owned(),
+                ),
             };
             game.map(|pid| helper("game", pid))
                 .into_iter()
