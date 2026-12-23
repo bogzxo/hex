@@ -828,6 +828,79 @@ fn first_script(
     card
 }
 
+/// A letter that makes an error in a script of a [`game`], and its removal: from the key until the
+/// errors are right again. With `threads` one script of the game has a function for a thread, which
+/// has the server look through all scripts for each letter.
+fn letter(
+    report: &mut Report,
+    mut card: Option<Card>,
+    name: &str,
+    scripts: usize,
+    threads: bool,
+) -> Option<Card> {
+    let name = format!("letter/{name}");
+    if !report.wants(&name) || !server_beside() {
+        return card;
+    }
+    let root = if threads {
+        let root = game(&format!("game_{scripts}_threads"), scripts);
+        let text = "namespace Speed;\n\nthread func count(to: int): int {\n    return to + 1;\n}\n";
+        fs::write(root.join("scripts/counting.hor"), text).expect("a script");
+        root
+    } else {
+        game(&format!("game_{scripts}"), scripts)
+    };
+    let n = scripts / 2;
+    let file = root.join(format!("scripts/area_{:02}/thing_{n}.hor", n / 50));
+    let _ = fs::remove_dir_all(HexApp::measure_data_dir().expect("a folder of its own"));
+    let mut window = Window::new(options(Some(&root)), card.take());
+    window.frames(5);
+    window.open(&file, MEET + 1);
+    type Code = horizon::ui::editor::CodeEditor;
+    let until = |window: &mut Window, done: &dyn Fn(&mut Code) -> bool| {
+        let began = Instant::now();
+        let mut longest = 0.0_f64;
+        while !window.app().measure_editor(done).expect("the script") {
+            assert!(
+                began.elapsed() < Duration::from_secs(60),
+                "the server says nothing"
+            );
+            std::thread::sleep(Duration::from_micros(500));
+            longest = longest.max(window.frame().total());
+        }
+        (ms(began), longest)
+    };
+    until(&mut window, &|code| {
+        !code.services().semantic_tokens().is_empty()
+    });
+    // Behind the `by` of `let a = by * 0;`, which is no name with a letter more.
+    let go = |code: &mut Code| {
+        let at = horizon::text::TextPosition::new(MEET + 3, "        let a = by".len());
+        code.document_mut().move_to(at, false);
+    };
+    window.app().measure_editor(go).expect("the script");
+    window.frames(60);
+    for _ in 0..5 {
+        for wrong in [true, false] {
+            let first = if wrong {
+                window.press(Key::Unknown, Some("x"))
+            } else {
+                window.press(Key::Backspace, None)
+            };
+            let (time, longest) = until(&mut window, &|code| {
+                code.services().diagnostics().is_empty() != wrong
+            });
+            report.add(&format!("{name} · errors"), [time]);
+            report.add(
+                &format!("{name} · longest frame"),
+                [longest.max(first.total())],
+            );
+            window.frames(60);
+        }
+    }
+    window.quit()
+}
+
 /// Find in Files, Go to File and Go to Symbol, from the key to the rows.
 fn finding(report: &mut Report, mut card: Option<Card>, name: &str, root: &Path) -> Option<Card> {
     if !["search", "files", "symbols"]
@@ -1035,6 +1108,8 @@ fn main() {
     card = suggestions(&mut report, card);
     card = first_script(&mut report, card, "small", 20);
     card = first_script(&mut report, card, "big", 500);
+    card = letter(&mut report, card, "game", 3000, false);
+    card = letter(&mut report, card, "threads", 3000, true);
     card = staying(&mut report, card, "short", &short_file());
     card = staying(&mut report, card, "long", &long_file());
     drop(card);

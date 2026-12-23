@@ -90,6 +90,26 @@ const ROWS: &[(&str, &str, Kind)] = &[
         Wait,
     ),
     (
+        "Letter in a game of 3,000 scripts, errors right",
+        "letter/game · errors",
+        Wait,
+    ),
+    (
+        "Letter in a game of 3,000 scripts, longest frame",
+        "letter/game · longest frame",
+        Frame,
+    ),
+    (
+        "The same with a thread function, errors right",
+        "letter/threads · errors",
+        Wait,
+    ),
+    (
+        "The same with a thread function, longest frame",
+        "letter/threads · longest frame",
+        Frame,
+    ),
+    (
         "Go to File in 120,000, key to rows",
         "files/big · key to rows",
         Wait,
