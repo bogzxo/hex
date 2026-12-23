@@ -348,7 +348,7 @@ pub fn catalog() -> Vec<CommandDescriptor> {
             id: "go.symbol",
             label: "Go to Symbol...",
             category: "Go",
-            shortcut: "",
+            shortcut: "Ctrl+Shift+.",
             action: AppAction::OpenGoToSymbol,
         },
         CommandDescriptor {
@@ -1114,6 +1114,7 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
             _ => ctx.ai_editing,
         },
         "debug.restart"
+        | "debug.detach"
         | "debug.step_back"
         | "debug.reverse_continue"
         | "debug.step_over"
@@ -1639,6 +1640,9 @@ pub fn poll_global_shortcut(input: &InputState) -> Option<AppAction> {
         if input.pressed(Key::O) {
             // C# `Outline`: the Structure view (Go to Symbol is the picker's `@`).
             return Some(AppAction::RunCommand("dawn.outline".to_string()));
+        }
+        if input.pressed(Key::Period) {
+            return Some(AppAction::OpenGoToSymbol);
         }
         if input.pressed(Key::S) {
             return Some(AppAction::SaveAll);

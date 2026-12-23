@@ -20,14 +20,16 @@ use crate::bridge::{AppSnapshot, BottomTab, SidebarView};
 use crate::dock::Dock;
 use crate::editor::{Editor, EditorError, TabId};
 use horizon_hidl::{HidlDocument, HidlObject, Value, run_with_host};
+use horizon_text::TextPosition;
 use horizon_ui::settings::{OnMalformed, SettingsStorage};
 use serde::{Deserialize, Serialize};
 use std::{
+    fs,
     hash::{Hash, Hasher},
     io,
     path::{Path, PathBuf},
     rc::Rc,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use thiserror::Error;
 
@@ -1615,7 +1617,22 @@ impl SessionController {
         // 7. The unsaved text of a Hex that did not end properly.
         if recover {
             let (entries, unreadable) = self.backups.take_over();
-            report.backups = self.backups.restore_into_editor(entries, editor);
+            // The session is written after the copies. When it is the newer one, nothing was typed in
+            // between and the caret may have moved on since.
+            let saved = fs::metadata(&paths.session_file).and_then(|m| m.modified());
+            let session = self.last_saved_session.as_ref();
+            let newer = |path: &Path, copied: SystemTime| {
+                if !saved.as_ref().is_ok_and(|saved| *saved > copied) {
+                    return None;
+                }
+                let mut documents = session?.open_documents.iter();
+                let document = documents.find(|document| same_path(&document.path, path))?;
+                Some(TextPosition::new(
+                    document.cursor_line,
+                    document.cursor_column,
+                ))
+            };
+            report.backups = self.backups.restore_into_editor(entries, editor, &newer);
             report.backups.unreadable = unreadable;
         }
 
@@ -1718,13 +1735,14 @@ impl SessionController {
         if self.storage.is_none() {
             return;
         }
-        if self.copies_due.is_some_and(|due| due <= now) {
+        let session_due = self.session_due.is_some_and(|due| due <= now)
+            || now.duration_since(self.session_checked) >= SESSION_SAVE_EVERY;
+        // Before the session, so that its carets are never of a text that no copy has.
+        if session_due || self.copies_due.is_some_and(|due| due <= now) {
             self.copies_due = None;
             self.backups.sync_editor(editor);
         }
-        if self.session_due.is_some_and(|due| due <= now)
-            || now.duration_since(self.session_checked) >= SESSION_SAVE_EVERY
-        {
+        if session_due {
             self.session_due = None;
             self.session_checked = now;
             let _ = self.save_session_if_changed(

@@ -40,6 +40,8 @@ pub(super) use sessions::{
 pub(super) struct ToolsState {
     /// Text queued for the OS clipboard via `SceneContext::commands.copy_text`.
     pub(super) pending_clipboard: Option<String>,
+    /// The game that runs, as the debugger knows it.
+    pub(super) debugged_game: Option<run::DebuggedGame>,
     /// Most recently resolved task plan (never executed here; handed to terminal/host).
     pub(super) pending_task_plan: Option<TaskPlan>,
     /// What the language servers answered, with the guarded ways to act on it (completion list,
@@ -315,6 +317,10 @@ impl super::HexApp {
             }
             "debug.stop" => {
                 self.tools_stop_debugging();
+                true
+            }
+            "debug.detach" => {
+                self.tools_detach_debugger();
                 true
             }
             "debug.restart" => {
@@ -720,6 +726,8 @@ impl super::HexApp {
     /// Single per-frame poll for Tools, LSP responses, DAP events, breakpoint/action gutters,
     /// clipboard flush, and sidebar/bottom tool panel syncing (no double-consuming actions).
     pub(super) fn tools_poll(&mut self, c: &mut SceneContext<'_>) {
+        // Before a breakpoint is taken away, for a game that was started to wait for it.
+        self.tools_follow_game();
         // 0. The pointer, for the hover that follows it (`intelligence_poll` runs right after).
         self.intelligence_note_pointer(c.input.mouse);
         self.tools_setup_frame();
@@ -767,6 +775,16 @@ impl super::HexApp {
             self.tools_handle_extension_event(ev);
         }
         let debugger_spoke = !update.debug_events.is_empty();
+        // The line a game stopped at is in the text, not in the Engine workspace.
+        if self.tools.debug.is_game()
+            && self.engine_active()
+            && update.debug_events.iter().any(|event| {
+                matches!(event, DebugManagerEvent::SessionEvent(event)
+                    if event.kind == horizon_tooling::DebugEventKind::Stopped)
+            })
+        {
+            self.engine_leave();
+        }
         for ev in update.debug_events {
             self.tools_state.debug_panel_dirty = true;
             match &ev {

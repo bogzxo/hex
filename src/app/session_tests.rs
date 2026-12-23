@@ -22,6 +22,7 @@ use crate::app::args::parse_args;
 use crate::app::shortcut_tests::{app, press};
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
+use crate::tools::output::OutputChannelId;
 
 const SANDBOX: &str = "HEX_TEST_SESSION";
 const TEXT: &str = "fn main() {\n    one();\n    two();\n}\n";
@@ -113,7 +114,7 @@ fn keys(window: &mut Window, keys: &str) {
 fn wait(window: &mut Window, what: &str, mut done: impl FnMut(&mut HexApp) -> bool) {
     let until = Instant::now() + LONG;
     while !done(app(window)) {
-        let said = app(window).shell_said();
+        let said = app(window).shell_said() + "\nGAME " + &said_by_the_game(app(window));
         assert!(Instant::now() < until, "waited for {what}; Hex says {said}");
         window.frame();
         std::thread::sleep(Duration::from_millis(5));
@@ -251,6 +252,33 @@ fn size(path: &Path) -> u64 {
     }
 }
 
+/// Writes a line into a script of the running game and saves it. The game has to run that line.
+fn save_into(window: &mut Window, script: &Path) {
+    app(window).engine_leave();
+    app(window).dispatch(AppAction::OpenFile(script.to_owned()));
+    window.frame();
+    let at = "on fixed_tick(dt) {";
+    let line = window.text().lines().position(|line| line.contains(at));
+    let line = line.expect("the script runs in every step");
+    app(window).with_mounted_editor(|code| {
+        code.document_mut()
+            .move_to(TextPosition::new(line, 1000), false);
+        code.insert_text("\n println(\"as it was saved\");");
+    });
+    assert!(!said_by_the_game(app(window)).contains("as it was saved"));
+    keys(window, "Ctrl+S");
+    wait(window, "the game to run the saved script", |app| {
+        let said = said_by_the_game(app);
+        assert!(app.engine_has_child(), "the game ended: {said}");
+        said_by_the_game(app).contains("as it was saved")
+    });
+}
+
+fn said_by_the_game(app: &HexApp) -> String {
+    let tasks = app.tools.output.channel(&OutputChannelId::Tasks);
+    tasks.map(|tasks| tasks.joined_text()).unwrap_or_default()
+}
+
 #[test]
 fn a_game_is_opened_played_stopped_and_published() {
     alone(
@@ -281,6 +309,9 @@ fn a_game_is_opened_played_stopped_and_published() {
                 for _ in 0..60 {
                     window.frame();
                     std::thread::sleep(Duration::from_millis(10));
+                }
+                if round == 0 {
+                    save_into(&mut window, &project.join("scripts/MarioController.hor"));
                 }
                 app(&mut window).dispatch(AppAction::RunCommand("engine.stop".to_owned()));
                 window.frame();
@@ -315,6 +346,160 @@ fn a_game_is_opened_played_stopped_and_published() {
             );
             assert!(most > size(&project.join("assets")), "{most} bytes");
             end(window);
+        },
+    );
+}
+
+#[test]
+fn a_script_of_the_running_game_stops_at_a_breakpoint() {
+    alone(
+        "a_script_of_the_running_game_stops_at_a_breakpoint",
+        &["hidl", "horizon-player"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+            let script = project.join("scripts/MarioController.hor");
+            let mut window = start(folder, &[&project.display().to_string()]);
+            app(&mut window).dispatch(AppAction::OpenFile(script.clone()));
+            window.frame();
+            let line_of = |window: &mut Window, text: &str| {
+                let at = window.text().lines().position(|line| line.contains(text));
+                at.expect("a line of the script") as u32
+            };
+            let ready = line_of(
+                &mut window,
+                "me.sprite.asset_path = \"assets/sprites/hero_idle",
+            );
+            let tick = line_of(&mut window, "this.grounded = me.body.on_floor()");
+            let stopped_at = |window: &mut Window, line: u32| {
+                wait(window, &format!("the stop at line {line}"), |app| {
+                    let said = said_by_the_game(app);
+                    assert!(app.engine_has_child(), "the game ended: {said}");
+                    let debug = &app.tools.debug;
+                    debug.is_stopped()
+                        && debug
+                            .active_location()
+                            .is_some_and(|at| at.line == line as usize)
+                });
+            };
+
+            // What runs before the first step is not missed.
+            app(&mut window)
+                .tools
+                .debug
+                .toggle_breakpoint(&script, ready);
+            keys(&mut window, "F5");
+            stopped_at(&mut window, ready);
+            wait(&mut window, "the values", |app| {
+                let debug = &app.tools.debug;
+                debug.paused_value(&script, "this").is_some()
+            });
+            assert!(app(&mut window).tools.debug.is_game());
+
+            // F5 goes on, to a breakpoint that was set in the meantime, and F10 to the next line.
+            app(&mut window)
+                .tools
+                .debug
+                .toggle_breakpoint(&script, tick);
+            keys(&mut window, "F5");
+            stopped_at(&mut window, tick);
+            assert_eq!(
+                app(&mut window).editor.active_path(),
+                Some(script.as_path())
+            );
+            keys(&mut window, "F10");
+            stopped_at(&mut window, tick + 1);
+
+            // Without the debugger the game goes on, until another breakpoint calls it back.
+            app(&mut window).dispatch(AppAction::RunCommand("debug.detach".to_owned()));
+            for _ in 0..30 {
+                window.frame();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let app_ = app(&mut window);
+            assert!(app_.engine_has_child() && !app_.tools.debug.is_debugging());
+            app_.tools.debug.toggle_breakpoint(&script, tick + 1);
+            wait(&mut window, "the debugger to come back", |app| {
+                app.tools.debug.is_stopped()
+            });
+
+            // Shift+F5 ends both, and waits for neither.
+            let before = Instant::now();
+            keys(&mut window, "Shift+F5");
+            let took = before.elapsed();
+            assert!(
+                took < Duration::from_secs(1),
+                "the window stood for {took:?}"
+            );
+            let app_ = app(&mut window);
+            assert!(!app_.engine_has_child() && !app_.tools.debug.is_debugging());
+        },
+    );
+}
+
+/// Until the game has gone through some steps from now on.
+fn wait_for_steps(window: &mut Window) {
+    let newest = |app: &HexApp| app.engine_history().map_or(0, |(_, newest, _)| newest);
+    let before = newest(app(window));
+    wait(window, "the game to run", |app| {
+        let said = said_by_the_game(app);
+        assert!(app.engine_has_child(), "the game ended: {said}");
+        newest(app) > before + 5
+    });
+}
+
+#[test]
+fn a_game_never_stands_still_for_a_debugger() {
+    alone(
+        "a_game_never_stands_still_for_a_debugger",
+        &["hidl", "horizon-player"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+            let script = project.join("scripts/MarioController.hor");
+            let unused = project.join("notes/unused.hor");
+            fs::create_dir_all(project.join("notes")).expect("a folder");
+            fs::write(&unused, "func never(): int {\n    return 1;\n}\n").expect("a file");
+            let mut window = start(folder, &[&project.display().to_string()]);
+
+            // A breakpoint in a file that the game never loads.
+            app(&mut window).tools.debug.toggle_breakpoint(&unused, 1);
+            keys(&mut window, "F5");
+            wait_for_steps(&mut window);
+            assert!(app(&mut window).tools.debug.is_game());
+            keys(&mut window, "Shift+F5");
+            app(&mut window).tools.debug.toggle_breakpoint(&unused, 1);
+
+            // One that is taken away while the game starts.
+            app(&mut window).tools.debug.toggle_breakpoint(&script, 36);
+            keys(&mut window, "F5");
+            app(&mut window).tools.debug.toggle_breakpoint(&script, 36);
+            assert_eq!(app(&mut window).tools.debug.script_breakpoints(), 0);
+            wait_for_steps(&mut window);
+
+            // A debugger that gets no answer goes away by itself, and says so.
+            app(&mut window).dispatch(AppAction::RunCommand("debug.detach".to_owned()));
+            let (link, mut silent) = horizon::bridge::MemoryLink::pair();
+            let (_inbox, input, output) = horizon::bridge::debug::over(link);
+            app(&mut window).tools.debug.attach_game(input, output);
+            wait(&mut window, "the debugger to give up", |app| {
+                !app.tools.debug.is_debugging()
+            });
+            let app_ = app(&mut window);
+            assert!(app_.engine_has_child());
+            let said = app_.tools.output.channel(&OutputChannelId::Debug);
+            let said = said.map(|said| said.joined_text()).unwrap_or_default();
+            assert!(said.contains("The game goes on without it"), "{said}");
+            wait_for_steps(&mut window);
+            let mut asked = Vec::new();
+            while let Ok(Some(message)) = silent.try_read_message() {
+                let packet = horizon::bridge::debug::packet(&message).expect("a request");
+                asked.push(packet["command"].as_str().unwrap_or_default().to_owned());
+            }
+            assert_eq!(asked, ["initialize", "disconnect"]);
+            keys(&mut window, "Shift+F5");
         },
     );
 }

@@ -1855,6 +1855,14 @@ impl HexApp {
         self.dawn_on_saved(p, text.as_deref());
         self.testing_file_saved(p);
         self.engine_script_saved(p, text.as_deref());
+        // A running game goes on with the script as it was saved.
+        if let Some(name) = self.engine_script_name(p) {
+            let text = text.clone().or_else(|| std::fs::read_to_string(p).ok());
+            if let Some(text) = text {
+                self.engine_reload_script(&name, &text, false);
+                self.tools_state.extras.game_heat.reloaded(p, &text);
+            }
+        }
         self.tools_on_document_saved(p, text);
         self.session_on_document_saved(Some(p), &name);
         self.notify_extension_save(p);
@@ -3592,6 +3600,7 @@ impl Scene for HexApp {
         }
         self.quiet_bottom_tabs();
         if let Some(after) = self.engine_poll_delay() {
+            let after = after.min(self.tools_game_delay());
             c.commands.request_redraw_after(after);
         }
         self.guidance_frame(frame_started.elapsed().as_secs_f32() * 1000.0);

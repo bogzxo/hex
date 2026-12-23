@@ -708,8 +708,8 @@ impl super::super::HexApp {
         if ids.toolbar.is_none() && ids.console.is_none() {
             return;
         }
-        // A running game without a debug session has its own history on the ribbon.
-        let engine_range = if self.tools.debug.is_debugging() {
+        // A running game has its own history on the ribbon, unless something else is debugged.
+        let engine_range = if self.tools.debug.is_debugging() && !self.tools.debug.is_game() {
             None
         } else {
             self.engine_history()

@@ -4,6 +4,7 @@ mod morph;
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
@@ -44,7 +45,7 @@ fn poll_delay(running: bool, shown: bool, paused: bool) -> Option<std::time::Dur
 use crate::engine::runtime::Ribbon;
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::ribbon::MarkKind;
-use horizon::bridge::{BridgeControlAction, BridgeMessage};
+use horizon::bridge::{BridgeControlAction, BridgeMessage, debug};
 use horizon::ui::platform::{PlatformDialogs, SaveChoice};
 
 const ENGINE_CARD_MARGIN: f32 = 8.0;
@@ -62,6 +63,11 @@ pub(super) struct EngineState {
     active: bool,
     widget: Option<WidgetId>,
     child: Option<Child>,
+    /// Held by the thread that waits for the last stopped game. Its files are free when the
+    /// thread has let go.
+    closing: Option<Arc<()>>,
+    /// Play was asked for while the last game was still closing.
+    play_waiting: bool,
     lines: Option<Receiver<GameLine>>,
     paused: bool,
     scanned_root: Option<PathBuf>,
@@ -496,10 +502,15 @@ impl super::HexApp {
             .map(std::process::Child::id)
     }
 
+    /// Streams for the debugger that looks into the scripts of the running game.
+    pub(super) fn engine_debugger(&mut self) -> Option<(debug::Input, debug::Output)> {
+        self.engine_state.runtime.as_mut()?.debugger()
+    }
+
     /// Puts the game's key presses and pinned values on the history ribbon. A debug session has
     /// its own, so the game's are left out while one runs.
     fn engine_take_ribbon(&mut self, ribbon: Ribbon) {
-        if self.tools.debug.is_debugging() {
+        if self.tools.debug.is_debugging() && !self.tools.debug.is_game() {
             return;
         }
         for tick in ribbon.pressed {
@@ -863,6 +874,10 @@ impl super::HexApp {
         match id {
             "engine.enter" => self.engine_enter(),
             "engine.leave" => self.engine_leave(),
+            // F5 goes on from a breakpoint in this workspace as well.
+            "engine.run" if self.tools.debug.is_game() && self.tools.debug.is_stopped() => {
+                self.tools.debug.continue_execution();
+            }
             "engine.run" if self.engine_state.active && self.engine_state.child.is_some() => {
                 self.engine_stop(true)
             }
@@ -1008,7 +1023,7 @@ impl super::HexApp {
 
     /// Whether a game preview child process is still running.
     pub(super) fn engine_has_child(&self) -> bool {
-        self.engine_state.child.is_some()
+        self.engine_state.child.is_some() || self.engine_state.play_waiting
     }
 
     /// Back to the code workspace. A game that is running keeps running.
@@ -1311,6 +1326,12 @@ impl super::HexApp {
             self.set_status("The game is already running", false);
             return;
         }
+        if self.engine_closing() {
+            self.engine_state.play_waiting = true;
+            self.set_status("The game starts when the last one has closed", false);
+            return;
+        }
+        self.engine_state.play_waiting = false;
         let Some(root) = self.engine_root() else {
             self.set_status("Open the game's folder first", true);
             return;
@@ -1348,6 +1369,10 @@ impl super::HexApp {
         if let Some(endpoint) = runtime.as_ref().and_then(|runtime| runtime.endpoint().ok()) {
             if bridge_flag {
                 args.extend(["--bridge".to_owned(), endpoint]);
+                // Held before its first tick until the debugger has set the breakpoints.
+                if self.tools.debug.script_breakpoints() > 0 {
+                    args.push("--wait-for-debugger".to_owned());
+                }
             } else {
                 cmd.env(horizon::bridge::ENVIRONMENT_VARIABLE, endpoint);
             }
@@ -1413,16 +1438,25 @@ impl super::HexApp {
     }
 
     pub(super) fn engine_stop(&mut self, say: bool) {
+        let waiting = std::mem::take(&mut self.engine_state.play_waiting);
         let Some(mut child) = self.engine_state.child.take() else {
             if say {
-                self.set_status("No game is running", false);
+                let said = if waiting { "Game preview stopped" } else { "No game is running" };
+                self.set_status(said, false);
             }
             return;
         };
         let _ = child.kill();
-        let _ = child.wait();
+        // Waiting for it takes some hundred milliseconds, which is not for the window's thread.
+        let held = Arc::new(());
+        self.engine_state.closing = Some(held.clone());
+        let runtime = self.engine_state.runtime.take();
+        self.farewell.run("hex-close-game", move || {
+            let _ = child.wait();
+            drop(runtime);
+            drop(held);
+        });
         self.engine_state.lines = None;
-        self.engine_state.runtime = None;
         self.engine_state.paused = false;
         self.engine_clear_pause_file();
         self.engine_sync_view();
@@ -1433,11 +1467,19 @@ impl super::HexApp {
 
     /// When the next frame is owed to the running game. `None` while none runs.
     pub(super) fn engine_poll_delay(&self) -> Option<std::time::Duration> {
+        if self.engine_state.play_waiting {
+            return Some(POLL_SHOWN);
+        }
         poll_delay(
             self.engine_state.child.is_some(),
             self.engine_state.active,
             self.engine_state.paused,
         )
+    }
+
+    /// Whether the last stopped game still has its files.
+    fn engine_closing(&self) -> bool {
+        self.engine_state.closing.as_ref().is_some_and(|held| Arc::strong_count(held) > 1)
     }
 
     fn engine_pause_file(&self) -> Option<PathBuf> {
@@ -1459,6 +1501,11 @@ impl super::HexApp {
     fn engine_pause_resume(&mut self) {
         if self.engine_state.child.is_none() {
             self.set_status("No game is running (Engine: Run Game Preview)", false);
+            return;
+        }
+        // A script that stands at a breakpoint goes on through the debugger.
+        if self.tools.debug.is_game() && self.tools.debug.is_stopped() {
+            self.tools.debug.continue_execution();
             return;
         }
         let paused = !self.engine_state.paused;
@@ -1543,6 +1590,9 @@ impl super::HexApp {
             self.engine_track_dawn_focus();
         }
         self.engine_side_sync();
+        if self.engine_state.play_waiting && !self.engine_closing() {
+            self.engine_run();
+        }
         if !self.engine_state.active && self.engine_state.child.is_none() {
             self.engine_state.last_frame_at = None;
             return;

@@ -73,9 +73,10 @@ use crate::editor::{Editor, TabId};
 use crate::palette::CommandPaletteView;
 use crate::search::{
     Excludes, FileArena, GO_TO_ALL_MOST, QuickOpenMode, QuickOpenSymbol, SearchPanel, SymbolEntry,
-    compare_go_to_all, extract_document_symbols, filter_indexed_files, filter_symbols_cancellable,
-    fuzzy_score, go_to_all, index_files, index_workspace_symbols, normalize_path_key,
-    parse_quick_open_query, recency_weights, relative_to, walk_quick_open_files,
+    SymbolKind, compare_go_to_all, extract_document_symbols, filter_indexed_files,
+    filter_symbols_cancellable, fuzzy_score, go_to_all, index_files, index_workspace_symbols,
+    normalize_path_key, parse_quick_open_query, recency_weights, relative_to,
+    walk_quick_open_files,
 };
 
 /// Where pickers and the command palette sit: in front of every window and bar.
@@ -89,7 +90,7 @@ const MAX_INDEXED_FILES: usize = 100_000;
 const INDEX_MAX_AGE_SECS: u64 = 30;
 
 /// Rows of a document's outline listed when nothing is typed after `@`.
-const OUTLINE_ROWS_MOST: usize = 500;
+const OUTLINE_ROWS_MOST: usize = 3000;
 
 /// Files of the seed list shown while the index is still being built (`SeedQuickOpenChoices`).
 const SEED_RECENT_MOST: usize = 15;
@@ -111,7 +112,7 @@ pub(super) enum NavPicker {
     Files,
     /// `Ctrl+G`, `:` typed first.
     GoToLine,
-    /// `Ctrl+Shift+O`, `@` typed first.
+    /// `Ctrl+Shift+.`, `@` typed first.
     DocumentSymbols,
     /// `Ctrl+T`, `#` typed first.
     GoToAll,
@@ -163,7 +164,7 @@ enum NavTarget {
 /// One row before it is turned into a `Choice`.
 #[derive(Debug, Clone)]
 pub(super) struct NavRow {
-    text: String,
+    pub(super) text: String,
     pub(super) detail: String,
     icon: &'static str,
     target: NavTarget,
@@ -187,6 +188,8 @@ struct PickerState {
     /// Where the caret of the active document was when the picker opened, put back when it is
     /// dismissed after rows were previewed.
     origin: Option<TextPosition>,
+    /// How far the text was scrolled then.
+    origin_scroll: Vec2,
     /// Whether the caret was moved to a row that was only arrowed to.
     previewed: bool,
     /// The row id that was previewed last, for the rows now listed.
@@ -477,12 +480,31 @@ fn symbol_detail(entry: &SymbolEntry, with_file: bool) -> String {
     }
 }
 
+/// The icon a declaration has in every list of them.
+const fn symbol_icon(kind: SymbolKind) -> &'static str {
+    match kind {
+        SymbolKind::Class => "symbol-class",
+        SymbolKind::Interface | SymbolKind::Trait => "symbol-interface",
+        SymbolKind::Struct => "symbol-struct",
+        SymbolKind::Enum => "symbol-enum",
+        SymbolKind::Function | SymbolKind::Method => "symbol-method",
+        SymbolKind::Property => "symbol-property",
+        SymbolKind::Field => "symbol-field",
+        SymbolKind::Constant => "symbol-constant",
+        SymbolKind::Variable => "symbol-variable",
+        SymbolKind::Module => "symbol-namespace",
+        SymbolKind::Entity => "symbol-object",
+        SymbolKind::Event => "symbol-event",
+        SymbolKind::Other => "symbol-misc",
+    }
+}
+
 fn symbol_row(found: &QuickOpenSymbol, workspace: bool) -> NavRow {
     let entry = &found.entry;
     NavRow {
         text: entry.name.clone(),
         detail: symbol_detail(entry, workspace),
-        icon: "symbol",
+        icon: symbol_icon(entry.kind),
         target: if workspace {
             NavTarget::File {
                 path: entry.path.clone(),
@@ -730,6 +752,13 @@ impl super::HexApp {
         self.navigation_state.picker.is_some()
     }
 
+    /// Where the card of the picker is.
+    #[cfg(test)]
+    pub(super) fn nav_picker_bounds(&self) -> Option<horizon_core::Rect> {
+        self.ui
+            .bounds(self.navigation_state.picker.as_ref()?.widget)
+    }
+
     /// The workspace folders every search looks through, or the repository of the open file when
     /// there is no workspace (`WorkspaceRoots`).
     pub(super) fn nav_roots(&self) -> Vec<PathBuf> {
@@ -960,10 +989,13 @@ impl super::HexApp {
         }
 
         let previous_focus = self.ui.focused();
-        let origin = self.with_editor(|ed| {
-            ed.active_tab()
+        let (origin, origin_scroll) = self.with_editor(|ed| {
+            let origin = ed
+                .active_tab()
                 .filter(|tab| !tab.is_diff())
-                .map(|tab| tab.caret())
+                .map(|tab| tab.caret());
+            let scroll = ed.active_widget_mut().map(|code| code.scroll_offset());
+            (origin, scroll.unwrap_or_default())
         });
         self.mount_active_editor();
         let mut card = CommandPaletteView::new_hosted(picker.placeholder());
@@ -984,6 +1016,7 @@ impl super::HexApp {
             rx,
             targets: Vec::new(),
             origin,
+            origin_scroll,
             previewed: false,
             last_selected: None,
             tabs: picker == NavPicker::OpenTabs,
@@ -1045,7 +1078,7 @@ impl super::HexApp {
         }
         if picker.previewed {
             if let Some(origin) = picker.origin {
-                self.nav_move_caret(origin.line, origin.column);
+                self.nav_put_back(origin, picker.origin_scroll);
             }
         }
         if restore_focus {
@@ -1251,13 +1284,35 @@ impl super::HexApp {
     }
 
     /// Moves the caret of the active document without making a history point of it.
+    /// Puts the caret on a place that is only looked at, and shows it beneath the picker's card.
     fn nav_move_caret(&mut self, line: usize, column: usize) {
+        let card = self.navigation_state.picker.as_ref().map(|p| p.widget);
+        let card = card.and_then(|card| self.ui.bounds(card));
+        let slot = self.editor_slot;
+        let slot = slot.and_then(|slot| self.read_center_ui(|ui| ui.bounds(slot)).flatten());
+        let covered = match (card, slot) {
+            (Some(card), Some(slot)) => (card.bottom() - slot.y).max(0.0),
+            _ => 0.0,
+        };
         self.with_editor(|ed| {
             if let Some(widget) = ed.active_widget_mut() {
                 let doc = widget.document_mut();
                 let at = doc.clamp(TextPosition::new(line, column));
                 doc.move_to(at, false);
-                widget.reveal_caret();
+                widget.reveal_caret_below(covered);
+            }
+        });
+        self.mount_active_editor();
+    }
+
+    /// The caret and the text back where they were before anything was looked at.
+    fn nav_put_back(&mut self, caret: TextPosition, scroll: Vec2) {
+        self.with_editor(|ed| {
+            if let Some(widget) = ed.active_widget_mut() {
+                let doc = widget.document_mut();
+                let at = doc.clamp(caret);
+                doc.move_to(at, false);
+                widget.set_scroll_offset(scroll);
             }
         });
         self.mount_active_editor();
@@ -1570,7 +1625,11 @@ impl super::HexApp {
             self.nav_apply_rows(generation, rows, hint);
         } else if let Some(rest) = trimmed.strip_prefix('@') {
             let (rows, hint) = self.nav_outline_rows(rest, &roots);
+            let around = rest.trim().is_empty().then(|| self.nav_row_around(&rows));
             self.nav_apply_rows(generation, rows, hint);
+            if let Some(row) = around {
+                self.nav_light_quietly(row);
+            }
         } else if let Some(rest) = trimmed.strip_prefix('#') {
             self.nav_symbol_job(rest.to_owned(), &roots, place, generation, cancel, tx);
         } else {
@@ -1606,6 +1665,35 @@ impl super::HexApp {
         }
         self.nav_fit_picker(widget);
         self.navigation_state.answered = generation;
+    }
+
+    /// The declaration the caret was in when the picker opened.
+    fn nav_row_around(&self, rows: &[NavRow]) -> usize {
+        let origin = self.navigation_state.picker.as_ref().and_then(|p| p.origin);
+        let caret = origin.map_or(0, |at| at.line);
+        rows.iter()
+            .rposition(|row| matches!(row.target, NavTarget::Line { line, .. } if line <= caret))
+            .unwrap_or(0)
+    }
+
+    /// Lights a row without going there: nobody has chosen anything yet, and the text stays where
+    /// it was read.
+    fn nav_light_quietly(&mut self, row: usize) {
+        let Some(picker) = self.navigation_state.picker.as_mut() else {
+            return;
+        };
+        if let Some(card) = self.ui.get_mut::<CommandPaletteView>(picker.widget) {
+            card.move_selection(row as isize);
+            picker.last_selected = card.selected_id().map(str::to_owned);
+        }
+        // The rows looked at before the text was taken out again are left as well.
+        if picker.previewed
+            && let Some(origin) = picker.origin
+        {
+            picker.previewed = false;
+            let scroll = picker.origin_scroll;
+            self.nav_put_back(origin, scroll);
+        }
     }
 
     /// `:` rows, from the active document.
@@ -1693,7 +1781,11 @@ impl super::HexApp {
     }
 
     /// `@` rows, from the active document.
-    fn nav_outline_rows(&mut self, rest: &str, roots: &[PathBuf]) -> (Vec<NavRow>, String) {
+    pub(super) fn nav_outline_rows(
+        &mut self,
+        rest: &str,
+        roots: &[PathBuf],
+    ) -> (Vec<NavRow>, String) {
         let outline = self
             .nav_outlines(roots)
             .into_iter()
