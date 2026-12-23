@@ -208,6 +208,8 @@ struct TabWalk {
     listed: bool,
 }
 
+const STILL_SEARCHING: &str = "Still searching, opens as soon as it is found. Escape cancels";
+
 /// How long the keys are held before the list comes. A short press goes back and forth between two
 /// files, and a card flashing up each time would only be in the way.
 const TAB_LIST_AFTER: std::time::Duration = std::time::Duration::from_millis(140);
@@ -1645,6 +1647,63 @@ impl super::HexApp {
         }
     }
 
+    /// Whether the picker does not list yet what was typed: its job runs, or it found nothing in an
+    /// index that is still being read.
+    pub(super) fn nav_list_due(&self) -> bool {
+        let state = &self.navigation_state;
+        state.picker.as_ref().is_some_and(|picker| {
+            let reading = || {
+                let card = self.ui.get::<CommandPaletteView>(picker.widget);
+                let symbols = card.is_some_and(|card| card.query().trim_start().starts_with('#'));
+                state.files.building.is_some() || symbols && state.symbols.building.is_some()
+            };
+            picker.generation != state.answered || picker.targets.is_empty() && reading()
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn nav_picker_hint(&self) -> Option<String> {
+        let picker = self.navigation_state.picker.as_ref()?;
+        let card = self.ui.get::<CommandPaletteView>(picker.widget)?;
+        Some(card.hint().to_owned())
+    }
+
+    #[cfg(test)]
+    pub(super) fn nav_picker_type(&mut self, query: &str) {
+        let picker = self.navigation_state.picker.as_ref().expect("a picker");
+        let card = self.ui.get_mut::<CommandPaletteView>(picker.widget);
+        card.expect("its card").set_query(query);
+    }
+
+    /// Lets the answers of the picker's jobs come from nowhere, like a disk that does not answer.
+    #[cfg(test)]
+    pub(super) fn nav_hold_the_list_back(&mut self, hold: bool) {
+        let Some(picker) = self.navigation_state.picker.as_mut() else {
+            return;
+        };
+        if hold {
+            picker.generation += 1;
+            picker.cancel.store(true, Ordering::Relaxed);
+        } else {
+            self.nav_refresh_picker();
+        }
+    }
+
+    /// Says beneath the list that the choice is known and what it is chosen from is not.
+    pub(super) fn nav_say_it_searches(&mut self) {
+        let Some(picker) = self.navigation_state.picker.as_ref() else {
+            return;
+        };
+        let widget = picker.widget;
+        let said = |card: &CommandPaletteView| card.hint() == STILL_SEARCHING;
+        if self.ui.get(widget).is_some_and(said) {
+            return;
+        }
+        if let Some(card) = self.ui.get_mut::<CommandPaletteView>(widget) {
+            card.set_hint(STILL_SEARCHING);
+        }
+    }
+
     fn nav_apply_rows(&mut self, generation: u64, rows: Vec<NavRow>, hint: String) {
         let Some(picker) = self.navigation_state.picker.as_mut() else {
             return;
@@ -1876,7 +1935,7 @@ impl super::HexApp {
             return;
         };
         let hint = format!(
-            "{} in {place}   \u{b7}   > commands   @ symbols in this file   : line number   # symbols",
+            "{} in {place}   \u{b7}   > commands   @ symbols   : line   # workspace",
             plural(files.len(), "file")
         );
         let recency = recency_weights(&recent);

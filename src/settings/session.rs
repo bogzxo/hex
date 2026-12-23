@@ -1353,12 +1353,12 @@ impl SessionController {
         let split = editor.split_tabs().1.and_then(|secondary| {
             let index = tab_ids.iter().position(|id| *id == secondary)?;
             // A split with its other half beyond what is saved is not worth keeping.
-            (active_document_index.is_some() && active_document_index != Some(index)).then(|| {
-                SplitSnapshot {
-                    secondary: index,
-                    ratio: editor.split_ratio(),
-                    focus_secondary: editor.focused_tab_id() == Some(secondary),
-                }
+            (active_document_index.is_some()
+                && (active_document_index != Some(index) || editor.is_twin()))
+            .then(|| SplitSnapshot {
+                secondary: index,
+                ratio: editor.split_ratio(),
+                focus_secondary: editor.focused_tab_id() == Some(secondary),
             })
         });
 

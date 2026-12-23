@@ -1,5 +1,5 @@
 //! The interactive side of language-server intelligence in Hex: the completion list, hover,
-//! signature help, the rename prompt, the code actions picker and the lightbulb. Translated from the
+//! signature help, the rename prompt, the menu of quick fixes and the lightbulb. Translated from the
 //! way C# `HexLanguages` (`Hex.Dawn/Languages`) shows what a server says, on top of what
 //! `app/tools.rs` and `app/tools/sessions.rs` already keep.
 //!
@@ -37,7 +37,7 @@
 //! * Rename: the prepared rename (`lsp.rename`) opens a dialog with a text box holding the current
 //!   name, selected. Enter or Rename sends the rename, Escape or Cancel drops it. The edit comes back
 //!   through the tools layer, which applies it only to the text it was written for.
-//! * Code actions: the command (`lsp.code_actions`) and a press on the lightbulb open a picker with
+//! * Code actions: the command (`lsp.code_actions`) and a press on the lightbulb open a menu with
 //!   the actions of the caret's line; choosing one applies it through `tools_accept_code_action`.
 //!   The lightbulb itself is drawn only on a line with a diagnostic, after the caret rested 350 ms,
 //!   when the server has a fix for it, as C# does.
@@ -69,18 +69,14 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use glam::Vec2;
-use horizon::layout::Style;
 use horizon::prelude::*;
-use horizon::ui::commands::Choice;
-use horizon::ui::controls::TextBox;
-use horizon::ui::dialogs::{Dialog, DialogChoice};
+use horizon::ui::commands::{MenuItemModel, MenuModel};
 use horizon::ui::editor::CodeEditor;
 use horizon::ui::editor_services::{
     CompletionItem as EditorCompletion, HoverInfo, SemanticToken, SemanticTokenKind,
     SignatureHelp as EditorSignature, TextRange, lsp_position_to_text_position,
     lsp_range_to_text_range,
 };
-use horizon::ui::menus::CommandPalette;
 use horizon::ui::{Action, WidgetId};
 use horizon_text::TextPosition;
 use horizon_tooling::{
@@ -88,14 +84,15 @@ use horizon_tooling::{
     SemanticKind, SemanticModifiers,
 };
 
+use super::rename::RenamePrompt;
 use super::tools::{CodeActionsSession, CompletionSession, HoverSession, RequestMark};
-use crate::bridge::DiagnosticItem;
+use crate::bridge::{AppAction, DiagnosticItem};
 use crate::editor::TabId;
 use crate::engine::thumbs::{Thumb, ThumbCache};
 use crate::tools::Tools;
 use crate::tools::lifecycle::ServerSelection;
 use crate::tools::lsp::{LspCompleted, LspRequestKind};
-use crate::tools::{ExtensionEvent, ExtensionRoute};
+use crate::tools::{ExtensionEvent, ExtensionRoute, LspCodeAction};
 
 /// How long the caret rests on a line with a problem before the lightbulb asks the server for fixes
 /// (C# `HexLanguages.Lightbulb`).
@@ -120,9 +117,13 @@ const FIX_ALL_KIND: &str = "source.fixAll.hidl";
 
 /// How far outside the hover card the pointer may be and still keep it.
 const HOVER_REACH: f32 = 6.0;
-const PICKER_ROW_H: f32 = 28.0;
-const PICKER_MAX_ROWS: usize = 10;
-const RENAME_BODY: Vec2 = Vec2::new(340.0, 30.0);
+/// Before the number of an action in the command its entry of the menu runs.
+const RUN_ACTION: &str = "lsp.run_action:";
+
+/// The title of an action as a menu shows it: without the marks around code, and `&` as itself.
+fn action_title(title: &str) -> String {
+    title.replace('`', "").replace('&', "&&")
+}
 
 type BulbKey = (TabId, u64, usize);
 
@@ -155,12 +156,15 @@ pub(super) struct IntelligenceState {
     signature_due: Option<Due>,
     signature_pending: Option<SignatureRequest>,
     signature_shown: Option<(TabId, usize)>,
-    /// The `source.fixAll.hidl` request whose edit is applied without a picker.
+    /// The `source.fixAll.hidl` request whose edit is applied without a menu.
     fix_all_pending: Option<RequestId>,
     actions_pending: Option<(RequestId, u64)>,
     bulb: Bulb,
     prompt: Option<RenamePrompt>,
-    picker: Option<ActionPicker>,
+    /// The places of the name being changed, until the server answers.
+    rename_places: Option<RequestId>,
+    /// What the menu of fixes lists.
+    offered: Option<CodeActionsSession>,
     /// Widgets taken off the screen this frame; what they still said is not for anyone.
     closed: Vec<WidgetId>,
     /// Where the completion list was last handed to the editor (document version and caret).
@@ -242,19 +246,6 @@ struct SignatureRequest {
     version: u64,
     line: usize,
     at: u64,
-}
-
-struct RenamePrompt {
-    dialog: WidgetId,
-    input: WidgetId,
-    previous_focus: Option<WidgetId>,
-    /// The name as it is now.
-    original: String,
-}
-
-struct ActionPicker {
-    widget: WidgetId,
-    previous_focus: Option<WidgetId>,
 }
 
 #[derive(Default)]
@@ -358,12 +349,10 @@ impl super::HexApp {
         self.intelligence_sync_hover(&snap);
         self.intelligence_sync_signature(&snap);
         self.intelligence_sync_rename(&snap);
-        self.intelligence_sync_picker(&snap);
+        self.intelligence_sync_actions(&snap);
         self.intelligence_place_prompt();
 
-        let modal =
-            self.intelligence_state.prompt.is_some() || self.intelligence_state.picker.is_some();
-        if !modal {
+        if self.intelligence_state.prompt.is_none() {
             self.intelligence_watch_typing(&snap, now);
             self.intelligence_sync_bulb(&snap, now);
             if self.documents_input_is_taken()
@@ -387,7 +376,6 @@ impl super::HexApp {
     fn intelligence_reset(&mut self) {
         self.tools_dismiss_intelligence();
         self.intelligence_close_prompt(false);
-        self.intelligence_close_picker(false);
         let st = &mut self.intelligence_state;
         st.last = None;
         st.dwell = Dwell::default();
@@ -412,7 +400,6 @@ impl super::HexApp {
         }
         self.tools_dismiss_intelligence();
         self.intelligence_close_prompt(false);
-        self.intelligence_close_picker(false);
         let st = &mut self.intelligence_state;
         st.dwell = Dwell::default();
         st.completion_fed_at = None;
@@ -878,9 +865,6 @@ impl super::HexApp {
         let has_prompt = self.intelligence_state.prompt.is_some();
         match (has_session, has_prompt) {
             (true, false) => {
-                if self.intelligence_state.picker.is_some() {
-                    return;
-                }
                 let current = self
                     .tools_state
                     .intelligence
@@ -941,75 +925,69 @@ impl super::HexApp {
         }
 
         self.shell_close_command_palette();
-        let previous_focus = self.ui.focused();
-        let mut dialog = Dialog::new(
-            "Rename Symbol",
-            format!("Rename '{original}' to:"),
-            vec![DialogChoice::new("Rename"), DialogChoice::new("Cancel")],
-        )
-        .with_body_size(RENAME_BODY);
-        dialog.set_body_tab_stops(true);
-        let dialog_id = self.ui.add(dialog);
-        let mut input = TextBox::new(original.clone());
-        input.set_max_length(512);
-        input.select(0, usize::MAX);
-        let input_id = self.ui.add_child(dialog_id, input);
-        self.ui.set_style(
-            input_id,
-            Style {
-                anchor: Origin::TopLeft,
-                size: RENAME_BODY,
-                ..Default::default()
-            },
-        );
-        let z = self.popup_next_z();
-        self.ui.set_z(dialog_id, z);
-        self.ui.set_modal(dialog_id, true);
-        self.ui.set_keyboard_focus(Some(input_id));
-        self.intelligence_state.prompt = Some(RenamePrompt {
-            dialog: dialog_id,
-            input: input_id,
-            previous_focus,
-            original,
-        });
+        let name_at = self
+            .with_mounted_editor(|code| {
+                let caret = code.caret_position();
+                let line = code.document().line_at(caret.line).to_owned();
+                let of_name = |c: char| c.is_alphanumeric() || c == '_';
+                let before = line.get(..caret.column).unwrap_or_default();
+                let start = before.trim_end_matches(of_name).len();
+                code.place_of(TextPosition::new(caret.line, start))
+                    .or_else(|| code.place_of(caret))
+            })
+            .flatten()
+            .unwrap_or_else(|| {
+                // The name is not in view: in the upper part of the window.
+                let window = self.ui.viewport();
+                let left = window.x + window.width * 0.3;
+                Rect::new(left, window.y + window.height * 0.2, 1.0, 1.0)
+            });
+        let mut prompt = self.rename_open(original, name_at);
+        let mark = &session.mark;
+        let (line, character) = (mark.lsp.line, mark.lsp.character);
+        let asked = self
+            .tools
+            .request_references(&mark.path, line, character, true);
+        if asked.is_none() {
+            self.rename_take_places(&mut prompt, &[], encoding, &snap.path);
+        }
+        self.intelligence_state.rename_places = asked;
+        self.intelligence_state.prompt = Some(prompt);
     }
 
-    /// Keeps the text box where the dialog's card says the body is, and the keyboard in it.
-    fn intelligence_place_prompt(&mut self) {
-        let Some((dialog, input)) = self
-            .intelligence_state
-            .prompt
-            .as_ref()
-            .map(|p| (p.dialog, p.input))
-        else {
+    fn intelligence_take_places(&mut self, done: &LspCompleted) {
+        let Some(mut prompt) = self.intelligence_state.prompt.take() else {
             return;
         };
-        if let Some(container) = self.ui.bounds(dialog)
-            && let Some(rect) = self
-                .ui
-                .get::<Dialog>(dialog)
-                .map(|d| d.body_rect(&self.ui_font, container))
-            && !rect.is_empty()
-            && let Some(mut style) = self.ui.style(input).cloned()
-        {
-            let position = rect.min() - container.min();
-            if style.position != position || style.size != rect.size() {
-                style.anchor = Origin::TopLeft;
-                style.position = position;
-                style.size = rect.size();
-                self.ui.set_style(input, style);
-            }
+        let places = match &done.answer {
+            Answer::Places(places) => places.as_slice(),
+            _ => &[],
+        };
+        if let Some(from) = self.editor.active_path().map(Path::to_path_buf) {
+            let encoding = self.tools.lsp.position_encoding_of(&from);
+            self.rename_take_places(&mut prompt, places, encoding, &from);
         }
-        if self.ui.focused().is_none() {
-            self.ui.set_keyboard_focus(Some(input));
+        self.intelligence_state.prompt = Some(prompt);
+    }
+
+    /// Keeps the card at the name and the keyboard in its text box.
+    fn intelligence_place_prompt(&mut self) {
+        let Some(prompt) = self.intelligence_state.prompt.take() else {
+            return;
+        };
+        self.rename_place(&prompt);
+        if self.ui.focused() != Some(prompt.input) {
+            self.ui.set_keyboard_focus(Some(prompt.input));
         }
+        self.intelligence_state.prompt = Some(prompt);
     }
 
     /// Takes the prompt off the screen. `restore_focus` gives the keyboard back to what had it.
     fn intelligence_close_prompt(&mut self, restore_focus: bool) -> Option<RenamePrompt> {
         let prompt = self.intelligence_state.prompt.take()?;
-        self.ui.remove(prompt.dialog);
-        self.intelligence_state.closed.push(prompt.dialog);
+        self.intelligence_state.rename_places = None;
+        self.ui.remove(prompt.card);
+        self.intelligence_state.closed.push(prompt.card);
         self.intelligence_state.closed.push(prompt.input);
         if restore_focus {
             self.intelligence_restore_focus(prompt.previous_focus);
@@ -1052,10 +1030,32 @@ impl super::HexApp {
         self.tools_state.intelligence.rename = None;
     }
 
+    /// Whether a new name is being typed.
+    pub(super) fn intelligence_prompt_open(&self) -> bool {
+        self.intelligence_state.prompt.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn intelligence_take_prompt(&mut self) -> Option<RenamePrompt> {
+        self.intelligence_state.prompt.take()
+    }
+
+    #[cfg(test)]
+    pub(super) fn intelligence_put_prompt(&mut self, prompt: RenamePrompt) {
+        self.intelligence_state.prompt = Some(prompt);
+    }
+
+    /// The lines beneath the new name.
+    #[cfg(test)]
+    pub(super) fn intelligence_prompt_list(&self) -> String {
+        let prompt = self.intelligence_state.prompt.as_ref();
+        self.rename_list_text(prompt.expect("the prompt"))
+    }
+
     // -- code actions ------------------------------------------------------------------------
 
     /// Asks for the fixes and refactorings of the caret's whole line (`lsp.code_actions`, a press
-    /// on the lightbulb). The answer opens the picker.
+    /// on the lightbulb). The answer opens the menu.
     pub(super) fn intelligence_request_code_actions(&mut self) {
         let Some(mark) = self.tools_request_origin(None) else {
             return;
@@ -1141,105 +1141,57 @@ impl super::HexApp {
         self.mount_active_editor();
     }
 
-    fn intelligence_sync_picker(&mut self, snap: &Snap) {
-        let has_session = self.tools_state.intelligence.code_actions.is_some();
-        let has_picker = self.intelligence_state.picker.is_some();
-        match (has_session, has_picker) {
-            (true, false) => {
-                if self.intelligence_state.prompt.is_some() {
-                    return;
-                }
-                let current = self
-                    .tools_state
-                    .intelligence
-                    .code_actions
-                    .as_ref()
-                    .is_some_and(|s| {
-                        s.mark.path == snap.path && s.mark.doc_version == snap.version
-                    });
-                if current {
-                    self.intelligence_open_picker();
-                } else {
-                    self.tools_state.intelligence.code_actions = None;
-                }
-            }
-            (false, true) => {
-                self.intelligence_close_picker(true);
-            }
-            _ => {}
+    /// Shows what a server offered, when the text is still what it was asked about.
+    fn intelligence_sync_actions(&mut self, snap: &Snap) {
+        if self.intelligence_state.prompt.is_some() {
+            return;
+        }
+        let Some(session) = self.tools_state.intelligence.code_actions.take() else {
+            return;
+        };
+        if session.mark.path == snap.path && session.mark.doc_version == snap.version {
+            self.intelligence_open_actions(session);
         }
     }
 
-    /// The picker: the title of every action, preferred first as the server ordered them, and what
-    /// else each one touches.
-    fn intelligence_open_picker(&mut self) {
-        let Some(session) = self.tools_state.intelligence.code_actions.clone() else {
-            return;
+    /// The menu of fixes at the caret: what mends something first, then what reshapes the code,
+    /// then what concerns the whole file, each in the order of the server.
+    fn intelligence_open_actions(&mut self, session: CodeActionsSession) {
+        let group = |action: &LspCodeAction| match action.kind.as_str() {
+            _ if action.preferred || action.fixes() => 0,
+            kind if kind.starts_with("refactor") => 1,
+            kind if kind.starts_with("source") => 2,
+            _ => 3,
         };
-        let rows: Vec<Choice> = session
-            .actions
-            .iter()
-            .enumerate()
-            .map(|(index, action)| {
-                let mut choice = Choice::new(format!("act:{index}"), action.title.clone());
-                let mut detail = Vec::new();
-                if action.preferred {
-                    detail.push("preferred".to_owned());
-                }
-                if !action.kind.is_empty() {
-                    detail.push(action.kind.clone());
-                }
-                let others = action.edit.edits.len().saturating_sub(1);
-                if others > 0 {
-                    detail.push(format!("Also modifies {others} other file(s)"));
-                }
-                choice.detail = detail.join(" - ");
-                choice
-            })
-            .collect();
-        let shown = rows.len().min(PICKER_MAX_ROWS);
-
-        self.shell_close_command_palette();
-        let screen = self.ui.viewport();
-        let size = vec2(
-            560.0_f32.min(screen.width.max(320.0)),
-            (110.0 + PICKER_ROW_H * shown as f32).min(screen.height.max(200.0)),
-        );
-        let previous_focus = self.ui.focused();
-        let top = self.shell_frame_insets().top + 12.0;
-        let widget = self.ui.add(CommandPalette::new("Code Actions", rows));
-        self.ui.set_style(
-            widget,
-            Style {
-                anchor: Origin::Top,
-                pivot: Some(Origin::Top),
-                position: vec2(0.0, top),
-                size,
-                ..Default::default()
-            },
-        );
-        let z = self.popup_next_z();
-        self.ui.set_z(widget, z);
-        self.ui.set_modal(widget, true);
-        self.ui.set_keyboard_focus(Some(widget));
-        self.intelligence_state.picker = Some(ActionPicker {
-            widget,
-            previous_focus,
+        let mut order: Vec<usize> = (0..session.actions.len()).collect();
+        order.sort_by_key(|&index| {
+            let action = &session.actions[index];
+            (group(action), !action.preferred)
         });
-    }
-
-    fn intelligence_close_picker(&mut self, restore_focus: bool) {
-        let Some(picker) = self.intelligence_state.picker.take() else {
-            return;
-        };
-        self.ui.dismiss(picker.widget);
-        self.intelligence_state.closed.push(picker.widget);
-        if restore_focus {
-            self.intelligence_restore_focus(picker.previous_focus);
+        let mut menu = MenuModel::new("Quick Fix");
+        let mut picks = HashMap::new();
+        let mut before = None;
+        for index in order {
+            let action = &session.actions[index];
+            let group = group(action);
+            if before.replace(group).is_some_and(|last| last != group) {
+                menu.items.push(MenuItemModel::separator());
+            }
+            let id = index as u64 + 1;
+            let mut item = MenuItemModel::action(id, action_title(&action.title));
+            let files = action.edit.edits.len();
+            if files > 1 {
+                item.shortcut = format!("{files} files");
+            }
+            menu.items.push(item);
+            picks.insert(id, AppAction::RunCommand(format!("{RUN_ACTION}{index}")));
         }
+        self.intelligence_state.offered = Some(session);
+        self.shell_close_command_palette();
+        self.shell_open_menu_at_caret(menu, picks);
     }
 
-    /// Carries out the action `index` of the picker.
+    /// Carries out the action `index` of those offered last.
     fn intelligence_run_action(&mut self, index: usize) {
         let Some(action) = self
             .tools_state
@@ -1251,6 +1203,7 @@ impl super::HexApp {
         else {
             return;
         };
+        let title = action.title.replace('`', "");
         // An action the server only named, which needs resolving to have an edit, cannot be
         // applied as it is: there is no resolve request in the tools layer
         let empty = action.edit.edits.is_empty()
@@ -1266,9 +1219,9 @@ impl super::HexApp {
         }
         match self.tools_accept_code_action(index) {
             Ok(files) if files > 1 => {
-                self.set_status(format!("{}: changed {files} files", action.title), false)
+                self.set_status(format!("{title}: changed {files} files"), false)
             }
-            Ok(_) => self.set_status(action.title.clone(), false),
+            Ok(_) => self.set_status(title, false),
             Err(refusal) => {
                 self.tools_state.intelligence.code_actions = None;
                 self.set_status(format!("Code action: {refusal}"), true);
@@ -1502,6 +1455,9 @@ impl super::HexApp {
             if let Some((_, word, _)) = self.intelligence_state.hover_pending.take() {
                 self.intelligence_take_hover(done, &word);
             }
+        } else if st.rename_places == Some(id) {
+            self.intelligence_state.rename_places = None;
+            self.intelligence_take_places(done);
         } else if st.fix_all_pending == Some(id) {
             self.intelligence_state.fix_all_pending = None;
             self.intelligence_take_fix_all(done);
@@ -1705,7 +1661,7 @@ impl super::HexApp {
 
     // -- overlay actions and commands --------------------------------------------------------
 
-    /// Routes the actions of the rename prompt and of the code actions picker. Returns `true` when
+    /// Routes the actions of the rename prompt. Returns `true` when
     /// `widget` is one of them (or was, this frame), so nothing else handles it.
     pub(super) fn intelligence_handle_ui_action(
         &mut self,
@@ -1715,60 +1671,35 @@ impl super::HexApp {
         if self.intelligence_state.closed.contains(&widget) {
             return true;
         }
-        if let Some((dialog, input)) = self
+        let Some((card, input)) = self
             .intelligence_state
             .prompt
             .as_ref()
-            .map(|p| (p.dialog, p.input))
-            && (widget == dialog || widget == input)
-        {
-            match action {
-                Action::Submitted(text) if widget == input => {
-                    let text = text.clone();
-                    self.intelligence_submit_rename(&text);
-                }
-                Action::Submitted(label) if label == "Rename" => {
-                    let typed = self
-                        .ui
-                        .get::<TextBox>(input)
-                        .map(|b| b.text().to_owned())
-                        .unwrap_or_default();
-                    self.intelligence_submit_rename(&typed);
-                }
-                Action::Submitted(_) => self.intelligence_cancel_rename(),
-                Action::Custom(name) if name == "dialog.cancel" || name == "dialog.closed" => {
-                    self.intelligence_cancel_rename();
-                }
-                _ => {}
-            }
-            return true;
+            .map(|p| (p.card, p.input))
+        else {
+            return false;
+        };
+        if widget != card && widget != input {
+            return false;
         }
-        if self
-            .intelligence_state
-            .picker
-            .as_ref()
-            .is_some_and(|p| p.widget == widget)
-        {
-            match action {
-                Action::Submitted(id) => {
-                    let index = id
-                        .strip_prefix("act:")
-                        .and_then(|n| n.parse::<usize>().ok());
-                    self.intelligence_close_picker(true);
-                    match index {
-                        Some(index) => self.intelligence_run_action(index),
-                        None => self.tools_state.intelligence.code_actions = None,
-                    }
+        match action {
+            Action::Submitted(text) if widget == input => self.intelligence_submit_rename(text),
+            Action::Changed if widget == input => {
+                if let Some(prompt) = self.intelligence_state.prompt.take() {
+                    self.rename_show_name(&prompt);
+                    self.intelligence_state.prompt = Some(prompt);
                 }
-                Action::Custom(name) if name == "close" || name == "dismiss" => {
-                    self.intelligence_close_picker(true);
-                    self.tools_state.intelligence.code_actions = None;
-                }
-                _ => {}
             }
-            return true;
+            Action::Custom(name) if name == "dismiss" => self.intelligence_cancel_rename(),
+            Action::Custom(name) if name == "up" || name == "down" => {
+                if let Some(prompt) = self.intelligence_state.prompt.take() {
+                    self.rename_scroll(&prompt, name == "down");
+                    self.intelligence_state.prompt = Some(prompt);
+                }
+            }
+            _ => {}
         }
-        false
+        true
     }
 
     /// Peek Definition (`Alt+F12`) / Peek References (`Shift+F12`): requests the target
@@ -1798,6 +1729,12 @@ impl super::HexApp {
     /// The commands this module answers for: `lsp.hover`, `lsp.code_actions`, `editor.peek_definition`,
     /// `editor.peek_references`, and `code_server.organize_imports`.
     pub(super) fn intelligence_handle_command(&mut self, cmd_id: &str) -> bool {
+        if let Some(index) = cmd_id.strip_prefix(RUN_ACTION) {
+            self.tools_state.intelligence.code_actions = self.intelligence_state.offered.take();
+            self.intelligence_run_action(index.parse().unwrap_or(usize::MAX));
+            self.mount_active_editor();
+            return true;
+        }
         match Tools::normalize_command_id(cmd_id) {
             "lsp.hover" => {
                 self.intelligence_request_hover();

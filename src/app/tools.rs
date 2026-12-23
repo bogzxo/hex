@@ -1094,7 +1094,15 @@ impl super::HexApp {
                     self.set_status("Document changed while renaming; rename again", true);
                 } else {
                     match self.tools_apply_workspace_edit(&edit) {
-                        Ok(files) => self.set_status(format!("Renamed in {files} file(s)"), false),
+                        Ok(files) => {
+                            let places: usize = edit.edits.values().map(Vec::len).sum();
+                            let count = |count: usize, what: &str| {
+                                let s = if count == 1 { "" } else { "s" };
+                                format!("{count} {what}{s}")
+                            };
+                            let (places, files) = (count(places, "place"), count(files, "file"));
+                            self.set_status(format!("Renamed {places} in {files}"), false);
+                        }
                         Err(refusal) => self.set_status(format!("Rename: {refusal}"), true),
                     }
                 }

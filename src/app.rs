@@ -4,6 +4,8 @@
 pub mod agentic;
 mod ai_edit;
 pub mod args;
+#[cfg(test)]
+mod caret_tests;
 mod chrome;
 pub mod commands;
 pub mod panels;
@@ -30,6 +32,7 @@ mod outline;
 mod preferences;
 mod previews;
 mod readiness;
+mod rename;
 mod reveal;
 mod rooms;
 pub(crate) mod session;
@@ -45,10 +48,13 @@ mod shortcut_tests;
 pub mod single_instance;
 mod subwindows;
 #[cfg(test)]
+mod split_tests;
+#[cfg(test)]
 mod tab_tests;
 mod terminal;
 mod testing;
 mod tools;
+mod typed_ahead;
 #[cfg(test)]
 mod typing_tests;
 mod vcs;
@@ -198,6 +204,7 @@ pub struct HexApp {
     shell_state: shell::ShellState,
     documents_state: documents::DocumentsState,
     navigation_state: navigation::NavigationState,
+    typed_ahead: typed_ahead::TypedAhead,
     preferences_state: preferences::PreferencesState,
     intelligence_state: intelligence::IntelligenceState,
     previews_state: previews::PreviewsState,
@@ -389,6 +396,7 @@ impl HexApp {
             shell_state: shell::ShellState::default(),
             documents_state: documents::DocumentsState::default(),
             navigation_state: navigation::NavigationState::default(),
+            typed_ahead: typed_ahead::TypedAhead::default(),
             preferences_state: preferences::PreferencesState::default(),
             intelligence_state: intelligence::IntelligenceState::default(),
             previews_state: previews::PreviewsState::default(),
@@ -797,6 +805,16 @@ impl HexApp {
                 wb.focus_center();
             }
             self.ui.set_keyboard_focus(Some(wb_id));
+        }
+    }
+
+    /// Gives the keyboard to the text, from the side bar as well.
+    fn focus_center(&mut self) {
+        self.focus_editor_slot();
+        if let Some(host) = self.workbench_host
+            && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(host)
+        {
+            wb.focus_center();
         }
     }
 
@@ -2242,13 +2260,7 @@ impl HexApp {
             AppAction::GoToLine(line) => {
                 self.with_editor(|ed| ed.go_to_line(line));
                 self.mount_active_editor();
-                self.focus_editor_slot();
-                if let Some(wb) = self
-                    .workbench_host
-                    .and_then(|id| self.ui.get_mut::<DockWorkbenchHost>(id))
-                {
-                    wb.focus_center();
-                }
+                self.focus_center();
             }
             AppAction::FormatActive => self.tools_format_active(),
             AppAction::TriggerCompletion => self.tools_trigger_completion(),
@@ -3324,20 +3336,8 @@ impl HexApp {
     }
 }
 
-impl Scene for HexApp {
-    fn desktop_event(&mut self, _c: &mut SceneContext<'_>, event: &horizon::desktop::DesktopEvent) {
-        if let horizon::desktop::DesktopEvent::ClipboardText(Ok(text)) = event {
-            self.shell_paste_text(text);
-        }
-    }
-
-    fn initialize(&mut self, c: &mut SceneContext<'_>) {
-        self.build_ui();
-        self.fit_layout(c.viewport);
-        self.dock_animations_ready = true;
-    }
-
-    fn update(&mut self, c: &mut SceneContext<'_>, dt: f32) {
+impl HexApp {
+    fn frame(&mut self, c: &mut SceneContext<'_>, dt: f32) {
         let frame_started = Instant::now();
         // Regaining window focus rescans expanded folders and project files at once.
         let focused = c.input.focused;
@@ -3604,6 +3604,55 @@ impl Scene for HexApp {
             c.commands.request_redraw_after(after);
         }
         self.guidance_frame(frame_started.elapsed().as_secs_f32() * 1000.0);
+    }
+}
+
+impl Scene for HexApp {
+    fn desktop_event(&mut self, _c: &mut SceneContext<'_>, event: &horizon::desktop::DesktopEvent) {
+        if let horizon::desktop::DesktopEvent::ClipboardText(Ok(text)) = event {
+            self.shell_paste_text(text);
+        }
+    }
+
+    fn initialize(&mut self, c: &mut SceneContext<'_>) {
+        self.build_ui();
+        self.fit_layout(c.viewport);
+        self.dock_animations_ready = true;
+    }
+
+    fn update(&mut self, c: &mut SceneContext<'_>, dt: f32) {
+        // A key takes effect before the ones typed after it are handed on.
+        let box_open = self.nav_picker_open()
+            || self.shell_command_palette_open()
+            || self.dawn_picker_open()
+            || self.shell_tab_menu_open()
+            || self.intelligence_prompt_open();
+        let list_due = self.nav_list_due();
+        let Some(own) = self.typed_ahead.frame(c.input, box_open, list_due) else {
+            self.frame(c, dt);
+            return;
+        };
+        if self.typed_ahead.waits_long() {
+            self.nav_say_it_searches();
+        }
+        self.frame(
+            &mut SceneContext {
+                world: &mut *c.world,
+                resources: &mut *c.resources,
+                input: &own,
+                commands: &mut *c.commands,
+                viewport: c.viewport,
+                scale_factor: c.scale_factor,
+                time: c.time,
+                runtime: c.runtime,
+                suspended: c.suspended,
+                can_return: c.can_return,
+            },
+            dt,
+        );
+        if !self.typed_ahead.is_empty() {
+            c.commands.request_redraw();
+        }
     }
 
     fn draw(&mut self, _c: &mut SceneContext<'_>, f: &mut Frame) {

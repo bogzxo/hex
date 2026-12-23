@@ -2601,7 +2601,7 @@ pub struct TabMenuFacts {
     pub pinned: bool,
     /// The tab is a file on disk, not a new one with no path.
     pub has_path: bool,
-    /// The tab can be opened beside the active one (a code tab other than the active one).
+    /// The tab can be opened beside the active one (a code tab; the active one is then shown twice).
     pub can_open_to_side: bool,
     /// At least one tab beside this one is open.
     pub has_others: bool,

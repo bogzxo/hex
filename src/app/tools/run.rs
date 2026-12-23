@@ -272,10 +272,8 @@ impl super::super::HexApp {
         };
         if self.tools.debug.is_debugging() {
             game.breakpoints = breakpoints;
-            // A game that does not answer goes on without the debugger rather than stand still.
-            if self.tools.debug.game_is_silent() {
-                self.tools.debug.detach();
-                self.tools_say_game_goes_on();
+            if let Some(answered) = self.tools.debug.take_news_of_game() {
+                self.tools_say_of_game(answered);
             }
             return;
         }
@@ -296,12 +294,18 @@ impl super::super::HexApp {
         self.tools_state.debug_panel_dirty = true;
     }
 
-    fn tools_say_game_goes_on(&mut self) {
-        let said = "The debugger got no answer from the game. The game goes on without it.";
+    /// The game stands still for the debugger only for so long by itself, so waiting for it holds
+    /// nothing up.
+    fn tools_say_of_game(&mut self, answered: bool) {
+        let said = if answered {
+            "The game answered. Its breakpoints are set."
+        } else {
+            "Still waiting for the game to answer the debugger. Breakpoints count as soon as it does."
+        };
         self.tools
             .output
-            .append_line(OutputChannelId::Debug, said, OutputStream::Stderr, true);
-        self.set_status(said, true);
+            .append_line(OutputChannelId::Debug, said, OutputStream::System, true);
+        self.set_status(said, false);
         self.tools_state.debug_panel_dirty = true;
         self.tools_state.output_panel_dirty = true;
     }
@@ -312,7 +316,7 @@ impl super::super::HexApp {
         let debug = &self.tools.debug;
         if !debug.is_game() {
             Duration::MAX
-        } else if debug.is_waiting() {
+        } else if debug.is_waiting() && !debug.game_is_late() {
             Duration::from_millis(8)
         } else if debug.is_stopped() {
             Duration::MAX

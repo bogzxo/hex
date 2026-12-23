@@ -24,7 +24,8 @@ use horizon_ui::{
 };
 
 use super::filter::{
-    DEFAULT_MAX_RECENTS, FilteredList, FilteredRow, filter_and_rank, label_match_spans,
+    DEFAULT_MAX_RECENTS, FilteredList, FilteredRow, chosen_match_spans, filter_and_rank,
+    label_match_spans,
 };
 use super::model::PaletteCommand;
 use super::spotlight::{SpotlightCalcResult, evaluate_spotlight};
@@ -194,6 +195,11 @@ impl CommandPaletteView {
     pub fn set_hint(&mut self, text: impl Into<String>) {
         self.hint = text.into();
         self.changed = true;
+    }
+
+    #[must_use]
+    pub fn hint(&self) -> &str {
+        &self.hint
     }
 
     pub fn set_query(&mut self, query: impl Into<String>) {
@@ -1354,7 +1360,20 @@ impl CommandPaletteView {
                         c.text(font, &prefix, vec2(x, text_y), row_px, t.muted);
                         x += font.measure(&prefix, row_px).x + 8.0;
                     }
-                    let spans = label_match_spans(&choice.text, needle);
+                    let spans = if self.hosted {
+                        chosen_match_spans(&choice.text, &self.query)
+                    } else {
+                        label_match_spans(&choice.text, needle)
+                    };
+                    // White beside the nearly white label marks nothing, so the chosen row takes a
+                    // lighter accent on its darker ground.
+                    let letters = if is_selected && t.is_dark() {
+                        let lighter = |part: f32| part + (1.0 - part) * 0.4;
+                        let a = t.accent;
+                        Color::rgba(lighter(a.r), lighter(a.g), lighter(a.b), a.a)
+                    } else {
+                        match_color
+                    };
                     let end = draw_highlighted_text(
                         c,
                         &label_font,
@@ -1362,7 +1381,7 @@ impl CommandPaletteView {
                         vec2(x, text_y),
                         row_px,
                         fg,
-                        match_color,
+                        letters,
                         &spans,
                     );
                     if self.hosted && !choice.detail.is_empty() {
@@ -1412,9 +1431,16 @@ impl CommandPaletteView {
         }
         let left = b.x + 16.0;
         let text = self.footer_text();
+        // Whole parts of it: half a word says nothing.
+        let mut text = text.as_str();
+        while font.measure(text, px).x > right - left
+            && let Some((most, _)) = text.rsplit_once("   ")
+        {
+            text = most.trim_end_matches([' ', '\u{b7}']);
+        }
         let clip = Rect::new(left, top, (right - left).max(0.0), FOOTER_H);
         c.clipped(clip, |c| {
-            c.text(font, &text, vec2(left, text_y), px, t.muted);
+            c.text(font, text, vec2(left, text_y), px, t.muted);
         });
     }
 }
