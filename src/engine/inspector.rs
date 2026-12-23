@@ -13,7 +13,7 @@ use horizon_graphics::Canvas;
 use horizon_ui::Paint;
 
 use super::color_popover::{curve_points, paint_curve};
-use super::document::{Component, Document, field_value, quoted, triple, unquote};
+use super::document::{Component, Document, field_value, origin_near, quoted, triple, unquote};
 use super::thumbs::{self, ThumbCache};
 use super::{Hit, Region, label, pill, pipeline, prefabs, schema3d};
 
