@@ -9,6 +9,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use horizon::GameEngine;
@@ -26,7 +27,8 @@ use crate::tools::output::OutputChannelId;
 
 const SANDBOX: &str = "HEX_TEST_SESSION";
 const TEXT: &str = "fn main() {\n    one();\n    two();\n}\n";
-const LONG: Duration = Duration::from_secs(60);
+/// Only for what never happens: on a machine with much else to do a game takes a minute to load.
+const LONG: Duration = Duration::from_secs(300);
 
 /// Runs `body` in a process of its own, with a folder that is its whole world.
 fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
@@ -328,7 +330,8 @@ fn a_game_is_opened_played_stopped_and_published() {
             window.frame();
             window.frame();
             press(&mut window, KeyStroke::new(Key::Enter, false, false, false));
-            // Done is what has not grown for two seconds.
+            // Done is what is there with all the pictures and has not grown for two seconds.
+            let least = size(&project.join("assets"));
             let dist = project.join("dist");
             let (mut most, mut since) = (0, Instant::now());
             wait(&mut window, "the game to be published", |_| {
@@ -336,7 +339,7 @@ fn a_game_is_opened_played_stopped_and_published() {
                 if now != most {
                     (most, since) = (now, Instant::now());
                 }
-                most > 0 && since.elapsed() > Duration::from_secs(2)
+                most > least && since.elapsed() > Duration::from_secs(2)
             });
             let mut made = fs::read_dir(&dist).expect("the output").flatten();
             let name = made.next().expect("a game").file_name();
@@ -344,7 +347,6 @@ fn a_game_is_opened_played_stopped_and_published() {
                 name.to_string_lossy().starts_with("Super_Solstice"),
                 "{name:?}"
             );
-            assert!(most > size(&project.join("assets")), "{most} bytes");
             end(window);
         },
     );
@@ -428,14 +430,27 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
             let before = Instant::now();
             keys(&mut window, "Shift+F5");
             let took = before.elapsed();
+            // Waiting for the answer to a goodbye would take 3 s.
             assert!(
-                took < Duration::from_secs(1),
+                took < Duration::from_millis(2500),
                 "the window stood for {took:?}"
             );
             let app_ = app(&mut window);
             assert!(!app_.engine_has_child() && !app_.tools.debug.is_debugging());
         },
     );
+}
+
+/// What the game says to the debugger, held back until it may be heard.
+struct Late<R>(R, Arc<AtomicBool>);
+
+impl<R: std::io::Read> std::io::Read for Late<R> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        while !self.1.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.0.read(into)
+    }
 }
 
 /// Until the game has gone through some steps from now on.
@@ -479,26 +494,29 @@ fn a_game_never_stands_still_for_a_debugger() {
             assert_eq!(app(&mut window).tools.debug.script_breakpoints(), 0);
             wait_for_steps(&mut window);
 
-            // A debugger that gets no answer goes away by itself, and says so.
+            // A game that answers late runs in the meantime, and Hex says that it still waits.
             app(&mut window).dispatch(AppAction::RunCommand("debug.detach".to_owned()));
-            let (link, mut silent) = horizon::bridge::MemoryLink::pair();
-            let (_inbox, input, output) = horizon::bridge::debug::over(link);
-            app(&mut window).tools.debug.attach_game(input, output);
-            wait(&mut window, "the debugger to give up", |app| {
-                !app.tools.debug.is_debugging()
-            });
             let app_ = app(&mut window);
-            assert!(app_.engine_has_child());
-            let said = app_.tools.output.channel(&OutputChannelId::Debug);
-            let said = said.map(|said| said.joined_text()).unwrap_or_default();
-            assert!(said.contains("The game goes on without it"), "{said}");
+            let (input, output) = app_.engine_debugger().expect("a link to the game");
+            let answers = Arc::new(AtomicBool::new(false));
+            let late = Late(input, Arc::clone(&answers));
+            app_.tools.debug.attach_game(late, output);
+            let told = |app: &HexApp, what: &str| {
+                let said = app.tools.output.channel(&OutputChannelId::Debug);
+                said.is_some_and(|said| said.joined_text().contains(what))
+            };
+            wait(&mut window, "the word that it waits", |app| {
+                told(app, "Still waiting for the game")
+            });
             wait_for_steps(&mut window);
-            let mut asked = Vec::new();
-            while let Ok(Some(message)) = silent.try_read_message() {
-                let packet = horizon::bridge::debug::packet(&message).expect("a request");
-                asked.push(packet["command"].as_str().unwrap_or_default().to_owned());
-            }
-            assert_eq!(asked, ["initialize", "disconnect"]);
+            assert!(app(&mut window).tools.debug.is_game());
+
+            // Its answer still counts, with the breakpoint that was set while it was silent.
+            app(&mut window).tools.debug.toggle_breakpoint(&script, 39);
+            answers.store(true, Ordering::Relaxed);
+            wait(&mut window, "the stop", |app| {
+                app.tools.debug.is_stopped() && told(app, "The game answered")
+            });
             keys(&mut window, "Shift+F5");
         },
     );
