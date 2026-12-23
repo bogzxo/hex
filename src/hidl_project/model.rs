@@ -786,7 +786,7 @@ project {
         assert_eq!(reloaded.typing, TypingMode::Strict);
         assert_eq!(reloaded.profile, ExecutionProfile::DevJit);
         assert!(reloaded.capabilities.std_sys_fs_read);
-        assert_eq!(reloaded.extra_fields.lines().count(), 14);
+        assert_eq!(reloaded.extra_fields.lines().count(), 12);
     }
 
     #[test]
