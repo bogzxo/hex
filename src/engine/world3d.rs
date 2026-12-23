@@ -1,7 +1,7 @@
 //! A 3D document as a world the engine can draw. The engine's own parser and registry read it, so prefabs,
 //! overrides and defaults mean here what they mean in the game. No script runs in it and nothing falls.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Cursor, Read};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -90,6 +90,8 @@ pub(super) struct DocumentWorld3D {
     /// The entity of each one in the document, and back.
     ids: Vec<Option<EntityId>>,
     indices: HashMap<EntityId, usize>,
+    /// The entities that stand where the running game has them.
+    followed: Vec<EntityId>,
     sun: EntityId,
     sky: EntityId,
     light: Light,
@@ -131,6 +133,7 @@ impl DocumentWorld3D {
             revision: 0,
             ids: vec![],
             indices: HashMap::new(),
+            followed: vec![],
             sun,
             sky,
             light: Light::Scene,
@@ -206,6 +209,29 @@ impl DocumentWorld3D {
         self.indices.extend(self.ids.iter().enumerate().filter_map(|(at, id)| Some(((*id)?, at))));
     }
 
+    /// Puts what the running game has moved where the game has it, by the names from the root of the scene down, and
+    /// everything else where the document has it. `held` is an entity somebody is dragging, which follows the hand.
+    pub fn follow(&mut self, game: &BTreeMap<String, Transform3D>, held: Option<usize>) {
+        let held = held.and_then(|index| self.id_of(index));
+        let before = std::mem::take(&mut self.followed);
+        for (path, pose) in game {
+            let Some(id) = node_at(&self.nodes, path).map(|node| node.id).filter(|id| Some(*id) != held) else {
+                continue;
+            };
+            self.followed.push(id);
+            if self.world.spatial(id) != Some(Spatial::D3(*pose)) {
+                self.world.set_spatial(id, Spatial::D3(*pose));
+            }
+        }
+        for id in before {
+            if !self.followed.contains(&id)
+                && let Some(node) = node_of(&self.nodes, id)
+            {
+                self.world.set_spatial(id, node.pose.map_or(Spatial::None, |pose| Spatial::D3(place(&pose))));
+            }
+        }
+    }
+
     /// Whether it shows the document as it is now, so that the two count the same way.
     pub fn is_up_to_date(&self, document: &Document) -> bool {
         self.revision == document.revision()
@@ -213,6 +239,11 @@ impl DocumentWorld3D {
 
     pub fn id_of(&self, index: usize) -> Option<EntityId> {
         *self.ids.get(index)?
+    }
+
+    /// Whether it stands in the document itself, and doesn't come from a prefab.
+    pub fn is_of_the_document(&self, id: EntityId) -> bool {
+        self.indices.contains_key(&id)
     }
 
     /// Which entity of the document this is, or is a part of: what comes from a prefab stands for its instance.
@@ -279,6 +310,21 @@ impl DocumentWorld3D {
     fn has<T: Component>(&self, there: &impl Fn(EntityId) -> bool) -> bool {
         self.world.query::<T>().any(|(id, _)| there(id))
     }
+}
+
+/// The entity that the names in `path` lead to, from the root of the scene down.
+fn node_at<'a>(nodes: &'a [Node], path: &str) -> Option<&'a Node> {
+    let mut level = nodes;
+    let mut found = None;
+    for name in path.split('/') {
+        let node = level.iter().find(|node| node.name == name)?;
+        (found, level) = (Some(node), node.children.as_slice());
+    }
+    found
+}
+
+fn node_of(nodes: &[Node], id: EntityId) -> Option<&Node> {
+    nodes.iter().find_map(|node| if node.id == id { Some(node) } else { node_of(&node.children, id) })
 }
 
 /// One reading on its way into the world.
@@ -448,6 +494,32 @@ mod tests {
 
     fn block(world: &DocumentWorld3D, index: usize) -> &PrototypeBlock3D {
         world.world.get(world.id_of(index).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn it_follows_the_running_game_and_goes_back_when_that_is_over() {
+        let (mut world, mut document) = open(room(3));
+        let at = |world: &DocumentWorld3D, index: usize| {
+            world.world.world_matrix(world.id_of(index).unwrap()).unwrap().translation
+        };
+        let pose = |x: f32| Transform3D { position: Vec3::new(x, 0.0, 0.0), ..Transform3D::default() };
+        let game = BTreeMap::from([
+            ("Hall/Block0".to_owned(), pose(20.0)),
+            ("Hall/Block1".to_owned(), pose(30.0)),
+            // Of the game's own making.
+            ("Hall/Spark".to_owned(), pose(40.0)),
+        ]);
+        world.follow(&game, None);
+        assert_eq!([at(&world, 1).x, at(&world, 2).x, at(&world, 3).x], [20.0, 30.0, 2.0]);
+
+        // What somebody drags follows the hand, and an edit of something else takes nobody away from the game.
+        document.write_field(2, None, "at", "(5, 0, 0)".into()).unwrap();
+        world.read(&document);
+        world.follow(&game, Some(2));
+        assert_eq!([at(&world, 1).x, at(&world, 2).x], [20.0, 5.0]);
+
+        world.follow(&BTreeMap::new(), None);
+        assert_eq!([at(&world, 1).x, at(&world, 2).x, at(&world, 3).x], [0.0, 5.0, 2.0]);
     }
 
     #[test]

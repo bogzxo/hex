@@ -2,7 +2,7 @@
 //! the canvas shows. Nothing of it exists until such a document is on show.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -26,6 +26,7 @@ use super::document::{self, Document, Place3};
 use super::gizmos::Tool;
 use super::models::{Models, News};
 use super::gizmos3d::{self, Grip, Pull, Stand};
+use super::play::LivePoses;
 use super::scene_tree::ROW;
 use super::world3d::{DocumentWorld3D, Light};
 use super::{Button, Hit, Region, icon, icon_button, label, pill};
@@ -238,6 +239,10 @@ pub(super) struct Viewport3D {
     /// Pixels of the picture, which picks count in.
     extent: [u32; 2],
     pick: Option<PickTicket>,
+    /// What is clicked is added to the selection, or taken out of it.
+    picks_also: bool,
+    /// The poses of the running game that are on show, by their version, and what was held then.
+    followed: Option<(u64, Option<usize>)>,
     dragged: Option<Dragged>,
     dropped: Option<Dropped>,
     carried: Option<Carried>,
@@ -301,6 +306,8 @@ impl Viewport3D {
             moving: false,
             extent: [1, 1],
             pick: None,
+            picks_also: false,
+            followed: None,
             dragged: None,
             dropped: None,
             carried: None,
@@ -322,6 +329,9 @@ impl Viewport3D {
         if self.path == path {
             return;
         }
+        // The game may be over by the time somebody comes back.
+        self.followed = None;
+        self.scene.follow(&BTreeMap::new(), None);
         let next = self.kept.remove(path);
         self.fresh = next.is_none();
         let next = next.unwrap_or_else(|| Kept {

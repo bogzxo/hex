@@ -3,12 +3,13 @@
 //! script line that moves it.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::path::PathBuf;
 
-use glam::{Affine2, Vec2};
+use glam::{Affine2, Vec2, Vec3};
 use horizon::bridge::BridgeMessage;
+use horizon::scene::Transform3D;
 use horizon_core::Rect;
 use horizon_ui::{Action, EventCtx, LineHeat, Paint};
 use serde_json::Value;
@@ -43,6 +44,19 @@ impl LivePose {
     }
 }
 
+/// A pose as the bridge writes a `transform3D`.
+fn read_solid(value: &Value) -> Option<Transform3D> {
+    let triple = |key: &str| {
+        let part = |i: usize| value[key][i].as_f64().map(|n| n as f32).filter(|n| n.is_finite());
+        Some(Vec3::new(part(0)?, part(1)?, part(2)?))
+    };
+    Some(Transform3D {
+        position: triple("position")?,
+        rotation: Transform3D::rotation_from_euler(triple("rotation")?),
+        scale: triple("scale")?,
+    })
+}
+
 /// Where the running game has the entities of the document.
 #[derive(Default)]
 pub(super) struct LivePoses {
@@ -54,6 +68,10 @@ pub(super) struct LivePoses {
     places: HashMap<u64, Option<String>>,
     /// The local transforms of the entities that differ from the document.
     pub local: HashMap<usize, Affine2>,
+    /// The same in 3D, by the names from the root of the scene down, so that what comes from a prefab is there too.
+    pub solid: BTreeMap<String, Transform3D>,
+    /// Changes whenever `solid` does.
+    pub solid_version: u64,
 }
 
 impl LivePoses {
@@ -61,6 +79,7 @@ impl LivePoses {
         self.ids.clear();
         self.places.clear();
         self.local.clear();
+        self.take_solid(BTreeMap::new());
     }
 
     /// Takes the game's own list of which entity of the scene each id is.
@@ -73,6 +92,24 @@ impl LivePoses {
             self.places = places.into_iter().collect();
             self.ids.clear();
         }
+    }
+
+    fn take_solid(&mut self, solid: BTreeMap<String, Transform3D>) {
+        if self.solid != solid {
+            self.solid = solid;
+            self.solid_version += 1;
+        }
+    }
+
+    /// The poses of a list of runtime changes of a 3D scene. An entity that the game made itself has no place in the
+    /// scene and is left out.
+    fn apply_solid(&mut self, changes: &Value) {
+        let moved = changes.as_array().into_iter().flatten().filter_map(|change| {
+            let place = self.places.get(&change["entityId"].as_u64()?)?.clone()?;
+            Some((place, read_solid(&change["properties"]["transform3D"])?))
+        });
+        let moved = moved.collect();
+        self.take_solid(moved);
     }
 
     /// Takes a list of runtime changes.
@@ -354,6 +391,11 @@ impl EngineWorkspaceView {
         let Some(doc) = &self.document else {
             return;
         };
+        if doc.is_3d() {
+            // The paths of movement are drawn in 2D only.
+            self.play.live.apply_solid(changes);
+            return;
+        }
         self.play.live.apply(changes, doc);
         if self.paused {
             return;
@@ -737,5 +779,130 @@ mod override_tests {
             ))
         );
         assert!(movement_override(&[edit("colour: red")]).is_none());
+    }
+}
+
+/// Hex's edits go to a real game in this process, and its world comes back into Hex's 3D view.
+#[cfg(test)]
+mod solid_tests {
+    use std::path::Path;
+
+    use horizon::assets2d::{Registry, SceneSpec};
+    use horizon::bridge::MemoryLink;
+    use horizon::components3d::{Material3D, OmniLight3D, PrototypeBlock3D};
+    use horizon::scene::{EntityId, Spatial, World};
+    use horizon::{EngineConfig, GameEngine, LocalBridge, Scene, SceneContext};
+
+    use super::super::world3d::DocumentWorld3D;
+    use super::*;
+
+    const SCENE: &str = r#"scene 3d
+entity Hall {
+  entity Lift {
+    at: (1, 0, 2)
+    PrototypeBlock3D block { shape: box size: (1, 1, 1) }
+    Material3D paint { roughness: 0.8 }
+    Material3D trim { slot: "Trim" metallic: 1 }
+  }
+}
+entity Lamp { at: (0, 3, 0) OmniLight3D light { range: 6 } }
+"#;
+
+    struct Level;
+    impl Scene for Level {
+        fn initialize(&mut self, ctx: &mut SceneContext<'_>) {
+            let report = SceneSpec::parse(SCENE).unwrap().apply(ctx.world, &Registry::standard());
+            assert!(report.is_clean(), "{report:?}");
+        }
+    }
+
+    struct Session {
+        engine: GameEngine,
+        link: MemoryLink,
+        poses: LivePoses,
+        told: Document,
+    }
+
+    impl Session {
+        fn new() -> Self {
+            let (game, link) = MemoryLink::pair();
+            let mut engine = GameEngine::new(EngineConfig::new("test", 640, 360));
+            engine.start(Level);
+            engine.resources.insert(LocalBridge::new(game).with_authoring());
+            engine.pump_local_bridge().unwrap();
+            let told = Document::parse("Level.scene.hor".into(), SCENE.into()).unwrap();
+            let mut poses = LivePoses::default();
+            let world = engine.scenes.world().unwrap();
+            // What the player answers when Hex asks for its entities.
+            let place = |id: EntityId| {
+                let names = std::iter::successors(Some(id), |id| world.parent_of(*id).flatten());
+                let mut names: Vec<_> = names.map(|id| world.entity(id).unwrap().name.as_str()).collect();
+                names.reverse();
+                ((u64::from(id.generation()) << 32) | id.index() as u64, Some(names.join("/")))
+            };
+            poses.set_places(world.iter().map(|(id, _)| place(id)).collect());
+            Self { engine, link, poses, told }
+        }
+
+        fn world(&mut self) -> &mut World {
+            self.engine.scenes.world_mut().unwrap()
+        }
+
+        /// What Hex does in a tick: the edits go out, and the game is asked how it stands.
+        fn tick(&mut self, document: &Document) {
+            for edit in pipeline::live_edits(&self.told, document) {
+                self.link.send(&edit).unwrap();
+            }
+            self.told = document.clone();
+            self.link.send(&BridgeMessage::GetRuntimeChanges).unwrap();
+            self.engine.pump_local_bridge().unwrap();
+            match self.link.try_read_message().unwrap() {
+                Some(BridgeMessage::RuntimeChanges { changes }) => self.poses.apply_solid(&changes),
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn edits_reach_a_running_3d_game_and_its_places_come_back() {
+        let mut session = Session::new();
+        let mut document = session.told.clone();
+        session.tick(&document);
+        assert!(session.poses.solid.is_empty(), "nothing has moved yet");
+
+        let lift = document.entities.iter().position(|node| node.name == "Lift").unwrap();
+        document.write_field(lift, None, "at", "(4, 0, 2)".into()).unwrap();
+        document.write_field(lift, Some(0), "size", "(2, 1, 1)".into()).unwrap();
+        document.write_field(lift, Some(2), "metallic", "0.25".into()).unwrap();
+        document.write_field(lift + 1, Some(0), "range", "9".into()).unwrap();
+        session.tick(&document);
+        let world = session.world();
+        let [lift_id, lamp_id] = ["Lift", "Lamp"].map(|name| world.find(name).unwrap());
+        assert_eq!(world.world_matrix(lift_id).unwrap().translation.x, 4.0);
+        assert_eq!(world.get::<PrototypeBlock3D>(lift_id).unwrap().size, Vec3::new(2.0, 1.0, 1.0));
+        assert_eq!(world.get::<OmniLight3D>(lamp_id).unwrap().range, 9.0);
+        let metallic: Vec<_> = world.entity(lift_id).unwrap().components::<Material3D>().map(|m| m.metallic).collect();
+        assert_eq!(metallic[1], 0.25);
+        assert_ne!(metallic[0], 0.25);
+
+        // The game moves it on, and the view of the scene goes along.
+        let up = Transform3D { position: Vec3::new(4.0, 7.0, 2.0), ..Transform3D::default() };
+        world.set_spatial(lift_id, Spatial::D3(up));
+        session.tick(&document);
+        let mut view = DocumentWorld3D::new(Path::new("."));
+        view.read(&document);
+        view.follow(&session.poses.solid, None);
+        let shown = view.world.world_matrix(view.id_of(lift).unwrap()).unwrap();
+        assert_eq!(shown.translation.to_array(), [4.0, 7.0, 2.0]);
+
+        // A rewind to before the edit shows where it was then, and one to what the scene says lets go of it.
+        for (x, shown) in [(1.0, 1.0), (4.0, 4.0)] {
+            let then = Transform3D { position: Vec3::new(x, 0.0, 2.0), ..Transform3D::default() };
+            session.world().set_spatial(lift_id, Spatial::D3(then));
+            session.tick(&document);
+            view.follow(&session.poses.solid, None);
+            assert_eq!(view.world.world_matrix(view.id_of(lift).unwrap()).unwrap().translation.x, shown);
+        }
+        assert!(session.poses.solid.is_empty());
     }
 }
