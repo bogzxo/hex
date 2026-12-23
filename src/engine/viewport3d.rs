@@ -71,6 +71,7 @@ pub(super) enum Chip {
     /// What is culled stays as it is while the camera moves on.
     Freeze,
     Counts,
+    Wind,
     Detail,
     /// The steps that things are moved in, and whose axes they are moved along.
     Grid,
@@ -244,6 +245,7 @@ fn standing(normal: Vec3, aligned: bool) -> Quat {
 const BLOCK: &str = "PrototypeBlock3D";
 /// The entry of the menu for new entities that makes a player.
 const PLAYER: &str = "Player with its own script";
+const WIND_HINT: &str = "Whether plants and trees sway here as they do in the game. It takes a Wind strength above 0 in the scene's WorldEnvironment3D";
 const STEPS_HINT: &str = if cfg!(target_os = "macos") {
     "The steps things are moved in (G). They also stop at the sides of their neighbours. Hold Cmd to move freely"
 } else {
@@ -310,8 +312,32 @@ pub(super) struct Viewport3D {
     sliders: bool,
     counts: bool,
     stats: Stats3D,
-    /// What the wind counts its seconds from.
-    since: Instant,
+    wind: Wind,
+}
+
+/// The wind of the view. It counts its own seconds, so that nothing jumps when it blows again.
+struct Wind {
+    on: bool,
+    /// Nobody looks at a window behind the others, so everything holds still there.
+    in_front: bool,
+    seconds: f64,
+    last: Option<Instant>,
+}
+
+impl Wind {
+    const fn blows(&self) -> bool {
+        self.on && self.in_front
+    }
+
+    /// The seconds of the next picture, `None` while everything holds still.
+    fn time(&mut self, now: Instant) -> Option<f64> {
+        let next = self.blows().then_some(now);
+        let last = std::mem::replace(&mut self.last, next);
+        self.last?;
+        // A view that wasn't drawn for a while goes on from where it was.
+        self.seconds += last.map_or(0.0, |last| now.duration_since(last).as_secs_f64().min(0.25));
+        Some(self.seconds)
+    }
 }
 
 /// Logical pixels that the pointer may move while a button is held and still have clicked.
@@ -382,7 +408,7 @@ impl Viewport3D {
             sliders: false,
             counts: false,
             stats: Stats3D::default(),
-            since: Instant::now(),
+            wind: Wind { on: true, in_front: true, seconds: 0.0, last: None },
         }
     }
 
@@ -458,7 +484,9 @@ impl Viewport3D {
             outline: Some(OUTLINE),
             ..ViewRequest3D::default()
         };
-        self.extractor.set_time(self.since.elapsed().as_secs_f64());
+        if let Some(seconds) = self.wind.time(Instant::now()) {
+            self.extractor.set_time(seconds);
+        }
         let mut world = self.extractor.extract(&self.scene.world, 1.0, std::slice::from_ref(&view));
         if !self.extractor.is_loading() && self.look_at_all(area.size()) {
             self.extractor.cut();
@@ -487,7 +515,7 @@ impl Viewport3D {
 
     /// In how many seconds another picture is due although nobody does anything.
     fn next_picture(&self) -> Option<f32> {
-        let sways = self.extractor.sways().then_some(SWAYING);
+        let sways = (self.wind.blows() && self.extractor.sways()).then_some(SWAYING);
         sways.or(self.extractor.is_loading().then_some(LOADING))
     }
 
@@ -896,6 +924,7 @@ impl EngineWorkspaceView {
             (axes, Chip::Axes, view.own_axes, "Whose axes the handles follow (X)"),
             (light, Chip::Light, view.scene.light() != Light::Scene, "The scene's own light, a day or an evening to work in"),
             (shown, Chip::Views, view.debug != DebugView::Lit || view.frozen, "What the view shows in place of the finished picture"),
+            ("Wind", Chip::Wind, view.wind.on, WIND_HINT),
             ("Counts", Chip::Counts, view.counts, "What the renderer draws"),
         ] {
             let width = ctx.font.measure(name, 13.0).x + 33.0;
@@ -1043,6 +1072,7 @@ impl EngineWorkspaceView {
                 self.popup = None;
             }
             Chip::Counts => view.counts = !view.counts,
+            Chip::Wind => view.wind.on = !view.wind.on,
             Chip::Detail => view.sliders = !view.sliders,
             Chip::AsTheScene => view.own_detail = false,
             Chip::Grid => {
@@ -1179,6 +1209,12 @@ impl EngineWorkspaceView {
             let why = "The scene has no light, so the game is black. This view only lights it to work in. Add a sun or a lamp";
             self.push_console(why.into(), true);
         }
+    }
+
+    /// Whether the window of Hex is the one that has the keyboard. `true` when that is news.
+    pub(crate) fn window_in_front(&mut self, yes: bool) -> bool {
+        let view = self.view3d.get_mut().as_mut();
+        view.is_some_and(|view| std::mem::replace(&mut view.wind.in_front, yes) != yes)
     }
 
     /// The files of the project were read again.
@@ -2249,6 +2285,20 @@ mod tests {
     }
 
     #[test]
+    fn the_wind_goes_on_from_where_it_was() {
+        let mut wind = Wind { on: true, in_front: true, seconds: 0.0, last: None };
+        let start = Instant::now();
+        let at = |seconds: f32| start + std::time::Duration::from_secs_f32(seconds);
+        assert_eq!(wind.time(at(0.0)), Some(0.0));
+        assert!((wind.time(at(0.125)).unwrap() - 0.125).abs() < 1e-6);
+        wind.in_front = false;
+        assert_eq!(wind.time(at(1.0)), None);
+        wind.in_front = true;
+        assert!((wind.time(at(90.0)).unwrap() - 0.125).abs() < 1e-6);
+        assert!((wind.time(at(90.125)).unwrap() - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
     fn the_view_goes_on_as_long_as_something_sways() {
         let root = std::env::temp_dir().join(format!("hex-wind-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
@@ -2270,6 +2320,11 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             assert_eq!(view.next_picture(), goes_on.then_some(SWAYING), "{wind} {strength}");
+            // Without the switch, and behind another window, it rests.
+            for (on, in_front) in [(false, true), (true, false)] {
+                (view.wind.on, view.wind.in_front) = (on, in_front);
+                assert_eq!(view.next_picture(), None, "{wind} {strength}");
+            }
         }
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -583,10 +583,14 @@ impl super::HexApp {
 
     /// Every frame: what there is to say about scenes that a busy disk writes, and whether it still does.
     pub(super) fn engine_saves_tick(&mut self) -> bool {
-        let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
-        let Some((news, busy)) = view.map(EngineWorkspaceView::saves_tick) else {
+        let Some(view) = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id)) else {
             return false;
         };
+        let turned = view.window_in_front(self.window_focused);
+        let (news, busy) = view.saves_tick();
+        if turned {
+            self.ui.request_redraw();
+        }
         for news in news {
             match news {
                 SaveNews::Waits(path) => self.set_status(super::saving_words(&path), false),
