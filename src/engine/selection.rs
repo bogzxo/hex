@@ -161,7 +161,7 @@ mod tests {
     use super::*;
 
     const SCENE: &str = "scene 3d
-entity A { at: (0, 0, 0) entity Leaf { at: (0, 1, 0) } }
+entity A { at: (0, 0, 0), entity Leaf { at: (0, 1, 0) } }
 entity B { at: (2, 0, 0) rotation: (0, 45, 0) }
 entity Group { at: (10, 0, 0) rotation: (0, 90, 0)
   entity C { at: (1, 0, 0) scale: (2, 1, 1) }

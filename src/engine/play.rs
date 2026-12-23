@@ -815,7 +815,7 @@ entity Hall {
     Material3D trim { slot: "Trim" metallic: 1 }
   }
 }
-entity Lamp { at: (0, 3, 0) OmniLight3D light { range: 6 } }
+entity Lamp { at: (0, 3, 0), OmniLight3D light { range: 6 } }
 "#;
 
     struct Level;
@@ -930,7 +930,7 @@ entity Lamp { at: (0, 3, 0) OmniLight3D light { range: 6 } }
         let text = SCENE
             .replace(
                 "  entity Lift {",
-                "  entity Shelf {\n    at: (5, 0, 0)\n    entity Cup { at: (0, 1, 0) PrototypeBlock3D block { shape: cylinder } }\n  }\n  entity Lift {\n    enabled: false\n    layer: actors",
+                "  entity Shelf {\n    at: (5, 0, 0)\n    entity Cup { at: (0, 1, 0), PrototypeBlock3D block { shape: cylinder } }\n  }\n  entity Lift {\n    enabled: false\n    layer: actors",
             )
             .replace("    Material3D paint { roughness: 0.8 }\n", "")
             .replace("entity Lamp {", "entity Lantern {");

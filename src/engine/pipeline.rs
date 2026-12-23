@@ -494,7 +494,7 @@ entity Hall {
     Turner turner { speed: 2 }
   }
 }
-entity Lamp { at: (0, 3, 0) OmniLight3D light { range: 6 color: 0xFFFFFF } }
+entity Lamp { at: (0, 3, 0), OmniLight3D light { range: 6 color: 0xFFFFFF } }
 entity Hero : prefabs.Hero { at: (4, 0, 0) }
 "#;
 
@@ -519,8 +519,8 @@ entity Hero : prefabs.Hero { at: (4, 0, 0) }
         // Scripts take theirs at the next Play.
         assert!(edits("speed: 2", "speed: 3").is_empty());
         assert_eq!(
-            edits("entity Hero", "entity Cup { at: (0, 1, 0) PrototypeBlock3D block { shape: cylinder } }\nentity Hero"),
-            ["add to '' scene 3d entity Cup { at: (0, 1, 0) PrototypeBlock3D block { shape: cylinder } }"]
+            edits("entity Hero", "entity Cup { at: (0, 1, 0), PrototypeBlock3D block { shape: cylinder } }\nentity Hero"),
+            ["add to '' scene 3d entity Cup { at: (0, 1, 0), PrototypeBlock3D block { shape: cylinder } }"]
         );
     }
 

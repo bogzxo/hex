@@ -1912,7 +1912,7 @@ mod tests {
 
     #[test]
     fn a_component_on_the_line_of_a_field_is_not_part_of_its_value() {
-        let input = "scene 3d\nentity Lamp { at: (0, 3, 0) OmniLight3D light { range: 6 } }\nentity Cup { at: (1, 0, 0) Collider3D { } }\n";
+        let input = "scene 3d\nentity Lamp { at: (0, 3, 0), OmniLight3D light { range: 6 } }\nentity Cup { at: (1, 0, 0), Collider3D { } }\n";
         let mut document = Document::parse("Test.scene.hor".into(), input.into()).unwrap();
         assert_eq!(document.entities[0].place(&document.source).position, Vec3::new(0.0, 3.0, 0.0));
         assert_eq!(document.entities[1].place(&document.source).position, Vec3::X);
