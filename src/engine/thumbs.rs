@@ -116,6 +116,8 @@ impl Inner {
 #[derive(Default)]
 pub(crate) struct ThumbCache {
     inner: RefCell<Inner>,
+    /// Pictures that were made elsewhere.
+    given: HashMap<PathBuf, Image>,
 }
 
 impl ThumbCache {
@@ -125,6 +127,7 @@ impl ThumbCache {
         if inner.root.as_deref() != root {
             inner.root = root.map(Arc::from);
             inner.entries.clear();
+            self.given.clear();
         }
     }
 
@@ -188,9 +191,16 @@ impl ThumbCache {
         Thumb::Loading
     }
 
+    /// Takes a picture that was made elsewhere, as those of models are, which come from their cooked mesh.
+    pub(super) fn give(&mut self, path: PathBuf, picture: Image) {
+        self.given.insert(path, picture);
+    }
+
     /// The thumbnail of a file of any kind; one with no picture to make shows its type.
     pub(crate) fn of(&self, path: &Path) -> Thumb {
-        if drawable(path) {
+        if let Some(picture) = self.given.get(path) {
+            Thumb::Ready(picture.clone())
+        } else if drawable(path) {
             self.get(path)
         } else {
             Thumb::Icon
@@ -273,6 +283,9 @@ pub(super) fn type_icon(path: &Path) -> (&'static str, &'static str) {
         (".jpeg", "file-media", "\u{25a3}"),
         (".ase", "file-media", "\u{25a3}"),
         (".aseprite", "file-media", "\u{25a3}"),
+        (".glb", "symbol-method", "\u{25c8}"),
+        (".gltf", "symbol-method", "\u{25c8}"),
+        (".obj", "symbol-method", "\u{25c8}"),
         (".ogg", "unmute", "\u{266b}"),
         (".wav", "unmute", "\u{266b}"),
         (".mp3", "unmute", "\u{266b}"),

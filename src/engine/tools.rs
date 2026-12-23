@@ -139,8 +139,13 @@ impl EngineWorkspaceView {
         let (kind, reference) = match Category::path(&path) {
             Some(Category::Sprites) => (Some("Sprite2D"), ("asset_path", &*relative)),
             Some(Category::Prefabs) => (None, ("prefab", &*relative)),
+            Some(Category::Models) if self.is_3d() => (None, ("asset", &*relative)),
             _ => return,
         };
+        if self.is_3d() {
+            self.spawn_3d(&path, parent, None);
+            return;
+        }
         let name = self.free_name(&path);
         let Some(doc) = &mut self.document else {
             return;
@@ -157,12 +162,14 @@ impl EngineWorkspaceView {
     }
 
     /// An asset let go over the view lands where it is; over the tree, under the row it is on.
-    pub(super) fn drop_asset(&mut self, index: usize, at: Vec2, bounds: Rect) {
+    pub(super) fn drop_asset(&mut self, index: usize, at: Vec2, bounds: Rect, held: horizon_input::Modifiers) {
         let layout = self.layout(bounds);
         let Some(path) = self.dock.files.get(index).cloned() else {
             return;
         };
-        if layout.view.contains(at) {
+        if layout.view.contains(at) && self.is_3d() {
+            self.drop_3d(path, at, layout.view, held);
+        } else if layout.view.contains(at) {
             let world = self
                 .viewport
                 .snapped(self.viewport.to_world(layout.view, at));

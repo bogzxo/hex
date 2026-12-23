@@ -13,9 +13,9 @@ use horizon_graphics::Canvas;
 use horizon_ui::Paint;
 
 use super::color_popover::{curve_points, paint_curve};
-use super::document::{Component, Document, field_value, quoted, unquote};
+use super::document::{Component, Document, field_value, quoted, triple, unquote};
 use super::thumbs::{self, ThumbCache};
-use super::{Hit, Region, label, pill, pipeline, prefabs};
+use super::{Hit, Region, label, pill, pipeline, prefabs, schema3d};
 
 /// How long what the disk said about the prefab of the selection is taken as it was.
 const RECHECK: Duration = Duration::from_millis(250);
@@ -35,12 +35,25 @@ pub(super) enum Kind {
     Number,
     Bounded,
     Pair,
+    Triple,
     Rect,
     Color,
     Choice,
     Reference,
     /// An easing: two control points or the name of one.
     Curve,
+}
+
+impl Kind {
+    /// How many numbers a field of this kind has side by side.
+    pub fn axes(self) -> Option<usize> {
+        match self {
+            Self::Pair => Some(2),
+            Self::Triple => Some(3),
+            Self::Rect => Some(4),
+            _ => None,
+        }
+    }
 }
 
 /// Whether a field holds an easing the curve editor can show.
@@ -181,10 +194,10 @@ fn classify(key: &str, value: &str) -> Kind {
         return Kind::Color;
     }
     if value.contains('(') || value.contains('[') {
-        return if value.matches(',').count() == 3 {
-            Kind::Rect
-        } else {
-            Kind::Pair
+        return match value.matches(',').count() {
+            3 => Kind::Rect,
+            2 => Kind::Triple,
+            _ => Kind::Pair,
         };
     }
     if value.parse::<f32>().is_ok() {
@@ -371,7 +384,7 @@ impl Inspector {
             node.base.is_some() && field_value(fields, &doc.source, &[&*property.key]).is_some();
         let label = title_of(&property.key);
         let action = match property.kind {
-            Kind::Number | Kind::Bounded | Kind::Pair | Kind::Rect => {
+            Kind::Number | Kind::Bounded | Kind::Pair | Kind::Triple | Kind::Rect => {
                 " \u{b7} drag to adjust, double-click to enter"
             }
             Kind::Color => " \u{b7} click to pick, double-click to enter hex",
@@ -467,15 +480,30 @@ impl Inspector {
             .into(),
             remove,
         };
-        items.push(section(usize::MAX, "Transform2D", None));
+        let (title, places): (_, &[(&str, &str)]) = if doc.is_3d() {
+            (
+                "Transform3D",
+                &[
+                    ("at", "(0, 0, 0)"),
+                    ("rotation", "(0, 0, 0)"),
+                    ("scale", "(1, 1, 1)"),
+                ],
+            )
+        } else {
+            (
+                "Transform2D",
+                &[
+                    ("at", "(0, 0)"),
+                    ("rotation", "0"),
+                    ("scale", "(1, 1)"),
+                    ("size", "(40, 40)"),
+                    ("pivot", "(0.5, 0.5)"),
+                ],
+            )
+        };
+        items.push(section(usize::MAX, title, None));
         if !self.collapsed.contains(&usize::MAX) {
-            for (key, default) in [
-                ("at", "(0, 0)"),
-                ("rotation", "0"),
-                ("scale", "(1, 1)"),
-                ("size", "(40, 40)"),
-                ("pivot", "(0.5, 0.5)"),
-            ] {
+            for &(key, default) in places {
                 let property = Property::new(None, key, default);
                 let inline_has = field_value(&node.fields, &doc.source, &[key]).is_some()
                     || node
@@ -506,6 +534,10 @@ impl Inspector {
                 let raw =
                     field_value(&component.fields, &doc.source, &[&field.name]).unwrap_or_default();
                 let mut property = Property::new(Some(i), &field.name, raw);
+                if let Some(kind) = schema3d::field(&component.kind, &field.name, |field| field.kind)
+                {
+                    (property.kind, property.range) = (schema3d::editor(kind), None);
+                }
                 if let Some(range) = self
                     .ranges
                     .get(&(component.kind.clone(), field.name.clone()))
@@ -518,6 +550,13 @@ impl Inspector {
             for (key, raw) in left_out(component, &doc.source) {
                 let property = Property::new(Some(i), key, &raw);
                 items.push(self.field(doc, id, root, property, &raw));
+            }
+            for field in schema3d::fields(&component.kind).iter().flat_map(|fields| fields.iter()) {
+                if field_value(&component.fields, &doc.source, &[&field.name]).is_none() {
+                    let mut property = Property::new(Some(i), &field.name, &field.value);
+                    (property.kind, property.range) = (schema3d::editor(field.kind), None);
+                    items.push(self.field(doc, id, root, property, &field.value));
+                }
             }
         }
         // Inherited prefab components not defined inline on the scene entity: their fields are
@@ -659,6 +698,7 @@ pub(super) fn default_value(component: &Component, source: &str, key: &str) -> O
         .iter()
         .find(|(name, _)| *name == key)
         .map(|(_, value)| (*value).to_owned())
+        .or_else(|| schema3d::field(&component.kind, key, |field| field.value.clone()))
 }
 
 /// The fields of `component` the inspector shows besides those the file has, with their values.
@@ -683,7 +723,15 @@ pub(super) fn value(doc: &Document, id: usize, property: &Property) -> String {
     if property.component.is_none() && name == "name" {
         return quoted(&entity.name);
     }
-    if property.component.is_none() {
+    if property.component.is_none() && doc.is_3d() {
+        let place = entity.place(&doc.source);
+        match name {
+            "at" => return triple(place.position),
+            "rotation" => return triple(place.rotation),
+            "scale" => return triple(place.scale),
+            _ => {}
+        }
+    } else if property.component.is_none() {
         let transform = entity.transform(&doc.source);
         let pair = |v: glam::Vec2| format!("({}, {})", v.x, v.y);
         match name {
@@ -962,11 +1010,16 @@ fn paint_value(
                 if on { t.on_accent } else { t.text },
             );
         }
-        Kind::Pair | Kind::Rect => {
-            let count = if property.kind == Kind::Rect { 4 } else { 2 };
+        Kind::Pair | Kind::Triple | Kind::Rect => {
+            let count = property.kind.axes().unwrap_or(2);
+            let titles = if property.kind == Kind::Triple {
+                ["X", "Y", "Z", ""]
+            } else {
+                ["X", "Y", "W", "H"]
+            };
             let width = field.width / count as f32;
             let mut values = parts(raw);
-            for (axis, title) in ["X", "Y", "W", "H"].into_iter().take(count).enumerate() {
+            for (axis, title) in titles.into_iter().take(count).enumerate() {
                 let cell = Rect::new(
                     field.x + axis as f32 * width,
                     field.y,
@@ -983,6 +1036,7 @@ fn paint_value(
                 let ink = match title {
                     "X" => t.danger,
                     "Y" => t.success,
+                    "Z" => t.accent_text(),
                     _ => t.readable_muted(),
                 };
                 let value = values.next().unwrap_or("0");

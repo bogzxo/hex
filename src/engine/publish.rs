@@ -21,12 +21,13 @@ pub(crate) use readiness::Readiness;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use package::{Entries, META};
+use regex::Regex;
 use reach::{Inventory, Kind};
 
 /// A project this large is refused rather than held in memory.
@@ -437,9 +438,48 @@ fn log_lines(emit: &mut dyn FnMut(Event), text: &str, most: usize) {
     }
 }
 
-/// The project as `hidl check` and `hidl build` read it: its manifest and script modules.
-/// Scenes, prefabs, and `.layout.hor` UI layouts are documents, not script modules (`.layout.hor`
-/// files remain packaged in `.hpak`).
+/// A name as an identifier, for a name that needs quotes.
+fn identifier(name: &str) -> String {
+    let mut plain: String = name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
+    if plain.is_empty() || plain.starts_with(|c: char| c.is_numeric()) {
+        plain.insert(0, '_');
+    } else if plain == name {
+        // It was in quotes because it is a word of the language.
+        plain.push('_');
+    }
+    plain
+}
+
+/// What scripts and scenes call a prefab: its file's name without the ending.
+fn prefab_name(path: &str) -> Option<String> {
+    let stem = path.rsplit('/').next()?.strip_suffix(".prefab.hor")?;
+    let plain = !stem.starts_with(|c: char| c.is_numeric()) && stem.chars().all(|c| c.is_alphanumeric() || c == '_');
+    Some(if plain && !stem.is_empty() { stem.to_owned() } else { identifier(stem) })
+}
+
+/// A scene or prefab in the spelling that `hidl` reads. The engine and this editor also write the name of an entity
+/// and the file of its prefab in quotes, which `hidl` takes for a mistake. Everything stays in its column.
+fn plain_headers(text: &str) -> String {
+    static HEADER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"\bentity\s+(?:"([^"\n]*)"|\w+)(?:\s*:\s*"([^"\n]*\.prefab\.hor)")?"#).expect("a valid pattern")
+    });
+    let mut plain = text.to_owned();
+    let headers: Vec<_> = HEADER.captures_iter(text).collect();
+    for header in headers.iter().rev() {
+        let base = header.get(2).and_then(|path| Some((path.range(), format!("prefabs.{}", prefab_name(path.as_str())?))));
+        let name = header.get(1).map(|name| (name.range(), identifier(name.as_str())));
+        // From the back, so that what is still to come stays where it was found.
+        for (quoted, name) in base.into_iter().chain(name) {
+            let wide = text[quoted.clone()].chars().count() + 2;
+            plain.replace_range(quoted.start - 1..quoted.end + 1, &format!("{name:<wide$}"));
+        }
+    }
+    plain
+}
+
+/// The project as `hidl check` and `hidl build` read it: its manifest and script modules, and the scenes and prefabs,
+/// which say what the scripts can reach and whether it is a 3D game. `.layout.hor` UI layouts are neither and only
+/// go into the `.hpak`.
 fn stage_modules(
     work: &Work,
     root: &Path,
@@ -453,15 +493,22 @@ fn stage_modules(
         .files
         .iter()
         .filter(|f| {
-            matches!(f.kind, Kind::Project | Kind::Script)
+            matches!(f.kind, Kind::Project | Kind::Script | Kind::Scene | Kind::Prefab)
                 && !f.path.split('/').any(|seg| seg.starts_with('.'))
         })
     {
-        let to = stage.join(&file.path);
+        let mut to = stage.join(&file.path);
+        if let Some(name) = prefab_name(&file.path) {
+            to.set_file_name(format!("{name}.prefab.hor"));
+        }
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        fs::copy(root.join(&file.path), &to).map_err(|e| format!("{}: {e}", file.path))?;
+        if matches!(file.kind, Kind::Scene | Kind::Prefab) {
+            fs::write(&to, plain_headers(&read_text(root, &file.path)?)).map_err(|e| format!("{}: {e}", file.path))?;
+        } else {
+            fs::copy(root.join(&file.path), &to).map_err(|e| format!("{}: {e}", file.path))?;
+        }
     }
     Ok(Some(stage))
 }
@@ -984,6 +1031,14 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
                     from_pack,
                 )
                 .map_err(|e| e.to_string())?;
+                if target.windows() && package::is_3d(&entries) {
+                    let with = package::add_compiler(&product, player).map_err(|e| e.to_string())?;
+                    emit(Event::Log(if with {
+                        "3D: dxcompiler.dll ships with the game".into()
+                    } else {
+                        "3D: no dxcompiler.dll beside the player, so the game draws without mesh shaders".into()
+                    }));
+                }
             }
             (_, None) => return Err("No player to bundle".into()),
         }
@@ -1205,6 +1260,67 @@ mod tests {
     }
 
     #[test]
+    fn headers_with_quotes_become_plain_ones_in_the_same_columns() {
+        let text = "scene 3d\nentity \"My Thing\" : \"prefabs/New Prefab.prefab.hor\" { at: (0, 0, 0) }\nentity Lamp : \"prefabs/lamps/Lamp.prefab.hor\" {\n  Text2D text { text: \"an entity\" }\n  entity \"scene\" { }\n}\n";
+        let plain = plain_headers(text);
+        assert!(plain.contains("entity My_Thing   : prefabs.New_Prefab "), "{plain}");
+        assert!(plain.contains("entity Lamp : prefabs.Lamp ") && plain.contains("entity scene_  { }"), "{plain}");
+        assert!(plain.contains("text: \"an entity\""));
+        let columns = |text: &str| text.lines().map(|line| line.find('{')).collect::<Vec<_>>();
+        assert_eq!(columns(&plain), columns(text));
+        assert_eq!(plain_headers(&plain), plain);
+    }
+
+    /// A 3D project whose script asks the physics, with a prefab the way it is dropped into a scene.
+    fn solid_project() -> PathBuf {
+        let root = project();
+        for (path, text) in [
+            ("scenes/Main.scene.hor", "scene 3d\nentity \"My Hero\" : \"prefabs/New Prefab.prefab.hor\" { at: (0, 1, 0) }\n"),
+            ("prefabs/New Prefab.prefab.hor", "prefab 3d\nentity Player {\n  at: (0, 0, 0)\n  Feet feet { reach: 1.5 }\n}\n"),
+            (
+                "scripts/Feet.hor",
+                "namespace Dash;\n\nbehaviour Feet(reach: f32 = 2.0) {\n  var stands: bool = false;\n\n  on fixed_tick(dt) {\n    let below = physics3d.raycast(vec3(0.0, 1.0, 0.0), vec3(0.0, -1.0, 0.0), this.reach);\n    this.stands = below != null;\n  }\n}\n",
+            ),
+        ] {
+            fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+            fs::write(root.join(path), text).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn the_check_sees_the_scenes_and_prefabs() {
+        let root = solid_project();
+        let inventory = Inventory::scan(&root, &[]).unwrap();
+        let work = Work::new().unwrap();
+        let staged = stage_modules(&work, &root, &inventory).unwrap().unwrap();
+        let scene = fs::read_to_string(staged.join("scenes/Main.scene.hor")).unwrap();
+        assert!(scene.starts_with("scene 3d\nentity My_Hero   : prefabs.New_Prefab"), "{scene}");
+        assert!(staged.join("prefabs/New_Prefab.prefab.hor").is_file());
+        assert!(staged.join("scripts/Feet.hor").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs hidl (HIDL)"]
+    fn a_3d_game_whose_script_uses_the_physics_can_be_published() {
+        let root = solid_project();
+        let mut options = options(&root, Target::PackOnly);
+        options.hidl = Some(PathBuf::from(std::env::var_os("HIDL").expect("HIDL")));
+        options.tier = Tier::Bytecode;
+        let mut log = Vec::new();
+        let report = publish(&options, &mut |event| {
+            if let Event::Log(line) = event {
+                log.push(line);
+            }
+        });
+        let report = report.unwrap_or_else(|e| panic!("{e}\n{}", log.join("\n")));
+        assert!(report.output.is_file());
+        assert!(log.iter().any(|line| line.starts_with("Program bytecode")), "{}", log.join("\n"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn the_manifest_names_the_aot_image_or_the_bytecode() {
         let root = project();
         let cooked = preview(&root, None).unwrap();
@@ -1357,6 +1473,25 @@ mod tests {
             assert_eq!(launcher.contains("--project \"%~dp0project\""), !from_pack);
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_3d_game_brings_the_shader_compiler() {
+        let folder = std::env::temp_dir().join(format!("hex-publish-3d-{}", std::process::id()));
+        let (from, to) = (folder.join("from"), folder.join("to"));
+        fs::create_dir_all(&from).unwrap();
+        fs::create_dir_all(&to).unwrap();
+        let player = from.join("horizon-player.exe");
+        assert!(!package::add_compiler(&to, &player).unwrap());
+        fs::write(from.join("dxcompiler.dll"), "MZ").unwrap();
+        fs::write(from.join("LICENSE.rtf"), "text").unwrap();
+        assert!(package::add_compiler(&to, &player).unwrap());
+        assert!(to.join("dxcompiler.dll").is_file() && to.join("dxcompiler-LICENSE.rtf").is_file());
+        let _ = fs::remove_dir_all(&folder);
+
+        let pack = |text: &str| [("scenes/Main.scene.hor".to_owned(), text.as_bytes().to_vec())].into_iter().collect();
+        assert!(package::is_3d(&pack("// the hall\nscene 3d\n")));
+        assert!(!package::is_3d(&pack("scene 2d\n// not scene 3d\n")));
     }
 
     #[test]

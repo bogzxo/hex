@@ -13,7 +13,7 @@ name = "hex-ide"
 path = "src/main.rs"
 
 [dependencies]
-horizon = { path = "../horizon/rust", default-features = false, features = ["assets", "tools", "editor", "effects"] }
+horizon = { path = "../horizon/rust", default-features = false, features = ["assets", "tools", "editor", "effects", "nanite"] }
 horizon-core = { path = "../horizon/rust/crates/horizon-core" }
 horizon-docking = { path = "../horizon/rust/crates/horizon-docking" }
 horizon-graphics = { path = "../horizon/rust/crates/horizon-graphics" }
