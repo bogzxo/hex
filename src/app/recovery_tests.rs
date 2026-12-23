@@ -1,0 +1,464 @@
+//! What is left of unsaved text when Hex is killed. A Hex of its own process types, saves and is
+//! killed without a warning; the next one has to have the text.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Lines};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdout, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use horizon::GameEngine;
+use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
+
+use crate::HexApp;
+use crate::app::args::LaunchOptions;
+use crate::app::shortcut_tests::app;
+use crate::app::typing_tests::Window;
+use crate::editor::DiffKind;
+
+const JOB: &str = "HEX_TEST_TO_KILL";
+const TEXT: &str = "first line\nsecond line\nthird line\n";
+/// A change is copied after a second. The rest is for a busy machine that writes slowly.
+const MAY_BE_LOST: Duration = Duration::from_millis(2500);
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("hex-killed-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join("project")).expect("a temporary folder");
+        fs::write(folder.join("project/main.rs"), TEXT).expect("a file");
+        Self(folder)
+    }
+
+    fn file(&self) -> PathBuf {
+        self.0.join("project/main.rs")
+    }
+
+    fn backups(&self) -> PathBuf {
+        self.0.join("data/backups")
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn hex(folder: &Path) -> Window {
+    let mut app = HexApp::new(LaunchOptions::default());
+    app.test_data_dir = Some(folder.join("data"));
+    let mut window = Window(GameEngine::new(Default::default()));
+    window.0.set_scene(app);
+    window.frame();
+    window.frame();
+    window
+}
+
+/// The names and texts of all tabs, and which of them are not saved.
+fn tabs(window: &mut Window) -> Vec<(String, String, bool)> {
+    app(window).with_editor(|editor| {
+        editor
+            .tabs()
+            .iter()
+            .map(|tab| {
+                let text = tab.document().text();
+                (tab.name().to_owned(), text, tab.is_dirty())
+            })
+            .collect()
+    })
+}
+
+fn said(window: &mut Window) -> String {
+    app(window).shell_said()
+}
+
+fn copies(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for item in fs::read_dir(folder).into_iter().flatten().flatten() {
+        if item.path().is_dir() {
+            found.extend(copies(&item.path()));
+        } else if item.path().extension().is_some_and(|ext| ext == "hor") {
+            found.push(item.path());
+        }
+    }
+    found
+}
+
+/// The process that is killed. The other tests start it; alone it does nothing.
+#[test]
+fn a_hex_to_be_killed() {
+    let Ok(job) = std::env::var(JOB) else {
+        return;
+    };
+    let (what, folder) = job.split_once('|').expect("what to do and where");
+    let folder = Path::new(folder);
+    let mut window = hex(folder);
+    if what == "untitled" {
+        app(&mut window).dispatch(crate::bridge::AppAction::NewFile);
+    } else {
+        app(&mut window).open_file_at(folder.join("project/main.rs"), None, None);
+    }
+    window.frame();
+    window.frame();
+    window.click(800.0, 300.0);
+    app(&mut window).with_mounted_editor(|code| code.document_mut().select_all());
+    println!("\nopen");
+    let word = if what == "second" { "b" } else { "a" };
+    let mut typed = 0;
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(60) {
+        if what != "still" || typed < 20 {
+            window.types(word);
+            typed += 1;
+            if what == "save" && typed % 5 == 0 {
+                app(&mut window).save_active(false);
+                println!("saved {typed}");
+            }
+            println!("typed {typed}");
+        }
+        window.frame();
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+struct Running {
+    child: Child,
+    said: Lines<BufReader<ChildStdout>>,
+}
+
+impl Running {
+    fn start(what: &str, folder: &Folder) -> Self {
+        let exe = std::env::current_exe().expect("this program");
+        let mut child = horizon_tooling::process::hidden(exe)
+            .args(["--exact", "app::recovery_tests::a_hex_to_be_killed"])
+            .args(["--nocapture", "--test-threads=1"])
+            .env(JOB, format!("{what}|{}", folder.0.display()))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("a Hex to kill");
+        let mut said = BufReader::new(child.stdout.take().expect("what it says")).lines();
+        while said.next().expect("it lives").expect("a line") != "open" {}
+        Self { child, said }
+    }
+
+    /// Lets it go on for `time` and kills it. Says how many letters it had typed when it still had
+    /// `MAY_BE_LOST` to live, and how many at the end.
+    fn kill_after(mut self, time: Duration) -> (usize, usize) {
+        let kill_at = Instant::now() + time;
+        let killer = std::thread::spawn(move || {
+            std::thread::sleep(time);
+            self.child.kill().expect("killed");
+            self.child.wait().expect("gone");
+        });
+        let (mut safe, mut all) = (0, 0);
+        for line in self.said.map_while(Result::ok) {
+            if let Some(count) = line.strip_prefix("typed ") {
+                all = count.parse().unwrap_or(all);
+                if Instant::now() + MAY_BE_LOST < kill_at {
+                    safe = all;
+                }
+            }
+        }
+        killer.join().expect("killed");
+        (safe, all)
+    }
+}
+
+fn only(letter: char, text: &str) -> usize {
+    assert!(text.chars().all(|c| c == letter), "{text:?}");
+    text.len()
+}
+
+#[test]
+fn typed_text_survives_a_kill_at_any_moment() {
+    for (n, time) in [300, 1100, 2900, 3700, 4600].into_iter().enumerate() {
+        let folder = Folder::new(&format!("typing-{n}"));
+        let (safe, all) = Running::start("type", &folder).kill_after(Duration::from_millis(time));
+        assert_eq!(
+            fs::read_to_string(folder.file()).expect("the file"),
+            TEXT,
+            "the file itself was not saved"
+        );
+        let mut next = hex(&folder.0);
+        let found = tabs(&mut next);
+        if safe == 0 && (found.is_empty() || !found[0].2) {
+            continue;
+        }
+        assert_eq!(found.len(), 1, "{found:?}");
+        let (name, text, unsaved) = &found[0];
+        assert_eq!(name, "main.rs");
+        assert!(unsaved);
+        let back = only('a', text);
+        assert!(back >= safe && back <= all, "{back} of {safe} to {all}");
+        assert!(said(&mut next).contains("Unsaved text is back: main.rs"));
+
+        // One undo shows what is on the disk, and then nothing is left to come back.
+        app(&mut next).dispatch(crate::bridge::AppAction::Undo);
+        next.frame();
+        assert_eq!(tabs(&mut next)[0].1, TEXT);
+        assert!(!tabs(&mut next)[0].2);
+        app(&mut next).session_shutdown();
+        drop(next);
+        assert_eq!(copies(&folder.backups()), Vec::<PathBuf>::new());
+    }
+}
+
+#[test]
+fn text_without_a_file_survives_and_comes_back_once() {
+    let folder = Folder::new("untitled");
+    let (safe, _) = Running::start("untitled", &folder).kill_after(Duration::from_millis(3500));
+    assert!(safe > 0);
+    // Restarted and killed twice more, it is still one tab and not one more every time.
+    for _ in 0..3 {
+        let mut next = hex(&folder.0);
+        let found = tabs(&mut next);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, "Untitled");
+        let back = only('a', &found[0].1);
+        assert!(back >= safe, "{back} of {safe}");
+        app(&mut next).session_shutdown();
+    }
+    assert_eq!(copies(&folder.backups()).len(), 1);
+}
+
+#[test]
+fn a_kill_while_saving_leaves_a_whole_file_and_the_text() {
+    for (n, time) in [700, 1500, 2600, 3300].into_iter().enumerate() {
+        let folder = Folder::new(&format!("saving-{n}"));
+        let (safe, all) = Running::start("save", &folder).kill_after(Duration::from_millis(time));
+        let on_disk = fs::read_to_string(folder.file()).expect("the file");
+        if on_disk != TEXT {
+            assert_eq!(only('a', &on_disk) % 5, 0, "half a save");
+        }
+        let mut next = hex(&folder.0);
+        let found = tabs(&mut next);
+        let most = found
+            .iter()
+            .filter(|(_, text, _)| text != TEXT)
+            .map(|(_, text, _)| only('a', text))
+            .max()
+            .unwrap_or(0)
+            .max(if on_disk == TEXT { 0 } else { on_disk.len() });
+        assert!(most >= safe && most <= all, "{most} of {safe} to {all}");
+    }
+}
+
+#[test]
+fn two_windows_with_the_same_file_lose_neither_text() {
+    let folder = Folder::new("two");
+    let first = Running::start("type", &folder);
+    let second = Running::start("second", &folder);
+    let other = std::thread::spawn(move || second.kill_after(Duration::from_millis(3600)));
+    let (safe_a, _) = first.kill_after(Duration::from_millis(3600));
+    let (safe_b, _) = other.join().expect("killed");
+    assert!(safe_a > 0 && safe_b > 0);
+    let mut next = hex(&folder.0);
+    let found = tabs(&mut next);
+    let with = |letter: char| {
+        found
+            .iter()
+            .filter(|(_, text, unsaved)| *unsaved && text.starts_with(letter))
+            .map(|(_, text, _)| only(letter, text))
+            .max()
+            .unwrap_or(0)
+    };
+    assert!(
+        with('a') >= safe_a && with('b') >= safe_b,
+        "{safe_a} and {safe_b} in {found:?}"
+    );
+}
+
+#[test]
+fn a_running_hex_keeps_its_copies_when_another_starts() {
+    let folder = Folder::new("alive");
+    let running = Running::start("still", &folder);
+    std::thread::sleep(MAY_BE_LOST);
+    let before = copies(&folder.backups());
+    assert_eq!(before.len(), 1);
+    let mut second = hex(&folder.0);
+    assert!(
+        tabs(&mut second).iter().all(|tab| !tab.2),
+        "text of the other"
+    );
+    app(&mut second).session_shutdown();
+    drop(second);
+    assert_eq!(copies(&folder.backups()), before);
+    let _ = running.kill_after(Duration::ZERO);
+    let mut next = hex(&folder.0);
+    assert_eq!(only('a', &tabs(&mut next)[0].1), 20);
+}
+
+#[test]
+fn a_file_changed_on_disk_meanwhile_is_shown_beside_the_text() {
+    let folder = Folder::new("changed");
+    let running = Running::start("still", &folder);
+    std::thread::sleep(MAY_BE_LOST);
+    let _ = running.kill_after(Duration::ZERO);
+    fs::write(folder.file(), "from another program\n").expect("written");
+    let mut next = hex(&folder.0);
+    let found = tabs(&mut next);
+    let at = |name: &str| found.iter().find(|tab| tab.0 == name).expect("a tab");
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert_eq!(at("main.rs").1, "from another program\n");
+    assert!(!at("main.rs").2);
+    assert_eq!(only('a', &at("Unsaved main.rs").1), 20);
+    let words = said(&mut next);
+    assert!(
+        words.contains("Changed on disk since") && words.contains("main.rs"),
+        "{words}"
+    );
+}
+
+#[test]
+fn a_file_that_is_gone_comes_back_as_a_tab_with_its_name() {
+    let folder = Folder::new("gone");
+    let running = Running::start("still", &folder);
+    std::thread::sleep(MAY_BE_LOST);
+    let _ = running.kill_after(Duration::ZERO);
+    fs::remove_file(folder.file()).expect("removed");
+    let mut next = hex(&folder.0);
+    let found = tabs(&mut next);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!((found[0].0.as_str(), found[0].2), ("main.rs", true));
+    assert_eq!(only('a', &found[0].1), 20);
+}
+
+#[test]
+fn a_copy_that_can_not_be_read_stays_and_hex_says_where() {
+    let folder = Folder::new("torn");
+    let gone = folder.backups().join("run-1-1");
+    fs::create_dir_all(&gone).expect("a folder of a Hex that is gone");
+    fs::write(gone.join("0.hor"), [0x2f, 0x2f, 0xff, 0xfe, 0x00]).expect("a torn copy");
+    let mut next = hex(&folder.0);
+    let left = copies(&folder.backups().join("unreadable"));
+    assert_eq!(left.len(), 1);
+    let words = said(&mut next);
+    assert!(words.contains(&left[0].display().to_string()), "{words}");
+    drop(next);
+    // Said once, not at every start.
+    let mut again = hex(&folder.0);
+    assert!(!said(&mut again).contains("can't be read"));
+    assert_eq!(copies(&folder.backups()), left);
+}
+
+#[test]
+fn a_copy_that_can_not_be_written_is_said_and_tried_again() {
+    let folder = Folder::new("full");
+    let mut window = hex(&folder.0);
+    app(&mut window).open_file_at(folder.file(), None, None);
+    window.frame();
+    window.frame();
+    window.click(800.0, 300.0);
+    // A file where the folder should be stands for a disk that takes nothing.
+    let mine = fs::read_dir(folder.backups())
+        .expect("backups")
+        .flatten()
+        .map(|item| item.path())
+        .find(|path| path.is_dir())
+        .expect("the folder of this Hex");
+    fs::remove_dir(&mine).expect("removed");
+    fs::write(&mine, "").expect("in the way");
+    window.types("x");
+    let wait = |window: &mut Window, enough: &dyn Fn(&mut Window) -> bool| {
+        let until = Instant::now() + Duration::from_secs(12);
+        while !enough(window) {
+            assert!(Instant::now() < until, "too long");
+            window.frame();
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    };
+    wait(&mut window, &|window| {
+        said(window).contains("Unsaved text of main.rs is not safe from a crash")
+    });
+    fs::remove_file(&mine).expect("out of the way");
+    wait(&mut window, &|_| copies(&folder.backups()).len() == 1);
+}
+
+/// A window at rest draws no frame by itself, so Hex has to ask for the one that writes the copy.
+#[test]
+fn a_still_window_is_woken_for_the_copy_and_then_left_alone() {
+    let folder = Folder::new("rest");
+    let mut window = hex(&folder.0);
+    app(&mut window).open_file_at(folder.file(), None, None);
+    window.frame();
+    window.frame();
+    window.click(800.0, 300.0);
+    window.types("x");
+    let started = Instant::now();
+    let mut frames = 0;
+    // Only the frames it asks for, as in a window nobody touches.
+    while let Some(wait) = app(&mut window).session_tick() {
+        assert!(started.elapsed() < Duration::from_secs(10), "no end");
+        std::thread::sleep(wait);
+        window.frame();
+        frames += 1;
+    }
+    assert_eq!(copies(&folder.backups()).len(), 1);
+    assert!(frames <= 8, "{frames} frames for one letter");
+}
+
+/// Waits until the text typed last is on the disk, as a window in use does.
+fn until_copied(window: &mut Window, folder: &Folder, copies_wanted: usize) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while copies(&folder.backups()).len() != copies_wanted {
+        assert!(Instant::now() < until, "too long");
+        window.frame();
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+#[test]
+fn leaving_asks_and_what_is_thrown_away_stays_away() {
+    let folder = Folder::new("leaving");
+    let dialogs = Arc::new(InjectableDialogs::default());
+    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
+    let mut window = hex(&folder.0);
+    app(&mut window).open_file_at(folder.file(), None, None);
+    window.frame();
+    window.frame();
+    window.click(800.0, 300.0);
+    window.types("x");
+
+    // The copy is on the disk while the question is up, and stays when the answer is to go on.
+    dialogs.push_save_choice(SaveChoice::Cancel);
+    assert!(!app(&mut window).confirm_and_shutdown());
+    assert_eq!(copies(&folder.backups()).len(), 1);
+    dialogs.push_save_choice(SaveChoice::Discard);
+    assert!(app(&mut window).confirm_and_shutdown());
+    drop(window);
+    assert_eq!(copies(&folder.backups()), Vec::<PathBuf>::new());
+    assert_eq!(fs::read_to_string(folder.file()).expect("the file"), TEXT);
+    let mut next = hex(&folder.0);
+    assert!(tabs(&mut next).iter().all(|tab| !tab.2));
+}
+
+#[test]
+fn a_change_typed_into_a_comparison_is_kept_as_the_text_of_the_file() {
+    let folder = Folder::new("comparison");
+    let mut window = hex(&folder.0);
+    let file = folder.file();
+    app(&mut window).with_editor(|editor| {
+        editor.open_diff(&file, DiffKind::Changes, "main.rs", "old\n", TEXT, None);
+    });
+    window.frame();
+    window.frame();
+    let typed = app(&mut window).documents_with_shown_diff(|diff| {
+        diff.right_editor_mut().insert_text("new ");
+        diff.right_editor().document().text()
+    });
+    let typed = typed.expect("the comparison is shown");
+    until_copied(&mut window, &folder, 1);
+    let copy = fs::read_to_string(&copies(&folder.backups())[0]).expect("the copy");
+    assert!(copy.ends_with(&format!("main.rs\n{typed}")), "{copy:?}");
+
+    // Closed without saving, there is nothing left to bring back.
+    app(&mut window).with_editor(|editor| {
+        editor.close_tab_force(0);
+    });
+    until_copied(&mut window, &folder, 0);
+}

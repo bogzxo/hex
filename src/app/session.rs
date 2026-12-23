@@ -9,22 +9,23 @@
 //! may only be read as optional legacy sources. Constructing [`SessionState::default`]
 //! performs zero disk I/O and reads no environment variables.
 
-use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use horizon_terminal::sessions::Session as TerminalSession;
 use horizon_ui::settings::{DiskStorage, SettingsStorage};
 
 use horizon::ui::lists::TabStripView;
 
+use super::shell::NoticeSeverity;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::dock::{BOTTOM_ID, SIDEBAR_ID};
 use crate::editor::TabId;
 use crate::settings::{
-    AuxiliaryWindowSnapshot, BackupRetarget, CredentialStore, LEGACY_FILE, LEGACY_KEYS_FILE,
-    SessionController, SessionPaths, SessionSaveReport, SettingsPanel, StartupReport,
-    TERMINAL_SESSIONS_FILE, WindowBounds,
+    AuxiliaryWindowSnapshot, BackupRestoreReport, BackupRetarget, CredentialStore, LEGACY_FILE,
+    LEGACY_KEYS_FILE, SessionController, SessionPaths, SessionSaveReport, SettingsPanel,
+    StartupReport, TERMINAL_SESSIONS_FILE, WindowBounds,
 };
 use crate::workspace::ExplorerPanel;
 
@@ -34,7 +35,6 @@ use crate::workspace::ExplorerPanel;
 pub(super) struct SessionState {
     pub(super) controller: SessionController,
     pub(super) storage: Option<Rc<dyn SettingsStorage>>,
-    pub(super) backups_root: Option<PathBuf>,
     /// The main window as last said ([`super::HexApp::session_on_window_changed`]) or restored.
     pub(super) window_bounds: Option<WindowBounds>,
     /// Floating editor windows of the last run, for the host to open again (taken once).
@@ -59,7 +59,6 @@ impl Default for SessionState {
         Self {
             controller: SessionController::new(),
             storage: None,
-            backups_root: None,
             window_bounds: None,
             restored_auxiliary_windows: Vec::new(),
             resolved_ui_scale: None,
@@ -144,73 +143,6 @@ pub(crate) fn breakpoints_file(hash: &str) -> Option<PathBuf> {
     )
 }
 
-/// Enumerates `.hor` crash-recovery backup files strictly inside an explicit owned folder.
-/// Never walks subdirectories or follows arbitrary external paths.
-fn read_owned_backups(backups_dir: &Path) -> Vec<(PathBuf, String)> {
-    let Ok(read_dir) = std::fs::read_dir(backups_dir) else {
-        return Vec::new();
-    };
-    let mut entries = Vec::new();
-    for item in read_dir.flatten() {
-        let path = item.path();
-        let Ok(meta) = std::fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !meta.is_file() {
-            continue;
-        }
-        let is_hor = path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("hor"));
-        if !is_hor {
-            continue;
-        }
-        if let Ok(text) = std::fs::read_to_string(&path) {
-            entries.push((path, text));
-        }
-    }
-    entries
-}
-
-/// Confines backup deletion strictly to direct `.hor` files inside `backups_root`.
-/// Refuses symlinks, traversal paths (`..`), non-`.hor` files, and anything outside the root.
-fn remove_owned_backup(backups_root: Option<&Path>, path: &Path) -> io::Result<()> {
-    let Some(root) = backups_root else {
-        return Ok(());
-    };
-    let is_hor = path
-        .extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("hor"));
-    if !is_hor {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "refusing to delete non-backup file",
-        ));
-    }
-    if path.file_name().is_none() || path.parent() != Some(root) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "refusing to delete backup outside owned folder",
-        ));
-    }
-    let meta = std::fs::symlink_metadata(path)?;
-    if !meta.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "refusing to delete non-regular backup path",
-        ));
-    }
-    let canon_root = std::fs::canonicalize(root)?;
-    let canon_path = std::fs::canonicalize(path)?;
-    if canon_path.parent() != Some(canon_root.as_path()) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "refusing to delete backup escaping owned folder",
-        ));
-    }
-    std::fs::remove_file(canon_path)
-}
-
 impl super::HexApp {
     /// Initializes session persistence once using the dedicated Rust data directory
     /// and optional read-only C# legacy folder, restores state & backups, and applies
@@ -258,14 +190,8 @@ impl super::HexApp {
         }
 
         let storage: Rc<dyn SettingsStorage> = Rc::new(DiskStorage);
-        let backups_root = paths.backups_folder.clone();
         // `--fresh`: no backups, tabs, workspace or last file of before (C# `HexLaunch.Fresh`).
         let fresh = self.options.fresh;
-        let backup_entries = if fresh {
-            Vec::new()
-        } else {
-            read_owned_backups(&backups_root)
-        };
 
         // Asked before anything is written: did an earlier run of Hex leave something here?
         let existing_user = [
@@ -299,6 +225,11 @@ impl super::HexApp {
         let cli_scale = self.options.ui_scale;
         let follows_system = cfg!(target_os = "macos") || cfg!(target_os = "windows");
 
+        if let Err(err) = controller.backups_mut().start() {
+            let what =
+                format!("Unsaved text is not safe from a crash, no folder for copies: {err}");
+            self.set_status(what, true);
+        }
         // Keep mounted editor authoritative: unmount before restoring tabs & backups.
         self.unmount_active_editor();
         let report: StartupReport = {
@@ -312,7 +243,7 @@ impl super::HexApp {
                 cli_folder.as_deref(),
                 &cli_files,
                 cli_scale,
-                &backup_entries,
+                !fresh,
                 follows_system,
             )
         };
@@ -322,7 +253,6 @@ impl super::HexApp {
 
         self.session_state.storage = Some(Rc::clone(&storage));
         self.session_state.terminal_file = Some(root.join(TERMINAL_SESSIONS_FILE));
-        self.session_state.backups_root = Some(backups_root);
         self.session_state.window_bounds = report.window_bounds;
         self.session_state.restored_auxiliary_windows = report.auxiliary_windows.clone();
         self.session_state.resolved_ui_scale = Some(report.ui_scale);
@@ -467,15 +397,7 @@ impl super::HexApp {
         }
 
         // Surface concise non-secret startup notices.
-        if !report.restored_backups.is_empty() {
-            self.set_status(
-                format!(
-                    "Recovered unsaved edits: {}",
-                    report.restored_backups.join(", ")
-                ),
-                false,
-            );
-        } else if !report.skipped_documents.is_empty() {
+        if !self.session_say_recovered(&report.backups) && !report.skipped_documents.is_empty() {
             self.set_status(
                 format!(
                     "Skipped {} missing file(s) from previous session",
@@ -487,6 +409,39 @@ impl super::HexApp {
         for warning in report.warnings {
             self.log_output(format!("[session] {warning}"));
         }
+    }
+
+    /// Says what became of the unsaved text of the last run. `false` when there was none.
+    fn session_say_recovered(&mut self, report: &BackupRestoreReport) -> bool {
+        let mut said = Vec::new();
+        if !report.restored.is_empty() {
+            said.push(format!(
+                "Unsaved text is back: {}",
+                report.restored.join(", ")
+            ));
+        }
+        if !report.beside.is_empty() {
+            said.push(format!(
+                "Changed on disk since, unsaved text is in a tab of its own: {}",
+                report.beside.join(", ")
+            ));
+        }
+        for file in &report.unreadable {
+            said.push(format!(
+                "A copy of unsaved text can't be read and stays in {}",
+                file.display()
+            ));
+        }
+        // A card and not the status bar, where the next thing Hex says would take its place.
+        if !said.is_empty() {
+            let severity = if report.unreadable.is_empty() {
+                NoticeSeverity::Warning
+            } else {
+                NoticeSeverity::Error
+            };
+            self.shell_notify(severity, said.join(". "), Vec::new());
+        }
+        !said.is_empty()
     }
 
     /// Shows `tab` in the bottom panel's tab strip and view without opening or hiding the panel
@@ -635,8 +590,8 @@ impl super::HexApp {
 
     /// Call after a document is opened so recents and session dirty state stay current.
     pub(super) fn session_on_file_opened(&mut self, path: &Path) {
-        if let Some(root) = self.session_state.backups_root.as_deref()
-            && path.starts_with(root)
+        if let Some(paths) = self.session_state.controller.paths()
+            && path.starts_with(&paths.backups_folder)
         {
             return;
         }
@@ -648,23 +603,19 @@ impl super::HexApp {
 
     /// Call immediately after a document is saved so its owned backup is dropped.
     pub(super) fn session_on_document_saved(&mut self, path: Option<&Path>, name: &str) {
-        let root = self.session_state.backups_root.clone();
         self.session_state
             .controller
-            .drop_saved_backup(path, name, &|target| {
-                remove_owned_backup(root.as_deref(), target)
-            });
+            .backups_mut()
+            .drop_backup(path, name);
         self.session_state.controller.mark_dirty();
     }
 
     /// Call after a document is closed and its changes were saved or explicitly discarded.
     pub(super) fn session_on_document_closed(&mut self, path: Option<&Path>, name: &str) {
-        let root = self.session_state.backups_root.clone();
         self.session_state
             .controller
-            .drop_saved_backup(path, name, &|target| {
-                remove_owned_backup(root.as_deref(), target)
-            });
+            .backups_mut()
+            .drop_backup(path, name);
         self.session_state.controller.mark_dirty();
     }
 
@@ -683,14 +634,12 @@ impl super::HexApp {
         if !self.session_state.initialized {
             return None;
         }
-        let root = self.session_state.backups_root.clone();
         // Keep the mounted widget authoritative: its text lives in the slot until swapped back.
         self.unmount_active_editor();
         let outcome = self.session_state.controller.retarget_backup(
             &self.editor,
             old_path,
             new_path,
-            &|target| remove_owned_backup(root.as_deref(), target),
         );
         self.mount_active_editor();
         match outcome {
@@ -789,42 +738,63 @@ impl super::HexApp {
         }
     }
 
-    /// Incremental tick hook: only unmounts/remounts the active editor when a backup or
-    /// session save interval actually expires, guaranteeing active dirty edits are captured.
-    pub(super) fn session_tick(&mut self, dt: f32) {
+    /// Notes what changed since the last frame. The editors that are in the window say their version
+    /// themselves, their tabs hold an empty one meanwhile.
+    fn session_watch(&mut self, now: Instant) {
+        let shown = [
+            self.with_mounted_editor(|code| code.document().version()),
+            self.documents_with_split_editor(|code| code.document().version()),
+            self.documents_with_shown_diff(|diff| diff.right_editor().document().version()),
+        ];
+        self.session_state
+            .controller
+            .watch(&self.editor, shown, now);
+    }
+
+    /// Writes what is due: copies of unsaved text and the session. Only then the active editor is
+    /// taken out of the window and put back. Says after how long it wants to be asked again, however
+    /// still the window is.
+    pub(super) fn session_tick(&mut self) -> Option<Duration> {
         if !self.session_state.initialized || self.session_state.shutting_down {
-            return;
+            return None;
         }
         if self.session_state.terminal_dirty {
             self.session_save_terminal(false);
         }
-        if !self.session_state.controller.advance_timers(dt) {
-            return;
-        }
-        // The terminal reports changes itself; the periodic save is the safety net.
-        self.session_save_terminal(true);
-        let snapshot = self.snapshot();
-        let bounds = self.session_state.window_bounds;
-        let ui_scale = self.session_state.resolved_ui_scale;
-        let solution = self.session_state.last_solution.clone();
-        let root = self.session_state.backups_root.clone();
-
-        self.unmount_active_editor();
-        {
-            let settings = self.settings.borrow();
-            self.session_state.controller.tick(
-                0.0,
-                &settings,
-                &self.editor,
-                &self.dock,
-                &snapshot,
-                bounds,
-                ui_scale,
-                solution.as_deref(),
-                &|target| remove_owned_backup(root.as_deref(), target),
+        let now = Instant::now();
+        self.session_watch(now);
+        if let Some((names, why)) = self.session_state.controller.copies_failed(now) {
+            let what = format!(
+                "Unsaved text of {} is not safe from a crash, no copy could be written: {why}",
+                names.join(", ")
             );
+            self.set_status(what, true);
         }
-        self.mount_active_editor();
+        if self.session_state.controller.is_due(now) {
+            // The terminal reports changes itself; the periodic save is the safety net.
+            self.session_save_terminal(true);
+            let snapshot = self.snapshot();
+            let bounds = self.session_state.window_bounds;
+            let ui_scale = self.session_state.resolved_ui_scale;
+            let solution = self.session_state.last_solution.clone();
+
+            self.unmount_active_editor();
+            {
+                let settings = self.settings.borrow();
+                self.session_state.controller.tick(
+                    now,
+                    &settings,
+                    &self.editor,
+                    &self.dock,
+                    &snapshot,
+                    bounds,
+                    ui_scale,
+                    solution.as_deref(),
+                );
+            }
+            self.mount_active_editor();
+        }
+        self.session_state.controller.wants_frame_in(now)
     }
 
     /// Clean close/shutdown hook: unmounts the active editor, persists final session state,
@@ -841,7 +811,6 @@ impl super::HexApp {
         let bounds = self.session_state.window_bounds;
         let ui_scale = self.session_state.resolved_ui_scale;
         let solution = self.session_state.last_solution.clone();
-        let root = self.session_state.backups_root.clone();
 
         self.unmount_active_editor();
         let report = {
@@ -856,7 +825,6 @@ impl super::HexApp {
                 bounds,
                 ui_scale,
                 solution.as_deref(),
-                &|target| remove_owned_backup(root.as_deref(), target),
             )
         };
         self.mount_active_editor();

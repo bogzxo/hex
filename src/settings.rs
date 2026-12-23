@@ -77,14 +77,14 @@ pub use profiles::{
     save_profile, serialize_hidl, serialize_json, set_active_profile_id, switch_to as switch_profile,
 };
 pub use backups::{
-    BACKUP_EVERY_SECS, BACKUP_HEADER, BACKUP_UNTITLED, BackupEntry, BackupRestoreReport,
+    BACKUP_AFTER, BACKUP_HEADER, BACKUP_UNTITLED, BackupEntry, BackupRestoreReport,
     BackupRetarget, UnsavedBackups, backup_key_of, format_backup_text, parse_backup_text,
 };
 pub use session::{
     AuxiliaryWindowSnapshot, DAWN_DOCK_BOTTOM_ID, DAWN_DOCK_PROPERTIES_ID, DAWN_DOCK_SIDEBAR_ID,
     DAWN_REF_HEIGHT, DAWN_REF_WIDTH, DOCK_LAYOUT_FILE, DockSnapshot, HexSide, MAX_PANEL,
     MAX_RECENT, MAX_SIDE, MIN_PANEL, MIN_SIDE, OpenDocumentRef, RecentFiles,
-    SESSION_SAVE_EVERY_SECS, SESSION_VERSION, TEXT_FILE, SessionController, SessionError, SessionPaths,
+    SESSION_SAVE_EVERY, SESSION_VERSION, TEXT_FILE, SessionController, SessionError, SessionPaths,
     SessionSaveReport, SessionState, SplitSnapshot, StartupReport, WindowBounds,
 };
 pub use extensions::{

@@ -38,7 +38,7 @@ impl Window {
         }
     }
 
-    fn types(&mut self, text: &str) {
+    pub(super) fn types(&mut self, text: &str) {
         for c in text.chars() {
             self.key(Key::Unknown, Some(c.encode_utf8(&mut [0; 4])));
         }
@@ -76,7 +76,7 @@ impl Window {
         self.frame();
     }
 
-    fn text(&mut self) -> String {
+    pub(super) fn text(&mut self) -> String {
         let app = self.0.top_scene_mut::<HexApp>().expect("the app");
         app.with_mounted_editor(|editor| editor.document().text())
             .expect("an editor")

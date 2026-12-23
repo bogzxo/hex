@@ -426,6 +426,19 @@ impl super::HexApp {
         wb.ensure_center_ui().get_mut::<CodeEditor>(slot).map(work)
     }
 
+    /// Runs `work` on the comparison that is in the window.
+    pub(super) fn documents_with_shown_diff<R>(
+        &mut self,
+        work: impl FnOnce(&mut SideBySideDiff) -> R,
+    ) -> Option<R> {
+        self.documents_state.mounted_diff?;
+        let slot = self.documents_state.diff_slot?;
+        let wb = self.ui.get_mut::<DockWorkbenchHost>(self.workbench_host?)?;
+        wb.ensure_center_ui()
+            .get_mut::<SideBySideDiff>(slot)
+            .map(work)
+    }
+
     fn documents_sync_mounts(&mut self, want_diff: Option<TabId>, want_secondary: Option<TabId>) {
         let Some(wb_id) = self.workbench_host else {
             return;

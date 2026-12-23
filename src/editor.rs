@@ -733,6 +733,36 @@ impl Editor {
         id
     }
 
+    /// A new tab without a file under a name of its own, coloured as a file of that name would be.
+    /// Another untitled tab with the name gets the new one a number.
+    pub fn new_file_named(&mut self, name: &str) -> TabId {
+        let next = self.next_untitled;
+        let id = self.new_file();
+        let taken = |name: &str| {
+            self.tabs
+                .iter()
+                .any(|tab| tab.id != id && tab.path.is_none() && tab.name == name)
+        };
+        let name = std::iter::once(name.to_owned())
+            .chain((2..).map(|n| format!("{name} {n}")))
+            .find(|name| !taken(name))
+            .unwrap_or_else(|| name.to_owned());
+        // The numbers of new tabs go on after the ones that are taken.
+        self.next_untitled = match name.strip_prefix("Untitled") {
+            Some("") => next.max(2),
+            Some(n) => n.trim().parse().map_or(next, |n: u64| next.max(n + 1)),
+            None => next,
+        };
+        if let Some(tab) = self.tab_by_id_mut(id) {
+            if !name.starts_with("Untitled") {
+                tab.widget.set_file_path(&name);
+                tab.language_override = None;
+            }
+            tab.name = name;
+        }
+        id
+    }
+
     /// Opens a path-bound, read-only placeholder tab for `path` (a picture or other custom preview
     /// the text editor does not show). The tab carries the real path and file name and is never
     /// dirty, so session restore, Copy Path, Copy Relative Path, Reveal in Explorer and rename

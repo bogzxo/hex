@@ -35,6 +35,8 @@ mod rooms;
 pub(crate) mod session;
 mod shell;
 #[cfg(test)]
+mod recovery_tests;
+#[cfg(test)]
 mod safety_tests;
 #[cfg(test)]
 mod shortcut_tests;
@@ -1771,21 +1773,13 @@ impl HexApp {
             return false;
         }
         self.unmount_active_editor();
-        let dirty: Vec<(Option<PathBuf>, String)> = self
-            .editor
-            .tabs()
-            .iter()
-            .filter(|t| t.is_dirty() && !t.is_diff())
-            .map(|t| (t.path().map(Path::to_path_buf), t.name().to_owned()))
-            .collect();
         self.session_shutdown();
         if !self.confirm_close_all_for_exit() || !self.confirm_engine_documents_for_exit() {
             self.session_state.shutting_down = false;
             return false;
         }
-        for (path, name) in dirty {
-            self.session_on_document_closed(path.as_deref(), &name);
-        }
+        // Every change was saved or thrown away on purpose, so no copy may come back next time.
+        self.session_state.controller.backups_mut().drop_all();
         // Confirmed (or nothing at risk): nothing is written; every unsaved merge choice is dropped.
         self.vcs_teardown_merge();
         self.vcs_discard_all_merge_drafts();
@@ -3536,8 +3530,10 @@ impl Scene for HexApp {
         self.dawn_tick(dt, c.input);
         self.mount_active_editor();
         self.fit_layout(c.viewport);
-        // Periodic backups and session saves; unmounts the editor only when a timer fires.
-        self.session_tick(dt);
+        // Copies of unsaved text and session saves; unmounts the editor only when one is due.
+        if let Some(wait) = self.session_tick() {
+            c.commands.request_redraw_after(wait);
+        }
         self.mount_active_editor();
         // Split-view / diff shortcuts (Ctrl+\, Alt+Left/Right, Ctrl+Shift+T) last, on settled state.
         self.documents_tick(c.input);

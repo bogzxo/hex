@@ -200,6 +200,15 @@ impl HexApp {
             .push((severity, text, actions));
     }
 
+    /// Everything said as a notice so far.
+    #[cfg(test)]
+    pub(in crate::app) fn shell_said(&self) -> String {
+        let toasts = &self.shell_state.toasts;
+        let history = toasts.history.iter().map(|notice| notice.text.as_str());
+        let pending = toasts.pending.iter().map(|(_, text, _)| text.as_str());
+        history.chain(pending).collect::<Vec<_>>().join("\n")
+    }
+
     /// Turns a new status message into a notice and a card, lets old cards go, and keeps the
     /// cards where the window's corner is. Called by [`HexApp::shell_frame`] every frame.
     pub(super) fn shell_sync_toasts(&mut self) {
