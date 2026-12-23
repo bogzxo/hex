@@ -414,7 +414,8 @@ impl super::HexApp {
                     }
                 }
                 self.tools_state.output_panel_dirty = true;
-                self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
+                self.queue
+                    .push(AppAction::RevealBottomTab(BottomTab::Output));
                 true
             }
             "tools.show_panel" => {
@@ -605,7 +606,8 @@ impl super::HexApp {
                 );
                 self.tools_state.pending_task_plan = Some(plan);
                 self.tools_state.output_panel_dirty = true;
-                self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
+                self.queue
+                    .push(AppAction::RevealBottomTab(BottomTab::Output));
             }
             Ok(None) => {
                 self.tools_refresh_launch_summary();
@@ -631,7 +633,8 @@ impl super::HexApp {
                 } else {
                     self.set_status("No build task configured in tasks.hor", false);
                 }
-                self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
+                self.queue
+                    .push(AppAction::RevealBottomTab(BottomTab::Output));
             }
             Err(err) => {
                 self.tools.output.append_line(

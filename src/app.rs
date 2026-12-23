@@ -42,6 +42,8 @@ mod shell;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
+mod focus_tests;
+#[cfg(test)]
 mod safety_tests;
 #[cfg(test)]
 mod shortcut_tests;
@@ -81,7 +83,7 @@ use horizon::ui::panels::{Panel, StatusBar, TitleBar, window_action};
 use horizon::ui::platform::{ConfirmAlertRequest, PlatformAppearance, PlatformDialogs, SaveChoice};
 use horizon::ui::{Action, Ui, WidgetId};
 use horizon_graphics::Font;
-use horizon_input::{InputState, Modifiers};
+use horizon_input::{InputEvent, InputState, Modifiers, Phase};
 use horizon_text::TextPosition;
 use web_time::Instant;
 
@@ -513,6 +515,77 @@ impl HexApp {
         self.with_sidebar_ui(|pane_ui| pane_ui.set_keyboard_focus(widget));
     }
 
+    /// Whether the side bar shows `view` and nothing in front of it.
+    fn sidebar_shows(&self, view: SidebarView) -> bool {
+        self.sidebar_visible && self.sidebar_view == view && !self.outline_state.shown
+    }
+
+    /// Brings a view of the side bar up, also from behind the outline and a mode that hid the panels.
+    fn reveal_sidebar_view(&mut self, view: SidebarView) {
+        self.outline_state.shown = false;
+        self.dawn_leave_focus_modes();
+        self.sidebar_view = view;
+        self.sidebar_visible = true;
+        self.dock.set_tool_panel_visible(SIDEBAR_ID, true);
+        self.sync_sidebar_visibility();
+        self.layout_dirty = true;
+        self.ui.request_redraw();
+    }
+
+    fn reveal_bottom_tab(&mut self, tab: BottomTab) {
+        self.ensure_bottom_mounted();
+        // A host tab is chosen again: the debug console, values and task picker give way.
+        self.tools_hide_bottom_widgets();
+        self.bottom_tab = tab;
+        self.bottom_visible = true;
+        self.dock.set_tool_panel_visible(BOTTOM_ID, true);
+        let btabs = self.bottom_tabs;
+        self.with_bottom_ui(|pane_ui| {
+            if let Some(tabs) = btabs.and_then(|id| pane_ui.get_mut::<TabStripView>(id)) {
+                if let Some(pos) = BottomTab::ALL.iter().position(|t| *t == tab) {
+                    tabs.strip.set_active(pos);
+                }
+            }
+        });
+        self.sync_bottom_visibility();
+        self.layout_dirty = true;
+    }
+
+    /// The tool pane that has the keyboard, `None` when the text or a window has it.
+    fn keyboard_pane(&self) -> Option<String> {
+        let host = self.workbench_host?;
+        self.ui.get::<DockWorkbenchHost>(host)?.keyboard_pane()
+    }
+
+    /// Gives the keyboard to the page of the bottom panel that is in front.
+    fn bottom_take_keyboard(&mut self) {
+        let page = match self.bottom_tab {
+            BottomTab::Terminal => self.terminal_panel,
+            BottomTab::Problems => self.problems_panel,
+            BottomTab::Output => self.output_panel,
+        };
+        self.dock.focus_tool_panel(BOTTOM_ID);
+        if let Some(host) = self.workbench_host {
+            if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(host) {
+                wb.focus_pane(BOTTOM_ID);
+            }
+            self.ui.set_keyboard_focus(Some(host));
+        }
+        self.with_bottom_ui(|pane_ui| pane_ui.set_keyboard_focus(page));
+    }
+
+    /// A panel that is put away gives the keyboard back to the text.
+    fn leave_hidden_pane(&mut self) {
+        let hidden = match self.keyboard_pane().as_deref() {
+            Some(SIDEBAR_ID) => !self.sidebar_visible,
+            Some(BOTTOM_ID) => !self.bottom_visible,
+            _ => false,
+        };
+        if hidden {
+            self.keyboard_to_text();
+        }
+    }
+
     /// The panel's tabs keep their accent only while the panel has the keyboard. The strip is
     /// touched when that changes, since touching it draws it again.
     fn quiet_bottom_tabs(&mut self) {
@@ -787,6 +860,11 @@ impl HexApp {
         if self.extensions_state.active_view_widget.is_some() {
             self.close_extension_view();
         }
+        self.keyboard_to_text();
+    }
+
+    /// The last step of [`Self::focus_editor_slot`]: the keyboard goes to what is in the centre.
+    fn keyboard_to_text(&mut self) {
         // A diff tab keeps the keyboard in its viewer rather than the (hidden) editor slot.
         let slot_id = self
             .documents_focus_target()
@@ -797,14 +875,34 @@ impl HexApp {
             center_ui.set_keyboard_focus(slot_id);
         });
         if let Some(wb_id) = self.workbench_host {
-            // The bottom panel gives the keyboard up, else a terminal or problem list that has it
-            // would keep it. A click in the sidebar opens a file and leaves the keyboard there.
+            // Whatever has the keyboard gives it up. Only a click in the side bar, which shows a
+            // file, leaves it there for the next one.
             if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
-                && wb.keyboard_pane().as_deref() == Some(BOTTOM_ID)
+                && wb.pressed_in() != Some(SIDEBAR_ID)
             {
                 wb.focus_center();
             }
             self.ui.set_keyboard_focus(Some(wb_id));
+        }
+    }
+
+    /// A click counts until the next key, letter or press: see [`Self::focus_editor_slot`].
+    fn forget_press(&mut self, input: &InputState) {
+        let another = input.events().iter().any(|event| match &event.event {
+            InputEvent::Key { down, .. } => *down,
+            InputEvent::Text(_) => true,
+            InputEvent::Pointer(pointer) => pointer.phase == Phase::Down,
+            _ => false,
+        });
+        if another
+            && let Some(host) = self.workbench_host
+            && self
+                .ui
+                .get::<DockWorkbenchHost>(host)
+                .is_some_and(|wb| wb.pressed_in().is_some())
+            && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(host)
+        {
+            wb.forget_press();
         }
     }
 
@@ -2141,32 +2239,32 @@ impl HexApp {
                 self.subwindows_open_settings();
             }
             AppAction::ShowSidebarView(view) => {
-                // A rail view always replaces the outline and a mode that hid the panels.
-                if self.outline_state.shown {
-                    self.outline_state.shown = false;
-                    self.sidebar_visible = false;
+                if self.sidebar_shows(view) && self.keyboard_pane().as_deref() == Some(SIDEBAR_ID) {
+                    self.dispatch(AppAction::ToggleSidebar);
+                    return;
                 }
-                self.dawn_leave_focus_modes();
-                if self.sidebar_visible && self.sidebar_view == view {
-                    self.sidebar_visible = false;
-                } else {
-                    self.sidebar_view = view;
-                    self.sidebar_visible = true;
-                }
-                self.dock
-                    .set_tool_panel_visible(SIDEBAR_ID, self.sidebar_visible);
-                self.sync_sidebar_visibility();
-                self.layout_dirty = true;
-                // Opening Search this way leaves the text cursor in its box, as Ctrl+Shift+F does.
-                if view == SidebarView::Search && self.sidebar_visible {
+                self.reveal_sidebar_view(view);
+                if view == SidebarView::Search {
+                    // Its box is ready to type in, as with Ctrl+Shift+F.
                     self.nav_show_search(false);
+                } else {
+                    let page = match view {
+                        SidebarView::Explorer => self.explorer_panel,
+                        SidebarView::SourceControl => self.vcs_panel,
+                        SidebarView::Tools => self.debug_panel,
+                        _ => None,
+                    };
+                    self.sidebar_take_keyboard(page);
                 }
-                self.ui.request_redraw();
             }
+            AppAction::RevealSidebarView(view) => self.reveal_sidebar_view(view),
             AppAction::ToggleBottomPanel => {
                 self.bottom_visible = self.dock.toggle_bottom_panel();
                 self.sync_bottom_visibility();
                 self.layout_dirty = true;
+                if self.bottom_visible {
+                    self.bottom_take_keyboard();
+                }
             }
             AppAction::ToggleOrFocusTerminal => {
                 self.ensure_bottom_mounted();
@@ -2177,22 +2275,10 @@ impl HexApp {
                 if tab == BottomTab::Terminal && self.terminal_open_empty_tab() {
                     return;
                 }
-                // A host tab is chosen again: the debug console, values and task picker give way.
-                self.tools_hide_bottom_widgets();
-                self.bottom_tab = tab;
-                self.bottom_visible = true;
-                self.dock.set_tool_panel_visible(BOTTOM_ID, true);
-                let btabs = self.bottom_tabs;
-                self.with_bottom_ui(|pane_ui| {
-                    if let Some(tabs) = btabs.and_then(|id| pane_ui.get_mut::<TabStripView>(id)) {
-                        if let Some(pos) = BottomTab::ALL.iter().position(|t| *t == tab) {
-                            tabs.strip.set_active(pos);
-                        }
-                    }
-                });
-                self.sync_bottom_visibility();
-                self.layout_dirty = true;
+                self.reveal_bottom_tab(tab);
+                self.bottom_take_keyboard();
             }
+            AppAction::RevealBottomTab(tab) => self.reveal_bottom_tab(tab),
             AppAction::ToggleCommandPalette => self.shell_toggle_command_palette(),
             // Pickers and Find/Replace in Files are handled by `nav_dispatch` before this match.
             AppAction::OpenQuickOpen
@@ -2511,6 +2597,7 @@ impl HexApp {
     fn sync_sidebar_visibility(&mut self) {
         if !self.sidebar_visible {
             // Keep the selected child visible in the dock's closing viewport.
+            self.leave_hidden_pane();
             self.shell_sync_dock_panels();
             return;
         }
@@ -2582,6 +2669,7 @@ impl HexApp {
     fn sync_bottom_visibility(&mut self) {
         if !self.bottom_visible {
             // The host clips the existing tab contents until the panel has closed.
+            self.leave_hidden_pane();
             self.shell_sync_dock_panels();
             return;
         }
@@ -3130,7 +3218,12 @@ impl HexApp {
             // Activity bar buttons
             if let Some(&(view, _)) = self.activity_buttons.iter().find(|&&(_, id)| id == widget) {
                 if matches!(action, Action::Pressed) {
-                    self.queue.push(AppAction::ShowSidebarView(view));
+                    let shown = self.sidebar_shows(view);
+                    self.queue.push(if shown {
+                        AppAction::ToggleSidebar
+                    } else {
+                        AppAction::ShowSidebarView(view)
+                    });
                     continue;
                 }
             }
@@ -3303,13 +3396,8 @@ impl HexApp {
                     self.layout_dirty = true;
                 }
             }
-            // A page the dock reports that the app already shows would toggle the side bar closed
-            // (`ShowSidebarView` is a rail press): it only selects, so drop that echo.
-            let (shown, view) = (self.sidebar_visible, self.sidebar_view);
             let actions = self.dock.drain_app_actions();
-            self.queue.extend(actions.into_iter().filter(
-                |action| !matches!(action, AppAction::ShowSidebarView(v) if shown && *v == view),
-            ));
+            self.queue.extend(actions);
         }
 
         // 1. Explorer actions, open requests and file-system events (unsaved-buffer guard,
@@ -3401,6 +3489,7 @@ impl HexApp {
         if c.input.modifiers.primary() && (c.input.pressed(Key::Z) || c.input.pressed(Key::Y)) {
             self.nav_arm_landing(&AppAction::Undo);
         }
+        self.forget_press(c.input);
         c.update_ui(&mut self.ui, dt);
         self.drain_ui_actions(c);
         self.live_edit_frame(c.input);

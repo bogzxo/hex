@@ -850,7 +850,7 @@ impl super::HexApp {
         self.set_status(line, is_error);
         if is_error && !self.terminal_problems.is_empty() {
             self.queue
-                .push(AppAction::ShowBottomTab(BottomTab::Problems));
+                .push(AppAction::RevealBottomTab(BottomTab::Problems));
         }
     }
 

@@ -2951,11 +2951,11 @@ impl Widget for ExplorerPanel {
                 } else if self.filter_focused {
                     match key {
                         Key::Escape => {
+                            self.filter_focused = false;
                             if !self.workspace.filter().is_empty() {
                                 self.workspace.set_filter("");
+                                ctx.consume();
                             }
-                            self.filter_focused = false;
-                            ctx.consume();
                             ctx.redraw();
                         }
                         Key::Enter | Key::KeypadEnter => {

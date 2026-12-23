@@ -1112,7 +1112,7 @@ impl super::HexApp {
                     // the Explorer.
                     if !self.subwindows_close_settings() {
                         self.queue
-                            .push(AppAction::ShowSidebarView(SidebarView::Explorer));
+                            .push(AppAction::RevealSidebarView(SidebarView::Explorer));
                     }
                 }
             }

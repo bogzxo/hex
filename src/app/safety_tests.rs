@@ -34,7 +34,7 @@ fn on_disk(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     out
 }
 
-fn text(window: &mut Window) -> Option<String> {
+pub(super) fn text(window: &mut Window) -> Option<String> {
     app(window).with_mounted_editor(|code| code.document().text())
 }
 
@@ -101,7 +101,7 @@ fn writes(stroke: KeyStroke) -> bool {
     }
 }
 
-const ESCAPE: KeyStroke = KeyStroke::new(Key::Escape, false, false, false);
+pub(super) const ESCAPE: KeyStroke = KeyStroke::new(Key::Escape, false, false, false);
 const UNDO: KeyStroke = KeyStroke::new(Key::Z, true, false, false);
 
 #[test]
@@ -194,8 +194,8 @@ fn a_command_changes_the_text_only_when_it_is_meant_to() {
 }
 
 /// A place someone can write in that is not the code.
-struct Place {
-    name: &'static str,
+pub(super) struct Place {
+    pub(super) name: &'static str,
     open: fn(&mut Window, &Path),
     /// Whether it has the keyboard.
     there: fn(&CommandContext) -> bool,
@@ -205,7 +205,7 @@ fn start(window: &mut Window, action: AppAction) {
     app(window).dispatch(action);
 }
 
-const PLACES: &[Place] = &[
+pub(super) const PLACES: &[Place] = &[
     Place {
         name: "find",
         open: |window, _| start(window, AppAction::FindInFile),
@@ -303,7 +303,7 @@ fn keyboard_is_there(window: &mut Window, place: &Place) -> bool {
     !ctx.popup_open && (place.there)(&ctx)
 }
 
-fn go_to(window: &mut Window, folder: &Path, place: &Place) {
+pub(super) fn go_to(window: &mut Window, folder: &Path, place: &Place) {
     begin_again(window);
     (place.open)(window, folder);
     window.frame();

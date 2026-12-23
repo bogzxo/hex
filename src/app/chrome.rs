@@ -1275,7 +1275,7 @@ impl HexApp {
                     }
                     ToolItem::Run => AppAction::RunCommand("debug.continue".to_owned()),
                     ToolItem::RunMenu | ToolItem::Config => {
-                        AppAction::ShowSidebarView(SidebarView::Tools)
+                        AppAction::RevealSidebarView(SidebarView::Tools)
                     }
                 });
             }

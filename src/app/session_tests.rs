@@ -597,6 +597,8 @@ fn a_game_never_stands_still_for_a_debugger() {
 
             // A game that answers late runs in the meantime, and Hex says that it still waits.
             app(&mut window).dispatch(AppAction::RunCommand("debug.detach".to_owned()));
+            // The goodbye of the first debugger goes over the same line, and its answer with it.
+            wait_for_steps(&mut window);
             let app_ = app(&mut window);
             let (input, output) = app_.engine_debugger().expect("a link to the game");
             let answers = Arc::new(AtomicBool::new(false));

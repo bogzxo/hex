@@ -2681,8 +2681,10 @@ impl Widget for SearchPanel {
                     Key::Escape => {
                         if self.state.pending_confirm.is_some() {
                             self.state.cancel_replace_all();
-                        } else {
+                        } else if self.state.is_scanning() {
                             self.state.cancel();
+                        } else {
+                            return;
                         }
                         ctx.consume();
                         ctx.redraw();
