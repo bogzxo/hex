@@ -429,17 +429,31 @@ pub fn catalog() -> Vec<CommandDescriptor> {
             action: AppAction::ZoomReset,
         },
         CommandDescriptor {
+            id: super::navigation::RECENT_TAB,
+            label: "Go: Last Used Tab",
+            category: "Go",
+            shortcut: "Ctrl+Tab",
+            action: AppAction::RunCommand(super::navigation::RECENT_TAB.to_owned()),
+        },
+        CommandDescriptor {
+            id: super::navigation::RECENT_TAB_BACK,
+            label: "Go: Tab Used Longest Ago",
+            category: "Go",
+            shortcut: "Ctrl+Shift+Tab",
+            action: AppAction::RunCommand(super::navigation::RECENT_TAB_BACK.to_owned()),
+        },
+        CommandDescriptor {
             id: "go.next_tab",
             label: "View: Next Editor Tab",
             category: "Go",
-            shortcut: "Ctrl+Tab",
+            shortcut: "Ctrl+PageDown",
             action: AppAction::NextTab,
         },
         CommandDescriptor {
             id: "go.prev_tab",
             label: "View: Previous Editor Tab",
             category: "Go",
-            shortcut: "Ctrl+Shift+Tab",
+            shortcut: "Ctrl+PageUp",
             action: AppAction::PrevTab,
         },
         CommandDescriptor {
@@ -555,8 +569,8 @@ pub fn build_menu_bar() -> MenuBar {
     bar.add_item_action(view, "Reset Zoom", cmd_id::ZOOM_RESET, "Ctrl+0");
 
     let go = bar.add_menu_title("Go");
-    bar.add_item_action(go, "Next Tab", cmd_id::NEXT_TAB, "Ctrl+Tab");
-    bar.add_item_action(go, "Previous Tab", cmd_id::PREV_TAB, "Ctrl+Shift+Tab");
+    bar.add_item_action(go, "Next Tab", cmd_id::NEXT_TAB, "Ctrl+PageDown");
+    bar.add_item_action(go, "Previous Tab", cmd_id::PREV_TAB, "Ctrl+PageUp");
     bar.add_separator(go);
     bar.add_item_action(go, "Go to All...", cmd_id::GO_TO_ALL, "Ctrl+T");
     bar.add_item_action(go, "Go to Line...", cmd_id::GO_TO_LINE, "Ctrl+G");
@@ -1079,6 +1093,8 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
         | "lsp.code_actions"
         | "lsp.find_references"
         | "hidl.fix_all_performance"
+        | "go.recent_tab"
+        | "go.recent_tab_back"
         | "go.next_tab"
         | "go.prev_tab" => ctx.has_active_document,
         "debug.stop" => ctx.is_debugging || ctx.game_running,
@@ -1354,6 +1370,8 @@ fn is_conditional_command(command_id: &str) -> bool {
             | "lsp.go_to_definition"
             | "lsp.code_actions"
             | "lsp.find_references"
+            | "go.recent_tab"
+            | "go.recent_tab_back"
             | "go.next_tab"
             | "go.prev_tab"
             | "debug.stop"

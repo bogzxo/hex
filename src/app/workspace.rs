@@ -32,7 +32,8 @@ pub(super) struct WorkspaceState {
     /// Cached list of dirty open file paths last pushed to `ExplorerPanel::set_unsaved_files`.
     pub(super) last_dirty_paths: Vec<PathBuf>,
     /// Last active file path revealed in the explorer to avoid redundant tree expansion.
-    pub(super) last_revealed_path: Option<PathBuf>,
+    /// The tree has not shown the file in front yet; it does as soon as it is on screen.
+    pub(super) tree_behind: bool,
     /// Last solution file (`.sln`/`.slnx`) synced to `Tools`.
     pub(super) last_solution_path: Option<PathBuf>,
     /// Dirty tabs whose backing file/folder was renamed or moved on disk.
@@ -629,37 +630,38 @@ impl super::HexApp {
         true
     }
 
-    /// Expand ancestors and select the currently active editor file in the Explorer tree
-    /// when it has changed since the last reveal.
+    /// Expand ancestors and select the currently active editor file in the Explorer tree.
     pub(super) fn workspace_reveal_active_file(&mut self) -> bool {
         let Some(active) = self.editor.active_path().map(Path::to_path_buf) else {
             return false;
         };
-        if self
-            .workspace_state
-            .last_revealed_path
-            .as_deref()
-            .is_some_and(|prev| same_path(prev, &active))
-        {
-            return false;
-        }
         self.workspace_reveal_path(&active)
+    }
+
+    /// Lets the tree go to the file in front once after another one came there, however that
+    /// happened. A tree that is not on screen waits until it is; the keyboard stays where it is.
+    pub(super) fn workspace_tree_follows(&mut self) {
+        if !self.workspace_state.tree_behind
+            || !self.sidebar_visible
+            || self.sidebar_view != SidebarView::Explorer
+        {
+            return;
+        }
+        self.workspace_state.tree_behind = false;
+        if self.settings.borrow().explorer_auto_reveal {
+            self.workspace_reveal_active_file();
+        }
     }
 
     /// Explicitly expand ancestors and select `path` in the Explorer tree.
     pub(super) fn workspace_reveal_path(&mut self, path: &Path) -> bool {
         let exp_id = self.explorer_panel;
-        let revealed = self
-            .with_sidebar_ui(|pane_ui| {
-                let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
-                Some(panel.reveal_active_file(path))
-            })
-            .flatten()
-            .unwrap_or(false);
-        if revealed {
-            self.workspace_state.last_revealed_path = Some(path.to_path_buf());
-        }
-        revealed
+        self.with_sidebar_ui(|pane_ui| {
+            let panel = exp_id.and_then(|id| pane_ui.get_mut::<ExplorerPanel>(id))?;
+            Some(panel.reveal_active_file(path))
+        })
+        .flatten()
+        .unwrap_or(false)
     }
 
     /// Returns `true` if any dirty tab has an unresolved external conflict or pending rename.
@@ -735,7 +737,7 @@ impl super::HexApp {
         // Clear stale per-workspace transient tracking (never closes unsaved editor tabs).
         self.testing_reset();
         self.workspace_state.last_dirty_paths.clear();
-        self.workspace_state.last_revealed_path = None;
+        self.workspace_state.tree_behind = true;
         self.workspace_state.pending_retargets.clear();
         self.workspace_state.conflicted_files.clear();
         self.workspace_state.preview_tab = None;

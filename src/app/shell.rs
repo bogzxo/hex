@@ -380,6 +380,9 @@ impl HexApp {
         drop(keybindings);
 
         if let Some(mut action) = fired {
+            if let Some(key) = fired_by {
+                self.nav_walk_tabs_began(&action, key, input.modifiers);
+            }
             self.shell_state.held = fired_by
                 .filter(|_| goes_on_while_held(&action))
                 .map(|key| (key, action.clone()));

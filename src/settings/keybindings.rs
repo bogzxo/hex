@@ -524,14 +524,14 @@ pub fn default_hex_commands() -> Vec<CommandDescriptor> {
             id: "tabs.next",
             label: "Next Tab",
             category: "View",
-            shortcut: "Ctrl+Tab",
+            shortcut: "Ctrl+PageDown",
             action: AppAction::NextTab,
         },
         CommandDescriptor {
             id: "tabs.prev",
             label: "Previous Tab",
             category: "View",
-            shortcut: "Ctrl+Shift+Tab",
+            shortcut: "Ctrl+PageUp",
             action: AppAction::PrevTab,
         },
     ]

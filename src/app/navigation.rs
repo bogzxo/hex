@@ -63,6 +63,7 @@ use horizon::layout::Style;
 use horizon::prelude::*;
 use horizon::ui::commands::Choice;
 use horizon::ui::{Action, WidgetId};
+use horizon_input::{InputEvent, InputState, Key, Modifiers};
 use horizon_text::TextPosition;
 use web_time::Instant;
 
@@ -114,7 +115,13 @@ pub(super) enum NavPicker {
     DocumentSymbols,
     /// `Ctrl+T`, `#` typed first.
     GoToAll,
+    /// `Ctrl+Tab`, the open tabs in the order they were used.
+    OpenTabs,
 }
+
+/// The commands that go through the open tabs in the order of use.
+pub(super) const RECENT_TAB: &str = "go.recent_tab";
+pub(super) const RECENT_TAB_BACK: &str = "go.recent_tab_back";
 
 impl NavPicker {
     /// Shown while the card's query is empty.
@@ -124,12 +131,13 @@ impl NavPicker {
             Self::GoToLine => "Line number, or text to find in this file",
             Self::DocumentSymbols => "Symbol in this file",
             Self::GoToAll => "Type or member in the workspace",
+            Self::OpenTabs => "Open tab",
         }
     }
 
     const fn starts_with(self) -> &'static str {
         match self {
-            Self::Files => "",
+            Self::Files | Self::OpenTabs => "",
             Self::GoToLine => ":",
             Self::DocumentSymbols => "@",
             Self::GoToAll => "#",
@@ -148,13 +156,15 @@ enum NavTarget {
     },
     /// Move the caret of the active document (0-based).
     Line { line: usize, column: usize },
+    /// Bring an open tab to the front.
+    Tab(TabId),
 }
 
 /// One row before it is turned into a `Choice`.
 #[derive(Debug, Clone)]
-struct NavRow {
+pub(super) struct NavRow {
     text: String,
-    detail: String,
+    pub(super) detail: String,
     icon: &'static str,
     target: NavTarget,
 }
@@ -181,7 +191,23 @@ struct PickerState {
     previewed: bool,
     /// The row id that was previewed last, for the rows now listed.
     last_selected: Option<String>,
+    /// Lists the open tabs in the order of use instead of what the query's first sign asks for.
+    tabs: bool,
 }
+
+/// Going through the open tabs in the order of use while the keys of the shortcut are held.
+struct TabWalk {
+    key: Key,
+    order: Vec<TabId>,
+    at: usize,
+    since: Instant,
+    /// The list is on screen, and what is lit there counts.
+    listed: bool,
+}
+
+/// How long the keys are held before the list comes. A short press goes back and forth between two
+/// files, and a card flashing up each time would only be in the way.
+const TAB_LIST_AFTER: std::time::Duration = std::time::Duration::from_millis(140);
 
 #[derive(Default)]
 struct FileIndex {
@@ -277,6 +303,9 @@ struct OpenTabInfo {
 #[derive(Default)]
 pub(super) struct NavigationState {
     picker: Option<PickerState>,
+    walk: Option<TabWalk>,
+    /// The key a walk through the tabs was asked for with, while its modifiers are down.
+    walk_key: Option<Key>,
     /// The key press whose rows are listed.
     answered: u64,
     files: FileIndex,
@@ -467,6 +496,17 @@ fn symbol_row(found: &QuickOpenSymbol, workspace: bool) -> NavRow {
             }
         },
     }
+}
+
+/// What the row `id` of the picker does.
+fn target_of<'a>(picker: &'a PickerState, id: &str) -> Option<&'a NavTarget> {
+    let index = id.strip_prefix("nav:")?.parse::<usize>().ok()?;
+    picker.targets.get(index)
+}
+
+/// Whether a key is down that a shortcut is held with. Shift only says the direction.
+const fn holds(modifiers: Modifiers) -> bool {
+    modifiers.control || modifiers.alt || modifiers.super_key
 }
 
 fn row_choice(index: usize, row: &NavRow) -> Choice {
@@ -670,6 +710,10 @@ impl super::HexApp {
             AppAction::RunCommand(command) if command.starts_with("editor.text_size:") => {
                 return self.preferences_run_text_size(command);
             }
+            AppAction::RunCommand(command) if command == RECENT_TAB => self.nav_walk_tabs(true),
+            AppAction::RunCommand(command) if command == RECENT_TAB_BACK => {
+                self.nav_walk_tabs(false);
+            }
             AppAction::OpenQuickOpen => self.nav_open_picker(NavPicker::Files),
             AppAction::GoToAll => self.nav_open_picker(NavPicker::GoToAll),
             AppAction::OpenGoToLine => self.nav_open_picker(NavPicker::GoToLine),
@@ -725,6 +769,183 @@ impl super::HexApp {
         self.nav_open_spotlight(picker, picker.starts_with());
     }
 
+    // ----- the open tabs in the order of use ----------------------------------------------------
+
+    /// The next tab in the order of use, or with `forward` off the one used longest ago. While the
+    /// keys of the shortcut are held the walk goes on and nothing is opened. Without held keys, as
+    /// from the palette, the list opens and waits for a choice.
+    fn nav_walk_tabs(&mut self, forward: bool) {
+        let key = self.navigation_state.walk_key.take();
+        let order = self.with_editor(|ed| ed.tabs_by_use());
+        self.mount_active_editor();
+        if order.len() < 2 {
+            self.set_status("No other file is open.", false);
+            return;
+        }
+        let at = if forward { 1 } else { order.len() - 1 };
+        if let Some(key) = key {
+            self.navigation_state.walk = Some(TabWalk {
+                key,
+                order,
+                at,
+                since: Instant::now(),
+                listed: false,
+            });
+            self.ui.request_redraw();
+        } else {
+            self.nav_list_tabs(at);
+        }
+    }
+
+    /// Opens the list of the open tabs with the row `at` lit.
+    fn nav_list_tabs(&mut self, at: usize) {
+        self.nav_open_spotlight(NavPicker::OpenTabs, "");
+        let Some(widget) = self.navigation_state.picker.as_ref().map(|p| p.widget) else {
+            return;
+        };
+        if let Some(card) = self.ui.get_mut::<CommandPaletteView>(widget) {
+            card.move_selection(at as isize);
+        }
+    }
+
+    /// A shortcut started `action` with `key`: a walk through the tabs goes on while the other keys
+    /// of the shortcut are down.
+    pub(super) fn nav_walk_tabs_began(&mut self, action: &AppAction, key: Key, held: Modifiers) {
+        let walks = matches!(action, AppAction::RunCommand(id) if id == RECENT_TAB || id == RECENT_TAB_BACK);
+        self.navigation_state.walk_key = (walks && holds(held)).then_some(key);
+    }
+
+    /// The keys of a walk through the tabs, read before anything else gets them. `true` while there is
+    /// one, so that nothing else answers them.
+    pub(super) fn nav_walk_tabs_keys(&mut self, input: &InputState) -> bool {
+        let Some(key) = self.navigation_state.walk.as_ref().map(|walk| walk.key) else {
+            return false;
+        };
+        for event in input.events() {
+            match &event.event {
+                InputEvent::Key {
+                    key: pressed,
+                    down: true,
+                    ..
+                } if *pressed == key => {
+                    self.ui.take_key(key);
+                    if holds(event.modifiers) {
+                        self.nav_walk_step(!event.modifiers.shift);
+                    }
+                }
+                InputEvent::Key {
+                    key: Key::Escape,
+                    down: true,
+                    ..
+                } => {
+                    self.ui.take_key(Key::Escape);
+                    if self.navigation_state.walk.take().is_some_and(|w| w.listed) {
+                        self.nav_close_picker();
+                    }
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if !holds(input.modifiers) {
+            self.nav_walk_ends();
+        }
+        true
+    }
+
+    fn nav_walk_step(&mut self, forward: bool) {
+        let Some(walk) = self.navigation_state.walk.as_mut() else {
+            return;
+        };
+        let many = walk.order.len();
+        walk.at = (walk.at + if forward { 1 } else { many - 1 }) % many;
+        if !walk.listed {
+            return;
+        }
+        let Some(widget) = self.navigation_state.picker.as_ref().map(|p| p.widget) else {
+            return;
+        };
+        if let Some(card) = self.ui.get_mut::<CommandPaletteView>(widget) {
+            let last = card.filtered_count().saturating_sub(1);
+            match card.selected_index() {
+                Some(row) if forward && row >= last => card.select_edge(false),
+                Some(0) if !forward => card.select_edge(true),
+                _ => card.move_selection(if forward { 1 } else { -1 }),
+            }
+        }
+    }
+
+    /// The keys were let go: the tab that is lit comes to the front.
+    fn nav_walk_ends(&mut self) {
+        let Some(walk) = self.navigation_state.walk.take() else {
+            return;
+        };
+        let mut chosen = walk.order.get(walk.at).copied();
+        if walk.listed {
+            // The arrow keys and the mouse move the light as well.
+            chosen = self.navigation_state.picker.as_ref().and_then(|picker| {
+                let card = self.ui.get::<CommandPaletteView>(picker.widget)?;
+                match target_of(picker, card.selected_id()?)? {
+                    NavTarget::Tab(id) => Some(*id),
+                    _ => None,
+                }
+            });
+            self.nav_close_picker();
+        }
+        if let Some(id) = chosen {
+            self.nav_go(NavTarget::Tab(id));
+        }
+    }
+
+    /// Shows the list once the keys are held long enough.
+    fn nav_walk_tick(&mut self) {
+        let Some(walk) = self.navigation_state.walk.as_mut().filter(|w| !w.listed) else {
+            return;
+        };
+        if walk.since.elapsed() < TAB_LIST_AFTER {
+            self.ui.request_redraw();
+            return;
+        }
+        walk.listed = true;
+        let at = walk.at;
+        self.nav_list_tabs(at);
+    }
+
+    /// The open tabs whose name or folder has the letters of `query`, in the order of use.
+    pub(super) fn nav_tab_rows(&mut self, query: &str, roots: &[PathBuf]) -> Vec<NavRow> {
+        // The file in front has its text on screen, and without it would count as changed.
+        self.unmount_active_editor();
+        let ed = &self.editor;
+        let order = ed.tabs_by_use();
+        let tabs = order.iter().filter_map(|id| ed.tab_by_id(*id));
+        tabs.filter_map(|(_, tab)| {
+            let name = tab.name();
+            let relative = tab.path().map(|path| relative_to(roots, path));
+            let folder = relative.as_deref().map(folder_of).unwrap_or_default();
+            let fits = query.is_empty()
+                || is_ascii_fuzzy_match(&name, query)
+                || is_ascii_fuzzy_match(folder, query);
+            let mut detail = folder.to_owned();
+            if tab.is_dirty() {
+                detail.push_str(if detail.is_empty() {
+                    "not saved"
+                } else {
+                    ", not saved"
+                });
+            }
+            fits.then(|| NavRow {
+                text: name.to_string(),
+                detail,
+                icon: tab
+                    .path()
+                    .and_then(crate::workspace::hor_kind_icon)
+                    .unwrap_or("file"),
+                target: NavTarget::Tab(tab.id()),
+            })
+        })
+        .collect()
+    }
+
     /// The one Spotlight card of files, lines and symbols, with `query` already typed.
     fn nav_open_spotlight(&mut self, picker: NavPicker, query: &str) {
         self.nav_close_picker_inner(false);
@@ -733,8 +954,10 @@ impl super::HexApp {
             self.ui.remove(old);
         }
 
-        let roots = self.nav_roots();
-        self.nav_ensure_file_index(&roots);
+        if picker != NavPicker::OpenTabs {
+            let roots = self.nav_roots();
+            self.nav_ensure_file_index(&roots);
+        }
 
         let previous_focus = self.ui.focused();
         let origin = self.with_editor(|ed| {
@@ -763,6 +986,7 @@ impl super::HexApp {
             origin,
             previewed: false,
             last_selected: None,
+            tabs: picker == NavPicker::OpenTabs,
         });
         if let Some(card) = self.ui.get_mut::<CommandPaletteView>(widget) {
             card.set_query(query);
@@ -802,6 +1026,9 @@ impl super::HexApp {
         let Some(picker) = self.navigation_state.picker.take() else {
             return;
         };
+        if picker.tabs {
+            self.navigation_state.walk = None;
+        }
         picker.cancel.store(true, Ordering::Relaxed);
         // The keyboard and the pointer are free at once; the card fades and says when it is gone.
         self.ui.set_modal(picker.widget, false);
@@ -846,15 +1073,8 @@ impl super::HexApp {
         match action {
             Action::Changed => self.nav_refresh_picker(),
             Action::Submitted(id) => {
-                let target = id
-                    .strip_prefix("nav:")
-                    .and_then(|n| n.parse::<usize>().ok())
-                    .and_then(|index| {
-                        self.navigation_state
-                            .picker
-                            .as_ref()
-                            .and_then(|picker| picker.targets.get(index).cloned())
-                    });
+                let picker = self.navigation_state.picker.as_ref();
+                let target = picker.and_then(|picker| target_of(picker, id)).cloned();
                 // The caret goes back to where it was first, so the place left is the one
                 // remembered for going back, not the row that was arrowed over.
                 self.nav_close_picker();
@@ -887,6 +1107,16 @@ impl super::HexApp {
             NavTarget::File { path, line, column } => {
                 self.nav_choose_file(path, line.map(|line| (line, column.unwrap_or(0))));
             }
+            NavTarget::Tab(id) => {
+                let Some((index, tab)) = self.editor.tab_by_id(id) else {
+                    return;
+                };
+                let path = tab.path().map(Path::to_path_buf);
+                if path.is_some_and(|path| self.engine_show_chosen(&path, None)) {
+                    return;
+                }
+                self.select_tab(index);
+            }
             NavTarget::Line { line, column } => {
                 self.navigation_state.landing = Some(PendingLanding {
                     landing: Landing::Now,
@@ -905,6 +1135,8 @@ impl super::HexApp {
     /// selecting the match of a search result that was just opened. Cheap when nothing happens.
     pub(super) fn nav_tick(&mut self, _dt: f32) {
         self.nav_track_active_file();
+        self.workspace_tree_follows();
+        self.nav_walk_tick();
         self.nav_poll_indexes();
         self.nav_poll_picker();
         self.nav_preview_selection();
@@ -1049,12 +1281,8 @@ impl super::HexApp {
             return;
         };
         picker.last_selected = selected.clone();
-        let target = selected
-            .as_deref()
-            .and_then(|id| id.strip_prefix("nav:"))
-            .and_then(|n| n.parse::<usize>().ok())
-            .and_then(|index| picker.targets.get(index).cloned());
-        let Some(NavTarget::Line { line, column }) = target else {
+        let target = selected.as_deref().and_then(|id| target_of(picker, id));
+        let Some(&NavTarget::Line { line, column }) = target else {
             return;
         };
         picker.previewed = true;
@@ -1062,6 +1290,7 @@ impl super::HexApp {
     }
 
     fn nav_track_active_file(&mut self) {
+        self.editor.note_used();
         if self.editor.active_path() == self.navigation_state.last_active.as_deref() {
             return;
         }
@@ -1074,6 +1303,7 @@ impl super::HexApp {
             mru.truncate(MRU_MOST);
         }
         self.navigation_state.last_active = active;
+        self.workspace_state.tree_behind = true;
     }
 
     /// Files visited this session (most recent first), then the recent files list.
@@ -1263,7 +1493,9 @@ impl super::HexApp {
             changed = true;
         }
 
-        if changed && self.navigation_state.picker.is_some() {
+        // The list of open tabs does not come from an index, and its light must stay where it is.
+        let picker = self.navigation_state.picker.as_ref();
+        if changed && picker.is_some_and(|picker| !picker.tabs) {
             self.nav_refresh_picker();
         }
     }
@@ -1291,7 +1523,7 @@ impl super::HexApp {
         let Some(picker) = self.navigation_state.picker.as_mut() else {
             return;
         };
-        let widget = picker.widget;
+        let (widget, tabs) = (picker.widget, picker.tabs);
         picker.cancel.store(true, Ordering::Relaxed);
         picker.cancel = Arc::new(AtomicBool::new(false));
         picker.generation += 1;
@@ -1307,6 +1539,14 @@ impl super::HexApp {
             self.nav_close_picker();
             return;
         };
+
+        if tabs {
+            let rows = self.nav_tab_rows(typed.trim(), &self.nav_roots());
+            self.mount_active_editor();
+            let hint = plural(rows.len(), "open tab");
+            self.nav_apply_rows(generation, rows, hint);
+            return;
+        }
 
         // `>` is the command palette's, handed over the way quick open does.
         if typed.trim_start().starts_with('>') {

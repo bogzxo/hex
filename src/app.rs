@@ -42,6 +42,8 @@ mod safety_tests;
 mod shortcut_tests;
 pub mod single_instance;
 mod subwindows;
+#[cfg(test)]
+mod tab_tests;
 mod terminal;
 mod testing;
 mod tools;
@@ -1523,7 +1525,6 @@ impl HexApp {
                     self.notify_extension_open(&path);
                 }
                 self.vcs.borrow_mut().set_open_file(Some(path.clone()));
-                self.workspace_reveal_active_file();
                 self.sync_editor_visibility();
                 self.mount_active_editor();
                 self.focus_editor_slot();
@@ -1574,16 +1575,20 @@ impl HexApp {
     fn select_tab(&mut self, index: usize) {
         let changed = self.with_editor(|ed| ed.select_tab(index));
         if changed {
-            self.vcs
-                .borrow_mut()
-                .set_open_file(self.editor.active_path().map(Path::to_path_buf));
-            self.workspace_reveal_active_file();
-            self.sync_editor_visibility();
-            self.mount_active_editor();
-            self.focus_editor_slot();
-            self.tabs_dirty = true;
-            self.layout_dirty = true;
+            self.after_tab_change();
         }
+    }
+
+    /// What follows when another tab is in front.
+    fn after_tab_change(&mut self) {
+        self.vcs
+            .borrow_mut()
+            .set_open_file(self.editor.active_path().map(Path::to_path_buf));
+        self.sync_editor_visibility();
+        self.mount_active_editor();
+        self.focus_editor_slot();
+        self.tabs_dirty = true;
+        self.layout_dirty = true;
     }
 
     fn move_tab(&mut self, from: usize, to: usize) {
@@ -2074,16 +2079,12 @@ impl HexApp {
             AppAction::MoveTab(from, to) => self.move_tab(from, to),
             AppAction::NextTab => {
                 if self.with_editor(|ed| ed.next_tab()) {
-                    self.mount_active_editor();
-                    self.focus_editor_slot();
-                    self.tabs_dirty = true;
+                    self.after_tab_change();
                 }
             }
             AppAction::PrevTab => {
                 if self.with_editor(|ed| ed.prev_tab()) {
-                    self.mount_active_editor();
-                    self.focus_editor_slot();
-                    self.tabs_dirty = true;
+                    self.after_tab_change();
                 }
             }
             AppAction::RefreshWorkspace => {
@@ -3351,7 +3352,8 @@ impl Scene for HexApp {
         .then_some(());
         // Copies and macro keys are read before the editor handles the frame's keys.
         self.dawn_pre_update(c.input);
-        let escape_taken = c.input.pressed(Key::Escape) && {
+        let walking = self.nav_walk_tabs_keys(c.input);
+        let escape_taken = !walking && c.input.pressed(Key::Escape) && {
             // The window in front first; the chain below covers what it does not know.
             if let Some(taken) = self.escape_front_window() {
                 taken
@@ -3367,8 +3369,8 @@ impl Scene for HexApp {
                 false
             }
         };
-        let tab_taken = c.input.pressed(Key::Tab) && self.extensions_take_tab();
-        if !escape_taken && !tab_taken && !self.dusk_handle_input(c.input) {
+        let tab_taken = !walking && c.input.pressed(Key::Tab) && self.extensions_take_tab();
+        if !walking && !escape_taken && !tab_taken && !self.dusk_handle_input(c.input) {
             self.shell_poll_shortcuts(c.input);
         }
 

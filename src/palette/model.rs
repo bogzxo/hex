@@ -470,7 +470,8 @@ pub fn infer_standard_when(id: &str) -> PaletteWhen {
             PaletteWhen::HasActiveFile
         }
         "file.revert" => PaletteWhen::ActiveFileDirty,
-        "file.save_all" | "go.next_tab" | "go.prev_tab" => PaletteWhen::HasOpenTabs,
+        "file.save_all" | "go.recent_tab" | "go.recent_tab_back" | "go.next_tab"
+        | "go.prev_tab" => PaletteWhen::HasOpenTabs,
         "workspace.refresh" => PaletteWhen::HasWorkspace,
         _ => PaletteWhen::Always,
     }

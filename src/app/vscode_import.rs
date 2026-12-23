@@ -269,6 +269,10 @@ fn command_for(vscode: &str) -> Option<&'static str> {
         "workbench.view.scm" => "view.vcs",
         "workbench.action.terminal.toggleTerminal" | "workbench.action.terminal.focus" => "panel.terminal",
         "workbench.action.terminal.new" => "terminal.new",
+        "workbench.action.quickOpenPreviousRecentlyUsedEditorInGroup"
+        | "workbench.action.quickOpenPreviousRecentlyUsedEditor" => "go.recent_tab",
+        "workbench.action.quickOpenLeastRecentlyUsedEditorInGroup"
+        | "workbench.action.quickOpenLeastRecentlyUsedEditor" => "go.recent_tab_back",
         "workbench.action.nextEditor" => "go.next_tab",
         "workbench.action.previousEditor" => "go.prev_tab",
         "workbench.action.zoomIn" | "editor.action.fontZoomIn" => "view.zoom_in",
