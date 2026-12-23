@@ -234,6 +234,15 @@ entity Sun {
 entity Sky {
     WorldEnvironment3D environment {},
 }
+
+// Gives what stands in this box the light that floors and walls throw back.
+entity Light {
+    at: (0, 1.5, 0),
+    LightProbeVolume3D probes {
+        size: (25, 5, 25),
+        spacing: 2,
+    },
+}
 ";
 
 pub(super) fn vector3(value: &str) -> Option<Vec3> {
