@@ -17,6 +17,7 @@
 //! session says so.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::tools::lifecycle::{DocumentLifecycleOutcome, ServerSelection};
@@ -38,13 +39,13 @@ impl super::super::HexApp {
 
     /// F5: goes on from a stop, or starts debugging.
     pub(super) fn tools_debug_or_continue(&mut self) {
-        if self.engine_has_child() {
-            self.set_status("The game is already running (Shift+F5 stops it).", false);
-            return;
-        }
         if self.tools.debug.is_stopped() {
             self.tools.debug.continue_or_pause();
             self.tools_state.debug_panel_dirty = true;
+            return;
+        }
+        if self.engine_has_child() {
+            self.set_status("The game is already running (Shift+F5 stops it).", false);
             return;
         }
         if self.tools.debug.is_running() {
@@ -240,8 +241,65 @@ impl super::super::HexApp {
         }
     }
 
+    /// Looks into the scripts of the running game as soon as one of them has a breakpoint, from the
+    /// start of the game or from the moment the first one is set. Asked every frame.
+    pub(super) fn tools_follow_game(&mut self) {
+        let Some(game) = self.engine_child_id() else {
+            self.tools_state.debugged_game = None;
+            return;
+        };
+        let breakpoints = self.tools.debug.script_breakpoints();
+        let was = self.tools_state.debugged_game.filter(|(id, _)| *id == game);
+        // Whoever left the game to itself is asked for again with the next breakpoint.
+        if breakpoints == 0
+            || self.tools.debug.is_debugging()
+            || was.is_some_and(|(_, was)| breakpoints <= was)
+        {
+            if was.is_some() {
+                self.tools_state.debugged_game = Some((game, breakpoints));
+            }
+            return;
+        }
+        let Some((input, output)) = self.engine_debugger() else {
+            return;
+        };
+        self.tools.debug.attach_game(input, output);
+        self.tools_state.debugged_game = Some((game, breakpoints));
+        self.tools_state.debug_panel_dirty = true;
+    }
+
+    /// The longest to wait for a word from a game whose scripts are looked into. Nothing it says
+    /// wakes the window by itself.
+    pub(in crate::app) fn tools_game_delay(&self) -> Duration {
+        let debug = &self.tools.debug;
+        if !debug.is_game() {
+            Duration::MAX
+        } else if debug.is_waiting() {
+            Duration::from_millis(8)
+        } else if debug.is_stopped() {
+            Duration::MAX
+        } else {
+            Duration::from_millis(33)
+        }
+    }
+
+    /// `debug.detach`: the program goes on without the debugger.
+    pub(super) fn tools_detach_debugger(&mut self) {
+        if !self.tools.debug.is_debugging() {
+            self.set_status("No debug session to leave.", false);
+            return;
+        }
+        self.tools.debug.detach();
+        self.tools_state.debug_panel_dirty = true;
+        self.set_status("The program goes on without the debugger.", false);
+    }
+
     /// Ctrl+Shift+F5: the last launch again, or a first start when nothing ran yet.
     pub(super) fn tools_restart_debugging(&mut self) {
+        if self.tools.debug.is_game() {
+            self.tools.debug.stop();
+            self.engine_stop(false);
+        }
         if !self.tools.debug.is_debugging() {
             self.tools_start_debugging();
             return;
