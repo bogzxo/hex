@@ -995,12 +995,6 @@ impl super::HexApp {
         }
         vec![
             command("editor.split", "View: Split Editor", "View", "Ctrl+\\"),
-            command(
-                "editor.split_same",
-                "View: Show This File Twice Side by Side",
-                "View",
-                "",
-            ),
             command("places.back", "Go: Back", "Go", crate::settings::GO_BACK),
             command(
                 "places.forward",
@@ -1201,11 +1195,6 @@ impl super::HexApp {
     pub(super) fn documents_run_command(&mut self, cmd: &str) -> bool {
         match cmd {
             "editor.split" => self.documents_toggle_split(),
-            "editor.split_same" => {
-                if let Some(index) = self.editor.active_index() {
-                    self.documents_open_to_side(index);
-                }
-            }
             "places.back" => self.documents_navigate(true),
             "places.forward" => self.documents_navigate(false),
             "diff.compare_saved" => self.documents_compare_with_saved(),
@@ -1255,21 +1244,8 @@ impl super::HexApp {
         let split = self.with_editor(|ed| ed.toggle_split());
         self.mount_active_editor();
         self.layout_dirty = true;
-        if split && self.editor.is_twin() {
+        if split {
             self.set_status("The file is shown twice, side by side.", false);
-            self.focus_editor_slot();
-        } else if split {
-            let names = self
-                .editor
-                .split_pair_in_order()
-                .and_then(|(l, r)| {
-                    let left = self.editor.tab_by_id(l)?.1.name().to_owned();
-                    let right = self.editor.tab_by_id(r)?.1.name().to_owned();
-                    Some((left, right))
-                })
-                .map(|(l, r)| format!("Split {l} | {r}"))
-                .unwrap_or_else(|| "Split editor".to_owned());
-            self.set_status(names, false);
             self.focus_editor_slot();
         } else if was_split {
             self.set_status("Editor joined back into one file.", false);

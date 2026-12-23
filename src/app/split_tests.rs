@@ -52,7 +52,8 @@ fn a_file_is_shown_twice_and_written_in_either_pane() {
     assert!(app(&mut window).editor.is_twin());
     assert_eq!(beside(&mut window).0, before);
 
-    // What is written on the left shows on the right.
+    // The new pane has the keyboard. What is written in it shows in the other.
+    assert!(!app(&mut window).editor.active_pane_is_left());
     window.types("a");
     assert_eq!(window.text(), format!("a{before}"));
     assert_eq!(beside(&mut window).0, window.text());
@@ -61,7 +62,7 @@ fn a_file_is_shown_twice_and_written_in_either_pane() {
     click_beside(&mut window, 1);
     assert_eq!(caret(&mut window), TextPosition::new(1, 0));
     assert_eq!(beside(&mut window).1, TextPosition::new(0, 1));
-    assert!(!app(&mut window).editor.active_pane_is_left());
+    assert!(app(&mut window).editor.active_pane_is_left());
     window.types("b");
     let mut lines: Vec<String> = before.split('\n').map(str::to_owned).collect();
     lines[0].insert(0, 'a');
@@ -69,7 +70,7 @@ fn a_file_is_shown_twice_and_written_in_either_pane() {
     assert_eq!(window.text(), lines.join("\n"));
     assert_eq!(beside(&mut window).0, window.text());
 
-    // One history: undoing on the right takes back what was written on the left.
+    // One history: undoing on the left takes back what was written on the right.
     run(&mut window, "edit.undo");
     run(&mut window, "edit.undo");
     assert_eq!(window.text(), before);
@@ -77,7 +78,7 @@ fn a_file_is_shown_twice_and_written_in_either_pane() {
 
     // Back again, the panes keep their sides.
     click_beside(&mut window, 0);
-    assert!(app(&mut window).editor.active_pane_is_left());
+    assert!(!app(&mut window).editor.active_pane_is_left());
 
     // Joined, the pane that was written in stays.
     run(&mut window, "editor.split");
@@ -92,7 +93,7 @@ fn another_file_or_closing_ends_the_second_view() {
     let other = folder.join("project/other.rs");
     std::fs::write(&other, "fn other() {}\n").expect("a second file");
     let before = window.text();
-    run(&mut window, "editor.split_same");
+    run(&mut window, "editor.split");
     assert!(app(&mut window).editor.is_twin());
     window.types("x");
 
@@ -104,9 +105,18 @@ fn another_file_or_closing_ends_the_second_view() {
     assert!(app_.editor.is_split() && !app_.editor.is_twin());
     assert_eq!(window.text(), "fn other() {}\n");
     assert!(beside(&mut window).0.contains('x'));
+    assert!(!app(&mut window).editor.active_pane_is_left());
 
-    // With two files open the command still shows the one in front twice.
-    run(&mut window, "editor.split_same");
+    // Going to the other pane moves neither, whatever the order of the tabs is.
+    click_beside(&mut window, 0);
+    assert!(window.text().contains('x'));
+    assert!(app(&mut window).editor.active_pane_is_left());
+    click_beside(&mut window, 0);
+
+    // With two files open the command shows the one in front twice.
+    run(&mut window, "editor.split");
+    assert!(!app(&mut window).editor.is_split());
+    run(&mut window, "editor.split");
     assert_eq!(beside(&mut window).0, "fn other() {}\n");
     let index = app(&mut window).editor.active_index().expect("a tab");
     app(&mut window).with_editor(|editor| editor.close_tab_force(index));
