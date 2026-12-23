@@ -2482,6 +2482,11 @@ impl Editor {
         self.set_shared_diagnostics(items.into());
     }
 
+    /// The problems that are shown.
+    pub(crate) fn shared_diagnostics(&self) -> &[DiagnosticItem] {
+        &self.diagnostics
+    }
+
     /// [`Self::set_diagnostics`] with a list others hold as well.
     pub(crate) fn set_shared_diagnostics(&mut self, items: Arc<[DiagnosticItem]>) {
         for tab in &mut self.tabs {

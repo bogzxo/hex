@@ -10,6 +10,9 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
+
+use web_time::Instant;
 
 use horizon_tooling::{
     Answer, ClientState, CodeDiagnostic, CompletionTrigger, CustomError, EditRequest, FileChange,
@@ -23,8 +26,46 @@ use crate::tools::catalog::{
     LanguageServerSpec, ServerCatalog, pick_solution, root_satisfies_needs,
 };
 
-/// Delay after the last edit before sending changes to a language server (`HexLanguages.LINT_DELAY`).
+/// How long nothing may be typed before Hex shows that something new is wrong. The check is faster than that, and
+/// half a word is nearly always wrong. What was put right is gone at once.
+pub const NEW_PROBLEM_MS: u64 = 300;
+
+/// Takes out of `found` what is not among the `shown` problems, wherever those moved to. Says whether there was any.
+pub fn hold_new_problems(shown: &[DiagnosticItem], found: &mut Vec<DiagnosticItem>) -> bool {
+    let mut known: HashMap<&Path, HashMap<&str, usize>> = HashMap::new();
+    for item in shown {
+        let file = known.entry(&item.path).or_default();
+        *file.entry(&item.message).or_default() += 1;
+    }
+    let all = found.len();
+    found.retain(|item| {
+        let file = known.get_mut(item.path.as_path());
+        let left = file.and_then(|file| file.get_mut(item.message.as_str()));
+        left.filter(|left| **left > 0)
+            .map(|left| *left -= 1)
+            .is_some()
+    });
+    found.len() < all
+}
+
+/// The longest wait after the last edit before a language server gets it, for a server that is slow or
+/// that nobody has timed yet.
 pub const LINT_DELAY_MS: u64 = 300;
+/// The wait for a server that checks a file faster than somebody types a letter.
+const SHORTEST_DELAY_MS: u64 = 60;
+/// Every change sends the lines anew, which a file this long should not do for every letter.
+const LONG_FILE: usize = 20_000;
+
+/// How long to wait after an edit when the last check took `cost`: just as long, so that a server is
+/// at rest at least half of the time while somebody types.
+fn delay_after(cost: Option<Duration>, lines: usize) -> u64 {
+    match cost {
+        Some(cost) if lines < LONG_FILE => {
+            (cost.as_millis() as u64).clamp(SHORTEST_DELAY_MS, LINT_DELAY_MS)
+        }
+        _ => LINT_DELAY_MS,
+    }
+}
 /// Delay before restarting a server after project file changes (`HexLanguages.RELOAD_DELAY`).
 pub const RELOAD_DELAY_MS: u64 = 1_500;
 
@@ -176,6 +217,10 @@ struct OpenDocument {
     server_key: String,
     dirty_lines: Option<Vec<String>>,
     send_at_ms: Option<u64>,
+    /// When the server got the change it has not said anything about yet, and how long it took to for the
+    /// one before.
+    sent: Option<Instant>,
+    check: Option<Duration>,
     pull_at_ms: Option<u64>,
     pulls_diagnostics: bool,
 }
@@ -198,6 +243,7 @@ pub struct LspManager {
     pending_reloads: HashMap<String, u64>,
     missing_reported: HashSet<String>,
     woken: Option<Arc<dyn Fn() + Send + Sync>>,
+    edited_ms: Option<u64>,
 }
 
 impl Default for LspManager {
@@ -228,6 +274,7 @@ impl LspManager {
             pending_reloads: HashMap::new(),
             missing_reported: HashSet::new(),
             woken: None,
+            edited_ms: None,
         }
     }
 
@@ -303,6 +350,8 @@ impl LspManager {
                 server_key: key.clone(),
                 dirty_lines: None,
                 send_at_ms: None,
+                sent: None,
+                check: None,
                 pull_at_ms: None,
                 pulls_diagnostics: spec.pull_diagnostics,
             },
@@ -366,12 +415,28 @@ impl LspManager {
         self.start_with_spec(&spec, &cmd, root, solution.as_deref(), path, lines)
     }
 
-    /// Marks an open document as edited and schedules debounced sync (`LINT_DELAY_MS`).
+    /// Marks an open document as edited. The server gets it once typing rests for as long as its last check
+    /// makes sensible ([`delay_after`]).
     pub fn mark_document_edited(&mut self, path: &Path, lines: Vec<String>, now_ms: u64) {
         if let Some(doc) = self.documents.get_mut(&doc_key(path)) {
+            let delay = delay_after(doc.check, lines.len());
             doc.dirty_lines = Some(lines);
-            doc.send_at_ms = Some(now_ms.saturating_add(LINT_DELAY_MS));
+            doc.send_at_ms = Some(now_ms.saturating_add(delay));
         }
+        self.edited_ms = Some(now_ms);
+    }
+
+    /// When a document was edited last.
+    pub fn edited_ms(&self) -> Option<u64> {
+        self.edited_ms
+    }
+
+    /// When [`poll`](Self::poll) has a change to send.
+    pub fn sends_at_ms(&self) -> Option<u64> {
+        self.documents
+            .values()
+            .filter_map(|doc| doc.send_at_ms)
+            .min()
     }
 
     /// Immediately flushes any pending buffered edits for `path` (before completions/hover/save).
@@ -383,6 +448,7 @@ impl LspManager {
             return;
         };
         doc.send_at_ms = None;
+        doc.sent.get_or_insert_with(Instant::now);
         let key = doc.server_key.clone();
         if let Some(managed) = self.servers.get(&key) {
             managed
@@ -1061,6 +1127,11 @@ impl LspManager {
             while let Some(pub_diag) = managed.server.take_diagnostics() {
                 let p = PathBuf::from(&pub_diag.path);
                 let dk = doc_key(&p);
+                if let Some(doc) = self.documents.get_mut(&dk)
+                    && let Some(sent) = doc.sent.take()
+                {
+                    doc.check = Some(sent.elapsed());
+                }
                 if pub_diag.diagnostics.is_empty() {
                     self.diagnostics.remove(&dk);
                 } else {
@@ -1322,6 +1393,35 @@ pub use horizon_tooling::{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wait_after_a_letter_follows_what_the_last_check_took() {
+        let after = |ms| delay_after(Some(Duration::from_millis(ms)), 100);
+        assert_eq!(
+            [after(1), after(24), after(110), after(900)],
+            [60, 60, 110, 300]
+        );
+        assert_eq!(delay_after(None, 100), LINT_DELAY_MS);
+        assert_eq!(delay_after(Some(Duration::ZERO), 100_000), LINT_DELAY_MS);
+    }
+
+    #[test]
+    fn new_problems_wait_and_known_ones_may_move_or_go() {
+        let item = |line, message: &str| DiagnosticItem {
+            path: PathBuf::from("a.hor"),
+            line,
+            column: 0,
+            length: 1,
+            message: message.to_owned(),
+            severity: Severity::Error,
+        };
+        let shown = [item(4, "unknown"), item(9, "unused")];
+        let mut found = vec![item(5, "unknown"), item(6, "unknown"), item(7, "expected")];
+        assert!(hold_new_problems(&shown, &mut found));
+        assert_eq!(found, [item(5, "unknown")]);
+        assert!(!hold_new_problems(&shown, &mut found));
+        assert!(!hold_new_problems(&shown, &mut Vec::new()));
+    }
 
     #[cfg(windows)]
     #[test]

@@ -182,7 +182,7 @@ impl super::HexApp {
             || self.tools.lsp.document_server_key(path).is_some()
     }
 
-    /// Schedules debounced LSP document sync (300ms) for an edited buffer.
+    /// Tells the language server of an edited buffer once typing rests.
     pub(super) fn tools_on_document_edited(&mut self, path: &Path, lines: Vec<String>) {
         // The counts of a running game and of the debugger stay with their lines.
         let extras = &mut self.tools_state.extras;

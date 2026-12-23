@@ -288,6 +288,8 @@ pub struct HexApp {
     layout_dirty: bool,
     tabs_dirty: bool,
     diagnostics_dirty: bool,
+    /// Something new is wrong, and it is shown at this time if nothing more is typed until then.
+    problems_due: Option<u64>,
     should_quit: bool,
     window_focused: bool,
     /// Last light/dark answer of the operating system (`None` until first polled) and the time
@@ -473,6 +475,7 @@ impl HexApp {
             layout_dirty: true,
             tabs_dirty: true,
             diagnostics_dirty: false,
+            problems_due: None,
             should_quit: false,
             window_focused: true,
             system_dark: None,
@@ -761,6 +764,21 @@ impl HexApp {
             &self.terminal_problems,
         );
         combined.extend(self.extension_diagnostics());
+        let now = self.now_ms();
+        let rests = self
+            .tools
+            .lsp
+            .edited_ms()
+            .map(|at| at + crate::tools::lsp::NEW_PROBLEM_MS);
+        let rests = rests.filter(|at| now < *at);
+        let mut held = false;
+        if rests.is_some() {
+            held = crate::tools::lsp::hold_new_problems(
+                self.editor.shared_diagnostics(),
+                &mut combined,
+            );
+        }
+        self.problems_due = rests.filter(|_| held);
         let combined: Arc<[DiagnosticItem]> = combined.into();
         self.with_editor(|ed| ed.set_shared_diagnostics(std::sync::Arc::clone(&combined)));
         (self.status.errors, self.status.warnings) =
@@ -3622,7 +3640,7 @@ impl HexApp {
             self.documents_handle_external(external);
         }
 
-        if self.diagnostics_dirty {
+        if self.diagnostics_dirty || self.problems_due.is_some_and(|at| self.now_ms() >= at) {
             self.sync_diagnostics();
         }
         if self.tabs_dirty {
@@ -3692,6 +3710,13 @@ impl HexApp {
         if let Some(after) = self.engine_poll_delay() {
             let after = after.min(self.tools_game_delay());
             c.commands.request_redraw_after(after);
+        }
+        // Nothing else wakes a window that rests for these two.
+        let sends = self.tools.lsp.sends_at_ms();
+        if let Some(at) = sends.into_iter().chain(self.problems_due).min() {
+            let wait = at.saturating_sub(self.now_ms()).max(1);
+            c.commands
+                .request_redraw_after(std::time::Duration::from_millis(wait));
         }
         self.guidance_frame(frame_started.elapsed().as_secs_f32() * 1000.0);
     }

@@ -388,6 +388,52 @@ fn a_script_has_the_colours_of_its_server_in_a_folder_nobody_trusted() {
 }
 
 #[test]
+fn half_a_word_is_not_called_wrong_while_it_is_written() {
+    alone(
+        "half_a_word_is_not_called_wrong_while_it_is_written",
+        &["hidl"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+            let script = project.join("scripts/Chain.hor");
+            let text = "func lowest(): int => 1;\nfunc middle(): int {\n    return lowest();\n}\n";
+            std::fs::write(&script, text).expect("a script");
+            let mut window = start(folder, &[&project.display().to_string()]);
+            app(&mut window).dispatch(AppAction::OpenFile(script));
+            wait(&mut window, "the colours", |app| {
+                let coloured = |code: &mut horizon::ui::editor::CodeEditor| {
+                    !code.services().semantic_tokens().is_empty()
+                };
+                app.with_mounted_editor(coloured).unwrap_or(false)
+            });
+            let wrong = |app: &mut HexApp| app.with_editor(|ed| ed.shared_diagnostics().len());
+            assert_eq!(wrong(app(&mut window)), 0);
+            app(&mut window).with_mounted_editor(|code| {
+                let at = TextPosition::new(2, "    return ".len());
+                code.document_mut().move_to(at, false);
+            });
+            // Every letter is checked long before the next one, and most of what is there is wrong.
+            for letter in "lowest(); let that = lowest() + lowes".chars() {
+                let next = Instant::now() + Duration::from_millis(130);
+                window.0.push_input(InputEvent::Text(letter.to_string()));
+                while Instant::now() < next {
+                    window.frame();
+                    assert_eq!(wrong(app(&mut window)), 0, "at the letter {letter}");
+                    std::thread::sleep(Duration::from_millis(4));
+                }
+            }
+            wait(&mut window, "what is wrong", |app| wrong(app) > 0);
+            for _ in 0..40 {
+                app(&mut window).with_editor(|ed| ed.undo());
+            }
+            wait(&mut window, "nothing wrong", |app| wrong(app) == 0);
+            end(window);
+        },
+    );
+}
+
+#[test]
 fn the_callers_of_a_function_open_row_by_row() {
     alone(
         "the_callers_of_a_function_open_row_by_row",

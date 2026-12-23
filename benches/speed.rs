@@ -890,7 +890,8 @@ fn letter(
             let (time, longest) = until(&mut window, &|code| {
                 code.services().diagnostics().is_empty() != wrong
             });
-            report.add(&format!("{name} · errors"), [time]);
+            let row = if wrong { "a new error" } else { "put right" };
+            report.add(&format!("{name} · {row}"), [time]);
             report.add(
                 &format!("{name} · longest frame"),
                 [longest.max(first.total())],

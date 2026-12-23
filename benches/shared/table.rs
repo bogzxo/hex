@@ -90,8 +90,13 @@ const ROWS: &[(&str, &str, Kind)] = &[
         Wait,
     ),
     (
-        "Letter in a game of 3,000 scripts, errors right",
-        "letter/game · errors",
+        "Letter in a game of 3,000 scripts, error put right",
+        "letter/game · put right",
+        Wait,
+    ),
+    (
+        "Letter in a game of 3,000 scripts, new error (rests 300)",
+        "letter/game · a new error",
         Wait,
     ),
     (
@@ -100,8 +105,13 @@ const ROWS: &[(&str, &str, Kind)] = &[
         Frame,
     ),
     (
-        "The same with a thread function, errors right",
-        "letter/threads · errors",
+        "The same with a thread function, error put right",
+        "letter/threads · put right",
+        Wait,
+    ),
+    (
+        "The same with a thread function, new error (rests 300)",
+        "letter/threads · a new error",
         Wait,
     ),
     (
