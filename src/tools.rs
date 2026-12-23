@@ -316,7 +316,8 @@ impl Tools {
         if !self.policy.is_server_enabled(server_name) {
             return Err(ExtensionRefusal::Disabled(server_name.to_owned()));
         }
-        if !self.policy.can_start(server_name) {
+        // Hex brings the server of HIDL itself and starts it in every folder.
+        if server_name != HIDL_SERVER_NAME && !self.policy.can_start(server_name) {
             return Err(ExtensionRefusal::NotTrusted(server_name.to_owned()));
         }
         Ok(())
@@ -1656,7 +1657,7 @@ impl Tools {
                 if self.debug.is_stopped() || self.debug.is_running() {
                     self.debug.continue_or_pause();
                 } else {
-                    actions.push(AppAction::ShowSidebarView(SidebarView::Tools));
+                    actions.push(AppAction::RevealSidebarView(SidebarView::Tools));
                 }
             }
             "debug.stop" => self.debug.stop(),
@@ -1690,7 +1691,7 @@ impl Tools {
                 }
             }
             "tasks.run_build_task" => {
-                actions.push(AppAction::ShowBottomTab(BottomTab::Output));
+                actions.push(AppAction::RevealBottomTab(BottomTab::Output));
             }
             "tasks.run_task" | "tasks.configure_tasks" => {
                 actions.push(AppAction::ShowSidebarView(SidebarView::Tools));

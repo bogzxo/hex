@@ -364,6 +364,197 @@ fn a_game_is_opened_played_stopped_and_published() {
 }
 
 #[test]
+fn a_script_has_the_colours_of_its_server_in_a_folder_nobody_trusted() {
+    alone(
+        "a_script_has_the_colours_of_its_server_in_a_folder_nobody_trusted",
+        &["hidl"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+            let mut window = start(folder, &[&project.display().to_string()]);
+            assert!(!app(&mut window).tools.policy.can_start("hidl"));
+            let script = project.join("scripts/MarioController.hor");
+            app(&mut window).dispatch(AppAction::OpenFile(script));
+            wait(&mut window, "the colours", |app| {
+                let coloured = |code: &mut horizon::ui::editor::CodeEditor| {
+                    !code.services().semantic_tokens().is_empty()
+                };
+                app.with_mounted_editor(coloured).unwrap_or(false)
+            });
+            end(window);
+        },
+    );
+}
+
+#[test]
+fn half_a_word_is_not_called_wrong_while_it_is_written() {
+    alone(
+        "half_a_word_is_not_called_wrong_while_it_is_written",
+        &["hidl"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+            let script = project.join("scripts/Chain.hor");
+            let text = "func lowest(): int => 1;\nfunc middle(): int {\n    return lowest();\n}\n";
+            std::fs::write(&script, text).expect("a script");
+            let mut window = start(folder, &[&project.display().to_string()]);
+            app(&mut window).dispatch(AppAction::OpenFile(script));
+            wait(&mut window, "the colours", |app| {
+                let coloured = |code: &mut horizon::ui::editor::CodeEditor| {
+                    !code.services().semantic_tokens().is_empty()
+                };
+                app.with_mounted_editor(coloured).unwrap_or(false)
+            });
+            let wrong = |app: &mut HexApp| app.with_editor(|ed| ed.shared_diagnostics().len());
+            assert_eq!(wrong(app(&mut window)), 0);
+            app(&mut window).with_mounted_editor(|code| {
+                let at = TextPosition::new(2, "    return ".len());
+                code.document_mut().move_to(at, false);
+            });
+            // Every letter is checked long before the next one, and most of what is there is wrong.
+            for letter in "lowest(); let that = lowest() + lowes".chars() {
+                let next = Instant::now() + Duration::from_millis(130);
+                window.0.push_input(InputEvent::Text(letter.to_string()));
+                while Instant::now() < next {
+                    window.frame();
+                    assert_eq!(wrong(app(&mut window)), 0, "at the letter {letter}");
+                    std::thread::sleep(Duration::from_millis(4));
+                }
+            }
+            wait(&mut window, "what is wrong", |app| wrong(app) > 0);
+            for _ in 0..40 {
+                app(&mut window).with_editor(|ed| ed.undo());
+            }
+            wait(&mut window, "nothing wrong", |app| wrong(app) == 0);
+            end(window);
+        },
+    );
+}
+
+#[test]
+fn the_parameters_of_a_call_follow_the_caret_and_go_with_its_end() {
+    alone(
+        "the_parameters_of_a_call_follow_the_caret_and_go_with_its_end",
+        &["hidl"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+            let script = project.join("scripts/Chain.hor");
+            std::fs::write(&script, "func low(): int {\n    let a = \n}\n").expect("a script");
+            let mut window = start(folder, &[&project.display().to_string()]);
+            app(&mut window).dispatch(AppAction::OpenFile(script));
+            window.frame();
+            app(&mut window).with_mounted_editor(|code| {
+                code.document_mut().move_to(TextPosition::new(1, 12), false);
+            });
+            let marked = |app: &mut HexApp| {
+                let marked = |code: &mut horizon::ui::editor::CodeEditor| {
+                    let help = code.services().signature_help();
+                    help.map(|help| help.parameters.first().cloned().unwrap_or_default())
+                };
+                app.with_mounted_editor(marked).flatten()
+            };
+            let server = |app: &mut HexApp| !app.tools.lsp.running_servers().is_empty();
+            wait(&mut window, "the server", server);
+            // A bracket is closed as it is written, and written over at the end.
+            for letter in "clamp(1,2,3".chars() {
+                window.0.push_input(InputEvent::Text(letter.to_string()));
+                window.frame();
+            }
+            wait(&mut window, "the third", |app| {
+                marked(app).is_some_and(|it| it.starts_with("hi"))
+            });
+            keys(&mut window, "Left");
+            keys(&mut window, "Left");
+            wait(&mut window, "the second", |app| {
+                marked(app).is_some_and(|it| it.starts_with("lo"))
+            });
+            keys(&mut window, "End");
+            wait(&mut window, "no call", |app| marked(app).is_none());
+            keys(&mut window, "Left");
+            window.0.push_input(InputEvent::Text(",".to_owned()));
+            wait(&mut window, "a call", |app| marked(app).is_some());
+            window.0.push_input(InputEvent::Text(")".to_owned()));
+            window.0.push_input(InputEvent::Text(";".to_owned()));
+            wait(&mut window, "the end of the call", |app| {
+                marked(app).is_none()
+            });
+            app(&mut window).dispatch(AppAction::SaveActive);
+            end(window);
+        },
+    );
+}
+
+#[test]
+fn the_callers_of_a_function_open_row_by_row() {
+    alone(
+        "the_callers_of_a_function_open_row_by_row",
+        &["hidl"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+            let script = project.join("scripts/Chain.hor");
+            let text = "func lowest(): int => 1;
+func middle(): int {
+    let one = lowest();
+    return one + lowest();
+}
+func highest(): int => middle();
+";
+            std::fs::write(&script, text).expect("a script");
+            let mut window = start(folder, &[&project.display().to_string()]);
+            app(&mut window).dispatch(AppAction::OpenFile(script.clone()));
+            window.frame();
+            app(&mut window).with_mounted_editor(|code| {
+                code.document_mut().move_to(TextPosition::new(0, 7), false);
+            });
+            let room = |app: &mut HexApp| {
+                let text = |code: &mut horizon::ui::editor::CodeEditor| {
+                    code.room_content_mut::<horizon::ui::editor::CodeEditor>()
+                        .map(|room| room.document().text())
+                };
+                app.with_mounted_editor(text).flatten().unwrap_or_default()
+            };
+            keys(&mut window, "Alt+Shift+H");
+            wait(&mut window, "the callers", |app| !room(app).is_empty());
+            let first = "\u{25b8} middle  \u{b7}  Chain.hor  \u{b7}  let one = lowest();
+  return one + lowest();";
+            assert_eq!(room(app(&mut window)), first);
+
+            // Right opens the function, also from the row of its second call, and Left closes it.
+            keys(&mut window, "Down");
+            window.frame();
+            keys(&mut window, "Right");
+            wait(&mut window, "what calls middle", |app| {
+                room(app).lines().count() == 3
+            });
+            let opened = room(app(&mut window));
+            assert_eq!(
+                opened.lines().next_back(),
+                Some(
+                    "    \u{25b8} highest  \u{b7}  Chain.hor  \u{b7}  func highest(): int => middle();"
+                )
+            );
+            keys(&mut window, "Left");
+            window.frame();
+            assert_eq!(room(app(&mut window)), first);
+
+            keys(&mut window, "Down");
+            window.frame();
+            keys(&mut window, "Enter");
+            window.frame();
+            assert_eq!(caret(&mut window), TextPosition::new(3, 17));
+            assert!(room(app(&mut window)).is_empty(), "the list is closed");
+            end(window);
+        },
+    );
+}
+
+#[test]
 fn a_script_of_the_running_game_stops_at_a_breakpoint() {
     alone(
         "a_script_of_the_running_game_stops_at_a_breakpoint",
@@ -382,7 +573,7 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
             };
             let ready = line_of(
                 &mut window,
-                "me.sprite.asset_path = \"assets/sprites/hero_idle",
+                "me.sprite.asset = \"assets/sprites/hero_idle",
             );
             let tick = line_of(&mut window, "this.grounded = me.body.on_floor()");
             let stopped_at = |window: &mut Window, line: u32| {
@@ -507,6 +698,8 @@ fn a_game_never_stands_still_for_a_debugger() {
 
             // A game that answers late runs in the meantime, and Hex says that it still waits.
             app(&mut window).dispatch(AppAction::RunCommand("debug.detach".to_owned()));
+            // The goodbye of the first debugger goes over the same line, and its answer with it.
+            wait_for_steps(&mut window);
             let app_ = app(&mut window);
             let (input, output) = app_.engine_debugger().expect("a link to the game");
             let answers = Arc::new(AtomicBool::new(false));

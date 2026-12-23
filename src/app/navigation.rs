@@ -74,7 +74,7 @@ use crate::palette::CommandPaletteView;
 use crate::search::{
     Excludes, FileArena, GO_TO_ALL_MOST, QuickOpenMode, QuickOpenSymbol, SearchPanel, SymbolEntry,
     SymbolKind, compare_go_to_all, extract_document_symbols, filter_indexed_files,
-    filter_symbols_cancellable, fuzzy_score, go_to_all, index_files, index_workspace_symbols,
+    filter_symbols_cancellable, fuzzy_score, go_to_all, index_files, index_symbols_in_parts,
     normalize_path_key, parse_quick_open_query, recency_weights, relative_to,
     walk_quick_open_files,
 };
@@ -231,15 +231,60 @@ struct FileIndex {
 
 type ExcludeRules = (Vec<String>, Vec<String>, bool);
 
+/// Has only ever parts of the same folders. A build that is given up takes its receiver with it.
 #[derive(Default)]
 struct SymbolIndex {
-    symbols: Option<Arc<Vec<SymbolEntry>>>,
-    building: Option<Receiver<(u64, Vec<SymbolEntry>)>>,
+    /// All of them, in the parts they came in. Empty until they were read once.
+    symbols: Vec<Arc<Vec<SymbolEntry>>>,
+    /// Those that were read so far, while more come.
+    coming: Vec<Arc<Vec<SymbolEntry>>>,
+    /// Gives the parts, and `None` at the end.
+    building: Option<Receiver<Option<Vec<SymbolEntry>>>>,
     cancel: Option<Arc<AtomicBool>>,
-    generation: u64,
     /// The `FileIndex::epoch` the symbols were read from.
     files_epoch: Option<u64>,
     wanted: bool,
+}
+
+impl SymbolIndex {
+    /// What can be searched now: the last complete ones, before that those that came so far.
+    fn known(&self) -> &[Arc<Vec<SymbolEntry>>] {
+        if self.symbols.is_empty() {
+            &self.coming
+        } else {
+            &self.symbols
+        }
+    }
+
+    /// Whether they are being read for the first time, so that better ones than the known may come.
+    fn first_ones_come(&self) -> bool {
+        self.symbols.is_empty() && self.building.is_some()
+    }
+
+    /// Takes what has been read since. Returns whether there is anything new to search.
+    fn poll(&mut self) -> bool {
+        let Some(rx) = self.building.take() else {
+            return false;
+        };
+        let mut new = false;
+        loop {
+            match rx.try_recv() {
+                Ok(Some(part)) => {
+                    self.coming.push(Arc::new(part));
+                    new |= self.symbols.is_empty();
+                }
+                Ok(None) => {
+                    self.symbols = std::mem::take(&mut self.coming);
+                    return true;
+                }
+                Err(TryRecvError::Empty) => {
+                    self.building = Some(rx);
+                    return new;
+                }
+                Err(TryRecvError::Disconnected) => return new,
+            }
+        }
+    }
 }
 
 /// What the open documents said the last time the search ran, so a replacement can tell that the
@@ -1474,6 +1519,15 @@ impl super::HexApp {
         if roots_changed {
             index.files = None;
             index.built_at = None;
+            // Nor are the declarations those of this folder.
+            let symbols = &mut self.navigation_state.symbols;
+            if let Some(cancel) = symbols.cancel.take() {
+                cancel.store(true, Ordering::Relaxed);
+            }
+            *symbols = SymbolIndex {
+                wanted: symbols.wanted,
+                ..SymbolIndex::default()
+            };
         }
         index.generation += 1;
         index.dirty = false;
@@ -1515,17 +1569,18 @@ impl super::HexApp {
         if let Some(cancel) = index.cancel.take() {
             cancel.store(true, Ordering::Relaxed);
         }
-        index.generation += 1;
         index.files_epoch = Some(files_epoch);
-        let generation = index.generation;
+        index.coming.clear();
         let cancel = Arc::new(AtomicBool::new(false));
         index.cancel = Some(cancel.clone());
         let (tx, rx) = mpsc::channel();
         index.building = Some(rx);
         run_in_background(move || {
-            let symbols = index_workspace_symbols(&files, Some(&*cancel));
+            index_symbols_in_parts(&files, Some(&*cancel), |part| {
+                let _ = tx.send(Some(part));
+            });
             if !cancel.load(Ordering::Relaxed) {
-                let _ = tx.send((generation, symbols));
+                let _ = tx.send(None);
             }
         });
     }
@@ -1545,10 +1600,7 @@ impl super::HexApp {
         }
 
         let symbols = &mut self.navigation_state.symbols;
-        if let Some(built) = poll_build(&mut symbols.building, symbols.generation) {
-            symbols.symbols = Some(Arc::new(built));
-            changed = true;
-        }
+        changed |= symbols.poll();
 
         // The list of open tabs does not come from an index, and its light must stay where it is.
         let picker = self.navigation_state.picker.as_ref();
@@ -1652,12 +1704,14 @@ impl super::HexApp {
     pub(super) fn nav_list_due(&self) -> bool {
         let state = &self.navigation_state;
         state.picker.as_ref().is_some_and(|picker| {
-            let reading = || {
-                let card = self.ui.get::<CommandPaletteView>(picker.widget);
-                let symbols = card.is_some_and(|card| card.query().trim_start().starts_with('#'));
-                state.files.building.is_some() || symbols && state.symbols.building.is_some()
-            };
-            picker.generation != state.answered || picker.targets.is_empty() && reading()
+            let card = self.ui.get::<CommandPaletteView>(picker.widget);
+            let symbols = card.is_some_and(|card| card.query().trim_start().starts_with('#'));
+            let none_yet =
+                || state.files.building.is_some() || symbols && state.symbols.building.is_some();
+            picker.generation != state.answered
+                || picker.targets.is_empty() && none_yet()
+                // The one that is meant may be among those that still come.
+                || symbols && state.symbols.first_ones_come()
         })
     }
 
@@ -1699,6 +1753,37 @@ impl super::HexApp {
         index.files = None;
         index.building = Some(rx);
         kept
+    }
+
+    /// Whether the files are read, and with them what the declarations are read from.
+    #[cfg(test)]
+    pub(super) fn nav_files_read(&self) -> bool {
+        self.navigation_state.files.files.is_some()
+    }
+
+    /// The files the listed rows lead to.
+    #[cfg(test)]
+    pub(super) fn nav_listed(&self) -> Vec<&std::path::Path> {
+        let picker = self.navigation_state.picker.as_ref();
+        let targets = picker.into_iter().flat_map(|picker| &picker.targets);
+        let path = |target| match target {
+            &NavTarget::File { ref path, .. } => Some(path.as_path()),
+            _ => None,
+        };
+        targets.filter_map(path).collect()
+    }
+
+    /// Lets the declarations come as this is given them, for the first time.
+    #[cfg(test)]
+    pub(super) fn nav_give_symbols(&mut self) -> mpsc::Sender<Option<Vec<SymbolEntry>>> {
+        let (tx, rx) = mpsc::channel();
+        self.navigation_state.symbols = SymbolIndex {
+            building: Some(rx),
+            files_epoch: Some(self.navigation_state.files.epoch),
+            wanted: true,
+            ..SymbolIndex::default()
+        };
+        tx
     }
 
     /// Says beneath the list that the choice is known and what it is chosen from is not.
@@ -2080,7 +2165,7 @@ impl super::HexApp {
             .iter()
             .map(|path| normalize_path_key(path))
             .collect();
-        let symbols = self.navigation_state.symbols.symbols.clone();
+        let symbols = self.navigation_state.symbols.known().to_vec();
         let building = self.navigation_state.files.files.is_none()
             || self.navigation_state.symbols.building.is_some()
             || self.navigation_state.symbols.files_epoch != Some(self.navigation_state.files.epoch);
@@ -2098,7 +2183,7 @@ impl super::HexApp {
             for outline in &live {
                 found.extend(go_to_all(outline, &query, limit, Some(&*cancel)));
             }
-            if let Some(index) = &symbols {
+            for index in &symbols {
                 // Declarations of files that are open are taken from the open document, which may
                 // have been edited since they were read.
                 let wanted = limit + open_keys.len().min(64);

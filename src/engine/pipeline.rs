@@ -421,16 +421,16 @@ mod tests {
 
     const SCENE: &str = r#"scene 2d
 entity Torch {
-  at: (10, 20)
+  at: (10, 20),
   Sprite2D sprite {
-    asset_path: "torch.png"
-    roughness: 0.5
-  }
-  Light2D glow { radius: 90 }
-  TorchFlicker flicker { speed: 2 }
+    asset: "torch.png",
+    roughness: 0.5,
+  },
+  Light2D glow { radius: 90 },
+  TorchFlicker flicker { speed: 2 },
 }
 entity Hero : prefabs.Hero {
-  sprite.metallic: 0.1
+  sprite.metallic: 0.1,
 }
 "#;
 
@@ -487,14 +487,14 @@ entity Hero : prefabs.Hero {
     const ROOM: &str = r#"scene 3d
 entity Hall {
   entity Pillar {
-    at: (1, 0, 2)
-    PrototypeBlock3D block { shape: box size: (1, 3, 1) }
-    Material3D wood { slot: "Wood" roughness: 0.8 }
-    Material3D iron { slot: "Iron" metallic: 1 }
-    Turner turner { speed: 2 }
-  }
+    at: (1, 0, 2),
+    PrototypeBlock3D block { shape: box, size: (1, 3, 1) },
+    Material3D wood { slot: "Wood", roughness: 0.8 },
+    Material3D iron { slot: "Iron", metallic: 1 },
+    Turner turner { speed: 2 },
+  },
 }
-entity Lamp { at: (0, 3, 0) OmniLight3D light { range: 6 color: 0xFFFFFF } }
+entity Lamp { at: (0, 3, 0), OmniLight3D light { range: 6, color: 0xFFFFFF } }
 entity Hero : prefabs.Hero { at: (4, 0, 0) }
 "#;
 
@@ -613,7 +613,7 @@ entity Hero : prefabs.Hero { at: (4, 0, 0) }
             &now,
         ));
         assert!(edits[0].contains("preset: \"pathtraced\""), "{edits:?}");
-        assert!(set_preset(&mut doc("prefab\nentity A {}\n"), "pbr").is_err());
+        assert!(set_preset(&mut doc("prefab 2d\nentity A {}\n"), "pbr").is_err());
     }
 
     #[test]

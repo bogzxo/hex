@@ -2482,6 +2482,11 @@ impl Editor {
         self.set_shared_diagnostics(items.into());
     }
 
+    /// The problems that are shown.
+    pub(crate) fn shared_diagnostics(&self) -> &[DiagnosticItem] {
+        &self.diagnostics
+    }
+
     /// [`Self::set_diagnostics`] with a list others hold as well.
     pub(crate) fn set_shared_diagnostics(&mut self, items: Arc<[DiagnosticItem]>) {
         for tab in &mut self.tabs {
@@ -2703,6 +2708,7 @@ impl Editor {
             let clamped = doc.clamp(TextPosition::new(line_0based, col_0based));
             doc.move_to(clamped, false);
             w.reveal_caret();
+            w.focus_text();
         }
     }
 
@@ -2742,6 +2748,9 @@ impl Editor {
         let prev = self.active_tab().map(EditorTab::id);
         self.active = Some(index);
         self.sync_split_after_select(prev, self.tabs[index].id);
+        if let Some(widget) = self.active_widget_mut() {
+            widget.focus_text();
+        }
     }
 
     fn sync_split_after_select(&mut self, prev: Option<TabId>, next: TabId) {

@@ -76,7 +76,8 @@ impl super::super::HexApp {
     /// Ensures the bottom `Output` tab is visible without toggling it closed if already open.
     fn ensure_bottom_output(&mut self) {
         if !(self.bottom_visible && self.bottom_tab == BottomTab::Output) {
-            self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
+            self.queue
+                .push(AppAction::RevealBottomTab(BottomTab::Output));
         }
     }
 
@@ -84,7 +85,7 @@ impl super::super::HexApp {
     fn ensure_sidebar_tools(&mut self) {
         if !(self.sidebar_visible && self.sidebar_view == SidebarView::Tools) {
             self.queue
-                .push(AppAction::ShowSidebarView(SidebarView::Tools));
+                .push(AppAction::RevealSidebarView(SidebarView::Tools));
         }
     }
 
@@ -529,7 +530,8 @@ impl super::super::HexApp {
             }
         }
         self.tools_state.output_panel_dirty = true;
-        self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
+        self.queue
+            .push(AppAction::RevealBottomTab(BottomTab::Output));
     }
 
     /// `run.select_target`, `run.select_target:3`, `run.select_target:<id>`.
@@ -910,6 +912,7 @@ impl super::super::HexApp {
             );
         }
         self.tools_state.output_panel_dirty = true;
-        self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
+        self.queue
+            .push(AppAction::RevealBottomTab(BottomTab::Output));
     }
 }

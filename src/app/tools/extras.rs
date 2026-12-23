@@ -958,7 +958,7 @@ impl super::super::HexApp {
                     "Add a watch with + in the debug sidebar, or in the console: :watch <expression>",
                     false,
                 );
-                self.queue.push(AppAction::ShowSidebarView(
+                self.queue.push(AppAction::RevealSidebarView(
                     crate::bridge::SidebarView::Tools,
                 ));
                 true

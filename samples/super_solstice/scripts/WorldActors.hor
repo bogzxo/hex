@@ -81,7 +81,7 @@ behaviour QuestionBlock(
         if (this.contents == "fire_flower") {
             let hero = scene.Hero;
             if (hero != null) hero.controller.grant_fire_power();
-            me.sprite.asset_path = "assets/sprites/star_flower.png";
+            me.sprite.asset = "assets/sprites/star_flower.png";
         } else {
             let _coin = spawn(prefabs.coin, at: (me.pose.at.x, this.rest_y + 32.0));
             let hero = scene.Hero;
@@ -94,7 +94,7 @@ behaviour QuestionBlock(
         me.pose.at = (me.pose.at.x, this.rest_y);
 
         if (this.remaining == 0 && this.contents != "fire_flower") {
-            me.sprite.asset_path = "assets/sprites/empty_block.png";
+            me.sprite.asset = "assets/sprites/empty_block.png";
             me.glow.enabled = false;
         }
         this.bumping = false;

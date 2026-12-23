@@ -350,7 +350,7 @@ impl HostValue for HexHostValue {
                         eff.left_side_shown = shown;
                         if shown {
                             eff.actions
-                                .push(AppAction::ShowSidebarView(SidebarView::Explorer));
+                                .push(AppAction::RevealSidebarView(SidebarView::Explorer));
                         } else {
                             eff.actions.push(AppAction::ToggleSidebar);
                         }

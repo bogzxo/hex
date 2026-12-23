@@ -608,8 +608,11 @@ fn built(name: &str) -> Option<PathBuf> {
     let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let beside = repository().join("../hidl/rust/target/release");
     let folders = own.ancestors().skip(1).take(6).map(Path::to_path_buf);
-    let mut folders = folders.chain([beside]);
-    folders.find_map(|folder| Some(folder.join(&name)).filter(|path| path.is_file()))
+    let found = folders.chain([beside]).map(|folder| folder.join(&name));
+    // The copy that an earlier run put beside this program is older than what was built since.
+    let written = |path: &PathBuf| fs::metadata(path).and_then(|data| data.modified()).ok();
+    let found: Vec<_> = found.filter(|path| path.is_file()).collect();
+    found.into_iter().rev().max_by_key(written)
 }
 
 /// From the dot behind `this` until the list of a real language server is on screen.
@@ -618,20 +621,8 @@ fn suggestions(report: &mut Report, card: Option<Card>) -> Option<Card> {
     if !report.wants(name) {
         return card;
     }
-    let Some(server) = built("hidl") else {
-        eprintln!("no hidl is built, so no suggestions");
+    if !server_beside() {
         return card;
-    };
-    // Hex looks for it beside itself.
-    let beside = std::env::current_exe().expect("this program");
-    let beside = beside.with_file_name(server.file_name().expect("a name"));
-    if beside != server {
-        let _ = fs::remove_file(&beside);
-        fs::copy(&server, &beside).expect("the server beside this program");
-        // A system that looks at new programs before their first start does it here.
-        let _ = std::process::Command::new(&beside)
-            .arg("--version")
-            .output();
     }
     let folder = made().join("suggest");
     let path = folder.join("heroes.hor");
@@ -694,6 +685,219 @@ fn suggestions(report: &mut Report, card: Option<Card>) -> Option<Card> {
             window.press(Key::Backspace, None);
         }
         window.frames(20);
+    }
+    window.quit()
+}
+
+/// The server of HIDL beside this program, where Hex looks for it.
+fn server_beside() -> bool {
+    let Some(server) = built("hidl") else {
+        eprintln!("no hidl is built, so nothing that asks it");
+        return false;
+    };
+    let beside = std::env::current_exe().expect("this program");
+    let beside = beside.with_file_name(server.file_name().expect("a name"));
+    if beside != server {
+        let _ = fs::remove_file(&beside);
+        fs::copy(&server, &beside).expect("the server beside this program");
+        // A system that looks at new programs before their first start does it here.
+        let _ = std::process::Command::new(&beside)
+            .arg("--version")
+            .output();
+    }
+    true
+}
+
+/// A game of `scripts` scripts, each of which uses the class of the next, and ten times as many
+/// pictures.
+fn game(name: &str, scripts: usize) -> PathBuf {
+    let root = made().join(name);
+    let done = root.join(".complete");
+    if done.exists() {
+        return root;
+    }
+    let project = "project {\n    name: \"Speed\",\n    namespace: Speed,\n    \
+                   version: 0.1.0,\n}\n";
+    fs::create_dir_all(&root).expect("a folder");
+    fs::write(root.join("project.hor"), project).expect("the project");
+    for n in 0..scripts {
+        let folder = root.join(format!("scripts/area_{:02}", n / 50));
+        let pictures = root.join(format!("assets/area_{:02}", n / 50));
+        fs::create_dir_all(&folder).expect("a folder");
+        fs::create_dir_all(&pictures).expect("a folder");
+        let next = (n + 1) % scripts;
+        let mut text = format!(
+            "namespace Speed;\n\nclass Thing{n} {{\npublic:\n    /// Left.\n    \
+             var health: int = 3;\n    func meet(other: Thing{next}): int {{\n        \
+             return other.health + this.health;\n    }}\n"
+        );
+        for way in 0..12 {
+            text += &format!(
+                "    func way{way}(by: int): int {{\n        let a = by * {way};\n        \
+                 if (a > 3) {{ return a; }}\n        return this.health;\n    }}\n"
+            );
+        }
+        text += "}\n";
+        fs::write(folder.join(format!("thing_{n}.hor")), text).expect("a script");
+        for picture in 0..10 {
+            fs::write(pictures.join(format!("thing_{n}_{picture}.png")), "").expect("a picture");
+        }
+    }
+    fs::write(done, "").expect("the mark");
+    root
+}
+
+/// The line of a script of [`game`] that uses the class of another one.
+const MEET: usize = 6;
+
+/// From the start of Hex on a game, whose first script is opened at once, to what the server says
+/// about it.
+fn first_script(
+    report: &mut Report,
+    mut card: Option<Card>,
+    name: &str,
+    scripts: usize,
+) -> Option<Card> {
+    let name = format!("first/{name}");
+    if !report.wants(&name) || !server_beside() {
+        return card;
+    }
+    let root = game(&format!("game_{scripts}"), scripts);
+    let n = scripts / 2;
+    let file = |n: usize| root.join(format!("scripts/area_{:02}/thing_{n}.hor", n / 50));
+    for _ in 0..report.runs {
+        for what in ["suggestions", "definition", "colours"] {
+            let _ = fs::remove_dir_all(HexApp::measure_data_dir().expect("a folder of its own"));
+            let mut window = Window::new(options(Some(&root)), card.take());
+            window.frames(5);
+            let began = Instant::now();
+            window.open(&file(n), MEET + 1);
+            let mut longest = 0.0_f64;
+            match what {
+                "suggestions" => {
+                    window.press(Key::End, None);
+                    window.press(Key::Enter, None);
+                    for c in "this.".chars() {
+                        window.press(Key::Unknown, Some(c.encode_utf8(&mut [0; 4])));
+                    }
+                }
+                "definition" => {
+                    let go = move |code: &mut horizon::ui::editor::CodeEditor| {
+                        let column = "    func meet(other: Th".len();
+                        let at = horizon::text::TextPosition::new(MEET, column);
+                        code.document_mut().move_to(at, false);
+                    };
+                    window.app().measure_editor(go).expect("the script");
+                    window.app().enqueue(AppAction::GoToDefinition);
+                }
+                _ => {}
+            }
+            let mut there = |window: &mut Window| match what {
+                "definition" => window.app().measure_path() == Some(file(n + 1)),
+                "suggestions" => {
+                    let health = |code: &mut horizon::ui::editor::CodeEditor| {
+                        let rows = code.services().completions();
+                        rows.iter()
+                            .any(|row| row.label == "health" && row.detail.is_some())
+                    };
+                    window.app().measure_editor(health).expect("the script")
+                }
+                _ => {
+                    let coloured = |code: &mut horizon::ui::editor::CodeEditor| {
+                        !code.services().semantic_tokens().is_empty()
+                    };
+                    window.app().measure_editor(coloured).expect("the script")
+                }
+            };
+            while !there(&mut window) && began.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_micros(500));
+                longest = longest.max(window.frame().total());
+            }
+            if there(&mut window) {
+                report.add(&format!("{name} · {what}"), [ms(began)]);
+                report.add(&format!("{name} · {what}, longest frame"), [longest]);
+            } else {
+                eprintln!(
+                    "{name}: no {what} came, {}",
+                    window.app().status_info().message
+                );
+            }
+            card = window.quit();
+        }
+    }
+    card
+}
+
+/// A letter that makes an error in a script of a [`game`], and its removal: from the key until the
+/// errors are right again. With `threads` one script of the game has a function for a thread, which
+/// has the server look through all scripts for each letter.
+fn letter(
+    report: &mut Report,
+    mut card: Option<Card>,
+    name: &str,
+    scripts: usize,
+    threads: bool,
+) -> Option<Card> {
+    let name = format!("letter/{name}");
+    if !report.wants(&name) || !server_beside() {
+        return card;
+    }
+    let root = if threads {
+        let root = game(&format!("game_{scripts}_threads"), scripts);
+        let text = "namespace Speed;\n\nthread func count(to: int): int {\n    return to + 1;\n}\n";
+        fs::write(root.join("scripts/counting.hor"), text).expect("a script");
+        root
+    } else {
+        game(&format!("game_{scripts}"), scripts)
+    };
+    let n = scripts / 2;
+    let file = root.join(format!("scripts/area_{:02}/thing_{n}.hor", n / 50));
+    let _ = fs::remove_dir_all(HexApp::measure_data_dir().expect("a folder of its own"));
+    let mut window = Window::new(options(Some(&root)), card.take());
+    window.frames(5);
+    window.open(&file, MEET + 1);
+    type Code = horizon::ui::editor::CodeEditor;
+    let until = |window: &mut Window, done: &dyn Fn(&mut Code) -> bool| {
+        let began = Instant::now();
+        let mut longest = 0.0_f64;
+        while !window.app().measure_editor(done).expect("the script") {
+            assert!(
+                began.elapsed() < Duration::from_secs(60),
+                "the server says nothing"
+            );
+            std::thread::sleep(Duration::from_micros(500));
+            longest = longest.max(window.frame().total());
+        }
+        (ms(began), longest)
+    };
+    until(&mut window, &|code| {
+        !code.services().semantic_tokens().is_empty()
+    });
+    // Behind the `by` of `let a = by * 0;`, which is no name with a letter more.
+    let go = |code: &mut Code| {
+        let at = horizon::text::TextPosition::new(MEET + 3, "        let a = by".len());
+        code.document_mut().move_to(at, false);
+    };
+    window.app().measure_editor(go).expect("the script");
+    window.frames(60);
+    for _ in 0..5 {
+        for wrong in [true, false] {
+            let first = if wrong {
+                window.press(Key::Unknown, Some("x"))
+            } else {
+                window.press(Key::Backspace, None)
+            };
+            let (time, longest) = until(&mut window, &|code| {
+                code.services().diagnostics().is_empty() != wrong
+            });
+            let row = if wrong { "a new error" } else { "put right" };
+            report.add(&format!("{name} · {row}"), [time]);
+            report.add(
+                &format!("{name} · longest frame"),
+                [longest.max(first.total())],
+            );
+            window.frames(60);
+        }
     }
     window.quit()
 }
@@ -903,6 +1107,10 @@ fn main() {
         card = finding(&mut report, card, "big", &big_folder());
     }
     card = suggestions(&mut report, card);
+    card = first_script(&mut report, card, "small", 20);
+    card = first_script(&mut report, card, "big", 500);
+    card = letter(&mut report, card, "game", 3000, false);
+    card = letter(&mut report, card, "threads", 3000, true);
     card = staying(&mut report, card, "short", &short_file());
     card = staying(&mut report, card, "long", &long_file());
     drop(card);

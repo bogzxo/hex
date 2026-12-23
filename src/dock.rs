@@ -550,9 +550,9 @@ impl DockAction {
             // dock's state instead (`HexApp::poll_background_modules`).
             Self::ToolPanelVisibility { .. } => None,
             Self::SidebarPageChanged { side } => {
-                side.to_sidebar_view().map(AppAction::ShowSidebarView)
+                side.to_sidebar_view().map(AppAction::RevealSidebarView)
             }
-            Self::BottomTabChanged { tab } => Some(AppAction::ShowBottomTab(*tab)),
+            Self::BottomTabChanged { tab } => Some(AppAction::RevealBottomTab(*tab)),
             Self::AuxiliaryReattached {
                 path: Some(path), ..
             } => Some(AppAction::OpenFile(path.clone())),

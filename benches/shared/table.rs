@@ -35,7 +35,7 @@ enum Kind {
 use Kind::{Frame, Wait};
 
 /// What the table says, and the row of the report it comes from.
-const ROWS: [(&str, &str, Kind); 21] = [
+const ROWS: &[(&str, &str, Kind)] = &[
     ("Start, process to first frame", "program/start", Wait),
     ("Open 120,000 files, tree there", "folder/big · tree", Wait),
     (
@@ -73,6 +73,51 @@ const ROWS: [(&str, &str, Kind); 21] = [
         "Suggestions after a dot, 3,200 lines",
         "suggest/hidl · dot to list",
         Wait,
+    ),
+    (
+        "First script of a game of 500, its colours",
+        "first/big · colours",
+        Wait,
+    ),
+    (
+        "First script of a game of 500, suggestions",
+        "first/big · suggestions",
+        Wait,
+    ),
+    (
+        "First script of a game of 500, Go to Definition",
+        "first/big · definition",
+        Wait,
+    ),
+    (
+        "Letter in a game of 3,000 scripts, error put right",
+        "letter/game · put right",
+        Wait,
+    ),
+    (
+        "Letter in a game of 3,000 scripts, new error (rests 300)",
+        "letter/game · a new error",
+        Wait,
+    ),
+    (
+        "Letter in a game of 3,000 scripts, longest frame",
+        "letter/game · longest frame",
+        Frame,
+    ),
+    (
+        "The same with a thread function, error put right",
+        "letter/threads · put right",
+        Wait,
+    ),
+    (
+        "The same with a thread function, new error (rests 300)",
+        "letter/threads · a new error",
+        Wait,
+    ),
+    (
+        "The same with a thread function, longest frame",
+        "letter/threads · longest frame",
+        Frame,
     ),
     (
         "Go to File in 120,000, key to rows",

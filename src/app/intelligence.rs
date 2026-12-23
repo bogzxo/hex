@@ -243,7 +243,6 @@ struct Due {
 struct SignatureRequest {
     id: RequestId,
     tab: TabId,
-    version: u64,
     line: usize,
     at: u64,
 }
@@ -825,6 +824,7 @@ impl super::HexApp {
 
     // -- signature help ----------------------------------------------------------------------
 
+    /// Asks what the call around the caret takes.
     fn intelligence_fire_signature(&mut self, snap: &Snap, now: u64) {
         if !self.intelligence_server_ready(&snap.path) {
             return;
@@ -840,7 +840,6 @@ impl super::HexApp {
             self.intelligence_state.signature_pending = Some(SignatureRequest {
                 id,
                 tab: snap.tab,
-                version: snap.version,
                 line: snap.caret.line,
                 at: now,
             });
@@ -1359,16 +1358,30 @@ impl super::HexApp {
                     // What was taken from the list has asked for its own just now.
                     let st = &mut self.intelligence_state;
                     st.completion_due.take_if(|due| due.version != snap.version);
-                    st.signature_due.take_if(|due| due.version != snap.version);
                 }
             }
         }
-
-        if let Some(due) = self.intelligence_state.signature_due
-            && due.version == snap.version
-            && now >= due.at
+        // The parameters follow the caret from one to the next, and go when it leaves the call, also
+        // over a bracket that was there already.
+        if let Some(last) = last
+            && (self.intelligence_state.signature_shown.is_some()
+                || self.intelligence_state.signature_pending.is_some())
+            && self.intelligence_state.signature_due.is_none()
+            && last.tab == snap.tab
+            && last.caret != snap.caret
+            && (last.version == snap.version
+                || typed_char(&snap.line, last.caret, snap.caret).is_none())
         {
-            self.intelligence_state.signature_due = None;
+            self.intelligence_state.signature_due = Some(Due {
+                at: now,
+                version: snap.version,
+                ch: ',',
+            });
+        }
+
+        // Also when more was typed since: it is about the call the caret is in now.
+        let due = &mut self.intelligence_state.signature_due;
+        if due.take_if(|due| now >= due.at).is_some() {
             self.intelligence_fire_signature(snap, now);
         }
         if let Some(due) = self.intelligence_state.completion_due
@@ -1644,13 +1657,14 @@ impl super::HexApp {
         if !current {
             return;
         }
-        let (version, line) = (request.version, request.line);
+        let line = request.line;
         let applied = self
             .with_mounted_editor(|ed| {
-                // The caret is where it was asked, in the text it was asked about
-                if ed.document().version() != version || ed.caret_position().line != line {
+                if ed.caret_position().line != line {
                     return false;
                 }
+                // More was typed meanwhile, mostly in the same parameter. Where that isn't so the next
+                // answer is on its way.
                 let open = shown.is_some();
                 ed.services_mut().set_signature_help(shown);
                 open
@@ -2319,9 +2333,8 @@ impl super::HexApp {
                 .tools
                 .lsp
                 .server_offers(&snap.path, "semanticTokensProvider");
-        if (!ready || self.intelligence_state.extras.semantic_on != Some(snap.version))
-            && self.intelligence_state.extras.semantic_on.take().is_some()
-        {
+        // Those of the text before stay with their words until there are new ones.
+        if !ready && self.intelligence_state.extras.semantic_on.take().is_some() {
             self.with_mounted_editor(|ed| ed.services_mut().set_semantic_tokens(Vec::new()));
         }
 

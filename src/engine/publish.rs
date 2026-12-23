@@ -1032,15 +1032,15 @@ mod tests {
             ),
             (
                 "prefabs/player.prefab.hor",
-                "prefab\nentity Player {\n    Sprite2D sprite { asset_path: assets.sprites.player_idle }\n    entity Drop : prefabs.coin { at: (4, 4) }\n}\n",
+                "prefab 2d\nentity Player {\n    Sprite2D sprite { asset: assets.sprites.player_idle },\n    entity Drop : prefabs.coin { at: (4, 4) },\n}\n",
             ),
             (
                 "prefabs/coin.prefab.hor",
-                "prefab\nentity Coin { Sprite2D sprite { asset_path: \"assets/sprites/coin.png\" } }\n",
+                "prefab 2d\nentity Coin { Sprite2D sprite { asset: \"assets/sprites/coin.png\" } }\n",
             ),
             (
                 "prefabs/unused.prefab.hor",
-                "prefab\nentity Unused { Sprite2D sprite { asset_path: \"assets/sprites/unused_junk.png\" } }\n",
+                "prefab 2d\nentity Unused { Sprite2D sprite { asset: \"assets/sprites/unused_junk.png\" } }\n",
             ),
             ("assets/sprites/player_idle.png", "player"),
             ("assets/sprites/coin.png", "coin"),
@@ -1251,7 +1251,7 @@ mod tests {
         let root = project();
         for (path, text) in [
             ("scenes/Main.scene.hor", "scene 3d\nentity \"My Hero\" : \"prefabs/New Prefab.prefab.hor\" { at: (0, 1, 0) }\n"),
-            ("prefabs/New Prefab.prefab.hor", "prefab 3d\nentity Player {\n  at: (0, 0, 0)\n  Feet feet { reach: 1.5 }\n}\n"),
+            ("prefabs/New Prefab.prefab.hor", "prefab 3d\nentity Player {\n  at: (0, 0, 0),\n  Feet feet { reach: 1.5 },\n}\n"),
             (
                 "scripts/Feet.hor",
                 "namespace Dash;\n\nbehaviour Feet(reach: f32 = 2.0) {\n  var stands: bool = false;\n\n  on fixed_tick(dt) {\n    let below = physics3d.raycast(vec3(0.0, 1.0, 0.0), vec3(0.0, -1.0, 0.0), this.reach);\n    this.stands = below != null;\n  }\n}\n",

@@ -539,7 +539,7 @@ impl HexApp {
     /// Shows a file in the explorer, its folders opened up to it.
     fn shell_reveal_in_explorer(&mut self, path: &Path) {
         self.queue
-            .push(AppAction::ShowSidebarView(SidebarView::Explorer));
+            .push(AppAction::RevealSidebarView(SidebarView::Explorer));
         if !self.workspace_reveal_path(path) {
             self.set_status("That file is not in the workspace.", true);
         }

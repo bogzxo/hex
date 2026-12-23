@@ -1,0 +1,498 @@
+//! Who calls a function, and what it calls: a tree in a room under the caret. Every row is a line of
+//! code with a call in it. A row opens to the calls of its own function, asked for only then, so a deep
+//! tree costs no more than what is looked at.
+
+use std::path::{Path, PathBuf};
+
+use horizon::ui::editor::{CodeEditor, CodeLensItem, RangeHighlight};
+use horizon_input::{InputState, Key, MouseButton};
+use horizon_text::TextPosition;
+use horizon_tooling::lsp_encoding::column_to_byte;
+use horizon_tooling::{Answer, Call, HierarchyItem, Place, PositionEncodingKind, RequestId};
+
+use super::{HexApp, LINE_HEIGHT, LINES, PADDING, Reference};
+use crate::bridge::AppAction;
+use crate::tools::LspCompleted;
+
+const CLOSED: &str = "\u{25b8} ";
+const OPEN: &str = "\u{25be} ";
+/// As wide as the marks above, for a row that does not open.
+const LEAF: &str = "  ";
+const INDENT: &str = "    ";
+
+/// What was asked and has not been answered yet.
+#[derive(Debug, Default)]
+pub(super) struct CallsAsked {
+    /// The function at the caret, asked from this file.
+    function: Option<(RequestId, PathBuf, bool)>,
+    calls: Option<Asked>,
+}
+
+#[derive(Debug)]
+struct Asked {
+    id: RequestId,
+    /// The file in front when it was asked, whose server answers.
+    from: PathBuf,
+    of: HierarchyItem,
+    incoming: bool,
+    /// The row that opens, or `None` for a new tree.
+    row: Option<usize>,
+}
+
+/// The tree a room shows.
+#[derive(Debug)]
+pub(super) struct CallTree {
+    from: PathBuf,
+    root: HierarchyItem,
+    /// Who calls the function, not what it calls.
+    incoming: bool,
+    rows: Vec<Row>,
+    /// The row the caret was in, which Left and Right are about.
+    at: usize,
+    /// A room shows it already, whose place in the list is kept.
+    drawn: bool,
+}
+
+#[derive(Debug, Clone)]
+struct Row {
+    depth: usize,
+    /// The function at the other end, on the first row of its calls only.
+    function: Option<HierarchyItem>,
+    state: State,
+    place: Reference,
+    /// The line of code, without its indentation.
+    code: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum State {
+    Closed,
+    Open,
+    Leaf,
+}
+
+/// A function as a row says it, with what it is in.
+fn title(of: &HierarchyItem) -> String {
+    if of.detail.is_empty() || of.detail.contains(['/', '\\', ' ']) {
+        of.name.clone()
+    } else {
+        // `Door.open`, and `Door on ready` for what the engine calls.
+        let between = if of.name.starts_with("on ") { ' ' } else { '.' };
+        format!("{}{between}{}", of.detail, of.name)
+    }
+}
+
+impl Row {
+    fn opens(&self) -> &'static str {
+        match self.state {
+            State::Closed => CLOSED,
+            State::Open => OPEN,
+            State::Leaf => LEAF,
+        }
+    }
+
+    /// How much of the row's text opens it when it is clicked.
+    fn handle(&self) -> usize {
+        self.depth * INDENT.len() + self.opens().len()
+    }
+}
+
+/// The rows of `calls`, `depth` deep. `read` gives a file's text.
+fn rows_of(
+    calls: Vec<Call>,
+    incoming: bool,
+    depth: usize,
+    encoding: PositionEncodingKind,
+    mut read: impl FnMut(&Path) -> String,
+) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut last: Option<(PathBuf, String)> = None;
+    for call in calls {
+        // Where it is called from is what is looked for, and of what it calls where that is written.
+        let mut places: Vec<Place> = if incoming && !call.sites.is_empty() {
+            call.sites
+        } else {
+            vec![call.other.declared.clone()]
+        };
+        // Two calls in one line are one row.
+        places.dedup_by_key(|at| (at.path.clone(), at.range.start.line));
+        for (index, at) in places.into_iter().enumerate() {
+            let path = PathBuf::from(&at.path);
+            if last.as_ref().is_none_or(|(known, _)| *known != path) {
+                last = Some((path.clone(), read(&path)));
+            }
+            let text = last.as_ref().map_or("", |(_, text)| text);
+            let line = at.range.start.line as usize;
+            let code = text.lines().nth(line).unwrap_or_default();
+            let byte = |column: u32| column_to_byte(code, column, encoding);
+            let start = byte(at.range.start.character);
+            let end = if at.range.end.line == at.range.start.line {
+                byte(at.range.end.character).max(start)
+            } else {
+                start
+            };
+            rows.push(Row {
+                depth,
+                function: (index == 0).then(|| call.other.clone()),
+                state: if index == 0 {
+                    State::Closed
+                } else {
+                    State::Leaf
+                },
+                place: Reference {
+                    path,
+                    line,
+                    columns: start..end,
+                },
+                code: code.trim().to_owned(),
+            });
+        }
+    }
+    rows
+}
+
+/// The text of the room, the bytes of each row that name a function, and the row's line numbers.
+fn tree_text(rows: &[Row]) -> (String, Vec<(usize, usize, usize)>, Vec<u32>) {
+    let mut text = String::new();
+    let mut names = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        if index > 0 {
+            text.push('\n');
+        }
+        let start = text.len();
+        text.push_str(&INDENT.repeat(row.depth));
+        text.push_str(row.opens());
+        if let Some(function) = &row.function {
+            let name = title(function);
+            names.push((index, text.len() - start, name.len()));
+            text.push_str(&name);
+            if let Some(file) = row.place.path.file_name() {
+                // A call from outside of all functions already has the file as its name.
+                if file.to_string_lossy() != name {
+                    text.push_str("  \u{b7}  ");
+                    text.push_str(&file.to_string_lossy());
+                }
+            }
+            text.push_str("  \u{b7}  ");
+        }
+        text.push_str(&row.code);
+    }
+    let numbers = rows.iter().map(|row| row.place.line as u32 + 1).collect();
+    (text, names, numbers)
+}
+
+impl CallTree {
+    /// Takes the rows below `row` away.
+    fn close(&mut self, row: usize) {
+        let depth = self.rows[row].depth;
+        // Its other calls, on the rows right behind it, stay.
+        let first = row + 1 + self.more_calls(row);
+        let count = self.rows[first..]
+            .iter()
+            .take_while(|below| below.depth > depth)
+            .count();
+        self.rows.drain(first..first + count);
+        self.rows[row].state = State::Closed;
+    }
+
+    fn open(&mut self, row: usize, below: Vec<Row>) {
+        self.rows[row].state = if below.is_empty() {
+            State::Leaf
+        } else {
+            State::Open
+        };
+        let first = row + 1 + self.more_calls(row);
+        self.rows.splice(first..first, below);
+    }
+
+    fn more_calls(&self, row: usize) -> usize {
+        self.rows[row + 1..]
+            .iter()
+            .take_while(|more| more.function.is_none())
+            .count()
+    }
+
+    /// The row with the name of the function `row` belongs to.
+    fn named(&self, row: usize) -> usize {
+        (0..=row)
+            .rev()
+            .find(|&row| self.rows[row].function.is_some())
+            .unwrap_or(0)
+    }
+
+    fn parent(&self, row: usize) -> Option<usize> {
+        let depth = self.rows[row].depth;
+        (0..row)
+            .rev()
+            .find(|&above| self.rows[above].depth < depth && self.rows[above].function.is_some())
+    }
+}
+
+impl HexApp {
+    /// Asks for the callers of the function at the caret, or for what it calls.
+    pub(super) fn rooms_ask_calls(&mut self, incoming: bool) {
+        let Some(mark) = self.tools_request_origin(None) else {
+            return;
+        };
+        let at = mark.lsp;
+        match self
+            .tools
+            .lsp
+            .prepare_calls(&mark.path, at.line, at.character)
+        {
+            Some(id) => self.rooms_state.asked.function = Some((id, mark.path, incoming)),
+            None => self.tools_notify_no_server(&mark.path, "calls"),
+        }
+    }
+
+    fn rooms_ask_calls_of(
+        &mut self,
+        from: PathBuf,
+        of: HierarchyItem,
+        incoming: bool,
+        row: Option<usize>,
+    ) {
+        if let Some(id) = self.tools.lsp.calls(&from, &of, incoming) {
+            self.rooms_state.asked.calls = Some(Asked {
+                id,
+                from,
+                of,
+                incoming,
+                row,
+            });
+        }
+    }
+
+    /// Takes the answers this module asked for. `false` for all others.
+    pub(in crate::app) fn rooms_take_calls(&mut self, done: &LspCompleted) -> bool {
+        let asked = &mut self.rooms_state.asked;
+        if asked
+            .function
+            .as_ref()
+            .is_some_and(|(id, ..)| *id == done.id)
+        {
+            let Some((_, from, incoming)) = asked.function.take() else {
+                return true;
+            };
+            match &done.answer {
+                Answer::Hierarchy(items) => match items.first() {
+                    Some(item) => self.rooms_ask_calls_of(from, item.clone(), incoming, None),
+                    None => self.set_status("There is no function here.", false),
+                },
+                Answer::Failed(error) => self.set_status(format!("LSP error: {error}"), true),
+                _ => {}
+            }
+            return true;
+        }
+        if asked.calls.as_ref().is_none_or(|asked| asked.id != done.id) {
+            return false;
+        }
+        let Some(asked) = asked.calls.take() else {
+            return true;
+        };
+        match &done.answer {
+            Answer::Calls(calls) => self.rooms_show_calls(asked, calls.clone()),
+            Answer::Failed(error) => self.set_status(format!("LSP error: {error}"), true),
+            _ => {}
+        }
+        true
+    }
+
+    fn rooms_show_calls(&mut self, asked: Asked, calls: Vec<Call>) {
+        // The answer to a question from a file that is no longer in front has nowhere to go.
+        if self.editor.active_path() != Some(asked.from.as_path()) {
+            return;
+        }
+        let encoding = self.tools.lsp.position_encoding_of(&asked.from);
+        let depth = match (asked.row, &self.rooms_state.open) {
+            (Some(row), Some(open)) => {
+                match open.calls.as_ref().and_then(|tree| tree.rows.get(row)) {
+                    Some(row) => row.depth + 1,
+                    None => return,
+                }
+            }
+            (Some(_), None) => return,
+            (None, _) => 0,
+        };
+        let count = calls.len();
+        let rows = rows_of(calls, asked.incoming, depth, encoding, |path| {
+            self.rooms_text_of(path)
+        });
+        let name = title(&asked.of);
+        let said = match (count, asked.incoming) {
+            (0, true) if asked.of.name.starts_with("on ") => {
+                format!("The game itself calls {name}.")
+            }
+            (0, true) => format!("Nothing calls {name}."),
+            (0, false) => format!("{name} calls no function of this project."),
+            (1, true) => format!("1 caller of {name}"),
+            (_, true) => format!("{count} callers of {name}"),
+            (1, false) => format!("{name} calls 1 function"),
+            (_, false) => format!("{name} calls {count} functions"),
+        };
+        let tree = match asked.row {
+            Some(row) => {
+                let open = self.rooms_state.open.as_mut();
+                let Some(mut tree) = open.and_then(|open| open.calls.take()) else {
+                    return;
+                };
+                tree.open(row, rows);
+                tree
+            }
+            None if rows.is_empty() => {
+                self.set_status(said, false);
+                return;
+            }
+            None => CallTree {
+                from: asked.from,
+                root: asked.of,
+                incoming: asked.incoming,
+                rows,
+                at: 0,
+                drawn: false,
+            },
+        };
+        self.rooms_draw_calls(tree);
+        if count == 0 {
+            self.set_status(said, false);
+        } else {
+            self.set_status(
+                format!(
+                    "{said} \u{b7} Right opens a row \u{b7} Enter goes there \u{b7} Escape closes"
+                ),
+                false,
+            );
+        }
+    }
+
+    /// Puts the tree into a room, in the place of the one there was.
+    fn rooms_draw_calls(&mut self, mut tree: CallTree) {
+        let (text, names, numbers) = tree_text(&tree.rows);
+        let scrolled = self
+            .with_mounted_editor(|code| {
+                code.room_content_mut::<CodeEditor>()
+                    .map(|room| room.scroll_pixels())
+            })
+            .flatten()
+            .filter(|_| tree.drawn);
+        let mut room = self.rooms_text(&text);
+        room.set_file_path(&tree.from.to_string_lossy());
+        room.set_word_wrap(false);
+        room.sticky_scroll = false;
+        room.line_numbers = true;
+        room.set_diff_line_numbers(Some((Vec::new(), numbers)));
+        let color = self.theme.colors().accent.with_alpha(0.28);
+        let names = names
+            .into_iter()
+            .map(|(line, column, length)| RangeHighlight {
+                line,
+                column,
+                length,
+                color,
+            });
+        room.set_range_highlights(names.collect());
+        let name = title(&tree.root);
+        room.set_lenses(vec![CodeLensItem {
+            line: 0,
+            title: if tree.incoming {
+                format!("What calls {name}")
+            } else {
+                format!("What {name} calls")
+            },
+            above: true,
+            command: String::new(),
+        }]);
+        if let Some(scrolled) = scrolled {
+            room.set_scroll_pixels(scrolled);
+        }
+        room.document_mut()
+            .move_to(TextPosition::new(tree.at, 0), false);
+        room.reveal_caret();
+        let rows = (tree.rows.len() + 1).min(LINES);
+        if self.rooms_open(rows as f32 * LINE_HEIGHT + PADDING, room, None)
+            && let Some(open) = &mut self.rooms_state.open
+        {
+            tree.drawn = true;
+            open.calls = Some(tree);
+        }
+    }
+
+    /// Opens and closes rows and goes to the one that was chosen. Once a frame, after the UI has had
+    /// the input.
+    pub(in crate::app) fn rooms_walk_calls(&mut self, input: &InputState) {
+        let shown = |open: &super::OpenRoom| open.calls.is_some();
+        if !self.rooms_state.open.as_ref().is_some_and(shown) {
+            return;
+        }
+        let right = input.pressed(Key::Right);
+        let left = input.pressed(Key::Left);
+        let entered = input.pressed(Key::Enter) || input.pressed(Key::KeypadEnter);
+        let clicked = input.button(MouseButton::Left).released;
+        let caret = self
+            .with_mounted_editor(|code| {
+                let inside = code.room_has_focus() && (!clicked || code.room_contains(input.mouse));
+                code.room_content_mut::<CodeEditor>()
+                    .filter(|room| inside && !(clicked && room.document().has_selection()))
+                    .map(|room| room.caret_position())
+            })
+            .flatten();
+        let open = self.rooms_state.open.as_mut();
+        let (Some(caret), Some(tree)) = (caret, open.and_then(|open| open.calls.as_mut())) else {
+            return;
+        };
+        // Left and Right moved the caret too, which at the end of a row takes it to another.
+        let line = if left || right { tree.at } else { caret.line };
+        let row = line.min(tree.rows.len() - 1);
+        tree.at = row;
+        let named = tree.named(row);
+        let toggled = clicked && caret.column < tree.rows[row].handle();
+        let state = tree.rows[named].state;
+        if state == State::Closed && (right || toggled) {
+            let of = tree.rows[named].function.clone();
+            let (from, incoming) = (tree.from.clone(), tree.incoming);
+            if let Some(of) = of {
+                self.rooms_ask_calls_of(from, of, incoming, Some(named));
+            }
+        } else if state == State::Open && (left || toggled) {
+            tree.close(named);
+            tree.at = named;
+            // The row that an answer still to come is about may be another now.
+            self.rooms_state.asked.calls = None;
+            self.rooms_redraw_calls();
+            return;
+        } else if left {
+            tree.at = tree.parent(row).unwrap_or(row);
+        } else if (entered || clicked) && !toggled {
+            let place = tree.rows[row].place.clone();
+            self.rooms_close();
+            self.queue.push(AppAction::OpenFileAt {
+                path: place.path,
+                line: place.line,
+                column: place.columns.start,
+            });
+            return;
+        }
+        if left || right {
+            let at = TextPosition::new(self.rooms_calls_row(), 0);
+            self.with_mounted_editor(|code| {
+                if let Some(room) = code.room_content_mut::<CodeEditor>() {
+                    room.document_mut().move_to(at, false);
+                    room.reveal_caret();
+                }
+            });
+        }
+    }
+
+    fn rooms_calls_row(&self) -> usize {
+        let open = self.rooms_state.open.as_ref();
+        open.and_then(|open| open.calls.as_ref())
+            .map_or(0, |tree| tree.at)
+    }
+
+    fn rooms_redraw_calls(&mut self) {
+        let open = self.rooms_state.open.as_mut();
+        if let Some(tree) = open.and_then(|open| open.calls.take()) {
+            self.rooms_draw_calls(tree);
+        }
+    }
+}

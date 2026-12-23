@@ -34,7 +34,7 @@ fn declares(word: &str) -> Option<(SymbolKind, Ground)> {
         "let" | "var" => (SymbolKind::Variable, Ground::Inside),
         "const" => (SymbolKind::Constant, Ground::Inside),
         "class" | "behaviour" => (SymbolKind::Class, Ground::Members),
-        "component" | "shape" | "panel" => (SymbolKind::Struct, Ground::Members),
+        "component" | "struct" | "panel" => (SymbolKind::Struct, Ground::Members),
         "interface" => (SymbolKind::Interface, Ground::Members),
         "extend" => (SymbolKind::Module, Ground::Members),
         "enum" | "union" => (SymbolKind::Enum, Ground::Cases),
@@ -369,17 +369,17 @@ let last = main();
 
     #[test]
     fn a_prefab_lists_its_entities_and_their_parts() {
-        let source = r#"prefab
+        let source = r#"prefab 2d
 entity Player : prefabs.base {
-  at: (0, 0)
+  at: (0, 0),
   Sprite2D sprite {
-    asset_path: "a.png"
-  }
+    asset_path: "a.png",
+  },
   entity Muzzle {
-    at: (14, 10)
-  }
+    at: (14, 10),
+  },
   Collider2D feet {
-  }
+  },
 }
 "#;
         assert_eq!(
