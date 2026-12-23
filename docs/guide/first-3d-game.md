@@ -73,6 +73,7 @@ A scene without a light is black in the game. The button **Scene light** above t
 - `DirectionalLight3D` is the sun. Where it stands doesn't matter, only how it is turned.
 - `OmniLight3D` is a lamp that shines to all sides, `SpotLight3D` a cone.
 - `WorldEnvironment3D` is the sky and the look of the whole picture: exposure, fog and wind.
+- `LightProbeVolume3D` is a box in which walls and floors light each other. The yard has one. Make it a little larger than your room.
 
 There is one sun and one environment for a scene, and as many lamps as you like.
 

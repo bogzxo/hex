@@ -59,6 +59,15 @@ entity Sky {
     WorldEnvironment3D environment {},
 }
 
+// Gives the yard the light that its walls and its ground throw back.
+entity Light {
+    at: (0, 1.5, 0),
+    LightProbeVolume3D probes {
+        size: (25, 5, 25),
+        spacing: 2,
+    },
+}
+
 entity Yard {
     entity Ground {
         at: (0, -0.1, 0),

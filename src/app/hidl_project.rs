@@ -23,8 +23,12 @@ use crate::hidl_project::{
     parse_project_hor, scaffold_project, serialize_project_hor,
 };
 
-pub(crate) const GUIDE: &str = include_str!("../../docs/guide/first-3d-game.md");
-const GUIDE_COMMAND: &str = "help.first_3d_game";
+pub(crate) const GUIDE_3D: &str = include_str!("../../docs/guide/first-3d-game.md");
+/// The guides of the Help menu: the command, the name of the page and its text.
+const GUIDES: [(&str, &str, &str); 2] = [
+    ("help.guide", "Finding Your Way Around Hex", include_str!("../../docs/guide/hex.md")),
+    ("help.first_3d_game", "Your First 3D Game", GUIDE_3D),
+];
 
 /// Per-instance host state for HIDL project wizard & visual `project.hor` editor.
 #[derive(Default)]
@@ -53,11 +57,18 @@ impl HexApp {
                 action: AppAction::RunCommand("hidl.project_settings".to_owned()),
             },
             CommandDescriptor {
-                id: GUIDE_COMMAND,
+                id: "help.guide",
+                label: "Help: Finding Your Way Around Hex",
+                category: "Help",
+                shortcut: "",
+                action: AppAction::RunCommand("help.guide".to_owned()),
+            },
+            CommandDescriptor {
+                id: "help.first_3d_game",
                 label: "Help: Your First 3D Game",
                 category: "Help",
                 shortcut: "",
-                action: AppAction::RunCommand(GUIDE_COMMAND.to_owned()),
+                action: AppAction::RunCommand("help.first_3d_game".to_owned()),
             },
         ]
     }
@@ -66,21 +77,23 @@ impl HexApp {
         match id {
             "hidl.new_project" => self.hidl_project_open_wizard(),
             "hidl.project_settings" => self.hidl_project_open_config(),
-            GUIDE_COMMAND => self.hidl_project_open_guide(),
-            _ => return false,
+            _ => match GUIDES.iter().find(|(command, ..)| *command == id) {
+                Some((_, title, text)) => self.hidl_project_open_guide(title, text),
+                None => return false,
+            },
         }
         true
     }
 
-    /// The guide is a file beside the settings, written again when Hex has a newer one, and opens as a page.
-    fn hidl_project_open_guide(&mut self) {
+    /// A guide is a file beside the settings, written again when Hex has a newer one, and opens as a page.
+    fn hidl_project_open_guide(&mut self, title: &str, guide: &str) {
         let settings = self.session_state.controller.paths().map(|paths| paths.settings_file.clone());
         let folder = settings.as_deref().and_then(Path::parent).map_or_else(std::env::temp_dir, Path::to_path_buf);
-        let file = folder.join("guides").join("Your First 3D Game.md");
-        let written = if fs::read_to_string(&file).is_ok_and(|text| text == GUIDE) {
+        let file = folder.join("guides").join(format!("{title}.md"));
+        let written = if fs::read_to_string(&file).is_ok_and(|text| text == guide) {
             Ok(())
         } else {
-            fs::create_dir_all(folder.join("guides")).and_then(|()| fs::write(&file, GUIDE))
+            fs::create_dir_all(folder.join("guides")).and_then(|()| fs::write(&file, guide))
         };
         match written {
             Ok(()) => self.open_file_at(file, None, None),
@@ -263,7 +276,7 @@ mod tests {
     use horizon_input::{InputEvent, Key, Modifiers};
 
     #[test]
-    fn the_guide_opens_as_it_is_in_this_hex() {
+    fn the_guides_open_as_they_are_in_this_hex() {
         let folder = std::env::temp_dir().join(format!("hex-guide-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         let mut hex = HexApp::new(LaunchOptions::default());
@@ -271,14 +284,15 @@ mod tests {
         let mut window = Window(horizon::GameEngine::new(Default::default()));
         window.0.set_scene(hex);
         window.frame();
-        for old in [None, Some("the guide of an older Hex")] {
-            let file = folder.join("guides/Your First 3D Game.md");
+        let twice = [None, Some("the guide of an older Hex")];
+        for (old, (command, title, text)) in twice.into_iter().flat_map(|old| GUIDES.map(|guide| (old, guide))) {
+            let file = folder.join(format!("guides/{title}.md"));
             if let Some(old) = old {
                 fs::write(&file, old).expect("written");
             }
-            app(&mut window).dispatch(AppAction::RunCommand(GUIDE_COMMAND.to_owned()));
+            app(&mut window).dispatch(AppAction::RunCommand(command.to_owned()));
             window.frame();
-            assert_eq!(fs::read_to_string(&file).expect("the guide"), GUIDE);
+            assert_eq!(fs::read_to_string(&file).expect("the guide"), text);
             assert_eq!(app(&mut window).editor.active_path().and_then(Path::file_name), file.file_name());
         }
         app(&mut window).session_shutdown();

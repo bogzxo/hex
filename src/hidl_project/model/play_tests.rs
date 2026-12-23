@@ -119,7 +119,7 @@ fn the_last_coin_opens_the_gate_of_the_3d_game() {
 /// What the guide says to type works in the project it says to make.
 #[test]
 fn the_script_of_the_guide_is_right() {
-    let guide = crate::app::hidl_project::GUIDE.replace("\r\n", "\n");
+    let guide = crate::app::hidl_project::GUIDE_3D.replace("\r\n", "\n");
     let scripts: Vec<_> = guide.split("```hidl\n").skip(1).filter_map(|part| part.split("```").next()).collect();
     assert_eq!(scripts.len(), 1);
     let made = Made::new("guide");
