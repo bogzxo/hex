@@ -764,10 +764,13 @@ fn hex_closes_when_a_busy_disk_has_the_last_text_and_the_last_scene() {
     let id = hex.engine_mount();
     let hold = hex.editor.hold_saves();
     let (busy, is_busy) = std::sync::mpsc::channel();
+    let (closing, is_closing) = std::sync::mpsc::channel();
     let disk = std::thread::spawn(move || {
         let _held = hold.lock().expect("the disk");
         busy.send(()).expect("somebody waits");
-        std::thread::sleep(Duration::from_millis(600));
+        // Free only a while after Hex began to close, however long the PC takes to get there.
+        is_closing.recv().expect("Hex closes");
+        std::thread::sleep(Duration::from_millis(300));
     });
     is_busy.recv().expect("busy");
     for (letter, x) in [("a", 2), ("b", 3)] {
@@ -777,7 +780,7 @@ fn hex_closes_when_a_busy_disk_has_the_last_text_and_the_last_scene() {
         view.move_first(&scene, &format!("({x}, 0, 0)"));
         assert!(view.save_aside());
     }
-    assert!(!disk.is_finished(), "the disk was free before Hex closed");
+    closing.send(()).expect("the disk is held");
     assert!(hex.confirm_and_shutdown());
     assert_eq!(fs::read_to_string(folder.file()).expect("the file"), format!("ab{TEXT}"));
     assert_eq!(fs::read_to_string(&scene).expect("the scene"), at(3));
