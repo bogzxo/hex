@@ -135,6 +135,25 @@ fn control_tab_goes_through_the_tabs_in_the_order_of_use() {
 }
 
 #[test]
+fn the_palette_changes_between_light_and_dark() {
+    let (mut window, folder) = with_a_file("modes");
+    let mut title = |mode: &str| {
+        app(&mut window).dispatch(AppAction::ToggleCommandPalette);
+        window.frame();
+        window.types(&format!("theme mode {mode}"));
+        tap(&mut window, Key::Enter);
+        window.frame();
+        app(&mut window).theme.title().to_owned()
+    };
+    let (light, dark) = (title("light"), title("dark"));
+    assert_eq!(
+        (light.as_str(), dark.as_str()),
+        ("Solstice Day", "Solstice")
+    );
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn the_tree_shows_the_file_in_front() {
     let (mut window, folder) = with_four_files("follow");
     assert_eq!(in_the_tree(&mut window).as_deref(), Some("three.rs"));
