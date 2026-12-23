@@ -1247,6 +1247,7 @@ dependencies = [
  "thiserror 2.0.21",
  "unicode-segmentation",
  "web-time",
+ "win32job",
 ]
 
 [[package]]
@@ -4205,6 +4206,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e69bbdf01990d3e8b9f5a7c4667feda30c63be20aa2f8e66b2f4efb6c06f673"
 dependencies = [
  "winapi",
+]
+
+[[package]]
+name = "win32job"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "21b25acac91041257d64f5625690b626133e0ca9e4e17814552b5803b1a82f7c"
+dependencies = [
+ "thiserror 1.0.69",
+ "windows",
 ]
 
 [[package]]

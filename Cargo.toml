@@ -40,6 +40,8 @@ web-time = "1.1.0"
 # and `build.rs` supplies the manifest it needs.
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.18", default-features = false, features = ["common-controls-v6"] }
+# Ends what a program that Hex started has started itself, also when Hex is ended from outside.
+win32job = "2.1"
 
 [dev-dependencies]
 # The benchmark draws without a window, and asking for the graphics card is an async call.
