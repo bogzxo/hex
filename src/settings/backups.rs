@@ -58,6 +58,34 @@ pub struct BackupRestoreReport {
     pub unreadable: Vec<PathBuf>,
 }
 
+/// What is said when unsaved text can't be kept. `names` are the tabs it is about, none for all of them. The system's
+/// own words only stand where Hex has none for it.
+pub fn no_copy(names: &[String], error: &io::Error) -> String {
+    let of = match names {
+        [] => "your unsaved text".to_owned(),
+        names => format!("the unsaved text of {}", names.join(", ")),
+    };
+    let start = format!("Hex can't keep a copy of {of}");
+    match error.kind() {
+        io::ErrorKind::StorageFull => {
+            format!("{start}, the disk is full. Save your files, or free some space.")
+        }
+        io::ErrorKind::QuotaExceeded => {
+            format!(
+                "{start}, your room on the disk is used up. Save your files, or free some space."
+            )
+        }
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+            format!(
+                "{start}, it may not write to its own folder. Save your files yourself until that is changed."
+            )
+        }
+        _ => format!(
+            "{start}. Save your files yourself until that works again. The system says: {error}"
+        ),
+    }
+}
+
 /// Whether `file` was written after `backup` was.
 /// A time that can't be read says no: the file is opened with the unsaved text in it, which one undo
 /// takes back.
@@ -628,10 +656,10 @@ impl UnsavedBackups {
 
     /// What the writer has to say: the tabs whose copy could not be written, said once until it
     /// works again, and why. The next [`Self::sync_editor`] tries them again.
-    pub fn poll(&mut self) -> Option<(Vec<String>, String)> {
+    pub fn poll(&mut self) -> Option<(Vec<String>, io::Error)> {
         let home = self.home.as_ref()?;
         let mut names = Vec::new();
-        let mut why = String::new();
+        let mut why = None;
         while let Ok(outcome) = home.outcomes.try_recv() {
             let Outcome { key, name, .. } = outcome;
             self.waiting = self.waiting.saturating_sub(outcome.turns);
@@ -649,12 +677,12 @@ impl UnsavedBackups {
                     }
                     if self.failing.insert(key) {
                         names.push(name);
-                        why = err.to_string();
+                        why = Some(err);
                     }
                 }
             }
         }
-        (!names.is_empty()).then_some((names, why))
+        why.map(|why| (names, why))
     }
 
     /// Waits until everything handed over so far is on the disk. `false` if that took too long.

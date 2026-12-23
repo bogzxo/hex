@@ -78,7 +78,7 @@ pub use profiles::{
 };
 pub use backups::{
     BACKUP_AFTER, BACKUP_HEADER, BACKUP_UNTITLED, BackupEntry, BackupRestoreReport,
-    BackupRetarget, UnsavedBackups, backup_key_of, format_backup_text, parse_backup_text,
+    BackupRetarget, UnsavedBackups, backup_key_of, format_backup_text, no_copy, parse_backup_text,
 };
 pub use session::{
     AuxiliaryWindowSnapshot, DAWN_DOCK_BOTTOM_ID, DAWN_DOCK_PROPERTIES_ID, DAWN_DOCK_SIDEBAR_ID,

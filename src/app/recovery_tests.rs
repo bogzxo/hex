@@ -368,13 +368,13 @@ fn a_copy_that_can_not_be_written_is_said_and_tried_again() {
     let wait = |window: &mut Window, enough: &dyn Fn(&mut Window) -> bool| {
         let until = Instant::now() + Duration::from_secs(12);
         while !enough(window) {
-            assert!(Instant::now() < until, "too long");
+            assert!(Instant::now() < until, "too long, it says {}", said(window));
             window.frame();
             std::thread::sleep(Duration::from_millis(15));
         }
     };
     wait(&mut window, &|window| {
-        said(window).contains("Unsaved text of main.rs is not safe from a crash")
+        said(window).contains("Hex can't keep a copy of the unsaved text of main.rs")
     });
     fs::remove_file(&mine).expect("out of the way");
     wait(&mut window, &|_| copies(&folder.backups()).len() == 1);
@@ -407,7 +407,7 @@ fn a_still_window_is_woken_for_the_copy_and_then_left_alone() {
 fn until_copied(window: &mut Window, folder: &Folder, copies_wanted: usize) {
     let until = Instant::now() + Duration::from_secs(10);
     while copies(&folder.backups()).len() != copies_wanted {
-        assert!(Instant::now() < until, "too long");
+        assert!(Instant::now() < until, "too long, it says {}", said(window));
         window.frame();
         std::thread::sleep(Duration::from_millis(15));
     }
@@ -470,7 +470,7 @@ fn a_disk_that_is_full_at_the_start_is_asked_again() {
     fs::create_dir_all(folder.0.join("data")).expect("a folder");
     fs::write(folder.backups(), "").expect("in the way");
     let mut window = hex(&folder.0);
-    assert!(said(&mut window).contains("no folder for copies"));
+    assert!(said(&mut window).contains("Hex can't keep a copy of your unsaved text"));
     app(&mut window).open_file_at(folder.file(), None, None);
     window.frame();
     window.frame();
@@ -512,4 +512,23 @@ fn a_file_read_again_from_the_disk_is_not_left_selected() {
         assert_eq!(window.text().replacen('z', "", 1), on_disk, "round {round}");
         app(&mut window).with_mounted_editor(|code| code.document_mut().undo());
     }
+}
+
+/// A full disk is said in Hex's own words. Only what Hex has no words for has the system's behind it.
+#[test]
+fn a_full_disk_is_said_plainly() {
+    use std::io::{Error, ErrorKind};
+    let full = Error::new(
+        ErrorKind::StorageFull,
+        "No space left on device (os error 28)",
+    );
+    assert_eq!(
+        crate::settings::no_copy(&[], &full),
+        "Hex can't keep a copy of your unsaved text, the disk is full. Save your files, or free some space."
+    );
+    let names = ["main.rs".to_owned(), "lib.rs".to_owned()];
+    let of_two = crate::settings::no_copy(&names, &full);
+    assert!(of_two.contains("the unsaved text of main.rs, lib.rs, the disk is full"));
+    let odd = crate::settings::no_copy(&[], &Error::other("the tape broke"));
+    assert!(odd.ends_with("The system says: the tape broke"), "{odd}");
 }

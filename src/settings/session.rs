@@ -24,6 +24,7 @@ use horizon_ui::settings::{OnMalformed, SettingsStorage};
 use serde::{Deserialize, Serialize};
 use std::{
     hash::{Hash, Hasher},
+    io,
     path::{Path, PathBuf},
     rc::Rc,
     time::{Duration, Instant},
@@ -1692,7 +1693,7 @@ impl SessionController {
     }
 
     /// What the disk said about the copies: the tabs that could not be kept, and why.
-    pub fn copies_failed(&mut self, now: Instant) -> Option<(Vec<String>, String)> {
+    pub fn copies_failed(&mut self, now: Instant) -> Option<(Vec<String>, io::Error)> {
         let failed = self.backups.poll();
         if self.backups.has_failed() {
             self.copies_due.get_or_insert(now + BACKUP_AGAIN);

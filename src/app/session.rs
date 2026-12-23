@@ -226,9 +226,7 @@ impl super::HexApp {
         let follows_system = cfg!(target_os = "macos") || cfg!(target_os = "windows");
 
         if let Err(err) = controller.backups_mut().start() {
-            let what =
-                format!("Unsaved text is not safe from a crash, no folder for copies: {err}");
-            self.set_status(what, true);
+            self.set_status(crate::settings::no_copy(&[], &err), true);
         }
         // Keep mounted editor authoritative: unmount before restoring tabs & backups.
         self.unmount_active_editor();
@@ -764,11 +762,7 @@ impl super::HexApp {
         let now = Instant::now();
         self.session_watch(now);
         if let Some((names, why)) = self.session_state.controller.copies_failed(now) {
-            let what = format!(
-                "Unsaved text of {} is not safe from a crash, no copy could be written: {why}",
-                names.join(", ")
-            );
-            self.set_status(what, true);
+            self.set_status(crate::settings::no_copy(&names, &why), true);
         }
         if self.session_state.controller.is_due(now) {
             // The terminal reports changes itself; the periodic save is the safety net.
