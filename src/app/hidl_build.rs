@@ -390,7 +390,7 @@ impl super::HexApp {
                 // Stage 3: Bundle & Stamp .exe
                 let _ = tx.send(WorkerMsg::Stage(3, StageStatus::Running));
                 let args: Vec<&str> = match profile {
-                    BuildProfile::InstantBundle => vec!["build", "--bundle", &inp_s, "-o", &out_s],
+                    BuildProfile::InstantBundle => vec!["build", &inp_s, "-o", &out_s],
                     BuildProfile::ProductionAot => vec!["build", "--release", &inp_s, "-o", &out_s],
                 };
                 match run_step(&args, &tx) {
