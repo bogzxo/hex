@@ -357,7 +357,14 @@ impl super::HexApp {
         if !modal {
             self.intelligence_watch_typing(&snap, now);
             self.intelligence_sync_bulb(&snap, now);
-            self.intelligence_sync_dwell(&snap, now);
+            if self.documents_input_is_taken()
+                || self.shell_state.menus.is_open(&self.ui)
+                || self.shell_tab_menu_open()
+            {
+                self.intelligence_end_dwell(now);
+            } else {
+                self.intelligence_sync_dwell(&snap, now);
+            }
         }
         self.intelligence_sync_extras(&snap, now);
         self.intelligence_state.last = Some(Last {
@@ -1908,6 +1915,22 @@ impl super::HexApp {
         self.intelligence_state.pointer = mouse;
     }
 
+    /// Takes the hover away. The pointer has to rest again before the next one.
+    fn intelligence_end_dwell(&mut self, now: u64) {
+        if self.intelligence_state.dwell.target.is_some() {
+            self.with_mounted_editor(|ed| {
+                if ed.hover_anchor().is_some() {
+                    ed.clear_hover();
+                }
+            });
+        }
+        self.intelligence_state.dwell = Dwell {
+            at: self.intelligence_state.pointer,
+            since: now,
+            ..Dwell::default()
+        };
+    }
+
     /// Follows the pointer's word and updates its hover when the debugger or LSP answers.
     fn intelligence_sync_dwell(&mut self, snap: &Snap, now: u64) {
         let mouse = self.intelligence_state.pointer;
@@ -1936,16 +1959,7 @@ impl super::HexApp {
                 self.intelligence_render_dwell(snap);
                 return;
             }
-            self.with_mounted_editor(|ed| {
-                if ed.hover_anchor().is_some() {
-                    ed.clear_hover();
-                }
-            });
-            self.intelligence_state.dwell = Dwell {
-                at: mouse,
-                since: now,
-                ..Dwell::default()
-            };
+            self.intelligence_end_dwell(now);
             return;
         }
 
@@ -2754,6 +2768,24 @@ mod hover_walk_tests {
             self.frame();
         }
 
+        /// Waits over a word until its card is there.
+        fn rest_at(&mut self, word: Vec2) {
+            self.move_to(word);
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            self.frame();
+            // There is no server here to say what the word is.
+            self.app()
+                .intelligence_state
+                .dwell
+                .target
+                .as_mut()
+                .expect("the dwell")
+                .declaration = "fn value()".to_owned();
+            for _ in 0..4 {
+                self.move_to(word + Vec2::new(4.0, 0.0));
+            }
+        }
+
         fn card(&mut self) -> Option<Rect> {
             self.app()
                 .with_mounted_editor(|ed| ed.services().hover_card())
@@ -2806,21 +2838,7 @@ mod hover_walk_tests {
             .flatten()
             .expect("the word on screen")
             + Vec2::new(16.0, 4.0);
-        window.move_to(word);
-        std::thread::sleep(std::time::Duration::from_millis(600));
-        window.frame();
-        // There is no server here to say what the word is.
-        window
-            .app()
-            .intelligence_state
-            .dwell
-            .target
-            .as_mut()
-            .expect("the dwell")
-            .declaration = "fn value()".to_owned();
-        for _ in 0..4 {
-            window.move_to(word + Vec2::new(4.0, 0.0));
-        }
+        window.rest_at(word);
         let card = window.card().expect("the card");
         assert!(
             card.y > word.y + 40.0,
@@ -2840,6 +2858,16 @@ mod hover_walk_tests {
 
         // Away from both, it goes.
         window.move_to(Vec2::new(card.x + card.width + 200.0, word.y));
+        assert!(window.card().is_none());
+
+        // The palette covers the text, and the card would shine through beside it.
+        window.rest_at(word);
+        assert!(window.card().is_some());
+        window
+            .app()
+            .dispatch(crate::bridge::AppAction::ToggleCommandPalette);
+        window.frame();
+        window.frame();
         assert!(window.card().is_none());
         let _ = std::fs::remove_dir_all(folder);
     }

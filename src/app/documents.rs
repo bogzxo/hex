@@ -620,7 +620,7 @@ impl super::HexApp {
     /// the command palette, whether it was open when the frame began (`self.palette`, which a key
     /// that closed it this frame has already been spent on) or was opened since by the queue,
     /// or a view that owns the center.
-    fn documents_input_is_taken(&self) -> bool {
+    pub(super) fn documents_input_is_taken(&self) -> bool {
         self.palette.is_some()
             || self.nav_picker_open()
             || self.shell_command_palette_open()
