@@ -170,9 +170,10 @@ fn a_thing_hangs_on_a_bone_of_the_player() {
     let script = "scripts/PlayerController.hor";
     change(script, "    var pitch: f32", "    var ticks: int = 0;\n    var pitch: f32");
     let look = "        this.look();\n";
-    let height = "print($\"height {nodes.Hat.world_position.y - me.at.y}\");";
+    let height = "print($\"height {nodes.Hat.world_position.y - me.at.y} \");";
     let moves = format!(
-        "        this.ticks += 1;\n        if (this.ticks == 30) {height}\n        \
+        "        if (this.ticks > 0 || nodes.Hat.world_position.y - me.at.y > 1.0) this.ticks += 1;\n        \
+         if (this.ticks == 30) {height}\n        \
          if (this.ticks == 31) nodes.Hat.grip.bone = \"FootLeft\";\n        \
          if (this.ticks == 40) {height}\n{look}"
     );
@@ -180,13 +181,17 @@ fn a_thing_hangs_on_a_bone_of_the_player() {
     let folder = root.display().to_string();
     let checked = run("hidl", &["check", &folder]);
     assert!(checked.status.success(), "{}", said(&checked));
-    let said = said(&run("horizon-player", &["--project", &folder, "--headless-ticks", "50"]));
-    let heights: Vec<f32> = said
-        .split("height ")
-        .skip(1)
-        .map(|rest| rest.split_whitespace().next().unwrap().parse().expect("a number"))
-        .collect();
-    assert!(matches!(heights[..], [head, foot] if head > 1.3 && foot < 0.3), "{said}");
+    // The hat waits for the bones, and those for the cook of the figure, which can take a second the first time.
+    let mut heights: Vec<f32> = vec![];
+    for ticks in ["100", "20000", "100000"] {
+        let said = said(&run("horizon-player", &["--project", &folder, "--headless-ticks", ticks]));
+        let numbers = said.split("height ").skip(1).map(|rest| rest.split_whitespace().next().unwrap().parse());
+        heights = numbers.collect::<Result<_, _>>().expect(&said);
+        if !heights.is_empty() {
+            break;
+        }
+    }
+    assert!(matches!(heights[..], [head, foot] if head > 1.3 && foot < 0.3), "{heights:?}");
 }
 
 /// What the guide says to type works in the project it says to make.
