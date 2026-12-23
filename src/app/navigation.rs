@@ -870,17 +870,23 @@ impl super::HexApp {
         true
     }
 
+    /// Opens a file in the workspace that is in front, at a line and column counted from 0.
+    pub(super) fn nav_choose_file(&mut self, path: PathBuf, at: Option<(usize, usize)>) {
+        if self.engine_show_chosen(&path, at.map(|(line, _)| line)) {
+            return;
+        }
+        self.queue.push(match at {
+            Some((line, column)) => AppAction::OpenFileAt { path, line, column },
+            None => AppAction::OpenFile(path),
+        });
+    }
+
     /// Carries out the row that was chosen.
     fn nav_go(&mut self, target: NavTarget) {
         match target {
-            NavTarget::File { path, line, column } => match line {
-                Some(line) => self.queue.push(AppAction::OpenFileAt {
-                    path,
-                    line,
-                    column: column.unwrap_or(0),
-                }),
-                None => self.queue.push(AppAction::OpenFile(path)),
-            },
+            NavTarget::File { path, line, column } => {
+                self.nav_choose_file(path, line.map(|line| (line, column.unwrap_or(0))));
+            }
             NavTarget::Line { line, column } => {
                 self.navigation_state.landing = Some(PendingLanding {
                     landing: Landing::Now,

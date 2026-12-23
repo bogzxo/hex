@@ -1056,6 +1056,41 @@ impl super::HexApp {
         }
     }
 
+    /// A file was chosen while the Engine is in front. A scene or prefab is shown there, on the entity at `line` when
+    /// one is given. True when it was; anything else is text, and the code workspace comes to the front for it.
+    pub(super) fn engine_show_chosen(&mut self, path: &Path, line: Option<usize>) -> bool {
+        if !self.engine_state.active {
+            return false;
+        }
+        if !is_entity_document(path) {
+            self.engine_leave();
+            return false;
+        }
+        let Some(id) = self.engine_state.widget else {
+            return false;
+        };
+        let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id) else {
+            return false;
+        };
+        view.focus_document(path.to_owned(), line.unwrap_or(0));
+        let shown = view.document_path() == Some(path);
+        let running = view.running;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        self.set_status(
+            if shown {
+                format!("Opened {name}")
+            } else if running {
+                format!("Stop the game first, then {name} can be opened.")
+            } else {
+                format!("{name} could not be opened. The Console of the Engine says why.")
+            },
+            !shown,
+        );
+        self.ui.set_focus(Some(id));
+        self.ui.request_redraw();
+        true
+    }
+
     /// "Open in Engine": the scene or prefab in the editor is shown in the Engine workspace.
     fn engine_open_in_engine(&mut self) {
         if !self.engine_state.active {
@@ -1767,6 +1802,56 @@ mod large_scene_tests {
 
     fn app(window: &mut Window) -> &mut HexApp {
         window.0.top_scene_mut::<HexApp>().expect("the app")
+    }
+
+    #[test]
+    fn a_scene_chosen_in_the_search_box_opens_in_the_workspace_in_front() {
+        let folder = std::env::temp_dir().join(format!("hex-chosen-scene-{}", std::process::id()));
+        let scene = large_scene(&folder, 4);
+        let other = scene.with_file_name("other.scene.hor");
+        fs::write(&other, "scene 2d\nentity Only { at: (0, 0) }\n").expect("written");
+        let script = scene.with_file_name("notes.hor");
+        fs::write(&script, "// nothing\n").expect("written");
+        let mut hex = HexApp::new(LaunchOptions::default());
+        hex.test_data_dir = Some(folder.join("data"));
+        let mut window = Window(GameEngine::new(Default::default()));
+        window.0.set_scene(hex);
+        window.frame();
+        app(&mut window).open_folder(folder.join("project"));
+        window.frame();
+        // The scene in the Engine, the file in front in the code workspace, and which of the two is in front.
+        let choose = |window: &mut Window, path: &Path| {
+            app(window).nav_choose_file(path.to_owned(), None);
+            window.frame();
+            window.frame();
+            let app = app(window);
+            let engine = app.engine_active();
+            let shown = app
+                .engine_state
+                .widget
+                .and_then(|id| app.ui.get::<EngineWorkspaceView>(id))
+                .and_then(EngineWorkspaceView::document_path)
+                .map(Path::to_path_buf);
+            let text = app.with_editor(|editor| editor.active_path().map(Path::to_path_buf));
+            (engine, shown.filter(|_| engine), text)
+        };
+        let first = choose(&mut window, &scene);
+        assert_eq!(first, (false, None, Some(scene.clone())), "as text");
+        app(&mut window).engine_enter();
+        window.frame();
+        let second = choose(&mut window, &other);
+        assert_eq!(
+            second,
+            (true, Some(other.clone()), Some(scene.clone())),
+            "in the Engine"
+        );
+        let third = choose(&mut window, &script);
+        assert_eq!(
+            third,
+            (false, None, Some(script.clone())),
+            "text comes to the front"
+        );
+        let _ = fs::remove_dir_all(&folder);
     }
 
     /// The longest of some frames after `change`.
