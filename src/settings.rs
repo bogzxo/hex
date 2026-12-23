@@ -77,7 +77,7 @@ pub use profiles::{
     save_profile, serialize_hidl, serialize_json, set_active_profile_id, switch_to as switch_profile,
 };
 pub use backups::{
-    BACKUP_AFTER, BACKUP_HEADER, BACKUP_UNTITLED, BackupEntry, BackupRestoreReport,
+    BACKUP_AFTER, BACKUP_AGAIN, BACKUP_HEADER, BACKUP_UNTITLED, BackupEntry, BackupRestoreReport,
     BackupRetarget, UnsavedBackups, backup_key_of, format_backup_text, no_copy, parse_backup_text,
 };
 pub use session::{

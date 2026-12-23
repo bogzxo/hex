@@ -671,6 +671,8 @@ pub(super) struct Document {
     pub format: Format,
     /// Changes whenever `source` does, so what was worked out from the text can be kept.
     revision: u64,
+    /// Counts on with `revision` when the file gets its text.
+    kept: u64,
     /// A place has three numbers.
     solid: bool,
     saved: String,
@@ -732,6 +734,7 @@ impl Document {
             entities,
             format,
             revision: next_revision(),
+            kept: 0,
             solid,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -801,6 +804,20 @@ impl Document {
     /// A save of `text` is through. The document may have gone on since.
     pub(super) fn now_on_disk(&mut self, text: &str) {
         text.clone_into(&mut self.saved);
+        self.kept = next_revision();
+    }
+
+    /// Another number after each change and after each save.
+    pub(super) fn state(&self) -> u64 {
+        self.revision.max(self.kept)
+    }
+
+    /// Gets the text again that it had when Hex ended without asking. One step back shows what the file has.
+    pub(super) fn take_back(&mut self, text: &str) -> Result<(), String> {
+        let before = self.source.clone();
+        self.replace_source(text.to_owned())?;
+        self.undo.push(before);
+        Ok(())
     }
 
     fn replace_source(&mut self, source: String) -> Result<(), String> {

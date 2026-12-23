@@ -105,6 +105,9 @@ fn a_hex_to_be_killed() {
     let (what, folder) = job.split_once('|').expect("what to do and where");
     let folder = Path::new(folder);
     let mut window = hex(folder);
+    if what == "scene" {
+        return moves_a_scene(&mut window, folder);
+    }
     if what == "untitled" {
         app(&mut window).dispatch(crate::bridge::AppAction::NewFile);
     } else {
@@ -141,6 +144,28 @@ fn a_hex_to_be_killed() {
         }
         window.frame();
         std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn a_scene(x: usize) -> String {
+    format!("scene 3d\nentity A {{\n    at: ({x}, 0, 0),\n}}\n")
+}
+
+/// Counts its places like the letters that others type.
+fn moves_a_scene(window: &mut Window, folder: &Path) {
+    let id = app(window).engine_mount();
+    println!("\nopen");
+    let started = Instant::now();
+    for x in 1.. {
+        println!("types {x}");
+        let view = app(window).ui.get_mut::<EngineWorkspaceView>(id).expect("the Engine workspace");
+        view.move_first(&folder.join("project/Main.scene.hor"), &format!("({x}, 0, 0)"));
+        println!("typed {x}");
+        window.frame();
+        std::thread::sleep(Duration::from_millis(15));
+        if started.elapsed() > Duration::from_secs(60) {
+            return;
+        }
     }
 }
 
@@ -364,6 +389,55 @@ fn text_without_a_file_survives_and_comes_back_once() {
         app(&mut next).session_shutdown();
     }
     assert_eq!(copies(&folder.backups()).len(), 1);
+}
+
+/// A level is placed by hand, so its last second is all that a kill may cost.
+#[test]
+fn an_unsaved_scene_survives_a_kill() {
+    let folder = Folder::new("scene");
+    let scene = folder.0.join("project/Main.scene.hor");
+    fs::write(&scene, a_scene(0)).expect("a scene");
+    let mut running = Running::start("scene", &folder);
+    running.has_typed(1);
+    let Killed { safe, all, story } = running.kill_after(Duration::from_millis(3500));
+    assert_eq!(fs::read_to_string(&scene).expect("the scene"), a_scene(0));
+    let unsaved = |window: &mut Window| {
+        let id = app(window).engine_mount();
+        let view = app(window).ui.get_mut::<EngineWorkspaceView>(id).expect("the Engine workspace");
+        view.unsaved_texts().map(|(path, _, text)| (path.to_owned(), text.to_owned())).collect::<Vec<_>>()
+    };
+    // Whoever closes it without an answer still has it the next time.
+    for _ in 0..3 {
+        let mut next = hex(&folder.0);
+        let found = unsaved(&mut next);
+        assert_eq!(found.len(), 1, "{found:?}{story}");
+        assert_eq!(found[0].0, scene);
+        let x = (safe.max(1)..=all).find(|x| found[0].1 == a_scene(*x));
+        assert!(x.is_some(), "{} and not {safe} to {all}{story}", found[0].1);
+        assert!(said(&mut next).contains("Main.scene.hor in the Engine workspace"), "{}", said(&mut next));
+        assert!(tabs(&mut next).iter().all(|(_, _, dirty)| !dirty), "it is no tab");
+        app(&mut next).session_shutdown();
+    }
+    // Once it is saved nothing comes back.
+    let mut next = hex(&folder.0);
+    let id = app(&mut next).engine_mount();
+    assert!(app(&mut next).ui.get_mut::<EngineWorkspaceView>(id).expect("the Engine workspace").save());
+    let until = Instant::now() + Duration::from_secs(20);
+    while !copies(&folder.backups()).is_empty() {
+        assert!(Instant::now() < until, "a copy stays behind");
+        next.frame();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Another program wrote the file after the copy: it stays, and the text is in a tab beside it.
+    let mut running = Running::start("scene", &folder);
+    running.has_typed(1);
+    running.kill_after(Duration::from_millis(3500));
+    fs::write(&scene, a_scene(0) + "// by another program\n").expect("written");
+    let mut next = hex(&folder.0);
+    assert!(unsaved(&mut next).is_empty());
+    let found = tabs(&mut next);
+    assert!(found.iter().any(|(name, text, _)| name == "Unsaved Main.scene.hor" && text.starts_with("scene 3d")), "{found:?}");
 }
 
 #[test]
