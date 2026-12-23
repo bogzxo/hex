@@ -30,8 +30,8 @@ pub use quick_open::{
     SYMBOL_INDEX_MAX_BYTES, SYMBOL_INDEX_MAX_SYMBOLS, SymbolEntry, SymbolKind, compare_go_to_all,
     extract_document_symbols, filter_files, filter_indexed_files, filter_symbols,
     filter_symbols_cancellable, first_document_symbols, fuzzy_score, go_to_all, has_symbol_outline,
-    index_files, index_workspace_symbols, loose_score, name_score, parse_quick_open_query,
-    recency_weights, split_container,
+    index_files, index_symbols_in_parts, index_workspace_symbols, loose_score, name_score,
+    parse_quick_open_query, recency_weights, split_container,
 };
 
 use crate::bridge::{ActionQueue, AppAction, DocumentLocation};

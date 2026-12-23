@@ -431,6 +431,58 @@ fn a_line_after_the_name_counts_while_the_folder_is_still_read() {
 }
 
 #[test]
+fn declarations_are_listed_before_all_are_read_and_enter_waits_for_all() {
+    let (mut window, folder) = with_four_files("slow-declarations");
+    let project = folder.join("project");
+    // What a file that is open declares comes from its tab.
+    for file in ["closed.rs", "other.rs"] {
+        fs::write(project.join(file), "\n").expect("a file");
+    }
+    app(&mut window).dispatch(AppAction::OpenQuickOpen);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !app(&mut window).nav_files_read() {
+        assert!(std::time::Instant::now() < until, "the files are not read");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        window.frame();
+    }
+    let declared = |name: &str, file: &str| crate::search::SymbolEntry {
+        name: name.to_owned(),
+        container: String::new(),
+        kind: crate::search::SymbolKind::Function,
+        path: project.join(file),
+        relative: file.to_owned(),
+        line: 0,
+        column: 3,
+    };
+    let give = app(&mut window).nav_give_symbols();
+    let part = vec![declared("read_all_of_it", "closed.rs")];
+    give.send(Some(part)).expect("a list that waits");
+    at_once(&mut window, "#read", false);
+    while app(&mut window).nav_listed() != [project.join("closed.rs")] {
+        assert!(
+            std::time::Instant::now() < until,
+            "the first part is not listed: {:?}",
+            app(&mut window).nav_picker_hint()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        window.frame();
+    }
+
+    // What fits better is in the last part.
+    at_once(&mut window, "\nzq", false);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    window.frame();
+    assert!(app(&mut window).nav_picker_open());
+    let part = vec![declared("read", "other.rs")];
+    give.send(Some(part)).expect("a list that waits");
+    give.send(None).expect("a list that waits");
+    at_once(&mut window, "", false);
+    assert!(!app(&mut window).nav_picker_open());
+    assert_eq!(front(&mut window), "other.rs");
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn enter_never_takes_a_file_from_the_list_of_something_else() {
     let (mut window, folder) = with_four_files("slow-list");
     let hint = |window: &mut Window| app(window).nav_picker_hint().unwrap_or_default();
