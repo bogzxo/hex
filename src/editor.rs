@@ -14,6 +14,7 @@ mod nav;
 mod split;
 mod watch;
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -243,7 +244,13 @@ pub struct EditorTab {
     /// is never read as UTF-8, saved, reloaded or watched, and it is never dirty.
     placeholder: bool,
     widget: CodeEditor,
+    /// Whether the text differs from the saved one, and which two texts that was said of. It is asked for every tab
+    /// in every frame.
+    compared: RefCell<Option<Compared>>,
 }
+
+/// The key of a document, the saved text it was compared with, and whether they differ.
+type Compared = ((u64, u64), Arc<str>, bool);
 
 impl EditorTab {
     pub fn id(&self) -> TabId {
@@ -357,9 +364,24 @@ impl EditorTab {
     /// Whether the text in `widget`, the one of this tab wherever it is now, has unsaved changes.
     /// For a tab that is neither a diff nor a placeholder.
     pub(crate) fn is_dirty_in(&self, widget: &CodeEditor) -> bool {
-        !widget.document().text_equals(&self.saved_text)
+        self.text_differs(widget.document())
             || self.encoding != self.saved_encoding
             || self.line_ending != self.saved_line_ending
+    }
+
+    fn text_differs(&self, document: &TextDocument) -> bool {
+        let key = document.text_key();
+        let mut compared = self.compared.borrow_mut();
+        if let Some((of, saved, differs)) = compared.as_ref()
+            && *of == key
+            && Arc::ptr_eq(saved, &self.saved_text)
+        {
+            debug_assert_eq!(*differs, !document.text_equals(&self.saved_text));
+            return *differs;
+        }
+        let differs = !document.text_equals(&self.saved_text);
+        *compared = Some((key, Arc::clone(&self.saved_text), differs));
+        differs
     }
 
     pub fn is_diff(&self) -> bool {
@@ -727,6 +749,7 @@ impl Editor {
             diff: None,
             placeholder: false,
             widget,
+            compared: RefCell::default(),
         };
         self.tabs.push(tab);
         self.active = Some(self.tabs.len() - 1);
@@ -806,6 +829,7 @@ impl Editor {
             diff: None,
             placeholder: true,
             widget,
+            compared: RefCell::default(),
         });
         let index = self.tabs.len() - 1;
         self.active = Some(index);
@@ -1229,6 +1253,7 @@ impl Editor {
                 diff: Some(Box::new(diff_view)),
                 placeholder: false,
                 widget: placeholder,
+                compared: RefCell::default(),
             });
             self.tabs.len() - 1
         };
@@ -2533,6 +2558,7 @@ impl Editor {
             diff: None,
             placeholder: false,
             widget,
+            compared: RefCell::default(),
         };
         self.tabs.push(tab);
         self.active = Some(self.tabs.len() - 1);
