@@ -450,6 +450,29 @@ fn log_lines(emit: &mut dyn FnMut(Event), text: &str, most: usize) {
     }
 }
 
+/// The places in a script that run on other threads, each with its line.
+fn needs_threads(source: &str) -> Vec<(usize, &'static str)> {
+    use hidl_syntax::NodeKind;
+    let parsed = hidl_syntax::parse(source, hidl_syntax::ParseOptions { retain_trivia: false });
+    let mut found: Vec<_> = parsed
+        .ast
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            let word = node.operator?;
+            let what = match (word.text(source)?, node.kind) {
+                ("thread", _) => "thread func",
+                ("par", NodeKind::For) => "par for",
+                ("par", NodeKind::Call) => "par map",
+                _ => return None,
+            };
+            Some((source[..word.start].matches('\n').count() + 1, what))
+        })
+        .collect();
+    found.sort_unstable();
+    found
+}
+
 /// The project as `hidl check` and `hidl build` read it: its manifest and script modules, and the scenes and prefabs,
 /// which say what the scripts can reach and whether it is a 3D game. `.layout.hor` UI layouts are neither and only
 /// go into the `.hpak`.
@@ -766,6 +789,19 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
                 "NativeAOT images are compiled for this computer; publish {} as bytecode",
                 options.target.label()
             ));
+        }
+        if options.target == Target::Web {
+            let mut found = Vec::new();
+            for file in inventory.files.iter().filter(|file| file.kind == Kind::Script) {
+                let text = read_text(root, &file.path)?;
+                found.extend(needs_threads(&text).into_iter().map(|(line, what)| format!("{}:{line} {what}", file.path)));
+            }
+            if !found.is_empty() {
+                return Err(format!(
+                    "A page of a browser has no threads, so these can't run there: {}. Use a plain function, `for` or `map`",
+                    found.join(", ")
+                ));
+            }
         }
         let staged = stage_modules(&work, root, &inventory)?;
         if let (Some(exe), Some(stage)) = (&options.hidl, &staged) {
@@ -1180,10 +1216,10 @@ mod tests {
         let read = |name: &str| fs::read(report.output.join(name)).unwrap();
         assert_eq!(String::from_utf8(read("index.html")).unwrap(), "<title>Dash &amp; &lt;Co></title><canvas>");
         assert_eq!((read("horizon-page.js"), read("horizon-page_bg.wasm")), (b"js".to_vec(), b"wasm".to_vec()));
-        let pack = horizon::gameplay::Pack::from_bytes(&read("game.hpak")).unwrap();
-        assert_eq!(pack.cooked_beside().as_deref(), Some("cooked"));
-        let names = horizon::gameplay::ProjectFiles::list(&pack);
-        assert!(names.iter().all(|name| name.ends_with(".hor")), "{names:?}");
+        let mut pack = package::read_pack(&read("game.hpak")).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&pack.remove("__hpak__/manifest.json").unwrap()).unwrap();
+        assert_eq!(manifest["cooked"], "cooked");
+        assert!(pack.keys().all(|name| name.ends_with(".hor")), "{:?}", pack.keys());
         let cooked: Vec<_> = fs::read_dir(report.output.join("cooked")).unwrap().map(|file| file.unwrap().file_name()).collect();
         assert!(cooked.iter().any(|name| name == "packed.json"), "{cooked:?}");
         assert!(cooked.iter().any(|name| name.to_string_lossy().ends_with(".hmesh")), "{cooked:?}");
@@ -1193,6 +1229,9 @@ mod tests {
         put("scripts/Swap.hor", "namespace Dash;\n\nfunc table(): text => \"models/table.obj\";\n");
         let error = publish(&options, &mut |_| {}).unwrap_err();
         assert!(error.contains("models/table.obj") && !error.contains("chair"), "{error}");
+        put("scripts/Swap.hor", "namespace Dash;\n\n// par for\nthread func far(): int => 3;\n\nfunc all(names: list<int>) {\n  par for name in names { }\n}\n");
+        let error = publish(&options, &mut |_| {}).unwrap_err();
+        assert!(error.contains("scripts/Swap.hor:4 thread func, scripts/Swap.hor:7 par for."), "{error}");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1201,9 +1240,13 @@ mod tests {
     #[ignore = "reads a project that isn't in the repository"]
     fn what_publishing_a_large_scene_costs() {
         let from = |name: &str| PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("{name} names a folder")));
-        // With a player it makes the folder of a game for Windows.
+        // With a player it makes the folder of a game for Windows, with `horizon-page.js` one for a web server.
         let player = std::env::var_os("HORIZON_PLAYER").map(PathBuf::from);
-        let target = if player.is_some() { Target::Windows } else { Target::PackOnly };
+        let target = match &player {
+            Some(player) if player.ends_with("horizon-page.js") => Target::Web,
+            Some(_) => Target::Windows,
+            None => Target::PackOnly,
+        };
         let mut options = options(&from("PUBLISH"), target);
         options.player = player;
         options.output = from("PUBLISH_TO");
