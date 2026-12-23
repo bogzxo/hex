@@ -302,11 +302,11 @@ impl HexApp {
         );
     }
 
-    /// The active scratchpad written to its file without a word.
+    /// The active scratchpad written to its file without a word. It is moved right after, so this waits for the disk.
     fn dawn_scratch_save_active(&mut self) {
         let saved = self.with_editor(|ed| {
             let index = ed.active_index()?;
-            ed.save_tab_aside(index, true).ok()
+            ed.save_tab(index).ok()
         });
         let _ = saved;
         self.mount_active_editor();

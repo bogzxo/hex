@@ -198,6 +198,7 @@ fn work_goes_on_where_it_was_left() {
         window.frame();
         window.types("a");
         keys(&mut window, "Ctrl+S");
+        wait(&mut window, "the save", |app| !app.editor.is_writing());
         assert_eq!(
             fs::read_to_string(&file).expect("the file"),
             TEXT.replace("one();", "one();a")
@@ -231,6 +232,7 @@ fn work_goes_on_where_it_was_left() {
             expected.push_str(letter);
             assert_eq!(window.text(), TEXT.replace("one();", &expected));
             keys(&mut window, "Ctrl+S");
+            wait(&mut window, "the save", |app| !app.editor.is_writing());
             assert_eq!(
                 fs::read_to_string(&file).expect("the file"),
                 TEXT.replace("one();", &expected)

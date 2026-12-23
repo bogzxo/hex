@@ -673,6 +673,31 @@ fn a_busy_disk_holds_up_neither_the_window_nor_the_copies() {
     }
 }
 
+/// The text of a save that is still on its way goes along when the file gets another name.
+#[test]
+fn a_file_renamed_while_it_is_saved_has_the_saved_text_under_its_new_name() {
+    let folder = Folder::new("renamed");
+    let (old, new) = (folder.file(), folder.0.join("project/other.rs"));
+    let mut window = hex(&folder.0);
+    app(&mut window).open_file_at(old.clone(), None, None);
+    window.frame();
+    window.frame();
+    window.click(800.0, 300.0);
+    app(&mut window).with_mounted_editor(|code| code.document_mut().select_all());
+    window.types("a");
+    let hold = app(&mut window).editor.hold_saves();
+    let held = hold.lock().expect("the disk");
+    app(&mut window).save_active(false);
+    fs::rename(&old, &new).expect("another name");
+    drop(held);
+    app(&mut window).workspace_handle_rename(&old, &new, false);
+    window.frame();
+    assert_eq!(fs::read_to_string(&new).expect("the file"), "a");
+    assert!(!old.exists(), "the old name came back");
+    assert_eq!(tabs(&mut window), [("other.rs".to_owned(), "a".to_owned(), false)]);
+    app(&mut window).mount_active_editor();
+}
+
 /// A letter typed after a file was written over is added to it, also when something was selected.
 #[test]
 fn a_file_read_again_from_the_disk_is_not_left_selected() {
