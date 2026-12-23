@@ -160,6 +160,12 @@ impl Running {
         Self { child, said }
     }
 
+    /// Waits until it has typed so many letters, which on a busy machine takes longer than any fixed time.
+    fn has_typed(&mut self, count: usize) {
+        let last = format!("typed {count}");
+        while self.said.next().expect("it lives").expect("a line") != last {}
+    }
+
     /// Lets it go on for `time` and kills it. Says how many letters it had typed when it still had
     /// `MAY_BE_LOST` to live, and how many there can be at the end. The last one counts from before
     /// it is typed, since a kill can come when it is saved and nothing was said about it yet.
@@ -347,7 +353,8 @@ fn two_windows_with_the_same_file_lose_neither_text() {
 #[test]
 fn a_running_hex_keeps_its_copies_when_another_starts() {
     let folder = Folder::new("alive");
-    let running = Running::start("still", &folder);
+    let mut running = Running::start("still", &folder);
+    running.has_typed(20);
     std::thread::sleep(MAY_BE_LOST);
     let before = copies(&folder.backups());
     assert_eq!(before.len(), 1);
@@ -367,7 +374,8 @@ fn a_running_hex_keeps_its_copies_when_another_starts() {
 #[test]
 fn a_file_changed_on_disk_meanwhile_is_shown_beside_the_text() {
     let folder = Folder::new("changed");
-    let running = Running::start("still", &folder);
+    let mut running = Running::start("still", &folder);
+    running.has_typed(20);
     std::thread::sleep(MAY_BE_LOST);
     let _ = running.kill_after(Duration::ZERO);
     fs::write(folder.file(), "from another program\n").expect("written");
@@ -388,7 +396,8 @@ fn a_file_changed_on_disk_meanwhile_is_shown_beside_the_text() {
 #[test]
 fn a_file_that_is_gone_comes_back_as_a_tab_with_its_name() {
     let folder = Folder::new("gone");
-    let running = Running::start("still", &folder);
+    let mut running = Running::start("still", &folder);
+    running.has_typed(20);
     std::thread::sleep(MAY_BE_LOST);
     let _ = running.kill_after(Duration::ZERO);
     fs::remove_file(folder.file()).expect("removed");
