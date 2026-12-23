@@ -364,6 +364,30 @@ fn a_game_is_opened_played_stopped_and_published() {
 }
 
 #[test]
+fn a_script_has_the_colours_of_its_server_in_a_folder_nobody_trusted() {
+    alone(
+        "a_script_has_the_colours_of_its_server_in_a_folder_nobody_trusted",
+        &["hidl"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+            let mut window = start(folder, &[&project.display().to_string()]);
+            assert!(!app(&mut window).tools.policy.can_start("hidl"));
+            let script = project.join("scripts/MarioController.hor");
+            app(&mut window).dispatch(AppAction::OpenFile(script));
+            wait(&mut window, "the colours", |app| {
+                let coloured = |code: &mut horizon::ui::editor::CodeEditor| {
+                    !code.services().semantic_tokens().is_empty()
+                };
+                app.with_mounted_editor(coloured).unwrap_or(false)
+            });
+            end(window);
+        },
+    );
+}
+
+#[test]
 fn a_script_of_the_running_game_stops_at_a_breakpoint() {
     alone(
         "a_script_of_the_running_game_stops_at_a_breakpoint",

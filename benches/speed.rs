@@ -618,20 +618,8 @@ fn suggestions(report: &mut Report, card: Option<Card>) -> Option<Card> {
     if !report.wants(name) {
         return card;
     }
-    let Some(server) = built("hidl") else {
-        eprintln!("no hidl is built, so no suggestions");
+    if !server_beside() {
         return card;
-    };
-    // Hex looks for it beside itself.
-    let beside = std::env::current_exe().expect("this program");
-    let beside = beside.with_file_name(server.file_name().expect("a name"));
-    if beside != server {
-        let _ = fs::remove_file(&beside);
-        fs::copy(&server, &beside).expect("the server beside this program");
-        // A system that looks at new programs before their first start does it here.
-        let _ = std::process::Command::new(&beside)
-            .arg("--version")
-            .output();
     }
     let folder = made().join("suggest");
     let path = folder.join("heroes.hor");
@@ -696,6 +684,142 @@ fn suggestions(report: &mut Report, card: Option<Card>) -> Option<Card> {
         window.frames(20);
     }
     window.quit()
+}
+
+/// The server of HIDL beside this program, where Hex looks for it.
+fn server_beside() -> bool {
+    let Some(server) = built("hidl") else {
+        eprintln!("no hidl is built, so nothing that asks it");
+        return false;
+    };
+    let beside = std::env::current_exe().expect("this program");
+    let beside = beside.with_file_name(server.file_name().expect("a name"));
+    if beside != server {
+        let _ = fs::remove_file(&beside);
+        fs::copy(&server, &beside).expect("the server beside this program");
+        // A system that looks at new programs before their first start does it here.
+        let _ = std::process::Command::new(&beside)
+            .arg("--version")
+            .output();
+    }
+    true
+}
+
+/// A game of `scripts` scripts, each of which uses the class of the next, and ten times as many
+/// pictures.
+fn game(name: &str, scripts: usize) -> PathBuf {
+    let root = made().join(name);
+    let done = root.join(".complete");
+    if done.exists() {
+        return root;
+    }
+    let project = "project {\n    name: \"Speed\",\n    namespace: Speed,\n    \
+                   version: 0.1.0,\n}\n";
+    fs::create_dir_all(&root).expect("a folder");
+    fs::write(root.join("project.hor"), project).expect("the project");
+    for n in 0..scripts {
+        let folder = root.join(format!("scripts/area_{:02}", n / 50));
+        let pictures = root.join(format!("assets/area_{:02}", n / 50));
+        fs::create_dir_all(&folder).expect("a folder");
+        fs::create_dir_all(&pictures).expect("a folder");
+        let next = (n + 1) % scripts;
+        let mut text = format!(
+            "namespace Speed;\n\nclass Thing{n} {{\npublic:\n    /// Left.\n    \
+             var health: int = 3;\n    func meet(other: Thing{next}): int {{\n        \
+             return other.health + this.health;\n    }}\n"
+        );
+        for way in 0..12 {
+            text += &format!(
+                "    func way{way}(by: int): int {{\n        let a = by * {way};\n        \
+                 if (a > 3) {{ return a; }}\n        return this.health;\n    }}\n"
+            );
+        }
+        text += "}\n";
+        fs::write(folder.join(format!("thing_{n}.hor")), text).expect("a script");
+        for picture in 0..10 {
+            fs::write(pictures.join(format!("thing_{n}_{picture}.png")), "").expect("a picture");
+        }
+    }
+    fs::write(done, "").expect("the mark");
+    root
+}
+
+/// The line of a script of [`game`] that uses the class of another one.
+const MEET: usize = 6;
+
+/// From the start of Hex on a game, whose first script is opened at once, to what the server says
+/// about it.
+fn first_script(
+    report: &mut Report,
+    mut card: Option<Card>,
+    name: &str,
+    scripts: usize,
+) -> Option<Card> {
+    let name = format!("first/{name}");
+    if !report.wants(&name) || !server_beside() {
+        return card;
+    }
+    let root = game(&format!("game_{scripts}"), scripts);
+    let n = scripts / 2;
+    let file = |n: usize| root.join(format!("scripts/area_{:02}/thing_{n}.hor", n / 50));
+    for _ in 0..report.runs {
+        for what in ["suggestions", "definition", "colours"] {
+            let _ = fs::remove_dir_all(HexApp::measure_data_dir().expect("a folder of its own"));
+            let mut window = Window::new(options(Some(&root)), card.take());
+            window.frames(5);
+            let began = Instant::now();
+            window.open(&file(n), MEET + 1);
+            let mut longest = 0.0_f64;
+            match what {
+                "suggestions" => {
+                    window.press(Key::End, None);
+                    window.press(Key::Enter, None);
+                    for c in "this.".chars() {
+                        window.press(Key::Unknown, Some(c.encode_utf8(&mut [0; 4])));
+                    }
+                }
+                "definition" => {
+                    let go = move |code: &mut horizon::ui::editor::CodeEditor| {
+                        let column = "    func meet(other: Th".len();
+                        let at = horizon::text::TextPosition::new(MEET, column);
+                        code.document_mut().move_to(at, false);
+                    };
+                    window.app().measure_editor(go).expect("the script");
+                    window.app().enqueue(AppAction::GoToDefinition);
+                }
+                _ => {}
+            }
+            let mut there = |window: &mut Window| match what {
+                "definition" => window.app().measure_path() == Some(file(n + 1)),
+                "suggestions" => {
+                    let health = |code: &mut horizon::ui::editor::CodeEditor| {
+                        let rows = code.services().completions();
+                        rows.iter()
+                            .any(|row| row.label == "health" && row.detail.is_some())
+                    };
+                    window.app().measure_editor(health).expect("the script")
+                }
+                _ => {
+                    let coloured = |code: &mut horizon::ui::editor::CodeEditor| {
+                        !code.services().semantic_tokens().is_empty()
+                    };
+                    window.app().measure_editor(coloured).expect("the script")
+                }
+            };
+            while !there(&mut window) && began.elapsed() < Duration::from_secs(20) {
+                std::thread::sleep(Duration::from_micros(500));
+                longest = longest.max(window.frame().total());
+            }
+            if there(&mut window) {
+                report.add(&format!("{name} · {what}"), [ms(began)]);
+                report.add(&format!("{name} · {what}, longest frame"), [longest]);
+            } else {
+                eprintln!("{name}: no {what} came");
+            }
+            card = window.quit();
+        }
+    }
+    card
 }
 
 /// Find in Files, Go to File and Go to Symbol, from the key to the rows.
@@ -903,6 +1027,8 @@ fn main() {
         card = finding(&mut report, card, "big", &big_folder());
     }
     card = suggestions(&mut report, card);
+    card = first_script(&mut report, card, "small", 20);
+    card = first_script(&mut report, card, "big", 500);
     card = staying(&mut report, card, "short", &short_file());
     card = staying(&mut report, card, "long", &long_file());
     drop(card);

@@ -1163,17 +1163,15 @@ impl super::HexApp {
             failed = false;
         }
         self.tools_absorb_extension_event(&event);
-        // The designer asks for these over and over in the background; an answer is not news, a failure is
-        let background = !failed
-            && matches!(
-                &event,
-                ExtensionEvent::Custom { method, .. }
-                    if matches!(
-                        method.as_str(),
-                        "hidl/layoutTree" | "hidl/preview" | "hidl/nodeAt" | "hidl/swatches" | "hidl/assetThumbnail"
-                    )
-            )
-            || matches!(&event, ExtensionEvent::LayoutTree { result: Ok(_), .. });
+        // Hex asks by itself, over and over. That there is an answer is not news, a failure is, and
+        // without the colours of a server there are still those of the language.
+        let background = match &event {
+            ExtensionEvent::Custom { method, value, .. } => {
+                value.is_ok() || method == "textDocument/semanticTokens/full"
+            }
+            ExtensionEvent::LayoutTree { result, .. } => result.is_ok(),
+            _ => false,
+        };
         if !background {
             self.set_status(event.summary(), failed);
         }

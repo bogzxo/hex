@@ -2319,9 +2319,8 @@ impl super::HexApp {
                 .tools
                 .lsp
                 .server_offers(&snap.path, "semanticTokensProvider");
-        if (!ready || self.intelligence_state.extras.semantic_on != Some(snap.version))
-            && self.intelligence_state.extras.semantic_on.take().is_some()
-        {
+        // Those of the text before stay with their words until there are new ones.
+        if !ready && self.intelligence_state.extras.semantic_on.take().is_some() {
             self.with_mounted_editor(|ed| ed.services_mut().set_semantic_tokens(Vec::new()));
         }
 

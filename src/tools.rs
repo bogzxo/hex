@@ -316,7 +316,8 @@ impl Tools {
         if !self.policy.is_server_enabled(server_name) {
             return Err(ExtensionRefusal::Disabled(server_name.to_owned()));
         }
-        if !self.policy.can_start(server_name) {
+        // Hex brings the server of HIDL itself and starts it in every folder.
+        if server_name != HIDL_SERVER_NAME && !self.policy.can_start(server_name) {
             return Err(ExtensionRefusal::NotTrusted(server_name.to_owned()));
         }
         Ok(())
