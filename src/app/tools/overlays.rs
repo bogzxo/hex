@@ -315,7 +315,7 @@ impl super::super::HexApp {
         let extras = &mut self.tools_state.extras;
         // Counting it can take the adapter a moment, so only while somebody looks at it. It is asked for as soon as
         // the heat is shown again.
-        if !(extras.heatmap.enabled && debug.is_hidl() && debug.is_stopped()) {
+        if !(extras.heatmap.enabled && debug.keeps_time() && debug.is_stopped()) {
             extras.heat_request.asked = None;
             return;
         }
@@ -723,7 +723,10 @@ impl super::super::HexApp {
                 continue;
             }
             for variable in debug.cached_variables(scope.reference) {
-                if is_unset(&variable.value, variable.type_name.as_deref()) {
+                // `this` is in most lines of a method and says nothing beside them.
+                if variable.name == "this"
+                    || is_unset(&variable.value, variable.type_name.as_deref())
+                {
                     continue;
                 }
                 if !variables.iter().any(|(name, _)| *name == variable.name) {

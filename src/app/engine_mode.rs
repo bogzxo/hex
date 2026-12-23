@@ -44,7 +44,7 @@ fn poll_delay(running: bool, shown: bool, paused: bool) -> Option<std::time::Dur
 use crate::engine::runtime::Ribbon;
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::ribbon::MarkKind;
-use horizon::bridge::{BridgeControlAction, BridgeMessage};
+use horizon::bridge::{BridgeControlAction, BridgeMessage, debug};
 use horizon::ui::platform::{PlatformDialogs, SaveChoice};
 
 const ENGINE_CARD_MARGIN: f32 = 8.0;
@@ -496,10 +496,15 @@ impl super::HexApp {
             .map(std::process::Child::id)
     }
 
+    /// Streams for the debugger that looks into the scripts of the running game.
+    pub(super) fn engine_debugger(&mut self) -> Option<(debug::Input, debug::Output)> {
+        self.engine_state.runtime.as_mut()?.debugger()
+    }
+
     /// Puts the game's key presses and pinned values on the history ribbon. A debug session has
     /// its own, so the game's are left out while one runs.
     fn engine_take_ribbon(&mut self, ribbon: Ribbon) {
-        if self.tools.debug.is_debugging() {
+        if self.tools.debug.is_debugging() && !self.tools.debug.is_game() {
             return;
         }
         for tick in ribbon.pressed {
@@ -863,6 +868,10 @@ impl super::HexApp {
         match id {
             "engine.enter" => self.engine_enter(),
             "engine.leave" => self.engine_leave(),
+            // F5 goes on from a breakpoint in this workspace as well.
+            "engine.run" if self.tools.debug.is_game() && self.tools.debug.is_stopped() => {
+                self.tools.debug.continue_execution();
+            }
             "engine.run" if self.engine_state.active && self.engine_state.child.is_some() => {
                 self.engine_stop(true)
             }
@@ -1348,6 +1357,10 @@ impl super::HexApp {
         if let Some(endpoint) = runtime.as_ref().and_then(|runtime| runtime.endpoint().ok()) {
             if bridge_flag {
                 args.extend(["--bridge".to_owned(), endpoint]);
+                // Held before its first tick until the debugger has set the breakpoints.
+                if self.tools.debug.script_breakpoints() > 0 {
+                    args.push("--wait-for-debugger".to_owned());
+                }
             } else {
                 cmd.env(horizon::bridge::ENVIRONMENT_VARIABLE, endpoint);
             }
@@ -1459,6 +1472,11 @@ impl super::HexApp {
     fn engine_pause_resume(&mut self) {
         if self.engine_state.child.is_none() {
             self.set_status("No game is running (Engine: Run Game Preview)", false);
+            return;
+        }
+        // A script that stands at a breakpoint goes on through the debugger.
+        if self.tools.debug.is_game() && self.tools.debug.is_stopped() {
+            self.tools.debug.continue_execution();
             return;
         }
         let paused = !self.engine_state.paused;

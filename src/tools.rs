@@ -1270,6 +1270,13 @@ impl Tools {
                 action: AppAction::RunCommand("debug.stop".into()),
             },
             CommandDescriptor {
+                id: "debug.detach",
+                label: "Leave the Debugger and Keep Running",
+                category: "Run",
+                shortcut: "",
+                action: AppAction::RunCommand("debug.detach".into()),
+            },
+            CommandDescriptor {
                 id: "debug.restart",
                 label: "Restart Debugging",
                 category: "Run",
