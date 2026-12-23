@@ -1715,6 +1715,22 @@ impl MainMenuController {
         );
         self.add(
             "Go/symbols",
+            "Show Callers",
+            "Alt+Shift+H",
+            "",
+            run("editor.callers"),
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Go/symbols",
+            "Show Called Functions",
+            "",
+            "",
+            run("editor.called"),
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Go/symbols",
             "Rename Symbol...",
             "F2",
             "edit",
@@ -2463,6 +2479,13 @@ pub fn build_editor_context_menu(state: &MenuState) -> (MenuModel, HashMap<u64, 
             "Shift+F12",
             true,
             AppAction::FindReferences,
+        );
+        push(
+            &mut model,
+            "Show Callers",
+            "Alt+Shift+H",
+            true,
+            run("editor.callers"),
         );
         push(
             &mut model,

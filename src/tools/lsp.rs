@@ -13,8 +13,8 @@ use std::sync::Arc;
 
 use horizon_tooling::{
     Answer, ClientState, CodeDiagnostic, CompletionTrigger, CustomError, EditRequest, FileChange,
-    LanguageServer, LspRange, PendingRequest, PublishedDiagnostics, Question, Refresh, RequestId,
-    Said, result_of,
+    HierarchyItem, LanguageServer, LspRange, PendingRequest, PublishedDiagnostics, Question,
+    Refresh, RequestId, Said, result_of,
 };
 use serde_json::Value;
 
@@ -38,6 +38,10 @@ pub enum LspRequestKind {
     TypeDefinition,
     Implementation,
     References,
+    /// `textDocument/prepareCallHierarchy`.
+    PrepareCalls,
+    /// `callHierarchy/incomingCalls` or `outgoingCalls`.
+    Calls,
     DocumentSymbols,
     WorkspaceSymbols,
     FoldingRanges,
@@ -713,6 +717,28 @@ impl LspManager {
             LspRequestKind::References,
             req,
         ))
+    }
+
+    /// Asks for the function at a place, to ask for its [`Self::calls`] with.
+    pub fn prepare_calls(&mut self, path: &Path, line: u32, character: u32) -> Option<RequestId> {
+        self.flush_document(path);
+        let (key, srv) = self.server_for_cloned(path)?;
+        let req = srv.prepare_call_hierarchy(&path.to_string_lossy(), line, character)?;
+        let path = Some(path.to_path_buf());
+        Some(self.track(key, path, LspRequestKind::PrepareCalls, req))
+    }
+
+    /// Asks the server of `path` for what calls a function, or for what the function calls.
+    pub fn calls(&mut self, path: &Path, of: &HierarchyItem, incoming: bool) -> Option<RequestId> {
+        self.flush_document(path);
+        let (key, srv) = self.server_for_cloned(path)?;
+        let req = if incoming {
+            srv.incoming_calls(of)
+        } else {
+            srv.outgoing_calls(of)
+        }?;
+        let path = Some(path.to_path_buf());
+        Some(self.track(key, path, LspRequestKind::Calls, req))
     }
 
     pub fn document_symbols(&mut self, path: &Path) -> Option<RequestId> {

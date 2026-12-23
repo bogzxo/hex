@@ -5,6 +5,8 @@
 //! A definition's room is a real editor. What is typed in it goes into the file's tab, which is
 //! opened behind the current one if need be, so saving and undoing work as they do anywhere.
 
+mod calls;
+
 use std::path::{Path, PathBuf};
 
 use horizon::ui::editor::CodeEditor;
@@ -32,6 +34,8 @@ const WRAP_GUESS: usize = 90;
 pub(super) struct RoomsState {
     /// The file a peek was asked from, until the server answers.
     peek_from: Option<PathBuf>,
+    /// The calls a language server was asked for.
+    asked: calls::CallsAsked,
     open: Option<OpenRoom>,
 }
 
@@ -43,6 +47,8 @@ struct OpenRoom {
     source: Option<Source>,
     /// Where the lines of the room are, for a list of references.
     places: Vec<Reference>,
+    /// The tree of calls the room shows.
+    calls: Option<calls::CallTree>,
 }
 
 /// One place a name is used. The columns are the server's until the line is read, then bytes.
@@ -171,6 +177,8 @@ impl HexApp {
         [
             ("editor.peek_definition", "Peek Definition", "Alt+F12"),
             ("editor.peek_references", "Peek References", "Alt+Shift+F12"),
+            ("editor.callers", "Show Callers", "Alt+Shift+H"),
+            ("editor.called", "Show Called Functions", ""),
             ("editor.peek_change", "Peek Change at Caret", ""),
             ("editor.peek_problem", "Peek Problem at Caret", "Alt+F8"),
             ("editor.peek_test", "Peek Failed Test at Caret", ""),
@@ -189,6 +197,8 @@ impl HexApp {
     /// The room commands other than the definition's, which asks the language server first.
     pub(super) fn rooms_run_command(&mut self, id: &str) -> bool {
         match id {
+            "editor.callers" => self.rooms_ask_calls(true),
+            "editor.called" => self.rooms_ask_calls(false),
             "editor.peek_change" => self.rooms_peek_change(None),
             "editor.peek_problem" => self.rooms_peek_problem(),
             "editor.peek_test" => self.rooms_peek_test(),
@@ -279,10 +289,15 @@ impl HexApp {
         places.dedup();
         let root = self.primary_root();
         reference_lines(places, encoding, root.as_deref(), |path| {
-            self.rooms_on_path(path, |code| code.document().text())
-                .or_else(|| std::fs::read_to_string(path).ok())
-                .unwrap_or_default()
+            self.rooms_text_of(path)
         })
+    }
+
+    /// The text of a file as its tab has it, or else as it is saved.
+    fn rooms_text_of(&mut self, path: &Path) -> String {
+        self.rooms_on_path(path, |code| code.document().text())
+            .or_else(|| std::fs::read_to_string(path).ok())
+            .unwrap_or_default()
     }
 
     /// Lists `places` in a room under the caret, each with its line in the colours of the code. The
@@ -518,6 +533,7 @@ impl HexApp {
             host,
             source,
             places: Vec::new(),
+            calls: None,
         });
         self.ui.request_redraw();
         true

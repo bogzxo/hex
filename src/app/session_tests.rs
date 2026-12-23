@@ -388,6 +388,72 @@ fn a_script_has_the_colours_of_its_server_in_a_folder_nobody_trusted() {
 }
 
 #[test]
+fn the_callers_of_a_function_open_row_by_row() {
+    alone(
+        "the_callers_of_a_function_open_row_by_row",
+        &["hidl"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+            let script = project.join("scripts/Chain.hor");
+            let text = "func lowest(): int => 1;
+func middle(): int {
+    let one = lowest();
+    return one + lowest();
+}
+func highest(): int => middle();
+";
+            std::fs::write(&script, text).expect("a script");
+            let mut window = start(folder, &[&project.display().to_string()]);
+            app(&mut window).dispatch(AppAction::OpenFile(script.clone()));
+            window.frame();
+            app(&mut window).with_mounted_editor(|code| {
+                code.document_mut().move_to(TextPosition::new(0, 7), false);
+            });
+            let room = |app: &mut HexApp| {
+                let text = |code: &mut horizon::ui::editor::CodeEditor| {
+                    code.room_content_mut::<horizon::ui::editor::CodeEditor>()
+                        .map(|room| room.document().text())
+                };
+                app.with_mounted_editor(text).flatten().unwrap_or_default()
+            };
+            keys(&mut window, "Alt+Shift+H");
+            wait(&mut window, "the callers", |app| !room(app).is_empty());
+            let first = "\u{25b8} middle  \u{b7}  Chain.hor  \u{b7}  let one = lowest();
+  return one + lowest();";
+            assert_eq!(room(app(&mut window)), first);
+
+            // Right opens the function, also from the row of its second call, and Left closes it.
+            keys(&mut window, "Down");
+            window.frame();
+            keys(&mut window, "Right");
+            wait(&mut window, "what calls middle", |app| {
+                room(app).lines().count() == 3
+            });
+            let opened = room(app(&mut window));
+            assert_eq!(
+                opened.lines().next_back(),
+                Some(
+                    "    \u{25b8} highest  \u{b7}  Chain.hor  \u{b7}  func highest(): int => middle();"
+                )
+            );
+            keys(&mut window, "Left");
+            window.frame();
+            assert_eq!(room(app(&mut window)), first);
+
+            keys(&mut window, "Down");
+            window.frame();
+            keys(&mut window, "Enter");
+            window.frame();
+            assert_eq!(caret(&mut window), TextPosition::new(3, 17));
+            assert!(room(app(&mut window)).is_empty(), "the list is closed");
+            end(window);
+        },
+    );
+}
+
+#[test]
 fn a_script_of_the_running_game_stops_at_a_breakpoint() {
     alone(
         "a_script_of_the_running_game_stops_at_a_breakpoint",

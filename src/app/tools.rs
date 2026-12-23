@@ -963,7 +963,7 @@ impl super::HexApp {
         if self.documents_format_answered(&done) {
             return;
         }
-        if self.tools_handle_extra_response(&done) {
+        if self.rooms_take_calls(&done) || self.tools_handle_extra_response(&done) {
             return;
         }
         if self.intelligence_handle_response(&done) {
@@ -1287,7 +1287,7 @@ impl super::HexApp {
         }
     }
 
-    fn tools_notify_no_server(&mut self, path: &Path, action: &str) {
+    pub(super) fn tools_notify_no_server(&mut self, path: &Path, action: &str) {
         let msg = match self.tools.select_server_for_document(path, None) {
             ServerSelection::NoServer => {
                 let hor = path
