@@ -37,6 +37,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 use glam::Vec2;
 use horizon_core::{Color, Rect};
@@ -59,6 +60,8 @@ use viewport::{Ghost, Overlay, Viewport};
 const ICON_MIN: f32 = 16.0;
 
 const TOOLBAR: f32 = 40.0;
+/// How often the files of the open documents are looked at.
+const LOOK_AT_FILES: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq)]
 enum Hit {
@@ -481,6 +484,8 @@ pub(crate) struct EngineWorkspaceView {
     play_keep: bool,
     /// The scene that runs, as the preview was last told of it.
     live: Option<Document>,
+    /// When the files of the open documents were looked at last, and as what.
+    files_seen: (Option<Instant>, HashMap<PathBuf, (Option<SystemTime>, u64)>),
     files_to_open: Vec<(PathBuf, Option<(usize, usize)>)>,
     scripts: Vec<(String, PathBuf, Vec<document::SchemaField>)>,
     behaviours: HashMap<String, (PathBuf, (usize, usize))>,
@@ -536,6 +541,7 @@ impl EngineWorkspaceView {
             paused: false,
             frame_ms: 0.0,
             play_document: None,
+            files_seen: Default::default(),
             play_keep: false,
             live: None,
             files_to_open: Vec::new(),
@@ -724,6 +730,67 @@ impl EngineWorkspaceView {
             _ => doc.path == scene,
         };
         self.live = self.document.as_ref().filter(same).cloned();
+    }
+
+    /// Takes over what other programs, agents and the text editor wrote into the files of the open documents. A
+    /// running game hears of it like of any edit. Whether something is to be drawn again.
+    pub(crate) fn follow_files(&mut self) -> bool {
+        let (looked, seen) = &mut self.files_seen;
+        if self.drag.is_some() || self.edit.is_some() || looked.is_some_and(|at| at.elapsed() < LOOK_AT_FILES) {
+            return false;
+        }
+        *looked = Some(Instant::now());
+        let open = self.document.iter().map(|document| &document.path).chain(self.open_documents.keys());
+        let mut changed = Vec::new();
+        for path in open {
+            let stamp = std::fs::metadata(path).map_or((None, 0), |file| (file.modified().ok(), file.len()));
+            // A file that is gone stays open as it was. Saving says so.
+            if stamp.0.is_some() && seen.get(path) != Some(&stamp) {
+                changed.push((path.clone(), stamp));
+            }
+        }
+        let mut redraw = false;
+        for (path, stamp) in changed {
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            self.files_seen.1.insert(path.clone(), stamp);
+            let shown = self.document.as_ref().is_some_and(|document| document.path == path);
+            let chosen: Vec<Vec<String>> = match &self.document {
+                Some(document) if shown => {
+                    let mut names = pipeline::numbered_paths(document);
+                    let also = self.also.0.iter().copied();
+                    let ids = self.selected.into_iter().chain(also).filter(|id| *id < names.len());
+                    ids.collect::<Vec<_>>().into_iter().map(|id| std::mem::take(&mut names[id])).collect()
+                }
+                _ => Vec::new(),
+            };
+            // What a stopped game leaves behind is the scene as its file has it.
+            if let Some(kept) = self.play_document.as_mut().filter(|document| document.path == path) {
+                _ = kept.follow_file(text.clone());
+            }
+            let document = if shown { self.document.as_mut() } else { self.open_documents.get_mut(&path) };
+            let Some(document) = document else { continue };
+            match document.follow_file(text) {
+                Ok(false) => {}
+                Ok(true) if shown => {
+                    let names = pipeline::numbered_paths(document);
+                    let find = |name: &Vec<String>| names.iter().position(|other| other == name);
+                    let mut found = chosen.iter().filter_map(find);
+                    self.selected = found.next();
+                    self.also.0 = found.collect();
+                    self.popover = None;
+                    self.forget_pictures();
+                    self.result(Ok(()));
+                    redraw = true;
+                }
+                Ok(true) => redraw = true,
+                Err(why) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    self.push_console(format!("{name}: {why}"), true);
+                    redraw = true;
+                }
+            }
+        }
+        redraw
     }
 
     /// What the preview has not been told of yet.
@@ -3368,6 +3435,36 @@ mod script_saved_tests {
 
     fn hop(jump: u32) -> String {
         format!("behaviour Hop(jump_velocity: f32 = {jump}) {{\n}}\n")
+    }
+
+    #[test]
+    fn the_scene_follows_its_file_and_so_does_the_running_game() {
+        let root = std::env::temp_dir().join(format!("hex-follows-file-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("Main.scene.hor");
+        let entity = |name: &str, x: u32| format!("entity {name} {{\n  at: ({x}, 0, 0)\n}}\n");
+        std::fs::write(&path, format!("scene 3d\n{}{}", entity("A", 1), entity("B", 1))).unwrap();
+        let mut view = EngineWorkspaceView::new();
+        view.set_workspace_data(Some(root.clone()), None);
+        view.load(path.clone());
+        view.select(Some(1));
+        view.set_runtime(true, false);
+        view.follow_scene(&path);
+        assert!(!view.follow_files());
+        view.files_seen.0 = None;
+        // One goes, one comes and the chosen one moves.
+        std::fs::write(&path, format!("scene 3d\n{}{}", entity("B", 25), entity("Lamp", 3))).unwrap();
+        assert!(view.follow_files());
+        assert!(!view.follow_files(), "it was looked at just now");
+        assert_eq!(view.selected, Some(0), "B is still the one that is chosen");
+        let edits = format!("{:?}", view.live_edits());
+        for wanted in ["RemoveFromScene", "AddToScene", "Lamp", "25"] {
+            assert!(edits.contains(wanted), "{wanted} in {edits}");
+        }
+        // Stop doesn't bring the old scene back.
+        view.set_runtime(false, false);
+        assert!(view.document.as_ref().unwrap().source.contains("Lamp"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

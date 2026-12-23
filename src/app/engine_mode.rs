@@ -1680,6 +1680,7 @@ impl super::HexApp {
             }
             view.set_runtime(self.engine_state.child.is_some(), self.engine_state.paused);
             view.frame_ms = self.engine_state.frame_ms;
+            wrote |= view.follow_files();
             let refreshed = sample.as_ref().is_some_and(|sample| {
                 sample.rows.is_some()
                     || sample.metrics.is_some()

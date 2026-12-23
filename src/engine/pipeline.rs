@@ -265,7 +265,7 @@ fn changed(
 
 /// The names that lead to each entity from the root of the scene down. The second of two with one name is `Lamp#1`,
 /// which the game reads the same way.
-fn numbered_paths(doc: &Document) -> Vec<Vec<String>> {
+pub(super) fn numbered_paths(doc: &Document) -> Vec<Vec<String>> {
     let mut seen: HashMap<(Option<usize>, &str), usize> = HashMap::new();
     let mut paths: Vec<Vec<String>> = Vec::with_capacity(doc.entities.len());
     for entity in &doc.entities {

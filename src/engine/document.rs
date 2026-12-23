@@ -950,6 +950,29 @@ impl Document {
         let _ = self.replace_source(before);
     }
 
+    /// Takes the text that another program wrote to its file, as one step that can be undone. `Ok(false)` if it is no
+    /// news. What was edited here and isn't saved comes first, and then it is an error.
+    pub fn follow_file(&mut self, text: String) -> Result<bool, String> {
+        if text == self.saved {
+            return Ok(false);
+        }
+        if text == self.source {
+            self.saved = text;
+            return Ok(false);
+        }
+        if self.dirty() {
+            return Err("It was changed by another program and has unsaved changes here. Undo them or save under \
+                        another name."
+                .into());
+        }
+        let before = self.source.clone();
+        self.replace_source(text)?;
+        self.saved.clone_from(&self.source);
+        self.undo.push(before);
+        self.redo.clear();
+        Ok(true)
+    }
+
     pub fn undo(&mut self) {
         if let Some(source) = self.undo.pop() {
             self.redo.push(self.source.clone());
@@ -1810,6 +1833,22 @@ pub(super) fn script_components(source: &str) -> Vec<(String, Vec<SchemaField>)>
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_document_follows_its_file_unless_it_was_edited() {
+        let text = |x: u32| format!("scene 3d\nentity A {{\n  at: ({x}, 0, 0)\n}}\n");
+        let mut document = Document::parse("A.scene.hor".into(), text(1)).unwrap();
+        assert_eq!(document.follow_file(text(1)), Ok(false));
+        assert!(document.follow_file("scene 3d\nentity A {".into()).is_err(), "it is only half written");
+        assert_eq!((&*document.source, document.dirty()), (&*text(1), false));
+        assert_eq!(document.follow_file(text(2)), Ok(true));
+        assert_eq!((&*document.source, document.dirty()), (&*text(2), false));
+        document.undo();
+        assert_eq!((&*document.source, document.dirty()), (&*text(1), true));
+        assert!(document.follow_file(text(3)).is_err(), "the own change would be lost");
+        assert_eq!(document.follow_file(text(1)), Ok(false));
+        assert!(!document.dirty(), "the other program wrote the same");
+    }
+
     use super::*;
 
     fn doc(source: &str) -> Document {
