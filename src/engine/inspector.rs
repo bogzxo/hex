@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::Vec2;
+use horizon::components3d::field_help;
 use horizon::ui::EmptyState;
 use horizon_core::Rect;
 use horizon_graphics::Canvas;
@@ -399,8 +400,11 @@ impl Inspector {
                 let path = root?.join(file);
                 (thumbs::drawable(&path) && path.is_file()).then(|| Rc::from(path))
             });
+        let kind = property.component.map_or("", |i| node.components[i].kind.as_str());
+        let help = field_help(kind, &property.key).unwrap_or_default();
+        let gap = if help.is_empty() { "" } else { "\n" };
         Item::Field {
-            hint: format!("{}: {raw}{action}", property.key).into(),
+            hint: format!("{help}{gap}{}: {raw}{action}", property.key).into(),
             label: label.into(),
             raw: raw.into(),
             overridden,
@@ -945,6 +949,9 @@ impl Inspector {
                             picture.as_deref(),
                             thumbs,
                         );
+                        if let Some(rect) = label_area.intersection(clip) {
+                            hits.push(Region::new(rect, Hit::Note, Rc::clone(hint)));
+                        }
                         if let Some(rect) = field.intersection(clip) {
                             hits.push(Region::new(
                                 rect,
