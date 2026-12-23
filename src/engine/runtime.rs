@@ -13,7 +13,7 @@ use horizon::bridge::{
 use horizon_ui::LineHeat;
 use serde_json::{Value, json};
 
-/// One off-thread `thread func` or `par for` task span reported by the runtime profiler.
+/// One off-thread `thread func` or `par map` task span reported by the runtime profiler.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WorkerTaskSpan {
     pub id: u64,
@@ -655,7 +655,7 @@ fn tree(node: &Value, depth: usize, rows: &mut Vec<(usize, String, bool)>) {
     }
 }
 
-/// Parses off-thread `thread func` / `par for` task spans from a bridge profiler message.
+/// Parses off-thread `thread func` / `par map` task spans from a bridge profiler message.
 pub(crate) fn parse_worker_tasks(value: &Value) -> Vec<WorkerTaskSpan> {
     let arr = value
         .get("workerTasks")
@@ -918,7 +918,7 @@ mod tests {
                 {
                     "id": 8,
                     "worker_index": 0,
-                    "task": "par_for_heights",
+                    "task": "par_map_heights",
                     "start_ms": 4.0,
                     "duration_ms": 1.8,
                     "spawn_tick": 42,
@@ -935,7 +935,7 @@ mod tests {
         assert_eq!(tasks[0].await_tick, 43);
         assert!((tasks[0].duration_ms - 3.4).abs() < 0.001);
         assert_eq!(tasks[1].worker, 0);
-        assert_eq!(tasks[1].name, "par_for_heights");
+        assert_eq!(tasks[1].name, "par_map_heights");
         assert!((tasks[1].await_ms - 5.8).abs() < 0.001);
     }
 }

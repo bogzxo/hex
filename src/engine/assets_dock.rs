@@ -838,7 +838,7 @@ impl AssetsDock {
                             label(
                                 canvas,
                                 ctx.font,
-                                "Idle — awaiting thread func / par for",
+                                "Idle — awaiting thread func / par map",
                                 lane_x + 6.0,
                                 wy + 1.0,
                                 t.readable_muted(),

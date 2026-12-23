@@ -1475,7 +1475,7 @@ mod tests {
                 path.clone(),
                 vec![
                     diag(0, "boxed access (P001)", true, true),
-                    diag(1, "serial par for (P005)", true, false),
+                    diag(1, "serial par map (P005)", true, false),
                     diag(2, "unknown name (R001)", false, false),
                 ],
             ),

@@ -492,7 +492,7 @@ mod tests {
 
     #[test]
     fn hidl_severities_are_read_from_compiler_output() {
-        let text = "a.hor:1:1: warning[P005]: serial par for\n\
+        let text = "a.hor:1:1: warning[P005]: serial par map\n\
                     a.hor:2:3: info[P001]: boxed access\n\
                     a.hor:3:1: hint[P014]: closure per call\n\
                     \x20 info[P016]: scripts/b.hor::step stays on VM interpreter (closure)";
