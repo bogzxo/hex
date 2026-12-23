@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use horizon_tooling::{
     AttachOptions, DebugAnswer, DebugBreakpoint, DebugDataBreakpoint, DebugEvent, DebugEventKind,
@@ -585,7 +586,11 @@ pub struct DebugManager {
     watched: Option<WatchedTest>,
     /// The session looks into the scripts of the game that runs.
     game: bool,
+    game_asked: Option<Instant>,
 }
+
+/// How long a game may take to answer the debugger.
+const GAME_ANSWERS: Duration = Duration::from_secs(5);
 
 impl Default for DebugManager {
     fn default() -> Self {
@@ -648,6 +653,7 @@ impl DebugManager {
             pending_print_mark: false,
             watched: None,
             game: false,
+            game_asked: None,
         }
     }
 
@@ -1188,6 +1194,7 @@ impl DebugManager {
         self.sessions += 1;
         self.session = Some(session);
         self.game = true;
+        self.game_asked = Some(Instant::now());
     }
 
     /// Whether the session is one with the running game.
@@ -1199,6 +1206,15 @@ impl DebugManager {
     /// tells of its own history over the link instead.
     pub fn keeps_time(&self) -> bool {
         self.is_hidl() && !self.is_game()
+    }
+
+    /// Whether the game was asked to take the debugger and has said nothing for too long.
+    pub fn game_is_silent(&self) -> bool {
+        self.is_game()
+            && self.state() == Some(DebugState::Starting)
+            && self
+                .game_asked
+                .is_some_and(|asked| asked.elapsed() > GAME_ANSWERS)
     }
 
     /// Whether an answer is on its way.

@@ -437,3 +437,69 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
         },
     );
 }
+
+/// Until the game has gone through some steps from now on.
+fn wait_for_steps(window: &mut Window) {
+    let newest = |app: &HexApp| app.engine_history().map_or(0, |(_, newest, _)| newest);
+    let before = newest(app(window));
+    wait(window, "the game to run", |app| {
+        let said = said_by_the_game(app);
+        assert!(app.engine_has_child(), "the game ended: {said}");
+        newest(app) > before + 5
+    });
+}
+
+#[test]
+fn a_game_never_stands_still_for_a_debugger() {
+    alone(
+        "a_game_never_stands_still_for_a_debugger",
+        &["hidl", "horizon-player"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+            let script = project.join("scripts/MarioController.hor");
+            let unused = project.join("notes/unused.hor");
+            fs::create_dir_all(project.join("notes")).expect("a folder");
+            fs::write(&unused, "func never(): int {\n    return 1;\n}\n").expect("a file");
+            let mut window = start(folder, &[&project.display().to_string()]);
+
+            // A breakpoint in a file that the game never loads.
+            app(&mut window).tools.debug.toggle_breakpoint(&unused, 1);
+            keys(&mut window, "F5");
+            wait_for_steps(&mut window);
+            assert!(app(&mut window).tools.debug.is_game());
+            keys(&mut window, "Shift+F5");
+            app(&mut window).tools.debug.toggle_breakpoint(&unused, 1);
+
+            // One that is taken away while the game starts.
+            app(&mut window).tools.debug.toggle_breakpoint(&script, 36);
+            keys(&mut window, "F5");
+            app(&mut window).tools.debug.toggle_breakpoint(&script, 36);
+            assert_eq!(app(&mut window).tools.debug.script_breakpoints(), 0);
+            wait_for_steps(&mut window);
+
+            // A debugger that gets no answer goes away by itself, and says so.
+            app(&mut window).dispatch(AppAction::RunCommand("debug.detach".to_owned()));
+            let (link, mut silent) = horizon::bridge::MemoryLink::pair();
+            let (_inbox, input, output) = horizon::bridge::debug::over(link);
+            app(&mut window).tools.debug.attach_game(input, output);
+            wait(&mut window, "the debugger to give up", |app| {
+                !app.tools.debug.is_debugging()
+            });
+            let app_ = app(&mut window);
+            assert!(app_.engine_has_child());
+            let said = app_.tools.output.channel(&OutputChannelId::Debug);
+            let said = said.map(|said| said.joined_text()).unwrap_or_default();
+            assert!(said.contains("The game goes on without it"), "{said}");
+            wait_for_steps(&mut window);
+            let mut asked = Vec::new();
+            while let Ok(Some(message)) = silent.try_read_message() {
+                let packet = horizon::bridge::debug::packet(&message).expect("a request");
+                asked.push(packet["command"].as_str().unwrap_or_default().to_owned());
+            }
+            assert_eq!(asked, ["initialize", "disconnect"]);
+            keys(&mut window, "Shift+F5");
+        },
+    );
+}
