@@ -6,7 +6,7 @@ use glam::Vec2;
 use horizon::ui::controls::ListRow;
 use horizon_core::{Color, Rect};
 use horizon_graphics::Font;
-use horizon_input::{Event, InputEvent, MouseButton, Phase, ScrollUnit};
+use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::{Action, Cursor, EventCtx, Paint, Theme, Widget};
 
 use crate::search::SymbolKind;
@@ -46,6 +46,8 @@ fn symbol_icon(kind: SymbolKind, is_impl: bool) -> &'static str {
         SymbolKind::Constant => "symbol-constant",
         SymbolKind::Variable => "symbol-variable",
         SymbolKind::Module => "symbol-module",
+        SymbolKind::Entity => "symbol-object",
+        SymbolKind::Event => "symbol-event",
         SymbolKind::Other => "symbol-misc",
     }
 }
@@ -55,9 +57,11 @@ fn symbol_color(kind: SymbolKind, is_impl: bool, theme: &Theme) -> Color {
         return theme.muted;
     }
     match kind {
-        SymbolKind::Class | SymbolKind::Struct | SymbolKind::Enum => theme.warning(),
+        SymbolKind::Class | SymbolKind::Struct | SymbolKind::Enum | SymbolKind::Entity => {
+            theme.warning()
+        }
         SymbolKind::Interface | SymbolKind::Trait => theme.info(),
-        SymbolKind::Function | SymbolKind::Method => theme.accent,
+        SymbolKind::Function | SymbolKind::Method | SymbolKind::Event => theme.accent,
         SymbolKind::Constant => theme.success,
         SymbolKind::Module => theme.muted,
         _ => theme.text.with_alpha(0.82),
@@ -70,6 +74,47 @@ pub(super) struct OutlineList {
     hover: Option<usize>,
     scroll_y: f32,
     scroll_ease: horizon_ui::motion::ScrollEase,
+    /// The lit row changed and comes into view with the next tick.
+    follows: bool,
+}
+
+/// What holds the parts of the pane: the arrows move the light in the list and Escape leaves while
+/// a name is typed in the box above it.
+pub(super) struct OutlineKeys;
+
+impl OutlineKeys {
+    pub(super) const UP: &str = "up";
+    pub(super) const DOWN: &str = "down";
+    const LEAVE: &str = "leave";
+}
+
+impl Widget for OutlineKeys {
+    fn hit_test_visible(&self) -> bool {
+        false
+    }
+
+    fn measure(&self, _font: &Font, _available: Vec2) -> Vec2 {
+        Vec2::ZERO
+    }
+
+    fn paint(&self, _ctx: &mut Paint<'_>) {}
+
+    fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+        let InputEvent::Key {
+            key, down: true, ..
+        } = &event.event
+        else {
+            return;
+        };
+        let does = match key {
+            Key::Up => Self::UP,
+            Key::Down => Self::DOWN,
+            Key::Escape => Self::LEAVE,
+            _ => return,
+        };
+        ctx.emit(Action::Custom(does.to_owned()));
+        ctx.consume();
+    }
 }
 
 impl OutlineList {
@@ -84,6 +129,7 @@ impl OutlineList {
             hover: None,
             scroll_y: 0.0,
             scroll_ease: horizon_ui::motion::ScrollEase::new(),
+            follows: false,
         }
     }
 
@@ -97,8 +143,23 @@ impl OutlineList {
 
     pub(super) fn select_only(&mut self, row: usize) {
         if row < self.rows.len() {
+            self.follows |= self.selected != Some(row);
             self.selected = Some(row);
         }
+    }
+
+    pub(super) const fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// Lights the row under or above the one that is lit.
+    pub(super) fn step(&mut self, down: bool) {
+        let row = match self.selected {
+            None => 0,
+            Some(row) if down => (row + 1).min(self.rows.len().saturating_sub(1)),
+            Some(row) => row.saturating_sub(1),
+        };
+        self.select_only(row);
     }
 
     fn row_at(&self, bounds: Rect, pos: Vec2) -> Option<usize> {
@@ -131,6 +192,18 @@ impl Widget for OutlineList {
     }
 
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
+        if std::mem::take(&mut self.follows)
+            && let Some(row) = self.selected
+        {
+            let top = row as f32 * ROW_H;
+            let lowest = (top + ROW_H - ctx.bounds.height).max(0.0);
+            let shown = self.scroll_y.clamp(lowest.min(top), top);
+            if shown != self.scroll_y {
+                self.scroll_ease.stop();
+                self.scroll_y = shown;
+                ctx.redraw();
+            }
+        }
         if self.scroll_ease.needs_frame() || self.scroll_ease.goal.is_some() {
             let max_scroll = self.max_scroll(ctx.bounds.height);
             self.scroll_ease.clamp(max_scroll);

@@ -26,7 +26,7 @@ mod crumb_piece;
 mod symbol_list;
 
 use self::crumb_piece::{CrumbGround, CrumbPiece, CrumbSeparator, Glyph};
-use self::symbol_list::{OutlineList, SymbolRow};
+use self::symbol_list::{OutlineKeys, OutlineList, SymbolRow};
 use super::HexApp;
 use crate::dock::DockWorkbenchHost;
 use crate::editor::{Crumb, CrumbKind, CrumbTarget, OutlineCrumb, TabId};
@@ -161,7 +161,7 @@ impl HexApp {
         }
         let current_sort = self.outline_state.sort;
         let built = self.with_sidebar_ui(|ui| {
-            let root = ui.add(Panel::new());
+            let root = ui.add(OutlineKeys);
             ui.set_style(
                 root,
                 Style {
@@ -183,7 +183,7 @@ impl HexApp {
                     ..Style::default()
                 },
             );
-            let mut filter = TextBox::new("");
+            let mut filter = TextBox::new("").with_clear_on_escape(true);
             filter.placeholder = "Filter symbols".to_owned();
             let filter = ui.add_child(root, filter);
             ui.set_style(
@@ -250,6 +250,7 @@ impl HexApp {
         if self.outline_state.shown && self.sidebar_visible {
             self.outline_state.shown = false;
             self.sidebar_visible = false;
+            self.outline_leave();
         } else {
             self.outline_state.shown = true;
             self.sidebar_visible = true;
@@ -260,6 +261,16 @@ impl HexApp {
         self.dock
             .set_tool_panel_visible(crate::dock::SIDEBAR_ID, self.sidebar_visible);
         self.sync_sidebar_visibility();
+        if self.outline_state.shown {
+            // A name can be typed at once.
+            let filter = self.outline_state.widgets.map(|widgets| widgets.filter);
+            self.sidebar_take_keyboard(filter);
+            self.with_sidebar_ui(|ui| {
+                if let Some(filter) = filter.and_then(|id| ui.get_mut::<TextBox>(id)) {
+                    filter.select_all();
+                }
+            });
+        }
         self.layout_dirty = true;
     }
 
@@ -454,6 +465,7 @@ impl HexApp {
             .outline_state
             .follow
             .and_then(|f| rows.iter().position(|&i| i == f));
+        let filtered = !self.outline_state.filter.is_empty();
         let sort_active = self.outline_state.sort;
         self.outline_state.rows = rows;
         self.with_sidebar_ui(|ui| {
@@ -464,7 +476,8 @@ impl HexApp {
             }
             if let Some(view) = ui.get_mut::<OutlineList>(widgets.list) {
                 view.set_rows(display_rows);
-                if let Some(row) = follow_row {
+                // Of the names that are left the first is lit, for Enter.
+                if let Some(row) = if filtered { Some(0) } else { follow_row } {
                     view.select_only(row);
                 }
             }
@@ -514,6 +527,12 @@ impl HexApp {
                     self.outline_state.rows_stale = true;
                 }
             }
+            if matches!(action, Action::Submitted(_)) {
+                self.outline_sync_list();
+                let lit =
+                    self.with_sidebar_ui(|ui| ui.get::<OutlineList>(widgets.list)?.selected());
+                self.outline_go_to_row(lit.flatten());
+            }
             return true;
         }
         if let Some(i) = widgets.sorts.iter().position(|&s| s == widget) {
@@ -525,26 +544,54 @@ impl HexApp {
         }
         if widget == widgets.list {
             if let Action::Selected(row) = action {
-                let target = self
-                    .outline_state
-                    .rows
-                    .get(*row)
-                    .and_then(|&i| self.outline_state.items.get(i))
-                    .map(|it| (it.line, it.column));
-                if let Some((line, column)) = target {
-                    self.outline_go(line, column);
-                }
+                self.outline_go_to_row(Some(*row));
             }
             return true;
         }
-        widget == widgets.root
+        if widget != widgets.root {
+            return false;
+        }
+        if let Action::Custom(key) = action {
+            let down = match key.as_str() {
+                OutlineKeys::DOWN => true,
+                OutlineKeys::UP => false,
+                _ => {
+                    self.outline_leave();
+                    return true;
+                }
+            };
+            self.with_sidebar_ui(|ui| {
+                if let Some(list) = ui.get_mut::<OutlineList>(widgets.list) {
+                    list.step(down);
+                }
+            });
+        }
+        true
+    }
+
+    fn outline_go_to_row(&mut self, row: Option<usize>) {
+        let st = &self.outline_state;
+        let item = row.and_then(|row| st.items.get(*st.rows.get(row)?));
+        if let Some((line, column)) = item.map(|it| (it.line, it.column)) {
+            self.outline_go(line, column);
+        }
+    }
+
+    /// Gives the keyboard back to the text, from the side bar as well.
+    fn outline_leave(&mut self) {
+        self.focus_editor_slot();
+        if let Some(host) = self.workbench_host
+            && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(host)
+        {
+            wb.focus_center();
+        }
     }
 
     /// Puts the caret on a declaration and gives the editor the keyboard.
     fn outline_go(&mut self, line: usize, column: usize) {
         self.with_editor(|ed| ed.go_to_position(line, column));
         self.mount_active_editor();
-        self.focus_editor_slot();
+        self.outline_leave();
     }
 
     /// Clicks on the breadcrumbs row (top-level Ui). `true` when `widget` is one of its pieces.

@@ -20,6 +20,9 @@ use crate::editor::DiffKind;
 
 const JOB: &str = "HEX_TEST_TO_KILL";
 const TEXT: &str = "first line\nsecond line\nthird line\n";
+/// In the middle of a word of [`TEXT`], and somewhere above it.
+const INSIDE: TextPosition = TextPosition::new(1, 6);
+const MOVED: TextPosition = TextPosition::new(0, 2);
 /// A change is copied after a second. The rest is for a busy machine that writes slowly.
 const MAY_BE_LOST: Duration = Duration::from_millis(2500);
 
@@ -106,13 +109,16 @@ fn a_hex_to_be_killed() {
     window.frame();
     window.frame();
     window.click(800.0, 300.0);
-    app(&mut window).with_mounted_editor(|code| code.document_mut().select_all());
+    app(&mut window).with_mounted_editor(|code| match what {
+        "inside" | "moved" => code.document_mut().move_to(INSIDE, false),
+        _ => code.document_mut().select_all(),
+    });
     println!("\nopen");
     let word = if what == "second" { "b" } else { "a" };
     let mut typed = 0;
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(60) {
-        if what != "still" || typed < 20 {
+        if !matches!(what, "still" | "moved") || typed < 20 {
             window.types(word);
             typed += 1;
             if what == "save" && typed % 5 == 0 {
@@ -120,6 +126,12 @@ fn a_hex_to_be_killed() {
                 println!("saved {typed}");
             }
             println!("typed {typed}");
+            if what == "moved" && typed == 20 {
+                std::thread::sleep(MAY_BE_LOST);
+                window.frame();
+                app(&mut window)
+                    .with_mounted_editor(|code| code.document_mut().move_to(MOVED, false));
+            }
         }
         window.frame();
         std::thread::sleep(Duration::from_millis(15));
@@ -207,6 +219,39 @@ fn typed_text_survives_a_kill_at_any_moment() {
         drop(next);
         assert_eq!(copies(&folder.backups()), Vec::<PathBuf>::new());
     }
+}
+
+fn caret(window: &mut Window) -> TextPosition {
+    let caret = app(window).with_editor(|editor| editor.active_tab().map(|tab| tab.caret()));
+    app(window).mount_active_editor();
+    caret.expect("a tab")
+}
+
+#[test]
+fn typing_goes_on_right_behind_the_last_letter_after_a_kill() {
+    let mut came_back = 0;
+    for (n, time) in [1300, 2500, 3300, 4200, 5600].into_iter().enumerate() {
+        let folder = Folder::new(&format!("caret-{n}"));
+        let _ = Running::start("inside", &folder).kill_after(Duration::from_millis(time));
+        let mut next = hex(&folder.0);
+        let text = tabs(&mut next)[0].1.clone();
+        let typed = text.len() - TEXT.len();
+        came_back += usize::from(typed > 0);
+        let behind = TextPosition::new(INSIDE.line, INSIDE.column + typed);
+        if typed > 0 {
+            assert_eq!(caret(&mut next), behind, "{text}");
+        }
+    }
+    assert!(came_back >= 3, "{came_back}");
+}
+
+#[test]
+fn a_caret_that_moved_on_after_typing_is_back_there() {
+    let folder = Folder::new("moved");
+    let _ = Running::start("moved", &folder).kill_after(Duration::from_secs(9));
+    let mut next = hex(&folder.0);
+    assert_eq!(tabs(&mut next)[0].1.len(), TEXT.len() + 20);
+    assert_eq!(caret(&mut next), MOVED);
 }
 
 #[test]
@@ -454,8 +499,10 @@ fn a_change_typed_into_a_comparison_is_kept_as_the_text_of_the_file() {
     });
     let typed = typed.expect("the comparison is shown");
     until_copied(&mut window, &folder, 1);
-    let copy = fs::read_to_string(&copies(&folder.backups())[0]).expect("the copy");
-    assert!(copy.ends_with(&format!("main.rs\n{typed}")), "{copy:?}");
+    let place = copies(&folder.backups()).remove(0);
+    let copy = fs::read_to_string(&place).expect("the copy");
+    let copy = crate::settings::parse_backup_text(&copy, place).expect("a whole copy");
+    assert_eq!((copy.name.as_str(), &copy.text), ("main.rs", &typed));
 
     // Closed without saving, there is nothing left to bring back.
     app(&mut window).with_editor(|editor| {

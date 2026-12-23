@@ -13,6 +13,7 @@ mod engine;
 mod find_bar;
 mod glob;
 mod quick_open;
+mod script_symbols;
 
 pub use engine::{
     FileGroup, MAX_READ_BYTES, MOST_FOUND, ReplacedFile, SearchOutcome, SearchResult, SearchRunner,

@@ -102,6 +102,18 @@ fn built_in_commands() -> impl Iterator<Item = PaletteCommand> {
             "Preferences",
         )
     });
+    let modes = [
+        ("dark", "Dark"),
+        ("light", "Light"),
+        ("system", "Like the System"),
+    ];
+    let modes = modes.map(|(mode, name)| {
+        (
+            format!("appearance.mode:{mode}"),
+            format!("Theme Mode: {name}"),
+            "Preferences",
+        )
+    });
     let others = [
         (
             "dawn.live_python".to_owned(),
@@ -116,6 +128,7 @@ fn built_in_commands() -> impl Iterator<Item = PaletteCommand> {
     ];
     sizes
         .into_iter()
+        .chain(modes)
         .chain(others)
         .map(|(id, label, category)| {
             let action = AppAction::RunCommand(id.clone());

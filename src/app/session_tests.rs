@@ -22,6 +22,7 @@ use crate::app::args::parse_args;
 use crate::app::shortcut_tests::{app, press};
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
+use crate::tools::output::OutputChannelId;
 
 const SANDBOX: &str = "HEX_TEST_SESSION";
 const TEXT: &str = "fn main() {\n    one();\n    two();\n}\n";
@@ -113,7 +114,7 @@ fn keys(window: &mut Window, keys: &str) {
 fn wait(window: &mut Window, what: &str, mut done: impl FnMut(&mut HexApp) -> bool) {
     let until = Instant::now() + LONG;
     while !done(app(window)) {
-        let said = app(window).shell_said();
+        let said = app(window).shell_said() + "\nGAME " + &said_by_the_game(app(window));
         assert!(Instant::now() < until, "waited for {what}; Hex says {said}");
         window.frame();
         std::thread::sleep(Duration::from_millis(5));
@@ -251,6 +252,33 @@ fn size(path: &Path) -> u64 {
     }
 }
 
+/// Writes a line into a script of the running game and saves it. The game has to run that line.
+fn save_into(window: &mut Window, script: &Path) {
+    app(window).engine_leave();
+    app(window).dispatch(AppAction::OpenFile(script.to_owned()));
+    window.frame();
+    let at = "on fixed_tick(dt) {";
+    let line = window.text().lines().position(|line| line.contains(at));
+    let line = line.expect("the script runs in every step");
+    app(window).with_mounted_editor(|code| {
+        code.document_mut()
+            .move_to(TextPosition::new(line, 1000), false);
+        code.insert_text("\n println(\"as it was saved\");");
+    });
+    assert!(!said_by_the_game(app(window)).contains("as it was saved"));
+    keys(window, "Ctrl+S");
+    wait(window, "the game to run the saved script", |app| {
+        let said = said_by_the_game(app);
+        assert!(app.engine_has_child(), "the game ended: {said}");
+        said_by_the_game(app).contains("as it was saved")
+    });
+}
+
+fn said_by_the_game(app: &HexApp) -> String {
+    let tasks = app.tools.output.channel(&OutputChannelId::Tasks);
+    tasks.map(|tasks| tasks.joined_text()).unwrap_or_default()
+}
+
 #[test]
 fn a_game_is_opened_played_stopped_and_published() {
     alone(
@@ -281,6 +309,9 @@ fn a_game_is_opened_played_stopped_and_published() {
                 for _ in 0..60 {
                     window.frame();
                     std::thread::sleep(Duration::from_millis(10));
+                }
+                if round == 0 {
+                    save_into(&mut window, &project.join("scripts/MarioController.hor"));
                 }
                 app(&mut window).dispatch(AppAction::RunCommand("engine.stop".to_owned()));
                 window.frame();

@@ -1484,6 +1484,8 @@ impl super::HexApp {
     pub(super) fn preferences_run_appearance_command(&mut self, id: &str) -> bool {
         if id == "appearance.undo_preset" {
             self.preferences_undo_preset();
+        } else if let Some(mode) = id.strip_prefix("appearance.mode:") {
+            self.preferences_set_mode(mode);
         } else if let Some(name) = id.strip_prefix("appearance.preset:") {
             self.preferences_apply_preset(name);
         } else if let Some(name) = id.strip_prefix("appearance.save_preset:") {
@@ -1494,6 +1496,14 @@ impl super::HexApp {
             return false;
         }
         true
+    }
+
+    /// `appearance.mode:<dark|light|system>`: the other side of the theme that is chosen.
+    fn preferences_set_mode(&mut self, mode: &str) {
+        self.settings.borrow_mut().theme_mode = mode.to_owned();
+        self.preferences_after_appearance_change();
+        let message = format!("Theme: {}", self.theme.title());
+        self.set_status(message, false);
     }
 
     fn preferences_after_appearance_change(&mut self) {
