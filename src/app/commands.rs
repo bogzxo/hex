@@ -285,7 +285,7 @@ pub fn catalog() -> Vec<CommandDescriptor> {
             id: "edit.redo",
             label: "Edit: Redo",
             category: "Edit",
-            shortcut: "Ctrl+Y",
+            shortcut: crate::settings::REDO,
             action: AppAction::Redo,
         },
         CommandDescriptor {
@@ -429,17 +429,31 @@ pub fn catalog() -> Vec<CommandDescriptor> {
             action: AppAction::ZoomReset,
         },
         CommandDescriptor {
+            id: super::navigation::RECENT_TAB,
+            label: "Go: Last Used Tab",
+            category: "Go",
+            shortcut: "Ctrl+Tab",
+            action: AppAction::RunCommand(super::navigation::RECENT_TAB.to_owned()),
+        },
+        CommandDescriptor {
+            id: super::navigation::RECENT_TAB_BACK,
+            label: "Go: Tab Used Longest Ago",
+            category: "Go",
+            shortcut: "Ctrl+Shift+Tab",
+            action: AppAction::RunCommand(super::navigation::RECENT_TAB_BACK.to_owned()),
+        },
+        CommandDescriptor {
             id: "go.next_tab",
             label: "View: Next Editor Tab",
             category: "Go",
-            shortcut: "Ctrl+Tab",
+            shortcut: "Ctrl+PageDown",
             action: AppAction::NextTab,
         },
         CommandDescriptor {
             id: "go.prev_tab",
             label: "View: Previous Editor Tab",
             category: "Go",
-            shortcut: "Ctrl+Shift+Tab",
+            shortcut: "Ctrl+PageUp",
             action: AppAction::PrevTab,
         },
         CommandDescriptor {
@@ -507,7 +521,7 @@ pub fn build_menu_bar() -> MenuBar {
 
     let edit = bar.add_menu_title("Edit");
     bar.add_item_action(edit, "Undo", cmd_id::UNDO, "Ctrl+Z");
-    bar.add_item_action(edit, "Redo", cmd_id::REDO, "Ctrl+Y");
+    bar.add_item_action(edit, "Redo", cmd_id::REDO, crate::settings::REDO);
     bar.add_separator(edit);
     bar.add_item_action(edit, "Find in File", cmd_id::FIND_IN_FILE, "Ctrl+F");
     bar.add_item_action(edit, "Replace in File", cmd_id::REPLACE_IN_FILE, "Ctrl+H");
@@ -555,8 +569,8 @@ pub fn build_menu_bar() -> MenuBar {
     bar.add_item_action(view, "Reset Zoom", cmd_id::ZOOM_RESET, "Ctrl+0");
 
     let go = bar.add_menu_title("Go");
-    bar.add_item_action(go, "Next Tab", cmd_id::NEXT_TAB, "Ctrl+Tab");
-    bar.add_item_action(go, "Previous Tab", cmd_id::PREV_TAB, "Ctrl+Shift+Tab");
+    bar.add_item_action(go, "Next Tab", cmd_id::NEXT_TAB, "Ctrl+PageDown");
+    bar.add_item_action(go, "Previous Tab", cmd_id::PREV_TAB, "Ctrl+PageUp");
     bar.add_separator(go);
     bar.add_item_action(go, "Go to All...", cmd_id::GO_TO_ALL, "Ctrl+T");
     bar.add_item_action(go, "Go to Line...", cmd_id::GO_TO_LINE, "Ctrl+G");
@@ -904,12 +918,7 @@ impl CommandRouter {
             if key.is_modifier() {
                 continue;
             }
-            let stroke = KeyStroke::new(
-                key,
-                ev.modifiers.primary(),
-                ev.modifiers.shift,
-                ev.modifiers.alt,
-            );
+            let stroke = KeyStroke::pressed(key, ev.modifiers);
             let outcome = self.handle_stroke(stroke, keybindings, commands, ctx, &can_pick);
             if outcome != CommandOutcome::None {
                 return outcome;
@@ -985,7 +994,13 @@ impl CommandRouter {
 
         // While typing, keep plain text-producing keys (no Ctrl/Alt) with the focused control.
         let runs_cell = ctx.notebook_active && stroke.shift && stroke.key == Key::Enter;
-        if typing && !stroke.control && !stroke.alt && types_text(stroke.key) && !runs_cell {
+        if typing
+            && !stroke.control
+            && !stroke.alt
+            && !stroke.raw_control
+            && types_text(stroke.key)
+            && !runs_cell
+        {
             return CommandOutcome::None;
         }
 
@@ -1078,6 +1093,8 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
         | "lsp.code_actions"
         | "lsp.find_references"
         | "hidl.fix_all_performance"
+        | "go.recent_tab"
+        | "go.recent_tab_back"
         | "go.next_tab"
         | "go.prev_tab" => ctx.has_active_document,
         "debug.stop" => ctx.is_debugging || ctx.game_running,
@@ -1353,6 +1370,8 @@ fn is_conditional_command(command_id: &str) -> bool {
             | "lsp.go_to_definition"
             | "lsp.code_actions"
             | "lsp.find_references"
+            | "go.recent_tab"
+            | "go.recent_tab_back"
             | "go.next_tab"
             | "go.prev_tab"
             | "debug.stop"

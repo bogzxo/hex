@@ -128,7 +128,7 @@ pub(super) struct TabMenuState {
 
 impl HexApp {
     /// Whether the tab menu is up.
-    pub(super) fn shell_tab_menu_open(&self) -> bool {
+    pub(in crate::app) fn shell_tab_menu_open(&self) -> bool {
         let tabs = &self.shell_state.tabs;
         [tabs.widget, tabs.editor_widget]
             .into_iter()

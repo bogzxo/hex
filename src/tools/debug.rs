@@ -307,6 +307,19 @@ pub fn function_costs(lines: &[String], heat: &[horizon_ui::LineHeat]) -> Vec<Fu
         .collect()
 }
 
+/// What the HIDL adapter gives as the value of a variable that has none yet.
+const UNSET: &str = "not set yet";
+
+/// Whether a variable or watch has no value yet, so that its text is a remark and not a value.
+pub fn is_unset(value: &str, type_name: Option<&str>) -> bool {
+    value == UNSET && type_name.is_none_or(str::is_empty)
+}
+
+/// Whether a step overtook the request, so there is no answer and nothing went wrong.
+fn overtaken(answer: &DebugAnswer) -> bool {
+    matches!(answer, DebugAnswer::Failed(message) if message == "cancelled")
+}
+
 /// Reads the answer of `hidl/functionCosts`:
 /// `{ "functions": [{ "name", "line", "runs"|"calls", "allocations", "statements"|"total" }] }`.
 pub fn parse_function_costs(body: &serde_json::Value) -> Vec<FunctionCost> {
@@ -1498,7 +1511,8 @@ impl DebugManager {
         let s = self.session.clone()?;
         let pending = s.extension_request(
             "hidl/timeline",
-            serde_json::json!({ "start": start, "count": count, "stepCount": 0 }),
+            // Without the steps and the heat the adapter answers at once, however long the run.
+            serde_json::json!({ "start": start, "count": count, "stepCount": 0, "heatmap": false }),
         );
         let id = pending.id();
         self.in_flight.push(InFlightDebug {
@@ -2437,11 +2451,15 @@ impl DebugManager {
                                 DebugAnswer::Custom { body, .. } => {
                                     self.function_costs = Some((path, parse_function_costs(body)));
                                 }
+                                // The next stop asks again.
+                                answer if overtaken(answer) => {}
                                 _ => self.costs_unsupported = true,
                             }
                             self.debug_revision += 1;
                         }
                     }
+                    (DebugRequestKind::Timeline | DebugRequestKind::Extension(_), answer)
+                        if overtaken(answer) => {}
                     (
                         DebugRequestKind::JumpToTick(_)
                         | DebugRequestKind::JumpToStep(_)
@@ -2681,6 +2699,20 @@ mod tests {
         assert_eq!((newer.column, newer.previous_step), (4, Some(3)));
         assert_eq!(newer.new_value, "2");
         assert!(parse_causal_write(&serde_json::json!({ "found": false })).is_err());
+    }
+
+    #[test]
+    fn an_answer_overtaken_by_a_step_is_not_an_error() {
+        assert!(overtaken(&DebugAnswer::Failed("cancelled".into())));
+        assert!(!overtaken(&DebugAnswer::Failed("unknown request".into())));
+    }
+
+    #[test]
+    fn a_variable_without_a_value_is_told_from_a_text_that_says_so() {
+        assert!(is_unset("not set yet", None));
+        assert!(is_unset("not set yet", Some("")));
+        assert!(!is_unset("not set yet", Some("text")));
+        assert!(!is_unset("2", Some("int")));
     }
 
     #[test]

@@ -2,7 +2,10 @@
 //! line; a drag in the picture makes new text, which the host puts back in the editor as one edit.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
 
 use glam::Vec2;
 use horizon_core::Rect;
@@ -23,6 +26,87 @@ pub(crate) const EDIT: &str = "engine:preview_edit";
 pub(crate) const SELECT: &str = "engine:preview_select";
 
 const HEADER: f32 = 28.0;
+/// How long a prefab that wasn't found is not looked for again.
+const LOOK_AGAIN: Duration = Duration::from_secs(2);
+
+/// A text longer than this is read on a thread, so that typing in a big scene doesn't wait for it.
+const LONG: usize = 64 * 1024;
+
+/// A long text that is being read on a thread.
+struct Reading {
+    path: PathBuf,
+    workspace: Option<PathBuf>,
+    done: Receiver<Option<Document>>,
+    /// What was typed meanwhile, to be read next.
+    next: Option<(PathBuf, Option<PathBuf>, String)>,
+}
+
+/// Which file each entity's picture is made from. Asking the disk for each of thousands of entities would hold up the
+/// window, and most of them share a few files.
+#[derive(Default)]
+struct Pictured {
+    /// Whether the document as it is now was read.
+    read: bool,
+    files: Vec<PathBuf>,
+    /// The line an entity starts on, counted from 0, and which of the files is its own.
+    places: Vec<(usize, usize)>,
+    /// Where each prefab is by the name it is called, or when it wasn't found.
+    prefabs: HashMap<String, Result<PathBuf, Instant>>,
+}
+
+impl Reading {
+    fn start(path: PathBuf, workspace: Option<PathBuf>, source: String) -> Self {
+        let (send, done) = channel();
+        let of = path.clone();
+        std::thread::spawn(move || {
+            let _ = send.send(Document::parse(of, source).ok());
+        });
+        Self {
+            path,
+            workspace,
+            done,
+            next: None,
+        }
+    }
+}
+
+impl Pictured {
+    fn read(&mut self, doc: &Document, root: &Path) {
+        self.read = true;
+        self.files.clear();
+        self.places.clear();
+        let mut known: HashMap<PathBuf, usize> = HashMap::new();
+        for (id, line) in doc.entity_lines().into_iter().enumerate() {
+            let path = match doc.entities[id].base.as_deref() {
+                Some(base) => self.prefab(root, base),
+                None => prefabs::look(doc, id, &mut |_| None)
+                    .asset_path
+                    .filter(|asset| !asset.is_empty())
+                    .map(|asset| root.join(asset)),
+            };
+            let Some(path) = path else {
+                continue;
+            };
+            let file = *known.entry(path).or_insert_with_key(|path| {
+                self.files.push(path.clone());
+                self.files.len() - 1
+            });
+            self.places.push((line, file));
+        }
+    }
+
+    fn prefab(&mut self, root: &Path, base: &str) -> Option<PathBuf> {
+        match self.prefabs.get(base) {
+            Some(Ok(path)) => return Some(path.clone()),
+            Some(Err(missed)) if missed.elapsed() < LOOK_AGAIN => return None,
+            _ => {}
+        }
+        let found = prefabs::locate(root, base).map_err(|_| Instant::now());
+        let path = found.as_ref().ok().cloned();
+        self.prefabs.insert(base.to_owned(), found);
+        path
+    }
+}
 
 struct Drag {
     id: usize,
@@ -44,6 +128,8 @@ pub(crate) struct SidePreview {
     /// The picture of each entity's line, counted from 0, for margin badges.
     icons: RefCell<Vec<(usize, Image)>>,
     icons_stale: Cell<bool>,
+    pictured: RefCell<Pictured>,
+    reading: Option<Reading>,
     /// Goes up each time the pictures may differ from what was last handed out.
     icons_revision: Cell<u64>,
     icons_changed: Cell<bool>,
@@ -65,27 +151,74 @@ impl SidePreview {
             title: String::new(),
             icons: RefCell::new(Vec::new()),
             icons_stale: Cell::new(true),
+            pictured: RefCell::default(),
+            reading: None,
             icons_revision: Cell::new(0),
             icons_changed: Cell::new(true),
         }
     }
 
     /// Shows the text of the document at `path`. Text that does not parse, as while it is being
-    /// typed, leaves the last picture.
+    /// typed, leaves the last picture. A long one is shown by [`Self::poll`] when it was read.
     pub(crate) fn show(&mut self, path: &Path, workspace: Option<&Path>, source: String) {
-        let same = self.document.as_ref().is_some_and(|doc| doc.path == path);
-        if same
-            && self
-                .document
-                .as_ref()
-                .is_some_and(|doc| doc.source == source)
-        {
+        let shown = (self.document.as_ref()).filter(|doc| doc.path == path);
+        if shown.is_some_and(|doc| doc.source == source) {
+            self.reading = None;
             return;
         }
-        let Ok(document) = Document::parse(path.to_owned(), source) else {
+        if source.len() < LONG {
+            self.reading = None;
+            let document = Document::parse(path.to_owned(), source).ok();
+            self.take(path, workspace, document);
+            return;
+        }
+        if shown.is_none() {
+            // Pictures and entities of another file don't belong to these lines.
+            self.take(path, workspace, None);
+        }
+        let workspace = workspace.map(Path::to_owned);
+        match &mut self.reading {
+            Some(reading) => reading.next = Some((path.to_owned(), workspace, source)),
+            None => self.reading = Some(Reading::start(path.to_owned(), workspace, source)),
+        }
+    }
+
+    /// Takes what was read on the thread. Says whether there is something new to show.
+    pub(crate) fn poll(&mut self) -> bool {
+        let Some(reading) = &mut self.reading else {
+            return false;
+        };
+        let document = match reading.done.try_recv() {
+            Ok(document) => document,
+            Err(TryRecvError::Empty) => return false,
+            Err(TryRecvError::Disconnected) => None,
+        };
+        let next = reading
+            .next
+            .take()
+            .map(|(path, workspace, source)| Reading::start(path, workspace, source));
+        let done = std::mem::replace(&mut self.reading, next);
+        if let Some(done) = done
+            && (self.reading.as_ref()).is_none_or(|next| next.path == done.path)
+        {
+            self.take(&done.path, done.workspace.as_deref(), document);
+        }
+        true
+    }
+
+    /// Whether a text is still being read.
+    pub(crate) fn reading(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    fn take(&mut self, path: &Path, workspace: Option<&Path>, document: Option<Document>) {
+        let same = self.document.as_ref().is_some_and(|doc| doc.path == path);
+        let Some(document) = document else {
             if !same {
                 self.document = None;
                 self.selected = None;
+                self.icons_stale.set(true);
+                self.icons_changed.set(true);
             }
             return;
         };
@@ -93,6 +226,7 @@ impl SidePreview {
             self.project = prefabs::base_dir(workspace, path);
             self.thumbs.set_root(workspace);
             self.viewport.reset_assets();
+            *self.pictured.get_mut() = Pictured::default();
             self.selected = None;
             self.title = path
                 .file_name()
@@ -108,6 +242,7 @@ impl SidePreview {
             self.selected = None;
         }
         self.document = Some(document);
+        self.pictured.get_mut().read = false;
         self.icons_stale.set(true);
         self.icons_changed.set(true);
     }
@@ -129,9 +264,9 @@ impl SidePreview {
         Some(doc.line_of(self.selected?))
     }
 
-    /// The text a drag made.
+    /// The text a drag made. None while newer text is being read, which the drag didn't know of.
     pub(crate) fn take_edit(&mut self) -> Option<String> {
-        self.edit.take()
+        self.edit.take().filter(|_| self.reading.is_none())
     }
 
     /// The small picture of each entity that has one, by the line it starts on.
@@ -151,22 +286,20 @@ impl SidePreview {
         let (Some(doc), Some(root)) = (&self.document, self.project.as_deref()) else {
             return;
         };
-        for id in 0..doc.entities.len() {
-            let path = match doc.entities[id].base.as_deref() {
-                Some(base) => prefabs::locate(root, base).ok(),
-                None => prefabs::look(doc, id, &mut |_| None)
-                    .asset_path
-                    .filter(|asset| !asset.is_empty())
-                    .map(|asset| root.join(asset)),
-            };
-            let Some(path) = path else {
-                continue;
-            };
-            match self.thumbs.of(&path) {
-                Thumb::Ready(image) => icons.push((doc.line_of(id), image)),
-                // Asked again when the worker has it.
-                Thumb::Loading => self.icons_stale.set(true),
-                Thumb::Icon | Thumb::Missing(_) => {}
+        let mut pictured = self.pictured.borrow_mut();
+        if !pictured.read {
+            pictured.read(doc, root);
+        }
+        let thumbs: Vec<_> = (pictured.files.iter())
+            .map(|path| self.thumbs.of(path))
+            .collect();
+        // Asked again when the worker has it.
+        if thumbs.iter().any(|thumb| matches!(thumb, Thumb::Loading)) {
+            self.icons_stale.set(true);
+        }
+        for &(line, file) in &pictured.places {
+            if let Thumb::Ready(image) = &thumbs[file] {
+                icons.push((line, image.clone()));
             }
         }
         if self.icons_changed.replace(false) || icons.len() != before {
@@ -342,6 +475,7 @@ impl Widget for SidePreview {
                         doc.cancel_edit(drag.before);
                     } else {
                         self.edit = Some(doc.source.clone());
+                        self.pictured.get_mut().read = false;
                         self.icons_stale.set(true);
                         ctx.emit(Action::Custom(EDIT.into()));
                     }

@@ -426,6 +426,19 @@ impl super::HexApp {
         wb.ensure_center_ui().get_mut::<CodeEditor>(slot).map(work)
     }
 
+    /// Runs `work` on the comparison that is in the window.
+    pub(super) fn documents_with_shown_diff<R>(
+        &mut self,
+        work: impl FnOnce(&mut SideBySideDiff) -> R,
+    ) -> Option<R> {
+        self.documents_state.mounted_diff?;
+        let slot = self.documents_state.diff_slot?;
+        let wb = self.ui.get_mut::<DockWorkbenchHost>(self.workbench_host?)?;
+        wb.ensure_center_ui()
+            .get_mut::<SideBySideDiff>(slot)
+            .map(work)
+    }
+
     fn documents_sync_mounts(&mut self, want_diff: Option<TabId>, want_secondary: Option<TabId>) {
         let Some(wb_id) = self.workbench_host else {
             return;
@@ -607,7 +620,7 @@ impl super::HexApp {
     /// the command palette, whether it was open when the frame began (`self.palette`, which a key
     /// that closed it this frame has already been spent on) or was opened since by the queue,
     /// or a view that owns the center.
-    fn documents_input_is_taken(&self) -> bool {
+    pub(super) fn documents_input_is_taken(&self) -> bool {
         self.palette.is_some()
             || self.nav_picker_open()
             || self.shell_command_palette_open()
@@ -895,8 +908,13 @@ impl super::HexApp {
         }
         vec![
             command("editor.split", "View: Split Editor", "View", "Ctrl+\\"),
-            command("places.back", "Go: Back", "Go", "Alt+Left"),
-            command("places.forward", "Go: Forward", "Go", "Alt+Right"),
+            command("places.back", "Go: Back", "Go", crate::settings::GO_BACK),
+            command(
+                "places.forward",
+                "Go: Forward",
+                "Go",
+                crate::settings::GO_FORWARD,
+            ),
             command("diff.compare_saved", "File: Compare with Saved", "File", ""),
             command(
                 "diff.toggle_mode",

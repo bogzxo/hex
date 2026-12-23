@@ -38,7 +38,7 @@ impl Window {
         }
     }
 
-    fn types(&mut self, text: &str) {
+    pub(super) fn types(&mut self, text: &str) {
         for c in text.chars() {
             self.key(Key::Unknown, Some(c.encode_utf8(&mut [0; 4])));
         }
@@ -76,7 +76,7 @@ impl Window {
         self.frame();
     }
 
-    fn text(&mut self) -> String {
+    pub(super) fn text(&mut self) -> String {
         let app = self.0.top_scene_mut::<HexApp>().expect("the app");
         app.with_mounted_editor(|editor| editor.document().text())
             .expect("an editor")
@@ -143,8 +143,25 @@ fn what_is_typed_and_composed_reaches_the_editor() {
         "{undone}"
     );
     window.key(Key::Y, Some("\u{19}"));
+    assert_eq!(window.text(), typed);
+    // The other key for Redo, the one a Mac shows, works everywhere too.
+    window.key(Key::Z, Some("\u{1a}"));
+    assert_eq!(window.text(), undone);
+    let mac = cfg!(target_os = "macos");
+    window.0.push_input(InputEvent::Modifiers(Modifiers {
+        control: !mac,
+        super_key: mac,
+        shift: true,
+        ..Modifiers::default()
+    }));
+    window.frame();
+    window.key(Key::Z, Some("\u{1a}"));
     window.holding(false, false);
     assert_eq!(window.text(), typed);
+    let shown = if mac { "Ctrl+Shift+Z" } else { "Ctrl+Y" };
+    let keys = crate::settings::Keybindings::default();
+    assert_eq!(keys.shortcut_of("edit.redo"), Some(shown));
+    assert_eq!(crate::settings::REDO, shown);
 
     let _ = fs::remove_dir_all(&folder);
 }
@@ -334,5 +351,139 @@ fn a_key_changes_the_lines_the_extensions_share_and_copies_none_of_the_others() 
     window.types("bc");
     assert_eq!(given(&mut window), before);
 
+    let _ = fs::remove_dir_all(&folder);
+}
+
+/// Unsaved text comes back at the next start with nothing selected, or the first letter typed would take its place.
+#[test]
+fn a_letter_typed_after_unsaved_text_came_back_is_added_to_it() {
+    const SAVED: &str = "fn main() {}\n";
+    let folder = std::env::temp_dir().join(format!("hex-typing-restored-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).expect("a temporary folder");
+    let file = folder.join("kept.rs");
+    fs::write(&file, SAVED).expect("a file");
+    let start = || {
+        let mut app = HexApp::new(LaunchOptions::default());
+        app.test_data_dir = Some(folder.join("data"));
+        let mut window = Window(GameEngine::new(Default::default()));
+        window.0.set_scene(app);
+        window.frame();
+        window
+    };
+    // As choosing the file with the keyboard does, without a click that would move the caret.
+    let choose = |window: &mut Window| {
+        let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+        app.open_file_at(file.clone(), None, None);
+        app.focus_editor_slot();
+        window.frame();
+        window.frame();
+    };
+
+    let mut window = start();
+    choose(&mut window);
+    window.types("ab");
+    let unsaved = format!("ab{SAVED}");
+    assert_eq!(window.text(), unsaved);
+    let copied = || {
+        crate::app::recovery_tests::copies(&folder.join("data"))
+            .iter()
+            .any(|copy| fs::read_to_string(copy).is_ok_and(|text| text.contains(&unsaved)))
+    };
+    for _ in 0..1000 {
+        if copied() {
+            break;
+        }
+        window.frame();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(copied(), "no copy of the unsaved text");
+    // Ended without being asked, as by a crash.
+    drop(window);
+
+    let mut window = start();
+    choose(&mut window);
+    assert_eq!(window.text(), unsaved, "what came back");
+    window.types("z");
+    let typed = window.text();
+    assert_eq!(
+        typed.replacen('z', "", 1),
+        unsaved,
+        "with a letter: {typed:?}"
+    );
+
+    // Taking back what was typed and what came back leaves nothing selected either.
+    window.holding_shortcut_key();
+    window.key(Key::Z, Some("\u{1a}"));
+    assert_eq!(window.text(), unsaved, "undone once");
+    window.key(Key::Z, Some("\u{1a}"));
+    window.holding(false, false);
+    assert_eq!(window.text(), SAVED, "undone twice");
+    window.types("z");
+    let typed = window.text();
+    assert_eq!(
+        typed.replacen('z', "", 1),
+        SAVED,
+        "after the undo: {typed:?}"
+    );
+    let _ = fs::remove_dir_all(&folder);
+}
+
+/// macOS puts its three buttons at the left of the bar, everywhere else Hex draws its own at the right.
+#[test]
+fn the_title_bar_has_the_buttons_of_the_system() {
+    use horizon::desktop::DesktopSnapshot;
+    use horizon_ui::panels::TitleBar;
+
+    let folder = std::env::temp_dir().join(format!("hex-typing-bar-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    let mut app = HexApp::new(LaunchOptions::default());
+    app.test_data_dir = Some(folder.join("data"));
+    let mut window = Window(GameEngine::new(Default::default()));
+    window.0.set_scene(app);
+    let mut bar = |fullscreen| {
+        window.0.resources.insert(DesktopSnapshot {
+            fullscreen,
+            ..DesktopSnapshot::default()
+        });
+        window.frame();
+        window.frame();
+        let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+        let bar = app.ui.get::<TitleBar>(app.title_bar.expect("a title bar"));
+        let bar = bar.expect("mounted");
+        (bar.buttons_room() > 0.0, bar.leading_inset)
+    };
+    let mac = cfg!(target_os = "macos");
+    let (own, left) = bar(false);
+    assert_eq!(own, !mac);
+    assert_eq!(left, if mac { 114.0 } else { 42.0 });
+    // In full screen the system takes its buttons away.
+    assert_eq!(bar(true).1, 42.0);
+    assert_eq!(bar(false).1, left);
+    let _ = fs::remove_dir_all(&folder);
+}
+
+/// A window nobody touches draws nothing: no part of the bars asks for another frame every frame.
+#[test]
+fn a_window_at_rest_asks_for_no_frames() {
+    let folder = std::env::temp_dir().join(format!("hex-typing-rest-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    let mut app = HexApp::new(LaunchOptions::default());
+    app.test_data_dir = Some(folder.join("data"));
+    let mut window = Window(GameEngine::new(Default::default()));
+    window.0.set_scene(app);
+    let (mut quiet, mut before) = (0, 0);
+    for _ in 0..600 {
+        window.frame();
+        let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+        // Counted up by everything that asks for a frame.
+        let now = app.ui.generation();
+        quiet = if now == before { quiet + 1 } else { 0 };
+        before = now;
+    }
+    assert!(
+        quiet > 60,
+        "still drawing after 600 frames, {quiet} quiet ones"
+    );
     let _ = fs::remove_dir_all(&folder);
 }

@@ -984,7 +984,7 @@ impl MainMenuController {
         self.add(
             "Edit/history",
             "Redo",
-            "Ctrl+Y",
+            crate::settings::REDO,
             "redo",
             AppAction::Redo,
             Rule::CanRedo,
@@ -1620,7 +1620,7 @@ impl MainMenuController {
         self.add(
             "Go/places",
             "Back",
-            "Alt+Left",
+            crate::settings::GO_BACK,
             "arrow-left",
             run("places.back"),
             Rule::Always,
@@ -1628,7 +1628,7 @@ impl MainMenuController {
         self.add(
             "Go/places",
             "Forward",
-            "Alt+Right",
+            crate::settings::GO_FORWARD,
             "arrow-right",
             run("places.forward"),
             Rule::Always,
@@ -2535,7 +2535,7 @@ pub fn build_editor_context_menu(state: &MenuState) -> (MenuModel, HashMap<u64, 
     push(
         &mut model,
         "Redo",
-        "Ctrl+Y",
+        crate::settings::REDO,
         state.can_redo,
         AppAction::Redo,
     );

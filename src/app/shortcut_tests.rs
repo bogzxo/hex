@@ -17,8 +17,10 @@ use crate::app::args::LaunchOptions;
 use crate::app::commands::{
     CommandContext, CommandOutcome, CommandRouter, is_command_available, resolve_command_action,
 };
+use crate::app::tools::sessions::CompletionSession;
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
+use crate::palette::CommandPaletteView;
 use crate::settings::{VISUAL_STUDIO_EXTRAS, VISUAL_STUDIO_LAYER};
 
 /// Several lines, so that a key which moves, indents or removes something shows it.
@@ -56,7 +58,7 @@ pub(super) fn press(window: &mut Window, stroke: KeyStroke) {
     let control = matches!(stroke.key, Key::Space | Key::Tab | Key::GraveAccent);
     let mac = cfg!(target_os = "macos") && !control;
     window.0.push_input(InputEvent::Modifiers(Modifiers {
-        control: stroke.control && !mac,
+        control: stroke.control && !mac || stroke.raw_control,
         super_key: stroke.control && mac,
         shift: stroke.shift,
         alt: stroke.alt,
@@ -505,4 +507,157 @@ fn the_unsaved_mark_comes_with_the_first_letter_and_goes_with_undo() {
     app(&mut window).with_mounted_editor(|code| code.document_mut().undo());
     assert!(!marked(&mut window));
     let _ = fs::remove_dir_all(&folder);
+}
+
+/// Words and ends of lines and texts are reached with other keys on a Mac than elsewhere, in the code
+/// and in a box alike.
+#[test]
+fn caret_keys_go_as_far_as_on_other_programs_of_this_system() {
+    let (mut window, folder) = with_a_file("caret-keys");
+    begin_again(&mut window);
+    let mac = cfg!(target_os = "macos");
+    let stroke = |key, control, shift, alt| KeyStroke::new(key, control, shift, alt);
+    // (key, held, selected or what is left) from "one two| three" in the middle of three lines.
+    let word = |key, shift| stroke(key, !mac, shift, mac);
+    let line = |key, shift| match (mac, key) {
+        (true, key) => stroke(key, true, shift, false),
+        (false, Key::Left) => stroke(Key::Home, false, shift, false),
+        (false, _) => stroke(Key::End, false, shift, false),
+    };
+    let text = |key, shift| match (mac, key) {
+        (true, key) => stroke(key, true, shift, false),
+        (false, Key::Up) => stroke(Key::Home, true, shift, false),
+        (false, _) => stroke(Key::End, true, shift, false),
+    };
+    let selects = [
+        (word(Key::Left, true), "two"),
+        (word(Key::Right, true), " three"),
+        (line(Key::Left, true), "one two"),
+        (line(Key::Right, true), " three"),
+        (text(Key::Up, true), "first\none two"),
+        (text(Key::Down, true), " three\nlast"),
+    ];
+    let reset = |window: &mut Window| {
+        app(window).with_mounted_editor(|code| {
+            code.document_mut()
+                .set_text("first\none two three\nlast".to_owned());
+            code.document_mut().move_to(TextPosition::new(1, 7), false);
+        });
+    };
+    for (stroke, wanted) in selects {
+        reset(&mut window);
+        press(&mut window, stroke);
+        let got = app(&mut window).with_mounted_editor(|code| code.document().selected_text());
+        // Whether the blank belongs to the word is the same on every system and not the matter here.
+        let got = got.expect("the code");
+        assert!(
+            got == wanted || got.trim() == wanted.trim() && !wanted.contains('\n'),
+            "{stroke} selects {got:?} and not {wanted:?}"
+        );
+    }
+    let mut deletes = vec![(word(Key::Backspace, false), "one  three")];
+    if mac {
+        deletes.push((stroke(Key::Backspace, true, false, false), " three"));
+        deletes.push((stroke(Key::Delete, true, false, false), "one two"));
+    }
+    for &(stroke, wanted) in &deletes {
+        reset(&mut window);
+        press(&mut window, stroke);
+        let got = app(&mut window).with_mounted_editor(|code| code.document().text());
+        assert_eq!(
+            got.as_deref(),
+            Some(format!("first\n{wanted}\nlast").as_str()),
+            "{stroke}"
+        );
+    }
+
+    // Quick open, whose box is drawn by Hex itself.
+    app(&mut window).dispatch(AppAction::OpenQuickOpen);
+    window.frame();
+    window.frame();
+    window.types("one two");
+    press(&mut window, word(Key::Backspace, false));
+    let query = |window: &mut Window| {
+        let app = app(window);
+        let picker = app.ui.focused().expect("the box has the keyboard");
+        let card = app.ui.get::<CommandPaletteView>(picker);
+        card.expect("quick open").query().trim_end().to_owned()
+    };
+    assert_eq!(query(&mut window), "one");
+    if mac {
+        press(&mut window, stroke(Key::Backspace, true, false, false));
+        assert_eq!(query(&mut window), "");
+    }
+    let _ = fs::remove_dir_all(&folder);
+}
+
+/// What a language server answers for the place the caret is at.
+fn answer(window: &mut Window, text: &str) {
+    let app = app(window);
+    let mark = app.tools_request_origin(None).expect("a caret");
+    let item = horizon_tooling::Completion {
+        text: text.to_owned(),
+        detail: String::new(),
+        insert_text: None,
+        parameters: String::new(),
+        origin: String::new(),
+        filter: None,
+        snippet: None,
+        commit: String::new(),
+        preselect: false,
+        documentation: String::new(),
+        kind: "value",
+        additional_edits: Vec::new(),
+        replacement_start: None,
+        replacement_end: None,
+        resolve_item: None,
+    };
+    app.tools_state.intelligence.completion = Some(CompletionSession {
+        mark,
+        items: vec![item],
+        incomplete: false,
+        selected: 0,
+    });
+}
+
+#[test]
+fn suggestions_come_back_after_a_space_and_stay_away_after_escape() {
+    let (mut window, folder) = with_a_file("suggestions");
+    begin_again(&mut window);
+    let shown = |window: &mut Window| {
+        window.frame();
+        app(window).with_mounted_editor(|code| !code.services().completions().is_empty())
+    };
+    let mut seen = Vec::new();
+    // `name:` has a list, the space behind it closes it, and the server has the same again for there.
+    window.types(":");
+    answer(&mut window, "Point");
+    seen.push(shown(&mut window));
+    window.types(" ");
+    seen.push(shown(&mut window));
+    answer(&mut window, "Point");
+    seen.push(shown(&mut window));
+    // The answer can be there before the closed list was noticed.
+    let closed = app(&mut window)
+        .with_mounted_editor(|code| code.services_mut().close_completions())
+        .is_some();
+    app(&mut window).with_mounted_editor(|code| code.insert_text("x: "));
+    answer(&mut window, "Point");
+    seen.push(Some(closed));
+    seen.push(shown(&mut window));
+    // Put away by hand, a late answer for the same place doesn't open it again.
+    let escape = KeyStroke::new(Key::Escape, false, false, false);
+    press(&mut window, escape);
+    seen.push(shown(&mut window));
+    answer(&mut window, "Point");
+    seen.push(shown(&mut window));
+    window.types("P");
+    answer(&mut window, "Point");
+    seen.push(shown(&mut window));
+    let _ = fs::remove_dir_all(&folder);
+    assert_eq!(
+        seen,
+        [true, false, true, true, true, false, false, true].map(Some),
+        "after a colon, a space, its answer, a close, a quick answer, Escape, a late answer, a letter"
+    );
 }

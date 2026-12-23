@@ -1390,7 +1390,7 @@ impl DesignerView {
                     Button::Duplicate => (label, "Ctrl+D"),
                     Button::Delete => (label, "Del"),
                     Button::Undo => (label, "Ctrl+Z"),
-                    Button::Redo => (label, "Ctrl+Y"),
+                    Button::Redo => (label, crate::settings::REDO),
                     Button::Code => ("Show in Code".to_owned(), ""),
                     Button::ZoomIn => ("Zoom In".to_owned(), ""),
                     Button::ZoomOut => ("Zoom Out".to_owned(), ""),

@@ -420,6 +420,8 @@ pub struct ExplorerPanel {
     drag: Option<DragState>,
     last_click: Option<(String, f64)>,
     last_bounds: Rect,
+    /// A row that comes into view with the next frame.
+    show_row: Option<usize>,
     row_height: f32,
     status_notice: Option<(String, bool)>,
 }
@@ -462,6 +464,7 @@ impl ExplorerPanel {
             drag: None,
             last_click: None,
             last_bounds: Rect::ZERO,
+            show_row: None,
             row_height: DEFAULT_ROW_HEIGHT,
             status_notice: None,
         }
@@ -618,10 +621,17 @@ impl ExplorerPanel {
         self.scroll_y = 0.0;
     }
 
+    /// How far the tree is scrolled, in pixels.
+    #[cfg(test)]
+    pub(crate) fn scroll_y(&self) -> f32 {
+        self.scroll_y
+    }
+
     /// Expand ancestors for `path`, select it, and scroll it into view.
     pub fn reveal_path(&mut self, path: &Path) -> bool {
         if let Some(row_idx) = self.workspace.reveal_path(path) {
-            self.ensure_row_visible(row_idx);
+            // How much of the tree is to be seen is certain only in the next frame.
+            self.show_row = Some(row_idx);
             true
         } else {
             false
@@ -2828,6 +2838,19 @@ impl Widget for ExplorerPanel {
             self.pending_events.extend(events);
             self.clamp_scroll(self.tree_viewport(self.last_bounds).height);
             ctx.redraw();
+        }
+        self.last_bounds = ctx.bounds;
+        let height = self.tree_viewport(ctx.bounds).height;
+        if let Some(row) = self.show_row.filter(|_| height > 0.0) {
+            self.show_row = None;
+            let top = row as f32 * self.row_height;
+            if top < self.scroll_y || top + self.row_height > self.scroll_y + height {
+                // Into the middle, so that what is around it can be seen as well.
+                self.scroll_ease.goal = None;
+                self.scroll_y = top - (height - self.row_height) / 2.0;
+                self.clamp_scroll(height);
+                ctx.redraw();
+            }
         }
         if self.scroll_ease.needs_frame() || self.scroll_ease.goal.is_some() {
             let view_height = self.tree_viewport(ctx.bounds).height;

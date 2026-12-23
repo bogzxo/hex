@@ -349,7 +349,7 @@ impl HexApp {
                     // Plain characters belong to the focused input, never to extension shortcuts. Extensions
                     // work on the file, so in a box none of their shortcuts are meant.
                     let in_a_box = ctx.find_bar_focused || ctx.text_focused;
-                    if in_a_box || typing && !stroke.control && !stroke.alt {
+                    if in_a_box || typing && !stroke.control && !stroke.alt && !stroke.raw_control {
                         self.shell_state.ext_pending = None;
                         continue;
                     }
@@ -380,6 +380,9 @@ impl HexApp {
         drop(keybindings);
 
         if let Some(mut action) = fired {
+            if let Some(key) = fired_by {
+                self.nav_walk_tabs_began(&action, key, input.modifiers);
+            }
             self.shell_state.held = fired_by
                 .filter(|_| goes_on_while_held(&action))
                 .map(|key| (key, action.clone()));
@@ -1172,18 +1175,8 @@ fn key_strokes(input: &InputState) -> impl Iterator<Item = KeyStroke> + '_ {
         if key.is_modifier() {
             return None;
         }
-        Some(KeyStroke::new(
-            key,
-            ev.modifiers.primary() || ev.modifiers.control && stays_with_control(key),
-            ev.modifiers.shift,
-            ev.modifiers.alt,
-        ))
+        Some(KeyStroke::pressed(key, ev.modifiers))
     })
-}
-
-/// The keys that macOS takes for itself together with Command. Every editor there has them with Control.
-fn stays_with_control(key: Key) -> bool {
-    matches!(key, Key::Space | Key::Tab | Key::GraveAccent)
 }
 
 /// Commands that take one step and are held to take many. Everything else starts once per press.
