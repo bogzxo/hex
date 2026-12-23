@@ -468,12 +468,6 @@ impl HexApp {
         if belongs_to_the_shell(stroke, mac) {
             return true;
         }
-        // Its search is on Shift and the same key. The one without Shift is free on macOS.
-        if mac && stroke == KeyStroke::new(Key::F, true, false, false) {
-            self.ui.take_key(stroke.key);
-            self.terminal_with(|terminal| terminal.run_command("find"));
-            return true;
-        }
         self.terminal_with(|terminal| terminal.match_shortcut(stroke.key, held).is_some())
             .unwrap_or(false)
     }

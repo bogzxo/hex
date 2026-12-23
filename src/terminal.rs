@@ -1819,12 +1819,21 @@ impl Terminal {
         let term_key = to_terminal_key(key)?;
         let term_mods = to_terminal_mods(mods);
         let press = KeyPress::from_input(term_key, term_mods)?;
+        if belongs_to_the_program(key, mods) && self.program_has_the_screen() {
+            return None;
+        }
         if let Some(command) = self.commands.match_press(press) {
             return Some(command.name().to_owned());
         }
         self.plugins
             .as_ref()
             .and_then(|plugins| plugins.match_plugin_shortcut(press))
+    }
+
+    /// Whether a program such as an editor or a pager has the screen of the pane in front.
+    fn program_has_the_screen(&self) -> bool {
+        let pane = self.active_tab().and_then(TerminalTab::active_pane);
+        pane.is_some_and(|pane| pane.source().modes().alternate_screen)
     }
 
     /// Every command of the terminal as `(name, "title   key")`, for the command list.
@@ -2925,7 +2934,12 @@ fn load_key_layers(commands: &mut TerminalCommands, files: &[PathBuf]) -> Vec<St
             (label, std::fs::read_to_string(path).ok())
         })
         .collect();
-    let layers = std::iter::once(("keys.hor", Some(keys::DEFAULT_KEYS_HOR))).chain(
+    let mac = cfg!(target_os = "macos").then_some(keys::MAC_KEYS_HOR);
+    let layers = [
+        ("keys.hor", Some(keys::DEFAULT_KEYS_HOR)),
+        ("keys.hor", mac),
+    ];
+    let layers = layers.into_iter().chain(
         texts
             .iter()
             .map(|(label, text)| (label.as_str(), text.as_deref())),
@@ -2994,6 +3008,12 @@ fn register_hex_commands(commands: &mut TerminalCommands) {
     commands.register("hex_palette", "Command Palette", || {}, "F1", owner);
     commands.register("hex_run_to_terminal", "Run in Terminal", || {}, "", owner);
     commands.register("select_all", "Select All", || {}, "", owner);
+}
+
+/// Whether a full screen program expects a key the terminal has a shortcut on: Control and a letter or
+/// an arrow. With Shift or Command, and for changing tabs, the terminal keeps it.
+fn belongs_to_the_program(key: Key, held: Modifiers) -> bool {
+    held.control && !held.shift && !held.alt && !held.super_key && key != Key::Tab
 }
 
 fn to_terminal_mods(mods: Modifiers) -> horizon_terminal::Modifiers {

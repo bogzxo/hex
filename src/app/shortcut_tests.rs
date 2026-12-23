@@ -693,8 +693,9 @@ fn quick_open_works_from_the_terminal_and_gives_it_back() {
     let (mut window, folder) = with_a_file("terminal-keys");
     let to_the_terminal = |window: &mut Window| {
         let app = app(window);
+        app.terminal_reveal();
         app.terminal_with(|terminal| {
-            if terminal.tabs().is_empty() {
+            if terminal.active_pane().is_none() {
                 terminal.open_tab(None, None, false);
             }
         });
@@ -712,9 +713,46 @@ fn quick_open_works_from_the_terminal_and_gives_it_back() {
         "it has the keys again"
     );
 
-    // Its own search stays its own, and no key closes the file in front.
-    press(&mut window, stroke("Ctrl+Shift+F"));
+    // Its search has the key of every search, the one in all files comes from there too.
+    press(&mut window, stroke("Ctrl+F"));
+    let searches = |window: &mut Window| {
+        let search = app(window).terminal_with(|terminal| terminal.find_open());
+        search == Some(true)
+    };
+    assert!(searches(&mut window));
+    press(&mut window, stroke("Escape"));
+    assert!(!searches(&mut window));
     to_the_terminal(&mut window);
+    press(&mut window, stroke("Ctrl+Shift+F"));
+    assert!(!searches(&mut window) && !app_context(&mut window).terminal_focused);
+    assert_eq!(app(&mut window).sidebar_view, crate::SidebarView::Search);
+    to_the_terminal(&mut window);
+    press(&mut window, stroke("Ctrl+Shift+P"));
+    assert!(app(&mut window).shell_command_palette_open());
+    press(&mut window, stroke("Escape"));
+    to_the_terminal(&mut window);
+
+    // A full screen program gets the keys with Control. On macOS the terminal's are with Command.
+    let search_key = Modifiers {
+        control: !cfg!(target_os = "macos"),
+        super_key: cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
+    let takes_it = |window: &mut Window| {
+        let key = app(window).terminal_with(|terminal| terminal.match_shortcut(Key::F, search_key));
+        key.flatten().is_some()
+    };
+    assert!(takes_it(&mut window));
+    let writes = |window: &mut Window, what: &str| {
+        app(window)
+            .terminal_with(|terminal| terminal.active_pane_mut().expect("a pane").feed_str(what));
+    };
+    writes(&mut window, "\x1b[?1049h");
+    assert_eq!(takes_it(&mut window), cfg!(target_os = "macos"));
+    writes(&mut window, "\x1b[?1049l");
+    assert!(takes_it(&mut window));
+
+    // No key closes the file in front.
     press(&mut window, stroke("Ctrl+W"));
     assert_eq!(app(&mut window).editor.tab_summaries().len(), 1);
     let _ = fs::remove_dir_all(&folder);

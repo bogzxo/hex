@@ -228,6 +228,13 @@ pub struct SplitSnapshot {
     pub ratio: f32,
     /// Whether the keyboard focus was in the second pane.
     pub focus_secondary: bool,
+    /// Whether the active document was in the left pane.
+    #[serde(default = "in_the_left_pane")]
+    pub active_left: bool,
+}
+
+fn in_the_left_pane() -> bool {
+    true
 }
 
 // ---- Dock / pane layout snapshot (`DawnScene.DockLayout.cs`) ------------------------------------
@@ -892,6 +899,11 @@ impl SessionState {
                             .find(|(name, _)| name == "focus_secondary")
                             .and_then(|(_, v)| v.as_bool())
                             .unwrap_or(false),
+                        active_left: props
+                            .iter()
+                            .find(|(name, _)| name == "active_left")
+                            .and_then(|(_, v)| v.as_bool())
+                            .unwrap_or(true),
                     })
             }
             _ => None,
@@ -1359,6 +1371,7 @@ impl SessionController {
                 secondary: index,
                 ratio: editor.split_ratio(),
                 focus_secondary: editor.focused_tab_id() == Some(secondary),
+                active_left: editor.active_pane_is_left(),
             })
         });
 
@@ -1591,6 +1604,7 @@ impl SessionController {
                 && editor.open_to_side(secondary)
             {
                 editor.set_split_ratio(split.ratio);
+                editor.set_active_pane_left(split.active_left);
                 editor.focus_split_pane(split.focus_secondary);
             }
             self.last_saved_session = Some(session);

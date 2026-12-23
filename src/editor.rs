@@ -519,7 +519,6 @@ impl EditorTab {
 /// The second view of a file that is shown beside itself. The tab has the text and its history.
 struct Twin {
     widget: CodeEditor,
-    is_left: bool,
     is_set_up: bool,
 }
 
@@ -550,6 +549,8 @@ pub struct Editor {
     split_secondary: Option<TabId>,
     split_ratio: f32,
     split_focused_secondary: bool,
+    /// The active tab is in the left pane.
+    split_active_left: bool,
     twin: Option<Twin>,
     pending_close: Option<PendingClosePrompt>,
     last_external_poll: Option<Instant>,
@@ -579,6 +580,7 @@ impl Default for Editor {
             split_secondary: None,
             split_ratio: 0.5,
             split_focused_secondary: false,
+            split_active_left: true,
             twin: None,
             pending_close: None,
             last_external_poll: None,
@@ -764,7 +766,7 @@ impl Editor {
             compared: RefCell::default(),
         };
         self.tabs.push(tab);
-        self.active = Some(self.tabs.len() - 1);
+        self.bring_forward(self.tabs.len() - 1);
         id
     }
 
@@ -864,7 +866,7 @@ impl Editor {
     /// Opens `path` and distinguishes new tabs, already-open tabs, and binary prompts.
     pub fn open_checked(&mut self, path: &Path) -> Result<OpenOutcome, EditorError> {
         if let Some(existing) = self.index_of_path(path) {
-            self.active = Some(existing);
+            self.bring_forward(existing);
             return Ok(OpenOutcome::AlreadyOpen(self.tabs[existing].id));
         }
 
@@ -892,10 +894,13 @@ impl Editor {
     /// show. `None` when it cannot be read as text.
     pub fn open_background(&mut self, path: &Path) -> Option<TabId> {
         let front = self.active;
+        // It goes into neither pane.
+        let split = std::mem::take(&mut self.split_enabled);
         let opened = match self.open_checked(path) {
             Ok(OpenOutcome::Opened(id) | OpenOutcome::AlreadyOpen(id)) => Some(id),
             _ => None,
         };
+        self.split_enabled = split;
         self.active = front;
         opened
     }
@@ -904,7 +909,7 @@ impl Editor {
     /// just like C# Hex (`OpenTextWithEncoding(path, source.Replace('\0', '\u2400'), encoding)`).
     pub fn open_binary_as_text(&mut self, path: &Path) -> Result<TabId, EditorError> {
         if let Some(existing) = self.index_of_path(path) {
-            self.active = Some(existing);
+            self.bring_forward(existing);
             return Ok(self.tabs[existing].id);
         }
 
@@ -1497,26 +1502,6 @@ impl Editor {
         self.place_was = now;
     }
 
-    /// The tabs shown in a split, ordered left to right (by position in the tab strip), so the
-    /// panes keep their sides while the keyboard moves between them.
-    pub fn split_pair_in_order(&self) -> Option<(TabId, TabId)> {
-        if !self.is_split() {
-            return None;
-        }
-        let active = self.active?;
-        let primary = self.tabs.get(active)?.id;
-        if self.is_twin() {
-            return Some((primary, primary));
-        }
-        let secondary = self.split_secondary?;
-        let secondary_index = self.tabs.iter().position(|t| t.id == secondary)?;
-        if secondary_index < active {
-            Some((secondary, primary))
-        } else {
-            Some((primary, secondary))
-        }
-    }
-
     // ---------------------------------------------------------------------
     // Split-editor current-document consistency
     // ---------------------------------------------------------------------
@@ -1539,12 +1524,11 @@ impl Editor {
 
     /// Whether the pane with the active tab is the left one of a split.
     pub fn active_pane_is_left(&self) -> bool {
-        if self.is_twin() {
-            return self.twin.as_ref().is_none_or(|twin| !twin.is_left);
-        }
-        let active = self.active_tab().map(EditorTab::id);
-        self.split_pair_in_order()
-            .is_none_or(|(left, _)| Some(left) == active)
+        self.split_active_left || !self.is_split()
+    }
+
+    pub fn set_active_pane_left(&mut self, left: bool) {
+        self.split_active_left = left;
     }
 
     /// Shows the active file a second time beside itself, with a caret, scroll and folds of its own.
@@ -1560,12 +1544,13 @@ impl Editor {
         widget.set_scroll_offset(view);
         self.twin = Some(Twin {
             widget,
-            is_left: false,
             is_set_up: false,
         });
         self.split_enabled = true;
         self.split_secondary = Some(id);
         self.split_focused_secondary = false;
+        // The new pane is the one that is used next, so a file opened now comes up in it.
+        self.split_active_left = false;
         true
     }
 
@@ -1594,9 +1579,7 @@ impl Editor {
 
     /// The panes of a file shown twice changed their roles: the one with the text is on the other side.
     pub fn turn_twin(&mut self) {
-        if let Some(twin) = &mut self.twin {
-            twin.is_left = !twin.is_left;
-        }
+        self.split_active_left = !self.split_active_left;
     }
 
     /// Settings or the language changed: the second view takes them over when it is next shown.
@@ -1629,34 +1612,13 @@ impl Editor {
         true
     }
 
-    /// Splits the active document with the most recent other splittable tab, with itself when there
-    /// is none, or collapses back.
+    /// Shows the active file twice, side by side, or goes back to one pane.
     pub fn toggle_split(&mut self) -> bool {
         if self.is_split() {
             self.unsplit();
             return false;
         }
-        let Some(active) = self.active_tab() else {
-            return false;
-        };
-        if !active.can_split() {
-            return false;
-        }
-        let active_id = active.id;
-        let other = self
-            .tabs
-            .iter()
-            .rev()
-            .find(|t| t.id != active_id && t.can_split())
-            .map(EditorTab::id);
-        let Some(other_id) = other else {
-            return self.split_with_itself();
-        };
-        self.twin = None;
-        self.split_enabled = true;
-        self.split_secondary = Some(other_id);
-        self.split_focused_secondary = false;
-        true
+        self.split_with_itself()
     }
 
     pub fn open_to_side(&mut self, id: TabId) -> bool {
@@ -1674,6 +1636,7 @@ impl Editor {
         self.split_enabled = true;
         self.split_secondary = Some(id);
         self.split_focused_secondary = true;
+        self.split_active_left = true;
         true
     }
 
@@ -2702,7 +2665,7 @@ impl Editor {
             compared: RefCell::default(),
         };
         self.tabs.push(tab);
-        self.active = Some(self.tabs.len() - 1);
+        self.bring_forward(self.tabs.len() - 1);
         id
     }
 
@@ -2774,6 +2737,13 @@ impl Editor {
         Ok(())
     }
 
+    /// Puts a tab in front, in the pane that is used.
+    fn bring_forward(&mut self, index: usize) {
+        let prev = self.active_tab().map(EditorTab::id);
+        self.active = Some(index);
+        self.sync_split_after_select(prev, self.tabs[index].id);
+    }
+
     fn sync_split_after_select(&mut self, prev: Option<TabId>, next: TabId) {
         if !self.split_enabled {
             return;
@@ -2792,6 +2762,7 @@ impl Editor {
             // Keep the two panes showing distinct tabs when swapping focus onto the secondary tab.
             self.split_secondary = prev.filter(|&id| id != next);
             self.split_focused_secondary = false;
+            self.split_active_left = !self.split_active_left;
         }
         if self.split_secondary.is_none() {
             self.unsplit();
@@ -2817,7 +2788,9 @@ impl Editor {
                 .find(|t| Some(t.id) != active_id && t.can_split())
                 .map(EditorTab::id);
         }
-        if self.split_secondary.is_none() || self.tabs.len() < 2 {
+        // The pane whose file closed shows the one that is beside it already.
+        let active_id = self.active_tab().map(EditorTab::id);
+        if self.split_secondary.is_none() || self.split_secondary == active_id {
             self.unsplit();
         }
     }
