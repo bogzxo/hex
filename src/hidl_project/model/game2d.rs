@@ -9,14 +9,12 @@ use std::path::{Path, PathBuf};
 use super::TypingMode;
 
 /// Keys of `project.hor` that Hex has no field for and writes back as they are.
-pub(super) const KEPT_KEYS: [&str; 12] = [
+pub(super) const KEPT_KEYS: [&str; 10] = [
     "entry_scene",
-    "tick_rate",
     "layers",
     "tags",
     "actions",
     "keep",
-    "workers",
     "uses",
     "dependencies",
     "options",
@@ -31,11 +29,9 @@ pub(super) const WORLD_GEN_SCRIPT: &str = "scripts/WorldGen.hor";
 /// The game keys written into `project.hor`.
 const GAME_FIELDS: &str = "\
 entry_scene: \"scenes/Main.scene.hor\",
-tick_rate: 60,
 layers: [ground, actors, pickups],
 tags: [player, pickup, hazard],
-actions: [move_x, jump, fire],
-workers: 4,";
+actions: [move_x, jump, fire],";
 
 const PLAYER_PREFAB: &str = "\
 prefab 2d
@@ -319,19 +315,17 @@ mod tests {
         }
         let project = fs::read_to_string(root.join("project.hor")).unwrap();
         assert!(project.contains("entry_scene: \"scenes/Main.scene.hor\""));
-        assert!(project.contains("tick_rate: 60"));
         assert!(project.contains("layers: [ground, actors, pickups]"));
         assert!(project.contains("actions: [move_x, jump, fire]"));
-        assert!(project.contains("workers: 4"));
         let manifest = super::super::parse_project_hor(&project);
         assert_eq!(manifest.name, "Starter");
         assert_eq!(
             manifest.extra_fields.lines().count(),
-            6,
+            4,
             "game keys survive a round trip"
         );
         assert!(super::super::serialize_project_hor(&manifest).contains("entry_scene"));
-        assert!(super::super::serialize_project_hor(&manifest).contains("workers: 4"));
+        assert!(super::super::serialize_project_hor(&manifest).contains("actions: [move_x, jump, fire]"));
         let script = fs::read_to_string(root.join(ENTRY_SCRIPT)).unwrap();
         assert!(script.contains("behaviour PlayerController("));
         assert!(script.contains("for prefabs.player"));

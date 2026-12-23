@@ -725,12 +725,10 @@ project {
     entry: Starter.main,
     typing: checked,
     entry_scene: "scenes/Main.scene.hor",
-    tick_rate: 60,
     layers: [ground, actors, pickups],
     tags: [player, pickup, hazard],
     actions: [move_x, jump, fire],
     keep: true,
-    workers: 4,
     uses: [fs],
     dependencies: {
         Other: "../other",
@@ -764,12 +762,10 @@ project {
         assert!(!saved.contains("entry: \"Starter.main\""));
         assert!(!saved.contains("typing: \"strict\""));
         assert!(saved.contains("entry_scene: \"scenes/Main.scene.hor\","));
-        assert!(saved.contains("tick_rate: 60,"));
         assert!(saved.contains("layers: [ground, actors, pickups],"));
         assert!(saved.contains("tags: [player, pickup, hazard],"));
         assert!(saved.contains("actions: [move_x, jump, fire],"));
         assert!(saved.contains("keep: true,"));
-        assert!(saved.contains("workers: 4,"));
         for kept in [
             "uses: [fs],",
             "Other: \"../other\",",
