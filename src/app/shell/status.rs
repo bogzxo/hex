@@ -116,7 +116,7 @@ impl HexApp {
             for (index, tip) in slots {
                 if let Some(item) = bar.item_mut(index) {
                     item.pressable = true;
-                    item.tooltip = tip.to_owned();
+                    item.tooltip = crate::settings::keys_shown(tip);
                 }
             }
             if let Some(item) = bar.item_mut(self.status_slots.cursor) {

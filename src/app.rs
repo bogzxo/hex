@@ -653,7 +653,10 @@ impl HexApp {
 
     /// Set the status bar message and mirror it to the Output log.
     pub fn set_status(&mut self, text: impl Into<String>, is_error: bool) {
-        let msg = text.into();
+        let mut msg = text.into();
+        if cfg!(target_os = "macos") && msg.contains("(Ctrl+") {
+            msg = crate::settings::keys_shown(&msg);
+        }
         self.status.message = msg.clone();
         self.status.message_is_error = is_error;
         if !msg.is_empty() {
