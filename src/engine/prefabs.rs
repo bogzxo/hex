@@ -23,7 +23,6 @@ pub(super) type Load<'a> = dyn FnMut(&str) -> Option<Rc<Document>> + 'a;
 #[derive(Default)]
 pub(super) struct Look {
     pub asset_path: Option<String>,
-    pub cell: Option<Vec2>,
     pub size: Option<Vec2>,
     pub pivot: Vec2,
     pub flip_x: bool,
@@ -57,28 +56,22 @@ pub(super) struct Child {
     pub plain_size: Vec2,
     pub pivot: Vec2,
     pub asset: String,
-    pub cell: Option<Vec2>,
     pub tiled: bool,
     pub tint: Color,
     pub layer: Option<String>,
     pub z_order: i32,
 }
 
-/// The rectangle a sprite covers is this big: its written size, else the size of its frame or
-/// picture, else that of its transform.
+/// The rectangle a sprite covers is this big: its written size, else the size of its picture,
+/// else that of its transform.
 pub(super) fn sprite_size(
     size: Option<Vec2>,
-    cell: Option<Vec2>,
     picture: Option<Vec2>,
     plain: Vec2,
 ) -> Vec2 {
     match size {
         Some(size) if size != Vec2::ONE => size.abs().max(Vec2::ONE),
         _ => picture
-            .map(|picture| {
-                cell.filter(|cell| cell.cmpgt(Vec2::ZERO).all())
-                    .map_or(picture, |cell| cell.min(picture))
-            })
             .filter(|size| size.cmpgt(Vec2::ZERO).all())
             .unwrap_or_else(|| size.unwrap_or(plain).abs().max(Vec2::ONE)),
     }
@@ -216,9 +209,6 @@ pub(super) fn parse_project_layers(source: &str) -> HashMap<String, i32> {
 fn apply_sprite<'a>(out: &mut Look, value: impl Fn(&str) -> Option<&'a str>) {
     if let Some(asset) = value("asset") {
         out.asset_path = Some(unquote(asset));
-    }
-    if let Some(cell) = value("cell").and_then(vector) {
-        out.cell = Some(cell);
     }
     for (key, on) in [("tiled", &mut out.tiled), ("flip_x", &mut out.flip_x), ("flip_y", &mut out.flip_y)] {
         if let Some(now) = value(key).and_then(parse_bool_field) {
@@ -375,7 +365,6 @@ fn look_at(
                     plain_size: prefab.entities[child].transform(&prefab.source).size,
                     pivot: look.pivot,
                     asset,
-                    cell: look.cell,
                     tiled: look.tiled,
                     tint: look.tint,
                     layer: look.layer.take(),

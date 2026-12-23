@@ -696,10 +696,7 @@ fn perform_frames(path: &Path, root: Option<&Path>) -> Option<Vec<(Image, Rect)>
         if ends_with(file, ".prefab.hor") {
             return None;
         }
-        return match look.cell.filter(|cell| cell.cmpgt(Vec2::ZERO).all()) {
-            Some(cell) if !is_sheet(&picture) => Some(cells(small_file(&picture)?, cell)),
-            _ => perform_frames(&picture, root),
-        };
+        return perform_frames(&picture, root);
     }
     numbered_siblings(path).or_else(|| {
         // A strip of square frames.
@@ -809,7 +806,6 @@ struct Sprite {
     plain_size: Vec2,
     pivot: Vec2,
     asset: String,
-    cell: Option<Vec2>,
     tiled: bool,
     tint: Color,
     order: (i32, i32),
@@ -873,7 +869,6 @@ fn composite(path: &Path, root: Option<&Path>, stamps: &mut Vec<Stamp>) -> Resul
                 plain_size: doc.entities[id].transform(&doc.source).size,
                 pivot: look.pivot,
                 asset,
-                cell: look.cell,
                 tiled: look.tiled,
                 tint: look.tint,
                 order: (rank(look.layer.as_deref()), look.z_order),
@@ -885,7 +880,6 @@ fn composite(path: &Path, root: Option<&Path>, stamps: &mut Vec<Stamp>) -> Resul
             plain_size: child.plain_size,
             pivot: child.pivot,
             asset: child.asset,
-            cell: child.cell,
             tiled: child.tiled,
             tint: child.tint,
             order: (rank(child.layer.as_deref()), child.z_order),
@@ -919,7 +913,6 @@ fn composite(path: &Path, root: Option<&Path>, stamps: &mut Vec<Stamp>) -> Resul
     let rect = |sprite: &Sprite, image: &Image| {
         let size = prefabs::sprite_size(
             sprite.size,
-            sprite.cell,
             Some(image.size()),
             sprite.plain_size,
         );
@@ -971,10 +964,6 @@ fn composite(path: &Path, root: Option<&Path>, stamps: &mut Vec<Stamp>) -> Resul
         }
         let from_pixels = to_pixels.inverse();
         let picture = image.size();
-        let frame = sprite
-            .cell
-            .filter(|cell| cell.cmpgt(Vec2::ZERO).all())
-            .map_or(picture, |cell| cell.min(picture));
         let tint = [sprite.tint.r, sprite.tint.g, sprite.tint.b, sprite.tint.a];
         for y in 0..height {
             for x in 0..width {
@@ -985,13 +974,13 @@ fn composite(path: &Path, root: Option<&Path>, stamps: &mut Vec<Stamp>) -> Resul
                 if !(0.0..1.0).contains(&across) || !(0.0..1.0).contains(&down) {
                     continue;
                 }
-                let texel = if sprite.tiled && sprite.cell.is_none() {
+                let texel = if sprite.tiled {
                     Vec2::new(
                         (across * size.x).rem_euclid(picture.x),
                         (down * size.y).rem_euclid(picture.y),
                     )
                 } else {
-                    Vec2::new(across, down) * frame
+                    Vec2::new(across, down) * picture
                 };
                 let texel_x = (texel.x as u32).min(image.width() - 1);
                 let texel_y = (texel.y as u32).min(image.height() - 1);

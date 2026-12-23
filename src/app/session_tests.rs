@@ -753,6 +753,27 @@ fn gone(process: u32, within: Duration) -> bool {
     true
 }
 
+/// A game that is ended here if it is still there, so that a test that fails leaves none behind.
+struct Game(u32);
+
+impl Drop for Game {
+    fn drop(&mut self) {
+        if !runs(self.0) {
+            return;
+        }
+        let id = self.0.to_string();
+        // The number may belong to another program by now, so Windows is asked for the name as well.
+        #[cfg(windows)]
+        let (program, args) = (
+            "taskkill",
+            ["/F", "/FI", &format!("PID eq {id}"), "/FI", "IMAGENAME eq horizon-player.exe"],
+        );
+        #[cfg(not(windows))]
+        let (program, args) = ("kill", ["-9", &id]);
+        let _ = horizon_tooling::process::hidden(program).args(args).output();
+    }
+}
+
 /// Not a test of its own: a Hex with a game, for the test below to end.
 #[test]
 fn a_hex_with_a_game_to_be_ended() {
@@ -801,10 +822,10 @@ fn a_game_ends_with_the_hex_that_started_it() {
             let mut window = start(folder, &[&project.display().to_string()]);
             keys(&mut window, "F5");
             wait_for_steps(&mut window);
-            let game = app(&mut window).engine_child_id().expect("a game");
-            assert!(runs(game));
+            let game = Game(app(&mut window).engine_child_id().expect("a game"));
+            assert!(runs(game.0));
             drop(window);
-            assert!(!runs(game), "the game outlives the window");
+            assert!(!runs(game.0), "the game outlives the window");
 
             // Hex is ended from outside and can do nothing about it any more.
             for at in ["running", "breakpoint"] {
@@ -825,9 +846,9 @@ fn a_game_ends_with_the_hex_that_started_it() {
                     .find_map(|line| line.split_once("game ")?.1.trim().parse().ok());
                 hex.kill().expect("ended");
                 hex.wait().expect("gone");
-                let game = game.expect("a game was started");
+                let game = Game(game.expect("a game was started"));
                 assert!(
-                    gone(game, Duration::from_secs(20)),
+                    gone(game.0, Duration::from_secs(20)),
                     "left behind while {at}"
                 );
             }
