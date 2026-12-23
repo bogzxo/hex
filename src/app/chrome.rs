@@ -28,6 +28,7 @@ use super::shell::{RELEASE_NAME, RELEASE_VERSION};
 use super::{HexApp, STATUS_BAR_H};
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::dock::DockWorkbenchHost;
+use crate::settings::{GO_BACK, GO_FORWARD, keys_shown};
 use crate::theme::{WelcomeStep, bottom_tab_icon_name};
 
 /// The slim panel strip above the status bar, in the UI's units.
@@ -87,7 +88,7 @@ enum CenterItem {
 
 /// C#'s inner rounded keycap pill (`Ctrl+P`) drawn inside the Command Center's search box
 /// using Horizon.UI's root `paint_keycap` (`20px` tall, `radius 4`).
-struct KeycapPill(&'static str);
+struct KeycapPill(String);
 
 impl horizon_ui::Widget for KeycapPill {
     fn hit_test_visible(&self) -> bool {
@@ -100,11 +101,14 @@ impl horizon_ui::Widget for KeycapPill {
 
     fn paint(&self, ctx: &mut horizon_ui::Paint<'_>) {
         let r = ctx.bounds;
+        // Against the box's end, as wide as the keys of this system are written.
+        let px = ctx.theme.type_scale().caption.size;
+        let width = (ctx.font.measure(&self.0, px).x + 12.0).max(20.0);
         let _ = horizon_ui::paint_keycap(
             ctx.canvas,
             ctx.font,
-            self.0,
-            Vec2::new(r.x, r.y + (r.height - 20.0).max(0.0) * 0.5),
+            &self.0,
+            Vec2::new(r.right() - width, r.y + (r.height - 20.0).max(0.0) * 0.5),
             ctx.theme,
         );
     }
@@ -330,7 +334,7 @@ impl HexApp {
         button.set_animated(false);
         let id = self.ui.add(button);
         self.ui.set_z(id, BARS_Z);
-        self.ui.set_tooltip(id, Some(tip));
+        self.ui.set_tooltip(id, Some(&keys_shown(tip)));
         self.ui.set_visible(id, false);
         id
     }
@@ -345,21 +349,18 @@ impl HexApp {
         }
         let id = self.ui.add(button);
         self.ui.set_z(id, BARS_Z);
-        self.ui.set_tooltip(id, Some(tip));
+        self.ui.set_tooltip(id, Some(&keys_shown(tip)));
         self.ui.set_visible(id, false);
         id
     }
 
     /// The Command Center on the title bar and the toolbar of the tab row, hidden until laid out.
     fn chrome_build_bars(&mut self) {
+        let back = format!("Go Back ({GO_BACK})");
+        let forward = format!("Go Forward ({GO_FORWARD})");
         let center: [(CenterItem, &str, &'static str, &str); 4] = [
-            (CenterItem::Back, "", "arrow_left", "Go Back (Alt+Left)"),
-            (
-                CenterItem::Forward,
-                "",
-                "arrow_right",
-                "Go Forward (Alt+Right)",
-            ),
+            (CenterItem::Back, "", "arrow_left", &back),
+            (CenterItem::Forward, "", "arrow_right", &forward),
             (
                 CenterItem::Search,
                 "Search files, symbols & commands...",
@@ -391,7 +392,7 @@ impl HexApp {
             }
             self.chrome.bars.center.push((item, id));
         }
-        let keycap = self.ui.add(KeycapPill("Ctrl+P"));
+        let keycap = self.ui.add(KeycapPill(keys_shown("Ctrl+P")));
         // Above the Search button it sits inside, or the button paints over it.
         self.ui.set_z(keycap, BARS_Z + 1);
         self.chrome.bars.keycap = Some(keycap);

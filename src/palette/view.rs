@@ -15,8 +15,8 @@ use glam::{Affine2, Vec2, vec2};
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font, TextOptions, TextWrap};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
-use horizon_ui::commands::{Choice, RecentList};
-use horizon_ui::display::{codicon_char, icon_clock, paint_icon_glyph};
+use horizon_ui::commands::{CaretReach, Choice, RecentList};
+use horizon_ui::display::{codicon_char, icon_clock, paint_icon_glyph, shortcut_shown};
 use horizon_ui::motion::ExpandCollapseMotion;
 use horizon_ui::theme::TextRole;
 use horizon_ui::{
@@ -513,7 +513,7 @@ impl CommandPaletteView {
         self.refilter(true);
     }
 
-    fn delete_backward(&mut self, word: bool) -> bool {
+    fn delete_backward(&mut self, reach: CaretReach) -> bool {
         if self.select_all {
             self.query.clear();
             self.cursor_byte = 0;
@@ -525,18 +525,26 @@ impl CommandPaletteView {
         if cursor == 0 {
             return false;
         }
-        let start = if word {
-            prev_word_boundary(&self.query, cursor)
-        } else {
-            prev_char_boundary(&self.query, cursor)
-        };
+        let start = self.reached(reach, cursor, false);
         self.query.drain(start..cursor);
         self.cursor_byte = start;
         self.refilter(true);
         true
     }
 
-    fn delete_forward(&mut self) -> bool {
+    /// Where a key that moves or deletes to the left (or right) gets from `at`.
+    fn reached(&self, reach: CaretReach, at: usize, right: bool) -> usize {
+        match (reach, right) {
+            (CaretReach::One, false) => prev_char_boundary(&self.query, at),
+            (CaretReach::One, true) => next_char_boundary(&self.query, at),
+            (CaretReach::Word, false) => prev_word_boundary(&self.query, at),
+            (CaretReach::Word, true) => next_word_boundary(&self.query, at),
+            (_, false) => 0,
+            (_, true) => self.query.len(),
+        }
+    }
+
+    fn delete_forward(&mut self, reach: CaretReach) -> bool {
         if self.select_all {
             self.query.clear();
             self.cursor_byte = 0;
@@ -548,7 +556,7 @@ impl CommandPaletteView {
         if cursor >= self.query.len() {
             return false;
         }
-        let end = next_char_boundary(&self.query, cursor);
+        let end = self.reached(reach, cursor, true);
         self.query.drain(cursor..end);
         self.cursor_byte = cursor;
         self.refilter(true);
@@ -681,14 +689,14 @@ impl Widget for CommandPaletteView {
             }
             InputEvent::Key { key, down, .. } if *down => match key {
                 Key::Backspace => {
-                    if self.delete_backward(primary) {
+                    if self.delete_backward(CaretReach::of(*key, event.modifiers)) {
                         ctx.emit(Action::Changed);
                         ctx.redraw();
                     }
                     ctx.consume();
                 }
                 Key::Delete => {
-                    if self.delete_forward() {
+                    if self.delete_forward(CaretReach::of(*key, event.modifiers)) {
                         ctx.emit(Action::Changed);
                         ctx.redraw();
                     }
@@ -704,22 +712,16 @@ impl Widget for CommandPaletteView {
                 Key::Left => {
                     self.select_all = false;
                     let cur = clamp_char_boundary(&self.query, self.cursor_byte);
-                    self.cursor_byte = if primary {
-                        prev_word_boundary(&self.query, cur)
-                    } else {
-                        prev_char_boundary(&self.query, cur)
-                    };
+                    self.cursor_byte =
+                        self.reached(CaretReach::of(*key, event.modifiers), cur, false);
                     ctx.consume();
                     ctx.redraw();
                 }
                 Key::Right => {
                     self.select_all = false;
                     let cur = clamp_char_boundary(&self.query, self.cursor_byte);
-                    self.cursor_byte = if primary {
-                        next_word_boundary(&self.query, cur)
-                    } else {
-                        next_char_boundary(&self.query, cur)
-                    };
+                    self.cursor_byte =
+                        self.reached(CaretReach::of(*key, event.modifiers), cur, true);
                     ctx.consume();
                     ctx.redraw();
                 }
@@ -1304,10 +1306,11 @@ impl CommandPaletteView {
                 let reserved_right = if self.hosted {
                     0.0
                 } else if !choice.keys.is_empty() {
-                    let kw = font.measure(&choice.keys, caption_px).x + 12.0;
+                    let keys = shortcut_shown(&choice.keys, cfg!(target_os = "macos"));
+                    let kw = font.measure(&keys, caption_px).x + 12.0;
                     let kx = right_edge - kw;
                     let ky = rr.y + (rr.height - 20.0) * 0.5;
-                    let drawn = paint_keycap(c, font, &choice.keys, vec2(kx, ky), t);
+                    let drawn = paint_keycap(c, font, &keys, vec2(kx, ky), t);
                     drawn.width + 12.0
                 } else if !choice.detail.is_empty() {
                     let tw = font.measure(&choice.detail, caption_px).x;

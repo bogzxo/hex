@@ -1620,7 +1620,7 @@ impl MainMenuController {
         self.add(
             "Go/places",
             "Back",
-            "Alt+Left",
+            crate::settings::GO_BACK,
             "arrow-left",
             run("places.back"),
             Rule::Always,
@@ -1628,7 +1628,7 @@ impl MainMenuController {
         self.add(
             "Go/places",
             "Forward",
-            "Alt+Right",
+            crate::settings::GO_FORWARD,
             "arrow-right",
             run("places.forward"),
             Rule::Always,

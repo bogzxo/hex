@@ -904,12 +904,7 @@ impl CommandRouter {
             if key.is_modifier() {
                 continue;
             }
-            let stroke = KeyStroke::new(
-                key,
-                ev.modifiers.primary(),
-                ev.modifiers.shift,
-                ev.modifiers.alt,
-            );
+            let stroke = KeyStroke::pressed(key, ev.modifiers);
             let outcome = self.handle_stroke(stroke, keybindings, commands, ctx, &can_pick);
             if outcome != CommandOutcome::None {
                 return outcome;
@@ -985,7 +980,13 @@ impl CommandRouter {
 
         // While typing, keep plain text-producing keys (no Ctrl/Alt) with the focused control.
         let runs_cell = ctx.notebook_active && stroke.shift && stroke.key == Key::Enter;
-        if typing && !stroke.control && !stroke.alt && types_text(stroke.key) && !runs_cell {
+        if typing
+            && !stroke.control
+            && !stroke.alt
+            && !stroke.raw_control
+            && types_text(stroke.key)
+            && !runs_cell
+        {
             return CommandOutcome::None;
         }
 

@@ -908,8 +908,13 @@ impl super::HexApp {
         }
         vec![
             command("editor.split", "View: Split Editor", "View", "Ctrl+\\"),
-            command("places.back", "Go: Back", "Go", "Alt+Left"),
-            command("places.forward", "Go: Forward", "Go", "Alt+Right"),
+            command("places.back", "Go: Back", "Go", crate::settings::GO_BACK),
+            command(
+                "places.forward",
+                "Go: Forward",
+                "Go",
+                crate::settings::GO_FORWARD,
+            ),
             command("diff.compare_saved", "File: Compare with Saved", "File", ""),
             command(
                 "diff.toggle_mode",

@@ -1059,7 +1059,10 @@ impl HexApp {
                 .with_icon_size(14.0)
                 .with_icon("chevron_down");
             let bcollapse = pane_ui.add(collapse_btn);
-            pane_ui.set_tooltip(bcollapse, Some("Hide Panel (Ctrl+J)"));
+            pane_ui.set_tooltip(
+                bcollapse,
+                Some(&crate::settings::keys_shown("Hide Panel (Ctrl+J)")),
+            );
             pane_ui.set_z(bcollapse, 2);
             pane_ui.set_style(
                 bcollapse,
@@ -1217,7 +1220,8 @@ impl HexApp {
                 .with_icon(icon);
             button.set_animated(false);
             let btn = self.ui.add(button);
-            self.ui.set_tooltip(btn, Some(tooltip));
+            self.ui
+                .set_tooltip(btn, Some(&crate::settings::keys_shown(tooltip)));
             self.ui.set_style(
                 btn,
                 Style {

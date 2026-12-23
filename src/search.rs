@@ -39,6 +39,7 @@ use horizon::ui::controls::ListRow;
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
+use horizon_ui::commands::CaretReach;
 use horizon_ui::{Action, Cursor, EventCtx, Paint, SidebarHeader, Widget};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -1500,8 +1501,8 @@ impl SearchPanel {
         true
     }
 
-    /// Backspace, or Ctrl+Backspace for the word before the text cursor.
-    fn backspace(&mut self, word: bool) -> bool {
+    /// Backspace, as far as the keys held with it say.
+    fn backspace(&mut self, reach: CaretReach) -> bool {
         let Some(field) = self.focused_field else {
             return false;
         };
@@ -1518,18 +1519,18 @@ impl SearchPanel {
         if at == 0 {
             return false;
         }
-        let from = if word {
-            word_left(buf, at)
-        } else {
-            prev_boundary(buf, at)
+        let from = match reach {
+            CaretReach::One => prev_boundary(buf, at),
+            CaretReach::Word => word_left(buf, at),
+            _ => 0,
         };
         buf.replace_range(from..at, "");
         self.carets[slot] = from;
         true
     }
 
-    /// Delete, or Ctrl+Delete for the word after the text cursor.
-    fn delete_forward(&mut self, word: bool) -> bool {
+    /// Delete, as far as the keys held with it say.
+    fn delete_forward(&mut self, reach: CaretReach) -> bool {
         let Some(field) = self.focused_field else {
             return false;
         };
@@ -1546,10 +1547,10 @@ impl SearchPanel {
         if at >= buf.len() {
             return false;
         }
-        let to = if word {
-            word_right(buf, at)
-        } else {
-            next_boundary(buf, at)
+        let to = match reach {
+            CaretReach::One => next_boundary(buf, at),
+            CaretReach::Word => word_right(buf, at),
+            _ => buf.len(),
         };
         buf.replace_range(at..to, "");
         self.carets[slot] = at;
@@ -2611,6 +2612,7 @@ impl Widget for SearchPanel {
                 key, down: true, ..
             } if ctx.focused => {
                 let primary = event.modifiers.primary();
+                let reach = CaretReach::of(*key, event.modifiers);
                 match key {
                     Key::A if primary && self.focused_field.is_some() => {
                         self.select_all = true;
@@ -2619,7 +2621,7 @@ impl Widget for SearchPanel {
                     }
                     Key::Backspace => {
                         if self.focused_field.is_some() {
-                            if self.backspace(primary) {
+                            if self.backspace(reach) {
                                 self.mark_active_field_edited();
                                 ctx.emit(Action::Changed);
                             }
@@ -2629,7 +2631,7 @@ impl Widget for SearchPanel {
                     }
                     Key::Delete => {
                         if self.focused_field.is_some() {
-                            if self.delete_forward(primary) {
+                            if self.delete_forward(reach) {
                                 self.mark_active_field_edited();
                                 ctx.emit(Action::Changed);
                             }
@@ -2645,12 +2647,12 @@ impl Widget for SearchPanel {
                     Key::Left | Key::Right | Key::Home | Key::End
                         if self.focused_field.is_some() =>
                     {
-                        self.move_caret(match key {
-                            Key::Left if primary => CaretMove::WordLeft,
-                            Key::Left => CaretMove::Left,
-                            Key::Right if primary => CaretMove::WordRight,
-                            Key::Right => CaretMove::Right,
-                            Key::Home => CaretMove::Home,
+                        self.move_caret(match (key, reach) {
+                            (Key::Left, CaretReach::One) => CaretMove::Left,
+                            (Key::Left, CaretReach::Word) => CaretMove::WordLeft,
+                            (Key::Right, CaretReach::One) => CaretMove::Right,
+                            (Key::Right, CaretReach::Word) => CaretMove::WordRight,
+                            (Key::Left | Key::Home, _) => CaretMove::Home,
                             _ => CaretMove::End,
                         });
                         ctx.consume();

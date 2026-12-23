@@ -38,7 +38,7 @@ fn text(window: &mut Window) -> Option<String> {
     app(window).with_mounted_editor(|code| code.document().text())
 }
 
-/// Every key a keyboard has, with every way to hold Control, Shift and Alt.
+/// Every key a keyboard has, with every way to hold Control, Shift and Alt, and on a Mac Command too.
 fn every_stroke() -> impl Iterator<Item = KeyStroke> {
     let keys = Key::ALL.iter().copied().filter(|key| {
         let odd = key.name().starts_with("World")
@@ -46,8 +46,16 @@ fn every_stroke() -> impl Iterator<Item = KeyStroke> {
             || (Key::F13.value()..=Key::F25.value()).contains(&key.value());
         !odd && !key.is_modifier()
     });
-    keys.flat_map(|key| {
-        (0..8).map(move |held| KeyStroke::new(key, held & 1 != 0, held & 2 != 0, held & 4 != 0))
+    let ways = if cfg!(target_os = "macos") { 16 } else { 8 };
+    keys.flat_map(move |key| {
+        (0..ways).map(move |held| KeyStroke {
+            raw_control: held & 8 != 0,
+            ..KeyStroke::new(key, held & 1 != 0, held & 2 != 0, held & 4 != 0)
+        })
+    })
+    // These say the same with either.
+    .filter(|stroke| {
+        !stroke.raw_control || !matches!(stroke.key, Key::Space | Key::Tab | Key::GraveAccent)
     })
 }
 
@@ -79,6 +87,7 @@ fn writes(stroke: KeyStroke) -> bool {
         control,
         shift,
         alt,
+        raw_control: _,
     } = stroke;
     match key {
         Key::Enter | Key::KeypadEnter | Key::Tab | Key::Backspace | Key::Delete => true,

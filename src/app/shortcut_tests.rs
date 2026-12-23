@@ -19,6 +19,7 @@ use crate::app::commands::{
 };
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
+use crate::palette::CommandPaletteView;
 use crate::settings::{VISUAL_STUDIO_EXTRAS, VISUAL_STUDIO_LAYER};
 
 /// Several lines, so that a key which moves, indents or removes something shows it.
@@ -56,7 +57,7 @@ pub(super) fn press(window: &mut Window, stroke: KeyStroke) {
     let control = matches!(stroke.key, Key::Space | Key::Tab | Key::GraveAccent);
     let mac = cfg!(target_os = "macos") && !control;
     window.0.push_input(InputEvent::Modifiers(Modifiers {
-        control: stroke.control && !mac,
+        control: stroke.control && !mac || stroke.raw_control,
         super_key: stroke.control && mac,
         shift: stroke.shift,
         alt: stroke.alt,
@@ -504,5 +505,87 @@ fn the_unsaved_mark_comes_with_the_first_letter_and_goes_with_undo() {
     assert!(marked(&mut window));
     app(&mut window).with_mounted_editor(|code| code.document_mut().undo());
     assert!(!marked(&mut window));
+    let _ = fs::remove_dir_all(&folder);
+}
+
+/// Words and ends of lines and texts are reached with other keys on a Mac than elsewhere, in the code
+/// and in a box alike.
+#[test]
+fn caret_keys_go_as_far_as_on_other_programs_of_this_system() {
+    let (mut window, folder) = with_a_file("caret-keys");
+    begin_again(&mut window);
+    let mac = cfg!(target_os = "macos");
+    let stroke = |key, control, shift, alt| KeyStroke::new(key, control, shift, alt);
+    // (key, held, selected or what is left) from "one two| three" in the middle of three lines.
+    let word = |key, shift| stroke(key, !mac, shift, mac);
+    let line = |key, shift| match (mac, key) {
+        (true, key) => stroke(key, true, shift, false),
+        (false, Key::Left) => stroke(Key::Home, false, shift, false),
+        (false, _) => stroke(Key::End, false, shift, false),
+    };
+    let text = |key, shift| match (mac, key) {
+        (true, key) => stroke(key, true, shift, false),
+        (false, Key::Up) => stroke(Key::Home, true, shift, false),
+        (false, _) => stroke(Key::End, true, shift, false),
+    };
+    let selects = [
+        (word(Key::Left, true), "two"),
+        (word(Key::Right, true), " three"),
+        (line(Key::Left, true), "one two"),
+        (line(Key::Right, true), " three"),
+        (text(Key::Up, true), "first\none two"),
+        (text(Key::Down, true), " three\nlast"),
+    ];
+    let reset = |window: &mut Window| {
+        app(window).with_mounted_editor(|code| {
+            code.document_mut()
+                .set_text("first\none two three\nlast".to_owned());
+            code.document_mut().move_to(TextPosition::new(1, 7), false);
+        });
+    };
+    for (stroke, wanted) in selects {
+        reset(&mut window);
+        press(&mut window, stroke);
+        let got = app(&mut window).with_mounted_editor(|code| code.document().selected_text());
+        // Whether the blank belongs to the word is the same on every system and not the matter here.
+        let got = got.expect("the code");
+        assert!(
+            got == wanted || got.trim() == wanted.trim() && !wanted.contains('\n'),
+            "{stroke} selects {got:?} and not {wanted:?}"
+        );
+    }
+    let mut deletes = vec![(word(Key::Backspace, false), "one  three")];
+    if mac {
+        deletes.push((stroke(Key::Backspace, true, false, false), " three"));
+        deletes.push((stroke(Key::Delete, true, false, false), "one two"));
+    }
+    for &(stroke, wanted) in &deletes {
+        reset(&mut window);
+        press(&mut window, stroke);
+        let got = app(&mut window).with_mounted_editor(|code| code.document().text());
+        assert_eq!(
+            got.as_deref(),
+            Some(format!("first\n{wanted}\nlast").as_str()),
+            "{stroke}"
+        );
+    }
+
+    // Quick open, whose box is drawn by Hex itself.
+    app(&mut window).dispatch(AppAction::OpenQuickOpen);
+    window.frame();
+    window.frame();
+    window.types("one two");
+    press(&mut window, word(Key::Backspace, false));
+    let query = |window: &mut Window| {
+        let app = app(window);
+        let picker = app.ui.focused().expect("the box has the keyboard");
+        let card = app.ui.get::<CommandPaletteView>(picker);
+        card.expect("quick open").query().trim_end().to_owned()
+    };
+    assert_eq!(query(&mut window), "one");
+    if mac {
+        press(&mut window, stroke(Key::Backspace, true, false, false));
+        assert_eq!(query(&mut window), "");
+    }
     let _ = fs::remove_dir_all(&folder);
 }

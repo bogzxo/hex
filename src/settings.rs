@@ -28,10 +28,10 @@ pub use editorconfig::{
     matches_glob as editorconfig_matches_glob, parse_editorconfig,
 };
 pub use keybindings::{
-    CONFLICTS_TOKEN, DEFAULT_EXTRAS, ExtensionShortcut, KeyBindingEntry, KeyClash, KeyConflict,
-    KeySource, KeyWhen, Keybindings, KeybindingsError, KeysFilter, MODIFIED_TOKEN, SOURCE_TOKEN,
-    VISUAL_STUDIO_EXTRAS, VISUAL_STUDIO_LAYER, WHEN_TOKEN, chords_overlap, default_hex_commands,
-    parse_keys_hor, write_keys_hor,
+    CONFLICTS_TOKEN, DEFAULT_EXTRAS, ExtensionShortcut, GO_BACK, GO_FORWARD, KeyBindingEntry,
+    KeyClash, KeyConflict, KeySource, KeyWhen, Keybindings, KeybindingsError, KeysFilter,
+    MODIFIED_TOKEN, SOURCE_TOKEN, VISUAL_STUDIO_EXTRAS, VISUAL_STUDIO_LAYER, WHEN_TOKEN,
+    chords_overlap, default_hex_commands, keys_shown, parse_keys_hor, write_keys_hor,
 };
 pub use model::{
     AERO_COLOR_IDS, AERO_COLOR_KEY, AERO_DEFAULT_COLOR, AERO_DEFAULT_INTENSITY,

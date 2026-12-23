@@ -473,7 +473,7 @@ impl Widget for DebugToolbar {
             .and_then(|index| {
                 self.buttons()
                     .get(index)
-                    .map(|button| button.tip.to_owned())
+                    .map(|button| crate::settings::keys_shown(button.tip))
             })
     }
 
