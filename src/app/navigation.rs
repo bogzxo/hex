@@ -1935,7 +1935,7 @@ impl super::HexApp {
             return;
         };
         let hint = format!(
-            "{} in {place}   \u{b7}   > commands   @ symbols in this file   : line number   # symbols",
+            "{} in {place}   \u{b7}   > commands   @ symbols   : line   # workspace",
             plural(files.len(), "file")
         );
         let recency = recency_weights(&recent);
