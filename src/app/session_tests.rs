@@ -37,6 +37,11 @@ fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
     fs::create_dir_all(folder.join("bin")).expect("a temporary folder");
     // The way the system gives it, not through a link.
     let folder = folder.canonicalize().expect("the folder");
+    // Windows writes it in a long form that Hex can not keep with forward slashes, and nobody types it.
+    let folder = match folder.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(short) => PathBuf::from(short),
+        None => folder,
+    };
     let own = std::env::current_exe().expect("this program");
     let exe = folder.join("bin").join(own.file_name().expect("a name"));
     take_along(&own, &exe);

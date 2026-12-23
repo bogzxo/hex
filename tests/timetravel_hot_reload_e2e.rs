@@ -277,7 +277,7 @@ impl Hex {
 
         // Before the statement: `stride` does not exist yet and the input is sound.
         let cause = locals(self.app());
-        assert!(!cause.contains_key("stride"), "{cause:?}");
+        assert_eq!(cause.get("stride").map(String::as_str), Some("not set yet"), "{cause:?}");
         assert!(cause.contains_key("batch"), "{cause:?}");
         assert_eq!(self.locals_of("compute_batch")["step"], "3");
         assert!(

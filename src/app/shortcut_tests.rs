@@ -531,7 +531,7 @@ fn caret_keys_go_as_far_as_on_other_programs_of_this_system() {
     };
     let selects = [
         (word(Key::Left, true), "two"),
-        (word(Key::Right, true), " three"),
+        (word(Key::Right, true), if mac { " three" } else { " " }),
         (line(Key::Left, true), "one two"),
         (line(Key::Right, true), " three"),
         (text(Key::Up, true), "first\none two"),

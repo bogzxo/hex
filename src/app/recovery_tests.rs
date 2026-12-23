@@ -39,7 +39,7 @@ impl Folder {
     }
 
     fn backups(&self) -> PathBuf {
-        self.0.join("data/backups")
+        self.0.join("data").join("backups")
     }
 }
 
