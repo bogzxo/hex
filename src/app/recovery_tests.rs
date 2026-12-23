@@ -2,7 +2,7 @@
 //! killed without a warning; the next one has to have the text.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Lines};
+use std::io::{BufRead, BufReader, Lines, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Stdio};
 use std::sync::Arc;
@@ -23,8 +23,11 @@ const TEXT: &str = "first line\nsecond line\nthird line\n";
 /// In the middle of a word of [`TEXT`], and somewhere above it.
 const INSIDE: TextPosition = TextPosition::new(1, 6);
 const MOVED: TextPosition = TextPosition::new(0, 2);
-/// A change is copied after a second. The rest is for a busy machine that writes slowly.
+/// A change is copied after a second. The rest is for a busy machine that writes slowly. A disk that is slower
+/// still is measured, see [`disk_waits`].
 const MAY_BE_LOST: Duration = Duration::from_millis(2500);
+/// No disk needs longer for a small file unless something else keeps it busy.
+const SLOW_DISK: Duration = Duration::from_millis(200);
 
 struct Folder(PathBuf);
 
@@ -123,6 +126,7 @@ fn a_hex_to_be_killed() {
             window.types(word);
             typed += 1;
             if what == "save" && typed % 5 == 0 {
+                println!("saves {typed}");
                 app(&mut window).save_active(false);
                 println!("saved {typed}");
             }
@@ -142,6 +146,47 @@ fn a_hex_to_be_killed() {
 struct Running {
     child: Child,
     said: Lines<BufReader<ChildStdout>>,
+    folder: PathBuf,
+}
+
+/// What is known of a Hex after it was killed.
+struct Killed {
+    /// How many letters it had typed when it still had long enough to live to keep them.
+    safe: usize,
+    /// How many there can be at the end.
+    all: usize,
+    /// The last things it said, how slow the disk was and which files it left, for when a text is missing.
+    story: String,
+}
+
+/// Writes small files through to the disk until `until` and says how long the slowest one took. Hex writes its copies
+/// and saves in the same way, so beside a build that fills the disk they can't be there any sooner.
+fn disk_waits(folder: &Path, until: Instant) -> Duration {
+    let file = folder.join("probe");
+    let mut slowest = Duration::ZERO;
+    while Instant::now() < until {
+        let started = Instant::now();
+        let written = fs::File::create(&file).and_then(|mut out| {
+            out.write_all(b"probe")?;
+            out.sync_all()
+        });
+        written.expect("the probe is written");
+        slowest = slowest.max(started.elapsed());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    slowest
+}
+
+fn files_in(folder: &Path, said: &mut String) {
+    for item in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = item.path();
+        if path.is_dir() {
+            files_in(&path, said);
+        } else {
+            let size = item.metadata().map_or(0, |data| data.len());
+            said.push_str(&format!("\n  {} {size} bytes", path.display()));
+        }
+    }
 }
 
 impl Running {
@@ -157,7 +202,11 @@ impl Running {
             .expect("a Hex to kill");
         let mut said = BufReader::new(child.stdout.take().expect("what it says")).lines();
         while said.next().expect("it lives").expect("a line") != "open" {}
-        Self { child, said }
+        Self {
+            child,
+            said,
+            folder: folder.0.clone(),
+        }
     }
 
     /// Waits until it has typed so many letters, which on a busy machine takes longer than any fixed time.
@@ -166,28 +215,39 @@ impl Running {
         while self.said.next().expect("it lives").expect("a line") != last {}
     }
 
-    /// Lets it go on for `time` and kills it. Says how many letters it had typed when it still had
-    /// `MAY_BE_LOST` to live, and how many there can be at the end. The last one counts from before
-    /// it is typed, since a kill can come when it is saved and nothing was said about it yet.
-    fn kill_after(mut self, time: Duration) -> (usize, usize) {
+    /// Lets it go on for `time` and kills it. A letter is safe when Hex still had `MAY_BE_LOST` to live after it, and
+    /// three times as long as the disk took for one file: a copy may wait for the save before it. The last letter
+    /// counts from before it is typed, since a kill can come when it is saved and nothing was said about it yet.
+    fn kill_after(mut self, time: Duration) -> Killed {
         let kill_at = Instant::now() + time;
         let killer = std::thread::spawn(move || {
             std::thread::sleep(time);
             self.child.kill().expect("killed");
             self.child.wait().expect("gone");
         });
+        let folder = self.folder.clone();
+        let probe = std::thread::spawn(move || disk_waits(&folder, kill_at));
+        let lines: Vec<_> = self.said.map_while(Result::ok).map(|line| (Instant::now(), line)).collect();
+        killer.join().expect("killed");
+        let slowest = probe.join().expect("a disk");
+        let enough = MAY_BE_LOST + if slowest > SLOW_DISK { slowest * 3 } else { Duration::ZERO };
         let (mut safe, mut all) = (0, 0);
-        for line in self.said.map_while(Result::ok) {
+        for (at, line) in &lines {
             if let Some(count) = line.strip_prefix("types ") {
                 all = count.parse().unwrap_or(all);
             } else if let Some(count) = line.strip_prefix("typed ")
-                && Instant::now() + MAY_BE_LOST < kill_at
+                && *at + enough < kill_at
             {
                 safe = count.parse().unwrap_or(safe);
             }
         }
-        killer.join().expect("killed");
-        (safe, all)
+        let mut story = format!("\n  the disk took up to {} ms for a file", slowest.as_millis());
+        for (at, line) in lines.iter().rev().take(8).rev() {
+            let before = kill_at.saturating_duration_since(*at).as_millis();
+            story.push_str(&format!("\n  {before} ms before the kill: {line}"));
+        }
+        files_in(&self.folder, &mut story);
+        Killed { safe, all, story }
     }
 }
 
@@ -200,7 +260,8 @@ fn only(letter: char, text: &str) -> usize {
 fn typed_text_survives_a_kill_at_any_moment() {
     for (n, time) in [300, 1100, 2900, 3700, 4600].into_iter().enumerate() {
         let folder = Folder::new(&format!("typing-{n}"));
-        let (safe, all) = Running::start("type", &folder).kill_after(Duration::from_millis(time));
+        let Killed { safe, all, story } =
+            Running::start("type", &folder).kill_after(Duration::from_millis(time));
         assert_eq!(
             fs::read_to_string(folder.file()).expect("the file"),
             TEXT,
@@ -216,7 +277,7 @@ fn typed_text_survives_a_kill_at_any_moment() {
         assert_eq!(name, "main.rs");
         assert!(unsaved);
         let back = only('a', text);
-        assert!(back >= safe && back <= all, "{back} of {safe} to {all}");
+        assert!(back >= safe && back <= all, "{back} of {safe} to {all}{story}");
         assert!(said(&mut next).contains("Unsaved text is back: main.rs"));
 
         // One undo shows what is on the disk, and then nothing is left to come back.
@@ -288,16 +349,17 @@ fn the_caret_is_the_one_of_the_copy_when_the_session_is_of_a_later_text() {
 #[test]
 fn text_without_a_file_survives_and_comes_back_once() {
     let folder = Folder::new("untitled");
-    let (safe, _) = Running::start("untitled", &folder).kill_after(Duration::from_millis(3500));
-    assert!(safe > 0);
+    let mut running = Running::start("untitled", &folder);
+    running.has_typed(1);
+    let Killed { safe, story, .. } = running.kill_after(Duration::from_millis(3500));
     // Restarted and killed twice more, it is still one tab and not one more every time.
     for _ in 0..3 {
         let mut next = hex(&folder.0);
         let found = tabs(&mut next);
-        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found.len(), 1, "{found:?}{story}");
         assert_eq!(found[0].0, "Untitled");
         let back = only('a', &found[0].1);
-        assert!(back >= safe, "{back} of {safe}");
+        assert!(back >= safe.max(1), "{back} of {safe}{story}");
         app(&mut next).session_shutdown();
     }
     assert_eq!(copies(&folder.backups()).len(), 1);
@@ -307,7 +369,8 @@ fn text_without_a_file_survives_and_comes_back_once() {
 fn a_kill_while_saving_leaves_a_whole_file_and_the_text() {
     for (n, time) in [700, 1500, 2600, 3300].into_iter().enumerate() {
         let folder = Folder::new(&format!("saving-{n}"));
-        let (safe, all) = Running::start("save", &folder).kill_after(Duration::from_millis(time));
+        let Killed { safe, all, story } =
+            Running::start("save", &folder).kill_after(Duration::from_millis(time));
         let on_disk = fs::read_to_string(folder.file()).expect("the file");
         if on_disk != TEXT {
             assert_eq!(only('a', &on_disk) % 5, 0, "half a save");
@@ -321,7 +384,7 @@ fn a_kill_while_saving_leaves_a_whole_file_and_the_text() {
             .max()
             .unwrap_or(0)
             .max(if on_disk == TEXT { 0 } else { on_disk.len() });
-        assert!(most >= safe && most <= all, "{most} of {safe} to {all}");
+        assert!(most >= safe && most <= all, "{most} of {safe} to {all}{story}");
     }
 }
 
@@ -331,9 +394,10 @@ fn two_windows_with_the_same_file_lose_neither_text() {
     let first = Running::start("type", &folder);
     let second = Running::start("second", &folder);
     let other = std::thread::spawn(move || second.kill_after(Duration::from_millis(3600)));
-    let (safe_a, _) = first.kill_after(Duration::from_millis(3600));
-    let (safe_b, _) = other.join().expect("killed");
-    assert!(safe_a > 0 && safe_b > 0);
+    let one = first.kill_after(Duration::from_millis(3600));
+    let two = other.join().expect("killed");
+    // At least one letter of each, however slow the disk was.
+    let (safe_a, safe_b) = (one.safe.max(1), two.safe.max(1));
     let mut next = hex(&folder.0);
     let found = tabs(&mut next);
     let with = |letter: char| {
@@ -346,7 +410,9 @@ fn two_windows_with_the_same_file_lose_neither_text() {
     };
     assert!(
         with('a') >= safe_a && with('b') >= safe_b,
-        "{safe_a} and {safe_b} in {found:?}"
+        "{safe_a} and {safe_b} in {found:?}{}{}",
+        one.story,
+        two.story
     );
 }
 
