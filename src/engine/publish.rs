@@ -646,7 +646,7 @@ pub(crate) fn locate_player(target: Target) -> Result<PathBuf, String> {
         .ok_or_else(|| {
             let looked: Vec<_> = candidates.iter().map(|p| p.display().to_string()).collect();
             format!(
-                "No {} found. Looked in: {}. Build it with `cargo build -p horizon --bin horizon-player` or choose the .hpak-only target.",
+                "No {} found. Looked in: {}. Build it with `cargo build -p horizon --features nanite --bin horizon-player` or choose the .hpak-only target.",
                 executable_name(target),
                 looked.join(", ")
             )
