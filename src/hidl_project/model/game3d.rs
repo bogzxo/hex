@@ -13,7 +13,6 @@ const ENTRY_SCENE: &str = "scenes/Main.scene.hor";
 /// The first layer is the one that blocks stand on.
 const GAME_FIELDS: &str = "\
     entry_scene: \"scenes/Main.scene.hor\",
-    tick_rate: 60,
     layers: [world, actors, camera_blockers, pickups],
     tags: [player, pickup],
     actions: [move_x, move_y, look_x, look_y, sprint, jump, crouch, toggle_view],

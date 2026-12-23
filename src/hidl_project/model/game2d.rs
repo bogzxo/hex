@@ -325,6 +325,7 @@ mod tests {
             "game keys survive a round trip"
         );
         assert!(super::super::serialize_project_hor(&manifest).contains("entry_scene"));
+        assert!(super::super::serialize_project_hor(&manifest).contains("actions: [move_x, jump, fire]"));
         let script = fs::read_to_string(root.join(ENTRY_SCRIPT)).unwrap();
         assert!(script.contains("behaviour PlayerController("));
         assert!(script.contains("for prefabs.player"));
