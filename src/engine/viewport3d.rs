@@ -28,6 +28,7 @@ use super::models::{Models, News};
 use super::gizmos3d::{self, Grip, Pull, Stand};
 use super::play::LivePoses;
 use super::scene_tree::ROW;
+use super::selection::{self, Along};
 use super::world3d::{DocumentWorld3D, Light};
 use super::{Button, Hit, Region, icon, icon_button, label, pill};
 
@@ -156,6 +157,8 @@ enum Hold {
     Pan,
     /// Drags a handle of the selection.
     Grip,
+    /// Draws a frame round what is to be chosen, from this point of the window.
+    Frame(Vec2),
     /// Moves a slider.
     Slide(usize),
 }
@@ -166,6 +169,7 @@ struct Dragged {
     /// Which component of the entity is the block, for its faces.
     block: Option<usize>,
     pull: Pull,
+    along: Along,
     /// The text before, which one undo brings back.
     before: String,
     says: String,
@@ -216,6 +220,7 @@ const PLAYER: &str = "Player with its own script";
 /// What a document was seen as when another one took its place.
 struct Kept {
     eye: Eye,
+    first: Option<Eye>,
     scene: DocumentWorld3D,
     extractor: Extractor3D,
 }
@@ -231,8 +236,9 @@ pub(super) struct Viewport3D {
     pub eye: Eye,
     /// The last documents, so that going back to one shows it at once.
     kept: HashMap<PathBuf, Kept>,
-    /// It has not been seen whole yet, and is shown from where it can be once its meshes are there.
-    fresh: bool,
+    /// Where it was put to look at a document for the first time, until the meshes are there and say how large
+    /// everything is. Somebody who has moved it since isn't taken back.
+    first: Option<Eye>,
     hold: Option<(Hold, Vec2)>,
     flight: Flight,
     moving: bool,
@@ -252,7 +258,7 @@ pub(super) struct Viewport3D {
     /// Whether handles follow the axes of the entity and not the world's.
     own_axes: bool,
     /// The selection that has its line, and the text it was found in.
-    marked: Option<(usize, u64)>,
+    marked: Option<(Vec<usize>, u64)>,
     debug: DebugView,
     frozen: bool,
     detail: Detail,
@@ -261,6 +267,9 @@ pub(super) struct Viewport3D {
     counts: bool,
     stats: Stats3D,
 }
+
+/// Logical pixels that the pointer may move while a button is held and still have clicked.
+const CLICK: f32 = 4.0;
 
 /// Documents beside the one on show whose worlds are kept.
 const MOST_KEPT: usize = 4;
@@ -300,7 +309,7 @@ impl Viewport3D {
             models,
             eye: Eye::default(),
             kept: HashMap::new(),
-            fresh: true,
+            first: Some(Eye::default()),
             hold: None,
             flight: Flight::default(),
             moving: false,
@@ -333,14 +342,15 @@ impl Viewport3D {
         self.followed = None;
         self.scene.follow(&BTreeMap::new(), None);
         let next = self.kept.remove(path);
-        self.fresh = next.is_none();
         let next = next.unwrap_or_else(|| Kept {
             eye: Eye::default(),
+            first: Some(Eye::default()),
             scene: DocumentWorld3D::new(&self.root),
             extractor: extractor(&self.meshes),
         });
         let before = Kept {
             eye: std::mem::replace(&mut self.eye, next.eye),
+            first: std::mem::replace(&mut self.first, next.first),
             scene: std::mem::replace(&mut self.scene, next.scene),
             extractor: std::mem::replace(&mut self.extractor, next.extractor),
         };
@@ -360,13 +370,26 @@ impl Viewport3D {
         self.let_go();
     }
 
-    fn draw(&mut self, document: &Document, selected: Option<usize>, area: Rect, frame: &mut Frame) {
-        self.scene.read(document);
+    fn draw(
+        &mut self,
+        document: &Document,
+        game: Option<&LivePoses>,
+        chosen: Vec<usize>,
+        area: Rect,
+        frame: &mut Frame,
+    ) {
+        let read = self.scene.read(document);
+        let held = self.dragged.as_ref().map(|dragged| dragged.index);
+        let followed = game.map(|game| (game.solid_version, held));
+        if self.followed != followed || read && followed.is_some() {
+            self.followed = followed;
+            self.scene.follow(game.map_or(&BTreeMap::new(), |game| &game.solid), held);
+        }
         self.models.read(document);
-        let marked = selected.map(|index| (index, document.revision()));
-        if self.marked != marked {
-            self.marked = marked;
-            self.extractor.mark(selected.map(|index| self.scene.family(index)).unwrap_or_default());
+        self.look_as_the_game();
+        if self.marked.as_ref().is_none_or(|(old, revision)| *old != chosen || *revision != document.revision()) {
+            self.extractor.mark(chosen.iter().flat_map(|index| self.scene.family(*index)));
+            self.marked = Some((chosen, document.revision()));
         }
         let extent = (area.size() * frame.scale_factor).round().max(Vec2::ONE).as_uvec2().to_array();
         self.extent = extent;
@@ -383,13 +406,10 @@ impl Viewport3D {
             ..ViewRequest3D::default()
         };
         let mut world = self.extractor.extract(&self.scene.world, 1.0, std::slice::from_ref(&view));
-        if self.fresh && !self.extractor.is_loading() {
-            self.fresh = false;
-            if self.look_at_all(area.size()) {
-                self.extractor.cut();
-                let view = ViewRequest3D { camera: Some(self.eye.camera()), ..view };
-                world = self.extractor.extract(&self.scene.world, 1.0, &[view]);
-            }
+        if !self.extractor.is_loading() && self.look_at_all(area.size()) {
+            self.extractor.cut();
+            let view = ViewRequest3D { camera: Some(self.eye.camera()), ..view };
+            world = self.extractor.extract(&self.scene.world, 1.0, &[view]);
         }
         frame.world3d = Some(world);
         if self.extractor.is_loading() {
@@ -397,22 +417,42 @@ impl Viewport3D {
         }
     }
 
-    /// Jumps to where the scene's own camera is, or else to where everything is seen.
+    /// Whether it still stands where it was put when the document was opened.
+    fn is_untouched(&self) -> bool {
+        self.hold.is_none() && self.first.as_ref() == Some(&self.eye)
+    }
+
+    /// Starts where the scene's own camera is. That is known before any mesh is there.
+    fn look_as_the_game(&mut self) {
+        if !self.is_untouched() {
+            return;
+        }
+        let Some((_, camera)) = self.extractor.own_camera(&self.scene.world, 1.0) else { return };
+        let ahead = camera.rotation * Vec3::NEG_Z;
+        let mut eye = Eye::towards(camera.position, camera.position + ahead);
+        (eye.speed, eye.reach) = (self.eye.speed, self.eye.reach);
+        if eye != self.eye {
+            self.extractor.cut();
+        }
+        self.first = Some(eye.clone());
+        self.eye = eye;
+    }
+
+    /// All meshes are there, so a scene without a camera can be shown whole, and one with a camera is turned about its
+    /// middle from now on. Whether it jumped.
     fn look_at_all(&mut self, size: Vec2) -> bool {
+        let untouched = self.is_untouched();
+        if self.first.take().is_none() || !untouched {
+            return false;
+        }
         let world = &self.scene.world;
         let roots = world.iter().filter(|(_, entity)| entity.parent().is_none());
         let all = join(roots.filter_map(|(id, _)| bounds_of(world, &self.extractor, id)));
-        let own = self.extractor.active_camera(world).and_then(|id| world.world_matrix(id));
-        if let Some(place) = own {
-            let at: Vec3 = place.translation;
-            let ahead = place.matrix3 * Vec3::NEG_Z;
-            let reach = all.map_or(5.0, |(low, high)| at.distance((low + high) * 0.5));
-            let speed = self.eye.speed;
-            self.eye = Eye::towards(at, at + ahead.normalize_or(Vec3::NEG_Z) * reach.max(1.0));
-            self.eye.speed = speed;
-            return true;
-        }
         let Some((low, high)) = all else { return false };
+        if self.extractor.active_camera(world).is_some() {
+            self.eye.reach = self.eye.at.distance((low + high) * 0.5).max(1.0);
+            return false;
+        }
         self.eye.frame(low, high, size);
         self.eye.arrive();
         // So that a hall and a cup are both crossed in some seconds.
@@ -572,6 +612,34 @@ impl Viewport3D {
         Some(found)
     }
 
+    /// The entities of the document whose middle is seen in a frame, which is counted from the corner of the view.
+    /// What only holds others together isn't one of them, because its parts are.
+    fn within(&self, document: &Document, frame: Rect, size: Vec2) -> Vec<usize> {
+        let world = &self.scene.world;
+        let own = |id: EntityId| {
+            // What comes from a prefab belongs to its instance.
+            let parts = world.children_of(id).unwrap_or_default().iter();
+            let parts = parts.filter(|part| !self.scene.is_of_the_document(**part));
+            let parts = parts.filter_map(|part| bounds_of(world, &self.extractor, *part));
+            join(self.extractor.bounds(id).into_iter().chain(parts))
+        };
+        let middle = |index: usize, id: EntityId| match own(id) {
+            Some((low, high)) => Some((low + high) * 0.5),
+            // A lamp or a camera has a place only.
+            None if !document.entities[index].components.is_empty() => Some(world.world_matrix(id)?.translation),
+            None => None,
+        };
+        let is_in = |index: &usize| {
+            let node = &document.entities[*index];
+            !node.locked(&document.source)
+                && self.scene.id_of(*index).filter(|id| world.hierarchy_enabled(*id)).is_some_and(|id| {
+                    let at = middle(*index, id).and_then(|at| self.eye.on_screen(at, size));
+                    at.is_some_and(|at| frame.contains(at))
+                })
+        };
+        (0..document.entities.len()).filter(is_in).collect()
+    }
+
     fn slide(&mut self, which: usize, x: f32, area: Rect) {
         let track = track(area, which);
         self.detail.0[which] = ((x - track.x) / track.width).clamp(0.0, 1.0);
@@ -697,6 +765,13 @@ impl EngineWorkspaceView {
                 label(ctx.canvas, ctx.font, &dragged.says, rect.x + 8.0, rect.y + 4.0, ctx.theme.text);
             }
         }
+        if let Some((Hold::Frame(from), to)) = view.hold {
+            let frame = selection::frame(from, to);
+            ctx.canvas.clipped(area, |canvas| {
+                canvas.fill_rect(frame, ctx.theme.accent.with_alpha(0.12));
+                canvas.stroke_rect(frame, 0.0, 1.0, ctx.theme.accent);
+            });
+        }
         if view.sliders && panel(area).x > area.x {
             let panel = panel(area);
             ctx.canvas.rounded_rect(panel, 6.0, ctx.theme.floating());
@@ -785,7 +860,9 @@ impl EngineWorkspaceView {
             other => other.insert(Box::new(Viewport3D::new(root, &document.path))),
         };
         view.turn_to(&document.path);
-        view.draw(document, self.selected(), area, frame);
+        // Another scene than the one that is played may have the same names in it.
+        let plays = self.running && self.live.as_ref().is_some_and(|live| live.path == document.path);
+        view.draw(document, plays.then_some(&self.play.live), self.chosen(), area, frame);
     }
 
     pub(super) fn tick_3d(&mut self, ctx: &mut EventCtx, dt: f32) {
@@ -807,13 +884,18 @@ impl EngineWorkspaceView {
             ctx.redraw();
             ctx.request_smooth();
         }
-        let picked = view.picked();
+        let (picked, also) = (view.picked(), view.picks_also);
         if view.pick.is_some() {
             // The answer comes a few frames after the question.
             ctx.redraw();
         }
         if let Some(found) = picked {
-            self.select(found);
+            match found {
+                Some(id) if also => self.choose_also(id),
+                // Beside everything with Shift held is a miss, and the selection stays.
+                None if also => {}
+                found => self.select(found),
+            }
             if let Some(id) = found {
                 self.reveal(id);
             }
@@ -1018,6 +1100,7 @@ impl EngineWorkspaceView {
     /// the entity stays.
     fn grab_3d(&mut self, point: Vec2, area: Rect, copy: bool) -> bool {
         let Some(mut index) = self.selected() else { return false };
+        let mut chosen = self.chosen();
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
         let node = &document.entities[index];
         if node.locked(&document.source) {
@@ -1039,8 +1122,13 @@ impl EngineWorkspaceView {
             if !matches!(grip, Grip::Move(_) | Grip::Plane(_)) {
                 return false;
             }
-            match document.copy_to_drag(index) {
-                Ok(copy) => index = copy,
+            // One of a group that is copied as a whole has no copy of its own that could be moved.
+            let whole = document.copy_all(&chosen).and_then(|copies| {
+                let last = copies.last().copied().ok_or("There is nothing to copy")?;
+                Ok((copies, last))
+            });
+            match whole {
+                Ok((copies, last)) => (chosen, index) = (copies, last),
                 Err(error) => {
                     document.cancel_edit(before);
                     self.push_console(error, true);
@@ -1051,6 +1139,7 @@ impl EngineWorkspaceView {
         let node = &document.entities[index];
         view.dragged = Some(Dragged {
             index,
+            along: Along::new(document, index, &chosen),
             block: node.components.iter().position(|component| component.kind == BLOCK),
             pull: Pull {
                 grip,
@@ -1064,7 +1153,7 @@ impl EngineWorkspaceView {
             says: String::new(),
         });
         if copy {
-            self.select(Some(index));
+            self.choose(chosen);
         }
         true
     }
@@ -1075,7 +1164,10 @@ impl EngineWorkspaceView {
         let grid = if free { view.grid.is_none().then_some(0.25) } else { view.grid };
         let Some(dragged) = &mut view.dragged else { return };
         let Some(pulled) = dragged.pull.to(ray, grid, both) else { return };
-        let mut result = document.set_place(dragged.index, pulled.place, false);
+        let now = dragged.pull.parent * pulled.place.matrix();
+        let mut places = vec![(dragged.index, pulled.place)];
+        places.extend(dragged.along.places(dragged.pull.grip, now));
+        let mut result = document.set_places(&places, false);
         if let (Grip::Face(..), Some(block)) = (dragged.pull.grip, dragged.block) {
             let size = document::triple(pulled.size);
             result = result.and(document.preview_field(dragged.index, Some(block), "size", size));
@@ -1086,6 +1178,23 @@ impl EngineWorkspaceView {
         dragged.says = pulled.says;
         self.hover = Some(point);
         self.result(result);
+    }
+
+    /// The frame that was drawn is done, and what is in it is chosen too. One without a size is a click.
+    fn choose_within(&mut self, to: Vec2, area: Rect) {
+        let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return };
+        let Some((Hold::Frame(from), _)) = view.hold else { return };
+        if from.distance(to) < CLICK {
+            view.picks_also = true;
+            view.pick = Some(view.extractor.pick(0, view.pixel(from, area)));
+            return;
+        }
+        let frame = selection::frame(from - area.min(), to - area.min());
+        let found = view.within(document, frame, area.size());
+        let mut chosen = self.chosen();
+        chosen.retain(|id| !found.contains(id));
+        chosen.extend(found);
+        self.choose(chosen);
     }
 
     /// Lets go of a handle. The whole drag is one step of undo, or nothing if it is not kept.
@@ -1160,7 +1269,10 @@ impl EngineWorkspaceView {
                     MouseButton::Middle => Hold::Pan,
                     MouseButton::Left if event.modifiers.alt => Hold::Orbit(view.pivot(selected)),
                     MouseButton::Left if hand => Hold::Pan,
+                    // What it is depends on whether the pointer moves before it is let go.
+                    MouseButton::Left if event.modifiers.shift => Hold::Frame(p.position),
                     MouseButton::Left => {
+                        view.picks_also = event.modifiers.primary();
                         view.pick = Some(view.extractor.pick(0, view.pixel(p.position, area)));
                         self.popover = None;
                         ctx.focus();
@@ -1186,6 +1298,7 @@ impl EngineWorkspaceView {
                     Hold::Orbit(about) => view.eye.orbit(by, about),
                     Hold::Pan => view.eye.pan(by, area.height),
                     Hold::Slide(which) => view.slide(which, p.position.x, area),
+                    Hold::Frame(_) => {}
                     Hold::Grip => self.pull_3d(p.position, area, event.modifiers.primary(), event.modifiers.shift),
                 }
                 ctx.request_smooth();
@@ -1194,6 +1307,9 @@ impl EngineWorkspaceView {
             InputEvent::Pointer(p) if matches!(p.phase, Phase::Up | Phase::Cancel) => {
                 if self.view3d.get_mut().as_ref().is_none_or(|view| view.hold.is_none()) {
                     return false;
+                }
+                if p.phase == Phase::Up {
+                    self.choose_within(p.position, area);
                 }
                 self.release_3d(p.phase == Phase::Up);
                 ctx.release();
