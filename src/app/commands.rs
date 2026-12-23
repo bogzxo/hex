@@ -285,7 +285,7 @@ pub fn catalog() -> Vec<CommandDescriptor> {
             id: "edit.redo",
             label: "Edit: Redo",
             category: "Edit",
-            shortcut: "Ctrl+Y",
+            shortcut: crate::settings::REDO,
             action: AppAction::Redo,
         },
         CommandDescriptor {
@@ -507,7 +507,7 @@ pub fn build_menu_bar() -> MenuBar {
 
     let edit = bar.add_menu_title("Edit");
     bar.add_item_action(edit, "Undo", cmd_id::UNDO, "Ctrl+Z");
-    bar.add_item_action(edit, "Redo", cmd_id::REDO, "Ctrl+Y");
+    bar.add_item_action(edit, "Redo", cmd_id::REDO, crate::settings::REDO);
     bar.add_separator(edit);
     bar.add_item_action(edit, "Find in File", cmd_id::FIND_IN_FILE, "Ctrl+F");
     bar.add_item_action(edit, "Replace in File", cmd_id::REPLACE_IN_FILE, "Ctrl+H");

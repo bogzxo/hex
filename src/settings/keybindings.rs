@@ -239,6 +239,13 @@ pub const GO_FORWARD: &str = if cfg!(target_os = "macos") {
     "Alt+Right"
 };
 
+/// The key that is shown for Redo. The other one of the two works as well.
+pub const REDO: &str = if cfg!(target_os = "macos") {
+    "Ctrl+Shift+Z"
+} else {
+    "Ctrl+Y"
+};
+
 /// Visual Studio keymap overlay matching `DawnScene.Keys.VisualStudio.cs`.
 pub const VISUAL_STUDIO_LAYER: &[(&str, &str)] = &[
     ("designer_selection.zoom_in", "Ctrl+Shift+."),
@@ -287,7 +294,11 @@ pub const VISUAL_STUDIO_EXTRAS: &[(&str, &str)] = &[
 ];
 
 /// Secondary shortcuts active regardless of keymap layer.
-pub const DEFAULT_EXTRAS: &[(&str, &str)] = &[("code_server.format_document", "Ctrl+K Ctrl+D")];
+pub const DEFAULT_EXTRAS: &[(&str, &str)] = &[
+    ("code_server.format_document", "Ctrl+K Ctrl+D"),
+    #[cfg(target_os = "macos")]
+    ("edit.redo", "Ctrl+Y"),
+];
 
 /// Canonical default command descriptors for Hex's core workbench actions.
 pub fn default_hex_commands() -> Vec<CommandDescriptor> {
@@ -373,7 +384,7 @@ pub fn default_hex_commands() -> Vec<CommandDescriptor> {
             id: "edit.redo",
             label: "Redo",
             category: "Edit",
-            shortcut: "Ctrl+Y",
+            shortcut: REDO,
             action: AppAction::Redo,
         },
         CommandDescriptor {

@@ -984,7 +984,7 @@ impl MainMenuController {
         self.add(
             "Edit/history",
             "Redo",
-            "Ctrl+Y",
+            crate::settings::REDO,
             "redo",
             AppAction::Redo,
             Rule::CanRedo,
@@ -2535,7 +2535,7 @@ pub fn build_editor_context_menu(state: &MenuState) -> (MenuModel, HashMap<u64, 
     push(
         &mut model,
         "Redo",
-        "Ctrl+Y",
+        crate::settings::REDO,
         state.can_redo,
         AppAction::Redo,
     );

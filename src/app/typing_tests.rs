@@ -143,8 +143,25 @@ fn what_is_typed_and_composed_reaches_the_editor() {
         "{undone}"
     );
     window.key(Key::Y, Some("\u{19}"));
+    assert_eq!(window.text(), typed);
+    // The other key for Redo, the one a Mac shows, works everywhere too.
+    window.key(Key::Z, Some("\u{1a}"));
+    assert_eq!(window.text(), undone);
+    let mac = cfg!(target_os = "macos");
+    window.0.push_input(InputEvent::Modifiers(Modifiers {
+        control: !mac,
+        super_key: mac,
+        shift: true,
+        ..Modifiers::default()
+    }));
+    window.frame();
+    window.key(Key::Z, Some("\u{1a}"));
     window.holding(false, false);
     assert_eq!(window.text(), typed);
+    let shown = if mac { "Ctrl+Shift+Z" } else { "Ctrl+Y" };
+    let keys = crate::settings::Keybindings::default();
+    assert_eq!(keys.shortcut_of("edit.redo"), Some(shown));
+    assert_eq!(crate::settings::REDO, shown);
 
     let _ = fs::remove_dir_all(&folder);
 }
