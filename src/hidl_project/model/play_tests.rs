@@ -170,10 +170,10 @@ fn a_thing_hangs_on_a_bone_of_the_player() {
     let script = "scripts/PlayerController.hor";
     change(script, "    var pitch: f32", "    var ticks: int = 0;\n    var pitch: f32");
     let look = "        this.look();\n";
-    let height = "print($\"height {nodes.Mannequin.Hat.world_position.y - me.at.y}\");";
+    let height = "print($\"height {nodes.Hat.world_position.y - me.at.y}\");";
     let moves = format!(
         "        this.ticks += 1;\n        if (this.ticks == 30) {height}\n        \
-         if (this.ticks == 31) nodes.Mannequin.Hat.grip.bone = \"FootLeft\";\n        \
+         if (this.ticks == 31) nodes.Hat.grip.bone = \"FootLeft\";\n        \
          if (this.ticks == 40) {height}\n{look}"
     );
     change(script, look, &moves);
