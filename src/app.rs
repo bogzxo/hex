@@ -2405,6 +2405,7 @@ impl HexApp {
                     }
                 });
                 self.mount_active_editor();
+                self.focus_center();
             }
             AppAction::ReplaceInFile => {
                 self.with_editor(|ed| {
@@ -2413,6 +2414,7 @@ impl HexApp {
                     }
                 });
                 self.mount_active_editor();
+                self.focus_center();
             }
             AppAction::GoToLine(line) => {
                 self.with_editor(|ed| ed.go_to_line(line));
