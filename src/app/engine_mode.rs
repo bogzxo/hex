@@ -25,7 +25,7 @@ use crate::editor::TabId;
 use crate::engine::publish::{self, PublishDialog};
 use crate::engine::runtime::Picked;
 use crate::engine::side_preview::{self, SidePreview};
-use crate::engine::{EngineWorkspaceView, movement_override, runtime::Runtime};
+use crate::engine::{EngineWorkspaceView, SaveNews, movement_override, runtime::Runtime};
 
 /// The most often a dragged number is replayed.
 const OVERRIDE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
@@ -398,7 +398,9 @@ impl super::HexApp {
             self.engine_refresh_workspace_data();
             return id;
         }
-        let id = self.ui.add(EngineWorkspaceView::new());
+        let mut view = EngineWorkspaceView::new();
+        view.write_with(self.editor.disk());
+        let id = self.ui.add(view);
         self.ui.set_visible(id, false);
         self.engine_state.widget = Some(id);
         self.engine_refresh_workspace_data();
@@ -464,6 +466,7 @@ impl super::HexApp {
         };
         match name.as_str() {
             "engine:publish_game" => self.engine_publish_open(),
+            "engine:new_game" => self.hidl_project_open_game_wizard(),
             "engine:back" => {
                 if !self
                     .engine_state
@@ -559,6 +562,8 @@ impl super::HexApp {
         else {
             return true;
         };
+        // What was saved a moment ago isn't asked about.
+        view.finish_saves();
         let names = view.unsaved_documents();
         if names.is_empty() {
             return true;
@@ -574,6 +579,23 @@ impl super::HexApp {
             self.set_status(format!("Could not save before closing: {error}"), true);
         }
         saved.is_ok()
+    }
+
+    /// Every frame: what there is to say about scenes that a busy disk writes, and whether it still does.
+    pub(super) fn engine_saves_tick(&mut self) -> bool {
+        let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
+        let Some((news, busy)) = view.map(EngineWorkspaceView::saves_tick) else {
+            return false;
+        };
+        for news in news {
+            match news {
+                SaveNews::Waits(path) => self.set_status(super::saving_words(&path), false),
+                SaveNews::Saved(path) => self.set_status(format!("Saved {}", path.display()), false),
+                SaveNews::Failed(error) => self.set_status(format!("Save failed: {error}"), true),
+            }
+            self.ui.request_redraw();
+        }
+        busy
     }
 
     /// The running game's `(oldest, newest, current)` tick, when it records its history.
@@ -919,7 +941,7 @@ impl super::HexApp {
                     .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
                 {
                     if id == "engine.save_document" {
-                        view.save();
+                        view.save_aside();
                     } else {
                         view.history(id == "engine.redo_document");
                     }

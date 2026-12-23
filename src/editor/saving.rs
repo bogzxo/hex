@@ -5,19 +5,14 @@
 //! long as nobody notices, which is enough on an idle disk. After that it goes on, the tab still counts as changed,
 //! and [`Editor::take_written`] says when the file is there. What was typed meanwhile stays unsaved.
 //!
-//! One thread writes everything in the order it was handed over, so the last save of a file is the one that stays.
+//! The thread is in [`super::disk`].
 
-use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::path::PathBuf;
+use std::time::Instant;
 
-use super::file_io::{EditorError, FileStamp, TextEncoding, paths_equal, write_atomic};
+use super::disk::{Disk, NOT_NOTICED, OnTheirWay};
+use super::file_io::{EditorError, FileStamp, TextEncoding, paths_equal};
 use super::{Editor, ExternalChangeState, LineEnding, TabId};
-
-/// How long the window waits for a save before it goes on without it.
-const NOT_NOTICED: Duration = Duration::from_millis(50);
 
 /// A text on its way to its file.
 pub(super) struct Saving {
@@ -40,55 +35,11 @@ pub struct Written {
     pub result: Result<(), EditorError>,
 }
 
-struct Job {
-    target: PathBuf,
-    bytes: Vec<u8>,
-}
-
-type Answer = Result<Option<FileStamp>, EditorError>;
-
-struct Writer {
-    jobs: Option<Sender<Job>>,
-    answers: Receiver<Answer>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Writer {
-    fn start(#[cfg(test)] hold: std::sync::Arc<std::sync::Mutex<()>>) -> std::io::Result<Self> {
-        let (jobs, todo) = channel::<Job>();
-        let (tell, answers) = channel();
-        let thread = std::thread::Builder::new().name("hex-save".to_owned()).spawn(move || {
-            for Job { target, bytes } in todo {
-                #[cfg(test)]
-                let _held = hold.lock();
-                let answer = write_atomic(&target, &bytes).map(|()| FileStamp::from_path(&target));
-                // Nobody listens any more when Hex closes. The file still has to be written.
-                let _ = tell.send(answer);
-            }
-        })?;
-        Ok(Self { jobs: Some(jobs), answers, thread: Some(thread) })
-    }
-}
-
-impl Drop for Writer {
-    fn drop(&mut self) {
-        self.jobs = None;
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
 /// The saves of an [`Editor`] that are on their way.
 #[derive(Default)]
 pub(super) struct Saves {
-    writer: Option<Writer>,
-    /// In the order the writer has them.
-    waiting: VecDeque<Saving>,
+    waiting: OnTheirWay<Saving>,
     written: Vec<Written>,
-    /// Held by a test that wants a disk that doesn't answer.
-    #[cfg(test)]
-    hold: std::sync::Arc<std::sync::Mutex<()>>,
 }
 
 impl Saves {
@@ -96,53 +47,14 @@ impl Saves {
     pub fn of(&self, tab: TabId) -> Option<&Saving> {
         self.waiting.iter().rev().find(|saving| saving.tab == tab)
     }
-
-    fn hand_over(&mut self, saving: Saving, bytes: Vec<u8>) -> Result<(), EditorError> {
-        let failed = |target: &Path, source| EditorError::Io { path: target.to_path_buf(), source };
-        if self.writer.is_none() {
-            #[cfg(test)]
-            let started = Writer::start(self.hold.clone());
-            #[cfg(not(test))]
-            let started = Writer::start();
-            self.writer = Some(started.map_err(|source| failed(&saving.target, source))?);
-        }
-        let job = Job { target: saving.target.clone(), bytes };
-        let jobs = self.writer.as_ref().and_then(|writer| writer.jobs.as_ref());
-        if jobs.is_none_or(|jobs| jobs.send(job).is_err()) {
-            self.writer = None;
-            return Err(failed(&saving.target, std::io::ErrorKind::BrokenPipe.into()));
-        }
-        self.waiting.push_back(saving);
-        Ok(())
-    }
-
-    /// The next save that has ended. `None` waits for as long as it takes.
-    fn next(&mut self, until: Option<Instant>) -> Option<(Saving, Answer)> {
-        self.waiting.front()?;
-        let answers = &self.writer.as_ref()?.answers;
-        let answer = match until {
-            None => answers.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            Some(until) => answers.recv_timeout(until.saturating_duration_since(Instant::now())),
-        };
-        let gone = matches!(answer, Err(RecvTimeoutError::Disconnected));
-        let answer = match answer {
-            Ok(answer) => answer,
-            Err(RecvTimeoutError::Timeout) => return None,
-            Err(RecvTimeoutError::Disconnected) => {
-                let path = self.waiting.front()?.target.clone();
-                Err(EditorError::Io { path, source: std::io::ErrorKind::BrokenPipe.into() })
-            }
-        };
-        let saving = self.waiting.pop_front()?;
-        // The rest gets the same answer, and the next save a writer of its own.
-        if gone && self.waiting.is_empty() {
-            self.writer = None;
-        }
-        Some((saving, answer))
-    }
 }
 
 impl Editor {
+    /// The thread that writes the files, for what else is saved beside the tabs.
+    pub(crate) fn disk(&self) -> Disk {
+        self.saves.waiting.disk.clone()
+    }
+
     /// Whether a save is still on its way to the disk.
     pub fn is_writing(&self) -> bool {
         !self.saves.waiting.is_empty()
@@ -167,7 +79,7 @@ impl Editor {
 
     /// Takes in the saves that have ended, and waits for the others until `until`, without it for all of them.
     fn collect_saves(&mut self, until: Option<Instant>) {
-        while let Some((saving, answer)) = self.saves.next(until) {
+        while let Some((saving, answer)) = self.saves.waiting.next(until) {
             let result = answer.map(|stamp| self.settle(&saving, stamp));
             let Saving { tab, target, quiet, .. } = saving;
             self.saves.written.push(Written { tab, path: target, quiet, result });
@@ -193,7 +105,8 @@ impl Editor {
     /// Hands a save to the writer. `true` when it is on the disk already, `false` when the window goes on without it.
     pub(super) fn write_aside(&mut self, saving: Saving, bytes: Vec<u8>) -> Result<bool, EditorError> {
         let tab = saving.tab;
-        self.saves.hand_over(saving, bytes)?;
+        let target = saving.target.clone();
+        self.saves.waiting.hand_over(saving, target, bytes, None)?;
         self.collect_saves(Some(Instant::now() + NOT_NOTICED));
         if self.is_writing() {
             return Ok(false);
@@ -211,13 +124,16 @@ impl Editor {
     /// While the lock is held no save reaches the disk.
     #[cfg(test)]
     pub(crate) fn hold_saves(&self) -> std::sync::Arc<std::sync::Mutex<()>> {
-        self.saves.hold.clone()
+        self.saves.waiting.disk.hold()
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::Path;
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
 
     use super::*;
     use crate::editor::SaveOutcome;

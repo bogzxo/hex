@@ -17,6 +17,7 @@ use crate::app::args::LaunchOptions;
 use crate::app::shortcut_tests::app;
 use crate::app::typing_tests::Window;
 use crate::editor::DiffKind;
+use crate::engine::EngineWorkspaceView;
 
 const JOB: &str = "HEX_TEST_TO_KILL";
 const TEXT: &str = "first line\nsecond line\nthird line\n";
@@ -671,6 +672,42 @@ fn a_busy_disk_holds_up_neither_the_window_nor_the_copies() {
         window.frame();
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// Closing waits for a text and a scene that are still on their way, and has nothing left to ask about.
+#[test]
+fn hex_closes_when_a_busy_disk_has_the_last_text_and_the_last_scene() {
+    let folder = Folder::new("closing-busy");
+    let scene = folder.0.join("project/Main.scene.hor");
+    let at = |x: u32| format!("scene 3d\nentity A {{\n    at: ({x}, 0, 0),\n}}\n");
+    fs::write(&scene, at(1)).expect("a scene");
+    // Would answer a question with Cancel, and Hex would stay.
+    let _scope = PlatformDialogs::use_on_this_thread(Arc::new(InjectableDialogs::default()));
+    let mut window = hex(&folder.0);
+    let hex = app(&mut window);
+    hex.open_folder(folder.0.join("project"));
+    hex.open_file_at(folder.file(), None, None);
+    let id = hex.engine_mount();
+    let hold = hex.editor.hold_saves();
+    let (busy, is_busy) = std::sync::mpsc::channel();
+    let disk = std::thread::spawn(move || {
+        let _held = hold.lock().expect("the disk");
+        busy.send(()).expect("somebody waits");
+        std::thread::sleep(Duration::from_millis(600));
+    });
+    is_busy.recv().expect("busy");
+    for (letter, x) in [("a", 2), ("b", 3)] {
+        hex.with_editor(|editor| editor.insert_text(letter));
+        hex.save_active(false);
+        let view = hex.ui.get_mut::<EngineWorkspaceView>(id).expect("the Engine workspace");
+        view.move_first(&scene, &format!("({x}, 0, 0)"));
+        assert!(view.save_aside());
+    }
+    assert!(!disk.is_finished(), "the disk was free before Hex closed");
+    assert!(hex.confirm_and_shutdown());
+    assert_eq!(fs::read_to_string(folder.file()).expect("the file"), format!("ab{TEXT}"));
+    assert_eq!(fs::read_to_string(&scene).expect("the scene"), at(3));
+    disk.join().expect("no panic");
 }
 
 /// The text of a save that is still on its way goes along when the file gets another name.

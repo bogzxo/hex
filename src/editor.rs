@@ -9,6 +9,7 @@
 mod breadcrumbs;
 mod diagnostics;
 mod diff;
+mod disk;
 mod file_io;
 mod nav;
 mod saving;
@@ -44,6 +45,7 @@ pub use self::file_io::{
     write_atomic,
 };
 pub use self::nav::{NavLocation, NavigationHistory};
+pub(crate) use self::disk::{Disk, NOT_NOTICED, OnTheirWay};
 pub use self::saving::Written;
 pub use self::split::{SPLIT_GAP, SplitDrag, SplitHandle};
 pub use self::watch::{ExternalChangeKind, ExternalChangeState};

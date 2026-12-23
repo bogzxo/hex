@@ -2036,7 +2036,8 @@ impl HexApp {
             }
             self.tabs_dirty = true;
         }
-        self.editor.is_writing().then_some(std::time::Duration::from_millis(30))
+        let scenes = self.engine_saves_tick();
+        (scenes || self.editor.is_writing()).then_some(std::time::Duration::from_millis(30))
     }
 
     /// Like [`Self::after_path_saved`] for the active tab, also covering Save As (path moved)
