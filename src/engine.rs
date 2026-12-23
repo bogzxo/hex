@@ -2568,7 +2568,9 @@ impl EngineWorkspaceView {
                 }
                 let inverse = parent.inverse();
                 let initial_world = parent.transform_point2(initial.position);
-                let world_delta = (at - *point) / self.viewport.zoom;
+                // The screen has Y down, a scene has it up.
+                let up = Vec2::new(1.0, -1.0);
+                let world_delta = (at - *point) * up / self.viewport.zoom;
                 let local_delta = inverse.transform_vector2(world_delta);
                 let mut t = *initial;
                 match handle {
@@ -2598,7 +2600,7 @@ impl EngineWorkspaceView {
                         let center = self.viewport.to_screen(layout.view, initial_world);
                         let a = *point - center;
                         let b = at - center;
-                        t.rotation = initial.rotation + a.perp_dot(b).atan2(a.dot(b)).to_degrees();
+                        t.rotation = initial.rotation - a.perp_dot(b).atan2(a.dot(b)).to_degrees();
                         if modifiers.shift {
                             t.rotation = (t.rotation / 15.0).round() * 15.0;
                         }
@@ -2615,9 +2617,10 @@ impl EngineWorkspaceView {
                     Handle::Edge(dir) => {
                         let delta =
                             glam::Mat2::from_angle(-initial.rotation.to_radians()) * local_delta / initial.scale;
-                        let size = (initial.size + delta * *dir).max(Vec2::ONE);
+                        let dir = *dir * up;
+                        let size = (initial.size + delta * dir).max(Vec2::ONE);
                         let shift =
-                            (size - initial.size) * (*dir + initial.pivot * 2.0 - Vec2::ONE) * 0.5;
+                            (size - initial.size) * (dir + initial.pivot * 2.0 - Vec2::ONE) * 0.5;
                         t.position +=
                             glam::Mat2::from_angle(initial.rotation.to_radians()) * (shift * initial.scale);
                         t.size = size;
