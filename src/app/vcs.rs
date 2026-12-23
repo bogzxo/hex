@@ -186,21 +186,9 @@ pub(super) struct VcsState {
     /// The merge save currently waiting on the Git worker, if any (at most one at a time).
     merge_flow: Option<MergeFlow>,
     next_merge_ticket: u64,
-    ci_summary: String,
-    ci_last_poll: Option<Instant>,
-    ci_rx: Option<std::sync::mpsc::Receiver<String>>,
+    ci_checks: super::ci_checks::CiChecks,
     rebase_widget: Option<WidgetId>,
     rebase_open: bool,
-}
-
-/// Parses `gh pr checks --json state` output into `"N/M CI"` without adding a JSON dep.
-fn parse_gh_checks_summary(body: &str) -> Option<String> {
-    let total = body.matches("\"state\"").count();
-    if total == 0 {
-        return None;
-    }
-    let passed = body.matches("\"SUCCESS\"").count() + body.matches("\"SKIPPED\"").count();
-    Some(format!("{passed}/{total} CI"))
 }
 
 /// A merge save in progress: verify (index + file) -> write -> optional stage.
@@ -283,42 +271,10 @@ impl super::HexApp {
         self.vcs_open_file_history_when_ready();
     }
 
-    /// Returns the GitHub `gh` CI check status summary for the status bar (e.g. `"6/6 CI"`).
-    /// Polled asynchronously in the background when `vcs_ci_status_item()` is called after a
-    /// workspace repo is attached, so it never blocks the UI thread.
-    #[allow(dead_code)] // for `sync_status_bar` in `app.rs`
+    /// What the checks of the pull request on GitHub say, for the status bar, as in `6/6 CI`.
     pub(super) fn vcs_ci_status_item(&mut self) -> String {
-        let should_poll = self
-            .vcs_state
-            .ci_last_poll
-            .is_none_or(|t| t.elapsed() >= Duration::from_secs(90));
-        if should_poll && let Some(root) = self.primary_root() {
-            self.vcs_state.ci_last_poll = Some(Instant::now());
-            let (tx, rx) = std::sync::mpsc::channel();
-            self.vcs_state.ci_rx = Some(rx);
-            std::thread::spawn(move || {
-                let mut cmd = horizon_tooling::process::hidden("gh");
-                cmd.args(["pr", "checks", "--json", "state"])
-                    .current_dir(&root)
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::null());
-                let label = cmd
-                    .output()
-                    .ok()
-                    .filter(|o| o.status.success())
-                    .and_then(|o| String::from_utf8(o.stdout).ok())
-                    .and_then(|body| parse_gh_checks_summary(&body))
-                    .unwrap_or_default();
-                let _ = tx.send(label);
-            });
-        }
-        if let Some(rx) = &self.vcs_state.ci_rx
-            && let Ok(summary) = rx.try_recv()
-        {
-            self.vcs_state.ci_summary = summary;
-            self.vcs_state.ci_rx = None;
-        }
-        self.vcs_state.ci_summary.clone()
+        let root = self.primary_root();
+        self.vcs_state.ci_checks.summary(root.as_deref()).to_owned()
     }
 
     /// Returns the active repository's branch label for the status bar (handles detached HEAD).

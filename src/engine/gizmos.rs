@@ -97,6 +97,16 @@ impl Pull<'_> {
             }
             Handle::Edge(dir) => {
                 let dir = dir * UP;
+                // The edge itself lands on the grid. One that lies across the grid has nothing to land on.
+                let lies = self.parent.matrix2 * turn;
+                let own = if (lies.x_axis.x * lies.x_axis.y).abs() < 1e-4 * lies.x_axis.length_squared() {
+                    let part = (dir + Vec2::ONE) * 0.5 - initial.pivot;
+                    let edge = initial.position + turn * (part * initial.size * initial.scale);
+                    let edge = self.parent.transform_point2(edge);
+                    turn.transpose() * inverse.transform_vector2(adjust(edge + moved) - edge) / initial.scale
+                } else {
+                    own
+                };
                 t.size = (initial.size + own * dir).max(Vec2::ONE);
                 let shift = (t.size - initial.size) * (dir + initial.pivot * 2.0 - Vec2::ONE) * 0.5;
                 t.position += turn * (shift * initial.scale);
@@ -289,6 +299,32 @@ mod tests {
             assert!(t.size.cmpge(initial.size - 0.01).all() && t.size != initial.size, "{dir} {}", t.size);
             near(point(parent, &t, part), to);
             near(point(parent, &t, Vec2::ONE - part), point(parent, &initial, Vec2::ONE - part));
+        }
+    }
+
+    #[test]
+    fn a_pulled_edge_lands_on_the_grid() {
+        let grid = |at: Vec2| (at / 8.0).round() * 8.0;
+        let parent = Affine2::from_translation(Vec2::new(3.0, 1.0));
+        for turn in [0.0, 90.0] {
+            let initial = Transform {
+                position: Vec2::new(10.0, 10.0),
+                size: Vec2::new(16.0, 16.0),
+                rotation: turn,
+                scale: Vec2::ONE,
+                pivot: Vec2::splat(0.5),
+            };
+            let from = point(parent, &initial, Vec2::new(1.0, 0.5));
+            let out = Vec2::from_angle(turn.to_radians()) * Vec2::new(1.0, -1.0);
+            let center = on_screen(parent.transform_point2(initial.position));
+            let to = from + out * 21.0;
+            let handle = Handle::Edge(Vec2::X);
+            let t = Pull { handle, initial: &initial, parent, from, to, center, zoom: ZOOM, steps: false }.pose(grid);
+            let along = (point(parent, &t, Vec2::new(1.0, 0.5)) - on_screen(Vec2::ZERO)) / ZOOM * out;
+            let along = along.x + along.y;
+            assert!((along / 8.0 - (along / 8.0).round()).abs() < 1e-3, "{turn}: {along}");
+            assert_eq!(t.size.y, 16.0);
+            near(point(parent, &t, Vec2::new(0.0, 0.5)), point(parent, &initial, Vec2::new(0.0, 0.5)));
         }
     }
 

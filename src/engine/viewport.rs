@@ -423,6 +423,15 @@ impl Viewport {
         Rect::from_min_size(-size * resolved.pivot, size)
     }
 
+    /// How large an entity is that has no size of its own: as its picture, which the file doesn't say.
+    pub fn plain_size(&self, doc: &Document, id: usize) -> Option<Vec2> {
+        if doc.is_3d() || super::document::field_value(&doc.entities.get(id)?.fields, &doc.source, &["size"]).is_some() {
+            return None;
+        }
+        let root = self.last_root.borrow().clone();
+        Some(self.local_rect(self.scene(doc, root.as_deref()).entities.get(id)?).size())
+    }
+
     /// The bounds on the screen of `local`, a rectangle in the space `world` leads out of.
     fn screen_bounds(area: Rect, local: Rect, world: Affine2, pan: Vec2, zoom: f32) -> Rect {
         [

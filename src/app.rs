@@ -7,6 +7,7 @@ pub mod args;
 #[cfg(test)]
 mod caret_tests;
 mod chrome;
+mod ci_checks;
 pub mod commands;
 pub mod panels;
 

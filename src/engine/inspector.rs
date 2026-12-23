@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::Vec2;
+use horizon::components3d::field_help;
 use horizon::ui::EmptyState;
 use horizon_core::Rect;
 use horizon_graphics::Canvas;
@@ -297,11 +298,14 @@ struct Built {
     collapsed: HashSet<usize>,
     stamps: Vec<(PathBuf, Option<SystemTime>)>,
     checked: Instant,
+    plain_size: Option<Vec2>,
     items: Rc<[Item]>,
 }
 
 #[derive(Default)]
 pub(super) struct Inspector {
+    /// The size of the chosen entity where the file has none.
+    pub plain_size: Cell<Option<Vec2>>,
     pub collapsed: HashSet<usize>,
     pub scroll: f32,
     /// How far the properties went past the bottom when they were last painted.
@@ -345,6 +349,7 @@ impl Inspector {
             && built.id == id
             && built.root.as_deref() == root
             && built.collapsed == self.collapsed
+            && built.plain_size == self.plain_size.get()
         {
             let now = Instant::now();
             if now.duration_since(built.checked) < RECHECK {
@@ -364,6 +369,7 @@ impl Inspector {
             collapsed: self.collapsed.clone(),
             stamps,
             checked: Instant::now(),
+            plain_size: self.plain_size.get(),
             items: Rc::clone(&items),
         });
         items
@@ -399,8 +405,11 @@ impl Inspector {
                 let path = root?.join(file);
                 (thumbs::drawable(&path) && path.is_file()).then(|| Rc::from(path))
             });
+        let kind = property.component.map_or("", |i| node.components[i].kind.as_str());
+        let help = field_help(kind, &property.key).unwrap_or_default();
+        let gap = if help.is_empty() { "" } else { "\n" };
         Item::Field {
-            hint: format!("{}: {raw}{action}", property.key).into(),
+            hint: format!("{help}{gap}{}: {raw}{action}", property.key).into(),
             label: label.into(),
             raw: raw.into(),
             overridden,
@@ -510,6 +519,10 @@ impl Inspector {
                     && !pd.entities.is_empty()
                 {
                     value(pd, 0, &property)
+                } else if key == "size"
+                    && let Some(size) = self.plain_size.get()
+                {
+                    format!("({}, {})", size.x, size.y)
                 } else {
                     value(doc, id, &property)
                 };
@@ -524,14 +537,22 @@ impl Inspector {
             if let Some((text, more)) = schema3d::note(&component.kind) {
                 items.push(Item::Note { text, more });
             }
+            // A field keeps its place when it gets a value: those of a known component stand as the component has them.
+            let known = schema3d::fields(&component.kind);
+            let known: Vec<_> = known.iter().flat_map(|fields| fields.iter()).collect();
+            for field in &known {
+                let written = field_value(&component.fields, &doc.source, &[&field.name]);
+                let mut property = Property::new(Some(i), &field.name, written.unwrap_or(&field.value));
+                (property.kind, property.range) = (schema3d::editor(field.kind), None);
+                items.push(self.field(doc, id, root, property, written.unwrap_or(&field.value)));
+            }
             for field in &component.fields {
+                if known.iter().any(|known| known.name.eq_ignore_ascii_case(&field.name)) {
+                    continue;
+                }
                 let raw =
                     field_value(&component.fields, &doc.source, &[&field.name]).unwrap_or_default();
                 let mut property = Property::new(Some(i), &field.name, raw);
-                if let Some(kind) = schema3d::field(&component.kind, &field.name, |field| field.kind)
-                {
-                    (property.kind, property.range) = (schema3d::editor(kind), None);
-                }
                 if let Some(range) = self
                     .ranges
                     .get(&(component.kind.clone(), field.name.clone()))
@@ -544,13 +565,6 @@ impl Inspector {
             for (key, raw) in left_out(component, &doc.source) {
                 let property = Property::new(Some(i), key, &raw);
                 items.push(self.field(doc, id, root, property, &raw));
-            }
-            for field in schema3d::fields(&component.kind).iter().flat_map(|fields| fields.iter()) {
-                if field_value(&component.fields, &doc.source, &[&field.name]).is_none() {
-                    let mut property = Property::new(Some(i), &field.name, &field.value);
-                    (property.kind, property.range) = (schema3d::editor(field.kind), None);
-                    items.push(self.field(doc, id, root, property, &field.value));
-                }
             }
         }
         // Inherited prefab components not defined inline on the scene entity: their fields are
@@ -945,6 +959,9 @@ impl Inspector {
                             picture.as_deref(),
                             thumbs,
                         );
+                        if let Some(rect) = label_area.intersection(clip) {
+                            hits.push(Region::new(rect, Hit::Note, Rc::clone(hint)));
+                        }
                         if let Some(rect) = field.intersection(clip) {
                             hits.push(Region::new(
                                 rect,
@@ -974,7 +991,7 @@ impl Inspector {
 }
 
 /// The parts of `(a, b)` or `[a, b, c, d]`, without collecting them.
-fn parts(raw: &str) -> impl Iterator<Item = &str> {
+pub(super) fn parts(raw: &str) -> impl Iterator<Item = &str> {
     raw.trim_matches(['(', ')', '[', ']'])
         .split(',')
         .map(str::trim)
@@ -1163,5 +1180,69 @@ mod inherited_tests {
         let _ = std::fs::remove_file(prefab);
         let _ = std::fs::remove_dir(root.join("prefabs"));
         let _ = std::fs::remove_dir(root);
+    }
+
+    /// A game refuses a document for one wrong name or for quotes too many, so its own reader looks at every field the
+    /// inspector can write, with every word it offers.
+    #[test]
+    fn the_game_takes_whatever_the_inspector_writes() {
+        use super::super::{document::COMPONENTS, pipeline};
+        use horizon::assets2d::{Registry, SceneSpec};
+
+        let mut registry = Registry::standard();
+        registry.set_layers(["hero".to_owned()]);
+        let (mut written, mut wrong) = (0, vec![]);
+        let mut look = |document: &Document, what: &str| {
+            written += 1;
+            match SceneSpec::parse(&document.source) {
+                Err(error) => wrong.push(format!("{what}: {error}")),
+                Ok(scene) => {
+                    let mut report = scene.apply(&mut horizon::scene::World::new(), &registry);
+                    // Hex has the engine without its sound, and a map without a file is none.
+                    report.unknown_components.retain(|kind| kind != "AudioSource2D");
+                    report.failures.retain(|_| !what.starts_with("Tilemap2D"));
+                    if !report.is_clean() {
+                        wrong.push(format!("{what}: {report:?}"));
+                    }
+                }
+            }
+        };
+        let solid = schema3d::components();
+        let kinds = COMPONENTS.iter().map(|kind| (*kind, false)).chain(solid.iter().map(|kind| (&**kind, true)));
+        for (kind, solid) in kinds {
+            let head = if solid { "scene 3d" } else { "scene 2d" };
+            let mut document = Document::parse("A.scene.hor".into(), format!("{head}\nentity A {{\n}}\n")).unwrap();
+            document.add_component(0, kind).unwrap();
+            look(&document, kind);
+            let mut fields: Vec<_> = left_out(&document.entities[0].components[0], &document.source)
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect();
+            let known = schema3d::fields(kind);
+            fields.extend(known.iter().flat_map(|known| known.iter()).map(|field| (field.name.clone(), field.value.clone())));
+            for (key, value) in fields {
+                let words: Vec<String> = match (choices(kind, &key), schema3d::choices(kind, &key)) {
+                    (Some(words), _) | (_, Some(words)) => words.iter().map(|word| (*word).to_owned()).collect(),
+                    _ if kind == pipeline::COMPONENT => {
+                        pipeline::choices(&key).into_iter().flatten().map(|(_, word)| word).collect()
+                    }
+                    _ => vec![],
+                };
+                for value in std::iter::once(value).chain(words) {
+                    let mut document = document.clone();
+                    document.write_field(0, Some(0), &key, value.clone()).unwrap();
+                    look(&document, &format!("{kind}.{key}: {value}"));
+                }
+            }
+        }
+        for head in ["scene 2d", "scene 3d"] {
+            let mut document = Document::parse("A.scene.hor".into(), format!("{head}\nentity A {{\n}}\n")).unwrap();
+            for (key, value) in [("tag", "hero"), ("layer", "hero"), ("enabled", "false"), ("locked", "true")] {
+                document.write_field(0, None, key, value.to_owned()).unwrap();
+                look(&document, &format!("{head} {key}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{} of {written}\n{}", wrong.len(), wrong.join("\n"));
+        assert!(written > 300, "{written}");
     }
 }

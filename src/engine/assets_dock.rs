@@ -7,6 +7,7 @@ use horizon_core::Rect;
 use horizon_ui::Paint;
 
 use super::anim_editor::AnimEditor;
+use super::listing::{Stamp, stamp};
 use super::runtime::WorkerTaskSpan;
 use super::thumbs::{self, Performer, Thumb, ThumbCache};
 use super::{Hint, Hit, Region, label, pill};
@@ -246,8 +247,8 @@ impl AssetsDock {
         self.notes.insert(file, text.into());
     }
 
-    pub fn scan(root: &Path) -> Vec<PathBuf> {
-        fn visit(root: &Path, output: &mut Vec<PathBuf>, visited: &mut usize, depth: usize) {
+    pub fn scan(root: &Path) -> Vec<(PathBuf, Stamp)> {
+        fn visit(root: &Path, output: &mut Vec<(PathBuf, Stamp)>, visited: &mut usize, depth: usize) {
             if depth > 24 || *visited >= 32_000 {
                 return;
             }
@@ -289,7 +290,8 @@ impl AssetsDock {
                 if kind.is_dir() {
                     visit(&path, output, visited, depth + 1);
                 } else if Category::path(&path).is_some() {
-                    output.push(path);
+                    let stamp = entry.metadata().map_or((None, 0), |file| stamp(&file));
+                    output.push((path, stamp));
                 }
             }
         }

@@ -238,19 +238,7 @@ pub(super) fn pick(tool: Tool, eye: &Eye, size: Vec2, stand: &Stand, point: Vec2
 pub(super) fn paint(canvas: &mut Canvas, theme: &Theme, tool: Tool, eye: &Eye, view: horizon_core::Rect, stand: &Stand, hot: Option<Grip>) {
     let ink = |axis: usize| [theme.danger, theme.success, theme.info()][axis];
     if let (Tool::Rect, Some((world, half))) = (tool, stand.block) {
-        let corner = |i: usize| {
-            let sign = |bit: usize| if i >> bit & 1 == 1 { 1.0 } else { -1.0 };
-            eye.on_screen(world.transform_point3(Vec3::new(sign(0), sign(1), sign(2)) * half), view.size())
-        };
-        for i in 0..8_usize {
-            for bit in 0..3 {
-                if i >> bit & 1 == 0
-                    && let (Some(a), Some(b)) = (corner(i), corner(i | 1 << bit))
-                {
-                    canvas.line(view.min() + a, view.min() + b, 1.0, theme.accent);
-                }
-            }
-        }
+        paint_box(canvas, theme, eye, view, (world, half));
         if let Some(Hole { opening, .. }) = stand.hole {
             let corner = |x: f32, y: f32| {
                 let at = Vec3::new(opening.x + opening.z * x, opening.y + opening.w * y - half.y, 0.0);
@@ -288,6 +276,22 @@ pub(super) fn paint(canvas: &mut Canvas, theme: &Theme, tool: Tool, eye: &Eye, v
             }
             Grip::Hole(_) => canvas.fill_polygon(&points, if on { theme.text } else { theme.accent }),
         }
+    }
+}
+
+/// The edges of a box that are ahead of the eye, in the picture. The box is a place and half of its size.
+pub(super) fn edges(eye: &Eye, size: Vec2, (world, half): (Affine3A, Vec3)) -> Vec<(Vec2, Vec2)> {
+    let corner = |i: usize| {
+        let sign = |bit: usize| if i >> bit & 1 == 1 { 1.0 } else { -1.0 };
+        eye.on_screen(world.transform_point3(Vec3::new(sign(0), sign(1), sign(2)) * half), size)
+    };
+    let pairs = (0..8_usize).flat_map(|i| (0..3).filter(move |bit| i >> bit & 1 == 0).map(move |bit| (i, i | 1 << bit)));
+    pairs.filter_map(|(a, b)| Some((corner(a)?, corner(b)?))).collect()
+}
+
+pub(super) fn paint_box(canvas: &mut Canvas, theme: &Theme, eye: &Eye, view: horizon_core::Rect, block: (Affine3A, Vec3)) {
+    for (a, b) in edges(eye, view.size(), block) {
+        canvas.line(view.min() + a, view.min() + b, 1.0, theme.accent);
     }
 }
 
