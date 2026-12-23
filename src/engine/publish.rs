@@ -1282,12 +1282,21 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// The program that `variable` names, or else the one of the same build.
+    fn program(variable: &str, name: &str) -> PathBuf {
+        let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        let own = std::env::current_exe().unwrap();
+        std::env::var_os(variable)
+            .map(PathBuf::from)
+            .or_else(|| crate::app::session_tests::built(&own, &name))
+            .unwrap_or_else(|| panic!("{name} is not built, and {variable} names none"))
+    }
+
     #[test]
-    #[ignore = "needs hidl (HIDL)"]
     fn a_3d_game_whose_script_uses_the_physics_can_be_published() {
         let root = solid_project();
         let mut options = options(&root, Target::PackOnly);
-        options.hidl = Some(PathBuf::from(std::env::var_os("HIDL").expect("HIDL")));
+        options.hidl = Some(program("HIDL", "hidl"));
         options.tier = Tier::Bytecode;
         let mut log = Vec::new();
         let report = publish(&options, &mut |event| {
@@ -1399,17 +1408,15 @@ mod tests {
         assert!(error.contains("Could not start"), "{error}");
     }
 
-    /// Publishes the racer, whose course is made by a `thread` function, with the player and `hidl`
-    /// that are installed, then plays the pack.
+    /// Publishes the racer, whose course is made by a `thread` function, then plays the pack.
     #[test]
-    #[ignore = "needs horizon-player and hidl (HORIZON_PLAYER, HIDL)"]
     fn a_published_native_game_runs_its_image() {
-        let from = |name: &str| PathBuf::from(std::env::var_os(name).expect(name));
+        let player = program("HORIZON_PLAYER", "horizon-player");
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/rad_horizon_racer");
         let work = Work::new().unwrap();
         let mut options = options(&root, Target::PackOnly);
-        options.hidl = Some(from("HIDL"));
-        options.player = Some(from("HORIZON_PLAYER"));
+        options.hidl = Some(program("HIDL", "hidl"));
+        options.player = Some(player.clone());
         options.tier = Tier::AotImage;
         options.output = work.0.join("dist");
         let mut log = Vec::new();
@@ -1424,7 +1431,7 @@ mod tests {
             "{}",
             log.join("\n")
         );
-        let mut command = Command::new(from("HORIZON_PLAYER"));
+        let mut command = Command::new(player);
         command
             .arg("--pack")
             .arg(&report.output)
