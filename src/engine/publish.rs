@@ -1210,12 +1210,14 @@ mod tests {
         put("page/game.html", "<title>Horizon Game</title><canvas>");
         put("page/horizon-page.js", "js");
         put("page/horizon-page_bg.wasm", "wasm");
+        put("page/snippets/horizon-1/src/keys.js", "keys");
         let mut options = options(&root, Target::Web);
         options.player = Some(root.join("page/horizon-page.js"));
         let report = publish(&options, &mut |_| {}).unwrap();
         let read = |name: &str| fs::read(report.output.join(name)).unwrap();
         assert_eq!(String::from_utf8(read("index.html")).unwrap(), "<title>Dash &amp; &lt;Co></title><canvas>");
         assert_eq!((read("horizon-page.js"), read("horizon-page_bg.wasm")), (b"js".to_vec(), b"wasm".to_vec()));
+        assert_eq!(read("snippets/horizon-1/src/keys.js"), b"keys");
         let mut pack = package::read_pack(&read("game.hpak")).unwrap();
         let manifest: serde_json::Value = serde_json::from_slice(&pack.remove("__hpak__/manifest.json").unwrap()).unwrap();
         assert_eq!(manifest["cooked"], "cooked");
