@@ -1,0 +1,188 @@
+//! What is in the project's folder. It is looked at beside the window, so a file that another program puts there, takes
+//! away or writes is noticed without anybody waiting for the disk.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant, SystemTime};
+
+use super::assets_dock::AssetsDock;
+
+/// When a file was written and how long it is.
+pub(super) type Stamp = (Option<SystemTime>, u64);
+
+/// At most this often. A big project is looked at less often, for the disk to have rest.
+const EVERY: Duration = Duration::from_secs(1);
+/// How many times as long as a look took nobody looks again.
+const REST: u32 = 20;
+/// How soon the window comes back for the answer of a look.
+const SOON: Duration = Duration::from_millis(30);
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Listing {
+    /// In the order of their paths.
+    pub files: Vec<(PathBuf, Stamp)>,
+    /// `project.hor`, which is no asset.
+    pub manifest: Option<Stamp>,
+}
+
+impl Listing {
+    pub fn of(root: &Path) -> Self {
+        Self {
+            files: AssetsDock::scan(root),
+            manifest: std::fs::metadata(root.join("project.hor")).ok().map(|file| stamp(&file)),
+        }
+    }
+
+    pub fn paths(&self) -> Vec<PathBuf> {
+        self.files.iter().map(|(path, _)| path.clone()).collect()
+    }
+
+    /// What is different in `now`.
+    pub fn changes(&self, now: &Self) -> Changes {
+        let mut before: HashMap<&Path, &Stamp> = self.files.iter().map(|(path, stamp)| (&**path, stamp)).collect();
+        let mut changes = Changes { manifest: self.manifest != now.manifest, ..Changes::default() };
+        for (path, stamp) in &now.files {
+            match before.remove(&**path) {
+                Some(known) if known == stamp => {}
+                Some(_) => changes.written.push(path.clone()),
+                None => {
+                    changes.moved = true;
+                    changes.written.push(path.clone());
+                }
+            }
+        }
+        changes.gone = before.into_keys().map(Path::to_path_buf).collect();
+        changes.moved |= !changes.gone.is_empty();
+        changes
+    }
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Changes {
+    /// New files, and those with another content.
+    pub written: Vec<PathBuf>,
+    pub gone: Vec<PathBuf>,
+    /// Whether other files are there than before.
+    pub moved: bool,
+    pub manifest: bool,
+}
+
+impl Changes {
+    pub fn is_empty(&self) -> bool {
+        !self.moved && !self.manifest && self.written.is_empty()
+    }
+}
+
+pub(super) fn stamp(file: &std::fs::Metadata) -> Stamp {
+    (file.modified().ok(), file.len())
+}
+
+/// Looks at the folder now and then.
+#[derive(Default)]
+pub(super) struct Lister {
+    known: Listing,
+    looking: Option<(Instant, Receiver<Listing>)>,
+    looked: Option<Instant>,
+    rest: Duration,
+    /// Somebody asked too early. They get their look when it's time, also if nothing else wakes the window.
+    owed: bool,
+}
+
+impl Lister {
+    /// Takes what the folder has now as known. The answer of a look that is under way is too old after this.
+    pub fn start(&mut self, now: Listing) {
+        *self = Self { known: now, looked: Some(Instant::now()), rest: EVERY, ..Self::default() };
+    }
+
+    /// What is different since the last time, once a look that found something is over.
+    pub fn poll(&mut self, root: &Path) -> Option<(Listing, Changes)> {
+        if let Some((began, answer)) = &self.looking {
+            let now = match answer.try_recv() {
+                Ok(now) => now,
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Disconnected) => {
+                    self.looking = None;
+                    return None;
+                }
+            };
+            self.rest = EVERY.max(began.elapsed() * REST);
+            self.looking = None;
+            self.looked = Some(Instant::now());
+            let changes = self.known.changes(&now);
+            if changes.is_empty() {
+                return None;
+            }
+            self.known = now.clone();
+            return Some((now, changes));
+        }
+        if self.looked.is_some_and(|at| at.elapsed() < self.rest) {
+            self.owed = true;
+            return None;
+        }
+        self.owed = false;
+        let (answer, answers) = channel();
+        let root = root.to_path_buf();
+        let look = std::thread::Builder::new().name("project files".into());
+        if look.spawn(move || answer.send(Listing::of(&root))).is_ok() {
+            self.looking = Some((Instant::now(), answers));
+        }
+        None
+    }
+
+    /// When [`Self::poll`] has something to do. `None` lets the window rest.
+    pub fn delay(&self) -> Option<Duration> {
+        if self.looking.is_some() {
+            return Some(SOON);
+        }
+        let looked = self.looked.filter(|_| self.owed)?;
+        Some(self.rest.saturating_sub(looked.elapsed()).max(Duration::from_millis(1)))
+    }
+
+    #[cfg(test)]
+    pub fn hurry(&mut self) {
+        self.looked = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(files: &[(&str, u64)], manifest: u64) -> Listing {
+        Listing {
+            files: files.iter().map(|(name, len)| (PathBuf::from(name), (None, *len))).collect(),
+            manifest: Some((None, manifest)),
+        }
+    }
+
+    #[test]
+    fn what_came_went_and_was_written_is_told_apart() {
+        let before = at(&[("a.png", 1), ("b.glb", 1), ("c.hor", 1)], 1);
+        assert!(before.changes(&before.clone()).is_empty());
+
+        let changes = before.changes(&at(&[("a.png", 1), ("b.glb", 1), ("c.hor", 2)], 1));
+        assert_eq!(changes, Changes { written: vec!["c.hor".into()], ..Changes::default() });
+
+        let changes = before.changes(&at(&[("a.png", 1), ("c.hor", 1), ("d.glb", 1)], 2));
+        let wanted = Changes { written: vec!["d.glb".into()], gone: vec!["b.glb".into()], moved: true, manifest: true };
+        assert_eq!(changes, wanted);
+    }
+
+    #[test]
+    fn it_rests_when_nobody_asks() {
+        let mut lister = Lister::default();
+        lister.start(Listing::default());
+        assert_eq!(lister.delay(), None);
+        assert!(lister.poll(Path::new("nowhere")).is_none());
+        assert!(lister.delay().is_some_and(|wait| wait <= EVERY), "who asked too early gets a look later");
+        lister.hurry();
+        assert!(lister.poll(Path::new("nowhere")).is_none());
+        assert_eq!(lister.delay(), Some(SOON));
+        while lister.looking.is_some() {
+            assert!(lister.poll(Path::new("nowhere")).is_none(), "there was nothing and there is nothing");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(lister.delay(), None);
+    }
+}

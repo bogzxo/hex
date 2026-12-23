@@ -2,6 +2,7 @@
 
 mod morph;
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -68,9 +69,15 @@ pub(super) struct EngineState {
     closing: Option<Arc<()>>,
     /// Play was asked for while the last game was still closing.
     play_waiting: bool,
+    /// Whether the game was started from its own first scene last, and not in the one that was open.
+    from_first: bool,
     lines: Option<Receiver<GameLine>>,
     paused: bool,
+    /// What the game wrote last about a fault. If it ends, that is why.
+    last_fault: Option<String>,
     scanned_root: Option<PathBuf>,
+    /// Each script as the running game was last given it.
+    sent_scripts: HashMap<String, String>,
     last_frame_at: Option<Instant>,
     frame_ms: f32,
     runtime: Option<Runtime>,
@@ -101,6 +108,18 @@ pub(super) struct EngineState {
     morph: Option<morph::Morph>,
 }
 
+/// Keeps a line of the game that may be the reason why it ends. The player's own verdict counts more than what the
+/// system or a library has to say around it.
+fn note_fault(kept: &mut Option<String>, line: &str) {
+    const PLAYER: &str = "horizon-player: ";
+    let line = line.trim();
+    if let Some(verdict) = line.strip_prefix(PLAYER) {
+        *kept = Some(verdict.to_owned());
+    } else if !line.is_empty() && kept.is_none() {
+        *kept = Some(line.to_owned());
+    }
+}
+
 fn command(id: &'static str, label: &'static str, shortcut: &'static str) -> CommandDescriptor {
     CommandDescriptor {
         id,
@@ -119,7 +138,8 @@ struct Runner {
     bridge_flag: bool,
 }
 
-fn runner_for(root: &Path) -> Option<Runner> {
+/// `scene` is the one to play, as a path below `root`. Without one it is the scene the game starts with.
+fn runner_for(root: &Path, scene: Option<String>) -> Option<Runner> {
     let tool = |program: &str, args: &[&str]| Runner {
         program: program.to_owned(),
         args: args.iter().map(|arg| (*arg).to_owned()).collect(),
@@ -128,8 +148,8 @@ fn runner_for(root: &Path) -> Option<Runner> {
     if root.join("Cargo.toml").is_file() {
         return Some(tool("cargo", &["run"]));
     }
-    // A HIDL game: the lean player runs the entry scene from the project folder.
-    if let Some(scene) = publish::entry_scene(root)
+    // A HIDL game: the lean player runs the scene from the project folder.
+    if let Some(scene) = scene.or_else(|| publish::entry_scene(root))
         && let Some(player) = publish::locate_player(publish::Target::Standalone)
             .ok()
             .or_else(|| {
@@ -286,7 +306,8 @@ impl super::HexApp {
         vec![
             command("engine.enter", "Engine: Open the Engine Workspace", ""),
             command("engine.leave", "Engine: Back to the Code Workspace", ""),
-            command("engine.run", "Engine: Run Game Preview", "F5"),
+            command("engine.run", "Engine: Play the Open Scene", "F5"),
+            command("engine.run_game", "Engine: Play the Game from Its First Scene", ""),
             command("engine.stop", "Engine: Stop Game Preview", ""),
             command("engine.step", "Engine: Step One Frame", "."),
             command("engine.publish_game", "Engine: Publish Game\u{2026}", ""),
@@ -480,6 +501,7 @@ impl super::HexApp {
                 self.engine_state.pending_shortcut = Some("engine.redo_document")
             }
             "engine:run" => self.engine_run(),
+            "engine:run_game" => self.engine_run_game(),
             "engine:stop" => self.engine_stop(true),
             "engine:pause" => self.engine_pause_resume(),
             "engine:step" => self.engine_step(),
@@ -882,6 +904,10 @@ impl super::HexApp {
                 self.engine_stop(true)
             }
             "engine.run" => self.engine_run(),
+            "engine.run_game" => {
+                self.engine_enter();
+                self.engine_run_game();
+            }
             "engine.stop" => self.engine_stop(true),
             "engine.step" => self.engine_step(),
             "engine.save_document" | "engine.undo_document" | "engine.redo_document" => {
@@ -1213,6 +1239,20 @@ impl super::HexApp {
         script_name(&self.engine_root()?, path)
     }
 
+    /// A script was written, perhaps by another program. The running game goes on with it, unless the editor has one
+    /// that isn't saved yet: the game has that already.
+    fn engine_follow_script(&mut self, path: &Path, text: &str) {
+        let Some(name) = self.engine_script_name(path) else {
+            return;
+        };
+        let held = (0..self.editor.tabs().len())
+            .filter_map(|at| self.editor.tab(at))
+            .any(|tab| tab.is_dirty() && tab.path().and_then(|open| self.engine_script_name(open)).as_ref() == Some(&name));
+        if !held && self.engine_state.sent_scripts.get(&name).is_none_or(|sent| sent != text) {
+            self.engine_reload_script(&name, text, false);
+        }
+    }
+
     /// Tells the Engine view that `path` was written, for it to read a script's defaults again.
     pub(super) fn engine_script_saved(&mut self, path: &Path, text: Option<&str>) {
         let Some(id) = self.engine_state.widget else {
@@ -1248,6 +1288,7 @@ impl super::HexApp {
                 runtime.preview_replay(&place, Some((name, text)), &[]);
             }
             runtime.reload_script(name, text);
+            self.engine_state.sent_scripts.insert(name.to_owned(), text.to_owned());
         }
     }
 
@@ -1321,7 +1362,20 @@ impl super::HexApp {
         }
     }
 
+    /// Plays the scene that is open in the Engine workspace, or the game from its first one if a prefab is.
     pub(super) fn engine_run(&mut self) {
+        self.engine_state.from_first = false;
+        self.engine_run_again();
+    }
+
+    /// Plays the game from the scene it starts with.
+    fn engine_run_game(&mut self) {
+        self.engine_state.from_first = true;
+        self.engine_run_again();
+    }
+
+    /// Plays as the last time.
+    pub(super) fn engine_run_again(&mut self) {
         if self.engine_state.child.is_some() {
             self.set_status("The game is already running", false);
             return;
@@ -1332,6 +1386,9 @@ impl super::HexApp {
             return;
         }
         self.engine_state.play_waiting = false;
+        let from_first = self.engine_state.from_first;
+        let view = self.engine_state.widget.filter(|_| !from_first);
+        let open = view.and_then(|id| self.ui.get::<EngineWorkspaceView>(id)).and_then(EngineWorkspaceView::open_scene);
         let Some(root) = self.engine_root() else {
             self.set_status("Open the game's folder first", true);
             return;
@@ -1340,7 +1397,7 @@ impl super::HexApp {
             program,
             mut args,
             bridge_flag,
-        }) = runner_for(&root)
+        }) = runner_for(&root, open.clone())
         else {
             self.set_status(
                 "No Cargo.toml, project file or game project to run in this folder",
@@ -1387,7 +1444,7 @@ impl super::HexApp {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: its output is ours
         }
-        let scene = publish::entry_scene(&root).filter(|_| bridge_flag);
+        let scene = open.or_else(|| publish::entry_scene(&root)).filter(|_| bridge_flag);
         match cmd.spawn() {
             Ok(mut child) => {
                 let (tx, rx) = channel();
@@ -1397,6 +1454,8 @@ impl super::HexApp {
                 if let Some(err) = child.stderr.take() {
                     pump(err, true, tx);
                 }
+                self.engine_state.sent_scripts.clear();
+                self.engine_state.last_fault = None;
                 self.engine_state.child = Some(child);
                 self.engine_state.runtime = runtime;
                 // The counts of the run before are not this game's
@@ -1470,11 +1529,15 @@ impl super::HexApp {
         if self.engine_state.play_waiting {
             return Some(POLL_SHOWN);
         }
-        poll_delay(
+        let game = poll_delay(
             self.engine_state.child.is_some(),
             self.engine_state.active,
             self.engine_state.paused,
-        )
+        );
+        // Without a game the window still comes back for what was found in the project's folder.
+        let view = self.engine_state.widget.filter(|_| self.engine_state.active);
+        let folder = view.and_then(|id| self.ui.get::<EngineWorkspaceView>(id)).and_then(EngineWorkspaceView::folder_delay);
+        game.into_iter().chain(folder).min()
     }
 
     /// Whether the last stopped game still has its files.
@@ -1591,7 +1654,7 @@ impl super::HexApp {
         }
         self.engine_side_sync();
         if self.engine_state.play_waiting && !self.engine_closing() {
-            self.engine_run();
+            self.engine_run_again();
         }
         if !self.engine_state.active && self.engine_state.child.is_none() {
             self.engine_state.last_frame_at = None;
@@ -1663,6 +1726,9 @@ impl super::HexApp {
                     stream,
                     false,
                 );
+                if line.stderr {
+                    note_fault(&mut self.engine_state.last_fault, &line.text);
+                }
                 collected.push(line);
                 wrote = true;
             }
@@ -1671,6 +1737,7 @@ impl super::HexApp {
             self.tools_state.output_panel_dirty = true;
         }
         let mut open = Vec::new();
+        let mut rewritten = Vec::new();
         if (self.engine_state.active || !collected.is_empty() || sample.is_some())
             && let Some(id) = self.engine_state.widget
             && let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id)
@@ -1681,6 +1748,9 @@ impl super::HexApp {
             view.set_runtime(self.engine_state.child.is_some(), self.engine_state.paused);
             view.frame_ms = self.engine_state.frame_ms;
             wrote |= view.follow_files();
+            let (listed, scripts) = view.follow_folder();
+            wrote |= listed;
+            rewritten = scripts;
             let refreshed = sample.as_ref().is_some_and(|sample| {
                 sample.rows.is_some()
                     || sample.metrics.is_some()
@@ -1714,6 +1784,9 @@ impl super::HexApp {
                 self.ui.request_redraw();
             }
         }
+        for (path, text) in rewritten {
+            self.engine_follow_script(&path, &text);
+        }
         // A drag of the Time Ribbon takes the running game with it.
         if self.engine_state.child.is_some()
             && let Some(tick) = self.tools.debug.ribbon_mut().take_engine_target()
@@ -1736,13 +1809,28 @@ impl super::HexApp {
             .as_mut()
             .and_then(|child| child.try_wait().ok().flatten());
         if let Some(status) = ended {
+            // Its last words may have come after the look above.
+            let rest: Vec<_> = self.engine_state.lines.take().map(|lines| lines.try_iter().collect()).unwrap_or_default();
+            for line in rest {
+                if line.stderr {
+                    note_fault(&mut self.engine_state.last_fault, &line.text);
+                }
+                let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
+                if let Some(view) = view {
+                    view.push_console(line.text, line.stderr);
+                }
+            }
             self.engine_state.child = None;
             self.engine_state.runtime = None;
             self.engine_state.lines = None;
             self.engine_state.paused = false;
             self.engine_clear_pause_file();
             self.engine_sync_view();
-            self.set_status(format!("The game ended ({status})"), !status.success());
+            let said = match self.engine_state.last_fault.take().filter(|_| !status.success()) {
+                Some(fault) => format!("The game stopped: {fault}"),
+                None => format!("The game ended ({status})"),
+            };
+            self.set_status(said, !status.success());
         }
     }
 }
@@ -1751,7 +1839,17 @@ impl super::HexApp {
 mod tests {
     use std::path::Path;
 
-    use super::script_name;
+    use super::{note_fault, script_name};
+
+    #[test]
+    fn the_reason_of_the_end_is_what_the_player_said() {
+        let mut kept = None;
+        let lines = ["", "a warning of the driver", "horizon-player: scripts/A.hor:16: Unknown name 'B'", "note: more"];
+        for line in lines {
+            note_fault(&mut kept, line);
+        }
+        assert_eq!(kept.as_deref(), Some("scripts/A.hor:16: Unknown name 'B'"));
+    }
 
     #[test]
     fn only_scripts_below_the_game_folder_are_reloaded() {

@@ -298,11 +298,14 @@ struct Built {
     collapsed: HashSet<usize>,
     stamps: Vec<(PathBuf, Option<SystemTime>)>,
     checked: Instant,
+    plain_size: Option<Vec2>,
     items: Rc<[Item]>,
 }
 
 #[derive(Default)]
 pub(super) struct Inspector {
+    /// The size of the chosen entity where the file has none.
+    pub plain_size: Cell<Option<Vec2>>,
     pub collapsed: HashSet<usize>,
     pub scroll: f32,
     /// How far the properties went past the bottom when they were last painted.
@@ -346,6 +349,7 @@ impl Inspector {
             && built.id == id
             && built.root.as_deref() == root
             && built.collapsed == self.collapsed
+            && built.plain_size == self.plain_size.get()
         {
             let now = Instant::now();
             if now.duration_since(built.checked) < RECHECK {
@@ -365,6 +369,7 @@ impl Inspector {
             collapsed: self.collapsed.clone(),
             stamps,
             checked: Instant::now(),
+            plain_size: self.plain_size.get(),
             items: Rc::clone(&items),
         });
         items
@@ -514,6 +519,10 @@ impl Inspector {
                     && !pd.entities.is_empty()
                 {
                     value(pd, 0, &property)
+                } else if key == "size"
+                    && let Some(size) = self.plain_size.get()
+                {
+                    format!("({}, {})", size.x, size.y)
                 } else {
                     value(doc, id, &property)
                 };
@@ -528,14 +537,22 @@ impl Inspector {
             if let Some((text, more)) = schema3d::note(&component.kind) {
                 items.push(Item::Note { text, more });
             }
+            // A field keeps its place when it gets a value: those of a known component stand as the component has them.
+            let known = schema3d::fields(&component.kind);
+            let known: Vec<_> = known.iter().flat_map(|fields| fields.iter()).collect();
+            for field in &known {
+                let written = field_value(&component.fields, &doc.source, &[&field.name]);
+                let mut property = Property::new(Some(i), &field.name, written.unwrap_or(&field.value));
+                (property.kind, property.range) = (schema3d::editor(field.kind), None);
+                items.push(self.field(doc, id, root, property, written.unwrap_or(&field.value)));
+            }
             for field in &component.fields {
+                if known.iter().any(|known| known.name.eq_ignore_ascii_case(&field.name)) {
+                    continue;
+                }
                 let raw =
                     field_value(&component.fields, &doc.source, &[&field.name]).unwrap_or_default();
                 let mut property = Property::new(Some(i), &field.name, raw);
-                if let Some(kind) = schema3d::field(&component.kind, &field.name, |field| field.kind)
-                {
-                    (property.kind, property.range) = (schema3d::editor(kind), None);
-                }
                 if let Some(range) = self
                     .ranges
                     .get(&(component.kind.clone(), field.name.clone()))
@@ -548,13 +565,6 @@ impl Inspector {
             for (key, raw) in left_out(component, &doc.source) {
                 let property = Property::new(Some(i), key, &raw);
                 items.push(self.field(doc, id, root, property, &raw));
-            }
-            for field in schema3d::fields(&component.kind).iter().flat_map(|fields| fields.iter()) {
-                if field_value(&component.fields, &doc.source, &[&field.name]).is_none() {
-                    let mut property = Property::new(Some(i), &field.name, &field.value);
-                    (property.kind, property.range) = (schema3d::editor(field.kind), None);
-                    items.push(self.field(doc, id, root, property, &field.value));
-                }
             }
         }
         // Inherited prefab components not defined inline on the scene entity: their fields are
@@ -981,7 +991,7 @@ impl Inspector {
 }
 
 /// The parts of `(a, b)` or `[a, b, c, d]`, without collecting them.
-fn parts(raw: &str) -> impl Iterator<Item = &str> {
+pub(super) fn parts(raw: &str) -> impl Iterator<Item = &str> {
     raw.trim_matches(['(', ')', '[', ']'])
         .split(',')
         .map(str::trim)

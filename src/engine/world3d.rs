@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Cursor, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
@@ -88,7 +88,15 @@ pub(super) enum Light {
     Evening,
 }
 
+/// Gives the layers the numbers that the project file at `root` gives them.
+fn name_layers(registry: &mut Registry, root: &Path) {
+    if let Ok(manifest) = std::fs::read_to_string(root.join("project.hor")) {
+        registry.set_layers(project_layers(&manifest));
+    }
+}
+
 pub(super) struct DocumentWorld3D {
+    root: PathBuf,
     source: Arc<Open>,
     assets: Assets2D,
     registry: Registry,
@@ -119,9 +127,7 @@ impl DocumentWorld3D {
         });
         let assets = Assets2D::new(Arc::new(ContentStore::new(source.clone())));
         let mut registry = Registry::standard();
-        if let Ok(manifest) = std::fs::read_to_string(root.join("project.hor")) {
-            registry.set_layers(project_layers(&manifest));
-        }
+        name_layers(&mut registry, root);
         let mut world = World::new();
         // Made first, because the first sun and the first sky are those that count.
         let mut place = |name: &str| {
@@ -133,6 +139,7 @@ impl DocumentWorld3D {
         world.add(sun, DirectionalLight3D::default());
         world.add(sky, WorldEnvironment3D::default());
         let mut it = Self {
+            root: root.to_path_buf(),
             source,
             assets,
             registry,
@@ -151,6 +158,29 @@ impl DocumentWorld3D {
         };
         it.shine();
         it
+    }
+
+    /// The document is read again with these prefabs as they are now, and with the project's layers if those changed.
+    pub fn files_changed(&mut self, prefabs: &[PathBuf], layers: bool) {
+        for path in prefabs {
+            self.assets.invalidate(&self.source.resolve_path(&path.to_string_lossy()));
+        }
+        if layers {
+            let before = self.registry.layers().to_vec();
+            name_layers(&mut self.registry, &self.root);
+            if before != self.registry.layers() {
+                // What stands there has the numbers of the old layers.
+                for node in self.nodes.drain(..) {
+                    self.world.destroy(node.id);
+                }
+                self.followed.clear();
+                self.ids.clear();
+                self.indices.clear();
+            } else if prefabs.is_empty() {
+                return;
+            }
+        }
+        self.revision = 0;
     }
 
     /// Brings the world to what the document says. Whether anything was done.
