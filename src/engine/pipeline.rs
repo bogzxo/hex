@@ -5,7 +5,7 @@ use horizon::bridge::BridgeMessage;
 use horizon::components2d::{LightingMode2D, PipelinePreset2D, PipelineSettings2D};
 use horizon_core::Color;
 
-use super::document::{Component, Document, field_value, quoted, unquote};
+use super::document::{Component, Document, field_value, quoted, triple, unquote};
 use super::inspector;
 
 pub(super) const COMPONENT: &str = "RenderPipeline2D";
@@ -199,15 +199,31 @@ fn set(entity: &[String], component: &str, fields: &[(String, String)]) -> Bridg
     }
 }
 
-fn pose(doc: &Document, id: usize) -> [(&'static str, String); 4] {
+/// The component that stands for the pose of an entity of `doc`, and its fields.
+fn pose(doc: &Document, id: usize) -> (&'static str, Vec<(&'static str, String)>) {
+    if doc.is_3d() {
+        let place = doc.entities[id].place(&doc.source);
+        let fields = [("at", place.position), ("rotation", place.rotation), ("scale", place.scale)];
+        return ("Transform3D", fields.map(|(key, value)| (key, triple(value))).into());
+    }
     let t = doc.entities[id].transform(&doc.source);
     let pair = |v: glam::Vec2| format!("({}, {})", v.x, v.y);
-    [
+    let fields = vec![
         ("at", pair(t.position)),
         ("rotation", t.rotation.to_string()),
         ("scale", pair(t.scale)),
         ("size", pair(t.size)),
-    ]
+    ];
+    ("Transform2D", fields)
+}
+
+/// How the game is told which component is meant: by its type, and by a number when others of its type stand before it.
+fn called(component: &Component, among: &[Component]) -> String {
+    let before = among.iter().take_while(|other| !std::ptr::eq(*other, component));
+    match before.filter(|other| other.kind == component.kind).count() {
+        0 => component.kind.clone(),
+        nth => format!("{}#{nth}", component.kind),
+    }
 }
 
 /// The fields of `now` that `was` has another value for, and those only `was` has with the value
@@ -270,24 +286,28 @@ pub(super) fn live_edits(was: &Document, now: &Document) -> Vec<BridgeMessage> {
             });
         }
         let before = old.map(|old| pose(was, old));
-        let moved: Vec<_> = pose(now, id)
+        let (transform, pose) = pose(now, id);
+        let moved: Vec<_> = pose
             .into_iter()
             .enumerate()
-            .filter(|(i, part)| before.as_ref().is_none_or(|before| before[*i] != *part))
+            .filter(|(i, part)| before.as_ref().is_none_or(|(_, before)| before[*i] != *part))
             .map(|(_, (key, value))| (key.to_owned(), value))
             .collect();
         if !moved.is_empty() {
-            out.push(set(&names, "Transform2D", &moved));
+            out.push(set(&names, transform, &moved));
         }
         let old = old.map(|old| &was.entities[old]);
         for component in &entity.components {
-            if component.kind.eq_ignore_ascii_case("Transform2D")
-                || !super::document::builtin(&component.kind)
-            {
+            let known = super::document::builtin(&component.kind)
+                || super::schema3d::fields(&component.kind).is_some();
+            if component.kind.eq_ignore_ascii_case("Transform2D") || !known {
                 continue;
             }
+            let called = called(component, &entity.components);
             let before = old.and_then(|old| {
-                let same = |c: &&Component| c.kind == component.kind && c.name == component.name;
+                let same = |c: &&Component| {
+                    c.name == component.name && self::called(c, &old.components) == called
+                };
                 old.components.iter().find(same)
             });
             let fields = changed(
@@ -295,7 +315,7 @@ pub(super) fn live_edits(was: &Document, now: &Document) -> Vec<BridgeMessage> {
                 (component, &now.source),
             );
             if !fields.is_empty() || before.is_none() {
-                out.push(set(&names, &component.kind, &fields));
+                out.push(set(&names, &called, &fields));
             }
         }
         // `sprite.tint: ...` on an instance is a field of a component its prefab has, and
@@ -385,6 +405,50 @@ entity Hero : prefabs.Hero {
                 "Torch Sprite2D emissive: 0.75, roughness: 1",
                 "Torch Light2D radius: 120",
                 "Hero sprite metallic: 0.9",
+            ]
+        );
+    }
+
+    const ROOM: &str = r#"scene 3d
+entity Hall {
+  entity Pillar {
+    at: (1, 0, 2)
+    PrototypeBlock3D block { shape: box size: (1, 3, 1) }
+    Material3D wood { slot: "Wood" roughness: 0.8 }
+    Material3D iron { slot: "Iron" metallic: 1 }
+    Turner turner { speed: 2 }
+  }
+}
+entity Lamp { at: (0, 3, 0) OmniLight3D light { range: 6 color: 0xFFFFFF } }
+entity Hero : prefabs.Hero { at: (4, 0, 0) }
+"#;
+
+    #[test]
+    fn a_running_3d_game_is_told_of_places_lights_and_materials() {
+        let was = doc(ROOM);
+        assert!(live_edits(&was, &was).is_empty());
+        let edits = |from: &str, to: &str| {
+            assert!(ROOM.contains(from));
+            told(&live_edits(&was, &doc(&ROOM.replace(from, to))))
+        };
+        assert_eq!(edits("(1, 0, 2)", "(1, 0.5, 2)"), ["Hall/Pillar Transform3D at: (1, 0.5, 2)"]);
+        assert_eq!(
+            edits("at: (4, 0, 0)", "at: (4, 0, 0) rotation: (0, 90, 0) scale: (2, 2, 2)"),
+            ["Hero Transform3D rotation: (0, 90, 0), scale: (2, 2, 2)"]
+        );
+        assert_eq!(edits("(1, 3, 1)", "(1, 4, 1)"), ["Hall/Pillar PrototypeBlock3D size: (1, 4, 1)"]);
+        assert_eq!(edits("range: 6", "range: 9"), ["Lamp OmniLight3D range: 9"]);
+        // The second material is not taken for the first.
+        assert_eq!(edits("metallic: 1", "metallic: 0.5"), ["Hall/Pillar Material3D#1 metallic: 0.5"]);
+        assert_eq!(edits("roughness: 0.8", ""), ["Hall/Pillar Material3D roughness: 0.6"]);
+        // Scripts take theirs at the next Play.
+        assert!(edits("speed: 2", "speed: 3").is_empty());
+        assert_eq!(
+            edits("entity Hero", "entity Cup { at: (0, 1, 0) PrototypeBlock3D block { shape: cylinder } }\nentity Hero"),
+            [
+                "spawn Cup",
+                "Cup Transform3D at: (0, 1, 0), rotation: (0, 0, 0), scale: (1, 1, 1)",
+                "Cup PrototypeBlock3D shape: cylinder",
             ]
         );
     }

@@ -398,6 +398,7 @@ impl<'a> Parser<'a> {
                 ) || members
                     .get(end + 1)
                     .is_some_and(|i| matches!(self.text(*i), ":" | "="))
+                    || self.begins_a_component(&members[end..])
                     || self.source[self.tokens[self.close(members[end - 1])].range.end
                         ..self.tokens[candidate].range.start]
                         .contains('\n')
@@ -414,6 +415,16 @@ impl<'a> Parser<'a> {
             at = end;
         }
         fields
+    }
+
+    /// Whether a component begins here, on the same line as the field before it: `Kind {` or `Kind name {`.
+    fn begins_a_component(&self, members: &[usize]) -> bool {
+        let word = |at: usize| self.text(at).starts_with(|c: char| c.is_alphabetic() || c == '_');
+        match members {
+            [kind, open, ..] if word(*kind) && self.text(*open).starts_with('{') => true,
+            [kind, name, open, ..] => word(*kind) && word(*name) && self.text(*open).starts_with('{'),
+            _ => false,
+        }
     }
 
     fn field_token(&self, fields: &[Field], key: &str) -> Option<usize> {
@@ -969,6 +980,19 @@ impl Document {
 
     /// Writes what differs of where an entity of a 3D document is.
     pub fn set_place(&mut self, index: usize, value: Place3, record: bool) -> Result<(), String> {
+        self.set_places(&[(index, value)], record)
+    }
+
+    /// The same for several, for which the text is read only once.
+    pub fn set_places(&mut self, places: &[(usize, Place3)], record: bool) -> Result<(), String> {
+        let mut edits = Vec::new();
+        for (index, value) in places {
+            edits.extend(self.place_edits(*index, *value)?);
+        }
+        self.patch(edits, record)
+    }
+
+    fn place_edits(&self, index: usize, value: Place3) -> Result<Vec<(Range<usize>, String)>, String> {
         let node = &self.entities[index];
         let old = node.place(&self.source);
         let values = [
@@ -994,7 +1018,7 @@ impl Document {
         if !insertions.is_empty() {
             edits.push((node.insert..node.insert, insertions + "\n"));
         }
-        self.patch(edits, record)
+        Ok(edits)
     }
 
     pub fn depth(&self, index: usize) -> usize {
@@ -1315,6 +1339,54 @@ impl Document {
         )
     }
 
+    /// Those of `chosen` that aren't below another one of them.
+    fn topmost(&self, chosen: &[usize]) -> Vec<usize> {
+        let below = |id: usize| {
+            let mut parent = self.entities[id].parent;
+            while let Some(above) = parent {
+                if chosen.contains(&above) {
+                    return true;
+                }
+                parent = self.entities[above].parent;
+            }
+            false
+        };
+        chosen.iter().copied().filter(|id| !below(*id)).collect()
+    }
+
+    pub fn delete_all(&mut self, chosen: &[usize]) -> Result<(), String> {
+        let gone = self.topmost(chosen);
+        if self.format == Format::LegacyPrefab && gone.iter().any(|id| self.entities[*id].parent.is_none()) {
+            return Err("A legacy prefab must keep its root".into());
+        }
+        let removal = |id: usize| (self.removal(self.entities[id].range.clone()), String::new());
+        self.patch(gone.into_iter().map(removal).collect(), true)
+    }
+
+    /// Copies several and answers with where the copies are, in the same order. It is no step of undo yet.
+    pub fn copy_all(&mut self, chosen: &[usize]) -> Result<Vec<usize>, String> {
+        let paths: Vec<_> = self.topmost(chosen).iter().map(|id| super::pipeline::path(self, *id)).collect();
+        let mut copies = Vec::with_capacity(paths.len());
+        for path in &paths {
+            let index = self.at_path(path).ok_or("What is copied can't be found")?;
+            let copy = self.copy_to_drag(index)?;
+            copies.push(super::pipeline::path(self, copy));
+        }
+        // A copy moves what stands after it.
+        let found: Option<Vec<_>> = copies.iter().map(|path| self.at_path(path)).collect();
+        found.ok_or_else(|| "The copies can't be found".into())
+    }
+
+    /// The entity that the names from the root down lead to.
+    fn at_path(&self, path: &[String]) -> Option<usize> {
+        let mut found = None;
+        for name in path {
+            let child = |node: &Entity| node.parent == found && node.name == *name;
+            found = Some(self.entities.iter().position(child)?);
+        }
+        found
+    }
+
     pub fn duplicate(&mut self, index: usize) -> Result<(), String> {
         self.copy_entity(index, true)
     }
@@ -1325,7 +1397,7 @@ impl Document {
         let (parent, count) = (self.entities[index].parent, self.entities.len());
         let name = self.free_name(parent, &self.entities[index].name);
         self.copy_entity(index, false)?;
-        let copy = |node: &Entity| node.name == name && node.parent.is_none() == parent.is_none();
+        let copy = |node: &Entity| node.name == name && node.parent == parent;
         let found = self.entities.iter().rposition(copy).filter(|_| self.entities.len() > count);
         found.ok_or_else(|| "The copy can't be found".into())
     }
@@ -1792,6 +1864,17 @@ mod tests {
                 ("jump_velocity", "375", None),
             ]
         );
+    }
+
+    #[test]
+    fn a_component_on_the_line_of_a_field_is_not_part_of_its_value() {
+        let input = "scene 3d\nentity Lamp { at: (0, 3, 0) OmniLight3D light { range: 6 } }\nentity Cup { at: (1, 0, 0) Collider3D { } }\n";
+        let mut document = Document::parse("Test.scene.hor".into(), input.into()).unwrap();
+        assert_eq!(document.entities[0].place(&document.source).position, Vec3::new(0.0, 3.0, 0.0));
+        assert_eq!(document.entities[1].place(&document.source).position, Vec3::X);
+        // Moving it used to write over its light.
+        document.write_field(0, None, "at", "(0, 4, 0)".into()).unwrap();
+        assert_eq!(document.source, input.replace("(0, 3, 0)", "(0, 4, 0)"));
     }
 
     #[test]

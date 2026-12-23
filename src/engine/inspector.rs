@@ -272,6 +272,11 @@ enum Item {
         title: Rc<str>,
         remove: Option<usize>,
     },
+    /// A line of text, with more of it at the pointer.
+    Note {
+        text: &'static str,
+        more: &'static str,
+    },
     Field {
         property: Property,
         label: Rc<str>,
@@ -529,6 +534,9 @@ impl Inspector {
             items.push(section(i, &component.kind, Some(i)));
             if self.collapsed.contains(&i) {
                 continue;
+            }
+            if let Some((text, more)) = schema3d::note(&component.kind) {
+                items.push(Item::Note { text, more });
             }
             for field in &component.fields {
                 let raw =
@@ -902,6 +910,14 @@ impl Inspector {
                                     "Remove component",
                                 ));
                             }
+                        }
+                    }
+                    Item::Note { text, more } => {
+                        let row = Rect::new(clip.x + 8.0, y, clip.width - 16.0, 22.0);
+                        y += 24.0;
+                        label(canvas, font, text, row.x + 6.0, row.y + 3.0, t.readable_muted());
+                        if let Some(rect) = row.intersection(clip) {
+                            hits.push(Region::new(rect, Hit::Note, *more));
                         }
                     }
                     Item::Field {

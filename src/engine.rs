@@ -9,6 +9,7 @@ mod blockout;
 mod character;
 mod gizmos;
 mod gizmos3d;
+mod grass3d;
 mod model_picture;
 mod models;
 mod inspector;
@@ -21,6 +22,7 @@ pub(crate) mod publish;
 pub(crate) mod runtime;
 mod schema3d;
 mod scene_tree;
+mod selection;
 pub(crate) mod side_preview;
 pub(crate) mod thumbs;
 mod tools;
@@ -71,6 +73,8 @@ enum Hit {
     Preset(&'static str),
     NewFile { prefab: bool, solid: bool },
     AddEntity,
+    /// Only says something at the pointer.
+    Note,
     Create(Option<String>),
     Entity(usize),
     Fold(usize),
@@ -451,6 +455,8 @@ pub(crate) struct EngineWorkspaceView {
     open_documents: HashMap<PathBuf, Document>,
     scenes: Vec<PathBuf>,
     selected: Option<usize>,
+    /// What is chosen beside it in a 3D document, and how many entities that had then.
+    also: (Vec<usize>, usize),
     tree: SceneTree,
     viewport: Viewport,
     view3d: viewport3d::Held,
@@ -496,6 +502,8 @@ pub(crate) struct EngineWorkspaceView {
     tree_area: Cell<Rect>,
     /// Whether `Shift` was held for the click being handled.
     shift: bool,
+    /// The same of `Ctrl`, or `Cmd` on a Mac.
+    primary: bool,
 }
 
 impl EngineWorkspaceView {
@@ -506,6 +514,7 @@ impl EngineWorkspaceView {
             open_documents: HashMap::new(),
             scenes: Vec::new(),
             selected: None,
+            also: Default::default(),
             tree: SceneTree::default(),
             viewport: Viewport::default(),
             view3d: Default::default(),
@@ -543,6 +552,7 @@ impl EngineWorkspaceView {
             view_area: Cell::new(Rect::ZERO),
             tree_area: Cell::new(Rect::ZERO),
             shift: false,
+            primary: false,
         }
     }
 
@@ -1117,6 +1127,7 @@ impl EngineWorkspaceView {
             self.popover = None;
         }
         self.selected = id;
+        self.also.0.clear();
         self.inspector.scroll = 0.0;
         self.dock.animation_cell = id.and_then(|id| {
             let document = self.document.as_ref()?;
@@ -1884,11 +1895,19 @@ impl EngineWorkspaceView {
                 self.popup = None;
             }
             Hit::AddEntity => self.popup = Some(Popup::Create),
+            Hit::Note => {}
             Hit::Create(kind) => {
                 if !kind.as_deref().is_some_and(|kind| self.create_blocks(kind)) {
                     self.create(self.selected(), kind.as_deref(), Vec2::ZERO, None);
                 }
                 self.popup = None;
+            }
+            Hit::Entity(id) if self.is_3d() && (self.shift || self.primary) => {
+                if self.shift {
+                    self.choose_up_to(id);
+                } else {
+                    self.choose_also(id);
+                }
             }
             Hit::Entity(id) => {
                 self.select(Some(id));
@@ -2287,7 +2306,10 @@ impl EngineWorkspaceView {
             }
         }
         if let Some(id) = self.context.take() {
-            self.select(Some(id).filter(|i| *i != usize::MAX));
+            // The menu of one of several is that of them all.
+            if !self.also().contains(&id) {
+                self.select(Some(id).filter(|i| *i != usize::MAX));
+            }
         }
         match id {
             "empty" => self.create(self.selected(), None, Vec2::ZERO, None),
@@ -2303,6 +2325,8 @@ impl EngineWorkspaceView {
             }
             "rename" => self.rename(),
             "open" | "apply" | "revert" | "unpack" => self.prefab_command(id),
+            "duplicate" if self.is_3d() => self.duplicate_chosen(),
+            "delete" if self.is_3d() => self.delete_chosen(),
             "duplicate" | "delete" => {
                 if let (Some(index), Some(doc)) = (self.selected, self.document.as_mut()) {
                     let result = if id == "duplicate" {
@@ -2733,6 +2757,7 @@ impl Widget for EngineWorkspaceView {
             &pictures,
             &self.thumbs,
             selected,
+            &self.also(),
             self.running,
             drag,
             dragged,
@@ -3101,6 +3126,7 @@ impl Widget for EngineWorkspaceView {
                     return;
                 }
                 self.shift = event.modifiers.shift;
+                self.primary = event.modifiers.primary();
                 // A press on the bare scene, with nothing open over it.
                 let bare = layout.view.contains(p.position)
                     && self.hit(p.position).is_none()
@@ -3275,6 +3301,7 @@ impl Widget for EngineWorkspaceView {
                         }
                     }
                     Key::F9 if self.edit_curve() => {}
+                    Key::A if primary && self.is_3d() => self.choose_all(),
                     Key::S if primary => ctx.emit(Action::Custom("engine:shortcut-save".into())),
                     Key::Z if primary => ctx.emit(Action::Custom(
                         if event.modifiers.shift {

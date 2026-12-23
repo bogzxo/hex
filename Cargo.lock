@@ -1241,8 +1241,10 @@ version = "0.1.0"
 dependencies = [
  "allocation-counter",
  "arboard",
+ "base64 0.22.1",
  "blake3",
  "bytemuck",
+ "flate2",
  "glam 0.34.3",
  "horizon-atlas",
  "horizon-audio",

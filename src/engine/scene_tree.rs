@@ -309,6 +309,8 @@ impl SceneTree {
         pictures: &[Option<Rc<Path>>],
         thumbs: &ThumbCache,
         selected: Option<usize>,
+        // Others that are chosen with it.
+        also: &[usize],
         playing: bool,
         drag: Option<Vec2>,
         // Where an asset is dragged over the tree, to become a child of the row under it.
@@ -489,7 +491,7 @@ impl SceneTree {
                     }
                 };
                 let node = &doc.entities[id];
-                let active = selected == Some(id);
+                let active = selected == Some(id) || also.contains(&id);
                 if active || self.hovered == Some(id) {
                     let color = if active {
                         t.accent.with_alpha(if t.is_dark() { 0.22 } else { 0.15 })

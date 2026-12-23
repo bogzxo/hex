@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -31,10 +31,12 @@ pub(super) enum Category {
     Audio,
     Tilemaps,
     Models,
+    /// Pictures that belong to models. Only the list knows them, see [`rows`].
+    Textures,
 }
 
 impl Category {
-    const ALL: [(Self, &str); 8] = [
+    const ALL: [(Self, &str); 9] = [
         (Self::All, "All"),
         (Self::Scenes, "Scenes"),
         (Self::Prefabs, "Prefabs"),
@@ -43,6 +45,7 @@ impl Category {
         (Self::Audio, "Audio"),
         (Self::Tilemaps, "Tilemaps"),
         (Self::Models, "Models"),
+        (Self::Textures, "Textures"),
     ];
 
     fn label(self) -> &'static str {
@@ -115,7 +118,36 @@ struct Row {
     base: Option<usize>,
 }
 
+/// Whether the name of a picture says what a surface takes from it, as the exporters of models write it.
+fn is_for_a_surface(name: &str) -> bool {
+    const ENDINGS: [&str; 13] = [
+        "basecolor", "base_color", "albedo", "diffuse", "normal", "roughness", "metallic", "metalness",
+        "occlusion", "emissive", "displacement", "specular", "_ao",
+    ];
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    ENDINGS.iter().any(|ending| stem.ends_with(ending))
+}
+
 fn rows(root: Option<&Path>, files: &[PathBuf]) -> Vec<Row> {
+    // A folder with models, whose pictures are theirs, also those in the folders below it. The folder of
+    // the project itself says nothing.
+    let of_models: HashSet<&Path> = files
+        .iter()
+        .filter(|path| Category::path(path) == Some(Category::Models))
+        .filter_map(|path| path.parent())
+        .filter(|folder| root != Some(folder))
+        .collect();
+    let category = |path: &Path| {
+        let category = Category::path(path);
+        let folders = path.ancestors().skip(1).take_while(|folder| Some(*folder) != root);
+        let texture = category == Some(Category::Sprites)
+            && (path.file_name().is_some_and(|name| is_for_a_surface(&name.to_string_lossy().to_ascii_lowercase()))
+                || folders.into_iter().any(|folder| {
+                    let name = folder.file_name().unwrap_or_default();
+                    of_models.contains(folder) || name.eq_ignore_ascii_case("textures")
+                }));
+        if texture { Some(Category::Textures) } else { category }
+    };
     let mut rows: Vec<Row> = files
         .iter()
         .map(|path| {
@@ -132,7 +164,7 @@ fn rows(root: Option<&Path>, files: &[PathBuf]) -> Vec<Row> {
                     .into(),
                 lower: relative.to_ascii_lowercase(),
                 relative: relative.into(),
-                category: Category::path(path),
+                category: category(path),
                 maps: 0,
                 base: None,
             }
@@ -144,7 +176,7 @@ fn rows(root: Option<&Path>, files: &[PathBuf]) -> Vec<Row> {
         .map(|(index, path)| (path.as_path(), index))
         .collect();
     for (index, path) in files.iter().enumerate() {
-        if rows[index].category != Some(Category::Sprites) {
+        if !matches!(rows[index].category, Some(Category::Sprites | Category::Textures)) {
             continue;
         }
         let (Some(stem), Some(ext)) = (
@@ -904,5 +936,26 @@ impl AssetsDock {
                 });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_of_models_are_textures() {
+        let files = [
+            "cat.png", "cat_n.png", "hall.glb", "models/chair.glb", "models/maps/Seat.png",
+            "sprites/tree.png", "surfaces/Wood_BaseColor.png", "textures/moss.jpg",
+        ];
+        let kinds: Vec<_> = rows(Some(Path::new("game")), &files.map(|file| Path::new("game").join(file)))
+            .into_iter()
+            .map(|row| row.category.unwrap().label())
+            .collect();
+        // A model beside the project file doesn't turn every sprite of the game into a texture.
+        let expected =
+            ["Sprites", "Sprites", "Models", "Models", "Textures", "Sprites", "Textures", "Textures"];
+        assert_eq!(kinds, expected);
     }
 }
