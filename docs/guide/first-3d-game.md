@@ -152,7 +152,7 @@ Choose **Web Browser** as the platform in **Publish…** and the game becomes a 
 
 To show the game to others, put the whole folder on a web server. Two things have to be right there. The address has to begin with `https://`, and the server has to answer requests for a part of a file, which web servers usually do by themselves. Whoever plays needs a browser with WebGPU.
 
-A page has no threads. When a script uses `thread func`, `par for` or `par map`, publishing stops and names the file and the line. Use a plain function, `for` or `map` there.
+A page has no threads. A `thread func` and `par map` give the same results there, but the game waits while they work. Split long work into smaller parts, or the picture stands still for a moment.
 
 ## When something isn't as it should be
 

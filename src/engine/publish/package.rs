@@ -296,7 +296,7 @@ pub(super) fn bundle_web(folder: &Path, title: &str, page: &Path, pack: &Path, c
     let from = page.parent().unwrap_or(Path::new(""));
     let html = fs::read_to_string(from.join("game.html"))?;
     let title = title.replace('&', "&amp;").replace('<', "&lt;");
-    fs::create_dir_all(folder.join(COOKED_BESIDE))?;
+    fs::create_dir_all(folder)?;
     fs::write(folder.join("index.html"), html.replace("<title>Horizon Game</title>", &format!("<title>{title}</title>")))?;
     for file in ["horizon-page.js", "horizon-page_bg.wasm"] {
         fs::copy(from.join(file), folder.join(file))?;
@@ -307,6 +307,9 @@ pub(super) fn bundle_web(folder: &Path, title: &str, page: &Path, pack: &Path, c
         copy_folder(&snippets, &folder.join("snippets"))?;
     }
     fs::copy(pack, folder.join("game.hpak"))?;
+    if !cooked.is_empty() {
+        fs::create_dir_all(folder.join(COOKED_BESIDE))?;
+    }
     for (path, bytes) in cooked {
         // Their names are made from what is in them, so they can all lie beside each other.
         let name = path.rsplit('/').next().unwrap_or(path);

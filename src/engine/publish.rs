@@ -184,9 +184,6 @@ fn pack_manifest(options: &Options, tier: Tier, cooked: &Manifest) -> serde_json
         "scripts": cooked.scripts,
         "assets": cooked.assets,
     });
-    if options.target == Target::Web {
-        manifest["cooked"] = package::COOKED_BESIDE.into();
-    }
     if cooked.scripts > 0 {
         manifest["script"] = match tier {
             Tier::Bytecode => serde_json::json!({ "generator": tier.generator() }),
@@ -448,29 +445,6 @@ fn log_lines(emit: &mut dyn FnMut(Event), text: &str, most: usize) {
     for line in text.lines().filter(|l| !l.trim().is_empty()).take(most) {
         emit(Event::Log(line.to_owned()));
     }
-}
-
-/// The places in a script that run on other threads, each with its line.
-fn needs_threads(source: &str) -> Vec<(usize, &'static str)> {
-    use hidl_syntax::NodeKind;
-    let parsed = hidl_syntax::parse(source, hidl_syntax::ParseOptions { retain_trivia: false });
-    let mut found: Vec<_> = parsed
-        .ast
-        .nodes
-        .iter()
-        .filter_map(|node| {
-            let word = node.operator?;
-            let what = match (word.text(source)?, node.kind) {
-                ("thread", _) => "thread func",
-                ("par", NodeKind::For) => "par for",
-                ("par", NodeKind::Call) => "par map",
-                _ => return None,
-            };
-            Some((source[..word.start].matches('\n').count() + 1, what))
-        })
-        .collect();
-    found.sort_unstable();
-    found
 }
 
 /// The project as `hidl check` and `hidl build` read it: its manifest and script modules, and the scenes and prefabs,
@@ -790,19 +764,6 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
                 options.target.label()
             ));
         }
-        if options.target == Target::Web {
-            let mut found = Vec::new();
-            for file in inventory.files.iter().filter(|file| file.kind == Kind::Script) {
-                let text = read_text(root, &file.path)?;
-                found.extend(needs_threads(&text).into_iter().map(|(line, what)| format!("{}:{line} {what}", file.path)));
-            }
-            if !found.is_empty() {
-                return Err(format!(
-                    "A page of a browser has no threads, so these can't run there: {}. Use a plain function, `for` or `map`",
-                    found.join(", ")
-                ));
-            }
-        }
         let staged = stage_modules(&work, root, &inventory)?;
         if let (Some(exe), Some(stage)) = (&options.hidl, &staged) {
             let checked = check_modules(exe, stage)?;
@@ -960,7 +921,11 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         } else {
             emit(Event::Log("No scripts: the pack carries no program".into()));
         }
-        let manifest = pack_manifest(options, tier, &plan.manifest);
+        let mut manifest = pack_manifest(options, tier, &plan.manifest);
+        // The page looks there for the meshes, and a 2D game has none.
+        if !beside.is_empty() {
+            manifest["cooked"] = package::COOKED_BESIDE.into();
+        }
         entries.insert(
             format!("{META}manifest.json"),
             serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?,
@@ -1193,6 +1158,24 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// Its page looked for cooked meshes that no 2D game has, and stopped.
+    #[test]
+    fn a_2d_game_for_the_browser_names_no_models() {
+        let root = project();
+        fs::create_dir_all(root.join("page")).unwrap();
+        for (file, text) in [("game.html", "<title>Horizon Game</title>"), ("horizon-page.js", "js"), ("horizon-page_bg.wasm", "wasm")] {
+            fs::write(root.join("page").join(file), text).unwrap();
+        }
+        let mut options = options(&root, Target::Web);
+        options.player = Some(root.join("page/horizon-page.js"));
+        let report = publish(&options, &mut |_| {}).unwrap();
+        let pack = package::read_pack(&fs::read(report.output.join("game.hpak")).unwrap()).unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&pack["__hpak__/manifest.json"]).unwrap();
+        assert!(manifest.get("cooked").is_none(), "{manifest}");
+        assert!(!report.output.join("cooked").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn a_3d_game_for_the_browser_has_its_models_beside_the_page() {
         let root = project();
@@ -1231,9 +1214,6 @@ mod tests {
         put("scripts/Swap.hor", "namespace Dash;\n\nfunc table(): text => \"models/table.obj\";\n");
         let error = publish(&options, &mut |_| {}).unwrap_err();
         assert!(error.contains("models/table.obj") && !error.contains("chair"), "{error}");
-        put("scripts/Swap.hor", "namespace Dash;\n\n// par for\nthread func far(): int => 3;\n\nfunc all(names: list<int>) {\n  par for name in names { }\n}\n");
-        let error = publish(&options, &mut |_| {}).unwrap_err();
-        assert!(error.contains("scripts/Swap.hor:4 thread func, scripts/Swap.hor:7 par for."), "{error}");
         fs::remove_dir_all(root).unwrap();
     }
 
