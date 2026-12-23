@@ -16,10 +16,11 @@ use horizon::ui::platform::PlatformDialogs;
 use horizon_ui::{FloatingWindow, WindowSize};
 
 use super::HexApp;
+use super::shell::WorkspaceMode;
 use super::windows::{Mounted, mount_window};
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::hidl_project::{
-    ConfigEvent, HidlProjectConfigWindow, HidlProjectManifest, NewHidlProjectWindow, WizardEvent,
+    ConfigEvent, HidlProjectConfigWindow, HidlProjectManifest, NewHidlProjectWindow, ProjectTemplate, WizardEvent,
     parse_project_hor, scaffold_project, serialize_project_hor,
 };
 
@@ -96,7 +97,11 @@ impl HexApp {
             fs::create_dir_all(folder.join("guides")).and_then(|()| fs::write(&file, guide))
         };
         match written {
-            Ok(()) => self.open_file_at(file, None, None),
+            Ok(()) => {
+                // The other workspaces would cover the page.
+                self.shell_switch_mode(WorkspaceMode::Dawn);
+                self.open_file_at(file, None, None);
+            }
             Err(err) => self.set_status(format!("The guide can't be opened: {err}"), true),
         }
     }
@@ -104,7 +109,9 @@ impl HexApp {
     pub(in crate::app) fn hidl_project_open_wizard(&mut self) {
         let default_parent = self
             .primary_root()
-            .and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned()))
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .or_else(crate::app::dawn_extras::onboarding::starter_folder)
+            .map(|folder| folder.to_string_lossy().into_owned())
             .unwrap_or_default();
         let window = match self.hidl_project_state.wizard {
             Some(window) => window,
@@ -121,6 +128,15 @@ impl HexApp {
             }
         };
         self.window_show(window);
+    }
+
+    /// The wizard on the card of a 3D game, for who asks from the Engine workspace.
+    pub(in crate::app) fn hidl_project_open_game_wizard(&mut self) {
+        self.hidl_project_open_wizard();
+        let wizard = self.hidl_project_state.wizard.and_then(|w| self.ui.get_mut::<NewHidlProjectWindow>(w.body));
+        if let Some(wizard) = wizard {
+            wizard.template = ProjectTemplate::Scene3d;
+        }
     }
 
     pub(in crate::app) fn hidl_project_open_config(&mut self) {
@@ -290,8 +306,10 @@ mod tests {
             if let Some(old) = old {
                 fs::write(&file, old).expect("written");
             }
+            app(&mut window).engine_enter();
             app(&mut window).dispatch(AppAction::RunCommand(command.to_owned()));
             window.frame();
+            assert!(!app(&mut window).engine_active(), "the Engine workspace covers the page");
             assert_eq!(fs::read_to_string(&file).expect("the guide"), text);
             assert_eq!(app(&mut window).editor.active_path().and_then(Path::file_name), file.file_name());
         }
@@ -348,6 +366,7 @@ mod tests {
             assert_eq!(wizard(&mut window).template, ProjectTemplate::Scene3d);
             press(&mut window, Key::Enter, false);
             assert_eq!(wizard(&mut window).name(), "Yard");
+            assert_eq!(wizard(&mut window).namespace(), "Yard");
             let scene = folder.join("Yard/scenes/Main.scene.hor");
             if turn == 0 {
                 assert_eq!(wizard(&mut window).error, None);

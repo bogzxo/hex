@@ -58,7 +58,7 @@ fn starter(extension: &str) -> Option<&'static str> {
 }
 
 /// `Documents/Hex`, or the Hex data folder on a computer without a home folder.
-fn starter_folder() -> Option<PathBuf> {
+pub(in crate::app) fn starter_folder() -> Option<PathBuf> {
     std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(|home| PathBuf::from(home).join("Documents").join("Hex"))

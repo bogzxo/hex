@@ -50,6 +50,8 @@ pub struct NewHidlProjectWindow {
     name: LineEdit,
     parent_dir: LineEdit,
     namespace: LineEdit,
+    /// The namespace the name gave last. As long as it stands there the namespace goes along with the name.
+    suggested: String,
     pub typing: TypingMode,
     pub theme_idx: usize,
     pub error: Option<String>,
@@ -57,6 +59,17 @@ pub struct NewHidlProjectWindow {
     hover: Option<Vec2>,
     last_bounds: Cell<Rect>,
     events: Vec<WizardEvent>,
+}
+
+/// `my first game` gives `MyFirstGame`.
+fn namespace_of(name: &str) -> String {
+    let words = name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty());
+    let joined: String = words.map(|word| word[..1].to_ascii_uppercase() + &word[1..]).collect();
+    match joined.chars().next() {
+        None => "App".to_owned(),
+        Some(first) if first.is_ascii_digit() => format!("App{joined}"),
+        Some(_) => joined,
+    }
 }
 
 impl Default for NewHidlProjectWindow {
@@ -69,13 +82,15 @@ impl NewHidlProjectWindow {
     #[must_use]
     pub fn new(default_parent: impl Into<String>) -> Self {
         let mut name = LineEdit::new("my_hidl_app");
+        let suggested = namespace_of(name.text());
         // The first thing one types is the name.
         name.select_all();
         Self {
             template: ProjectTemplate::DesktopApp,
             name,
             parent_dir: LineEdit::new(default_parent),
-            namespace: LineEdit::new("MyApp"),
+            namespace: LineEdit::new(suggested.clone()),
+            suggested,
             typing: TypingMode::Gradual,
             theme_idx: 0,
             error: None,
@@ -88,6 +103,11 @@ impl NewHidlProjectWindow {
 
     pub fn set_parent_dir(&mut self, dir: impl Into<String>) {
         self.parent_dir.set_text(dir);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn namespace(&self) -> &str {
+        self.namespace.text()
     }
 
     #[cfg(test)]
@@ -195,6 +215,10 @@ impl NewHidlProjectWindow {
 
     /// After a key or a click the caret is in sight again.
     fn settle(&mut self) {
+        if self.active_field == ActiveField::Name && self.namespace.text() == self.suggested {
+            self.suggested = namespace_of(self.name.text());
+            self.namespace.set_text(self.suggested.clone());
+        }
         let (name, _, parent, _) = Self::field_rects(self.last_bounds.get());
         let field = if self.active_field == ActiveField::ParentDir { parent } else { name };
         self.line().keep_caret_in(&Font::ui(), FIELD_PX, field.width - 2.0 * FIELD_PAD);
