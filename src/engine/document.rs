@@ -1408,13 +1408,24 @@ impl Document {
         kind: &str,
         fields: &[(&str, &str)],
     ) -> Result<(), String> {
+        self.bring_component(index, kind, fields, true)
+    }
+
+    /// The same, and without `record` it belongs to the step before.
+    pub fn bring_component(
+        &mut self,
+        index: usize,
+        kind: &str,
+        fields: &[(&str, &str)],
+        record: bool,
+    ) -> Result<(), String> {
         let node = &self.entities[index];
         if node.components.iter().any(|c| c.kind == kind) {
             return Ok(());
         }
         let entries: Vec<_> = fields.iter().map(|(key, value)| format!("{key}: {value}")).collect();
         let text = block_text(&format!("{kind} {}", instance_name(kind, &node.components)), &entries);
-        self.patch(self.append(&node.block, &[text]), true)
+        self.patch(self.append(&node.block, &[text]), record)
     }
 
     pub fn remove_component(&mut self, index: usize, component: usize) -> Result<(), String> {

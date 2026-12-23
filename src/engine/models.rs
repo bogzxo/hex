@@ -9,6 +9,7 @@ use std::time::SystemTime;
 
 use horizon::assets3d::{AssetPath, CookService, CookState, CookTicket, MeshSource};
 use horizon::components3d::Material3D;
+use horizon::render3d::nanite::mesh3d::rig::Rig;
 use horizon::render3d::nanite::{CollisionMesh, CookOptions};
 use horizon_graphics::Image;
 
@@ -176,6 +177,13 @@ impl Models {
         let library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
         let CookState::Ready(cooked) = library.state(self.models.get(asset)?.ticket)? else { return None };
         Some(cooked.collision.clone())
+    }
+
+    /// The bones and the clips of a model, once it is there. `None` for one without bones.
+    pub fn rig(&self, asset: &str) -> Option<Arc<Rig>> {
+        let library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
+        let CookState::Ready(cooked) = library.state(self.models.get(asset)?.ticket)? else { return None };
+        cooked.mesh.rig().cloned()
     }
 
     /// Some file of the project is another one now. What came from it is cooked again.

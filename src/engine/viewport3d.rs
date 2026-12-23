@@ -9,6 +9,7 @@ use std::time::Instant;
 
 use glam::{Quat, Vec2, Vec3};
 use horizon::assets3d::CookService;
+use horizon::components3d::{Animator3D, BoneAttachment3D, attach_to_bone};
 use horizon::components3d::{BlockCsg3D, BlockKind3D, NaniteMesh3D, PrototypeBlock3D};
 use horizon::core::threading::WorkScheduler;
 use horizon::Frame;
@@ -41,6 +42,8 @@ const LAYER: GpuLayer = GpuLayer(1);
 const LOADING: f32 = 0.05;
 /// Seconds from one picture to the next while the wind moves something and nothing else happens.
 const SWAYING: f32 = 1.0 / 30.0;
+/// The same while the chosen figure plays its clip.
+const ACTING: f32 = 1.0 / 60.0;
 /// The first step after a rest: how long the rest was says nothing about the movement.
 const FIRST_STEP: f32 = 1.0 / 60.0;
 /// The line round the selection. It has to be seen on every ground, so it is the same in every theme.
@@ -245,7 +248,7 @@ fn standing(normal: Vec3, aligned: bool) -> Quat {
 const BLOCK: &str = "PrototypeBlock3D";
 /// The entry of the menu for new entities that makes a player.
 const PLAYER: &str = "Player with its own script";
-const WIND_HINT: &str = "Whether plants and trees sway here as they do in the game. It takes a Wind strength above 0 in the scene's WorldEnvironment3D";
+const WIND_HINT: &str = "Whether the chosen figure plays its clip and plants sway. Plants take a Wind strength above 0 in the scene's WorldEnvironment3D";
 const STEPS_HINT: &str = if cfg!(target_os = "macos") {
     "The steps things are moved in (G). They also stop at the sides of their neighbours. Hold Cmd to move freely"
 } else {
@@ -313,6 +316,10 @@ pub(super) struct Viewport3D {
     counts: bool,
     stats: Stats3D,
     wind: Wind,
+    /// The chosen figures that play their clips, and for how long they have.
+    acting: (Vec<EntityId>, f64, Instant),
+    /// The clip a model that landed stands with, and the entity.
+    idle: Option<(usize, String)>,
 }
 
 /// The wind of the view. It counts its own seconds, so that nothing jumps when it blows again.
@@ -409,6 +416,40 @@ impl Viewport3D {
             counts: false,
             stats: Stats3D::default(),
             wind: Wind { on: true, in_front: true, seconds: 0.0, last: None },
+            acting: (vec![], 0.0, Instant::now()),
+            idle: None,
+        }
+    }
+
+    /// Lets the chosen figures play their clips. An editor has no ticks, so it tells them the time itself. All others
+    /// stand at the first moment.
+    fn act(&mut self, chosen: &[usize]) {
+        let world = &self.scene.world;
+        let plays = |id: &EntityId| world.get::<Animator3D>(*id).is_some_and(|animator| animator.playing);
+        let family = chosen.iter().flat_map(|index| self.scene.family(*index));
+        let now: Vec<_> = if self.wind.blows() { family.filter(plays).collect() } else { vec![] };
+        let (before, seconds, last) = &mut self.acting;
+        let gone = last.elapsed().as_secs_f64().min(0.25);
+        *last = Instant::now();
+        *seconds = if *before == now { *seconds + gone } else { 0.0 };
+        for id in before.iter().filter(|id| !now.contains(id)) {
+            if let Some(animator) = self.scene.world.get_mut::<Animator3D>(*id) {
+                animator.set_time(0.0);
+            }
+        }
+        for id in &now {
+            if let Some(animator) = self.scene.world.get_mut::<Animator3D>(*id) {
+                animator.set_time(*seconds as f32 * animator.speed);
+            }
+        }
+        *before = now;
+        let held: Vec<_> = self.scene.world.query::<BoneAttachment3D>().map(|(id, _)| id).collect();
+        if !held.is_empty() {
+            // It brings the bones of the models that are there.
+            if let Ok(mut library) = self.library.lock() {
+                library.provide_collisions(&mut self.scene.world);
+            }
+            held.into_iter().for_each(|id| attach_to_bone(&mut self.scene.world, id));
         }
     }
 
@@ -472,6 +513,8 @@ impl Viewport3D {
             self.extractor.mark(chosen.iter().flat_map(|index| self.scene.family(*index)));
             self.marked = Some((chosen, document.revision()));
         }
+        let chosen = self.marked.as_ref().map_or(vec![], |(chosen, _)| chosen.clone());
+        self.act(&chosen);
         let extent = (area.size() * frame.scale_factor).round().max(Vec2::ONE).as_uvec2().to_array();
         self.extent = extent;
         let view = ViewRequest3D {
@@ -516,7 +559,8 @@ impl Viewport3D {
     /// In how many seconds another picture is due although nobody does anything.
     fn next_picture(&self) -> Option<f32> {
         let sways = (self.wind.blows() && self.extractor.sways()).then_some(SWAYING);
-        sways.or(self.extractor.is_loading().then_some(LOADING))
+        let acts = (!self.acting.0.is_empty()).then_some(ACTING);
+        acts.or(sways).or(self.extractor.is_loading().then_some(LOADING))
     }
 
     /// Whether it still stands where it was put when the document was opened.
@@ -598,6 +642,13 @@ impl Viewport3D {
         let (low, high) = bounds_of(&self.scene.world, &self.extractor, id)?;
         let landing = self.landing.take()?;
         self.odd = oddly_sized(&landing.name, high - low);
+        let mesh = document.entities[landing.index].component("NaniteMesh3D");
+        let asset = mesh.and_then(|mesh| document::field_value(&mesh.fields, &document.source, &["asset"]));
+        let rig = asset.and_then(|asset| self.models.rig(&document::unquote(asset)));
+        let idle = rig.and_then(|rig| {
+            rig.clips.iter().map(|clip| clip.name.clone()).find(|name| name.to_ascii_lowercase().contains("idle"))
+        });
+        self.idle = idle.map(|clip| (landing.index, clip));
         // It still stands upright, so this is how far it reaches down along its own up.
         let lift = landing.at.y - low.y;
         let turned = !landing.turn.abs_diff_eq(Quat::IDENTITY, 1e-4);
@@ -924,7 +975,7 @@ impl EngineWorkspaceView {
             (axes, Chip::Axes, view.own_axes, "Whose axes the handles follow (X)"),
             (light, Chip::Light, view.scene.light() != Light::Scene, "The scene's own light, a day or an evening to work in"),
             (shown, Chip::Views, view.debug != DebugView::Lit || view.frozen, "What the view shows in place of the finished picture"),
-            ("Wind", Chip::Wind, view.wind.on, WIND_HINT),
+            ("Motion", Chip::Wind, view.wind.on, WIND_HINT),
             ("Counts", Chip::Counts, view.counts, "What the renderer draws"),
         ] {
             let width = ctx.font.measure(name, 13.0).x + 33.0;
@@ -1183,6 +1234,15 @@ impl EngineWorkspaceView {
             ctx.redraw();
         }
         problems.extend(self.view3d.get_mut().as_mut().and_then(|view| view.odd.take()));
+        if let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut())
+            && let Some((index, clip)) = view.idle.take()
+        {
+            // A figure that stands with its arms out looks broken, so it breathes from the start.
+            let clip = document::quoted(&clip);
+            let result = document.bring_component(index, "Animator3D", &[("clip", &clip)], false);
+            self.result(result);
+            ctx.redraw();
+        }
         if self.view3d.get_mut().as_ref().is_some_and(|view| view.landing.is_some()) {
             ctx.redraw_after(LOADING);
         }
@@ -1628,6 +1688,10 @@ impl EngineWorkspaceView {
         }
     }
 
+    pub(super) fn rig_of(&self, asset: &str) -> Option<Arc<horizon::render3d::nanite::mesh3d::rig::Rig>> {
+        self.view3d.borrow().as_ref()?.models.rig(asset)
+    }
+
     /// The part of an event that is for the 3D view. `true` when nothing else may have it.
     pub(super) fn event_3d(&mut self, ctx: &mut EventCtx, event: &Event, area: Rect) -> bool {
         let selected = self.selected();
@@ -2043,6 +2107,66 @@ mod tests {
         assert!(oddly_sized("Bolt", Vec3::splat(0.018)).unwrap().contains("1.8 cm"));
         assert_eq!(oddly_sized("Figure", Vec3::new(0.6, 1.8, 0.4)), None);
         assert_eq!(oddly_sized("Nothing", Vec3::ZERO), None);
+    }
+
+    #[test]
+    fn a_figure_plays_its_clip_while_it_is_chosen() {
+        let root = std::env::temp_dir().join(format!("hex-figure-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        let file = root.join(super::super::character::FIGURE_PLACE);
+        std::fs::write(&file, super::super::character::FIGURE).unwrap();
+        let mut view = view();
+        view.project = Some(root.clone());
+        view.spawn_3d(&file, None, Some(Vec3::ZERO));
+        let index = view.selected().unwrap();
+        let mut seen = Viewport3D::new(&root, Path::new("Test.scene.hor"));
+        let look = ViewRequest3D { camera: Some(seen.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+        let document = view.document.as_mut().unwrap();
+        let name = document.entities[index].name.clone();
+        seen.landing = Some(Landing { index, name, at: Vec3::ZERO, turn: Quat::IDENTITY });
+        seen.scene.read(document);
+        seen.models.read(document);
+        let started = Instant::now();
+        while seen.landing.is_some() {
+            seen.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
+            let _ = seen.landed(document);
+            assert!(started.elapsed().as_secs() < 30, "the figure never came");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // It breathes from the start, and one step back takes away both.
+        let (whose, clip) = seen.idle.take().unwrap();
+        assert_eq!((whose, &*clip), (index, "idle"));
+        document.bring_component(index, "Animator3D", &[("clip", &document::quoted(&clip))], false).unwrap();
+        seen.scene.read(document);
+        assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
+        let id = seen.scene.id_of(index).unwrap();
+        let time = |seen: &Viewport3D| seen.scene.world.get::<Animator3D>(id).unwrap().time();
+        seen.act(&[index]);
+        seen.acting.1 = 0.5;
+        seen.act(&[index]);
+        assert!(time(&seen) >= 0.5 && seen.next_picture() == Some(ACTING), "{}", time(&seen));
+        seen.act(&[]);
+        assert!(time(&seen) == 0.0 && seen.next_picture() != Some(ACTING));
+        seen.wind.on = false;
+        seen.act(&[index]);
+        assert!(seen.acting.0.is_empty());
+
+        // The inspector has the names of its clips, and of its bones for what hangs on one.
+        document.create_3d(Some(index), "Hat", Some(("BoneAttachment3D", "")), Vec3::ZERO, None).unwrap();
+        let hat = document.entities.iter().position(|node| node.name == "Hat").unwrap();
+        let index = document.entities.iter().position(|node| node.component("Animator3D").is_some()).unwrap();
+        let property = |id: usize, kind: &str, key: &str| super::super::inspector::Property {
+            component: document.entities[id].components.iter().position(|part| part.kind == kind),
+            key: key.into(),
+            kind: super::super::inspector::Kind::Text,
+            range: None,
+        };
+        let (clip, bone) = (property(index, "Animator3D", "clip"), property(hat, "BoneAttachment3D", "bone"));
+        *view.view3d.borrow_mut() = Some(Box::new(seen));
+        assert!(view.names_of_model(index, &clip).contains(&"crouch_walk".to_owned()));
+        assert!(view.names_of_model(hat, &bone).contains(&"Head".to_owned()));
+        assert!(view.names_of_model(hat, &clip).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

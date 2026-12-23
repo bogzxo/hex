@@ -1130,7 +1130,9 @@ fn paint_value(
                 thumbs::paint(canvas, t, font, area, &thumb, path, true, 1.0);
                 x = area.right() + 6.0;
             }
-            let chevron = matches!(property.kind, Kind::Choice | Kind::Reference);
+            // The clips and bones of a model come as a list too.
+            let of_a_model = property.component.is_some() && matches!(&*property.key, "clip" | "bone");
+            let chevron = matches!(property.kind, Kind::Choice | Kind::Reference) || of_a_model;
             let end = field.right() - if chevron { 20.0 } else { 2.0 };
             let text = raw.trim_matches('"');
             let room = Rect::new(x, field.y, (end - x).max(0.0), field.height);
