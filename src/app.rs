@@ -4,6 +4,8 @@
 pub mod agentic;
 mod ai_edit;
 pub mod args;
+#[cfg(test)]
+mod caret_tests;
 mod chrome;
 pub mod commands;
 pub mod panels;
@@ -30,6 +32,7 @@ mod outline;
 mod preferences;
 mod previews;
 mod readiness;
+mod rename;
 mod reveal;
 mod rooms;
 pub(crate) mod session;
@@ -39,16 +42,21 @@ mod shell;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
+mod focus_tests;
+#[cfg(test)]
 mod safety_tests;
 #[cfg(test)]
 mod shortcut_tests;
 pub mod single_instance;
 mod subwindows;
 #[cfg(test)]
+mod split_tests;
+#[cfg(test)]
 mod tab_tests;
 mod terminal;
 mod testing;
 mod tools;
+mod typed_ahead;
 #[cfg(test)]
 mod typing_tests;
 mod vcs;
@@ -75,7 +83,7 @@ use horizon::ui::panels::{Panel, StatusBar, TitleBar, window_action};
 use horizon::ui::platform::{ConfirmAlertRequest, PlatformAppearance, PlatformDialogs, SaveChoice};
 use horizon::ui::{Action, Ui, WidgetId};
 use horizon_graphics::Font;
-use horizon_input::{InputState, Modifiers};
+use horizon_input::{InputEvent, InputState, Modifiers, Phase};
 use horizon_text::TextPosition;
 use web_time::Instant;
 
@@ -198,6 +206,7 @@ pub struct HexApp {
     shell_state: shell::ShellState,
     documents_state: documents::DocumentsState,
     navigation_state: navigation::NavigationState,
+    typed_ahead: typed_ahead::TypedAhead,
     preferences_state: preferences::PreferencesState,
     intelligence_state: intelligence::IntelligenceState,
     previews_state: previews::PreviewsState,
@@ -279,6 +288,8 @@ pub struct HexApp {
     layout_dirty: bool,
     tabs_dirty: bool,
     diagnostics_dirty: bool,
+    /// Something new is wrong, and it is shown at this time if nothing more is typed until then.
+    problems_due: Option<u64>,
     should_quit: bool,
     window_focused: bool,
     /// Last light/dark answer of the operating system (`None` until first polled) and the time
@@ -389,6 +400,7 @@ impl HexApp {
             shell_state: shell::ShellState::default(),
             documents_state: documents::DocumentsState::default(),
             navigation_state: navigation::NavigationState::default(),
+            typed_ahead: typed_ahead::TypedAhead::default(),
             preferences_state: preferences::PreferencesState::default(),
             intelligence_state: intelligence::IntelligenceState::default(),
             previews_state: previews::PreviewsState::default(),
@@ -463,6 +475,7 @@ impl HexApp {
             layout_dirty: true,
             tabs_dirty: true,
             diagnostics_dirty: false,
+            problems_due: None,
             should_quit: false,
             window_focused: true,
             system_dark: None,
@@ -503,6 +516,77 @@ impl HexApp {
             self.ui.set_keyboard_focus(Some(host));
         }
         self.with_sidebar_ui(|pane_ui| pane_ui.set_keyboard_focus(widget));
+    }
+
+    /// Whether the side bar shows `view` and nothing in front of it.
+    fn sidebar_shows(&self, view: SidebarView) -> bool {
+        self.sidebar_visible && self.sidebar_view == view && !self.outline_state.shown
+    }
+
+    /// Brings a view of the side bar up, also from behind the outline and a mode that hid the panels.
+    fn reveal_sidebar_view(&mut self, view: SidebarView) {
+        self.outline_state.shown = false;
+        self.dawn_leave_focus_modes();
+        self.sidebar_view = view;
+        self.sidebar_visible = true;
+        self.dock.set_tool_panel_visible(SIDEBAR_ID, true);
+        self.sync_sidebar_visibility();
+        self.layout_dirty = true;
+        self.ui.request_redraw();
+    }
+
+    fn reveal_bottom_tab(&mut self, tab: BottomTab) {
+        self.ensure_bottom_mounted();
+        // A host tab is chosen again: the debug console, values and task picker give way.
+        self.tools_hide_bottom_widgets();
+        self.bottom_tab = tab;
+        self.bottom_visible = true;
+        self.dock.set_tool_panel_visible(BOTTOM_ID, true);
+        let btabs = self.bottom_tabs;
+        self.with_bottom_ui(|pane_ui| {
+            if let Some(tabs) = btabs.and_then(|id| pane_ui.get_mut::<TabStripView>(id)) {
+                if let Some(pos) = BottomTab::ALL.iter().position(|t| *t == tab) {
+                    tabs.strip.set_active(pos);
+                }
+            }
+        });
+        self.sync_bottom_visibility();
+        self.layout_dirty = true;
+    }
+
+    /// The tool pane that has the keyboard, `None` when the text or a window has it.
+    fn keyboard_pane(&self) -> Option<String> {
+        let host = self.workbench_host?;
+        self.ui.get::<DockWorkbenchHost>(host)?.keyboard_pane()
+    }
+
+    /// Gives the keyboard to the page of the bottom panel that is in front.
+    fn bottom_take_keyboard(&mut self) {
+        let page = match self.bottom_tab {
+            BottomTab::Terminal => self.terminal_panel,
+            BottomTab::Problems => self.problems_panel,
+            BottomTab::Output => self.output_panel,
+        };
+        self.dock.focus_tool_panel(BOTTOM_ID);
+        if let Some(host) = self.workbench_host {
+            if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(host) {
+                wb.focus_pane(BOTTOM_ID);
+            }
+            self.ui.set_keyboard_focus(Some(host));
+        }
+        self.with_bottom_ui(|pane_ui| pane_ui.set_keyboard_focus(page));
+    }
+
+    /// A panel that is put away gives the keyboard back to the text.
+    fn leave_hidden_pane(&mut self) {
+        let hidden = match self.keyboard_pane().as_deref() {
+            Some(SIDEBAR_ID) => !self.sidebar_visible,
+            Some(BOTTOM_ID) => !self.bottom_visible,
+            _ => false,
+        };
+        if hidden {
+            self.keyboard_to_text();
+        }
     }
 
     /// The panel's tabs keep their accent only while the panel has the keyboard. The strip is
@@ -680,6 +764,21 @@ impl HexApp {
             &self.terminal_problems,
         );
         combined.extend(self.extension_diagnostics());
+        let now = self.now_ms();
+        let rests = self
+            .tools
+            .lsp
+            .edited_ms()
+            .map(|at| at + crate::tools::lsp::NEW_PROBLEM_MS);
+        let rests = rests.filter(|at| now < *at);
+        let mut held = false;
+        if rests.is_some() {
+            held = crate::tools::lsp::hold_new_problems(
+                self.editor.shared_diagnostics(),
+                &mut combined,
+            );
+        }
+        self.problems_due = rests.filter(|_| held);
         let combined: Arc<[DiagnosticItem]> = combined.into();
         self.with_editor(|ed| ed.set_shared_diagnostics(std::sync::Arc::clone(&combined)));
         (self.status.errors, self.status.warnings) =
@@ -779,6 +878,11 @@ impl HexApp {
         if self.extensions_state.active_view_widget.is_some() {
             self.close_extension_view();
         }
+        self.keyboard_to_text();
+    }
+
+    /// The last step of [`Self::focus_editor_slot`]: the keyboard goes to what is in the centre.
+    fn keyboard_to_text(&mut self) {
         // A diff tab keeps the keyboard in its viewer rather than the (hidden) editor slot.
         let slot_id = self
             .documents_focus_target()
@@ -789,14 +893,44 @@ impl HexApp {
             center_ui.set_keyboard_focus(slot_id);
         });
         if let Some(wb_id) = self.workbench_host {
-            // The bottom panel gives the keyboard up, else a terminal or problem list that has it
-            // would keep it. A click in the sidebar opens a file and leaves the keyboard there.
+            // Whatever has the keyboard gives it up. Only a click in the side bar, which shows a
+            // file, leaves it there for the next one.
             if let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(wb_id)
-                && wb.keyboard_pane().as_deref() == Some(BOTTOM_ID)
+                && wb.pressed_in() != Some(SIDEBAR_ID)
             {
                 wb.focus_center();
             }
             self.ui.set_keyboard_focus(Some(wb_id));
+        }
+    }
+
+    /// A click counts until the next key, letter or press: see [`Self::focus_editor_slot`].
+    fn forget_press(&mut self, input: &InputState) {
+        let another = input.events().iter().any(|event| match &event.event {
+            InputEvent::Key { down, .. } => *down,
+            InputEvent::Text(_) => true,
+            InputEvent::Pointer(pointer) => pointer.phase == Phase::Down,
+            _ => false,
+        });
+        if another
+            && let Some(host) = self.workbench_host
+            && self
+                .ui
+                .get::<DockWorkbenchHost>(host)
+                .is_some_and(|wb| wb.pressed_in().is_some())
+            && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(host)
+        {
+            wb.forget_press();
+        }
+    }
+
+    /// Gives the keyboard to the text, from the side bar as well.
+    fn focus_center(&mut self) {
+        self.focus_editor_slot();
+        if let Some(host) = self.workbench_host
+            && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(host)
+        {
+            wb.focus_center();
         }
     }
 
@@ -2123,32 +2257,32 @@ impl HexApp {
                 self.subwindows_open_settings();
             }
             AppAction::ShowSidebarView(view) => {
-                // A rail view always replaces the outline and a mode that hid the panels.
-                if self.outline_state.shown {
-                    self.outline_state.shown = false;
-                    self.sidebar_visible = false;
+                if self.sidebar_shows(view) && self.keyboard_pane().as_deref() == Some(SIDEBAR_ID) {
+                    self.dispatch(AppAction::ToggleSidebar);
+                    return;
                 }
-                self.dawn_leave_focus_modes();
-                if self.sidebar_visible && self.sidebar_view == view {
-                    self.sidebar_visible = false;
-                } else {
-                    self.sidebar_view = view;
-                    self.sidebar_visible = true;
-                }
-                self.dock
-                    .set_tool_panel_visible(SIDEBAR_ID, self.sidebar_visible);
-                self.sync_sidebar_visibility();
-                self.layout_dirty = true;
-                // Opening Search this way leaves the text cursor in its box, as Ctrl+Shift+F does.
-                if view == SidebarView::Search && self.sidebar_visible {
+                self.reveal_sidebar_view(view);
+                if view == SidebarView::Search {
+                    // Its box is ready to type in, as with Ctrl+Shift+F.
                     self.nav_show_search(false);
+                } else {
+                    let page = match view {
+                        SidebarView::Explorer => self.explorer_panel,
+                        SidebarView::SourceControl => self.vcs_panel,
+                        SidebarView::Tools => self.debug_panel,
+                        _ => None,
+                    };
+                    self.sidebar_take_keyboard(page);
                 }
-                self.ui.request_redraw();
             }
+            AppAction::RevealSidebarView(view) => self.reveal_sidebar_view(view),
             AppAction::ToggleBottomPanel => {
                 self.bottom_visible = self.dock.toggle_bottom_panel();
                 self.sync_bottom_visibility();
                 self.layout_dirty = true;
+                if self.bottom_visible {
+                    self.bottom_take_keyboard();
+                }
             }
             AppAction::ToggleOrFocusTerminal => {
                 self.ensure_bottom_mounted();
@@ -2159,22 +2293,10 @@ impl HexApp {
                 if tab == BottomTab::Terminal && self.terminal_open_empty_tab() {
                     return;
                 }
-                // A host tab is chosen again: the debug console, values and task picker give way.
-                self.tools_hide_bottom_widgets();
-                self.bottom_tab = tab;
-                self.bottom_visible = true;
-                self.dock.set_tool_panel_visible(BOTTOM_ID, true);
-                let btabs = self.bottom_tabs;
-                self.with_bottom_ui(|pane_ui| {
-                    if let Some(tabs) = btabs.and_then(|id| pane_ui.get_mut::<TabStripView>(id)) {
-                        if let Some(pos) = BottomTab::ALL.iter().position(|t| *t == tab) {
-                            tabs.strip.set_active(pos);
-                        }
-                    }
-                });
-                self.sync_bottom_visibility();
-                self.layout_dirty = true;
+                self.reveal_bottom_tab(tab);
+                self.bottom_take_keyboard();
             }
+            AppAction::RevealBottomTab(tab) => self.reveal_bottom_tab(tab),
             AppAction::ToggleCommandPalette => self.shell_toggle_command_palette(),
             // Pickers and Find/Replace in Files are handled by `nav_dispatch` before this match.
             AppAction::OpenQuickOpen
@@ -2242,13 +2364,7 @@ impl HexApp {
             AppAction::GoToLine(line) => {
                 self.with_editor(|ed| ed.go_to_line(line));
                 self.mount_active_editor();
-                self.focus_editor_slot();
-                if let Some(wb) = self
-                    .workbench_host
-                    .and_then(|id| self.ui.get_mut::<DockWorkbenchHost>(id))
-                {
-                    wb.focus_center();
-                }
+                self.focus_center();
             }
             AppAction::FormatActive => self.tools_format_active(),
             AppAction::TriggerCompletion => self.tools_trigger_completion(),
@@ -2499,6 +2615,7 @@ impl HexApp {
     fn sync_sidebar_visibility(&mut self) {
         if !self.sidebar_visible {
             // Keep the selected child visible in the dock's closing viewport.
+            self.leave_hidden_pane();
             self.shell_sync_dock_panels();
             return;
         }
@@ -2570,6 +2687,7 @@ impl HexApp {
     fn sync_bottom_visibility(&mut self) {
         if !self.bottom_visible {
             // The host clips the existing tab contents until the panel has closed.
+            self.leave_hidden_pane();
             self.shell_sync_dock_panels();
             return;
         }
@@ -3118,7 +3236,12 @@ impl HexApp {
             // Activity bar buttons
             if let Some(&(view, _)) = self.activity_buttons.iter().find(|&&(_, id)| id == widget) {
                 if matches!(action, Action::Pressed) {
-                    self.queue.push(AppAction::ShowSidebarView(view));
+                    let shown = self.sidebar_shows(view);
+                    self.queue.push(if shown {
+                        AppAction::ToggleSidebar
+                    } else {
+                        AppAction::ShowSidebarView(view)
+                    });
                     continue;
                 }
             }
@@ -3291,13 +3414,8 @@ impl HexApp {
                     self.layout_dirty = true;
                 }
             }
-            // A page the dock reports that the app already shows would toggle the side bar closed
-            // (`ShowSidebarView` is a rail press): it only selects, so drop that echo.
-            let (shown, view) = (self.sidebar_visible, self.sidebar_view);
             let actions = self.dock.drain_app_actions();
-            self.queue.extend(actions.into_iter().filter(
-                |action| !matches!(action, AppAction::ShowSidebarView(v) if shown && *v == view),
-            ));
+            self.queue.extend(actions);
         }
 
         // 1. Explorer actions, open requests and file-system events (unsaved-buffer guard,
@@ -3324,20 +3442,8 @@ impl HexApp {
     }
 }
 
-impl Scene for HexApp {
-    fn desktop_event(&mut self, _c: &mut SceneContext<'_>, event: &horizon::desktop::DesktopEvent) {
-        if let horizon::desktop::DesktopEvent::ClipboardText(Ok(text)) = event {
-            self.shell_paste_text(text);
-        }
-    }
-
-    fn initialize(&mut self, c: &mut SceneContext<'_>) {
-        self.build_ui();
-        self.fit_layout(c.viewport);
-        self.dock_animations_ready = true;
-    }
-
-    fn update(&mut self, c: &mut SceneContext<'_>, dt: f32) {
+impl HexApp {
+    fn frame(&mut self, c: &mut SceneContext<'_>, dt: f32) {
         let frame_started = Instant::now();
         // Regaining window focus rescans expanded folders and project files at once.
         let focused = c.input.focused;
@@ -3401,6 +3507,7 @@ impl Scene for HexApp {
         if c.input.modifiers.primary() && (c.input.pressed(Key::Z) || c.input.pressed(Key::Y)) {
             self.nav_arm_landing(&AppAction::Undo);
         }
+        self.forget_press(c.input);
         c.update_ui(&mut self.ui, dt);
         self.drain_ui_actions(c);
         self.live_edit_frame(c.input);
@@ -3533,7 +3640,7 @@ impl Scene for HexApp {
             self.documents_handle_external(external);
         }
 
-        if self.diagnostics_dirty {
+        if self.diagnostics_dirty || self.problems_due.is_some_and(|at| self.now_ms() >= at) {
             self.sync_diagnostics();
         }
         if self.tabs_dirty {
@@ -3541,6 +3648,7 @@ impl Scene for HexApp {
         }
         self.sync_status_bar();
         self.rooms_choose(c.input);
+        self.rooms_walk_calls(c.input);
         self.rooms_sync();
         self.shell_frame(dt);
         if self.module_enabled(crate::modules::ModuleId::Dusk) {
@@ -3603,7 +3711,70 @@ impl Scene for HexApp {
             let after = after.min(self.tools_game_delay());
             c.commands.request_redraw_after(after);
         }
+        // Nothing else wakes a window that rests for these two.
+        let sends = self.tools.lsp.sends_at_ms();
+        if let Some(at) = sends.into_iter().chain(self.problems_due).min() {
+            let wait = at.saturating_sub(self.now_ms()).max(1);
+            c.commands
+                .request_redraw_after(std::time::Duration::from_millis(wait));
+        }
         self.guidance_frame(frame_started.elapsed().as_secs_f32() * 1000.0);
+    }
+}
+
+impl Drop for HexApp {
+    /// A game must not outlive the window either when Hex or a test fails and nothing is closed.
+    fn drop(&mut self) {
+        self.engine_stop(false);
+    }
+}
+
+impl Scene for HexApp {
+    fn desktop_event(&mut self, _c: &mut SceneContext<'_>, event: &horizon::desktop::DesktopEvent) {
+        if let horizon::desktop::DesktopEvent::ClipboardText(Ok(text)) = event {
+            self.shell_paste_text(text);
+        }
+    }
+
+    fn initialize(&mut self, c: &mut SceneContext<'_>) {
+        self.build_ui();
+        self.fit_layout(c.viewport);
+        self.dock_animations_ready = true;
+    }
+
+    fn update(&mut self, c: &mut SceneContext<'_>, dt: f32) {
+        // A key takes effect before the ones typed after it are handed on.
+        let box_open = self.nav_picker_open()
+            || self.shell_command_palette_open()
+            || self.dawn_picker_open()
+            || self.shell_tab_menu_open()
+            || self.intelligence_prompt_open();
+        let list_due = self.nav_list_due();
+        let Some(own) = self.typed_ahead.frame(c.input, box_open, list_due) else {
+            self.frame(c, dt);
+            return;
+        };
+        if self.typed_ahead.waits_long() {
+            self.nav_say_it_searches();
+        }
+        self.frame(
+            &mut SceneContext {
+                world: &mut *c.world,
+                resources: &mut *c.resources,
+                input: &own,
+                commands: &mut *c.commands,
+                viewport: c.viewport,
+                scale_factor: c.scale_factor,
+                time: c.time,
+                runtime: c.runtime,
+                suspended: c.suspended,
+                can_return: c.can_return,
+            },
+            dt,
+        );
+        if !self.typed_ahead.is_empty() {
+            c.commands.request_redraw();
+        }
     }
 
     fn draw(&mut self, _c: &mut SceneContext<'_>, f: &mut Frame) {

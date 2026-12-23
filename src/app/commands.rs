@@ -61,6 +61,8 @@ pub mod cmd_id {
     pub const GO_TO_LINE: u64 = 4006;
     pub const GO_TO_SYMBOL: u64 = 4007;
     pub const GO_TO_ALL: u64 = 4008;
+    pub const SHOW_CALLERS: u64 = 4009;
+    pub const SHOW_CALLED: u64 = 4010;
 
     pub const SHOW_TERMINAL: u64 = 5001;
     pub const SHOW_PROBLEMS: u64 = 5002;
@@ -578,6 +580,8 @@ pub fn build_menu_bar() -> MenuBar {
     bar.add_separator(go);
     bar.add_item_action(go, "Go to Definition", cmd_id::GO_TO_DEFINITION, "F12");
     bar.add_item_action(go, "Find References", cmd_id::FIND_REFERENCES, "Shift+F12");
+    bar.add_item_action(go, "Show Callers", cmd_id::SHOW_CALLERS, "Alt+Shift+H");
+    bar.add_item_action(go, "Show Called Functions", cmd_id::SHOW_CALLED, "");
     bar.add_separator(go);
     bar.add_item_action(go, "Refresh Workspace", cmd_id::REFRESH_WORKSPACE, "");
 
@@ -639,6 +643,8 @@ pub fn action_from_menu_id(id: u64) -> Option<AppAction> {
         cmd_id::GO_TO_ALL => AppAction::GoToAll,
         cmd_id::GO_TO_DEFINITION => AppAction::GoToDefinition,
         cmd_id::FIND_REFERENCES => AppAction::FindReferences,
+        cmd_id::SHOW_CALLERS => AppAction::RunCommand("editor.callers".to_owned()),
+        cmd_id::SHOW_CALLED => AppAction::RunCommand("editor.called".to_owned()),
         cmd_id::REFRESH_WORKSPACE => AppAction::RefreshWorkspace,
 
         cmd_id::NEW_TERMINAL => AppAction::NewTerminal,
@@ -1211,6 +1217,8 @@ fn menu_command_id(menu_id: u64) -> Option<&'static str> {
         cmd_id::GO_TO_ALL => "go.all",
         cmd_id::GO_TO_DEFINITION => "lsp.go_to_definition",
         cmd_id::FIND_REFERENCES => "lsp.find_references",
+        cmd_id::SHOW_CALLERS => "editor.callers",
+        cmd_id::SHOW_CALLED => "editor.called",
         cmd_id::REFRESH_WORKSPACE => "workspace.refresh",
         cmd_id::NEW_TERMINAL => "terminal.new",
         cmd_id::SHOW_TERMINAL => "panel.terminal",

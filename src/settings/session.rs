@@ -197,6 +197,9 @@ pub struct OpenDocumentRef {
     pub pinned: bool,
     pub cursor_line: usize,
     pub cursor_column: usize,
+    /// How long the text was that the caret stood in, when it was not saved. Its copy can be of a
+    /// moment before.
+    pub unsaved_bytes: Option<usize>,
     pub scroll_pixels: f32,
     pub language_override: Option<String>,
     /// A file a preview shows instead of the text editor (a picture): reopened by the host as a
@@ -211,6 +214,7 @@ impl OpenDocumentRef {
             pinned: false,
             cursor_line: 0,
             cursor_column: 0,
+            unsaved_bytes: None,
             scroll_pixels: 0.0,
             language_override: None,
             placeholder: false,
@@ -228,6 +232,13 @@ pub struct SplitSnapshot {
     pub ratio: f32,
     /// Whether the keyboard focus was in the second pane.
     pub focus_secondary: bool,
+    /// Whether the active document was in the left pane.
+    #[serde(default = "in_the_left_pane")]
+    pub active_left: bool,
+}
+
+fn in_the_left_pane() -> bool {
+    true
 }
 
 // ---- Dock / pane layout snapshot (`DawnScene.DockLayout.cs`) ------------------------------------
@@ -554,6 +565,7 @@ impl SessionState {
                     pinned: false,
                     cursor_line: 0,
                     cursor_column: 0,
+                    unsaved_bytes: None,
                     scroll_pixels: 0.0,
                     language_override: lang,
                     placeholder: false,
@@ -640,6 +652,9 @@ impl SessionState {
                     .add("cursor_line", doc.cursor_line as i32)
                     .add("cursor_column", doc.cursor_column as i32)
                     .add("scroll_pixels", doc.scroll_pixels);
+                if let Some(bytes) = doc.unsaved_bytes {
+                    obj = obj.add("unsaved_bytes", bytes as f64);
+                }
                 if let Some(lang) = &doc.language_override {
                     obj = obj.add("language_override", lang.as_str());
                 }
@@ -836,6 +851,11 @@ impl SessionState {
                     .and_then(|(_, v)| v.as_f64())
                     .map(|n| n.max(0.0) as usize)
                     .unwrap_or(0);
+                let unsaved_bytes = props
+                    .iter()
+                    .find(|(k, _)| k == "unsaved_bytes")
+                    .and_then(|(_, v)| v.as_f64())
+                    .map(|n| n.max(0.0) as usize);
                 let scroll_pixels = props
                     .iter()
                     .find(|(k, _)| k == "scroll_pixels")
@@ -859,6 +879,7 @@ impl SessionState {
                     pinned,
                     cursor_line,
                     cursor_column,
+                    unsaved_bytes,
                     scroll_pixels,
                     language_override,
                     placeholder,
@@ -892,6 +913,11 @@ impl SessionState {
                             .find(|(name, _)| name == "focus_secondary")
                             .and_then(|(_, v)| v.as_bool())
                             .unwrap_or(false),
+                        active_left: props
+                            .iter()
+                            .find(|(name, _)| name == "active_left")
+                            .and_then(|(_, v)| v.as_bool())
+                            .unwrap_or(true),
                     })
             }
             _ => None,
@@ -1341,6 +1367,7 @@ impl SessionController {
                 pinned: tab.is_pinned(),
                 cursor_line: caret.line,
                 cursor_column: caret.column,
+                unsaved_bytes: tab.is_dirty().then(|| tab.document().byte_len()),
                 scroll_pixels: if placeholder { 0.0 } else { tab.editor().scroll_pixels().max(0.0) },
                 language_override: tab.language_override().map(str::to_string),
                 placeholder,
@@ -1353,12 +1380,13 @@ impl SessionController {
         let split = editor.split_tabs().1.and_then(|secondary| {
             let index = tab_ids.iter().position(|id| *id == secondary)?;
             // A split with its other half beyond what is saved is not worth keeping.
-            (active_document_index.is_some() && active_document_index != Some(index)).then(|| {
-                SplitSnapshot {
-                    secondary: index,
-                    ratio: editor.split_ratio(),
-                    focus_secondary: editor.focused_tab_id() == Some(secondary),
-                }
+            (active_document_index.is_some()
+                && (active_document_index != Some(index) || editor.is_twin()))
+            .then(|| SplitSnapshot {
+                secondary: index,
+                ratio: editor.split_ratio(),
+                focus_secondary: editor.focused_tab_id() == Some(secondary),
+                active_left: editor.active_pane_is_left(),
             })
         });
 
@@ -1591,6 +1619,7 @@ impl SessionController {
                 && editor.open_to_side(secondary)
             {
                 editor.set_split_ratio(split.ratio);
+                editor.set_active_pane_left(split.active_left);
                 editor.focus_split_pane(split.focus_secondary);
             }
             self.last_saved_session = Some(session);
@@ -1617,20 +1646,18 @@ impl SessionController {
         // 7. The unsaved text of a Hex that did not end properly.
         if recover {
             let (entries, unreadable) = self.backups.take_over();
-            // The session is written after the copies. When it is the newer one, nothing was typed in
-            // between and the caret may have moved on since.
+            // The caret may have moved on since the text was copied, and then the session is the newer
+            // one. When the texts are not the same, the copy of a later one was still being written.
             let saved = fs::metadata(&paths.session_file).and_then(|m| m.modified());
             let session = self.last_saved_session.as_ref();
-            let newer = |path: &Path, copied: SystemTime| {
+            let newer = |path: &Path, copied: SystemTime, bytes: usize| {
                 if !saved.as_ref().is_ok_and(|saved| *saved > copied) {
                     return None;
                 }
                 let mut documents = session?.open_documents.iter();
                 let document = documents.find(|document| same_path(&document.path, path))?;
-                Some(TextPosition::new(
-                    document.cursor_line,
-                    document.cursor_column,
-                ))
+                (document.unsaved_bytes == Some(bytes))
+                    .then(|| TextPosition::new(document.cursor_line, document.cursor_column))
             };
             report.backups = self.backups.restore_into_editor(entries, editor, &newer);
             report.backups.unreadable = unreadable;

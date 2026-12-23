@@ -29,16 +29,16 @@ pub use quick_open::{
     FileArena, GO_TO_ALL_MOST, IndexedFile, QuickOpenFile, QuickOpenMode, QuickOpenSymbol,
     SYMBOL_INDEX_MAX_BYTES, SYMBOL_INDEX_MAX_SYMBOLS, SymbolEntry, SymbolKind, compare_go_to_all,
     extract_document_symbols, filter_files, filter_indexed_files, filter_symbols,
-    filter_symbols_cancellable, fuzzy_score, go_to_all, has_symbol_outline, index_files,
-    index_workspace_symbols, loose_score, name_score, parse_quick_open_query, recency_weights,
-    split_container,
+    filter_symbols_cancellable, first_document_symbols, fuzzy_score, go_to_all, has_symbol_outline,
+    index_files, index_symbols_in_parts, index_workspace_symbols, loose_score, name_score,
+    parse_quick_open_query, recency_weights, split_container,
 };
 
 use crate::bridge::{ActionQueue, AppAction, DocumentLocation};
 use glam::Vec2;
 use horizon::ui::controls::ListRow;
 use horizon_core::{Color, Rect};
-use horizon_graphics::{Canvas, Font};
+use horizon_graphics::{Canvas, Font, TextOptions};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
 use horizon_ui::commands::CaretReach;
 use horizon_ui::{Action, Cursor, EventCtx, Paint, SidebarHeader, Widget};
@@ -2284,6 +2284,10 @@ impl Widget for SearchPanel {
                 }
 
                 // Match rows inside this group
+                // One column for all numbers of a file, as wide as its last and largest.
+                let largest = group.matches.last().map_or(1, |last| last.line + 1);
+                let digits = largest.checked_ilog10().unwrap_or(0) + 1;
+                let ln_w = ctx.font.measure("0", Self::SMALL_PX).x * digits as f32;
                 let skip = first_visible.saturating_sub(idx).min(group.matches.len());
                 idx += skip;
                 flat_idx += skip;
@@ -2296,47 +2300,47 @@ impl Widget for SearchPanel {
                     let is_hover = self.hover_row == Some(idx);
                     let selected = self.state.selected_index == Some(flat_idx);
                     ListRow::paint_state(c, ctx.theme, row_rect, selected, is_hover);
-                    let line_num = fmt_uint(item.line + 1, ": ", &mut num_buf);
+                    let line_num = fmt_uint(item.line + 1, "", &mut num_buf);
                     let x0 = tree.x + Self::PAD + 14.0;
-                    let ln_w = ctx.font.measure(line_num, Self::SMALL_PX).x;
+                    let own_w = ctx.font.measure(line_num, Self::SMALL_PX).x;
                     c.text(
                         ctx.font,
                         line_num,
-                        Vec2::new(x0, row_y + 4.0),
+                        Vec2::new(x0 + ln_w - own_w, row_y + 4.0),
                         Self::SMALL_PX,
                         ctx.theme.muted,
                     );
-                    let text_x = x0 + ln_w;
+                    let text_x = x0 + ln_w + NUMBER_GAP;
                     let line_text = item.line_text.as_str();
-                    let match_start = item.match_start;
-                    let length = item.length;
-                    let m_end = (match_start + length).min(line_text.len());
-                    let on_boundaries = match_start <= m_end
-                        && line_text.is_char_boundary(match_start)
-                        && line_text.is_char_boundary(m_end);
-                    if !on_boundaries {
+                    let layout =
+                        ctx.font
+                            .layout_shared(line_text, Self::SMALL_PX, &TextOptions::default());
+                    let start = item.match_start;
+                    let end = (start + item.length).min(line_text.len());
+                    let on_boundaries = start <= end
+                        && line_text.is_char_boundary(start)
+                        && line_text.is_char_boundary(end);
+                    let (start, end) = if on_boundaries { (start, end) } else { (0, 0) };
+                    // The places come from the whole line: a part measured alone loses the space at
+                    // its end.
+                    let at = |byte: usize| layout.caret(byte).position.x;
+                    let from = first_shown(line_text, start, end, tree.right() - text_x, at);
+                    let mut left = text_x - at(from);
+                    if from > 0 {
                         c.text(
                             ctx.font,
-                            line_text,
+                            "\u{2026}",
                             Vec2::new(text_x, row_y + 4.0),
                             Self::SMALL_PX,
-                            ctx.theme.text,
+                            ctx.theme.muted,
                         );
-                    } else {
-                        let prefix = &line_text[..match_start];
-                        let hit = &line_text[match_start..m_end];
-                        let suffix = &line_text[m_end..];
-                        let px_before = ctx.font.measure(prefix, Self::SMALL_PX).x;
-                        let px_hit = ctx.font.measure(hit, Self::SMALL_PX).x.max(2.0);
-                        let preview = self.state.preview_for(line_text, match_start, length);
-                        c.text(
-                            ctx.font,
-                            prefix,
-                            Vec2::new(text_x, row_y + 4.0),
-                            Self::SMALL_PX,
-                            ctx.theme.text,
-                        );
-                        let hit_x = text_x + px_before;
+                        left += ctx.font.measure("\u{2026}", Self::SMALL_PX).x;
+                    }
+                    let (hit_x, px_hit) = (left + at(start), (at(end) - at(start)).max(2.0));
+                    let preview = (end > start)
+                        .then(|| self.state.preview_for(line_text, start, item.length))
+                        .flatten();
+                    if end > start {
                         let tint = if preview.is_some() {
                             ctx.theme.danger.with_alpha(0.28)
                         } else {
@@ -2346,45 +2350,45 @@ impl Widget for SearchPanel {
                             Rect::new(hit_x, row_y + 3.0, px_hit, Self::ROW_H - 6.0),
                             tint,
                         );
+                    }
+                    let px_with = preview
+                        .as_ref()
+                        .map_or(0.0, |with| ctx.font.measure(with, Self::SMALL_PX).x);
+                    for (part, x) in [
+                        (from..start, left + at(from)),
+                        (start..end, hit_x),
+                        (end..line_text.len(), left + at(end) + px_with),
+                    ] {
                         c.text(
                             ctx.font,
-                            hit,
-                            Vec2::new(hit_x, row_y + 4.0),
+                            &line_text[part],
+                            Vec2::new(x, row_y + 4.0),
                             Self::SMALL_PX,
                             ctx.theme.text,
                         );
-                        let mut after_x = hit_x + px_hit;
-                        if let Some(with) = &preview {
-                            // What Replace would put there: the match struck through, the new text after it.
-                            c.line(
-                                Vec2::new(hit_x, row_y + Self::ROW_H * 0.5),
-                                Vec2::new(hit_x + px_hit, row_y + Self::ROW_H * 0.5),
-                                1.0,
-                                ctx.theme.danger,
+                    }
+                    if let Some(with) = &preview {
+                        // What Replace would put there: the match struck through, the new text after it.
+                        c.line(
+                            Vec2::new(hit_x, row_y + Self::ROW_H * 0.5),
+                            Vec2::new(hit_x + px_hit, row_y + Self::ROW_H * 0.5),
+                            1.0,
+                            ctx.theme.danger,
+                        );
+                        if px_with > 0.0 {
+                            let after_x = hit_x + px_hit;
+                            c.fill_rect(
+                                Rect::new(after_x, row_y + 3.0, px_with, Self::ROW_H - 6.0),
+                                ctx.theme.success.with_alpha(0.28),
                             );
-                            let px_with = ctx.font.measure(with, Self::SMALL_PX).x;
-                            if px_with > 0.0 {
-                                c.fill_rect(
-                                    Rect::new(after_x, row_y + 3.0, px_with, Self::ROW_H - 6.0),
-                                    ctx.theme.success.with_alpha(0.28),
-                                );
-                                c.text(
-                                    ctx.font,
-                                    with,
-                                    Vec2::new(after_x, row_y + 4.0),
-                                    Self::SMALL_PX,
-                                    ctx.theme.text,
-                                );
-                            }
-                            after_x += px_with;
+                            c.text(
+                                ctx.font,
+                                with,
+                                Vec2::new(after_x, row_y + 4.0),
+                                Self::SMALL_PX,
+                                ctx.theme.text,
+                            );
                         }
-                        c.text(
-                            ctx.font,
-                            suffix,
-                            Vec2::new(after_x, row_y + 4.0),
-                            Self::SMALL_PX,
-                            ctx.theme.text,
-                        );
                     }
                     if is_hover {
                         let x_btn = Rect::new(tree.right() - 22.0, row_y + 2.0, 18.0, 20.0);
@@ -2677,8 +2681,10 @@ impl Widget for SearchPanel {
                     Key::Escape => {
                         if self.state.pending_confirm.is_some() {
                             self.state.cancel_replace_all();
-                        } else {
+                        } else if self.state.is_scanning() {
                             self.state.cancel();
+                        } else {
+                            return;
                         }
                         ctx.consume();
                         ctx.redraw();
@@ -2735,5 +2741,53 @@ impl Widget for SearchPanel {
         } else {
             None
         }
+    }
+}
+
+/// Between the number of a line and its text.
+const NUMBER_GAP: f32 = 10.0;
+
+/// The byte a line is shown from so that the hit `start..end` is in a row `room` wide, `at` the
+/// place of a byte: the beginning when it fits, else a word a little before the hit.
+fn first_shown(
+    text: &str,
+    start: usize,
+    end: usize,
+    room: f32,
+    at: impl Fn(usize) -> f32,
+) -> usize {
+    if at(end) <= room {
+        return 0;
+    }
+    let before = at(start) - (room - (at(end) - at(start))).max(0.0) * 0.35;
+    let in_view = |&byte: &usize| byte <= start && at(byte) >= before;
+    let words = text.char_indices().filter(|(byte, c)| {
+        let last = text[..*byte].chars().next_back();
+        !c.is_whitespace() && last.is_some_and(|last| !last.is_alphanumeric())
+    });
+    words.map(|(byte, _)| byte).find(in_view).unwrap_or(start)
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::first_shown;
+
+    #[test]
+    fn a_hit_far_to_the_right_is_in_view() {
+        // Ten units a letter.
+        let at = |byte: usize| byte as f32 * 10.0;
+        let line = "me.body.velocity = (me.body.velocity.x, this.jump);";
+        let start = line.find("this").expect("the hit");
+        let end = start + "this.jump".len();
+        assert_eq!(first_shown(line, start, end, 1000.0, at), 0);
+        let from = first_shown(line, start, end, 200.0, at);
+        assert!(from > 0 && from <= start);
+        assert!(at(end) - at(from) <= 200.0, "{}", &line[from..]);
+        // A hit wider than the row begins at its edge.
+        assert_eq!(first_shown(line, start, end, 30.0, at), start);
+        // Letters of more than one byte are not cut.
+        let line = "\u{e4}\u{e4}\u{e4} \u{e4}\u{e4} hit";
+        let start = line.find("hit").expect("the hit");
+        assert!(line.is_char_boundary(first_shown(line, start, start + 3, 60.0, at)));
     }
 }

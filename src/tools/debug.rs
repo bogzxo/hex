@@ -587,9 +587,11 @@ pub struct DebugManager {
     /// The session looks into the scripts of the game that runs.
     game: bool,
     game_asked: Option<Instant>,
+    /// It was said that the game has not answered yet.
+    game_missed: bool,
 }
 
-/// How long a game may take to answer the debugger.
+/// After how long without an answer from the game Hex says that it waits.
 const GAME_ANSWERS: Duration = Duration::from_secs(5);
 
 impl Default for DebugManager {
@@ -654,6 +656,7 @@ impl DebugManager {
             watched: None,
             game: false,
             game_asked: None,
+            game_missed: false,
         }
     }
 
@@ -1190,11 +1193,14 @@ impl DebugManager {
         let mut options = AttachOptions::new(0);
         options.kind = horizon_tooling::HIDL_KIND.to_owned();
         options.just_my_code = self.just_my_code;
+        // On a busy machine a game loads for a long time before it answers. The link ends with it.
+        options.patient = true;
         session.attach(options, self.enabled_dap_breakpoints());
         self.sessions += 1;
         self.session = Some(session);
         self.game = true;
         self.game_asked = Some(Instant::now());
+        self.game_missed = false;
     }
 
     /// Whether the session is one with the running game.
@@ -1208,13 +1214,28 @@ impl DebugManager {
         self.is_hidl() && !self.is_game()
     }
 
-    /// Whether the game was asked to take the debugger and has said nothing for too long.
-    pub fn game_is_silent(&self) -> bool {
-        self.is_game()
-            && self.state() == Some(DebugState::Starting)
-            && self
-                .game_asked
-                .is_some_and(|asked| asked.elapsed() > GAME_ANSWERS)
+    /// Something to say about the wait for the game: once that it has not answered for some time
+    /// (`false`), and once that it did after all (`true`).
+    pub fn take_news_of_game(&mut self) -> Option<bool> {
+        if !self.is_game() {
+            return None;
+        }
+        match self.state()? {
+            DebugState::Starting if !self.game_missed => {
+                self.game_missed = self.game_asked?.elapsed() > GAME_ANSWERS;
+                self.game_missed.then_some(false)
+            }
+            DebugState::Running | DebugState::Stopped if self.game_missed => {
+                self.game_missed = false;
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether the game has kept the debugger waiting so long that it was said.
+    pub fn game_is_late(&self) -> bool {
+        self.is_game() && self.game_missed
     }
 
     /// Whether an answer is on its way.

@@ -818,14 +818,14 @@ impl TestExplorerPanel {
     fn filter_key(&mut self, key: Key) -> bool {
         let chars: Vec<char> = self.filter.chars().collect();
         match key {
+            Key::Escape if self.filter.is_empty() => {
+                self.filter_focus = false;
+                return false;
+            }
             Key::Escape => {
-                if self.filter.is_empty() {
-                    self.filter_focus = false;
-                } else {
-                    self.filter.clear();
-                    self.filter_caret = 0;
-                    self.rebuild();
-                }
+                self.filter.clear();
+                self.filter_caret = 0;
+                self.rebuild();
             }
             Key::Enter | Key::KeypadEnter | Key::Down => self.filter_focus = false,
             Key::Backspace if self.filter_caret > 0 => {

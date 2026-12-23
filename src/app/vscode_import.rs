@@ -482,9 +482,9 @@ impl HexApp {
                 }
                 self.welcome_save();
             }
-            "servers" => self
-                .queue
-                .push(AppAction::ShowSidebarView(crate::bridge::SidebarView::Tools)),
+            "servers" => self.queue.push(AppAction::RevealSidebarView(
+                crate::bridge::SidebarView::Tools,
+            )),
             "import_vscode" => self.vscode_import(),
             _ => {}
         }

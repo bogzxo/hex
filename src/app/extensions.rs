@@ -44,6 +44,8 @@ pub(super) struct ExtensionsState {
     title_notes: HashMap<String, String>,
     /// Which text, and which version of it, the extensions have the lines of.
     snapshot_of: Option<(TabId, u64)>,
+    /// Files opened that the extensions have not heard of yet.
+    opened: Vec<PathBuf>,
     notices: Vec<ExtensionNotice>,
     pending_ui_requests: Vec<ExtensionUiRequest>,
     /// Text extensions copied with `hex.copy`, waiting for the host to put it on the clipboard
@@ -385,20 +387,26 @@ impl super::HexApp {
     }
 
     pub(super) fn notify_extension_open(&mut self, path: &Path) {
-        self.sync_extensions_snapshot();
-        self.extensions.raise_on_open(path);
-        self.drain_extension_effects();
+        // With the next frame: a long file has filled the one it opens in, and they get a copy of it.
+        if self.extensions.listens_to("on_open") {
+            self.extensions_state.opened.push(path.to_path_buf());
+            self.ui.request_redraw();
+        }
     }
 
     pub(super) fn notify_extension_save(&mut self, path: &Path) {
-        self.sync_extensions_snapshot();
-        self.extensions.raise_on_save(path);
+        if self.extensions.listens_to("on_save") {
+            self.sync_extensions_snapshot();
+            self.extensions.raise_on_save(path);
+        }
         self.drain_extension_effects();
     }
 
     pub(super) fn notify_extension_change(&mut self, path: &Path) {
-        self.sync_extensions_snapshot();
-        self.extensions.raise_on_change(path);
+        if self.extensions.listens_to("on_change") {
+            self.sync_extensions_snapshot();
+            self.extensions.raise_on_change(path);
+        }
         self.drain_extension_effects();
     }
 
@@ -843,6 +851,10 @@ impl super::HexApp {
     /// syncs the manager view when dirty.
     pub(super) fn tick_extensions(&mut self) {
         self.handle_extension_widget_actions();
+        for path in std::mem::take(&mut self.extensions_state.opened) {
+            self.sync_extensions_snapshot();
+            self.extensions.raise_on_open(&path);
+        }
         // Timers (`hex.every`, `hex.after`) and watched files (`on_file_changed`), with the editor
         // snapshot brought up to date only on a frame where one is due.
         if self.extensions.work_due() {

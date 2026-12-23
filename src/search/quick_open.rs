@@ -1137,7 +1137,7 @@ pub fn go_to_all(
     if asked.is_empty() {
         return Vec::new();
     }
-    let mut found: Vec<QuickOpenSymbol> = Vec::new();
+    let mut found: Vec<(i32, &SymbolEntry)> = Vec::new();
     for (n, entry) in symbols.iter().enumerate() {
         if n % 512 == 0 && is_cancelled(cancel) {
             return Vec::new();
@@ -1150,42 +1150,41 @@ pub fn go_to_all(
         }
         let score = loose_score(&entry.name, asked);
         if score > 0 {
-            found.push(QuickOpenSymbol {
-                entry: entry.clone(),
-                score: score + entry.kind.kind_score(),
-                match_indices: Vec::new(),
-            });
+            found.push((score + entry.kind.kind_score(), entry));
         }
     }
-    found.sort_by(|a, b| compare_go_to_all(a, b));
-    found.truncate(most.max(1));
+    // One letter finds nearly all there is. Only what is listed is put in order and copied.
+    let most = most.max(1);
+    if found.len() > most {
+        found.select_nth_unstable_by(most, |a, b| go_to_all_order(*a, *b));
+        found.truncate(most);
+    }
+    found.sort_by(|a, b| go_to_all_order(*a, *b));
     found
+        .into_iter()
+        .map(|(score, entry)| QuickOpenSymbol {
+            entry: entry.clone(),
+            score,
+            match_indices: Vec::new(),
+        })
+        .collect()
 }
 
 /// Go to All's order: score, then the shorter name, then the path, then the line.
 pub fn compare_go_to_all(a: &QuickOpenSymbol, b: &QuickOpenSymbol) -> std::cmp::Ordering {
-    b.score
-        .cmp(&a.score)
-        .then_with(|| {
-            a.entry
-                .name
-                .chars()
-                .count()
-                .cmp(&b.entry.name.chars().count())
-        })
-        .then_with(|| {
-            a.entry
-                .relative
-                .bytes()
-                .map(|byte| byte.to_ascii_lowercase())
-                .cmp(
-                    b.entry
-                        .relative
-                        .bytes()
-                        .map(|byte| byte.to_ascii_lowercase()),
-                )
-        })
-        .then_with(|| a.entry.line.cmp(&b.entry.line))
+    go_to_all_order((a.score, &a.entry), (b.score, &b.entry))
+}
+
+fn go_to_all_order(a: (i32, &SymbolEntry), b: (i32, &SymbolEntry)) -> std::cmp::Ordering {
+    let ((a_score, a), (b_score, b)) = (a, b);
+    fn lower(text: &str) -> impl Iterator<Item = u8> + '_ {
+        text.bytes().map(|byte| byte.to_ascii_lowercase())
+    }
+    b_score
+        .cmp(&a_score)
+        .then_with(|| a.name.chars().count().cmp(&b.name.chars().count()))
+        .then_with(|| lower(&a.relative).cmp(lower(&b.relative)))
+        .then_with(|| a.line.cmp(&b.line))
 }
 
 /// Extracts real top-level and member declarations from source lines for `@`/`#` QuickOpen modes
@@ -1195,13 +1194,25 @@ pub fn extract_document_symbols<S: AsRef<str>>(
     relative: &str,
     lines: &[S],
 ) -> Vec<SymbolEntry> {
+    first_document_symbols(path, relative, lines, usize::MAX)
+}
+
+/// [`extract_document_symbols`] that stops after the first `most`.
+pub fn first_document_symbols<S: AsRef<str>>(
+    path: &Path,
+    relative: &str,
+    lines: &[S],
+    most: usize,
+) -> Vec<SymbolEntry> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
     if matches!(ext.as_str(), "hor" | "hidl" | "jab") {
-        return super::script_symbols::script_symbols(path, relative, lines);
+        let mut all = super::script_symbols::script_symbols(path, relative, lines);
+        all.truncate(most);
+        return all;
     }
 
     let mut out = Vec::new();
@@ -1210,6 +1221,9 @@ pub fn extract_document_symbols<S: AsRef<str>>(
     let mut container_depth: Option<usize> = None;
 
     for (line_idx, raw) in lines.iter().enumerate() {
+        if out.len() >= most {
+            break;
+        }
         let raw = raw.as_ref();
         let trimmed = raw.trim_start();
         let lead = raw.len() - trimmed.len();
@@ -1302,17 +1316,47 @@ pub fn has_symbol_outline(path: &Path) -> bool {
 /// [`SYMBOL_INDEX_MAX_BYTES`], unreadable or non-UTF-8 files are skipped, and the index stops at
 /// [`SYMBOL_INDEX_MAX_SYMBOLS`] or when `cancel` is set. Pure `std` reads, nothing is written.
 pub fn index_workspace_symbols(files: &FileArena, cancel: Option<&AtomicBool>) -> Vec<SymbolEntry> {
+    let mut all = Vec::new();
+    index_symbols_in_parts(files, cancel, |mut part| all.append(&mut part));
+    all
+}
+
+/// [`index_workspace_symbols`] that gives what it has in parts, the first after a few files, each
+/// later one of more. Put together they are in the order of the files.
+pub fn index_symbols_in_parts(
+    files: &FileArena,
+    cancel: Option<&AtomicBool>,
+    mut give: impl FnMut(Vec<SymbolEntry>),
+) {
     // The name alone says what language a file is in; the path is only made for one that counts.
     let wanted: Vec<IndexedFile<'_>> = files
         .iter()
         .filter(|file| has_symbol_outline(Path::new(file.file_name())))
         .collect();
+    let (mut from, mut files_a_part, mut left) = (0, FIRST_PART_FILES, SYMBOL_INDEX_MAX_SYMBOLS);
+    while from < wanted.len() && left > 0 && !is_cancelled(cancel) {
+        let until = wanted.len().min(from + files_a_part);
+        let part = read_symbols_of(&wanted[from..until], left, cancel);
+        left -= part.len();
+        give(part);
+        (from, files_a_part) = (until, files_a_part * 4);
+    }
+}
+
+/// How many files the first part of [`index_symbols_in_parts`] has.
+const FIRST_PART_FILES: usize = 2_000;
+
+fn read_symbols_of(
+    wanted: &[IndexedFile<'_>],
+    most: usize,
+    cancel: Option<&AtomicBool>,
+) -> Vec<SymbolEntry> {
     let next = AtomicUsize::new(0);
     let found = AtomicUsize::new(0);
     // Files are taken in their order, so once enough is found every earlier file is read as well.
     let read = || {
         let mut out: Vec<(usize, Vec<SymbolEntry>)> = Vec::new();
-        while !is_cancelled(cancel) && found.load(Ordering::Relaxed) < SYMBOL_INDEX_MAX_SYMBOLS {
+        while !is_cancelled(cancel) && found.load(Ordering::Relaxed) < most {
             let at = next.fetch_add(1, Ordering::Relaxed);
             let Some(file) = wanted.get(at) else {
                 break;
@@ -1336,7 +1380,7 @@ pub fn index_workspace_symbols(files: &FileArena, cancel: Option<&AtomicBool>) -
     });
     per_file.sort_unstable_by_key(|(at, _)| *at);
     let mut out: Vec<_> = per_file.into_iter().flat_map(|(_, s)| s).collect();
-    out.truncate(SYMBOL_INDEX_MAX_SYMBOLS);
+    out.truncate(most);
     out
 }
 
@@ -1551,6 +1595,11 @@ mod tests {
             .collect();
         assert_eq!(names, wanted);
         assert!(index_workspace_symbols(&files, Some(&AtomicBool::new(true))).is_empty());
+
+        // The best of many are the ones that putting all in order gives.
+        let everything = go_to_all(&found, "s", usize::MAX, None);
+        assert!(everything.len() > 200);
+        assert_eq!(go_to_all(&found, "s", 20, None), everything[..20]);
     }
 
     #[test]
@@ -1660,5 +1709,19 @@ mod tests {
         assert_eq!(all[0].score, 60);
         let hits = filter_indexed_files(&index, "rs", &recency, 10, None);
         assert_eq!(hits[0].file_name, "c.rs");
+    }
+
+    #[test]
+    fn the_first_declarations_are_those_of_all() {
+        let lines: Vec<String> = (0..50).map(|n| format!("fn f{n}() {{}}")).collect();
+        for name in ["a.rs", "a.hor"] {
+            let path = Path::new(name);
+            let all = extract_document_symbols(path, name, &lines);
+            assert!(all.len() == 50 || name == "a.hor", "{name}: {}", all.len());
+            assert_eq!(
+                first_document_symbols(path, name, &lines, 7),
+                all[..all.len().min(7)]
+            );
+        }
     }
 }

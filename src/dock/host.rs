@@ -201,6 +201,8 @@ pub struct DockWorkbenchHost {
     router: ActionRouter,
     kb_region: KbRegion,
     last_focused_pane: Option<String>,
+    /// See [`Self::pressed_in`].
+    pressed_pane: Option<String>,
     tab_taken: bool,
 }
 
@@ -284,6 +286,7 @@ impl DockWorkbenchHost {
             router: ActionRouter::default(),
             kb_region: KbRegion::Auto,
             last_focused_pane: None,
+            pressed_pane: None,
             tab_taken: false,
         }
     }
@@ -400,6 +403,17 @@ impl DockWorkbenchHost {
             KeyTarget::Pane(id) => Some(id),
             KeyTarget::Center | KeyTarget::None => None,
         }
+    }
+
+    /// The tool pane that was pressed with the pointer, when that is the last thing the person did.
+    #[must_use]
+    pub fn pressed_in(&self) -> Option<&str> {
+        self.pressed_pane.as_deref()
+    }
+
+    /// Something else was pressed or typed since.
+    pub fn forget_press(&mut self) {
+        self.pressed_pane = None;
     }
 
     /// Whether the center document, rather than a tool pane, has the keyboard.
@@ -527,15 +541,15 @@ impl DockWorkbenchHost {
         }
     }
 
-    /// Notices a tool pane that took the focus without a click we saw (a command, `focus_pane`).
+    /// The dock has a pane in front whenever one is shown, also one nobody went to. That moves the
+    /// keyboard only out of a pane that is gone: a pane gets it from a press or
+    /// [`Self::focus_pane`].
     fn note_pane_focus(&mut self) {
         let now = self.dock_host.focused_pane_id();
         if now != self.last_focused_pane {
-            self.kb_region = if now.is_some() {
-                KbRegion::Pane
-            } else {
-                KbRegion::Auto
-            };
+            if self.kb_region == KbRegion::Pane {
+                self.kb_region = KbRegion::Center;
+            }
             self.last_focused_pane = now;
         }
     }
@@ -613,6 +627,8 @@ impl DockWorkbenchHost {
         if target == KeyTarget::None {
             return KeyRoute::ToDock;
         }
+        // Escape that a tool pane has no use for leads back to the document.
+        let leaves = matches!(target, KeyTarget::Pane(_)) && Self::is_escape_down(event);
         let takes = match &event.event {
             InputEvent::Key {
                 key: Key::Tab,
@@ -634,6 +650,12 @@ impl DockWorkbenchHost {
                 .unwrap_or(false),
         };
         if !takes {
+            if leaves {
+                self.focus_center();
+                ctx.consume();
+                ctx.redraw();
+                return KeyRoute::Handled;
+            }
             return KeyRoute::Parent;
         }
         match target {
@@ -643,6 +665,10 @@ impl DockWorkbenchHost {
             }
             KeyTarget::Pane(_) => {
                 self.dock_event(ctx, event);
+                if leaves && self.with_target_ui(|ui| ui.escape_unused()) == Some(true) {
+                    self.focus_center();
+                    ctx.redraw();
+                }
                 ctx.consume();
             }
             KeyTarget::None => return KeyRoute::ToDock,
@@ -1684,6 +1710,7 @@ impl Widget for DockWorkbenchHost {
         if pressed_in_pane {
             // The dock host focused the pane that was pressed: keys follow it.
             self.last_focused_pane = self.dock_host.focused_pane_id();
+            self.pressed_pane = self.last_focused_pane.clone();
             if let Some(id) = self.last_focused_pane.as_ref() {
                 self.kb_region = KbRegion::Pane;
                 if matches!(&event.event, InputEvent::Pointer(p) if p.button == MouseButton::Middle)

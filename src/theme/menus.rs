@@ -1715,6 +1715,22 @@ impl MainMenuController {
         );
         self.add(
             "Go/symbols",
+            "Show Callers",
+            "Alt+Shift+H",
+            "",
+            run("editor.callers"),
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Go/symbols",
+            "Show Called Functions",
+            "",
+            "",
+            run("editor.called"),
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Go/symbols",
             "Rename Symbol...",
             "F2",
             "edit",
@@ -2466,6 +2482,13 @@ pub fn build_editor_context_menu(state: &MenuState) -> (MenuModel, HashMap<u64, 
         );
         push(
             &mut model,
+            "Show Callers",
+            "Alt+Shift+H",
+            true,
+            run("editor.callers"),
+        );
+        push(
+            &mut model,
             "Rename Symbol...",
             "F2",
             true,
@@ -2601,7 +2624,7 @@ pub struct TabMenuFacts {
     pub pinned: bool,
     /// The tab is a file on disk, not a new one with no path.
     pub has_path: bool,
-    /// The tab can be opened beside the active one (a code tab other than the active one).
+    /// The tab can be opened beside the active one (a code tab; the active one is then shown twice).
     pub can_open_to_side: bool,
     /// At least one tab beside this one is open.
     pub has_others: bool,

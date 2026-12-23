@@ -76,6 +76,10 @@ pub(super) struct DocumentsState {
     mounted_diff: Option<TabId>,
     secondary_slot: Option<WidgetId>,
     mounted_secondary: Option<TabId>,
+    /// The second pane shows the active file once more.
+    mounted_twin: bool,
+    /// Stands in the second pane while its editor is looked at beside the first.
+    stand_in: Option<CodeEditor>,
     handle: Option<WidgetId>,
     drag: SplitDrag,
     applied: Option<AppliedLayout>,
@@ -383,7 +387,7 @@ impl super::HexApp {
 
     /// Returns every widget this module mounted to the `Editor`. Call before touching tabs.
     pub(super) fn documents_unmount(&mut self) {
-        self.documents_sync_mounts(None, None);
+        self.documents_sync_mounts(None, None, false);
     }
 
     /// Mounts what the active tab needs beyond the primary editor slot (the diff viewer, the
@@ -407,7 +411,8 @@ impl super::HexApp {
         } else {
             None
         };
-        self.documents_sync_mounts(want_diff, want_secondary);
+        let want_twin = want_diff.is_none() && self.editor.is_twin();
+        self.documents_sync_mounts(want_diff, want_secondary, want_twin);
         self.documents_layout();
     }
 
@@ -439,7 +444,12 @@ impl super::HexApp {
             .map(work)
     }
 
-    fn documents_sync_mounts(&mut self, want_diff: Option<TabId>, want_secondary: Option<TabId>) {
+    fn documents_sync_mounts(
+        &mut self,
+        want_diff: Option<TabId>,
+        want_secondary: Option<TabId>,
+        want_twin: bool,
+    ) {
         let Some(wb_id) = self.workbench_host else {
             return;
         };
@@ -466,6 +476,15 @@ impl super::HexApp {
             }
         }
 
+        if state.mounted_twin && !want_twin {
+            state.mounted_twin = false;
+            if let Some(slot_id) = state.secondary_slot
+                && let Some(slot) = center.get_mut::<CodeEditor>(slot_id)
+                && !editor.swap_twin_widget(slot)
+            {
+                *slot = CodeEditor::new("");
+            }
+        }
         if state.mounted_secondary != want_secondary {
             if let (Some(old), Some(slot_id)) =
                 (state.mounted_secondary.take(), state.secondary_slot)
@@ -480,6 +499,13 @@ impl super::HexApp {
             {
                 state.mounted_secondary = Some(id);
             }
+        }
+        if want_twin
+            && !state.mounted_twin
+            && let Some(slot_id) = state.secondary_slot
+            && let Some(slot) = center.get_mut::<CodeEditor>(slot_id)
+        {
+            state.mounted_twin = editor.swap_twin_widget(slot);
         }
     }
 
@@ -496,7 +522,6 @@ impl super::HexApp {
         };
         let body = self.documents_body_rect();
         let has_docs = !self.editor.is_empty();
-        let active_id = self.editor.active_tab().map(|t| t.id());
         // The extensions manager, a contributed view or the merge editor own the center.
         let overlay = self.extensions_overlay_active();
         // A picture, a rendered page or the layout designer fill the center in place of the editor.
@@ -505,14 +530,12 @@ impl super::HexApp {
             || self.notebooks_table_covers_editor();
         let diff_mounted = self.documents_state.mounted_diff.is_some();
         let diff_shown = diff_mounted && !overlay;
-        let split = self.documents_state.mounted_secondary.is_some()
+        let split = (self.documents_state.mounted_secondary.is_some()
+            || self.documents_state.mounted_twin)
             && !diff_mounted
             && !overlay
             && !covered;
-        let active_left = match self.editor.split_pair_in_order() {
-            Some((left, _)) => Some(left) == active_id,
-            None => true,
-        };
+        let active_left = self.editor.active_pane_is_left();
         let usable = (body.width - SPLIT_GAP).max(0.0);
         let left_w = if split && usable > MIN_PANE_W * 2.0 {
             (usable * self.editor.split_ratio())
@@ -610,6 +633,7 @@ impl super::HexApp {
         self.documents_poll_side_buttons(input);
         self.documents_apply_divider();
         self.documents_follow_split_focus();
+        self.documents_follow_twin();
         self.documents_poll_diff_actions();
         self.documents_poll_format_save();
         let caret = self.documents_live_caret();
@@ -664,12 +688,13 @@ impl super::HexApp {
     /// The side with the keyboard is the file Hex is about: once the pointer is released, a click
     /// into the other pane makes that tab the active one (panes keep their sides).
     fn documents_follow_split_focus(&mut self) {
-        let (Some(secondary_id), Some(slot)) = (
-            self.documents_state.mounted_secondary,
-            self.documents_state.secondary_slot,
-        ) else {
+        let secondary_id = self.documents_state.mounted_secondary;
+        let Some(slot) = self.documents_state.secondary_slot else {
             return;
         };
+        if secondary_id.is_none() && !self.documents_state.mounted_twin {
+            return;
+        }
         let Some(wb_id) = self.workbench_host else {
             return;
         };
@@ -684,8 +709,70 @@ impl super::HexApp {
         if !wants_focus {
             return;
         }
+        let Some(secondary_id) = secondary_id else {
+            self.documents_turn_twin();
+            return;
+        };
         if let Some((index, _)) = self.editor.tab_by_id(secondary_id) {
             self.select_tab(index);
+        }
+    }
+
+    /// Runs `work` on the editor of the active file and on its second view.
+    fn documents_with_twins(&mut self, work: impl FnOnce(&mut CodeEditor, &mut CodeEditor)) {
+        let (Some(real), Some(twin)) = (self.editor_slot, self.documents_state.secondary_slot)
+        else {
+            return;
+        };
+        let mut beside = (self.documents_state.stand_in.take())
+            .unwrap_or_else(|| CodeEditor::new(String::new()));
+        self.with_center_ui(|center| {
+            let Some(slot) = center.get_mut::<CodeEditor>(twin) else {
+                return;
+            };
+            std::mem::swap(slot, &mut beside);
+            if let Some(code) = center.get_mut::<CodeEditor>(real) {
+                work(code, &mut beside);
+            }
+            if let Some(slot) = center.get_mut::<CodeEditor>(twin) {
+                std::mem::swap(slot, &mut beside);
+            }
+        });
+        self.documents_state.stand_in = Some(beside);
+    }
+
+    /// The other pane of a file shown twice was clicked: the editor with the text goes there and
+    /// takes the caret, scroll and folds of that pane over, so there is one history whichever pane is
+    /// written in.
+    fn documents_turn_twin(&mut self) {
+        self.documents_follow_twin();
+        self.documents_with_twins(|real, twin| real.swap_view(twin));
+        self.editor.turn_twin();
+        self.documents_layout();
+        self.focus_editor_slot();
+        self.layout_dirty = true;
+    }
+
+    /// What is written or marked in one pane of a file shown twice shows in the other.
+    fn documents_follow_twin(&mut self) {
+        if !self.documents_state.mounted_twin {
+            return;
+        }
+        let (Some(real), Some(twin)) = (self.editor_slot, self.documents_state.secondary_slot)
+        else {
+            return;
+        };
+        let behind = self.with_center_ui(|center| {
+            match (
+                center.get::<CodeEditor>(twin),
+                center.get::<CodeEditor>(real),
+            ) {
+                (Some(twin), Some(real)) => twin.is_behind(real),
+                _ => false,
+            }
+        });
+        if behind == Some(true) {
+            self.documents_with_twins(|real, twin| twin.follow(real));
         }
     }
 
@@ -1158,24 +1245,14 @@ impl super::HexApp {
         self.mount_active_editor();
         self.layout_dirty = true;
         if split {
-            let names = self
-                .editor
-                .split_pair_in_order()
-                .and_then(|(l, r)| {
-                    let left = self.editor.tab_by_id(l)?.1.name().to_owned();
-                    let right = self.editor.tab_by_id(r)?.1.name().to_owned();
-                    Some((left, right))
-                })
-                .map(|(l, r)| format!("Split {l} | {r}"))
-                .unwrap_or_else(|| "Split editor".to_owned());
-            self.set_status(names, false);
+            self.set_status("The file is shown twice, side by side.", false);
             self.focus_editor_slot();
         } else if was_split {
             self.set_status("Editor joined back into one file.", false);
         } else if self.editor.active_tab().is_some_and(|t| !t.can_split()) {
             self.set_status("Only code files can be split side by side.", true);
         } else {
-            self.set_status("Open another code file to split the editor.", true);
+            self.set_status("Open a code file to split the editor.", true);
         }
     }
 
@@ -1189,6 +1266,9 @@ impl super::HexApp {
         self.layout_dirty = true;
         if opened {
             self.tabs_dirty = true;
+            if self.editor.is_twin() {
+                self.focus_editor_slot();
+            }
         } else {
             self.set_status("That tab cannot be opened to the side.", true);
         }

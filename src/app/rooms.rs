@@ -5,6 +5,8 @@
 //! A definition's room is a real editor. What is typed in it goes into the file's tab, which is
 //! opened behind the current one if need be, so saving and undoing work as they do anywhere.
 
+mod calls;
+
 use std::path::{Path, PathBuf};
 
 use horizon::ui::editor::CodeEditor;
@@ -32,6 +34,8 @@ const WRAP_GUESS: usize = 90;
 pub(super) struct RoomsState {
     /// The file a peek was asked from, until the server answers.
     peek_from: Option<PathBuf>,
+    /// The calls a language server was asked for.
+    asked: calls::CallsAsked,
     open: Option<OpenRoom>,
 }
 
@@ -43,6 +47,8 @@ struct OpenRoom {
     source: Option<Source>,
     /// Where the lines of the room are, for a list of references.
     places: Vec<Reference>,
+    /// The tree of calls the room shows.
+    calls: Option<calls::CallTree>,
 }
 
 /// One place a name is used. The columns are the server's until the line is read, then bytes.
@@ -55,11 +61,11 @@ pub(super) struct Reference {
 
 /// The lines of a list of references: the code without its indentation, each with where the name is in
 /// it, and what stands above the first line of every file.
-struct ReferenceLines {
-    text: String,
-    numbers: Vec<u32>,
-    names: Vec<(usize, usize, usize)>,
-    files: Vec<(usize, String)>,
+pub(super) struct ReferenceLines {
+    pub(super) text: String,
+    pub(super) numbers: Vec<u32>,
+    pub(super) names: Vec<(usize, usize, usize)>,
+    pub(super) files: Vec<(usize, String)>,
 }
 
 /// `read` gives the text of a file, `root` is what the paths are shown without. The columns of `places`
@@ -171,6 +177,8 @@ impl HexApp {
         [
             ("editor.peek_definition", "Peek Definition", "Alt+F12"),
             ("editor.peek_references", "Peek References", "Alt+Shift+F12"),
+            ("editor.callers", "Show Callers", "Alt+Shift+H"),
+            ("editor.called", "Show Called Functions", ""),
             ("editor.peek_change", "Peek Change at Caret", ""),
             ("editor.peek_problem", "Peek Problem at Caret", "Alt+F8"),
             ("editor.peek_test", "Peek Failed Test at Caret", ""),
@@ -189,6 +197,8 @@ impl HexApp {
     /// The room commands other than the definition's, which asks the language server first.
     pub(super) fn rooms_run_command(&mut self, id: &str) -> bool {
         match id {
+            "editor.callers" => self.rooms_ask_calls(true),
+            "editor.called" => self.rooms_ask_calls(false),
             "editor.peek_change" => self.rooms_peek_change(None),
             "editor.peek_problem" => self.rooms_peek_problem(),
             "editor.peek_test" => self.rooms_peek_test(),
@@ -263,6 +273,33 @@ impl HexApp {
         true
     }
 
+    /// Puts `places` in order and reads their lines.
+    pub(super) fn rooms_reference_lines(
+        &mut self,
+        places: &mut Vec<Reference>,
+        encoding: PositionEncodingKind,
+        from: &Path,
+    ) -> ReferenceLines {
+        // The file in front first, then by name.
+        places.sort_by(|a, b| {
+            let key =
+                |at: &Reference| (at.path != from, at.path.clone(), at.line, at.columns.start);
+            key(a).cmp(&key(b))
+        });
+        places.dedup();
+        let root = self.primary_root();
+        reference_lines(places, encoding, root.as_deref(), |path| {
+            self.rooms_text_of(path)
+        })
+    }
+
+    /// The text of a file as its tab has it, or else as it is saved.
+    fn rooms_text_of(&mut self, path: &Path) -> String {
+        self.rooms_on_path(path, |code| code.document().text())
+            .or_else(|| std::fs::read_to_string(path).ok())
+            .unwrap_or_default()
+    }
+
     /// Lists `places` in a room under the caret, each with its line in the colours of the code. The
     /// arrows and the mouse choose one, Enter or a click goes there and Escape closes the list.
     pub(super) fn rooms_list_references(
@@ -276,19 +313,7 @@ impl HexApp {
         let Some(caret) = self.with_mounted_editor(|code| code.caret_position()) else {
             return;
         };
-        // The file in front first, then by name.
-        places.sort_by(|a, b| {
-            let key =
-                |at: &Reference| (at.path != from, at.path.clone(), at.line, at.columns.start);
-            key(a).cmp(&key(b))
-        });
-        places.dedup();
-        let root = self.primary_root();
-        let lines = reference_lines(&mut places, encoding, root.as_deref(), |path| {
-            self.rooms_on_path(path, |code| code.document().text())
-                .or_else(|| std::fs::read_to_string(path).ok())
-                .unwrap_or_default()
-        });
+        let lines = self.rooms_reference_lines(&mut places, encoding, &from);
         let here = places
             .iter()
             .position(|at| {
@@ -303,7 +328,7 @@ impl HexApp {
         room.set_word_wrap(false);
         room.sticky_scroll = false;
         room.line_numbers = true;
-        room.set_diff_line_numbers(Some((vec![0; lines.numbers.len()], lines.numbers)));
+        room.set_diff_line_numbers(Some((Vec::new(), lines.numbers)));
         let color = self.theme.colors().accent.with_alpha(0.28);
         room.set_range_highlights(
             lines
@@ -465,7 +490,7 @@ impl HexApp {
     }
 
     /// A room's editor for words that are only read.
-    fn rooms_text(&mut self, text: &str) -> CodeEditor {
+    pub(super) fn rooms_text(&mut self, text: &str) -> CodeEditor {
         let mut room = CodeEditor::new(text);
         self.preferences_style_editor(&mut room);
         room.read_only = true;
@@ -508,6 +533,7 @@ impl HexApp {
             host,
             source,
             places: Vec::new(),
+            calls: None,
         });
         self.ui.request_redraw();
         true

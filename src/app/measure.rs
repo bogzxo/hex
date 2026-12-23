@@ -54,6 +54,12 @@ impl HexApp {
         self.with_mounted_editor(f)
     }
 
+    /// The file on screen.
+    #[doc(hidden)]
+    pub fn measure_path(&self) -> Option<PathBuf> {
+        self.editor.active_path().map(PathBuf::from)
+    }
+
     /// Puts a text in the search view, as typing it there does.
     #[doc(hidden)]
     pub fn measure_search(&mut self, text: &str) {

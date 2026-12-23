@@ -117,11 +117,11 @@ impl super::HexApp {
     /// Connects a newly opened document to its language server (respecting trust/opt-in gating)
     /// and syncs breakpoint gutter marks + execution line onto the mounted editor.
     pub(super) fn tools_on_document_opened(&mut self, path: &Path) {
-        let info = self.with_editor(|ed| {
-            let tab = ed.tabs().iter().find(|t| t.path() == Some(path))?;
-            Some((tab.document().lines().to_vec(), tab.language_id()))
-        });
-        if let Some((lines, lang)) = info {
+        self.with_editor(|_| ());
+        let tab = self.editor.tabs().iter().find(|t| t.path() == Some(path));
+        if let Some(tab) = tab {
+            let lines = || tab.document().lines().to_vec();
+            let lang = tab.language_id();
             let outcome = self
                 .tools
                 .on_document_opened(path, lines, Some(&lang), true);
@@ -182,7 +182,7 @@ impl super::HexApp {
             || self.tools.lsp.document_server_key(path).is_some()
     }
 
-    /// Schedules debounced LSP document sync (300ms) for an edited buffer.
+    /// Tells the language server of an edited buffer once typing rests.
     pub(super) fn tools_on_document_edited(&mut self, path: &Path, lines: Vec<String>) {
         // The counts of a running game and of the debugger stay with their lines.
         let extras = &mut self.tools_state.extras;
@@ -414,7 +414,8 @@ impl super::HexApp {
                     }
                 }
                 self.tools_state.output_panel_dirty = true;
-                self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
+                self.queue
+                    .push(AppAction::RevealBottomTab(BottomTab::Output));
                 true
             }
             "tools.show_panel" => {
@@ -605,7 +606,8 @@ impl super::HexApp {
                 );
                 self.tools_state.pending_task_plan = Some(plan);
                 self.tools_state.output_panel_dirty = true;
-                self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
+                self.queue
+                    .push(AppAction::RevealBottomTab(BottomTab::Output));
             }
             Ok(None) => {
                 self.tools_refresh_launch_summary();
@@ -631,7 +633,8 @@ impl super::HexApp {
                 } else {
                     self.set_status("No build task configured in tasks.hor", false);
                 }
-                self.queue.push(AppAction::ShowBottomTab(BottomTab::Output));
+                self.queue
+                    .push(AppAction::RevealBottomTab(BottomTab::Output));
             }
             Err(err) => {
                 self.tools.output.append_line(
@@ -963,7 +966,7 @@ impl super::HexApp {
         if self.documents_format_answered(&done) {
             return;
         }
-        if self.tools_handle_extra_response(&done) {
+        if self.rooms_take_calls(&done) || self.tools_handle_extra_response(&done) {
             return;
         }
         if self.intelligence_handle_response(&done) {
@@ -1094,7 +1097,15 @@ impl super::HexApp {
                     self.set_status("Document changed while renaming; rename again", true);
                 } else {
                     match self.tools_apply_workspace_edit(&edit) {
-                        Ok(files) => self.set_status(format!("Renamed in {files} file(s)"), false),
+                        Ok(files) => {
+                            let places: usize = edit.edits.values().map(Vec::len).sum();
+                            let count = |count: usize, what: &str| {
+                                let s = if count == 1 { "" } else { "s" };
+                                format!("{count} {what}{s}")
+                            };
+                            let (places, files) = (count(places, "place"), count(files, "file"));
+                            self.set_status(format!("Renamed {places} in {files}"), false);
+                        }
                         Err(refusal) => self.set_status(format!("Rename: {refusal}"), true),
                     }
                 }
@@ -1155,17 +1166,15 @@ impl super::HexApp {
             failed = false;
         }
         self.tools_absorb_extension_event(&event);
-        // The designer asks for these over and over in the background; an answer is not news, a failure is
-        let background = !failed
-            && matches!(
-                &event,
-                ExtensionEvent::Custom { method, .. }
-                    if matches!(
-                        method.as_str(),
-                        "hidl/layoutTree" | "hidl/preview" | "hidl/nodeAt" | "hidl/swatches" | "hidl/assetThumbnail"
-                    )
-            )
-            || matches!(&event, ExtensionEvent::LayoutTree { result: Ok(_), .. });
+        // Hex asks by itself, over and over. That there is an answer is not news, a failure is, and
+        // without the colours of a server there are still those of the language.
+        let background = match &event {
+            ExtensionEvent::Custom { method, value, .. } => {
+                value.is_ok() || method == "textDocument/semanticTokens/full"
+            }
+            ExtensionEvent::LayoutTree { result, .. } => result.is_ok(),
+            _ => false,
+        };
         if !background {
             self.set_status(event.summary(), failed);
         }
@@ -1281,7 +1290,7 @@ impl super::HexApp {
         }
     }
 
-    fn tools_notify_no_server(&mut self, path: &Path, action: &str) {
+    pub(super) fn tools_notify_no_server(&mut self, path: &Path, action: &str) {
         let msg = match self.tools.select_server_for_document(path, None) {
             ServerSelection::NoServer => {
                 let hor = path

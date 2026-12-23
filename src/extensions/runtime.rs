@@ -350,7 +350,7 @@ impl HostValue for HexHostValue {
                         eff.left_side_shown = shown;
                         if shown {
                             eff.actions
-                                .push(AppAction::ShowSidebarView(SidebarView::Explorer));
+                                .push(AppAction::RevealSidebarView(SidebarView::Explorer));
                         } else {
                             eff.actions.push(AppAction::ToggleSidebar);
                         }
@@ -933,6 +933,11 @@ impl ActiveExtension {
 
     pub fn call_on_start(&mut self, id: &str) -> Result<(), ExtensionError> {
         self.raise_optional(id, "on_start", Vec::new())
+    }
+
+    /// Whether [`Self::raise_optional`] finds a function for `event`.
+    pub fn listens_to(&self, event: &str) -> bool {
+        matches!(self.runtime.get(event), Some(Value::Function(_)))
     }
 
     pub fn raise_optional(

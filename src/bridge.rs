@@ -100,9 +100,16 @@ pub enum AppAction {
 
     // Chrome & navigation
     ToggleSidebar,
+    /// A person goes there: the view has the keyboard afterwards. Asked again from inside it, the
+    /// side bar closes.
     ShowSidebarView(SidebarView),
+    /// The view is brought up because something happened. The keyboard stays where it is.
+    RevealSidebarView(SidebarView),
     ToggleBottomPanel,
+    /// A person goes there: the tab has the keyboard afterwards.
     ShowBottomTab(BottomTab),
+    /// The tab is brought up because something happened. The keyboard stays where it is.
+    RevealBottomTab(BottomTab),
     ToggleOrFocusTerminal,
     ToggleCommandPalette,
     OpenQuickOpen,
