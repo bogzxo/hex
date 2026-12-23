@@ -66,6 +66,21 @@ pub(super) fn fields(component: &str) -> Fields {
     fields
 }
 
+/// The fields in which `component` is not as the engine makes it, as a file has them.
+pub(super) fn changed<C: horizon::scene::Component>(kind: &str, component: C) -> Vec<(String, String)> {
+    let Some(known) = fields(kind) else { return Vec::new() };
+    let mut world = World::new();
+    let id = world.spawn("");
+    world.add(id, component);
+    let values = REGISTRY.with(|registry| registry.read_component(&world, id, kind)).unwrap_or_default();
+    let text = known.iter().filter_map(|field| {
+        let (_, value) = values.iter().find(|(name, _)| *name == field.name)?;
+        let value = written(value, field.kind);
+        (value != field.value).then(|| (field.name.clone(), value))
+    });
+    text.collect()
+}
+
 pub(super) fn field<R>(component: &str, name: &str, read: impl FnOnce(&Field) -> R) -> Option<R> {
     fields(component)?.iter().find(|field| field.name == name).map(read)
 }
@@ -115,7 +130,7 @@ fn written(value: &Value, kind: PropertyKind) -> String {
                 let byte = |c: &f32| (c * 255.0).round() as u8;
                 let mut hex = String::from("0x");
                 let alpha = (*a < 1.0).then_some(a);
-                rgb.iter().chain(alpha).for_each(|c| hex.push_str(&format!("{:02X}", byte(c))));
+                rgb.iter().chain(alpha).for_each(|c| hex.push_str(&format!("{:02x}", byte(c))));
                 hex
             }
             (_, [x, y, z]) => triple(glam::Vec3::new(*x, *y, *z)),
@@ -131,6 +146,17 @@ fn written(value: &Value, kind: PropertyKind) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_what_is_different_is_written() {
+        let copper = horizon::components3d::Material3D {
+            base_color: glam::Vec4::new(1.0, 0.5, 0.0, 1.0),
+            metallic: 1.0,
+            ..Default::default()
+        };
+        let text = changed("Material3D", copper);
+        assert_eq!(text, [("base_color", "0xff8000"), ("metallic", "1")].map(|(a, b)| (a.to_owned(), b.to_owned())));
+    }
 
     #[test]
     fn a_block_has_the_engines_fields_and_defaults() {

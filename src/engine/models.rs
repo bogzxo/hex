@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use horizon::assets3d::{AssetPath, CookService, CookState, CookTicket, MeshSource};
+use horizon::components3d::Material3D;
 use horizon::render3d::nanite::CookOptions;
 use horizon_graphics::Image;
 
@@ -83,6 +84,40 @@ impl Models {
         for model in before.into_values() {
             library.release(model.ticket);
         }
+    }
+
+    /// The material that the first slot of a model came with, as an entity has it, and whether it has maps of its own,
+    /// which no field can name. `None` until the model is cooked, and for one without.
+    pub fn material(&self, asset: &str) -> Option<(Material3D, bool)> {
+        let library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
+        let CookState::Ready(cooked) = library.state(self.models.get(asset)?.ticket)? else { return None };
+        let from = cooked.materials.first()?.as_ref()?;
+        // A model has its colours in linear light and a scene as one mixes them on a screen.
+        let shown = |light: f32| {
+            let light = light.clamp(0.0, 1.0);
+            if light <= 0.003_130_8 { light * 12.92 } else { 1.055 * light.powf(1.0 / 2.4) - 0.055 }
+        };
+        let [r, g, b, a] = from.base_color.to_array();
+        let material = Material3D {
+            base_color: [shown(r), shown(g), shown(b), a].into(),
+            metallic: from.metallic,
+            roughness: from.roughness,
+            emissive: from.emissive.to_array().map(shown).into(),
+            emissive_strength: from.emissive_strength,
+            normal_strength: from.normal_strength,
+            occlusion: from.occlusion,
+            clearcoat: from.clearcoat,
+            clearcoat_roughness: from.clearcoat_roughness,
+            opacity: from.opacity,
+            ior: from.ior,
+            alpha_cutout: from.alpha_cutout,
+            two_sided: from.two_sided,
+            unlit: from.unlit,
+            uv_scale: from.uv_scale,
+            ..Material3D::default()
+        };
+        let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
+        Some((material, maps.iter().any(Option::is_some)))
     }
 
     /// Some file of the project is another one now. What came from it is cooked again.

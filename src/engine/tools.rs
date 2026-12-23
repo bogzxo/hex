@@ -9,14 +9,14 @@ use horizon_ui::EventCtx;
 
 use super::assets_dock::Category;
 use super::color_popover::Popover;
-use super::document::{quoted, unquote};
+use super::document::quoted;
 use super::inspector::{self, Kind, Property};
 use super::scene_tree::SceneTree;
 use super::{Drag, EngineWorkspaceView, Hit};
 
 impl EngineWorkspaceView {
     /// Where the box of `property` was last painted.
-    fn property_area(&self, property: &Property, bounds: Rect) -> Rect {
+    pub(super) fn property_area(&self, property: &Property, bounds: Rect) -> Rect {
         self.hits
             .borrow()
             .iter()
@@ -205,15 +205,7 @@ impl EngineWorkspaceView {
     pub(super) fn save_clip(&mut self) -> Option<(PathBuf, String)> {
         match self.dock.anim.save_sheet() {
             Ok((path, clip)) => {
-                // Listing the files again moves their places, so the selection is found anew.
-                let selected = self
-                    .dock
-                    .selected
-                    .and_then(|index| self.dock.files.get(index))
-                    .cloned();
                 self.refresh_files();
-                self.dock.selected = selected
-                    .and_then(|file| self.dock.files.iter().position(|other| *other == file));
                 self.push_console(format!("Saved {}", path.display()), false);
                 Some((path, clip))
             }
@@ -285,10 +277,7 @@ impl EngineWorkspaceView {
                 if let Some(popover) = self.popover.take() {
                     let value = popover.value();
                     ctx.copy_text(value.clone());
-                    self.begin_edit(
-                        super::Edit::Field(popover.id, popover.property),
-                        unquote(&value),
-                    );
+                    self.edit_field(popover.id, popover.property, &value, None);
                 }
             }
             _ => {}

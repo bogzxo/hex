@@ -342,6 +342,10 @@ impl super::super::HexApp {
         if self.tools.debug.is_game() {
             self.tools.debug.stop();
             self.engine_stop(false);
+            self.save_all();
+            self.engine_enter();
+            self.engine_run_again();
+            return;
         }
         if !self.tools.debug.is_debugging() {
             self.tools_start_debugging();

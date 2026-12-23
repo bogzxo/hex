@@ -750,13 +750,16 @@ impl Document {
             (false, false) => ("New Scene", "scene.hor", "scene 2d\n"),
             (false, true) => ("New Scene", "scene.hor", NEW_3D),
         };
+        // Where a project keeps its scenes and prefabs, if it has a place for them.
+        let folder = root.join(if prefab { "prefabs" } else { "scenes" });
+        let folder = if folder.is_dir() { folder } else { root.to_path_buf() };
         for index in 1..=1000 {
             let name = if index == 1 {
                 format!("{stem}.{suffix}")
             } else {
                 format!("{stem} {index}.{suffix}")
             };
-            let path = root.join(name);
+            let path = folder.join(name);
             match OpenOptions::new().create_new(true).write(true).open(&path) {
                 Ok(mut file) => {
                     if let Err(error) = file.write_all(source.as_bytes()) {
@@ -1633,7 +1636,7 @@ pub(super) fn script_components(source: &str) -> Vec<(String, Vec<SchemaField>)>
                 "bool" => "false",
                 "vec2" => "(0, 0)",
                 "rect" | "Rect" => "(0, 0, 32, 32)",
-                "color" | "Color" => "0xFFFFFF",
+                "color" | "Color" => "0xffffff",
                 "int" | "float" | "number" | "frames" => "0",
                 _ => "\"\"",
             };

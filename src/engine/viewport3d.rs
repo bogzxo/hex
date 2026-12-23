@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use glam::{Quat, Vec2, Vec3};
 use horizon::assets3d::CookService;
-use horizon::components3d::PrototypeBlock3D;
+use horizon::components3d::{BlockCsg3D, BlockKind3D, PrototypeBlock3D};
 use horizon::core::threading::WorkScheduler;
 use horizon::Frame;
 use horizon::render3d::{DebugView, GpuLayer, PickAnswer, PickTicket, Settings3D, Stats3D};
@@ -623,6 +623,42 @@ impl Viewport3D {
         (place * 2.0).round() * 0.5
     }
 
+    /// How far a new block that would go to `low` and `high` has to be moved so that it stands beside the blocks that
+    /// are there, not in them. A floor below it and a hall that has room for it are no reason to move.
+    fn beside(&self, low: Vec3, high: Vec3) -> Vec3 {
+        const GAP: f32 = 0.5;
+        const FLOOR: f32 = 0.25;
+        let there: Vec<(Vec3, Vec3)> = (self.scene.world.query::<PrototypeBlock3D>())
+            .filter(|(_, block)| block.csg == BlockCsg3D::None)
+            .filter_map(|(id, block)| {
+                let place = self.scene.world.world_matrix(id)?;
+                let half = Vec3::from(block.spec().size) * 0.5;
+                let middle = place.transform_point3(blockout::middle_of(block.shape) * half);
+                let turned = place.matrix3;
+                let reach = turned.x_axis.abs() * half.x + turned.y_axis.abs() * half.y + turned.z_axis.abs() * half.z;
+                let (from, to) = (middle - reach, middle + reach);
+                let hall = matches!(block.shape, BlockKind3D::HollowRoom | BlockKind3D::Corridor);
+                let holds = from.x < low.x && from.z < low.z && to.x > high.x && to.z > high.z;
+                (!(hall && holds) && to.y > low.y + FLOOR).then_some((from, to))
+            })
+            .collect();
+        // Along the axis that goes to the right in the picture, so that the row can be seen.
+        let right = self.eye.ahead().cross(Vec3::Y);
+        let way = if right.x.abs() >= right.z.abs() { Vec3::X * right.x.signum() } else { Vec3::Z * right.z.signum() };
+        let mut moved = Vec3::ZERO;
+        // Each step leaves one block behind, so it ends.
+        for _ in 0..=there.len() {
+            let (low, high) = (low + moved, high + moved);
+            let meets = |(from, to): &&(Vec3, Vec3)| (low + 1e-3).cmplt(*to).all() && (high - 1e-3).cmpgt(*from).all();
+            let in_the_way = there.iter().find(meets);
+            let Some((from, to)) = in_the_way else { break };
+            let on = (*to - low).max(Vec3::ZERO) * way.max(Vec3::ZERO) + (high - *from) * (-way).max(Vec3::ZERO);
+            // Half a metre is as fine as one wants to see in the text.
+            moved += way * (((on.x + on.z + GAP) * 2.0).ceil() * 0.5);
+        }
+        moved
+    }
+
     /// What an orbit turns about: the selection, or what is ahead.
     fn pivot(&self, index: Option<usize>) -> Vec3 {
         let id = index.and_then(|index| self.scene.id_of(index));
@@ -780,6 +816,10 @@ impl EngineWorkspaceView {
         if let Some((at, turn)) = view.carried.as_ref().and_then(|carried| carried.spot) {
             let eye = &view.eye;
             ctx.canvas.clipped(area, |canvas| gizmos3d::paint_spot(canvas, ctx.theme, eye, area, at, turn));
+        }
+        // A cut is only the hole it makes, so the renderer has nothing to put an outline around.
+        for cut in self.chosen_cuts(view) {
+            ctx.canvas.clipped(area, |canvas| gizmos3d::paint_box(canvas, ctx.theme, &view.eye, area, cut));
         }
         if let (Some(document), Some(index)) = (&self.document, self.selected())
             && !document.entities[index].locked(&document.source)
@@ -1029,6 +1069,37 @@ impl EngineWorkspaceView {
         }
     }
 
+    /// Prefabs or the names of the project's layers are others now, and the scenes are read again with them.
+    pub(super) fn scene_files_changed_3d(&mut self, prefabs: &[PathBuf], layers: bool) {
+        if prefabs.is_empty() && !layers {
+            return;
+        }
+        if let Some(view) = self.view3d.get_mut() {
+            for scene in view.kept.values_mut().map(|kept| &mut kept.scene).chain([&mut view.scene]) {
+                scene.files_changed(prefabs, layers);
+            }
+        }
+    }
+
+    /// The boxes of the chosen entities that are cut out of a block.
+    fn chosen_cuts(&self, view: &Viewport3D) -> Vec<(glam::Affine3A, Vec3)> {
+        let Some(document) = &self.document else { return Vec::new() };
+        let cut = |index: &usize| {
+            let Some(block) = document.entities.get(*index).and_then(|node| node.component(BLOCK)) else { return false };
+            document::field_value(&block.fields, &document.source, &["csg"]).is_some_and(|csg| csg.trim() == "subtract")
+        };
+        self.chosen().into_iter().filter(cut).filter_map(|index| view.stand(document, index).block).collect()
+    }
+
+    /// What the model of an entity is made of, as the fields of a component, and whether it has pictures of its own.
+    pub(super) fn material_of(&self, id: usize) -> Option<(Vec<(String, String)>, bool)> {
+        let document = self.document.as_ref()?;
+        let mesh = document.entities.get(id)?.component("NaniteMesh3D")?;
+        let asset = document::unquote(document::field_value(&mesh.fields, &document.source, &["asset"])?);
+        let (material, maps) = self.view3d.borrow().as_ref()?.models.material(&asset)?;
+        Some((super::schema3d::changed("Material3D", material), maps))
+    }
+
     /// Whether the sliders of the detail are open.
     pub(super) fn shows_detail_3d(&self) -> bool {
         self.view3d.borrow().as_ref().is_some_and(|view| view.sliders)
@@ -1070,7 +1141,14 @@ impl EngineWorkspaceView {
             let middle = blockout::middle(shape);
             let on_the_ground = place + Vec3::new(0.0, 1.0 - middle.y, -middle.z) * Vec3::from(*size) * 0.5;
             let fields = format!("shape: {shape}\nsize: ({x}, {y}, {z})\n{more}");
-            document.create_3d(None, name, Some((BLOCK, &fields)), on_the_ground, None)
+            if more.contains("csg: subtract") {
+                return self.create_cut(name, &fields, Vec3::from(*size), on_the_ground);
+            }
+            let half = Vec3::from(*size) * 0.5;
+            let centre = on_the_ground + middle * half;
+            let beside = |view: &Box<Viewport3D>| view.beside(centre - half, centre + half);
+            let at = on_the_ground + self.view3d.get_mut().as_ref().map_or(Vec3::ZERO, beside);
+            document.create_3d(None, name, Some((BLOCK, &fields)), at, None)
         } else {
             let Some(seed) = blockout::SEEDS.iter().find(|seed| seed.name == name) else { return false };
             document.create_group(name, place, seed.children())
@@ -1079,6 +1157,50 @@ impl EngineWorkspaceView {
             .then(|| document.entities.iter().rposition(|node| node.parent.is_none()))
             .flatten();
         self.result(result);
+        if added.is_some() {
+            self.select(added);
+        }
+        true
+    }
+
+    /// A cut works on the block that is its parent, so it goes into the chosen one, through its wall and down to its
+    /// floor like a door.
+    fn create_cut(&mut self, name: &str, fields: &str, size: Vec3, alone: Vec3) -> bool {
+        let Some(document) = &mut self.document else { return false };
+        let value = |index: usize, key: &str| {
+            let block = document.entities[index].component(BLOCK)?;
+            document::field_value(&block.fields, &document.source, &[key]).map(str::trim)
+        };
+        let whole = |index: &usize| {
+            document.entities[*index].component(BLOCK).is_some() && !matches!(value(*index, "csg"), Some("subtract"))
+        };
+        // What stands in the chosen block, another cut above all, is there to be cut around.
+        let mut block = self.selected.filter(|index| *index < document.entities.len());
+        while let Some(index) = block.filter(|index| !whole(index)) {
+            block = document.entities[index].parent;
+        }
+        let (at, hint) = match block {
+            Some(index) => {
+                let shape = value(index, "shape").unwrap_or("box");
+                let half = value(index, "size").and_then(document::vector3).unwrap_or(Vec3::ONE) * 0.5;
+                let wall = match shape {
+                    "hollow_room" => Vec3::Z * half.z,
+                    "corridor" => Vec3::X * half.x,
+                    _ => Vec3::ZERO,
+                };
+                let floor = Vec3::Y * (size.y * 0.5 - half.y);
+                (blockout::middle(shape) * half + wall + floor, false)
+            }
+            None => (alone, true),
+        };
+        let name = document.free_name(block, name);
+        let result = document.create_3d(block, &name, Some((BLOCK, fields)), at, None);
+        let added = document.entities.iter().rposition(|node| node.parent == block && node.name == name);
+        self.result(result);
+        if hint {
+            let text = "A cut takes its shape out of the block that is its parent. Drag it onto one in the scene tree.";
+            self.push_console(text.into(), false);
+        }
         if added.is_some() {
             self.select(added);
         }
@@ -1118,7 +1240,9 @@ impl EngineWorkspaceView {
                 }
             }
         }
-        self.files_to_open.push((made.script, None));
+        // The scene stays in front, since it is what has changed and is to be saved.
+        let script = self.reference(&made.script);
+        self.push_console(format!("The player's script is {script}. A double click on it in Assets opens it."), false);
         let area = self.view_area.get();
         match at {
             None if self.view3d.get_mut().is_some() => self.drop_3d(made.prefab, area.center(), area, Modifiers::default()),
@@ -1421,6 +1545,9 @@ impl EngineWorkspaceView {
                     self.release_3d(false);
                     ctx.release();
                     true
+                } else if *key == Key::Escape && *down && !open && view.sliders {
+                    view.sliders = false;
+                    true
                 } else if *down
                     && !open
                     && !event.modifiers.primary()
@@ -1469,7 +1596,6 @@ pub(super) type Held = RefCell<Option<Box<Viewport3D>>>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horizon::components3d::BlockKind3D;
     use horizon_graphics::Font;
     use horizon_ui::Widget;
 
@@ -1708,7 +1834,97 @@ mod tests {
         let mut world = DocumentWorld3D::new(Path::new("."));
         world.read(document);
         assert!(world.problems.is_empty(), "{:?}", world.problems);
-        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 19);
+        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 18);
+    }
+
+    #[test]
+    fn a_new_player_leaves_the_scene_in_front() {
+        let root = std::env::temp_dir().join(format!("hex-player-in-scene-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let project = "project {\n  name: \"Mine\",\n  namespace: Mine.Game,\n  layers: [world],\n}\n";
+        std::fs::write(root.join("project.hor"), project).unwrap();
+        let mut view = view();
+        view.project = Some(root.clone());
+        view.document = Some(Document::parse(root.join("Test.scene.hor"), "scene 3d\n".into()).unwrap());
+        view.add_character();
+        assert!(view.files_to_open.is_empty(), "Ctrl+S would mean the script and the scene would stay unsaved");
+        let said = view.dock.console.iter().any(|line| line.text.contains("script is scripts/PlayerController.hor."));
+        assert!(said && root.join("scripts/PlayerController.hor").is_file());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_new_block_stands_beside_the_one_before() {
+        // The floor is thick enough to reach into them all, and moves none of them.
+        let source = "scene 3d\nentity Floor {\n  PrototypeBlock3D block {\n    size: (80, 0.2, 80)\n  }\n}\n";
+        let mut view = view();
+        view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
+        view.view3d.get_mut().as_mut().unwrap().scene.read(view.document.as_ref().unwrap());
+        let mut places = Vec::new();
+        for name in ["Block: Box", "Block: Box", "Block: Pillar", "Block: Stairs"] {
+            assert!(view.create_blocks(name), "{name}");
+            let document = view.document.as_ref().unwrap();
+            view.view3d.get_mut().as_mut().unwrap().scene.read(document);
+            places.push(document.world3(view.selected.unwrap()).translation);
+        }
+        let view3d = view.view3d.get_mut().as_ref().unwrap();
+        let free = view3d.free_place();
+        assert_eq!((places[0].x, places[0].z), (free.x, free.z), "{places:?}");
+        let boxes: Vec<(Vec3, Vec3)> = (view3d.scene.world.query::<PrototypeBlock3D>())
+            .filter(|(_, block)| block.size.x < 80.0)
+            .map(|(id, block)| {
+                let place = view3d.scene.world.world_matrix(id).unwrap();
+                let points = block.spec().mesh().positions.into_iter().map(|point| place.transform_point3(point));
+                join(points.map(|point| (point, point))).unwrap()
+            })
+            .collect();
+        assert_eq!(boxes.len(), 4);
+        for (index, one) in boxes.iter().enumerate() {
+            for other in &boxes[..index] {
+                let meets = (one.0 + 1e-3).cmplt(other.1).all() && (one.1 - 1e-3).cmpgt(other.0).all();
+                assert!(!meets, "{one:?} {other:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_goes_into_the_chosen_block() {
+        let mut view = view();
+        view.document = Some(Document::parse("Test.scene.hor".into(), "scene 3d\n".into()).unwrap());
+        assert!(view.create_blocks("Block: Room"));
+        let room = view.selected;
+        assert!(view.create_blocks("Block: Cut"));
+        // With the first cut chosen the second one goes into the room as well.
+        assert!(view.create_blocks("Block: Cut"));
+        let document = view.document.as_ref().unwrap();
+        let cuts: Vec<_> = document.entities.iter().filter(|node| node.name.starts_with("Cut")).collect();
+        assert_eq!(cuts.iter().map(|cut| (&*cut.name, cut.parent)).collect::<Vec<_>>(), [("Cut", room), ("Cut2", room)]);
+        assert_eq!(view.selected.map(|index| &*document.entities[index].name), Some("Cut2"));
+
+        // It really takes something away, in the wall and not in the air of the room.
+        let mut scene = DocumentWorld3D::new(Path::new("."));
+        scene.read(document);
+        assert!(scene.problems.is_empty(), "{:?}", scene.problems);
+        let place = scene.world.get::<PrototypeBlock3D>(scene.id_of(room.unwrap()).unwrap()).unwrap().spec().size;
+        let cut = document.world3(document.entities.iter().position(|node| node.name == "Cut").unwrap()).translation;
+        let home = document.world3(room.unwrap()).translation;
+        assert_eq!((cut - home).z, place[2] * 0.5);
+
+        // It is chosen and can be seen, which the room isn't by these lines.
+        let view3d = view.view3d.borrow();
+        let boxes = view.chosen_cuts(view3d.as_ref().unwrap());
+        assert_eq!(boxes.iter().map(|cut| cut.1 * 2.0).collect::<Vec<_>>(), [Vec3::new(1.2, 2.2, 1.0)]);
+        assert_eq!(gizmos3d::edges(&Eye::towards(Vec3::ONE * 30.0, Vec3::ZERO), Vec2::new(1280.0, 720.0), boxes[0]).len(), 12);
+        drop(view3d);
+        view.select(room);
+        assert!(view.chosen_cuts(view.view3d.borrow().as_ref().unwrap()).is_empty());
+
+        // Without a block to cut it stands alone and says what is missing.
+        view.document = Some(Document::parse("Test.scene.hor".into(), "scene 3d\n".into()).unwrap());
+        view.selected = None;
+        assert!(view.create_blocks("Block: Cut"));
+        assert_eq!(view.document.as_ref().unwrap().entities[0].parent, None);
+        assert!(view.dock.console.back().is_some_and(|line| line.text.contains("Drag it onto one")));
     }
 
     #[test]
@@ -1854,6 +2070,16 @@ mod tests {
         let at = held.eye.at;
         assert!(!held.step(1.0 / 60.0));
         assert_eq!(held.eye.at, at);
+    }
+
+    #[test]
+    fn escape_closes_the_sliders() {
+        let mut view = view();
+        view.press_3d(Chip::Detail);
+        assert!(view.shows_detail_3d());
+        let middle = view.layout(BOUNDS).view.center();
+        send(&mut view, InputEvent::key(Key::Escape, true), middle);
+        assert!(!view.shows_detail_3d());
     }
 
     #[test]

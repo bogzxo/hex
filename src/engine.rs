@@ -14,6 +14,7 @@ mod model_picture;
 mod prefab_picture;
 mod models;
 mod inspector;
+mod listing;
 pub(crate) mod morph;
 mod pipeline;
 mod play;
@@ -51,6 +52,7 @@ use color_popover::{Part, Popover};
 use document::{COMPONENTS, Document, Transform, quoted, unquote, vector};
 use gizmos::{Handle, Pull, Tool};
 use inspector::{Inspector, Kind, Property};
+use listing::{Lister, Listing};
 use play::PlayState;
 use scene_tree::{ROW, SceneTree};
 use thumbs::ThumbCache;
@@ -391,6 +393,27 @@ struct Editor {
     kind: Edit,
     text: String,
     all: bool,
+    /// Which number of a field with several is typed, and all of them as they were.
+    axis: Option<(usize, String)>,
+    /// Why the document didn't take the text.
+    fault: Option<String>,
+}
+
+impl Editor {
+    /// The value of the whole field. Who types all numbers of one at once can do so in any of them.
+    fn value(&self, count: usize) -> String {
+        let text = self.text.trim();
+        match &self.axis {
+            Some((axis, raw)) if !text.contains(['(', ',']) => {
+                let mut values: Vec<_> = inspector::parts(raw).filter(|part| !part.is_empty()).collect();
+                values.resize(count.max(axis + 1), "0");
+                values[*axis] = text;
+                format!("({})", values.join(", "))
+            }
+            Some(_) if !text.starts_with('(') => format!("({text})"),
+            _ => self.text.clone(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -485,6 +508,10 @@ pub(crate) struct EngineWorkspaceView {
     live: Option<Document>,
     /// When the files of the open documents were looked at last, and as what.
     files_seen: (Option<Instant>, HashMap<PathBuf, (Option<SystemTime>, u64)>),
+    /// The scene the project says the game starts with.
+    first_scene: Option<PathBuf>,
+    /// Notices what other programs do in the folder of the project.
+    lister: Lister,
     files_to_open: Vec<(PathBuf, Option<(usize, usize)>)>,
     scripts: Vec<(String, PathBuf, Vec<document::SchemaField>)>,
     behaviours: HashMap<String, (PathBuf, (usize, usize))>,
@@ -509,6 +536,10 @@ pub(crate) struct EngineWorkspaceView {
     shift: bool,
     /// The same of `Ctrl`, or `Cmd` on a Mac.
     primary: bool,
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
 impl EngineWorkspaceView {
@@ -541,6 +572,8 @@ impl EngineWorkspaceView {
             frame_ms: 0.0,
             play_document: None,
             files_seen: Default::default(),
+            first_scene: None,
+            lister: Lister::default(),
             play_keep: false,
             live: None,
             files_to_open: Vec::new(),
@@ -590,6 +623,7 @@ impl EngineWorkspaceView {
         self.refresh_files();
         let first = preferred
             .filter(|path| self.scenes.contains(path))
+            .or_else(|| self.first_scene.clone().filter(|path| self.scenes.contains(path)))
             .or_else(|| {
                 self.scenes
                     .iter()
@@ -603,23 +637,13 @@ impl EngineWorkspaceView {
     }
 
     fn refresh_files(&mut self) {
-        let files = self.root.as_deref().map_or_else(Vec::new, AssetsDock::scan);
-        self.dock.set_files(self.root.as_deref(), files);
+        let listing = self.root.as_deref().map(Listing::of).unwrap_or_default();
+        self.show_files(listing.paths());
+        self.lister.start(listing);
+        self.read_first_scene();
         self.thumbs.clear();
-        self.forget_pictures();
         self.models_changed();
-        self.scenes = self
-            .dock
-            .files
-            .iter()
-            .filter(|p| {
-                matches!(
-                    Category::path(p),
-                    Some(Category::Scenes | Category::Prefabs)
-                )
-            })
-            .cloned()
-            .collect();
+        self.scene_files_changed_3d(&[], true);
         self.scripts.clear();
         self.behaviours.clear();
         self.inspector.ranges.clear();
@@ -640,6 +664,98 @@ impl EngineWorkspaceView {
                 self.read_script(&path, &source);
             }
         }
+    }
+
+    /// Lists `files` among the assets. The chosen one stays chosen.
+    fn show_files(&mut self, files: Vec<PathBuf>) {
+        let selected = self.dock.selected.and_then(|index| self.dock.files.get(index)).cloned();
+        self.dock.selected = selected.and_then(|file| files.iter().position(|other| *other == file));
+        self.dock.set_files(self.root.as_deref(), files);
+        self.forget_pictures();
+        self.scenes = self
+            .dock
+            .files
+            .iter()
+            .filter(|p| {
+                matches!(
+                    Category::path(p),
+                    Some(Category::Scenes | Category::Prefabs)
+                )
+            })
+            .cloned()
+            .collect();
+    }
+
+    /// Takes over what other programs did in the project's folder: files that came, went or were written, and the
+    /// layers that the project names. Whether something is to be drawn again, and the scripts that were written.
+    pub(crate) fn follow_folder(&mut self) -> (bool, Vec<(PathBuf, String)>) {
+        // The list doesn't move under a drag.
+        if self.drag.is_some() {
+            return (false, Vec::new());
+        }
+        let Some(root) = self.root.clone() else { return (false, Vec::new()) };
+        let Some((now, changes)) = self.lister.poll(&root) else { return (false, Vec::new()) };
+        if changes.moved {
+            self.show_files(now.paths());
+        }
+        if changes.manifest {
+            self.read_first_scene();
+        }
+        let of = |kinds: &[Category]| {
+            let is = |path: &&PathBuf| Category::path(path).is_some_and(|kind| kinds.contains(&kind));
+            changes.written.iter().chain(&changes.gone).filter(is).cloned().collect::<Vec<_>>()
+        };
+        // The cooked models know their textures only by the files.
+        if !of(&[Category::Models, Category::Sprites]).is_empty() {
+            self.models_changed();
+        }
+        self.scene_files_changed_3d(&of(&[Category::Prefabs]), changes.manifest);
+        self.viewport.assets_changed();
+        let mut scripts = Vec::new();
+        let manifest = root.join("project.hor");
+        for path in of(&[Category::Scripts]).into_iter().filter(|path| *path != manifest) {
+            match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    self.script_saved(&path, &text);
+                    scripts.push((path, text));
+                }
+                // An empty one declares nothing.
+                Err(_) if changes.gone.contains(&path) => self.script_saved(&path, ""),
+                Err(_) => {}
+            }
+        }
+        (true, scripts)
+    }
+
+    fn read_first_scene(&mut self) {
+        self.first_scene = self.root.as_deref().and_then(|root| Some(root.join(publish::entry_scene(root)?)));
+    }
+
+    /// The scene that is open, as the game knows it: its path below the project's folder. `None` for a prefab.
+    pub(crate) fn open_scene(&self) -> Option<String> {
+        let path = self.document.as_ref().map(|document| &document.path)?;
+        let inside = path.strip_prefix(self.root.as_deref()?).ok()?;
+        (Category::path(path) == Some(Category::Scenes)).then(|| inside.to_string_lossy().replace('\\', "/"))
+    }
+
+    /// What the second Play button says: it plays the game from its first scene, and is there only while another
+    /// one is open.
+    fn play_first_label(&self) -> Option<String> {
+        const MOST: usize = 14;
+        let first = self.first_scene.as_deref()?;
+        let open = self.open_scene().map(|_| &self.document.as_ref().unwrap().path)?;
+        if self.running || open == first {
+            return None;
+        }
+        let name = first.file_name()?.to_str()?;
+        let name = name.strip_suffix(".scene.hor").unwrap_or(name);
+        let short: String = name.chars().take(MOST).collect();
+        Some(format!("Play {short}{}", if short.len() < name.len() { "\u{2026}" } else { "" }))
+    }
+
+    /// When [`Self::follow_folder`] wants to be asked again.
+    pub(crate) fn folder_delay(&self) -> Option<Duration> {
+        self.lister.delay()
     }
 
     /// Takes what the script at `path` declares: its behaviours and their fields.
@@ -667,7 +783,11 @@ impl EngineWorkspaceView {
         if Category::path(path) != Some(Category::Scripts) || source.len() > 512 * 1024 {
             return;
         }
-        let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+        // A file that is gone still has the folder it was in.
+        let real = |p: &Path| {
+            let there = |up: &Path| Some(up.canonicalize().ok()?.join(p.strip_prefix(up).ok()?));
+            p.ancestors().find_map(there).unwrap_or_else(|| p.to_path_buf())
+        };
         let written = real(path);
         if !self
             .root
@@ -724,11 +844,7 @@ impl EngineWorkspaceView {
 
     /// From here on edits of the open document go to the preview, when it runs `scene`.
     pub(crate) fn follow_scene(&mut self, scene: &std::path::Path) {
-        let same = |doc: &&Document| match (doc.path.canonicalize(), scene.canonicalize()) {
-            (Ok(open), Ok(scene)) => open == scene,
-            _ => doc.path == scene,
-        };
-        self.live = self.document.as_ref().filter(same).cloned();
+        self.live = self.document.as_ref().filter(|document| same_file(&document.path, scene)).cloned();
     }
 
     /// Takes over what other programs, agents and the text editor wrote into the files of the open documents. A
@@ -1264,6 +1380,8 @@ impl EngineWorkspaceView {
         } else {
             x = scene.right() + 7.0;
         }
+        let first = self.play_first_label();
+        let first = first.as_deref().unwrap_or_default();
         let play = [
             (
                 if self.running { "Stop" } else { "Play" },
@@ -1272,9 +1390,16 @@ impl EngineWorkspaceView {
                 } else {
                     "engine:run"
                 },
-                "Play / stop (F5)",
+                if self.running { "Stop the game (F5)" } else { "Play the scene that is open (F5)" },
                 "",
                 74.0,
+            ),
+            (
+                first,
+                "engine:run_game",
+                "Play the game from the scene it starts with",
+                "",
+                ctx.font.measure(first, 13.0).x + 24.0,
             ),
             (
                 if self.paused { "Resume" } else { "Pause" },
@@ -1313,7 +1438,7 @@ impl EngineWorkspaceView {
             ),
         ];
         for (name, action, hint, stopped, width) in play {
-            if action == "keep" && !self.running {
+            if (action == "keep" && !self.running) || name.is_empty() {
                 continue;
             }
             if x + width > bounds.right() - 100.0 {
@@ -1561,7 +1686,86 @@ impl EngineWorkspaceView {
         }
     }
 
+    /// Where the box to type in is: over what is typed. `None` where that isn't on show.
+    fn edit_spot(&self, editor: &Editor, hits: &[Region]) -> Option<Rect> {
+        let find = |hit: &Hit| hits.iter().rfind(|region| region.hit == *hit).map(|region| region.area);
+        match &editor.kind {
+            Edit::Name(id) => {
+                let row = find(&Hit::Entity(*id))?;
+                Some(Rect::new(row.x + 21.0, row.y + 1.0, (row.width - 63.0).max(40.0), row.height - 2.0))
+            }
+            Edit::Tree => find(&Hit::FilterTree),
+            Edit::Assets => find(&Hit::AssetSearch),
+            Edit::Component => None,
+            Edit::Field(_, property) => {
+                let field = find(&Hit::Property(property.clone()))?;
+                let Some((axis, count)) = editor.axis.as_ref().map(|part| part.0).zip(property.kind.axes()) else {
+                    return Some(field);
+                };
+                // Wider than the number was, for one with more digits.
+                let wide = (field.width / count as f32).max(84.0).min(field.width);
+                let x = field.x + axis as f32 * field.width / count as f32;
+                Some(Rect::new(x.min(field.right() - wide), field.y, wide, field.height))
+            }
+        }
+    }
+
+    fn paint_input(ctx: &mut Paint<'_>, editor: &Editor, input: Rect) {
+        // What was there doesn't shine through.
+        ctx.canvas.rounded_rect(input, 4.0, ctx.theme.floating());
+        ctx.canvas.rounded_rect(input, 4.0, if editor.all { ctx.theme.accent_tint() } else { ctx.theme.sunken() });
+        let edge = if editor.fault.is_some() { ctx.theme.danger } else { ctx.theme.accent };
+        ctx.canvas.stroke_rect(input, 4.0, 1.0, edge);
+        let shift = (ctx.font.measure(&editor.text, 13.0).x - input.width + 12.0).max(0.0);
+        let y = input.y + (input.height - 20.0) * 0.5;
+        ctx.canvas.clipped(input, |canvas| {
+            label(canvas, ctx.font, &editor.text, input.x + 5.0 - shift, y, ctx.theme.text)
+        });
+    }
+
     fn paint_popup(&self, ctx: &mut Paint<'_>, area: Rect, hits: &mut Vec<Region>) {
+        const TITLED: f32 = 64.0;
+        if let Some(editor) = &self.edit
+            && let Some(input) = self.edit_spot(editor, hits)
+        {
+            Self::paint_input(ctx, editor, input);
+            if let Some(fault) = &editor.fault {
+                let width = (ctx.font.measure(fault, 13.0).x + 16.0).min(area.width - 16.0);
+                let x = input.x.min(area.right() - 8.0 - width).max(area.x + 8.0);
+                let said = Rect::new(x, input.bottom() + 3.0, width, 25.0);
+                ctx.canvas.rounded_rect(said, 5.0, ctx.theme.floating());
+                ctx.canvas.stroke_rect(said, 5.0, 1.0, ctx.theme.danger);
+                ctx.canvas.clipped(said, |canvas| {
+                    label(canvas, ctx.font, fault, said.x + 8.0, said.y + 3.0, ctx.theme.text)
+                });
+            }
+            return;
+        }
+        let options = self.popup.as_ref().map(|popup| self.options(popup)).unwrap_or_default();
+        // A list opens at what was pressed.
+        let button = match &self.popup {
+            Some(Popup::Scenes) => Some(Hit::SceneMenu),
+            Some(Popup::Samples) => Some(Hit::SamplesMenu),
+            Some(Popup::Pipeline) => Some(Hit::PipelineMenu),
+            Some(Popup::Views) => Some(Hit::View3D(viewport3d::Chip::Views)),
+            Some(Popup::Create) => Some(Hit::AddEntity),
+            Some(Popup::Components) => Some(Hit::AddComponent),
+            Some(Popup::Options(property, _)) => Some(Hit::Property(property.clone())),
+            Some(Popup::Prefabs) | None => None,
+        };
+        let button = button.and_then(|hit| hits.iter().rfind(|region| region.hit == hit)).map(|region| region.area);
+        let anchor = button.unwrap_or(Rect::new(area.x + 8.0, area.y, 0.0, 36.0));
+        let head = if self.edit.is_some() { TITLED + 4.0 } else { 0.0 };
+        // Below it, or above it when there is more room.
+        let below = area.bottom() - 12.0 - anchor.bottom() - 4.0 - head;
+        let above = anchor.y - 4.0 - area.y - 12.0 - head;
+        let up = below < above && 8.0 + options.len() as f32 * 25.0 > below;
+        let max_rows = ((if up { above } else { below } - 8.0) / 25.0).floor().max(1.0) as usize;
+        let columns = options.len().div_ceil(max_rows).clamp(1, 3);
+        let width = ((area.width - 16.0) / columns as f32).min(288.0);
+        let height = head + if options.is_empty() { 0.0 } else { 8.0 + options.len().min(max_rows) as f32 * 25.0 };
+        let left = anchor.x.min(area.right() - 8.0 - width * columns as f32).max(area.x + 8.0);
+        let top = if up { anchor.y - 4.0 - height } else { anchor.bottom() + 4.0 };
         if let Some(editor) = &self.edit {
             let title = match &editor.kind {
                 Edit::Name(_) => "Entity name",
@@ -1570,109 +1774,16 @@ impl EngineWorkspaceView {
                 Edit::Component => "Find component",
                 Edit::Field(_, property) => &*property.key,
             };
-            let width = (area.width - 32.0).clamp(130.0, 345.0);
-            let rect = Rect::new(area.center().x - width * 0.5, area.y + 49.0, width, 64.0);
-            if let Edit::Name(id) = &editor.kind
-                && let Some(row) = hits
-                    .iter()
-                    .find_map(|region| (region.hit == Hit::Entity(*id)).then_some(region.area))
-            {
-                let input = Rect::new(
-                    row.x + 21.0,
-                    row.y + 1.0,
-                    (row.width - 63.0).max(40.0),
-                    row.height - 2.0,
-                );
-                ctx.canvas.rounded_rect(
-                    input,
-                    4.0,
-                    if editor.all {
-                        ctx.theme.accent_tint()
-                    } else {
-                        ctx.theme.sunken()
-                    },
-                );
-                ctx.canvas.stroke_rect(input, 4.0, 1.0, ctx.theme.accent);
-                let shift = (ctx.font.measure(&editor.text, 13.0).x - input.width + 12.0).max(0.0);
-                ctx.canvas.clipped(input, |canvas| {
-                    label(
-                        canvas,
-                        ctx.font,
-                        &editor.text,
-                        input.x + 5.0 - shift,
-                        input.y + 2.0,
-                        ctx.theme.text,
-                    )
-                });
-                return;
-            }
+            let rect = Rect::new(left, top, width, TITLED);
             ctx.canvas.rounded_rect(rect, 6.0, ctx.theme.floating());
-            ctx.canvas
-                .stroke_rect(rect, 6.0, 1.0, ctx.theme.hairline_strong());
-            label(
-                ctx.canvas,
-                ctx.font,
-                title,
-                rect.x + 10.0,
-                rect.y + 8.0,
-                ctx.theme.text,
-            );
-            let input = Rect::new(rect.x + 9.0, rect.y + 29.0, width - 18.0, 27.0);
-            ctx.canvas.rounded_rect(
-                input,
-                5.0,
-                if editor.all {
-                    ctx.theme.accent_tint()
-                } else {
-                    ctx.theme.sunken()
-                },
-            );
-            let shift = (ctx.font.measure(&editor.text, 13.0).x - input.width + 16.0).max(0.0);
-            ctx.canvas.clipped(input, |c| {
-                label(
-                    c,
-                    ctx.font,
-                    &editor.text,
-                    input.x + 7.0 - shift,
-                    input.y + 5.0,
-                    ctx.theme.text,
-                )
-            });
+            ctx.canvas.stroke_rect(rect, 6.0, 1.0, ctx.theme.hairline_strong());
+            label(ctx.canvas, ctx.font, title, rect.x + 10.0, rect.y + 8.0, ctx.theme.text);
+            Self::paint_input(ctx, editor, Rect::new(rect.x + 9.0, rect.y + 29.0, width - 18.0, 27.0));
         }
-        let Some(popup) = &self.popup else { return };
-        let options = self.options(popup);
         if options.is_empty() {
             return;
         }
-        let top = area.y + if self.edit.is_some() { 117.0 } else { 40.0 };
-        let max_rows = ((area.bottom() - top - 12.0) / 25.0).floor().max(1.0) as usize;
-        let columns = options.len().div_ceil(max_rows).min(3);
-        let width = ((area.width - 16.0) / columns as f32).min(288.0);
-        // A menu of the toolbar opens under its button.
-        let button = match popup {
-            Popup::Samples => Some(Hit::SamplesMenu),
-            Popup::Pipeline => Some(Hit::PipelineMenu),
-            Popup::Views => Some(Hit::View3D(viewport3d::Chip::Views)),
-            _ => None,
-        };
-        let button = hits
-            .iter()
-            .find(|region| button.as_ref() == Some(&region.hit));
-        // This one is not in the toolbar but over the picture.
-        let top = match (popup, button) {
-            (Popup::Views, Some(region)) => region.area.bottom() + 4.0,
-            _ => top,
-        };
-        let left = button
-            .map_or(area.x + 8.0, |region| region.area.x)
-            .min(area.right() - 8.0 - width * columns as f32)
-            .max(area.x + 8.0);
-        let rect = Rect::new(
-            left,
-            top,
-            width * columns as f32,
-            8.0 + options.len().min(max_rows) as f32 * 25.0,
-        );
+        let rect = Rect::new(left, top + head, width * columns as f32, height - head);
         ctx.canvas.rounded_rect(rect, 7.0, ctx.theme.floating());
         ctx.canvas
             .stroke_rect(rect, 7.0, 1.0, ctx.theme.hairline_strong());
@@ -1720,7 +1831,33 @@ impl EngineWorkspaceView {
             kind,
             text: current,
             all: true,
+            axis: None,
+            fault: None,
         });
+    }
+
+    /// Types a field of the inspector, or the one number of it that `axis` names.
+    fn edit_field(&mut self, id: usize, property: Property, value: &str, axis: Option<usize>) {
+        self.popup = None;
+        let part = axis.and_then(|axis| inspector::parts(value).nth(axis)).map(str::to_owned);
+        let axis = axis.filter(|_| property.kind.axes().is_some());
+        let text = part.filter(|_| axis.is_some()).unwrap_or_else(|| unquote(value));
+        self.begin_edit(Edit::Field(id, property), text);
+        if let Some(editor) = &mut self.edit {
+            editor.axis = axis.map(|axis| (axis, value.to_owned()));
+        }
+    }
+
+    /// Something else was pressed. What was typed counts, as after Enter.
+    fn leave_edit(&mut self) {
+        let Some(editor) = &self.edit else { return };
+        if !editor.all && matches!(editor.kind, Edit::Name(_) | Edit::Field(..)) {
+            self.edit_text(Some(Key::Enter), None);
+        }
+        // The reason of what wasn't taken stays in the console.
+        if self.edit.as_ref().is_some_and(|editor| editor.fault.is_some() || editor.all) {
+            self.edit = None;
+        }
     }
 
     fn edit_text(&mut self, key: Option<Key>, text: Option<&str>) -> bool {
@@ -1734,7 +1871,7 @@ impl EngineWorkspaceView {
                 return true;
             }
             (Some(Key::Enter | Key::KeypadEnter), _) => {
-                let Some(editor) = self.edit.take() else {
+                let Some(mut editor) = self.edit.take() else {
                     return false;
                 };
                 match editor.kind {
@@ -1745,7 +1882,21 @@ impl EngineWorkspaceView {
                             .map_or(Ok(()), |doc| doc.rename(id, &editor.text));
                         self.result(result);
                     }
-                    Edit::Field(id, property) => self.write_property(id, &property, &editor.text),
+                    Edit::Field(id, ref property) => {
+                        let value = editor.value(property.kind.axes().unwrap_or(1));
+                        let numbers = editor.axis.is_some() || matches!(property.kind, Kind::Number | Kind::Bounded);
+                        let wrong = numbers && inspector::parts(&value).any(|part| document::number(part).is_none());
+                        editor.fault = if wrong {
+                            Some(format!("{} is no number", editor.text.trim()))
+                        } else {
+                            self.write_property(id, property, &value)
+                        };
+                        // It stays open with what was typed, and says what is wrong with it.
+                        if editor.fault.is_some() {
+                            self.edit = Some(editor);
+                            return true;
+                        }
+                    }
                     Edit::Component => {
                         let filter = editor.text.to_lowercase();
                         let kind = self
@@ -1780,6 +1931,7 @@ impl EngineWorkspaceView {
             _ => return false,
         }
         editor.all = false;
+        editor.fault = None;
         match editor.kind {
             Edit::Tree => {
                 self.tree.filter.clone_from(&editor.text);
@@ -1794,7 +1946,8 @@ impl EngineWorkspaceView {
         true
     }
 
-    fn write_property(&mut self, id: usize, property: &Property, raw: &str) {
+    /// Writes a field. Returns why it can't be written.
+    fn write_property(&mut self, id: usize, property: &Property, raw: &str) -> Option<String> {
         if &*property.key == "preset"
             && self
                 .document
@@ -1802,11 +1955,9 @@ impl EngineWorkspaceView {
                 .is_some_and(|doc| pipeline::is_component(doc, id, property.component))
         {
             self.set_preset(&unquote(raw));
-            return;
+            return None;
         }
-        let Some(doc) = &mut self.document else {
-            return;
-        };
+        let doc = self.document.as_mut()?;
         let result = match (property.component, &*property.key) {
             (None, "name") => doc.rename(id, &unquote(raw)),
             (None, "at" | "rotation" | "scale" | "size" | "origin") => {
@@ -1827,14 +1978,28 @@ impl EngineWorkspaceView {
                 doc.write_field(id, property.component, &property.key, raw)
             }
         };
+        let fault = result.as_ref().err().cloned();
         self.result(result);
+        fault
     }
 
     fn add_component(&mut self, kind: &str) {
         let Some(id) = self.selected() else { return };
+        // A model doesn't turn white by it: its own material is what one goes on from.
+        let own = (kind == "Material3D").then(|| self.material_of(id)).flatten();
         let Some(doc) = &mut self.document else {
             return;
         };
+        if let Some((fields, maps)) = own {
+            let fields: Vec<_> = fields.iter().map(|(name, value)| (&**name, &**value)).collect();
+            let result = doc.add_component_with_fields(id, kind, &fields);
+            self.result(result);
+            if maps {
+                let text = "This Material3D replaces the pictures the model came with. Give it maps of its own.";
+                self.push_console(text.into(), false);
+            }
+            return;
+        }
         let schema = self
             .scripts
             .iter()
@@ -2167,7 +2332,11 @@ impl EngineWorkspaceView {
         }
         let arc = self.predicted_arc();
         let Some(doc) = &self.document else { return };
+        let plain_size = (property.component.is_none() && &*property.key == "size")
+            .then(|| self.viewport.plain_size(doc, id))
+            .flatten();
         let value = inspector::inherited(doc, id, &property, self.project.as_deref())
+            .or_else(|| plain_size.map(|size| format!("({}, {})", size.x, size.y)))
             .unwrap_or_else(|| inspector::value(doc, id, &property));
         // The slider of a bounded field follows the pointer itself.
         if property.kind == Kind::Bounded && property.range.is_some() && !double {
@@ -2268,17 +2437,7 @@ impl EngineWorkspaceView {
                 .collect(),
 
             Kind::Number | Kind::Pair | Kind::Triple | Kind::Rect | Kind::Bounded if !double => {
-                let axis = if let Some(n) = property.kind.axes() {
-                    let area = self
-                        .hits
-                        .borrow()
-                        .iter()
-                        .rfind(|region| region.hit == Hit::Property(property.clone()))
-                        .map_or(self.layout(bounds).inspect, |r| r.area);
-                    (((point.x - area.x) / area.width * n as f32).floor() as usize).min(n - 1)
-                } else {
-                    0
-                };
+                let axis = self.axis_at(&property, point, bounds).unwrap_or(0);
                 self.drag = Some(Drag::Scrub {
                     id,
                     property,
@@ -2295,8 +2454,16 @@ impl EngineWorkspaceView {
         if !options.is_empty() && !double {
             self.popup = Some(Popup::Options(property, options));
         } else {
-            self.begin_edit(Edit::Field(id, property), unquote(&value));
+            let axis = self.axis_at(&property, point, bounds);
+            self.edit_field(id, property, &value, axis);
         }
+    }
+
+    /// Which number of a field is at `point`. `None` for one with a single value.
+    fn axis_at(&self, property: &Property, point: Vec2, bounds: Rect) -> Option<usize> {
+        let count = property.kind.axes()?;
+        let area = self.property_area(property, bounds);
+        Some((((point.x - area.x) / area.width * count as f32).floor() as usize).min(count - 1))
     }
 
     /// The words a field of a 3D component takes.
@@ -2664,7 +2831,20 @@ impl EngineWorkspaceView {
         self.ghost = None;
         self.carry_3d(None, at, bounds, event.modifiers);
         self.play.arc_before = None;
-        match self.drag.take() {
+        let drag = self.drag.take();
+        // A number that was pressed and not pulled is typed.
+        let pressed = match &drag {
+            Some(Drag::Scrub { id, property, axis, raw, before, .. })
+                if !cancel && self.document.as_ref().is_some_and(|doc| doc.source == *before) =>
+            {
+                Some((*id, property.clone(), raw.clone(), *axis))
+            }
+            _ => None,
+        };
+        if let Some((id, property, raw, axis)) = pressed {
+            self.edit_field(id, property, &raw, Some(axis));
+        }
+        match drag {
             Some(
                 Drag::Gizmo { before, .. }
                 | Drag::Scrub { before, .. }
@@ -2815,6 +2995,8 @@ impl Widget for EngineWorkspaceView {
             self.paint_view_tools(ctx, layout.view, &mut hits);
             self.paint_timeline(ctx, layout.view, &mut hits);
         }
+        let plain_size = doc.zip(selected).and_then(|(doc, id)| self.viewport.plain_size(doc, id));
+        self.inspector.plain_size.set(plain_size);
         self.inspector.paint(
             ctx,
             layout.inspect,
@@ -3194,6 +3376,7 @@ impl Widget for EngineWorkspaceView {
                     return;
                 }
                 ctx.focus();
+                self.leave_edit();
                 if let Some(hit) = self.hit(p.position) {
                     self.activate(hit, p.position, area, ctx, event.time);
                     ctx.consume();
@@ -3222,11 +3405,18 @@ impl Widget for EngineWorkspaceView {
                         if let Some(handle) =
                             gizmos::pick(self.viewport.tool, origin, rect, p.position)
                         {
+                            let mut initial = doc.entities[id].transform(&doc.source);
+                            // A size is only written by who pulls at it, and then the one that is seen.
+                            if matches!(handle, Handle::Edge(_))
+                                && let Some(size) = self.viewport.plain_size(doc, id)
+                            {
+                                initial.size = size;
+                            }
                             self.drag = Some(Drag::Gizmo {
                                 id,
                                 handle,
                                 point: p.position,
-                                initial: doc.entities[id].transform(&doc.source),
+                                initial,
                                 before: doc.source.clone(),
                             });
                             ctx.capture();
@@ -3370,7 +3560,10 @@ impl Widget for EngineWorkspaceView {
 
 #[cfg(test)]
 mod script_saved_tests {
-    use super::EngineWorkspaceView;
+    use horizon_input::InputState;
+    use horizon_ui::{Ui, WidgetId};
+
+    use super::*;
 
     fn hop(jump: u32) -> String {
         format!("behaviour Hop(jump_velocity: f32 = {jump}) {{\n}}\n")
@@ -3403,6 +3596,187 @@ mod script_saved_tests {
         // Stop doesn't bring the old scene back.
         view.set_runtime(false, false);
         assert!(view.document.as_ref().unwrap().source.contains("Lamp"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The view in a window that nobody sees.
+    struct Shown {
+        ui: Ui,
+        id: WidgetId,
+        input: InputState,
+    }
+
+    impl Shown {
+        const BOUNDS: Rect = Rect::new(0.0, 0.0, 1600.0, 900.0);
+
+        fn new(source: &str) -> Self {
+            let mut view = EngineWorkspaceView::new();
+            view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
+            view.select(Some(0));
+            let mut ui = Ui::new();
+            let id = ui.add(view);
+            ui.style_mut(id).unwrap().size = Self::BOUNDS.size();
+            let mut shown = Self { ui, id, input: InputState::default() };
+            shown.frame();
+            shown
+        }
+
+        fn frame(&mut self) {
+            self.ui.update(&self.input, Self::BOUNDS, 0.6);
+            self.input.end_frame();
+            self.ui.draw(&mut Canvas::new(), 1.0);
+        }
+
+        fn send(&mut self, event: InputEvent) {
+            self.input.push(event);
+            self.frame();
+        }
+
+        fn click(&mut self, at: Vec2) {
+            for down in [true, false] {
+                self.send(InputEvent::mouse(MouseButton::Left, down, at));
+            }
+        }
+
+        fn type_in(&mut self, text: &str) {
+            self.send(InputEvent::Text(text.into()));
+        }
+
+        fn view(&self) -> &EngineWorkspaceView {
+            self.ui.get(self.id).unwrap()
+        }
+
+        fn area(&self, wanted: impl Fn(&Hit) -> bool) -> Rect {
+            self.view().hits.borrow().iter().rfind(|region| wanted(&region.hit)).expect("it is on show").area
+        }
+
+        fn field(&self, key: &str) -> Rect {
+            self.area(|hit| matches!(hit, Hit::Property(property) if &*property.key == key))
+        }
+
+        fn source(&self) -> String {
+            self.view().document.as_ref().unwrap().source.clone()
+        }
+    }
+
+    #[test]
+    fn a_number_is_typed_where_it_stands() {
+        let mut shown = Shown::new("scene 2d\nentity A {\n  at: (1, 2)\n  tag: hero\n}\n");
+        let position = shown.field("at");
+        let y = Vec2::new(position.x + position.width * 0.75, position.center().y);
+        shown.click(y);
+        let editor = shown.view().edit.as_ref().expect("one click is enough");
+        assert_eq!((editor.text.as_str(), editor.axis.as_ref().map(|axis| axis.0)), ("2", Some(1)));
+        let spot = shown.view().edit_spot(editor, &shown.view().hits.borrow()).unwrap();
+        assert!(position.contains(spot.center()) && spot.contains(y), "{spot:?} over {position:?}");
+
+        // What is no number stays in the box with the reason, and what was there stays in the scene.
+        shown.type_in("8x");
+        shown.send(InputEvent::key(Key::Enter, true));
+        assert_eq!(shown.view().edit.as_ref().unwrap().fault.as_deref(), Some("8x is no number"));
+        assert!(shown.source().contains("at: (1, 2)"));
+        shown.send(InputEvent::key(Key::Backspace, true));
+        shown.send(InputEvent::key(Key::Enter, true));
+        assert!(shown.view().edit.is_none());
+        assert!(shown.source().contains("at: (1, 8)"), "{}", shown.source());
+
+        // All of them at once, taken by a click somewhere else.
+        shown.click(y);
+        shown.type_in("5, 6");
+        let empty = shown.view().layout(Shown::BOUNDS).tree;
+        shown.click(Vec2::new(empty.center().x, empty.bottom() - 4.0));
+        assert!(shown.view().edit.is_none());
+        assert!(shown.source().contains("at: (5, 6)"), "{}", shown.source());
+    }
+
+    #[test]
+    fn a_list_opens_at_its_field() {
+        let mut shown = Shown::new("scene 2d\nentity A {\n  tag: hero\n}\nentity B {\n  tag: foe\n}\n");
+        let field = shown.field("tag");
+        shown.click(field.center());
+        let first = shown.area(|hit| matches!(hit, Hit::Choice(..)));
+        assert!(first.x < field.right() && first.right() > field.x, "{first:?} at {field:?}");
+        assert!(first.y > field.y && first.y < field.bottom() + 120.0, "{first:?} at {field:?}");
+
+        shown.send(InputEvent::key(Key::Escape, true));
+        let button = shown.area(|hit| *hit == Hit::AddComponent);
+        shown.click(button.center());
+        let last = shown.area(|hit| matches!(hit, Hit::Component(..)));
+        assert!(last.bottom() <= button.y && last.right() > button.x, "{last:?} over {button:?}");
+    }
+
+    /// What is new in the folder, looked at now.
+    fn look(view: &mut EngineWorkspaceView) -> (bool, Vec<(PathBuf, String)>) {
+        view.lister.hurry();
+        view.follow_folder();
+        for _ in 0..2_000 {
+            let news = view.follow_folder();
+            if news.0 || view.folder_delay() != Some(Duration::from_millis(30)) {
+                return news;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("the look at the folder didn't end");
+    }
+
+    #[test]
+    fn the_assets_follow_the_folder_of_the_project() {
+        let root = std::env::temp_dir().join(format!("hex-follows-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for folder in ["scenes", "scripts", "models"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        write("project.hor", "project {\n    layers: [world],\n}\n");
+        write("scenes/Main.scene.hor", "scene 3d\nentity A {\n}\n");
+        write("scripts/Hop.hor", &hop(300));
+        let mut view = EngineWorkspaceView::new();
+        view.set_workspace_data(Some(root.clone()), None);
+        let shown = |view: &EngineWorkspaceView| -> Vec<String> {
+            view.dock.files.iter().map(|path| path.file_name().unwrap().to_string_lossy().into_owned()).collect()
+        };
+        view.dock.selected = Some(2);
+        assert_eq!(shown(&view), ["project.hor", "Main.scene.hor", "Hop.hor"]);
+        assert_eq!(look(&mut view), (false, Vec::new()));
+        assert!(view.folder_delay().is_some_and(|wait| wait > Duration::from_secs(1)), "the window mostly rests");
+
+        // Another program copies a model there and writes the script.
+        write("models/chair.glb", "a model");
+        write("scripts/Hop.hor", &hop(4500));
+        let (redraw, scripts) = look(&mut view);
+        assert!(redraw);
+        assert_eq!(scripts, [(root.join("scripts").join("Hop.hor"), hop(4500))]);
+        assert_eq!(shown(&view), ["chair.glb", "project.hor", "Main.scene.hor", "Hop.hor"]);
+        assert_eq!(view.dock.selected, Some(3), "the script is still the one that is chosen");
+        assert_eq!(view.scripts.len(), 1);
+        assert_eq!(view.scripts[0].2[0].value, "4500");
+
+        std::fs::remove_file(root.join("models/chair.glb")).unwrap();
+        std::fs::remove_file(root.join("scripts/Hop.hor")).unwrap();
+        assert!(look(&mut view).0);
+        assert_eq!(shown(&view), ["project.hor", "Main.scene.hor"]);
+        assert!(view.scripts.is_empty() && view.behaviours.is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn play_starts_the_scene_that_is_open_and_names_the_first_one() {
+        let root = std::env::temp_dir().join(format!("hex-plays-open-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("scenes")).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+        write("project.hor", "project {\n    entry_scene: \"scenes/Main.scene.hor\",\n}\n");
+        for name in ["Attic", "Main"] {
+            write(&format!("scenes/{name}.scene.hor"), "scene 3d\nentity A {\n}\n");
+        }
+        write("lamp.prefab.hor", "prefab 3d\nentity Lamp {\n}\n");
+        let mut view = EngineWorkspaceView::new();
+        view.set_workspace_data(Some(root.clone()), None);
+        let plays = |view: &EngineWorkspaceView| (view.open_scene(), view.play_first_label());
+        assert_eq!(plays(&view), (Some("scenes/Main.scene.hor".into()), None), "the first scene opens first");
+        view.load(root.join("scenes").join("Attic.scene.hor"));
+        assert_eq!(plays(&view), (Some("scenes/Attic.scene.hor".into()), Some("Play Main".into())));
+        view.load(root.join("lamp.prefab.hor"));
+        assert_eq!(plays(&view), (None, None), "Play with a prefab open is the game from its start");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

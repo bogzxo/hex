@@ -2,6 +2,7 @@
 //! makes is edited like everything else.
 
 use glam::Vec3;
+use horizon::components3d::BlockKind3D;
 
 use super::document::block_text;
 
@@ -90,6 +91,16 @@ pub(super) fn middle(shape: &str) -> Vec3 {
         "linear_stairs" => Vec3::new(0.0, 1.0, -1.0),
         _ => Vec3::ZERO,
     }
+}
+
+/// The same for a block of the world.
+pub(super) fn middle_of(kind: BlockKind3D) -> Vec3 {
+    middle(match kind {
+        BlockKind3D::Pillar => "pillar",
+        BlockKind3D::CurvedStairs => "curved_stairs",
+        BlockKind3D::LinearStairs => "linear_stairs",
+        _ => "",
+    })
 }
 
 impl Seed {
