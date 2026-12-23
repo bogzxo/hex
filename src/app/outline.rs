@@ -250,7 +250,7 @@ impl HexApp {
         if self.outline_state.shown && self.sidebar_visible {
             self.outline_state.shown = false;
             self.sidebar_visible = false;
-            self.outline_leave();
+            self.focus_center();
         } else {
             self.outline_state.shown = true;
             self.sidebar_visible = true;
@@ -556,7 +556,7 @@ impl HexApp {
                 OutlineKeys::DOWN => true,
                 OutlineKeys::UP => false,
                 _ => {
-                    self.outline_leave();
+                    self.focus_center();
                     return true;
                 }
             };
@@ -577,21 +577,11 @@ impl HexApp {
         }
     }
 
-    /// Gives the keyboard back to the text, from the side bar as well.
-    fn outline_leave(&mut self) {
-        self.focus_editor_slot();
-        if let Some(host) = self.workbench_host
-            && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(host)
-        {
-            wb.focus_center();
-        }
-    }
-
     /// Puts the caret on a declaration and gives the editor the keyboard.
     fn outline_go(&mut self, line: usize, column: usize) {
         self.with_editor(|ed| ed.go_to_position(line, column));
         self.mount_active_editor();
-        self.outline_leave();
+        self.focus_center();
     }
 
     /// Clicks on the breadcrumbs row (top-level Ui). `true` when `widget` is one of its pieces.

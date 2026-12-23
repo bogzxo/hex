@@ -44,7 +44,7 @@ fn hold(window: &mut Window, control: bool, shift: bool) {
     window.frame();
 }
 
-fn tap(window: &mut Window, key: Key) {
+pub(super) fn tap(window: &mut Window, key: Key) {
     for down in [true, false] {
         window.0.push_input(InputEvent::Key {
             key,

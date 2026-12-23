@@ -4,6 +4,8 @@
 pub mod agentic;
 mod ai_edit;
 pub mod args;
+#[cfg(test)]
+mod caret_tests;
 mod chrome;
 pub mod commands;
 pub mod panels;
@@ -800,6 +802,16 @@ impl HexApp {
                 wb.focus_center();
             }
             self.ui.set_keyboard_focus(Some(wb_id));
+        }
+    }
+
+    /// Gives the keyboard to the text, from the side bar as well.
+    fn focus_center(&mut self) {
+        self.focus_editor_slot();
+        if let Some(host) = self.workbench_host
+            && let Some(wb) = self.ui.get_mut::<DockWorkbenchHost>(host)
+        {
+            wb.focus_center();
         }
     }
 
@@ -2245,13 +2257,7 @@ impl HexApp {
             AppAction::GoToLine(line) => {
                 self.with_editor(|ed| ed.go_to_line(line));
                 self.mount_active_editor();
-                self.focus_editor_slot();
-                if let Some(wb) = self
-                    .workbench_host
-                    .and_then(|id| self.ui.get_mut::<DockWorkbenchHost>(id))
-                {
-                    wb.focus_center();
-                }
+                self.focus_center();
             }
             AppAction::FormatActive => self.tools_format_active(),
             AppAction::TriggerCompletion => self.tools_trigger_completion(),
@@ -3613,8 +3619,11 @@ impl Scene for HexApp {
 
     fn update(&mut self, c: &mut SceneContext<'_>, dt: f32) {
         // A key takes effect before the ones typed after it are handed on.
-        let box_open =
-            self.nav_picker_open() || self.shell_command_palette_open() || self.dawn_picker_open();
+        let box_open = self.nav_picker_open()
+            || self.shell_command_palette_open()
+            || self.dawn_picker_open()
+            || self.shell_tab_menu_open()
+            || self.intelligence_prompt_open();
         let list_due = self.nav_list_due();
         let Some(own) = self.typed_ahead.frame(c.input, box_open, list_due) else {
             self.frame(c, dt);
