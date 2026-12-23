@@ -49,7 +49,7 @@ use anim_editor::Control;
 use assets_dock::{AssetsDock, Category, Severity, Tab};
 use color_popover::{Part, Popover};
 use document::{COMPONENTS, Document, Transform, quoted, unquote, vector};
-use gizmos::{Handle, Tool};
+use gizmos::{Handle, Pull, Tool};
 use inspector::{Inspector, Kind, Property};
 use play::PlayState;
 use scene_tree::{ROW, SceneTree};
@@ -2566,74 +2566,19 @@ impl EngineWorkspaceView {
                 if parent.matrix2.determinant().abs() < 0.00001 {
                     return;
                 }
-                let inverse = parent.inverse();
-                let initial_world = parent.transform_point2(initial.position);
-                // The screen has Y down, a scene has it up.
-                let up = Vec2::new(1.0, -1.0);
-                let world_delta = (at - *point) * up / self.viewport.zoom;
-                let local_delta = inverse.transform_vector2(world_delta);
-                let mut t = *initial;
-                match handle {
-                    Handle::Move | Handle::X | Handle::Y => {
-                        let mut delta = world_delta;
-                        if matches!(handle, Handle::X) {
-                            delta.y = 0.0;
-                        }
-                        if matches!(handle, Handle::Y) {
-                            delta.x = 0.0;
-                        }
-                        let wanted = self.viewport.adjusted(
-                            doc,
-                            *id,
-                            initial_world + delta,
-                            modifiers.primary(),
-                            self.viewport.zoom,
-                        );
-                        let snapped = match handle {
-                            Handle::X => Vec2::new(wanted.x, initial_world.y),
-                            Handle::Y => Vec2::new(initial_world.x, wanted.y),
-                            _ => wanted,
-                        };
-                        t.position = inverse.transform_point2(snapped);
-                    }
-                    Handle::Rotate => {
-                        let center = self.viewport.to_screen(layout.view, initial_world);
-                        let a = *point - center;
-                        let b = at - center;
-                        t.rotation = initial.rotation - a.perp_dot(b).atan2(a.dot(b)).to_degrees();
-                        if modifiers.shift {
-                            t.rotation = (t.rotation / 15.0).round() * 15.0;
-                        }
-                    }
-                    Handle::Scale | Handle::ScaleX | Handle::ScaleY => {
-                        let d = (at - *point) / 60.0;
-                        let factor = match handle {
-                            Handle::ScaleX => Vec2::new((1.0 + d.x).max(0.025), 1.0),
-                            Handle::ScaleY => Vec2::new(1.0, (1.0 - d.y).max(0.025)),
-                            _ => Vec2::splat((1.0 + (d.x + d.y) * 0.5).max(0.025)),
-                        };
-                        t.scale = initial.scale * factor;
-                    }
-                    Handle::Edge(dir) => {
-                        let delta =
-                            glam::Mat2::from_angle(-initial.rotation.to_radians()) * local_delta / initial.scale;
-                        let dir = *dir * up;
-                        let size = (initial.size + delta * dir).max(Vec2::ONE);
-                        let shift =
-                            (size - initial.size) * (dir + initial.pivot * 2.0 - Vec2::ONE) * 0.5;
-                        t.position +=
-                            glam::Mat2::from_angle(initial.rotation.to_radians()) * (shift * initial.scale);
-                        t.size = size;
-                    }
-                    Handle::Pivot => {
-                        let delta =
-                            glam::Mat2::from_angle(-initial.rotation.to_radians()) * local_delta / initial.scale;
-                        // A file has names for nine points, so it goes from one to the next.
-                        t.pivot = document::origin_near(initial.pivot + delta / initial.size).1;
-                        t.position += glam::Mat2::from_angle(initial.rotation.to_radians())
-                            * ((t.pivot - initial.pivot) * initial.size * initial.scale);
-                    }
-                }
+                let pull = Pull {
+                    handle: *handle,
+                    initial,
+                    parent,
+                    from: *point,
+                    to: at,
+                    center: self.viewport.to_screen(layout.view, parent.transform_point2(initial.position)),
+                    zoom: self.viewport.zoom,
+                    steps: modifiers.shift,
+                };
+                let t = pull.pose(|wanted| {
+                    self.viewport.adjusted(doc, *id, wanted, modifiers.primary(), self.viewport.zoom)
+                });
                 let _ = doc.transform(*id, t, false);
             }
             Drag::Scrub {

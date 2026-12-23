@@ -509,7 +509,7 @@ mod tests {
         let mut text = String::from("scene 3d\nentity Hall {\n");
         for i in 0..blocks {
             text += &format!(
-                "  entity Block{i} {{\n    at: ({i}, 0.5, 0),\n    PrototypeBlock3D block {{ shape: box, size: (0.8, 1, 0.8), material: \"orange\" }}\n  }}\n"
+                "  entity Block{i} {{\n    at: ({i}, 0.5, 0),\n    PrototypeBlock3D block {{ shape: box, size: (0.8, 1, 0.8), material: \"orange\" }},\n  }},\n"
             );
         }
         text + "}\n"

@@ -116,6 +116,7 @@ mod tests {
         let text = fs::read_to_string(&first.script).unwrap();
         assert!(text.contains("namespace Mine.Game;") && text.contains("behaviour PlayerController("));
         assert!(text.contains("for prefabs.player {") && !text.contains("{{"));
+        assert!(!text.contains('"'), "HIDL refuses names of actions and layers in quotes");
         let after = fs::read_to_string(root.join("project.hor")).unwrap();
         assert!(after.contains("layers: [world, props, actors, camera_blockers]"), "{after}");
         assert!(after.contains("tags: [player]") && after.contains("toggle_view]"), "{after}");
