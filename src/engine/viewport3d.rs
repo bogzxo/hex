@@ -508,9 +508,14 @@ impl Viewport3D {
         let world = document.world3(index);
         let (_, own, _) = world.to_scale_rotation_translation();
         let own_block = document.entities[index].component(BLOCK);
-        let block = own_block.map(|block| {
+        let shape = own_block.and_then(|block| document::field_value(&block.fields, &document.source, &["shape"]));
+        let shape = shape.map_or("box", str::trim);
+        let middle = blockout::middle(shape);
+        // Curved stairs have no box to pull at, their size is that of a step.
+        let block = own_block.filter(|_| shape != "curved_stairs").map(|block| {
             let size = document::field_value(&block.fields, &document.source, &["size"]).and_then(document::vector3);
-            (world, size.unwrap_or(Vec3::ONE) * 0.5)
+            let half = size.unwrap_or(Vec3::ONE) * 0.5;
+            (world * glam::Affine3A::from_translation(middle * half), half)
         });
         let hole = own_block.and_then(|block| {
             let value = |key| document::field_value(&block.fields, &document.source, &[key]);
@@ -523,7 +528,7 @@ impl Viewport3D {
             Some(gizmos3d::Hole { opening, sill })
         });
         let axes = if self.own_axes { own } else { glam::Quat::IDENTITY };
-        Stand { at: world.translation.into(), own, axes, block, hole }
+        Stand { at: world.translation.into(), own, axes, block, middle, hole }
     }
 
     /// The pixel of the picture under a point of the window.
@@ -1004,12 +1009,14 @@ impl EngineWorkspaceView {
         let Some(document) = &mut self.document else { return false };
         let made = document.entities.len();
         let result = if what == "Block" {
-            let Some((name, shape, size)) = blockout::SHAPES.iter().find(|(known, ..)| *known == name) else {
+            let Some((name, shape, size, more)) = blockout::SHAPES.iter().find(|(known, ..)| *known == name) else {
                 return false;
             };
             let [x, y, z] = size;
-            let fields = format!("shape: {shape}\nsize: ({x}, {y}, {z})");
-            document.create_3d(None, name, Some((BLOCK, &fields)), place + Vec3::Y * *y * 0.5, None)
+            let middle = blockout::middle(shape);
+            let on_the_ground = place + Vec3::new(0.0, 1.0 - middle.y, -middle.z) * Vec3::from(*size) * 0.5;
+            let fields = format!("shape: {shape}\nsize: ({x}, {y}, {z})\n{more}");
+            document.create_3d(None, name, Some((BLOCK, &fields)), on_the_ground, None)
         } else {
             let Some(seed) = blockout::SEEDS.iter().find(|seed| seed.name == name) else { return false };
             document.create_group(name, place, &seed.text())
@@ -1392,6 +1399,7 @@ pub(super) type Held = RefCell<Option<Box<Viewport3D>>>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon::components3d::BlockKind3D;
     use horizon_graphics::Font;
     use horizon_ui::Widget;
 
@@ -1630,7 +1638,83 @@ mod tests {
         let mut world = DocumentWorld3D::new(Path::new("."));
         world.read(document);
         assert!(world.problems.is_empty(), "{:?}", world.problems);
-        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 14);
+        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 19);
+    }
+
+    #[test]
+    fn every_block_is_whole_and_stands_on_the_ground() {
+        let shapes = blockout::SHAPES.iter().map(|(name, ..)| format!("Block: {name}"));
+        let seeds = blockout::SEEDS.iter().map(|seed| format!("Blockout: {}", seed.name));
+        for name in shapes.chain(seeds) {
+            let mut view = view();
+            view.document = Some(Document::parse("Test.scene.hor".into(), "scene 3d\n".into()).unwrap());
+            let ground = view.view3d.get_mut().as_ref().unwrap().free_place().y;
+            assert!(view.create_blocks(&name), "{name}");
+            let mut scene = DocumentWorld3D::new(Path::new("."));
+            scene.read(view.document.as_ref().unwrap());
+            let mut lowest = f32::MAX;
+            for (id, block) in scene.world.query::<PrototypeBlock3D>() {
+                let spec = block.spec();
+                horizon::blockout3d::shape::check(&spec).unwrap_or_else(|error| panic!("{name}: {error}"));
+                let place = scene.world.world_matrix(id).unwrap();
+                let points = spec.mesh().positions.into_iter().map(|point| place.transform_point3(point).y - ground);
+                let low = points.fold(f32::MAX, f32::min);
+                // The top of a floor is the ground of a starting point.
+                let floats = matches!(block.shape, BlockKind3D::Pillar | BlockKind3D::LinearStairs) && low.abs() > 1e-3;
+                assert!(!floats, "{name}: {low}");
+                lowest = lowest.min(low);
+            }
+            let foot = if name.starts_with("Block:") { 0.0 } else { -0.2 };
+            assert!((lowest - foot).abs() < 1e-3, "{name}: {lowest}");
+        }
+    }
+
+    #[test]
+    fn a_scene_opens_where_its_game_looks_from() {
+        let source = "scene 3d\nentity Player {\n  at: (0, 1, 0)\n  SpringArm3D arm {\n    length: 4\n  }\n  entity Eyes {\n    Camera3D camera {\n      active: true\n    }\n  }\n}\n";
+        let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
+        let mut view = Viewport3D::new(Path::new("."), Path::new("Test.scene.hor"));
+        view.scene.read(&document);
+        assert!(view.scene.problems.is_empty(), "{:?}", view.scene.problems);
+        // No mesh was asked for yet.
+        view.look_as_the_game();
+        assert!(view.eye.at.distance(Vec3::new(0.0, 1.0, 4.0)) < 1e-3, "{}", view.eye.at);
+        assert!(view.eye.ahead().distance(Vec3::NEG_Z) < 1e-3);
+
+        // Whoever has flown on meanwhile stays there.
+        view.eye.at = Vec3::splat(9.0);
+        view.look_as_the_game();
+        assert!(!view.look_at_all(BOUNDS.size()));
+        assert_eq!(view.eye.at, Vec3::splat(9.0));
+        assert!(view.first.is_none());
+    }
+
+    #[test]
+    fn a_scene_without_a_camera_is_seen_whole_unless_somebody_moved() {
+        let source = "scene 3d\nentity Wall {\n  at: (50, 0, 0)\n  PrototypeBlock3D block {\n    size: (4, 3, 0.2)\n  }\n}\n";
+        let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
+        for moved in [false, true] {
+            let mut view = Viewport3D::new(Path::new("."), Path::new("Test.scene.hor"));
+            view.scene.read(&document);
+            let look = ViewRequest3D { camera: Some(view.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            // The wall is cooked on another thread.
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                view.extractor.extract(&view.scene.world, 1.0, std::slice::from_ref(&look));
+                if !view.extractor.is_loading() {
+                    break;
+                }
+                assert!(std::time::Instant::now() < until, "the wall never comes");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            view.look_as_the_game();
+            assert_eq!(view.eye, Eye::default());
+            if moved {
+                view.eye.look(Vec2::ONE);
+            }
+            assert_eq!(view.look_at_all(BOUNDS.size()), !moved);
+            assert_eq!(view.eye.at.distance(Vec3::X * 50.0) < 10.0, !moved, "{}", view.eye.at);
+        }
     }
 
     #[test]

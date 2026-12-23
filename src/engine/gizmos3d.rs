@@ -98,8 +98,10 @@ pub(super) struct Stand {
     pub own: Quat,
     /// The axes that moving and turning follow: the world's, or the entity's.
     pub axes: Quat,
-    /// The middle and the half size of a block, in its own space, with the matrix to the world.
+    /// The half size of a block, and the matrix from the space about its middle to the world.
     pub block: Option<(Affine3A, Vec3)>,
+    /// Where that middle is, seen from the entity and in halves of the block's size.
+    pub middle: Vec3,
     /// The opening of the block, if it is a wall with one.
     pub hole: Option<Hole>,
 }
@@ -417,11 +419,12 @@ impl Pull {
                 let by = (along(ray, face, way)? - along(self.ray, face, way)?) / metre;
                 let ends = if both { 2.0 } else { 1.0 };
                 let size = snapped(self.size[axis] + by * ends, grid).max(THINNEST);
-                let by = (size - self.size[axis]) / ends;
+                let grown = (size - self.size[axis]) * 0.5;
                 pulled.size[axis] = size;
-                if !both {
-                    let shift = unit(axis) * side * by * 0.5;
-                    pulled.place.position = self.place.matrix().transform_point3(shift);
+                // The middle goes along with the face, and the origin keeps its part of the size from it.
+                let shift = if both { 0.0 } else { side * grown } - self.stand.middle[axis] * grown;
+                if shift != 0.0 {
+                    pulled.place.position = self.place.matrix().transform_point3(unit(axis) * shift);
                 }
                 pulled.says = format!("{size:.2} m");
             }
@@ -458,7 +461,7 @@ mod tests {
         let eye = eye();
         let own = place.turn();
         let block = Some((place.matrix(), size * 0.5));
-        let stand = Stand { at: place.position, own, axes: Quat::IDENTITY, block, hole: None };
+        let stand = Stand { at: place.position, own, axes: Quat::IDENTITY, block, middle: Vec3::ZERO, hole: None };
         let ray = eye.ray(eye.on_screen(from, SIZE).unwrap(), SIZE);
         (eye, Pull { grip, stand, ray, place, parent: Affine3A::IDENTITY, size })
     }
@@ -489,6 +492,31 @@ mod tests {
             assert!(face(pulled.place, pulled.size, side).distance(to) < 0.02);
             let pulled = drag(&eye, &pull, to, None, true);
             assert_eq!(pulled.place, place);
+        }
+    }
+
+    #[test]
+    fn a_block_that_stands_on_its_origin_keeps_its_foot() {
+        // As stairs have it: the size goes up from the origin and along -Z.
+        let middle = Vec3::new(0.0, 1.0, -1.0);
+        let (place, size) = (Place3 { position: Vec3::new(0.5, 0.2, -0.4), ..Place3::default() }, Vec3::new(2.0, 1.0, 1.5));
+        let face = |place: Place3, size: Vec3, axis: usize, side: f32| {
+            place.position + (middle + unit(axis) * side) * size * 0.5
+        };
+        for (axis, side) in (0..3).flat_map(|axis| [(axis, -1.0), (axis, 1.0)]) {
+            let from = face(place, size, axis, side);
+            let (eye, mut pull) = pull(Grip::Face(axis, side), place, size, from);
+            pull.stand.middle = middle;
+            pull.stand.block = Some((Affine3A::from_translation(place.position + middle * size * 0.5), size * 0.5));
+            let to = from + unit(axis) * side * 0.7;
+            let pulled = drag(&eye, &pull, to, None, false);
+            let opposite = face(pulled.place, pulled.size, axis, -side);
+            assert!(opposite.distance(face(place, size, axis, -side)) < 1e-3, "axis {axis}, side {side}");
+            assert!(face(pulled.place, pulled.size, axis, side).distance(to) < 0.02, "axis {axis}, side {side}");
+            // Both faces go the same way from the middle, which stays.
+            let pulled = drag(&eye, &pull, to, None, true);
+            let kept = pulled.place.position + middle * pulled.size * 0.5;
+            assert!(kept.distance(place.position + middle * size * 0.5) < 1e-3, "axis {axis}, side {side}");
         }
     }
 
@@ -563,6 +591,7 @@ mod tests {
             own: Quat::IDENTITY,
             axes: Quat::IDENTITY,
             block: Some((Affine3A::IDENTITY, Vec3::ONE)),
+            middle: Vec3::ZERO,
             hole: None,
         };
         for tool in [Tool::Move, Tool::Rotate, Tool::Scale, Tool::Rect] {
