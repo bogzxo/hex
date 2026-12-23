@@ -860,7 +860,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         if let (Some(exe), Some(stage)) = (&options.hidl, &modules)
             && scripts > 0
         {
-            let run = run_hidl(exe, &["build", &stage.to_string_lossy()], &[])?;
+            let run = run_hidl(exe, &["build", "--emit-mir", &stage.to_string_lossy()], &[])?;
             if run.code != Some(0) || run.out.trim().is_empty() {
                 log_lines(emit, &readiness::strip_stage(&run.err, stage), 20);
                 return Err("hidl build produced no program".into());
