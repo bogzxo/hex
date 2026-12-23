@@ -23,7 +23,7 @@ use horizon_ui::{Cursor, EventCtx, Paint, Theme, Widget};
 use crate::bridge::{AppAction, DiagnosticItem, Severity};
 use crate::tools::Tools;
 use crate::tools::debug::{
-    BreakpointSpec, DapFrame, DapScope, DapState, DapThread, DapVariable, WatchEntry,
+    BreakpointSpec, DapFrame, DapScope, DapState, DapThread, DapVariable, WatchEntry, is_unset,
 };
 use crate::tools::debug_console::InputLine;
 use crate::tools::explain::Explanation;
@@ -1110,7 +1110,11 @@ impl Widget for DebugPanel {
                             &text,
                             Vec2::new(x, row_rect.y + 3.0),
                             FONT_PX,
-                            ctx.theme.text,
+                            if is_unset(value, type_name.as_deref()) {
+                                ctx.theme.muted
+                            } else {
+                                ctx.theme.text
+                            },
                         );
                         if let Some(ty) = type_name.as_deref().filter(|t| !t.is_empty()) {
                             let tw = ctx.font.measure(&text, FONT_PX).x;
@@ -1137,6 +1141,8 @@ impl Widget for DebugPanel {
                             FONT_PX,
                             if *is_error {
                                 ctx.theme.danger
+                            } else if is_unset(value, None) {
+                                ctx.theme.muted
                             } else {
                                 ctx.theme.text
                             },

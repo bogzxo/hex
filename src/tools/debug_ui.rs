@@ -22,7 +22,7 @@ use horizon_ui::{Cursor, EventCtx, Paint, Theme, Widget};
 
 use crate::bridge::AppAction;
 use crate::tools::Tools;
-use crate::tools::debug::{DapState, DebugManager, WhyOutcome};
+use crate::tools::debug::{DapState, DebugManager, WhyOutcome, is_unset};
 use crate::tools::debug_console::{ConsoleEntry, ConsoleEntryKind, InputLine};
 use crate::tools::hidl_values::ValueRow;
 use crate::tools::ribbon::{MAX_PINS, Mark, MarkKind, SAMPLES};
@@ -1890,7 +1890,11 @@ impl Widget for HidlValuesPanel {
                     &line,
                     Vec2::new(x, row_rect.y + 3.0),
                     FONT_PX,
-                    ctx.theme.text,
+                    if is_unset(&row.value, row.type_name.as_deref()) {
+                        ctx.theme.muted
+                    } else {
+                        ctx.theme.text
+                    },
                 );
                 if let Some(ty) = row.type_name.as_deref().filter(|t| !t.is_empty()) {
                     let tw = ctx.font.measure(&line, FONT_PX).x;
