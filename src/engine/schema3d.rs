@@ -115,7 +115,7 @@ fn written(value: &Value, kind: PropertyKind) -> String {
                 let byte = |c: &f32| (c * 255.0).round() as u8;
                 let mut hex = String::from("0x");
                 let alpha = (*a < 1.0).then_some(a);
-                rgb.iter().chain(alpha).for_each(|c| hex.push_str(&format!("{:02X}", byte(c))));
+                rgb.iter().chain(alpha).for_each(|c| hex.push_str(&format!("{:02x}", byte(c))));
                 hex
             }
             (_, [x, y, z]) => triple(glam::Vec3::new(*x, *y, *z)),

@@ -187,14 +187,14 @@ impl Popover {
             } => {
                 let color = Color::from_hsva(hsva[0], hsva[1], hsva[2], hsva[3]);
                 let mut hex = format!(
-                    "{}{:02X}{:02X}{:02X}",
+                    "{}{:02x}{:02x}{:02x}",
                     if *hash { "#" } else { "0x" },
                     byte(color.r),
                     byte(color.g),
                     byte(color.b)
                 );
                 if *alpha || byte(color.a) != 255 {
-                    hex.push_str(&format!("{:02X}", byte(color.a)));
+                    hex.push_str(&format!("{:02x}", byte(color.a)));
                 }
                 if *quoted || *hash {
                     format!("\"{hex}\"")

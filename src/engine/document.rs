@@ -1633,7 +1633,7 @@ pub(super) fn script_components(source: &str) -> Vec<(String, Vec<SchemaField>)>
                 "bool" => "false",
                 "vec2" => "(0, 0)",
                 "rect" | "Rect" => "(0, 0, 32, 32)",
-                "color" | "Color" => "0xFFFFFF",
+                "color" | "Color" => "0xffffff",
                 "int" | "float" | "number" | "frames" => "0",
                 _ => "\"\"",
             };
