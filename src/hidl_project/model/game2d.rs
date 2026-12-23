@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use super::TypingMode;
 
-/// `project.hor` keys the game template adds on top of the generic manifest.
-pub(super) const GAME_KEYS: [&str; 7] = [
+/// Keys of `project.hor` that Hex has no field for and writes back as they are.
+pub(super) const KEPT_KEYS: [&str; 12] = [
     "entry_scene",
     "tick_rate",
     "layers",
@@ -17,6 +17,11 @@ pub(super) const GAME_KEYS: [&str; 7] = [
     "actions",
     "keep",
     "workers",
+    "uses",
+    "dependencies",
+    "options",
+    "allow_loose",
+    "rust_plugins",
 ];
 
 pub(super) const ENTRY_SCENE: &str = "scenes/Main.scene.hor";
