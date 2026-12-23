@@ -79,7 +79,7 @@ fn take_along(from: &Path, to: &Path) {
 }
 
 /// A program of the same build: in this target folder or in the one of a repository beside this.
-fn built(own: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn built(own: &Path, name: &str) -> Option<PathBuf> {
     let beside = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let targets = ["hidl/rust/target", "horizon/rust/target"].map(|path| beside.join(path));
     let folders = own.ancestors().skip(1).take(6);

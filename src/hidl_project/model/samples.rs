@@ -143,9 +143,21 @@ pub fn clone_sample(
             && clean_ns.split('.').all(|seg| {
                 !seg.is_empty() && seg.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
             })
+            && let Some(old) = manifest_field(&text, "namespace")
+            && old != clean_ns
             && let Some(updated) = replace_manifest_field(&text, "namespace", clean_ns)
         {
+            // The scripts say where they belong as well, and so does the entry.
+            rename_namespace(&dest, &old, clean_ns)?;
             text = updated;
+            if let Some(entry) = manifest_field(&text, "entry")
+                && let Some(rest) = entry
+                    .strip_prefix(&old)
+                    .filter(|rest| rest.starts_with('.'))
+            {
+                let entry = format!("{clean_ns}{rest}");
+                text = replace_manifest_field(&text, "entry", &entry).unwrap_or(text);
+            }
             changed = true;
         }
         if changed {
@@ -160,6 +172,46 @@ pub fn clone_sample(
         manifest_path
     };
     Ok((dest, entry))
+}
+
+/// What `key: value,` says in a line of a manifest.
+fn manifest_field(source: &str, key: &str) -> Option<String> {
+    source.lines().find_map(|line| {
+        let value = line.trim_start().strip_prefix(key)?.trim_start();
+        let value = value.strip_prefix(':')?.trim().trim_end_matches(',');
+        Some(value.trim_end().to_owned())
+    })
+}
+
+/// Writes the namespace `new` where the scripts below `folder` say `old`, in their own header and
+/// in what they are `using`.
+fn rename_namespace(folder: &Path, old: &str, new: &str) -> Result<(), String> {
+    let failed =
+        |path: &Path, e: std::io::Error| format!("Failed to change {}: {e}", path.display());
+    for entry in fs::read_dir(folder).map_err(|e| failed(folder, e))? {
+        let path = entry.map_err(|e| failed(folder, e))?.path();
+        if path.is_dir() {
+            rename_namespace(&path, old, new)?;
+        } else if path.extension().is_some_and(|end| end == "hor") {
+            let text = fs::read_to_string(&path).map_err(|e| failed(&path, e))?;
+            let line = |line: &str| {
+                let header = ["namespace ", "using "]
+                    .iter()
+                    .find(|word| line.starts_with(**word))?;
+                let rest = line[header.len()..].strip_prefix(old)?;
+                rest.starts_with(['.', ';'])
+                    .then(|| format!("{header}{new}{rest}"))
+            };
+            let lines = text
+                .split_inclusive('\n')
+                .map(|l| line(l).unwrap_or_else(|| l.to_owned()));
+            let renamed: String = lines.collect();
+            if renamed != text {
+                fs::write(&path, renamed).map_err(|e| failed(&path, e))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn replace_manifest_field(source: &str, key: &str, value: &str) -> Option<String> {

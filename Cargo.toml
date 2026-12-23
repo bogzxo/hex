@@ -26,6 +26,7 @@ horizon-text = { path = "../horizon/rust/crates/horizon-text" }
 horizon-tooling = { path = "../horizon/rust/crates/horizon-tooling" }
 horizon-ui = { path = "../horizon/rust/crates/horizon-ui", features = ["terminal-hidl"] }
 
+hidl-syntax = { path = "../hidl/rust/crates/hidl-syntax" }
 glam = { version = "0.34.3", features = ["bytemuck"] }
 regex = "1.13.2"
 serde = { version = "1.0.230", features = ["derive"] }
