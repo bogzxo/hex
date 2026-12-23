@@ -573,7 +573,7 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
             };
             let ready = line_of(
                 &mut window,
-                "me.sprite.asset_path = \"assets/sprites/hero_idle",
+                "me.sprite.asset = \"assets/sprites/hero_idle",
             );
             let tick = line_of(&mut window, "this.grounded = me.body.on_floor()");
             let stopped_at = |window: &mut Window, line: u32| {

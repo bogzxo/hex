@@ -95,7 +95,7 @@ behaviour RoadStripProjection(
         let world_z = car.telemetry.track_z + depth_z;
         let band = (world_z / 12.0) as int;
         let parity = (band % 2) == 0;
-        me.strip.asset_path = if (parity) {
+        me.strip.asset = if (parity) {
             "assets/sprites/road_strip_light.png"
         } else {
             "assets/sprites/road_strip_dark.png"
@@ -153,7 +153,7 @@ behaviour RoadsidePropAi(
         // A light keeps its size when its entity is scaled. The signs and lamps are lit at night.
         me.glow.radius = if (player.telemetry.night_mode) { 170.0 * prop_s } else { 0.0 };
         me.sprite.order_in_layer = (p * 100.0) as int;
-        me.sprite.casts_shadows = throws_shadow(rel_z);
+        me.sprite.cast_shadows = throws_shadow(rel_z);
     }
 }
 
@@ -199,7 +199,7 @@ behaviour CheckpointArchAi(
         me.pose.at = (road_cx, road_y + this.half_height * arch_s);
         me.pose.scale = (arch_s, arch_s);
         me.sprite.order_in_layer = (p * 100.0) as int;
-        me.sprite.casts_shadows = throws_shadow(rel_z);
+        me.sprite.cast_shadows = throws_shadow(rel_z);
     }
 }
 
@@ -251,7 +251,7 @@ behaviour TrafficLaneAi(
         me.pose.scale = (car_s, car_s);
         me.tail.radius = if (player.telemetry.night_mode) { 58.0 * car_s } else { 0.0 };
         me.sprite.order_in_layer = (p * 100.0) as int;
-        me.sprite.casts_shadows = throws_shadow(rel_z);
+        me.sprite.cast_shadows = throws_shadow(rel_z);
 
         // Simple lane bump & near-miss scoring near camera plane.
         if (rel_z > 14.0 && rel_z < 26.0) {

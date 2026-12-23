@@ -1,30 +1,30 @@
-prefab
+prefab 2d
 entity Stomper {
-  at: (0, 0)
-  size: (24, 24)
-  tag: enemy
-  layer: actors
-  Sprite2D sprite {
-    asset_path: "assets/sprites/stomper_enemy.png"
-    normal_path: "assets/sprites/stomper_enemy_n.png"
-    orm_path: "assets/sprites/stomper_enemy_orm.png"
-  }
-  CharacterBody2D body {
-    gravity_scale: 1.0
-  }
-  Collider2D hull {
-    size: (20, 20)
-  }
-  Hurtbox2D head_stomp {
-    size: (20, 8)
-    offset: (0, 8)
-  }
-  Hitbox2D side_bite {
-    size: (18, 12)
-    offset: (0, -3)
-  }
-  EnemyPatrol ai {
-    speed: 124
-    direction: -1
-  }
+    at: (0, 0),
+    size: (24, 24),
+    tag: enemy,
+    layer: actors,
+    Sprite2D sprite {
+        asset: "assets/sprites/stomper_enemy.png",
+        normal_map: "assets/sprites/stomper_enemy_n.png",
+        orm_map: "assets/sprites/stomper_enemy_orm.png",
+    },
+    CharacterBody2D body {
+        gravity_scale: 1.0,
+    },
+    Collider2D hull {
+        size: (20, 20),
+    },
+    Hurtbox2D head_stomp {
+        size: (20, 8),
+        offset: (0, 8),
+    },
+    Hitbox2D side_bite {
+        size: (18, 12),
+        offset: (0, -3),
+    },
+    EnemyPatrol ai {
+        speed: 124,
+        direction: -1,
+    },
 }

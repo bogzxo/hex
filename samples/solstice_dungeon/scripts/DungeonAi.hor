@@ -95,7 +95,7 @@ behaviour MagicBoltFlight(
             me.pose.at.x + this.dir_x * this.speed * dt,
             me.pose.at.y + this.dir_y * this.speed * dt,
         );
-        let enemies = world.query("enemy");
+        let enemies = world.query(enemy);
         for enemy in enemies {
             if (!enemy.enabled || enemy.health == null) continue;
             let dx = enemy.pose.at.x - me.pose.at.x;

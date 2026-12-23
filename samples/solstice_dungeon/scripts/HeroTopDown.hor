@@ -40,13 +40,13 @@ behaviour HeroTopDown(
             this.slash_frames -= 1;
             if (this.slash_frames == 0) {
                 me.slash_box.enabled = false;
-                me.sprite.asset_path = "assets/sprites/hero.png";
+                me.sprite.asset = "assets/sprites/hero.png";
             }
         }
 
         // 8-way normalized movement input (Y-up: W/Up = +1, S/Down = -1).
-        var mx = input.axis("move_x");
-        var my = input.axis("move_y");
+        var mx = input.axis(move_x);
+        var my = input.axis(move_y);
         let len_sq = mx * mx + my * my;
         if (len_sq > 0.001) {
             let inv_len = 1.0 / sqrt(len_sq);
@@ -60,7 +60,7 @@ behaviour HeroTopDown(
         }
 
         // Dash burst with 8fr invulnerability and 18fr cooldown.
-        if (input.pressed("dash") && !this.dashing && this.dash_cooldown == 0) {
+        if (input.pressed(dash) && !this.dashing && this.dash_cooldown == 0) {
             this.dashing = true;
             this.invuln_frames = 10;
             this.dash_cooldown = 18;
@@ -79,14 +79,14 @@ behaviour HeroTopDown(
         }
 
         // Directional melee slash and arcane bolt spawned from AimOrigin.
-        if (input.pressed("attack") && this.slash_frames == 0) {
+        if (input.pressed(attack) && this.slash_frames == 0) {
             this.slash_frames = 10;
             me.slash_box.offset = (this.facing_x * 16.0, this.facing_y * 16.0);
             me.slash_box.enabled = true;
-            me.sprite.asset_path = "assets/sprites/sword_slash.png";
+            me.sprite.asset = "assets/sprites/sword_slash.png";
             let _bolt = spawn(prefabs.magic_bolt, at: nodes.AimOrigin.world_position);
             // Hit nearby enemies in the slash arc immediately.
-            let enemies = world.query("enemy");
+            let enemies = world.query(enemy);
             for enemy in enemies {
                 if (!enemy.enabled || enemy.health == null) continue;
                 let dx = enemy.pose.at.x - (me.pose.at.x + this.facing_x * 16.0);
@@ -101,7 +101,7 @@ behaviour HeroTopDown(
         }
 
         // Collect nearby key & potion pickups on overlap.
-        let pickups = world.query("pickup");
+        let pickups = world.query(pickup);
         for item in pickups {
             if (!item.enabled) continue;
             let dx = abs(me.pose.at.x - item.pose.at.x);
@@ -117,7 +117,7 @@ behaviour HeroTopDown(
         }
 
         // Open treasure chest or unlock boss door on interact.
-        if (input.pressed("interact")) {
+        if (input.pressed(interact)) {
             let chest = scene.TreasureChest;
             if (!this.chest_opened && chest != null) {
                 let cx = abs(me.pose.at.x - chest.pose.at.x);

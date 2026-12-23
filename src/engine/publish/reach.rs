@@ -702,23 +702,23 @@ entity Chair { NaniteMesh3D mesh { asset: "models/room.gltf#Chair" } }
 entity Hero : "Hero.prefab.hor" { sprite.normal_path: "sprites/dents.png" }
 entity Torch {
   Sprite2D sprite {
-    asset_path: "sprites/torch.png"
-    orm_path: "sprites/metal.png"
-    emissive_path: "sprites/fire.png"
-  }
+    asset: "sprites/torch.png",
+    orm_map: "sprites/metal.png",
+    emissive_map: "sprites/fire.png",
+  },
 }
 "#,
         );
         write(
             "Hero.prefab.hor",
-            r#"prefab
+            r#"prefab 2d
 entity Hero {
   Sprite2D sprite {
-    asset_path: "sprites/idle.png"
-    normal_map: "sprites/bumps.png"
-    mask_path: "sprites/mask.png"
-    emissive_map: "sprites/eyes.png"
-  }
+    asset: "sprites/idle.png",
+    normal_map: "sprites/bumps.png",
+    mask_path: "sprites/mask.png",
+    emissive_map: "sprites/eyes.png",
+  },
 }
 "#,
         );

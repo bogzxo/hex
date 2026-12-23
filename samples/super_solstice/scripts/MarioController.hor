@@ -30,7 +30,7 @@ behaviour MarioController(
     var reached_goal: bool = false;
 
     on ready {
-        me.sprite.asset_path = "assets/sprites/hero_idle.png";
+        me.sprite.asset = "assets/sprites/hero_idle.png";
     }
 
     on fixed_tick(dt) {
@@ -46,15 +46,15 @@ behaviour MarioController(
         }
 
         // Buffer jump presses for 6fr so early taps execute cleanly on landing.
-        if (input.pressed("jump")) {
+        if (input.pressed(jump)) {
             this.jump_buffer_frames = 6;
         } else if (this.jump_buffer_frames > 0) {
             this.jump_buffer_frames -= 1;
         }
 
         // Run/walk acceleration with snappy skid turnaround braking.
-        let move_x = input.axis("move_x");
-        let target_speed = if (input.held("run")) { this.run_speed } else { this.walk_speed };
+        let move_x = input.axis(move_x);
+        let target_speed = if (input.held(run)) { this.run_speed } else { this.walk_speed };
         var vx = me.body.velocity.x;
         var vy = me.body.velocity.y;
 
@@ -79,7 +79,7 @@ behaviour MarioController(
 
         // Variable-height jump: held to the top it is the arc of jump_velocity under the world's gravity; releasing
         // early cuts vy.
-        if (!this.grounded && vy > 0.0 && !input.held("jump")) {
+        if (!this.grounded && vy > 0.0 && !input.held(jump)) {
             vy *= 0.84;
         }
 
@@ -88,21 +88,21 @@ behaviour MarioController(
         // Pose swap between idle, run, and jump sprites + horizontal facing flip.
         me.sprite.flip_x = this.facing < 0.0;
         if (!this.grounded) {
-            me.sprite.asset_path = "assets/sprites/hero_jump.png";
+            me.sprite.asset = "assets/sprites/hero_jump.png";
         } else if (abs(vx) > 40.0) {
-            me.sprite.asset_path = "assets/sprites/hero_run.png";
+            me.sprite.asset = "assets/sprites/hero_run.png";
         } else {
-            me.sprite.asset_path = "assets/sprites/hero_idle.png";
+            me.sprite.asset = "assets/sprites/hero_idle.png";
         }
 
         // Throw fireball from Muzzle with 14fr cooldown when fire power is active.
-        if (input.pressed("fire") && me.stats.fire_power && this.fire_cooldown == 0) {
+        if (input.pressed(fire) && me.stats.fire_power && this.fire_cooldown == 0) {
             this.fire_cooldown = 14;
             let _fb = spawn(prefabs.fireball, at: nodes.Muzzle.world_position);
         }
 
         // Collect coins on overlap.
-        let coins = world.query("coin");
+        let coins = world.query(coin);
         for coin in coins {
             if (!coin.enabled) continue;
             let dx = abs(me.pose.at.x - coin.pose.at.x);
@@ -114,7 +114,7 @@ behaviour MarioController(
         }
 
         // Stomp enemies when descending onto their head.
-        let enemies = world.query("enemy");
+        let enemies = world.query(enemy);
         for enemy in enemies {
             if (!enemy.enabled || enemy.ai == null || enemy.ai.squashed) continue;
             let dx = abs(me.pose.at.x - enemy.pose.at.x);
@@ -127,7 +127,7 @@ behaviour MarioController(
 
         // Bump '?' blocks when jumping up underneath them.
         if (vy > 0.0) {
-            let blocks = world.query("question_block");
+            let blocks = world.query(question_block);
             for block in blocks {
                 if (block.block_logic == null) continue;
                 let dx = abs(me.pose.at.x - block.pose.at.x);
@@ -141,7 +141,7 @@ behaviour MarioController(
 
         // Check flagpole finish.
         if (!this.reached_goal) {
-            let poles = world.query("flagpole");
+            let poles = world.query(flagpole);
             for pole in poles {
                 let dx = abs(me.pose.at.x - pole.pose.at.x);
                 let dy = abs(me.pose.at.y - pole.pose.at.y);

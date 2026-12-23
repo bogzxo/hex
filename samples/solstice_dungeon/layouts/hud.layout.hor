@@ -6,7 +6,7 @@ let hud = compositor.stack({
     direction: "horizontal",
     padding: 10,
     spacing: 22,
-    color: vec(0.05, 0.04, 0.09, 0.78),
+    color: (0.05, 0.04, 0.09, 0.78),
     radius: 0,
 });
 
@@ -14,17 +14,17 @@ let hud_title = compositor.label({
     parent: hud,
     text: "SOLSTICE DUNGEON  ·  SANCTUM FLOOR 1",
     bold: true,
-    color: vec(1.0, 0.84, 0.45, 1.0),
+    color: (1.0, 0.84, 0.45, 1.0),
 });
 
 let hud_goal = compositor.label({
     parent: hud,
     text: "Defeat stalkers, take the golden key, unlock the north door!",
-    color: vec(0.95, 0.94, 0.98, 0.95),
+    color: (0.95, 0.94, 0.98, 0.95),
 });
 
 let hud_controls = compositor.label({
     parent: hud,
     text: "WASD/Arrows: Move  ·  Space/J: Attack  ·  Shift: Dash  ·  E: Interact  ·  P: Lighting",
-    color: vec(0.84, 0.86, 0.98, 0.85),
+    color: (0.84, 0.86, 0.98, 0.85),
 });
