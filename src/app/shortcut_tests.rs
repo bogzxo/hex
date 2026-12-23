@@ -17,6 +17,7 @@ use crate::app::args::LaunchOptions;
 use crate::app::commands::{
     CommandContext, CommandOutcome, CommandRouter, is_command_available, resolve_command_action,
 };
+use crate::app::tools::sessions::CompletionSession;
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
 use crate::palette::CommandPaletteView;
@@ -588,4 +589,75 @@ fn caret_keys_go_as_far_as_on_other_programs_of_this_system() {
         assert_eq!(query(&mut window), "");
     }
     let _ = fs::remove_dir_all(&folder);
+}
+
+/// What a language server answers for the place the caret is at.
+fn answer(window: &mut Window, text: &str) {
+    let app = app(window);
+    let mark = app.tools_request_origin(None).expect("a caret");
+    let item = horizon_tooling::Completion {
+        text: text.to_owned(),
+        detail: String::new(),
+        insert_text: None,
+        parameters: String::new(),
+        origin: String::new(),
+        filter: None,
+        snippet: None,
+        commit: String::new(),
+        preselect: false,
+        documentation: String::new(),
+        kind: "value",
+        additional_edits: Vec::new(),
+        replacement_start: None,
+        replacement_end: None,
+        resolve_item: None,
+    };
+    app.tools_state.intelligence.completion = Some(CompletionSession {
+        mark,
+        items: vec![item],
+        incomplete: false,
+        selected: 0,
+    });
+}
+
+#[test]
+fn suggestions_come_back_after_a_space_and_stay_away_after_escape() {
+    let (mut window, folder) = with_a_file("suggestions");
+    begin_again(&mut window);
+    let shown = |window: &mut Window| {
+        window.frame();
+        app(window).with_mounted_editor(|code| !code.services().completions().is_empty())
+    };
+    let mut seen = Vec::new();
+    // `name:` has a list, the space behind it closes it, and the server has the same again for there.
+    window.types(":");
+    answer(&mut window, "Point");
+    seen.push(shown(&mut window));
+    window.types(" ");
+    seen.push(shown(&mut window));
+    answer(&mut window, "Point");
+    seen.push(shown(&mut window));
+    // The answer can be there before the closed list was noticed.
+    let closed = app(&mut window)
+        .with_mounted_editor(|code| code.services_mut().close_completions())
+        .is_some();
+    app(&mut window).with_mounted_editor(|code| code.insert_text("x: "));
+    answer(&mut window, "Point");
+    seen.push(Some(closed));
+    seen.push(shown(&mut window));
+    // Put away by hand, a late answer for the same place doesn't open it again.
+    let escape = KeyStroke::new(Key::Escape, false, false, false);
+    press(&mut window, escape);
+    seen.push(shown(&mut window));
+    answer(&mut window, "Point");
+    seen.push(shown(&mut window));
+    window.types("P");
+    answer(&mut window, "Point");
+    seen.push(shown(&mut window));
+    let _ = fs::remove_dir_all(&folder);
+    assert_eq!(
+        seen,
+        [true, false, true, true, true, false, false, true].map(Some),
+        "after a colon, a space, its answer, a close, a quick answer, Escape, a late answer, a letter"
+    );
 }

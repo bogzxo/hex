@@ -105,6 +105,15 @@ pub fn describe_kind(kind: &str) -> &'static str {
         "status_bar" => "The strip along the bottom of an editor, pieces on the left and the right",
         "tab_strip" => "A row of tabs for documents, with an x on each",
         "breadcrumbs" => "Where something is, as a path of pieces",
+        "group" => "Holds others without a look of its own, to move or hide them together",
+        "form" => "Names on the left and something to fill in on the right, row by row",
+        "title_bar" => "The strip along the top of a window, with its title and buttons",
+        "badge" => "A few letters or a number in a small rounded box",
+        "notifications" => "Messages that come up in a corner and go again",
+        "sparks" => "The last few numbers of something as a small line chart",
+        "code" => "A piece of code in its colours, to read",
+        "code_editor" => "Code or text to write in, with line numbers and colours",
+        "drawing" => "An empty area the program or the layout draws on itself",
         _ => "",
     }
 }
@@ -227,16 +236,17 @@ pub fn describe_property(kind: &str, property: &str) -> &'static str {
 /// The properties of a kind the inspector offers, those that are not handlers, in the order a person looks for them:
 /// where it is and how big, then what it says, then the rest by name.
 pub fn inspector_properties(kind: &str) -> Vec<String> {
+    let mut properties = inspector_order(&kind_properties(kind));
+    properties.retain(|name| name.as_str() != "parent" && !name.starts_with("on_"));
+    properties
+}
+
+fn inspector_order(properties: &[String]) -> Vec<String> {
     const FIRST: &[&str] = &[
         "anchor", "pivot", "pos", "size", "fill", "padding", "text", "label", "value", "min", "max", "color", "visible",
         "enabled",
     ];
-    let all = kind_properties(kind);
-    let mut properties: Vec<String> = all
-        .iter()
-        .filter(|name| name.as_str() != "parent" && !name.starts_with("on_"))
-        .cloned()
-        .collect();
+    let mut properties = properties.to_vec();
     properties.sort_by_key(|name| {
         FIRST
             .iter()
@@ -312,4 +322,217 @@ pub fn starting_properties(kind: &str) -> Vec<(String, String)> {
         .filter(|(key, _)| accepts(kind, key))
         .map(|(key, value)| (key.to_owned(), value))
         .collect()
+}
+
+/// The table of the layout language that the suggestions of the language server go by. It is made here, from the code
+/// that reads a layout, so that it says what really works.
+#[cfg(test)]
+mod table_tests {
+    use super::*;
+    use horizon_ui::{Ui, layout_script::ScriptedLayout};
+    use std::path::Path;
+
+    const TABLE: &str = "../hidl/rust/crates/hidl-services/src/analysis/layouts.txt";
+
+    /// What the layout language answers to `compositor.kind({ property: value })`.
+    fn refusal(kind: &str, property: &str, value: &str) -> Option<String> {
+        let source = format!("let probe = compositor.{kind}({{ {property}: {value} }});");
+        ScriptedLayout::load(&mut Ui::new(), &source, "probe", Default::default())
+            .err()
+            .map(|err| err.to_string())
+    }
+
+    /// The words of `must be one of: none, flat or carded (got 'x')`.
+    fn words(message: &str) -> Vec<String> {
+        let said = [
+            "one of:",
+            "must be",
+            "has to be",
+            "` is ",
+            "is one of",
+            "` names ",
+        ]
+        .iter()
+        .find_map(|start| message.split_once(start))
+        .map_or("", |(_, rest)| rest);
+        let said = said
+            .trim_start_matches(" one of:")
+            .trim_start_matches(" one of");
+        let said = said
+            .split(['(', '\n'])
+            .next()
+            .unwrap_or("")
+            .split(", not ")
+            .next()
+            .unwrap_or("");
+        let said = said
+            .trim()
+            .trim_end_matches('.')
+            .replace(" or ", ", ")
+            .replace(" and ", ", ");
+        let words: Vec<_> = said
+            .split(',')
+            .map(|word| word.trim().trim_matches(['`', '\'', '"']).to_owned())
+            .collect();
+        let word = |word: &String| {
+            !word.is_empty()
+                && word.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-')
+                })
+        };
+        words.into_iter().filter(word).collect()
+    }
+
+    /// The type of a property, by what the language says about values that can't be right, and its words.
+    fn shape(kind: &str, property: &str) -> (&'static str, Vec<String>) {
+        if property == "parent" {
+            return ("widget", vec![]);
+        }
+        if let Some(words) = choices(property) {
+            // One that takes the word for sure, or else it is another property of the same name.
+            if refusal(kind, property, &format!("\"{}\"", words[1])).is_none() {
+                return (
+                    "text",
+                    words.iter().map(|word| (*word).to_owned()).collect(),
+                );
+            }
+        }
+        if property == "ink_role" {
+            // Any text is taken, and the help has the ones that mean something.
+            let list = describe_property(kind, property)
+                .split_once('(')
+                .map_or("", |(_, rest)| rest);
+            return (
+                "text",
+                words(&format!("must be {}", list.replace(')', "("))),
+            );
+        }
+        let odd = refusal(kind, property, "{ nothing: 1 }").unwrap_or_default();
+        let wrong = refusal(kind, property, "\"zzz\"").unwrap_or_default();
+        // What the look of a part is made of says more about a text than about an object.
+        let said = if wrong.contains(" takes ") {
+            &wrong
+        } else {
+            &odd
+        };
+        let ty = [
+            ("true or false", "bool"),
+            ("r,g,b", "color"),
+            ("left, top, right, bottom", "insets"),
+            ("takes a number", "number"),
+            ("pair", "vec2"),
+        ];
+        match words(&wrong) {
+            words if words == ["true", "false"] => return ("bool", vec![]),
+            words if words.len() > 1 => return ("text", words),
+            _ => {}
+        }
+        if let Some((_, ty)) = ty.iter().find(|(part, _)| said.contains(part)) {
+            return (ty, vec![]);
+        }
+        if wrong.contains("not an easing") {
+            let known = [
+                "linear",
+                "out_quad",
+                "out_cubic",
+                "in_out_cubic",
+                "out_back",
+                "out_elastic",
+                "out_bounce",
+            ];
+            let known = known
+                .iter()
+                .filter(|name| refusal(kind, property, &format!("\"{name}\"")).is_none());
+            return ("text", known.map(|name| (*name).to_owned()).collect());
+        }
+        if wrong.is_empty() && !odd.is_empty() {
+            return ("text", vec![]);
+        }
+        let rest = [
+            ("vec(x, y)", "vec2"),
+            ("a number", "number"),
+            ("list", "list"),
+            ("string", "text"),
+        ];
+        (
+            rest.iter()
+                .find(|(part, _)| odd.contains(part))
+                .map_or("", |(_, ty)| ty),
+            vec![],
+        )
+    }
+
+    fn table() -> String {
+        let mut out = vec![
+            "# Every part of a layout with its properties: name, type, words it can be, what it does.".to_owned(),
+            "# Made by Hex from the layout language itself: HEX_WRITE_TABLES=1 cargo test layout_table".to_owned(),
+        ];
+        let row = |kind: &str, property: &str| {
+            let (ty, words) = shape(kind, property);
+            format!(
+                "  {property}|{ty}|{}|{}",
+                words.join(" "),
+                describe_property(kind, property)
+            )
+        };
+        let all: Vec<(&str, Vec<String>)> = layout_script::KINDS
+            .iter()
+            .map(|&kind| {
+                (
+                    kind,
+                    inspector_order(&kind_properties(kind))
+                        .iter()
+                        .map(|name| row(kind, name))
+                        .collect(),
+                )
+            })
+            .collect();
+        // What nearly all of them have stands there once, and those without it say so.
+        let shared: Vec<_> = all[0]
+            .1
+            .iter()
+            .filter(|row| {
+                all.iter().filter(|(_, own)| own.contains(row)).count() * 3 > all.len() * 2
+            })
+            .cloned()
+            .collect();
+        out.push("*".to_owned());
+        out.extend(shared.iter().cloned());
+        for (kind, own) in &all {
+            let holds = if is_container(kind) { "+" } else { "" };
+            out.push(format!("{kind}{holds}|{}", describe_kind(kind)));
+            out.extend(own.iter().filter(|row| !shared.contains(row)).cloned());
+            let name = |row: &String| row.trim_start().split('|').next().unwrap_or("").to_owned();
+            let without = shared.iter().filter(|row| !own.contains(row)).map(name);
+            out.extend(without.map(|name| format!("  -{name}")));
+        }
+        out.push("on".to_owned());
+        for event in EVENT_PROPERTIES {
+            out.push(format!(
+                "  {event}|func||{}",
+                layout_script::describe_property(None, event)
+            ));
+        }
+        out.join("\n") + "\n"
+    }
+
+    #[test]
+    fn the_layout_table_of_the_language_server_is_what_the_layout_language_reads() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(TABLE);
+        let table = table();
+        if std::env::var_os("HEX_WRITE_TABLES").is_some() {
+            std::fs::write(&path, &table).unwrap();
+        }
+        let kept = std::fs::read_to_string(&path)
+            .unwrap_or_default()
+            .replace("\r\n", "\n");
+        let differs = table
+            .lines()
+            .zip(kept.lines())
+            .find(|(now, then)| now != then);
+        assert!(
+            table == kept,
+            "{TABLE} is behind the layout language, write it anew with HEX_WRITE_TABLES=1. First difference: {differs:?}"
+        );
+    }
 }

@@ -281,6 +281,8 @@ struct Snap {
     /// The text of the caret's line.
     line: String,
     list_open: bool,
+    /// The list was put away by hand since the last look.
+    put_away: bool,
     hover_open: bool,
     signature_open: bool,
     /// The editor narrows the list it was handed as typing goes on.
@@ -289,6 +291,7 @@ struct Snap {
 
 impl Snap {
     fn of(ed: &mut CodeEditor, tab: TabId, path: PathBuf) -> Self {
+        let put_away = ed.services_mut().take_put_away();
         let caret = ed.caret_position();
         let doc = ed.document();
         let version = doc.version();
@@ -306,6 +309,7 @@ impl Snap {
             lines: u32::try_from(doc.line_count()).unwrap_or(u32::MAX),
             line,
             list_open: !services.completions().is_empty(),
+            put_away,
             hover_open: services.hover().is_some(),
             signature_open: services.signature_help().is_some(),
             narrowing: ed.completions_narrowing(),
@@ -454,15 +458,6 @@ impl super::HexApp {
     /// or the text moved away from where it was asked.
     fn intelligence_sync_completion(&mut self, snap: &Snap) {
         if self.intelligence_state.completion_fed {
-            if !snap.list_open {
-                // Escape, or an item was taken: the list is done with, here
-                self.intelligence_state.completion_fed = false;
-                self.intelligence_state.completion_fed_at = None;
-                self.intelligence_state.completion_dismissed =
-                    Some((snap.tab, snap.version, snap.caret));
-                self.tools_state.intelligence.completion = None;
-                return;
-            }
             let here = self
                 .tools_state
                 .intelligence
@@ -475,6 +470,21 @@ impl super::HexApp {
                 });
             let fed_here =
                 self.intelligence_state.completion_fed_at == Some((snap.version, snap.caret));
+            if !snap.list_open {
+                self.intelligence_state.completion_fed = false;
+                self.intelligence_state.completion_fed_at = None;
+                // Put away by hand, it stays away here. When it closed because something was typed or taken, the
+                // answer for the new place is welcome, and can be here already.
+                if snap.put_away {
+                    self.intelligence_state.completion_dismissed =
+                        Some((snap.tab, snap.version, snap.caret));
+                } else if here && !fed_here && !snap.read_only {
+                    self.intelligence_feed(snap);
+                    return;
+                }
+                self.tools_state.intelligence.completion = None;
+                return;
+            }
             if here && !fed_here {
                 // A newer answer for exactly this caret: replace the list in place
                 self.intelligence_feed(snap);
