@@ -50,6 +50,7 @@ Drag the coloured handles. Red is x, green is y, which is up, and blue is z.
 - Things move in steps, 0.25 m at first. **G** changes the steps.
 - They also stop where they meet a neighbour. A box around the neighbour shows what they have met.
 - Hold **V** to take a thing by one of its corners, and drag it onto the corner of another one.
+- **End** sets what is chosen down on whatever is below it. Of several things each one goes down by itself.
 - Hold **Ctrl** while you drag to move freely.
 - **X** changes whose axes the handles follow, the world's or the thing's own.
 

@@ -10,7 +10,7 @@ use std::time::Instant;
 use glam::{Quat, Vec2, Vec3};
 use horizon::assets3d::CookService;
 use horizon::components3d::{Animator3D, BoneAttachment3D, attach_to_bone};
-use horizon::components3d::{BlockCsg3D, BlockKind3D, NaniteMesh3D, PrototypeBlock3D};
+use horizon::components3d::{BlockCsg3D, BlockKind3D, NaniteMesh3D, PrototypeBlock3D, block_tree};
 use horizon::core::threading::WorkScheduler;
 use horizon::Frame;
 use horizon::render3d::{DebugView, GpuLayer, PickAnswer, PickTicket, Settings3D, Stats3D};
@@ -796,6 +796,58 @@ impl Viewport3D {
         // A copy may stand right beside what it was copied from.
         let others = self.solids().into_iter().filter(|id| copy || !chosen.contains(id));
         Neighbours { own, others: others.filter_map(|id| self.box_of(id)).collect() }
+    }
+
+    /// How far each of `chosen` goes up so that it stands on what is below it, or on the ground of an empty scene.
+    /// The lowest one goes first, so that what stands on it comes along.
+    fn set_down(&self, document: &Document, chosen: &[usize]) -> Result<Vec<(usize, f32)>, String> {
+        let mut own = Vec::new();
+        for index in chosen {
+            let family = self.families(&[*index]);
+            let span = join(family.iter().filter_map(|id| self.box_of(*id)));
+            if span.is_none() && family.iter().any(|id| self.scene.world.get::<NaniteMesh3D>(*id).is_some()) {
+                return Err(format!("The model of {} isn't ready yet", document.entities[*index].name));
+            }
+            // A lamp or a mark has no size.
+            let at = Vec3::from(document.world3(*index).translation);
+            own.push((*index, family, span.unwrap_or((at, at))));
+        }
+        own.sort_by(|a, b| a.2.0.y.total_cmp(&b.2.0.y));
+        let solids = self.solids();
+        let mut moved: Vec<(usize, f32)> = vec![];
+        for (number, (index, family, span)) in own.iter().enumerate() {
+            let below = solids.iter().filter(|id| !family.contains(id)).filter_map(|id| {
+                let by = match own.iter().position(|(_, family, _)| family.contains(id)) {
+                    // It is above and still has to come down itself.
+                    Some(other) if other > number => return None,
+                    Some(other) => moved[other].1,
+                    None => 0.0,
+                };
+                let (low, high) = self.box_of(*id)?;
+                let over = low.x < span.1.x && high.x > span.0.x && low.z < span.1.z && high.z > span.0.z;
+                (over && low.y + by <= span.1.y).then(|| self.triangles(*id, Vec3::Y * by))
+            });
+            let ground = snap3d::ground_under(*span, below.flatten());
+            let ground = ground.or((span.0.y > 0.0).then_some(0.0));
+            let ground = ground.ok_or_else(|| format!("There is nothing below {}", document.entities[*index].name))?;
+            moved.push((*index, ground - span.0.y));
+        }
+        Ok(moved)
+    }
+
+    /// The triangles of a block, without what is cut out of it, or of a model, `by` further on in the world.
+    fn triangles(&self, id: EntityId, by: Vec3) -> Vec<[Vec3; 3]> {
+        let world = &self.scene.world;
+        let Some(place) = world.world_matrix(id) else { return vec![] };
+        let of = |positions: &dyn Fn(u32) -> Vec3, indices: &[[u32; 3]]| {
+            indices.iter().map(|corners| corners.map(|at| place.transform_point3(positions(at)) + by)).collect()
+        };
+        if let Some(block) = world.get::<PrototypeBlock3D>(id) {
+            let mesh = block_tree(world, id).and_then(|tree| tree.mesh().ok()).unwrap_or_else(|| block.spec().mesh());
+            return of(&|at| mesh.positions[at as usize], &mesh.indices);
+        }
+        let mesh = world.get::<NaniteMesh3D>(id).and_then(|mesh| self.models.mesh(mesh.asset.as_str()));
+        mesh.map_or(vec![], |mesh| of(&|at| Vec3::from(mesh.positions[at as usize]), &mesh.indices))
     }
 
     /// The corner of what is chosen that is nearest to a point of the picture.
@@ -1613,6 +1665,35 @@ impl EngineWorkspaceView {
         self.result(result);
     }
 
+    /// Puts everything that is chosen on what is below it, each one by itself. One step of undo.
+    pub(super) fn set_down_3d(&mut self) {
+        let chosen = self.chosen();
+        let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
+        if view.dragged.is_some() {
+            return;
+        }
+        if !view.scene.is_up_to_date(document) {
+            view.scene.read(document);
+        }
+        let goes = selection::tops(document, &chosen);
+        let result = view.set_down(document, &goes).and_then(|moved| {
+            // Less than that is what the cooked mesh is off by.
+            let moved = moved.into_iter().filter(|(_, by)| by.abs() > 3e-3);
+            let places: Vec<_> = moved
+                .filter_map(|(index, by)| {
+                    let node = &document.entities[index];
+                    let parent = node.parent.map_or(glam::Affine3A::IDENTITY, |parent| document.world3(parent));
+                    let place = node.place(&document.source);
+                    let by = (parent.matrix3.determinant().abs() > 1e-9)
+                        .then(|| parent.inverse().transform_vector3(Vec3::Y * by))?;
+                    Some((index, Place3 { position: place.position + by, ..place }))
+                })
+                .collect();
+            if places.is_empty() { Ok(()) } else { document.set_places(&places, true) }
+        });
+        self.result(result);
+    }
+
     /// The frame that was drawn is done, and what is in it is chosen too. One without a size is a click.
     fn choose_within(&mut self, to: Vec2, area: Rect) {
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return };
@@ -1838,6 +1919,9 @@ impl EngineWorkspaceView {
                 } else if *down && !open && !event.modifiers.primary() && matches!(key, Key::G | Key::X) {
                     self.press_3d(if *key == Key::G { Chip::Grid } else { Chip::Axes });
                     true
+                } else if *key == Key::End && *down && !open && !event.modifiers.primary() && selected.is_some() {
+                    self.set_down_3d();
+                    true
                 } else if *key == Key::F && *down && !open && !event.modifiers.primary() {
                     view.frame(selected.filter(|_| !event.modifiers.shift), area.size());
                     ctx.request_smooth();
@@ -1974,6 +2058,45 @@ mod tests {
         view.document.as_mut().unwrap().undo();
         assert_eq!(place(&view, 0), Vec3::new(-1.3, 0.5, -5.0));
         assert!(!view.view3d.get_mut().as_ref().unwrap().by_corner);
+    }
+
+    /// A crate over a floor with a hole, a lid on the crate, a post over the hole that is a child of something turned,
+    /// and a lamp over nothing.
+    #[test]
+    fn end_sets_things_down_on_what_is_below_them() {
+        let mut view = view();
+        let text = "scene 3d\nentity Floor {\n    at: (0, 1, 0),\n    PrototypeBlock3D block { size: (8, 0.5, 8) },\n    \
+                    entity Hole { at: (2, 0, 0), PrototypeBlock3D block { size: (2, 2, 2), csg: subtract } },\n}\n\
+                    entity Crate { at: (-2, 3, 0), PrototypeBlock3D block { size: (1, 1, 1) } }\n\
+                    entity Lid { at: (-2, 5, 0), PrototypeBlock3D block { size: (1, 0.2, 1) } }\n\
+                    entity Turned {\n    rotation: (0, 0, 90),\n    entity Post { at: (4, -2, 0), PrototypeBlock3D block { size: (1, 1, 1) } },\n}\n\
+                    entity Lamp { at: (30, 4, 0), PointLight3D light {} }\n\
+                    entity Low { at: (30, -4, 0), PointLight3D light {} }\n";
+        view.document = Some(Document::parse("Test.scene.hor".into(), text.into()).unwrap());
+        let middle = view.layout(BOUNDS).view.center();
+        let index = |view: &EngineWorkspaceView, name: &str| {
+            view.document.as_ref().unwrap().entities.iter().position(|node| node.name == name).unwrap()
+        };
+        let chosen = ["Lid", "Crate", "Post", "Lamp"].map(|name| index(&view, name)).to_vec();
+        view.choose(chosen);
+        send(&mut view, InputEvent::key(Key::End, true), middle);
+        let at = |view: &EngineWorkspaceView, name: &str| {
+            Vec3::from(view.document.as_ref().unwrap().world3(index(view, name)).translation)
+        };
+        for (name, there) in [
+            ("Crate", Vec3::new(-2.0, 1.75, 0.0)),
+            ("Lid", Vec3::new(-2.0, 2.35, 0.0)),
+            ("Post", Vec3::new(2.0, 0.5, 0.0)),
+            ("Lamp", Vec3::new(30.0, 0.0, 0.0)),
+        ] {
+            assert!(at(&view, name).distance(there) < 2e-3, "{name} is at {}", at(&view, name));
+        }
+        view.document.as_mut().unwrap().undo();
+        assert_eq!(view.document.as_ref().unwrap().source, text, "one step of undo");
+
+        view.select(Some(index(&view, "Low")));
+        assert!(view.context_action("set-down"));
+        assert_eq!(view.document.as_ref().unwrap().source, text, "there is nothing below it");
     }
 
     #[test]

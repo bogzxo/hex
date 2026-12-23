@@ -2599,6 +2599,7 @@ impl EngineWorkspaceView {
             }
             "rename" => self.rename(),
             "open" | "apply" | "revert" | "unpack" => self.prefab_command(id),
+            "set-down" => self.set_down_3d(),
             "duplicate" if self.is_3d() => self.duplicate_chosen(),
             "delete" if self.is_3d() => self.delete_chosen(),
             "duplicate" | "delete" => {
@@ -3286,6 +3287,10 @@ impl Widget for EngineWorkspaceView {
                 .with_danger(true)
                 .with_enabled(id.is_some()),
         ]);
+        if self.is_3d() {
+            let set_down = ContextMenuEntry::new("set-down", "Set Down").with_shortcut("End").with_enabled(id.is_some());
+            entries.insert(entries.len() - 2, set_down);
+        }
         entries
     }
 
