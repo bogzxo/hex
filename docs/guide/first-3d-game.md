@@ -144,6 +144,8 @@ A click beside a line number sets a breakpoint. The game stops when it comes to 
 
 **Publish…** above the view makes a folder with the game. It has all it needs, so whoever gets it has to install nothing. Send the whole folder, not only the program in it.
 
+A fault in a script doesn't end a published game. The rest of it goes on, and the fault is written down once with its file and line. On Windows that is in `%LOCALAPPDATA%\Horizon\logs`, in a file with the game's name. The one of the start before is kept beside it. Ask for that file when somebody tells you that something doesn't work.
+
 ## When something isn't as it should be
 
 | What you see | What it is |
