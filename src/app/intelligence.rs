@@ -91,6 +91,7 @@ use horizon_tooling::{
 use super::tools::{CodeActionsSession, CompletionSession, HoverSession, RequestMark};
 use crate::bridge::DiagnosticItem;
 use crate::editor::TabId;
+use crate::engine::thumbs::{Thumb, ThumbCache};
 use crate::tools::Tools;
 use crate::tools::lifecycle::ServerSelection;
 use crate::tools::lsp::{LspCompleted, LspRequestKind};
@@ -141,6 +142,10 @@ pub(super) struct IntelligenceState {
     resolving: Option<Resolving>,
     /// What the server knows about the items of the list that is up, by their number. `None` for no answer.
     resolved: HashMap<usize, bool>,
+    /// The pictures of the files the list offers.
+    pictures: ThumbCache,
+    /// The name of the chosen item and its file.
+    pictured: Option<(String, Option<PathBuf>)>,
     /// The imports of the item just taken, which the server is still finding.
     late_import: Option<(RequestId, TabId, u64, usize)>,
     hover_pending: Option<(RequestId, String, u64)>,
@@ -281,6 +286,8 @@ struct Snap {
     /// The text of the caret's line.
     line: String,
     list_open: bool,
+    /// The list was put away by hand since the last look.
+    put_away: bool,
     hover_open: bool,
     signature_open: bool,
     /// The editor narrows the list it was handed as typing goes on.
@@ -289,6 +296,7 @@ struct Snap {
 
 impl Snap {
     fn of(ed: &mut CodeEditor, tab: TabId, path: PathBuf) -> Self {
+        let put_away = ed.services_mut().take_put_away();
         let caret = ed.caret_position();
         let doc = ed.document();
         let version = doc.version();
@@ -306,6 +314,7 @@ impl Snap {
             lines: u32::try_from(doc.line_count()).unwrap_or(u32::MAX),
             line,
             list_open: !services.completions().is_empty(),
+            put_away,
             hover_open: services.hover().is_some(),
             signature_open: services.signature_help().is_some(),
             narrowing: ed.completions_narrowing(),
@@ -357,7 +366,14 @@ impl super::HexApp {
         if !modal {
             self.intelligence_watch_typing(&snap, now);
             self.intelligence_sync_bulb(&snap, now);
-            self.intelligence_sync_dwell(&snap, now);
+            if self.documents_input_is_taken()
+                || self.shell_state.menus.is_open(&self.ui)
+                || self.shell_tab_menu_open()
+            {
+                self.intelligence_end_dwell(now);
+            } else {
+                self.intelligence_sync_dwell(&snap, now);
+            }
         }
         self.intelligence_sync_extras(&snap, now);
         self.intelligence_state.last = Some(Last {
@@ -447,15 +463,6 @@ impl super::HexApp {
     /// or the text moved away from where it was asked.
     fn intelligence_sync_completion(&mut self, snap: &Snap) {
         if self.intelligence_state.completion_fed {
-            if !snap.list_open {
-                // Escape, or an item was taken: the list is done with, here
-                self.intelligence_state.completion_fed = false;
-                self.intelligence_state.completion_fed_at = None;
-                self.intelligence_state.completion_dismissed =
-                    Some((snap.tab, snap.version, snap.caret));
-                self.tools_state.intelligence.completion = None;
-                return;
-            }
             let here = self
                 .tools_state
                 .intelligence
@@ -468,6 +475,21 @@ impl super::HexApp {
                 });
             let fed_here =
                 self.intelligence_state.completion_fed_at == Some((snap.version, snap.caret));
+            if !snap.list_open {
+                self.intelligence_state.completion_fed = false;
+                self.intelligence_state.completion_fed_at = None;
+                // Put away by hand, it stays away here. When it closed because something was typed or taken, the
+                // answer for the new place is welcome, and can be here already.
+                if snap.put_away {
+                    self.intelligence_state.completion_dismissed =
+                        Some((snap.tab, snap.version, snap.caret));
+                } else if here && !fed_here && !snap.read_only {
+                    self.intelligence_feed(snap);
+                    return;
+                }
+                self.tools_state.intelligence.completion = None;
+                return;
+            }
             if here && !fed_here {
                 // A newer answer for exactly this caret: replace the list in place
                 self.intelligence_feed(snap);
@@ -534,6 +556,7 @@ impl super::HexApp {
         let Some(chosen) = chosen.filter(|_| self.intelligence_state.completion_fed) else {
             return;
         };
+        self.intelligence_show_picture(snap, chosen);
         let st = &self.intelligence_state;
         if st.resolved.contains_key(&chosen)
             || st
@@ -552,6 +575,42 @@ impl super::HexApp {
         }
     }
 
+    /// Puts the picture of a chosen file on its card, for one that has one.
+    fn intelligence_show_picture(&mut self, snap: &Snap, chosen: usize) {
+        let session = self.tools_state.intelligence.completion.as_ref();
+        let item = session.and_then(|session| session.items.get(chosen));
+        let Some(item) = item.filter(|item| item.kind == "file") else {
+            return;
+        };
+        let st = &mut self.intelligence_state;
+        let known = st.pictured.as_ref();
+        if known.is_none_or(|(name, _)| *name != item.text) {
+            let file = {
+                let project = (snap.path.ancestors()).find(|dir| dir.join("project.hor").is_file());
+                st.pictures.set_root(project);
+                // A name says where its file is at the end of the row, a file is its own name.
+                [&item.origin, &item.text]
+                    .into_iter()
+                    .map(|name| project.unwrap_or(&snap.path).join(name))
+                    .find(|file| file.is_file())
+            };
+            st.pictured = Some((item.text.clone(), file));
+        }
+        let Some((_, Some(file))) = &st.pictured else {
+            return;
+        };
+        st.pictures.poll();
+        let picture = match st.pictures.of(file) {
+            Thumb::Ready(picture) => Some(picture),
+            _ => None,
+        };
+        let waits = st.pictures.pending();
+        self.with_mounted_editor(|ed| ed.services_mut().set_completion_picture(picture));
+        if waits {
+            self.ui.request_redraw();
+        }
+    }
+
     fn intelligence_take_resolved(&mut self, done: &LspCompleted, item: usize) {
         let Answer::CompletionResolved(Some(said)) = &done.answer else {
             self.intelligence_state.resolved.insert(item, false);
@@ -560,7 +619,9 @@ impl super::HexApp {
         self.intelligence_state.resolved.insert(item, true);
         let session = self.tools_state.intelligence.completion.as_ref();
         let language = session.map_or("", |session| language_of(&session.mark.path));
-        let text = completion_card(language, &said.detail, &said.documentation);
+        let row = session.and_then(|session| session.items.get(item));
+        let declaration = row.map_or(&*said.detail, |row| declaration_beyond(row, &said.detail));
+        let text = completion_card(language, declaration, &said.documentation);
         let edits = said.additional_edits.clone();
         self.with_mounted_editor(|ed| ed.document_completion(item, &text, edits));
         self.mount_active_editor();
@@ -1716,7 +1777,6 @@ impl super::HexApp {
     fn intelligence_request_peek(&mut self, references: bool) {
         if references {
             self.tools_find_references();
-            self.rooms_await_references();
             self.set_status("Peek References: querying language server…", false);
         } else {
             self.tools_go_to_definition();
@@ -1809,6 +1869,15 @@ fn language_of(path: &Path) -> &str {
     path.extension().and_then(|end| end.to_str()).unwrap_or("")
 }
 
+/// `detail` as far as it says more than the row of the item does already.
+fn declaration_beyond<'a>(row: &Completion, detail: &'a str) -> &'a str {
+    if [row.kind, &*row.text, &*row.origin].contains(&detail) {
+        ""
+    } else {
+        detail
+    }
+}
+
 /// The card of an item: its declaration in the colours of the code, and what is written about it.
 fn completion_card(language: &str, declaration: &str, documentation: &str) -> String {
     let declaration = declaration.trim();
@@ -1839,13 +1908,10 @@ fn feed_completions(
             detail: (!item.origin.is_empty()).then(|| item.origin.clone()),
             documentation: Some(completion_card(
                 language,
-                if item.detail == item.kind {
-                    ""
-                } else {
-                    &item.detail
-                },
+                declaration_beyond(item, &item.detail),
                 &item.documentation,
             ))
+            .filter(|card| !card.is_empty())
             .filter(|_| item.resolve_item.is_none() || !item.documentation.is_empty()),
             insert_text: item.insert_text.clone(),
             kind: (!item.kind.is_empty()).then(|| item.kind.to_owned()),
@@ -1909,6 +1975,22 @@ impl super::HexApp {
         self.intelligence_state.pointer = mouse;
     }
 
+    /// Takes the hover away. The pointer has to rest again before the next one.
+    fn intelligence_end_dwell(&mut self, now: u64) {
+        if self.intelligence_state.dwell.target.is_some() {
+            self.with_mounted_editor(|ed| {
+                if ed.hover_anchor().is_some() {
+                    ed.clear_hover();
+                }
+            });
+        }
+        self.intelligence_state.dwell = Dwell {
+            at: self.intelligence_state.pointer,
+            since: now,
+            ..Dwell::default()
+        };
+    }
+
     /// Follows the pointer's word and updates its hover when the debugger or LSP answers.
     fn intelligence_sync_dwell(&mut self, snap: &Snap, now: u64) {
         let mouse = self.intelligence_state.pointer;
@@ -1937,16 +2019,7 @@ impl super::HexApp {
                 self.intelligence_render_dwell(snap);
                 return;
             }
-            self.with_mounted_editor(|ed| {
-                if ed.hover_anchor().is_some() {
-                    ed.clear_hover();
-                }
-            });
-            self.intelligence_state.dwell = Dwell {
-                at: mouse,
-                since: now,
-                ..Dwell::default()
-            };
+            self.intelligence_end_dwell(now);
             return;
         }
 
@@ -2755,6 +2828,24 @@ mod hover_walk_tests {
             self.frame();
         }
 
+        /// Waits over a word until its card is there.
+        fn rest_at(&mut self, word: Vec2) {
+            self.move_to(word);
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            self.frame();
+            // There is no server here to say what the word is.
+            self.app()
+                .intelligence_state
+                .dwell
+                .target
+                .as_mut()
+                .expect("the dwell")
+                .declaration = "fn value()".to_owned();
+            for _ in 0..4 {
+                self.move_to(word + Vec2::new(4.0, 0.0));
+            }
+        }
+
         fn card(&mut self) -> Option<Rect> {
             self.app()
                 .with_mounted_editor(|ed| ed.services().hover_card())
@@ -2807,21 +2898,7 @@ mod hover_walk_tests {
             .flatten()
             .expect("the word on screen")
             + Vec2::new(16.0, 4.0);
-        window.move_to(word);
-        std::thread::sleep(std::time::Duration::from_millis(600));
-        window.frame();
-        // There is no server here to say what the word is.
-        window
-            .app()
-            .intelligence_state
-            .dwell
-            .target
-            .as_mut()
-            .expect("the dwell")
-            .declaration = "fn value()".to_owned();
-        for _ in 0..4 {
-            window.move_to(word + Vec2::new(4.0, 0.0));
-        }
+        window.rest_at(word);
         let card = window.card().expect("the card");
         assert!(
             card.y > word.y + 40.0,
@@ -2841,6 +2918,16 @@ mod hover_walk_tests {
 
         // Away from both, it goes.
         window.move_to(Vec2::new(card.x + card.width + 200.0, word.y));
+        assert!(window.card().is_none());
+
+        // The palette covers the text, and the card would shine through beside it.
+        window.rest_at(word);
+        assert!(window.card().is_some());
+        window
+            .app()
+            .dispatch(crate::bridge::AppAction::ToggleCommandPalette);
+        window.frame();
+        window.frame();
         assert!(window.card().is_none());
         let _ = std::fs::remove_dir_all(folder);
     }

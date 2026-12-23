@@ -33,11 +33,19 @@ mod readiness;
 mod reveal;
 mod rooms;
 pub(crate) mod session;
+#[cfg(test)]
+mod session_tests;
 mod shell;
+#[cfg(test)]
+mod recovery_tests;
+#[cfg(test)]
+mod safety_tests;
 #[cfg(test)]
 mod shortcut_tests;
 pub mod single_instance;
 mod subwindows;
+#[cfg(test)]
+mod tab_tests;
 mod terminal;
 mod testing;
 mod tools;
@@ -91,7 +99,12 @@ use crate::workspace::{ExplorerPanel, Workspace};
 
 pub use args::LaunchOptions;
 
-const TITLE_BAR_H: f32 = horizon_ui::theme::ThemeMetrics::TOP_BAR_H;
+/// As tall as the system's own bar on macOS, whose three buttons stand in its middle.
+const TITLE_BAR_H: f32 = if cfg!(target_os = "macos") {
+    horizon::desktop::FrameInsets::MACOS_TRAFFIC_LIGHTS.height
+} else {
+    horizon_ui::theme::ThemeMetrics::TOP_BAR_H
+};
 #[allow(dead_code)]
 const MENU_BAR_H: f32 = 28.0;
 const STATUS_BAR_H: f32 = horizon_ui::theme::ThemeMetrics::STATUS_BAR_H;
@@ -649,7 +662,10 @@ impl HexApp {
 
     /// Set the status bar message and mirror it to the Output log.
     pub fn set_status(&mut self, text: impl Into<String>, is_error: bool) {
-        let msg = text.into();
+        let mut msg = text.into();
+        if cfg!(target_os = "macos") && msg.contains("(Ctrl+") {
+            msg = crate::settings::keys_shown(&msg);
+        }
         self.status.message = msg.clone();
         self.status.message_is_error = is_error;
         if !msg.is_empty() {
@@ -1055,7 +1071,10 @@ impl HexApp {
                 .with_icon_size(14.0)
                 .with_icon("chevron_down");
             let bcollapse = pane_ui.add(collapse_btn);
-            pane_ui.set_tooltip(bcollapse, Some("Hide Panel (Ctrl+J)"));
+            pane_ui.set_tooltip(
+                bcollapse,
+                Some(&crate::settings::keys_shown("Hide Panel (Ctrl+J)")),
+            );
             pane_ui.set_z(bcollapse, 2);
             pane_ui.set_style(
                 bcollapse,
@@ -1153,9 +1172,10 @@ impl HexApp {
             self.interface_scale = scale;
         }
 
-        // Title bar (frameless desktop chrome, `44px` per `ThemeMetrics::TOP_BAR_H`)
+        // Title bar (frameless desktop chrome)
         let mut bar = TitleBar::new("Hex");
         bar.height = TITLE_BAR_H;
+        bar.window_buttons = !cfg!(target_os = "macos");
         let title_bar = self.ui.add(bar);
         self.ui.set_style(
             title_bar,
@@ -1213,7 +1233,8 @@ impl HexApp {
                 .with_icon(icon);
             button.set_animated(false);
             let btn = self.ui.add(button);
-            self.ui.set_tooltip(btn, Some(tooltip));
+            self.ui
+                .set_tooltip(btn, Some(&crate::settings::keys_shown(tooltip)));
             self.ui.set_style(
                 btn,
                 Style {
@@ -1340,6 +1361,16 @@ impl HexApp {
         self.mount_active_editor();
         self.tabs_dirty = true;
         self.layout_dirty = true;
+
+        // Hex starts ready to type in the file it shows, unless something else has asked already.
+        let free = self
+            .ui
+            .focused()
+            .is_none_or(|id| Some(id) == self.workbench_host);
+        let other = self.engine_active() || self.dusk_active() || self.agentic_is_active();
+        if free && !other && !self.editor.is_empty() {
+            self.focus_editor_slot();
+        }
     }
 
     fn open_folder(&mut self, folder: PathBuf) {
@@ -1506,7 +1537,6 @@ impl HexApp {
                     self.notify_extension_open(&path);
                 }
                 self.vcs.borrow_mut().set_open_file(Some(path.clone()));
-                self.workspace_reveal_active_file();
                 self.sync_editor_visibility();
                 self.mount_active_editor();
                 self.focus_editor_slot();
@@ -1557,16 +1587,20 @@ impl HexApp {
     fn select_tab(&mut self, index: usize) {
         let changed = self.with_editor(|ed| ed.select_tab(index));
         if changed {
-            self.vcs
-                .borrow_mut()
-                .set_open_file(self.editor.active_path().map(Path::to_path_buf));
-            self.workspace_reveal_active_file();
-            self.sync_editor_visibility();
-            self.mount_active_editor();
-            self.focus_editor_slot();
-            self.tabs_dirty = true;
-            self.layout_dirty = true;
+            self.after_tab_change();
         }
+    }
+
+    /// What follows when another tab is in front.
+    fn after_tab_change(&mut self) {
+        self.vcs
+            .borrow_mut()
+            .set_open_file(self.editor.active_path().map(Path::to_path_buf));
+        self.sync_editor_visibility();
+        self.mount_active_editor();
+        self.focus_editor_slot();
+        self.tabs_dirty = true;
+        self.layout_dirty = true;
     }
 
     fn move_tab(&mut self, from: usize, to: usize) {
@@ -1769,21 +1803,13 @@ impl HexApp {
             return false;
         }
         self.unmount_active_editor();
-        let dirty: Vec<(Option<PathBuf>, String)> = self
-            .editor
-            .tabs()
-            .iter()
-            .filter(|t| t.is_dirty() && !t.is_diff())
-            .map(|t| (t.path().map(Path::to_path_buf), t.name().to_owned()))
-            .collect();
         self.session_shutdown();
         if !self.confirm_close_all_for_exit() || !self.confirm_engine_documents_for_exit() {
             self.session_state.shutting_down = false;
             return false;
         }
-        for (path, name) in dirty {
-            self.session_on_document_closed(path.as_deref(), &name);
-        }
+        // Every change was saved or thrown away on purpose, so no copy may come back next time.
+        self.session_state.controller.backups_mut().drop_all();
         // Confirmed (or nothing at risk): nothing is written; every unsaved merge choice is dropped.
         self.vcs_teardown_merge();
         self.vcs_discard_all_merge_drafts();
@@ -2065,16 +2091,12 @@ impl HexApp {
             AppAction::MoveTab(from, to) => self.move_tab(from, to),
             AppAction::NextTab => {
                 if self.with_editor(|ed| ed.next_tab()) {
-                    self.mount_active_editor();
-                    self.focus_editor_slot();
-                    self.tabs_dirty = true;
+                    self.after_tab_change();
                 }
             }
             AppAction::PrevTab => {
                 if self.with_editor(|ed| ed.prev_tab()) {
-                    self.mount_active_editor();
-                    self.focus_editor_slot();
-                    self.tabs_dirty = true;
+                    self.after_tab_change();
                 }
             }
             AppAction::RefreshWorkspace => {
@@ -2568,6 +2590,8 @@ impl HexApp {
 
     fn sync_editor_tabs(&mut self) {
         let (summaries, active) = self.with_editor(|ed| (ed.tab_summaries(), ed.active_index()));
+        let unsaved = summaries.iter().filter(|tab| tab.dirty).map(|tab| tab.id);
+        self.documents_state.shown_unsaved = unsaved.collect();
         // Picture tabs show the preview's name; resolved before the Ui is borrowed.
         let summaries: Vec<_> = summaries
             .into_iter()
@@ -3340,7 +3364,8 @@ impl Scene for HexApp {
         .then_some(());
         // Copies and macro keys are read before the editor handles the frame's keys.
         self.dawn_pre_update(c.input);
-        let escape_taken = c.input.pressed(Key::Escape) && {
+        let walking = self.nav_walk_tabs_keys(c.input);
+        let escape_taken = !walking && c.input.pressed(Key::Escape) && {
             // The window in front first; the chain below covers what it does not know.
             if let Some(taken) = self.escape_front_window() {
                 taken
@@ -3356,8 +3381,8 @@ impl Scene for HexApp {
                 false
             }
         };
-        let tab_taken = c.input.pressed(Key::Tab) && self.extensions_take_tab();
-        if !escape_taken && !tab_taken && !self.dusk_handle_input(c.input) {
+        let tab_taken = !walking && c.input.pressed(Key::Tab) && self.extensions_take_tab();
+        if !walking && !escape_taken && !tab_taken && !self.dusk_handle_input(c.input) {
             self.shell_poll_shortcuts(c.input);
         }
 
@@ -3507,6 +3532,7 @@ impl Scene for HexApp {
             self.sync_editor_tabs();
         }
         self.sync_status_bar();
+        self.rooms_choose(c.input);
         self.rooms_sync();
         self.shell_frame(dt);
         if self.module_enabled(crate::modules::ModuleId::Dusk) {
@@ -3531,8 +3557,10 @@ impl Scene for HexApp {
         self.dawn_tick(dt, c.input);
         self.mount_active_editor();
         self.fit_layout(c.viewport);
-        // Periodic backups and session saves; unmounts the editor only when a timer fires.
-        self.session_tick(dt);
+        // Copies of unsaved text and session saves; unmounts the editor only when one is due.
+        if let Some(wait) = self.session_tick() {
+            c.commands.request_redraw_after(wait);
+        }
         self.mount_active_editor();
         // Split-view / diff shortcuts (Ctrl+\, Alt+Left/Right, Ctrl+Shift+T) last, on settled state.
         self.documents_tick(c.input);

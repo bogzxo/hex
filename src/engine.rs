@@ -24,7 +24,7 @@ mod schema3d;
 mod scene_tree;
 mod selection;
 pub(crate) mod side_preview;
-mod thumbs;
+pub(crate) mod thumbs;
 mod tools;
 mod trails;
 mod viewport;

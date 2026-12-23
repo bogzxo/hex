@@ -5,7 +5,9 @@
 //! `DawnScene.AuxiliaryWindow.cs` (pure snapshot & persistence only; Editor owns
 //! live document models). All disk I/O uses caller-supplied paths and [`SettingsStorage`].
 
-use super::backups::{BACKUP_EVERY_SECS, BackupEntry, BackupRetarget, UnsavedBackups};
+use super::backups::{
+    BACKUP_AFTER, BACKUP_AGAIN, BackupRestoreReport, BackupRetarget, UnsavedBackups,
+};
 use super::keybindings::Keybindings;
 use super::model::{
     CredentialError, CredentialStore, HexSettings, KEYS_FILE, LEGACY_FILE, LEGACY_KEYS_FILE,
@@ -21,14 +23,16 @@ use horizon_hidl::{HidlDocument, HidlObject, Value, run_with_host};
 use horizon_ui::settings::{OnMalformed, SettingsStorage};
 use serde::{Deserialize, Serialize};
 use std::{
+    hash::{Hash, Hasher},
     io,
     path::{Path, PathBuf},
     rc::Rc,
+    time::{Duration, Instant},
 };
 use thiserror::Error;
 
 pub const DOCK_LAYOUT_FILE: &str = "dawn_panels.json";
-pub const SESSION_SAVE_EVERY_SECS: f32 = 3.0;
+pub const SESSION_SAVE_EVERY: Duration = Duration::from_secs(3);
 
 pub const MAX_RECENT: usize = 8;
 /// Hex's texts, in the `localisation` folder of the settings folder.
@@ -49,7 +53,7 @@ pub enum SessionError {
     #[error("session parse error: {0}")]
     Parse(String),
     #[error("session I/O error: {0}")]
-    Io(#[from] io::Error),
+    Io(#[from] std::io::Error),
 }
 
 // ---- Recent files (`hex_recent.txt`) ------------------------------------------------------------
@@ -1136,7 +1140,8 @@ pub struct StartupReport {
     pub resolved_solution: Option<PathBuf>,
     pub restored_documents: usize,
     pub skipped_documents: Vec<PathBuf>,
-    pub restored_backups: Vec<String>,
+    /// What became of the unsaved text of a Hex that did not end properly.
+    pub backups: BackupRestoreReport,
     pub window_bounds: Option<WindowBounds>,
     /// Floating editor windows of the last run, for the host to open again.
     pub auxiliary_windows: Vec<AuxiliaryWindowSnapshot>,
@@ -1182,8 +1187,11 @@ pub struct SessionController {
     recent_files: RecentFiles,
     recent_folders: RecentFiles,
     backups: UnsavedBackups,
-    backup_timer_secs: f32,
-    session_timer_secs: f32,
+    /// What [`Self::watch`] saw last.
+    watched: Option<u64>,
+    copies_due: Option<Instant>,
+    session_due: Option<Instant>,
+    session_checked: Instant,
     last_saved_session: Option<SessionState>,
     last_saved_dock_json: Option<String>,
     /// Pictures shown in tabs of their own that have no path of their own in the editor (the host
@@ -1210,8 +1218,10 @@ impl SessionController {
             recent_files: RecentFiles::new(),
             recent_folders: RecentFiles::new(),
             backups: UnsavedBackups::new(None),
-            backup_timer_secs: BACKUP_EVERY_SECS,
-            session_timer_secs: SESSION_SAVE_EVERY_SECS,
+            watched: None,
+            copies_due: None,
+            session_due: None,
+            session_checked: Instant::now(),
             last_saved_session: None,
             last_saved_dock_json: None,
             pictures: Vec::new(),
@@ -1277,16 +1287,6 @@ impl SessionController {
         self.dirty = true;
     }
 
-    /// Drops a document's crash-recovery backup immediately after save or discard.
-    pub fn drop_saved_backup(
-        &mut self,
-        path: Option<&Path>,
-        name: &str,
-        remove_file: &dyn Fn(&Path) -> io::Result<()>,
-    ) {
-        self.backups.drop_backup(path, name, remove_file);
-    }
-
     /// Migrates a document's recovery backup after `Editor::retarget_path(old, new)` succeeded.
     /// Call only once the tab is open at `new_path`; the old backup is removed only after the
     /// new one was written (see [`UnsavedBackups::retarget`]).
@@ -1295,14 +1295,8 @@ impl SessionController {
         editor: &Editor,
         old_path: &Path,
         new_path: &Path,
-        remove_file: &dyn Fn(&Path) -> io::Result<()>,
     ) -> BackupRetarget {
-        let Some(storage) = self.storage.clone() else {
-            return BackupRetarget::Untracked;
-        };
-        let outcome = self
-            .backups
-            .retarget(editor, storage.as_ref(), old_path, new_path, remove_file);
+        let outcome = self.backups.retarget(editor, old_path, new_path);
         self.dirty = true;
         outcome
     }
@@ -1399,8 +1393,8 @@ impl SessionController {
     /// Minimal startup hook: loads settings, keybindings, recent files, dock layout,
     /// previous session (if `reopen_last`), workspace overrides, and recoverable backups.
     ///
-    /// Pass `backup_entries` from caller-controlled directory enumeration so this controller
-    /// never scans real user directories implicitly.
+    /// The unsaved text of a Hex that is gone is only taken over when the host has started
+    /// [`Self::backups_mut`] and `recover` says so.
     #[allow(clippy::too_many_arguments)]
     pub fn startup(
         &mut self,
@@ -1411,7 +1405,7 @@ impl SessionController {
         cli_folder: Option<&Path>,
         cli_files: &[(PathBuf, Option<usize>, Option<usize>)],
         cli_scale: Option<f32>,
-        backup_entries: &[(PathBuf, String)],
+        recover: bool,
         follows_system_by_default: bool,
     ) -> StartupReport {
         let mut report = StartupReport {
@@ -1618,18 +1612,11 @@ impl SessionController {
             report.warnings.push(err);
         }
 
-        // 7. Restore recoverable unsaved buffer backups (never discards edits for missing files).
-        if !backup_entries.is_empty() {
-            let parsed: Vec<BackupEntry> = self.backups.parse_entries(backup_entries);
-            let backup_report = self
-                .backups
-                .restore_into_editor(parsed, editor, storage.as_ref());
-            report.restored_backups = backup_report.restored;
-            for (name, err) in backup_report.failed {
-                report
-                    .warnings
-                    .push(format!("backup '{name}' could not be restored: {err}"));
-            }
+        // 7. The unsaved text of a Hex that did not end properly.
+        if recover {
+            let (entries, unreadable) = self.backups.take_over();
+            report.backups = self.backups.restore_into_editor(entries, editor);
+            report.backups.unreadable = unreadable;
         }
 
         // 8. Explicit CLI files open last so they stay active in front of restored tabs.
@@ -1659,24 +1646,67 @@ impl SessionController {
         report
     }
 
-    /// Advances incremental backup and session timers by `dt` without touching `Editor`.
-    /// Returns `true` when at least one interval has elapsed and [`Self::tick`] should be
-    /// called (with `dt = 0.0`) after unmounting any active editor widget.
-    pub fn advance_timers(&mut self, dt: f32) -> bool {
-        if self.storage.is_none() {
-            return false;
+    /// Looks whether a text or the open tabs changed, once a frame. `shown` has the versions of the
+    /// texts that are in the window and so not in their tabs. All waiting goes by the clock: a window
+    /// at rest draws no frames, and the first one after a rest counts as a sixtieth of a second
+    /// however long it was.
+    pub fn watch(&mut self, editor: &Editor, shown: [Option<u64>; 3], now: Instant) {
+        let mut sum = std::hash::DefaultHasher::new();
+        shown.hash(&mut sum);
+        editor.active_tab().map(|tab| tab.id()).hash(&mut sum);
+        for tab in editor.tabs() {
+            let version = match tab.diff() {
+                Some(diff) => diff.right_editor().document().version(),
+                None => tab.document().version(),
+            };
+            (tab.id(), version).hash(&mut sum);
         }
-        self.backup_timer_secs -= dt;
-        self.session_timer_secs -= dt;
-        self.backup_timer_secs <= 0.0 || self.session_timer_secs <= 0.0
+        let sum = sum.finish();
+        if self.watched != Some(sum) {
+            self.watched = Some(sum);
+            self.copies_due.get_or_insert(now + BACKUP_AFTER);
+            self.session_due.get_or_insert(now + SESSION_SAVE_EVERY);
+        }
     }
 
-    /// Minimal incremental tick hook: syncs dirty-tab backups every `2.0s` and writes
-    /// `hex_session.hor` / `dawn_panels.json` every `3.0s` when changed.
+    /// Whether [`Self::tick`] has something to do, which needs every tab to hold its own editor.
+    pub fn is_due(&self, now: Instant) -> bool {
+        let past = |due: Option<Instant>| due.is_some_and(|due| due <= now);
+        self.storage.is_some()
+            && (past(self.copies_due)
+                || past(self.session_due)
+                || now.duration_since(self.session_checked) >= SESSION_SAVE_EVERY)
+    }
+
+    /// How long until this wants a frame, `None` when nothing is on its way.
+    pub fn wants_frame_in(&self, now: Instant) -> Option<Duration> {
+        self.storage.as_ref()?;
+        let written = self
+            .backups
+            .is_waiting()
+            .then(|| now + Duration::from_millis(200));
+        [self.copies_due, self.session_due, written]
+            .into_iter()
+            .flatten()
+            .min()
+            .map(|due| due.saturating_duration_since(now))
+    }
+
+    /// What the disk said about the copies: the tabs that could not be kept, and why.
+    pub fn copies_failed(&mut self, now: Instant) -> Option<(Vec<String>, io::Error)> {
+        let failed = self.backups.poll();
+        if self.backups.has_failed() {
+            self.copies_due.get_or_insert(now + BACKUP_AGAIN);
+        }
+        failed
+    }
+
+    /// Hands unsaved text to the disk a second after it changed, and writes `hex_session.hor` and
+    /// `dawn_panels.json` every three seconds when they changed.
     #[allow(clippy::too_many_arguments)]
     pub fn tick(
         &mut self,
-        dt: f32,
+        now: Instant,
         settings: &HexSettings,
         editor: &Editor,
         dock: &Dock,
@@ -1684,23 +1714,19 @@ impl SessionController {
         window_bounds: Option<WindowBounds>,
         ui_scale: Option<f32>,
         solution_path: Option<&Path>,
-        remove_backup: &dyn Fn(&Path) -> io::Result<()>,
     ) {
-        let Some(storage) = self.storage.clone() else {
+        if self.storage.is_none() {
             return;
-        };
-
-        self.backup_timer_secs -= dt;
-        if self.backup_timer_secs <= 0.0 {
-            self.backup_timer_secs = BACKUP_EVERY_SECS;
-            let _ = self
-                .backups
-                .sync_editor(editor, storage.as_ref(), remove_backup);
         }
-
-        self.session_timer_secs -= dt;
-        if self.session_timer_secs <= 0.0 {
-            self.session_timer_secs = SESSION_SAVE_EVERY_SECS;
+        if self.copies_due.is_some_and(|due| due <= now) {
+            self.copies_due = None;
+            self.backups.sync_editor(editor);
+        }
+        if self.session_due.is_some_and(|due| due <= now)
+            || now.duration_since(self.session_checked) >= SESSION_SAVE_EVERY
+        {
+            self.session_due = None;
+            self.session_checked = now;
             let _ = self.save_session_if_changed(
                 settings,
                 editor,
@@ -1783,7 +1809,6 @@ impl SessionController {
         window_bounds: Option<WindowBounds>,
         ui_scale: Option<f32>,
         solution_path: Option<&Path>,
-        remove_backup: &dyn Fn(&Path) -> io::Result<()>,
     ) -> SessionSaveReport {
         let mut report = self.save_session_if_changed(
             settings,
@@ -1798,9 +1823,13 @@ impl SessionController {
             return report;
         };
 
-        report.backups_written =
-            self.backups
-                .sync_editor(editor, storage.as_ref(), remove_backup);
+        // On the disk before anybody is asked whether to save: the system may end Hex meanwhile.
+        report.backups_written = self.backups.sync_editor(editor);
+        if !self.backups.flush(Duration::from_secs(5)) {
+            report
+                .errors
+                .push("the copies of unsaved text took too long".to_owned());
+        }
 
         match save_to_with_store(
             storage.as_ref(),

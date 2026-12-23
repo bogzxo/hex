@@ -8,9 +8,11 @@
 use std::path::{Path, PathBuf};
 
 use horizon::ui::editor::CodeEditor;
-use horizon::ui::editor::{LineChange, LineChangeKind};
+use horizon::ui::editor::{CodeLensItem, LineChange, LineChangeKind, RangeHighlight};
+use horizon_input::{InputState, Key, MouseButton};
 use horizon_text::TextPosition;
-use horizon_tooling::DiagnosticSeverity;
+use horizon_tooling::lsp_encoding::column_to_byte;
+use horizon_tooling::{DiagnosticSeverity, PositionEncodingKind};
 
 use super::HexApp;
 use super::engine_mode::{position, replacement};
@@ -30,8 +32,6 @@ const WRAP_GUESS: usize = 90;
 pub(super) struct RoomsState {
     /// The file a peek was asked from, until the server answers.
     peek_from: Option<PathBuf>,
-    /// The same for a peek at references.
-    references_from: Option<PathBuf>,
     open: Option<OpenRoom>,
 }
 
@@ -41,6 +41,80 @@ struct OpenRoom {
     host: TabId,
     /// The file the room edits, for a definition.
     source: Option<Source>,
+    /// Where the lines of the room are, for a list of references.
+    places: Vec<Reference>,
+}
+
+/// One place a name is used. The columns are the server's until the line is read, then bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Reference {
+    pub(super) path: PathBuf,
+    pub(super) line: usize,
+    pub(super) columns: std::ops::Range<usize>,
+}
+
+/// The lines of a list of references: the code without its indentation, each with where the name is in
+/// it, and what stands above the first line of every file.
+struct ReferenceLines {
+    text: String,
+    numbers: Vec<u32>,
+    names: Vec<(usize, usize, usize)>,
+    files: Vec<(usize, String)>,
+}
+
+/// `read` gives the text of a file, `root` is what the paths are shown without. The columns of `places`
+/// come counted as `encoding` says and are bytes afterwards.
+fn reference_lines(
+    places: &mut [Reference],
+    encoding: PositionEncodingKind,
+    root: Option<&Path>,
+    mut read: impl FnMut(&Path) -> String,
+) -> ReferenceLines {
+    let mut out = ReferenceLines {
+        text: String::new(),
+        numbers: Vec::new(),
+        names: Vec::new(),
+        files: Vec::new(),
+    };
+    let mut row = 0;
+    for of_file in places.chunk_by_mut(|a, b| a.path == b.path) {
+        let path = of_file[0].path.clone();
+        let path = path.as_path();
+        let text = read(path);
+        let lines: Vec<&str> = text.lines().collect();
+        let shown = root
+            .and_then(|root| path.strip_prefix(root).ok())
+            .unwrap_or(path);
+        let name = shown.file_name().unwrap_or_default().to_string_lossy();
+        let folder = shown.parent().map(Path::to_string_lossy);
+        let folder = folder.filter(|folder| !folder.is_empty());
+        out.files.push((
+            row,
+            [Some(name), folder]
+                .into_iter()
+                .flatten()
+                .chain([of_file.len().to_string().into()])
+                .collect::<Vec<_>>()
+                .join("  \u{b7}  "),
+        ));
+        for place in of_file {
+            let line = lines.get(place.line).copied().unwrap_or_default();
+            let byte = |column: usize| column_to_byte(line, column as u32, encoding);
+            place.columns = byte(place.columns.start)..byte(place.columns.end);
+            let said = line.trim();
+            let indent = line.len() - line.trim_start().len();
+            if row > 0 {
+                out.text.push('\n');
+            }
+            out.text.push_str(said);
+            out.numbers.push(place.line as u32 + 1);
+            let start = place.columns.start.saturating_sub(indent).min(said.len());
+            let end = place.columns.end.saturating_sub(indent).min(said.len());
+            out.names.push((row, start, end.saturating_sub(start)));
+            row += 1;
+        }
+    }
+    out
 }
 
 #[derive(Debug)]
@@ -189,56 +263,124 @@ impl HexApp {
         true
     }
 
-    /// The next references the server answers with go into a room.
-    pub(super) fn rooms_await_references(&mut self) {
-        self.rooms_state.references_from = self.editor.active_path().map(Path::to_path_buf);
+    /// Lists `places` in a room under the caret, each with its line in the colours of the code. The
+    /// arrows and the mouse choose one, Enter or a click goes there and Escape closes the list.
+    pub(super) fn rooms_list_references(
+        &mut self,
+        mut places: Vec<Reference>,
+        encoding: PositionEncodingKind,
+    ) {
+        let Some(from) = self.editor.active_path().map(Path::to_path_buf) else {
+            return;
+        };
+        let Some(caret) = self.with_mounted_editor(|code| code.caret_position()) else {
+            return;
+        };
+        // The file in front first, then by name.
+        places.sort_by(|a, b| {
+            let key =
+                |at: &Reference| (at.path != from, at.path.clone(), at.line, at.columns.start);
+            key(a).cmp(&key(b))
+        });
+        places.dedup();
+        let root = self.primary_root();
+        let lines = reference_lines(&mut places, encoding, root.as_deref(), |path| {
+            self.rooms_on_path(path, |code| code.document().text())
+                .or_else(|| std::fs::read_to_string(path).ok())
+                .unwrap_or_default()
+        });
+        let here = places
+            .iter()
+            .position(|at| {
+                at.path == from
+                    && at.line == caret.line
+                    && (at.columns.start..=at.columns.end).contains(&caret.column)
+            })
+            .unwrap_or(0);
+
+        let mut room = self.rooms_text(&lines.text);
+        room.set_file_path(&from.to_string_lossy());
+        room.set_word_wrap(false);
+        room.sticky_scroll = false;
+        room.line_numbers = true;
+        room.set_diff_line_numbers(Some((vec![0; lines.numbers.len()], lines.numbers)));
+        let color = self.theme.colors().accent.with_alpha(0.28);
+        room.set_range_highlights(
+            lines
+                .names
+                .into_iter()
+                .map(|(line, column, length)| RangeHighlight {
+                    line,
+                    column,
+                    length,
+                    color,
+                })
+                .collect(),
+        );
+        let files = lines.files.len();
+        room.set_lenses(
+            lines
+                .files
+                .into_iter()
+                .map(|(line, title)| CodeLensItem {
+                    line,
+                    title,
+                    above: true,
+                    command: String::new(),
+                })
+                .collect(),
+        );
+        room.document_mut()
+            .move_to(TextPosition::new(here, 0), false);
+        room.reveal_caret();
+        let rows = (places.len() + files).min(LINES);
+        let count = places.len();
+        if self.rooms_open(rows as f32 * LINE_HEIGHT + PADDING, room, None) {
+            if let Some(open) = &mut self.rooms_state.open {
+                open.places = places;
+            }
+            let places = if count == 1 { "place" } else { "places" };
+            self.set_status(
+                format!("{count} {places} \u{b7} Enter goes there \u{b7} Escape closes"),
+                false,
+            );
+        }
     }
 
-    /// Lists `places` (file and 0-based line) with what each line says, in a room under the
-    /// caret. `false` when no peek asked for them.
-    pub(super) fn rooms_take_references(&mut self, places: &[(PathBuf, usize)]) -> bool {
-        let Some(from) = self.rooms_state.references_from.take() else {
-            return false;
-        };
-        if self.editor.active_path() != Some(from.as_path()) {
-            return true;
+    /// Goes to the place that Enter or a click chose in a list of references. Once a frame, after the
+    /// UI has had the input.
+    pub(super) fn rooms_choose(&mut self, input: &InputState) {
+        let entered = input.pressed(Key::Enter) || input.pressed(Key::KeypadEnter);
+        let clicked = input.button(MouseButton::Left).released;
+        let listed = |open: &OpenRoom| !open.places.is_empty();
+        if !(entered || clicked) || !self.rooms_state.open.as_ref().is_some_and(listed) {
+            return;
         }
-        let root = self.primary_root();
-        let mut read: Option<(&Path, String)> = None;
-        let mut list = String::new();
-        for (path, line) in places {
-            if read.as_ref().is_none_or(|(at, _)| *at != path.as_path()) {
-                let text = self
-                    .rooms_on_path(path, |code| code.document().text())
-                    .or_else(|| std::fs::read_to_string(path).ok())
-                    .unwrap_or_default();
-                read = Some((path, text));
+        let row = self.with_mounted_editor(|code| {
+            if !code.room_has_focus() {
+                return None;
             }
-            let said = read
-                .as_ref()
-                .and_then(|(_, text)| text.lines().nth(*line))
-                .unwrap_or_default();
-            let shown = root
-                .as_deref()
-                .and_then(|root| path.strip_prefix(root).ok())
-                .unwrap_or(path);
-            if !list.is_empty() {
-                list.push('\n');
-            }
-            list.push_str(&format!(
-                "{}:{}  {}",
-                shown.display(),
-                line + 1,
-                said.trim()
-            ));
-        }
-        let Some(caret) = self.with_mounted_editor(|code| code.caret_position().line) else {
-            return true;
+            let inside = code.room_contains(input.mouse);
+            code.room_content_mut::<CodeEditor>()
+                .filter(|room| entered || inside && !room.document().has_selection())
+                .map(|room| room.caret_position().line)
+        });
+        let Some(row) = row.flatten() else {
+            return;
         };
-        let room = self.rooms_text(&list);
-        let count = places.len();
-        self.rooms_show(caret, &list, room, &format!("{count} reference(s)"));
-        true
+        let place = self
+            .rooms_state
+            .open
+            .as_ref()
+            .and_then(|open| open.places.get(row).cloned());
+        if let Some(place) = place {
+            self.rooms_close();
+            self.queue.push(AppAction::OpenFileAt {
+                path: place.path,
+                line: place.line,
+                column: place.columns.start,
+            });
+        }
     }
 
     /// Shows the lines of the change at `line`, or at the caret, as they were and as they are.
@@ -362,7 +504,11 @@ impl HexApp {
         if opened != Some(true) {
             return false;
         }
-        self.rooms_state.open = Some(OpenRoom { host, source });
+        self.rooms_state.open = Some(OpenRoom {
+            host,
+            source,
+            places: Vec::new(),
+        });
         self.ui.request_redraw();
         true
     }
@@ -552,7 +698,11 @@ mod tests {
     use horizon_input::InputState;
     use horizon_text::TextPosition;
 
-    use super::change_text;
+    use std::path::Path;
+
+    use horizon_tooling::PositionEncodingKind;
+
+    use super::{Reference, change_text, reference_lines};
     use crate::HexApp;
     use crate::app::args::LaunchOptions;
 
@@ -638,5 +788,47 @@ mod tests {
         assert_eq!((marks[0].line, marks[0].count), (0, 1));
         assert_eq!((marks[1].line, marks[1].count), (1, 2));
         assert!(change_text("a\n", "a\n").is_none());
+    }
+
+    #[test]
+    fn references_are_listed_by_file_with_the_name_marked() {
+        let place = |path: &str, line, from| Reference {
+            path: path.into(),
+            line,
+            columns: from..from + 5,
+        };
+        // The server counts in UTF-16, and what is in front of the name is longer in bytes.
+        let mut places = [
+            place("/p/scripts/a.hor", 0, 4),
+            place("/p/scripts/a.hor", 2, 9),
+            place("/p/b.hor", 0, 0),
+        ];
+        let lines = reference_lines(
+            &mut places,
+            PositionEncodingKind::Utf16,
+            Some(Path::new("/p")),
+            |path| match path.file_name().and_then(|name| name.to_str()) {
+                Some("a.hor") => "let speed = 1;\n\n    \"\u{e4}\", speed\n".to_owned(),
+                _ => "speed: 2".to_owned(),
+            },
+        );
+        assert_eq!(lines.text, "let speed = 1;\n\"\u{e4}\", speed\nspeed: 2");
+        assert_eq!(lines.numbers, [1, 3, 1]);
+        for (row, start, length) in lines.names {
+            let line = lines.text.lines().nth(row).expect("a row");
+            assert_eq!(&line[start..start + length], "speed");
+        }
+        let files: Vec<_> = lines
+            .files
+            .iter()
+            .map(|(row, name)| (*row, name.as_str()))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                (0, "a.hor  \u{b7}  scripts  \u{b7}  2"),
+                (2, "b.hor  \u{b7}  1")
+            ]
+        );
     }
 }

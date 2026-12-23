@@ -1511,12 +1511,12 @@ impl SourceControl {
         text: &str,
         line: usize,
     ) -> Option<String> {
-        let staged = self
-            .gutter
-            .get(&path_key(path))
-            .and_then(|entry| entry.staged.clone())
-            .map(|arc| (*arc).clone())
-            .unwrap_or_default();
+        let entry = self.gutter.get(&path_key(path));
+        let Some(staged) = entry.and_then(|entry| entry.staged.clone()) else {
+            // All of it would count as the change, and nothing would be left.
+            self.refuse("Git has no earlier version of this file to go back to.");
+            return None;
+        };
         let reverted = line_diff::text_with_change_reverted(&staged, text, line);
         if reverted.is_none() {
             self.refuse("There is no change on this line.");

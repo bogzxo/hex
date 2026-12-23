@@ -14,6 +14,7 @@ mod nav;
 mod split;
 mod watch;
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -190,6 +191,8 @@ pub struct EditorViewConfig {
     pub highlight_todos: bool,
     pub line_numbers: bool,
     pub sticky_scroll: bool,
+    /// What is wrong with a line stands after its text.
+    pub problems_in_lines: bool,
     /// Tab leaves the text and goes to the next control, for people who work without a mouse.
     pub tab_moves_focus: bool,
 }
@@ -209,6 +212,7 @@ impl Default for EditorViewConfig {
             highlight_todos: true,
             line_numbers: true,
             sticky_scroll: true,
+            problems_in_lines: true,
             tab_moves_focus: false,
         }
     }
@@ -240,7 +244,13 @@ pub struct EditorTab {
     /// is never read as UTF-8, saved, reloaded or watched, and it is never dirty.
     placeholder: bool,
     widget: CodeEditor,
+    /// Whether the text differs from the saved one, and which two texts that was said of. It is asked for every tab
+    /// in every frame.
+    compared: RefCell<Option<Compared>>,
 }
+
+/// The key of a document, the saved text it was compared with, and whether they differ.
+type Compared = ((u64, u64), Arc<str>, bool);
 
 impl EditorTab {
     pub fn id(&self) -> TabId {
@@ -354,9 +364,24 @@ impl EditorTab {
     /// Whether the text in `widget`, the one of this tab wherever it is now, has unsaved changes.
     /// For a tab that is neither a diff nor a placeholder.
     pub(crate) fn is_dirty_in(&self, widget: &CodeEditor) -> bool {
-        !widget.document().text_equals(&self.saved_text)
+        self.text_differs(widget.document())
             || self.encoding != self.saved_encoding
             || self.line_ending != self.saved_line_ending
+    }
+
+    fn text_differs(&self, document: &TextDocument) -> bool {
+        let key = document.text_key();
+        let mut compared = self.compared.borrow_mut();
+        if let Some((of, saved, differs)) = compared.as_ref()
+            && *of == key
+            && Arc::ptr_eq(saved, &self.saved_text)
+        {
+            debug_assert_eq!(*differs, !document.text_equals(&self.saved_text));
+            return *differs;
+        }
+        let differs = !document.text_equals(&self.saved_text);
+        *compared = Some((key, Arc::clone(&self.saved_text), differs));
+        differs
     }
 
     pub fn is_diff(&self) -> bool {
@@ -498,6 +523,8 @@ impl EditorTab {
 pub struct Editor {
     tabs: Vec<EditorTab>,
     active: Option<usize>,
+    /// The tabs in the order they were in front last, the newest first.
+    used: Vec<TabId>,
     next_id: u64,
     next_untitled: u64,
     config: EditorViewConfig,
@@ -526,6 +553,7 @@ impl Default for Editor {
         Self {
             tabs: Vec::new(),
             active: None,
+            used: Vec::new(),
             next_id: 1,
             next_untitled: 1,
             config: EditorViewConfig::default(),
@@ -724,9 +752,40 @@ impl Editor {
             diff: None,
             placeholder: false,
             widget,
+            compared: RefCell::default(),
         };
         self.tabs.push(tab);
         self.active = Some(self.tabs.len() - 1);
+        id
+    }
+
+    /// A new tab without a file under a name of its own, coloured as a file of that name would be.
+    /// Another untitled tab with the name gets the new one a number.
+    pub fn new_file_named(&mut self, name: &str) -> TabId {
+        let next = self.next_untitled;
+        let id = self.new_file();
+        let taken = |name: &str| {
+            self.tabs
+                .iter()
+                .any(|tab| tab.id != id && tab.path.is_none() && tab.name == name)
+        };
+        let name = std::iter::once(name.to_owned())
+            .chain((2..).map(|n| format!("{name} {n}")))
+            .find(|name| !taken(name))
+            .unwrap_or_else(|| name.to_owned());
+        // The numbers of new tabs go on after the ones that are taken.
+        self.next_untitled = match name.strip_prefix("Untitled") {
+            Some("") => next.max(2),
+            Some(n) => n.trim().parse().map_or(next, |n: u64| next.max(n + 1)),
+            None => next,
+        };
+        if let Some(tab) = self.tab_by_id_mut(id) {
+            if !name.starts_with("Untitled") {
+                tab.widget.set_file_path(&name);
+                tab.language_override = None;
+            }
+            tab.name = name;
+        }
         id
     }
 
@@ -773,6 +832,7 @@ impl Editor {
             diff: None,
             placeholder: true,
             widget,
+            compared: RefCell::default(),
         });
         let index = self.tabs.len() - 1;
         self.active = Some(index);
@@ -879,7 +939,9 @@ impl Editor {
             if prev != Some(next) {
                 self.record_nav_point();
             }
+            self.note_used();
             self.active = Some(index);
+            self.note_used();
             self.sync_split_after_select(prev, next);
             true
         } else {
@@ -893,6 +955,36 @@ impl Editor {
         } else {
             false
         }
+    }
+
+    /// Remembers that the tab in front is the one used last. Costs a comparison while nothing changed.
+    pub fn note_used(&mut self) {
+        let Some(id) = self.active_tab().map(EditorTab::id) else {
+            return;
+        };
+        if self.used.first() == Some(&id) {
+            return;
+        }
+        let tabs = &self.tabs;
+        self.used
+            .retain(|used| *used != id && tabs.iter().any(|tab| tab.id == *used));
+        self.used.insert(0, id);
+    }
+
+    /// Every tab, the one in front first and then the others as they were last used. The ones nobody
+    /// looked at yet follow in the order of the strip.
+    #[must_use]
+    pub fn tabs_by_use(&self) -> Vec<TabId> {
+        let front = self.active_tab().map(EditorTab::id);
+        let mut order: Vec<TabId> = Vec::with_capacity(self.tabs.len());
+        let used = self.used.iter().copied();
+        let strip = self.tabs.iter().map(|tab| tab.id);
+        for id in front.into_iter().chain(used).chain(strip) {
+            if !order.contains(&id) && self.tabs.iter().any(|tab| tab.id == id) {
+                order.push(id);
+            }
+        }
+        order
     }
 
     pub fn next_tab(&mut self) -> bool {
@@ -949,8 +1041,11 @@ impl Editor {
         if index >= self.tabs.len() {
             return None;
         }
+        self.note_used();
+        let was_in_front = self.active == Some(index);
         let removed = self.tabs.remove(index);
         let closed_id = removed.id;
+        self.used.retain(|id| *id != closed_id);
         let closed_path = removed.path.clone();
         if let Some(path) = &closed_path {
             if removed.diff.is_none() {
@@ -958,8 +1053,15 @@ impl Editor {
             }
         }
         self.nav_history.prune_closed_untitled(closed_id);
+        let before = self
+            .used
+            .iter()
+            .find_map(|id| self.tabs.iter().position(|tab| tab.id == *id));
         if self.tabs.is_empty() {
             self.active = None;
+        } else if was_in_front && before.is_some() {
+            // Back to what was looked at before, not to whatever stands beside it.
+            self.active = before;
         } else if let Some(act) = self.active {
             if act >= self.tabs.len() {
                 self.active = Some(self.tabs.len() - 1);
@@ -1196,6 +1298,7 @@ impl Editor {
                 diff: Some(Box::new(diff_view)),
                 placeholder: false,
                 widget: placeholder,
+                compared: RefCell::default(),
             });
             self.tabs.len() - 1
         };
@@ -1829,39 +1932,22 @@ impl Editor {
         }
     }
 
+    /// What copying takes, the lines of the carets when nothing is selected.
     pub fn copy_selection(&self) -> Option<String> {
-        let w = self.active_widget()?;
-        let doc = w.document();
-        if !doc.has_selection() && !doc.has_extra_carets() {
-            return None;
-        }
-        Some(if doc.has_extra_carets() {
-            doc.selected_text_of_every()
-        } else {
-            doc.selected_text()
-        })
+        let text = self.active_widget()?.text_to_copy();
+        (!text.is_empty()).then_some(text)
     }
 
     pub fn cut_selection(&mut self) -> Option<String> {
-        let w = self.active_widget_mut()?;
-        if w.read_only {
-            return None;
-        }
-        let doc = w.document();
-        if !doc.has_selection() && !doc.has_extra_carets() {
-            return None;
-        }
-        let text = if doc.has_extra_carets() {
-            doc.selected_text_of_every()
-        } else {
-            doc.selected_text()
-        };
-        w.document_mut().delete();
-        Some(text)
+        let w = self.active_widget_mut().filter(|w| !w.read_only)?;
+        let text = w.cut_text();
+        (!text.is_empty()).then_some(text)
     }
 
     pub fn paste_text(&mut self, text: &str) {
-        self.insert_text(text);
+        if let Some(w) = self.active_widget_mut().filter(|w| !w.read_only) {
+            w.paste_text(text);
+        }
     }
 
     pub fn insert_text(&mut self, text: &str) {
@@ -1906,7 +1992,7 @@ impl Editor {
         if let Some(w) = self.active_widget_mut()
             && !w.read_only
         {
-            w.document_mut().indent_lines();
+            w.document_mut().indent_whole_lines();
         }
     }
 
@@ -2006,11 +2092,35 @@ impl Editor {
         }
     }
 
+    pub fn delete_lines(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().delete_lines();
+        }
+    }
+
+    pub fn join_lines(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().join_lines();
+        }
+    }
+
     pub fn open_line_below(&mut self) {
         if let Some(w) = self.active_widget_mut()
             && !w.read_only
         {
-            w.document_mut().open_line();
+            w.document_mut().new_line_below();
+        }
+    }
+
+    pub fn open_line_above(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().new_line_above();
         }
     }
 
@@ -2493,6 +2603,7 @@ impl Editor {
             diff: None,
             placeholder: false,
             widget,
+            compared: RefCell::default(),
         };
         self.tabs.push(tab);
         self.active = Some(self.tabs.len() - 1);
@@ -2840,5 +2951,6 @@ fn apply_view_config(widget: &mut CodeEditor, cfg: &EditorViewConfig, zoom: f32)
     widget.set_highlight_todos(cfg.highlight_todos);
     widget.line_numbers = cfg.line_numbers;
     widget.sticky_scroll = cfg.sticky_scroll;
+    widget.problem_text = cfg.problems_in_lines;
     widget.set_tab_moves_focus(cfg.tab_moves_focus);
 }

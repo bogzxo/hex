@@ -1147,6 +1147,10 @@ impl Workspace {
         self.selected.clear();
         self.selected.insert(target_key.clone());
         self.selection_anchor = Some(target_key.clone());
+        if let Some(row) = self.rows.iter().position(|r| r.key == target_key) {
+            self.sync_row_selection();
+            return Some(row);
+        }
         self.refresh_tree();
         self.rows.iter().position(|r| r.key == target_key)
     }

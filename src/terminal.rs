@@ -2727,7 +2727,7 @@ impl Widget for Terminal {
     fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
         let (_, content) = Self::split_rects(bounds);
         (self.tabs.is_empty() && Self::new_terminal_button(content).contains(point))
-            .then(|| "New Terminal (Ctrl+Shift+`)".to_owned())
+            .then(|| crate::settings::keys_shown("New Terminal (Ctrl+Shift+`)"))
     }
 
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {

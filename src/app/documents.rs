@@ -70,6 +70,8 @@ struct AppliedLayout {
 pub(super) struct DocumentsState {
     /// The tab and text version last seen in each pane, for `documents_follow_typing`.
     typed: [Option<(TabId, u64)>; 2],
+    /// The tabs that were unsaved when the strip was last made.
+    pub(super) shown_unsaved: Vec<TabId>,
     diff_slot: Option<WidgetId>,
     mounted_diff: Option<TabId>,
     secondary_slot: Option<WidgetId>,
@@ -424,6 +426,19 @@ impl super::HexApp {
         wb.ensure_center_ui().get_mut::<CodeEditor>(slot).map(work)
     }
 
+    /// Runs `work` on the comparison that is in the window.
+    pub(super) fn documents_with_shown_diff<R>(
+        &mut self,
+        work: impl FnOnce(&mut SideBySideDiff) -> R,
+    ) -> Option<R> {
+        self.documents_state.mounted_diff?;
+        let slot = self.documents_state.diff_slot?;
+        let wb = self.ui.get_mut::<DockWorkbenchHost>(self.workbench_host?)?;
+        wb.ensure_center_ui()
+            .get_mut::<SideBySideDiff>(slot)
+            .map(work)
+    }
+
     fn documents_sync_mounts(&mut self, want_diff: Option<TabId>, want_secondary: Option<TabId>) {
         let Some(wb_id) = self.workbench_host else {
             return;
@@ -605,7 +620,7 @@ impl super::HexApp {
     /// the command palette, whether it was open when the frame began (`self.palette`, which a key
     /// that closed it this frame has already been spent on) or was opened since by the queue,
     /// or a view that owns the center.
-    fn documents_input_is_taken(&self) -> bool {
+    pub(super) fn documents_input_is_taken(&self) -> bool {
         self.palette.is_some()
             || self.nav_picker_open()
             || self.shell_command_palette_open()
@@ -757,6 +772,7 @@ impl super::HexApp {
             if seen.is_none_or(|(was, at)| was != tab || at == version) {
                 continue;
             }
+            self.documents_follow_unsaved(slot, tab);
             let Some(path) = self
                 .editor
                 .tab_by_id(tab)
@@ -784,6 +800,29 @@ impl super::HexApp {
             if extensions {
                 self.notify_extension_change(&path);
             }
+        }
+    }
+
+    /// The first letter of a change puts the unsaved mark on the tab, and undoing it takes it away.
+    fn documents_follow_unsaved(&mut self, slot: WidgetId, id: TabId) {
+        let Some(wb) = self
+            .workbench_host
+            .and_then(|host| self.ui.get_mut::<DockWorkbenchHost>(host))
+        else {
+            return;
+        };
+        let Some(code) = wb
+            .center_ui_mut()
+            .and_then(|center| center.get::<CodeEditor>(slot))
+        else {
+            return;
+        };
+        let unsaved = self
+            .editor
+            .tab_by_id(id)
+            .is_some_and(|(_, tab)| !tab.is_diff() && tab.is_dirty_in(code));
+        if unsaved != self.documents_state.shown_unsaved.contains(&id) {
+            self.tabs_dirty = true;
         }
     }
 
@@ -869,8 +908,13 @@ impl super::HexApp {
         }
         vec![
             command("editor.split", "View: Split Editor", "View", "Ctrl+\\"),
-            command("places.back", "Go: Back", "Go", "Alt+Left"),
-            command("places.forward", "Go: Forward", "Go", "Alt+Right"),
+            command("places.back", "Go: Back", "Go", crate::settings::GO_BACK),
+            command(
+                "places.forward",
+                "Go: Forward",
+                "Go",
+                crate::settings::GO_FORWARD,
+            ),
             command("diff.compare_saved", "File: Compare with Saved", "File", ""),
             command(
                 "diff.toggle_mode",
@@ -910,6 +954,18 @@ impl super::HexApp {
                 "Edit",
                 "Ctrl+Shift+D",
             ),
+            command(
+                "edit.delete_line",
+                "Edit: Delete Line",
+                "Edit",
+                "Ctrl+Shift+K",
+            ),
+            command(
+                "edit.join_lines",
+                "Edit: Join Lines",
+                "Edit",
+                "Ctrl+Shift+J",
+            ),
             command("edit.move_line_up", "Edit: Move Line Up", "Edit", "Alt+Up"),
             command(
                 "edit.move_line_down",
@@ -933,7 +989,13 @@ impl super::HexApp {
                 "edit.open_line_below",
                 "Edit: Insert Line Below",
                 "Edit",
-                "",
+                "Ctrl+Enter",
+            ),
+            command(
+                "edit.open_line_above",
+                "Edit: Insert Line Above",
+                "Edit",
+                "Ctrl+Shift+Enter",
             ),
             command(
                 "edit.toggle_comment",
@@ -1271,11 +1333,14 @@ impl super::HexApp {
             let before = caret(ed);
             match name {
                 "duplicate_line" => ed.duplicate_line(),
+                "delete_line" => ed.delete_lines(),
+                "join_lines" => ed.join_lines(),
                 "move_line_up" => ed.move_lines_up(),
                 "move_line_down" => ed.move_lines_down(),
                 "copy_line_up" => ed.copy_line_up(),
                 "copy_line_down" => ed.copy_line_down(),
                 "open_line_below" => ed.open_line_below(),
+                "open_line_above" => ed.open_line_above(),
                 "toggle_comment" => ed.toggle_comment(),
                 "toggle_block_comment" => ed.toggle_block_comment(),
                 "comment_selection" => ed.comment_selection(),

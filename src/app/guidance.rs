@@ -435,7 +435,10 @@ impl HexApp {
 
     /// Puts the clickable area over the Hex mark, `side` wide at `position`.
     pub(super) fn guidance_mount_mark(&mut self, position: Vec2, side: f32, z: i32) {
-        if self.guidance.mark.is_some() {
+        if let Some(id) = self.guidance.mark {
+            if let Some(style) = self.ui.style_mut(id) {
+                style.position = position;
+            }
             return;
         }
         let id = self.ui.add(MarkButton);

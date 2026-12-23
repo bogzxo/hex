@@ -976,12 +976,7 @@ impl SettingsPanel {
         if key.is_modifier() {
             return true;
         }
-        let stroke = KeyStroke::new(
-            key,
-            modifiers.control || modifiers.super_key,
-            modifiers.shift,
-            modifiers.alt,
-        );
+        let stroke = KeyStroke::pressed(key, modifiers);
         let chord = match self.keys_ui.capture_first {
             None if is_chord_prefix_key(stroke) => {
                 self.keys_ui.capture_first = Some(stroke);
@@ -1606,9 +1601,9 @@ impl SettingsPanel {
                         label_color,
                     );
                     let key_text = if has_conflict && !entry.shortcut.is_empty() {
-                        format!("! {}", entry.shortcut)
+                        format!("! {}", shown_here(&entry.shortcut))
                     } else {
-                        entry.shortcut.clone()
+                        shown_here(&entry.shortcut)
                     };
                     let key_color = if has_conflict {
                         theme.danger
@@ -2591,7 +2586,7 @@ impl Widget for SettingsPanel {
                             let kb = self.keybindings.borrow();
                             let entry = &kb.entries()[idx];
                             if !entry.shortcut.is_empty() {
-                                entry.shortcut.clone()
+                                shown_here(&entry.shortcut)
                             } else {
                                 entry.label.clone()
                             }
@@ -2853,6 +2848,11 @@ impl Widget for SettingsPanel {
             self.page.paint_overlay(&mut child);
         }
     }
+}
+
+/// A shortcut as the keyboard of this system says it.
+fn shown_here(shortcut: &str) -> String {
+    horizon_ui::display::shortcut_shown(shortcut, cfg!(target_os = "macos"))
 }
 
 fn is_chord_prefix_key(stroke: KeyStroke) -> bool {

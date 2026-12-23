@@ -1,0 +1,320 @@
+//! Whole sessions of Hex: started like from a command line, used with the keys, ended and started
+//! again. Each runs in a process of its own with its own settings, with `hidl` and the player of
+//! games beside it as in an installed Hex.
+//!
+//! They need both programs of this build:
+//! `cargo build -p hidl-cli` in `hidl/rust` and `cargo build -p horizon --bin horizon-player` in
+//! `horizon/rust`, with the same profile.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use horizon::GameEngine;
+use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
+use horizon_input::{InputEvent, Key};
+use horizon_text::TextPosition;
+use horizon_ui::commands::{KeyStroke, parse_chord};
+
+use crate::HexApp;
+use crate::app::args::parse_args;
+use crate::app::shortcut_tests::{app, press};
+use crate::app::typing_tests::Window;
+use crate::bridge::AppAction;
+
+const SANDBOX: &str = "HEX_TEST_SESSION";
+const TEXT: &str = "fn main() {\n    one();\n    two();\n}\n";
+const LONG: Duration = Duration::from_secs(60);
+
+/// Runs `body` in a process of its own, with a folder that is its whole world.
+fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
+    if let Some(folder) = std::env::var_os(SANDBOX) {
+        return body(Path::new(&folder));
+    }
+    let folder = std::env::temp_dir().join(format!("hex-session-{test}-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(folder.join("bin")).expect("a temporary folder");
+    // The way the system gives it, not through a link.
+    let folder = folder.canonicalize().expect("the folder");
+    // Windows writes it in a long form that Hex can not keep with forward slashes, and nobody types it.
+    let folder = match folder.to_str().and_then(|text| text.strip_prefix(r"\\?\")) {
+        Some(short) => PathBuf::from(short),
+        None => folder,
+    };
+    let own = std::env::current_exe().expect("this program");
+    let exe = folder.join("bin").join(own.file_name().expect("a name"));
+    take_along(&own, &exe);
+    for program in programs {
+        let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
+        let found = built(&own, &name).unwrap_or_else(|| panic!("{name} is not built, see above"));
+        take_along(&found, &folder.join("bin").join(name));
+    }
+    let home = folder.join("home");
+    fs::create_dir_all(&home).expect("a home");
+    let status = horizon_tooling::process::hidden(&exe)
+        .args(["--exact", &format!("app::session_tests::{test}")])
+        .args(["--nocapture", "--test-threads=1"])
+        .env(SANDBOX, &folder)
+        .env("HEX_RUST_DATA_DIR", folder.join("data"))
+        .env("HEX_NO_SINGLE_INSTANCE", "1")
+        .env("HORIZON_WINDOW", "background")
+        .env_remove("HORIZON_PLAYER")
+        .envs(["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"].map(|name| (name, &home)))
+        .status()
+        .expect("a process of its own");
+    assert!(status.success(), "{test} failed in {}", folder.display());
+    let _ = fs::remove_dir_all(&folder);
+}
+
+fn take_along(from: &Path, to: &Path) {
+    if fs::hard_link(from, to).is_err() {
+        fs::copy(from, to).expect("a copy");
+    }
+}
+
+/// A program of the same build: in this target folder or in the one of a repository beside this.
+fn built(own: &Path, name: &str) -> Option<PathBuf> {
+    let beside = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let targets = ["hidl/rust/target", "horizon/rust/target"].map(|path| beside.join(path));
+    let folders = own.ancestors().skip(1).take(6);
+    folders
+        .flat_map(|folder| {
+            let profile = folder.file_name();
+            let others = targets.iter().filter_map(move |t| Some(t.join(profile?)));
+            std::iter::once(folder.to_path_buf()).chain(others)
+        })
+        .map(|folder| folder.join(name))
+        .find(|path| path.is_file())
+}
+
+/// Hex as `hex-ide <args>` starts it, on the screen and with the keyboard.
+fn start(folder: &Path, args: &[&str]) -> Window {
+    let args = args.iter().map(|arg| (*arg).to_owned());
+    let options = parse_args(args, folder).expect("arguments");
+    let mut window = Window(GameEngine::new(Default::default()));
+    window.0.resize([1440, 900], 1.0);
+    window.0.set_scene(HexApp::new(options));
+    window.0.push_input(InputEvent::Focus(true));
+    window.frame();
+    window
+}
+
+/// Closes the window like the button in its corner.
+fn end(mut window: Window) {
+    assert!(window.0.close_requested(), "Hex does not close");
+}
+
+fn keys(window: &mut Window, keys: &str) {
+    press(window, parse_chord(keys).expect("keys").first);
+}
+
+/// Goes on frame by frame until `done`.
+fn wait(window: &mut Window, what: &str, mut done: impl FnMut(&mut HexApp) -> bool) {
+    let until = Instant::now() + LONG;
+    while !done(app(window)) {
+        let said = app(window).shell_said();
+        assert!(Instant::now() < until, "waited for {what}; Hex says {said}");
+        window.frame();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn caret(window: &mut Window) -> TextPosition {
+    app(window)
+        .with_editor(|ed| ed.active_tab().map(|tab| tab.caret()))
+        .expect("a tab")
+}
+
+fn project(folder: &Path) -> PathBuf {
+    let project = folder.join("project");
+    fs::create_dir_all(&project).expect("a folder");
+    fs::write(project.join("main.rs"), TEXT).expect("a file");
+    fs::write(project.join("other.rs"), TEXT).expect("a file");
+    project
+}
+
+#[test]
+fn a_file_of_the_command_line_takes_what_is_typed_at_once() {
+    alone(
+        "a_file_of_the_command_line_takes_what_is_typed_at_once",
+        &[],
+        |folder| {
+            let project = project(folder);
+            let place = format!("{}:2:5", project.join("main.rs").display());
+            let project = project.display().to_string();
+            // The very first start of all, then ones with a session of before.
+            let starts: [&[&str]; 4] = [
+                &["--goto", &place],
+                &["--goto", &place, "--fresh"],
+                &[&project, "--goto", &place],
+                &["--goto", &place],
+            ];
+            for args in starts {
+                let mut window = start(folder, args);
+                assert_eq!(caret(&mut window), TextPosition::new(1, 4), "{args:?}");
+                // Not a click and not a moment to wait.
+                window.types("zero");
+                assert_eq!(
+                    window.text(),
+                    TEXT.replace("one", "zeroone"),
+                    "{args:?} typed at once"
+                );
+                for _ in 0..90 {
+                    window.frame();
+                }
+                window.types("0");
+                assert_eq!(
+                    window.text(),
+                    TEXT.replace("one", "zero0one"),
+                    "{args:?} typed later"
+                );
+                let dialogs = Arc::new(InjectableDialogs::default());
+                let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
+                dialogs.push_save_choice(SaveChoice::Discard);
+                end(window);
+            }
+        },
+    );
+}
+
+#[test]
+fn work_goes_on_where_it_was_left() {
+    alone("work_goes_on_where_it_was_left", &[], |folder| {
+        let project = project(folder);
+        let file = project.join("main.rs");
+        let mut window = start(folder, &[&project.display().to_string()]);
+        app(&mut window).dispatch(AppAction::OpenFile(project.join("other.rs")));
+        app(&mut window).dispatch(AppAction::OpenFileAt {
+            path: file.clone(),
+            line: 1,
+            column: 10,
+        });
+        window.frame();
+        window.types("a");
+        keys(&mut window, "Ctrl+S");
+        assert_eq!(
+            fs::read_to_string(&file).expect("the file"),
+            TEXT.replace("one();", "one();a")
+        );
+        end(window);
+
+        // Three times over, so that what the restart itself does cannot add up unseen.
+        let mut expected = "one();a".to_owned();
+        for letter in ["b", "c", "d"] {
+            let mut window = start(folder, &[]);
+            let shown = app(&mut window).with_editor(|ed| {
+                let names = ed.tabs().iter().map(|tab| tab.name().to_owned());
+                (
+                    names.collect::<Vec<_>>(),
+                    ed.active_path().map(Path::to_path_buf),
+                )
+            });
+            app(&mut window).mount_active_editor();
+            assert_eq!(shown.0, ["other.rs", "main.rs"]);
+            assert_eq!(shown.1.as_deref(), Some(file.as_path()));
+            window.types(letter);
+            expected.push_str(letter);
+            assert_eq!(window.text(), TEXT.replace("one();", &expected));
+            keys(&mut window, "Ctrl+S");
+            assert_eq!(
+                fs::read_to_string(&file).expect("the file"),
+                TEXT.replace("one();", &expected)
+            );
+            end(window);
+        }
+        assert_eq!(
+            fs::read_to_string(project.join("other.rs")).expect("the file"),
+            TEXT,
+            "the file that nobody touched"
+        );
+    });
+}
+
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("a folder");
+    for entry in fs::read_dir(from).expect("the sample").flatten() {
+        let to = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy(&entry.path(), &to);
+        } else {
+            fs::copy(entry.path(), to).expect("a copy");
+        }
+    }
+}
+
+/// How much there is in a folder, or in a file.
+fn size(path: &Path) -> u64 {
+    match fs::read_dir(path) {
+        Ok(entries) => entries.flatten().map(|entry| size(&entry.path())).sum(),
+        Err(_) => fs::metadata(path).map_or(0, |data| data.len()),
+    }
+}
+
+#[test]
+fn a_game_is_opened_played_stopped_and_published() {
+    alone(
+        "a_game_is_opened_played_stopped_and_published",
+        &["hidl", "horizon-player"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+            let scene = project.join("scenes/World1_1.scene.hor");
+            let script = project.join("scripts/Game.hor");
+            let mut window = start(folder, &[&project.display().to_string()]);
+            app(&mut window).dispatch(AppAction::OpenFile(scene.clone()));
+            window.frame();
+            app(&mut window).engine_enter();
+            window.frame();
+            assert!(app(&mut window).engine_active());
+
+            // Twice, for what is left of a game that was stopped.
+            for round in 0..2 {
+                keys(&mut window, "F5");
+                let said = app(&mut window).shell_said();
+                assert!(app(&mut window).engine_has_child(), "{said}");
+                wait(&mut window, "the game to answer", |app| {
+                    assert!(app.engine_has_child(), "the game ended in round {round}");
+                    app.engine_script_name(&script).is_some()
+                });
+                for _ in 0..60 {
+                    window.frame();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                app(&mut window).dispatch(AppAction::RunCommand("engine.stop".to_owned()));
+                window.frame();
+                assert!(!app(&mut window).engine_has_child(), "it still runs");
+            }
+            let same = fs::read(sample.join("scenes/World1_1.scene.hor")).expect("the scene");
+            assert_eq!(
+                fs::read(&scene).expect("the scene"),
+                same,
+                "playing changes nothing"
+            );
+
+            app(&mut window).dispatch(AppAction::RunCommand("engine.publish_game".to_owned()));
+            window.frame();
+            window.frame();
+            press(&mut window, KeyStroke::new(Key::Enter, false, false, false));
+            // Done is what has not grown for two seconds.
+            let dist = project.join("dist");
+            let (mut most, mut since) = (0, Instant::now());
+            wait(&mut window, "the game to be published", |_| {
+                let now = size(&dist);
+                if now != most {
+                    (most, since) = (now, Instant::now());
+                }
+                most > 0 && since.elapsed() > Duration::from_secs(2)
+            });
+            let mut made = fs::read_dir(&dist).expect("the output").flatten();
+            let name = made.next().expect("a game").file_name();
+            assert!(
+                name.to_string_lossy().starts_with("Super_Solstice"),
+                "{name:?}"
+            );
+            assert!(most > size(&project.join("assets")), "{most} bytes");
+            end(window);
+        },
+    );
+}

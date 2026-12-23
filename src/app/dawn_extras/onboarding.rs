@@ -392,7 +392,7 @@ impl HexApp {
         let colors = self.theme.colors();
         for (row, (step, done)) in card.steps.iter().zip(lesson.steps()) {
             if let Some(button) = self.ui.get_mut::<Button>(*row) {
-                button.label = step.title().to_owned();
+                button.label = crate::settings::keys_shown(step.title());
                 let _ = button.set_icon(if done { "check" } else { "circle_outline" });
                 button.set_icon_color(Some(if done {
                     colors.success
@@ -402,7 +402,7 @@ impl HexApp {
             }
         }
         if let Some(hint) = self.ui.get_mut::<Label>(card.hint) {
-            hint.set_text(lesson.step().hint());
+            hint.set_text(crate::settings::keys_shown(lesson.step().hint()));
         }
         self.ui.set_visible(card.run, !lesson.is_done());
         self.ui.set_visible(card.panel, true);

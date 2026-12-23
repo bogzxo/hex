@@ -360,8 +360,8 @@ fn a_binary_file_opened_as_text_comes_back_as_itself_without_a_question() {
         app.dispatch(AppAction::OpenFile(blob.clone()));
         let (_, _, text, dirty) = front_tab(&mut app);
         assert!(!dirty, "{name} counts as changed at once");
-        app.session_tick(3.0);
         drop(app.session_shutdown());
+        drop(app);
 
         // Nothing is queued, so any question now is answered "no".
         let mut again = run();
@@ -381,8 +381,8 @@ fn a_binary_file_opened_as_text_comes_back_as_itself_without_a_question() {
             "{name} was saved over"
         );
         assert!(front_tab(&mut again).3);
-        again.session_tick(3.0);
         drop(again.session_shutdown());
+        drop(again);
 
         let mut third = run();
         let (names, _, edited, dirty) = front_tab(&mut third);

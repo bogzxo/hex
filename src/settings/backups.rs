@@ -1,20 +1,37 @@
-//! Unsaved buffer crash/hot-exit recovery matching C# `HexBackups.cs` and `DawnScene.Backups.cs`.
+//! Copies of unsaved text, so that a crash, a kill or a power cut loses at most the last second.
 //!
-//! Writes backup files (`<folder>/<key>.hor`) strictly via caller-supplied paths and
-//! [`SettingsStorage`]. Never writes over real user files on disk.
+//! Every running Hex keeps its copies in a folder of its own, `backups/run-…/<key>.hor`, and holds
+//! `backups/run-….lock` for as long as it lives. The system lets go of the lock however the process
+//! ends, so a folder nobody holds belongs to a Hex that is gone and the next one takes it over. Two
+//! windows never write or delete each other's copies.
+//!
+//! Nothing here is dropped without a word. A copy is deleted when its text was saved, thrown away by
+//! the person, or is safely in a newer copy. One that can't be read stays on disk and the report
+//! names it. The files being edited are only ever read.
+//!
+//! The copies are written by a thread. They are forced to the disk before they take the place of the
+//! ones before them, which takes many times as long as a frame.
 
-use super::session::SessionError;
-use crate::editor::{Editor, EditorError, NUL_DISPLAY_CHAR};
-use horizon_ui::settings::SettingsStorage;
+use crate::editor::{Editor, EditorError, EditorTab, NUL_DISPLAY_CHAR, TabId};
 use std::{
-    collections::HashMap,
-    io,
+    collections::{HashMap, HashSet},
+    fs::{self, File, TryLockError},
+    io::{self, Write},
     path::{Path, PathBuf},
+    sync::mpsc::{Receiver, Sender, channel},
+    thread::JoinHandle,
+    time::Duration,
 };
 
 pub const BACKUP_HEADER: &str = "// hex backup of ";
 pub const BACKUP_UNTITLED: &str = "untitled:";
-pub const BACKUP_EVERY_SECS: f32 = 2.0;
+/// How long after a change its copy is written.
+pub const BACKUP_AFTER: Duration = Duration::from_secs(1);
+/// How long after a copy could not be written it is tried again.
+pub const BACKUP_AGAIN: Duration = Duration::from_secs(5);
+/// Where copies go that can't be read, for a person to look at.
+const UNREADABLE: &str = "unreadable";
+const RUN: &str = "run-";
 
 /// One recovered backup entry read from a backup `.hor` file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,18 +47,50 @@ pub struct BackupEntry {
 /// Summary returned when restoring unsaved buffer backups into [`Editor`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BackupRestoreReport {
+    /// Tabs that have their unsaved text again.
     pub restored: Vec<String>,
+    /// Files that were written after the copy was (a checkout, another editor), or had two different
+    /// unsaved texts. They are shown as they are, the unsaved text is in a tab of its own beside them.
+    pub beside: Vec<String>,
+    /// Copies of what the file says already.
     pub skipped_clean: usize,
-    /// Backups of files written after the backup was (a checkout, another editor): what the file
-    /// has now is newer than what was lost and is never written over by it.
-    pub skipped_newer: usize,
-    pub failed: Vec<(String, String)>,
+    /// Copies that could not be read and where they are now.
+    pub unreadable: Vec<PathBuf>,
 }
 
-/// Whether `file` was written after `backup` was (`File.GetLastWriteTimeUtc(path) > ...(backup.File)`).
-/// A time that can't be read says no, so a backup is never dropped for a file that can't be asked.
+/// What is said when unsaved text can't be kept. `names` are the tabs it is about, none for all of them. The system's
+/// own words only stand where Hex has none for it.
+pub fn no_copy(names: &[String], error: &io::Error) -> String {
+    let of = match names {
+        [] => "your unsaved text".to_owned(),
+        names => format!("the unsaved text of {}", names.join(", ")),
+    };
+    let start = format!("Hex can't keep a copy of {of}");
+    match error.kind() {
+        io::ErrorKind::StorageFull => {
+            format!("{start}, the disk is full. Save your files, or free some space.")
+        }
+        io::ErrorKind::QuotaExceeded => {
+            format!(
+                "{start}, your room on the disk is used up. Save your files, or free some space."
+            )
+        }
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+            format!(
+                "{start}, it may not write to its own folder. Save your files yourself until that is changed."
+            )
+        }
+        _ => format!(
+            "{start}. Save your files yourself until that works again. The system says: {error}"
+        ),
+    }
+}
+
+/// Whether `file` was written after `backup` was.
+/// A time that can't be read says no: the file is opened with the unsaved text in it, which one undo
+/// takes back.
 fn written_after(file: &Path, backup: &Path) -> bool {
-    let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified());
+    let modified = |path: &Path| fs::metadata(path).and_then(|m| m.modified());
     matches!((modified(file), modified(backup)), (Ok(file), Ok(backup)) if file > backup)
 }
 
@@ -64,11 +113,15 @@ pub fn backup_key_of(path: Option<&Path>, name: &str) -> String {
             if stem.is_empty() {
                 format!("untitled-{tag}")
             } else {
-                format!("untitled-{stem}-{tag}")
+                // Some systems allow 255 bytes for a name.
+                format!("untitled-{}-{tag}", &stem[..stem.len().min(60)])
             }
         }
         Some(p) => {
-            let normalized = p.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+            let mut normalized = p.to_string_lossy().replace('\\', "/");
+            if cfg!(any(windows, target_os = "macos")) {
+                normalized = normalized.to_lowercase();
+            }
             let hash = fnv1a_64(normalized.as_bytes());
             format!("{hash:016x}")
         }
@@ -88,7 +141,8 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
 pub fn format_backup_text(path: Option<&Path>, name: &str, text: &str) -> String {
     let target = match path {
         None => format!("{BACKUP_UNTITLED}{name}"),
-        Some(p) => p.to_string_lossy().replace('\\', "/"),
+        Some(p) if cfg!(windows) => p.to_string_lossy().replace('\\', "/"),
+        Some(p) => p.to_string_lossy().into_owned(),
     };
     format!("{BACKUP_HEADER}{target}\n{text}")
 }
@@ -103,12 +157,12 @@ pub fn parse_backup_text(raw: &str, backup_file: PathBuf) -> Option<BackupEntry>
         (None, untitled_name.to_string())
     } else {
         let p = PathBuf::from(target);
-        let stem = p
-            .file_stem()
+        let name = p
+            .file_name()
             .and_then(|s| s.to_str())
             .unwrap_or(target)
             .to_string();
-        (Some(p), stem)
+        (Some(p), name)
     };
     let key = backup_key_of(path.as_deref(), &name);
     Some(BackupEntry {
@@ -123,7 +177,7 @@ pub fn parse_backup_text(raw: &str, backup_file: PathBuf) -> Option<BackupEntry>
 /// Result of [`UnsavedBackups::retarget`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BackupRetarget {
-    /// The unsaved text now lives in the backup of the new path; the old one was removed.
+    /// The unsaved text goes to the copy of the new path; the old one is removed after that.
     Moved,
     /// The tab is clean at its new path, so the obsolete old backup was dropped.
     Dropped,
@@ -133,172 +187,544 @@ pub enum BackupRetarget {
     Kept(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SeenTab {
-    version: u64,
-    dirty: bool,
-    name: String,
-    text_len: usize,
+enum Job {
+    /// Writes a copy, then deletes the ones it stands for.
+    Keep {
+        key: String,
+        name: String,
+        file: PathBuf,
+        payload: String,
+        instead_of: Vec<PathBuf>,
+        /// How many copies handed over this one stands for.
+        turns: usize,
+    },
+    Remove(Vec<PathBuf>),
+    Flush(Sender<()>),
 }
 
-/// Manages incremental unsaved buffer snapshots without touching real user files.
-#[derive(Debug, Default)]
+struct Outcome {
+    key: String,
+    name: String,
+    turns: usize,
+    /// What the copy was to stand for, when it could not be written.
+    left: Vec<PathBuf>,
+    result: io::Result<()>,
+}
+
+/// Writes `payload` so that `file` has either all of it or what it had before, also after a power cut.
+fn write_through(file: &Path, payload: &str) -> io::Result<()> {
+    let temporary = file.with_extension("tmp");
+    let written = (|| {
+        if let Some(folder) = file.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let mut out = File::create(&temporary)?;
+        out.write_all(payload.as_bytes())?;
+        out.sync_all()?;
+        drop(out);
+        fs::rename(&temporary, file)
+    })();
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written
+}
+
+/// Leaves out every copy a later one in the same turn replaces anyway.
+fn without_overtaken(jobs: Vec<Job>) -> Vec<Job> {
+    let mut later: HashMap<PathBuf, (usize, Vec<PathBuf>)> = HashMap::new();
+    let mut kept: Vec<Job> = Vec::with_capacity(jobs.len());
+    for job in jobs.into_iter().rev() {
+        match job {
+            Job::Keep {
+                key,
+                name,
+                file,
+                payload,
+                instead_of,
+                turns,
+            } => {
+                if let Some(carried) = later.get_mut(&file) {
+                    carried.0 += turns;
+                    carried.1.extend(instead_of);
+                } else {
+                    later.insert(file.clone(), (turns, instead_of));
+                    kept.push(Job::Keep {
+                        key,
+                        name,
+                        file,
+                        payload,
+                        instead_of: Vec::new(),
+                        turns: 0,
+                    });
+                }
+            }
+            other => kept.push(other),
+        }
+    }
+    kept.reverse();
+    for job in &mut kept {
+        if let Job::Keep {
+            file,
+            instead_of,
+            turns,
+            ..
+        } = job
+        {
+            (*turns, *instead_of) = later.remove(file).unwrap_or_default();
+        }
+    }
+    kept
+}
+
+fn write_copies(jobs: &Receiver<Job>, outcomes: &Sender<Outcome>) {
+    while let Ok(first) = jobs.recv() {
+        let mut turn = vec![first];
+        turn.extend(jobs.try_iter());
+        for job in without_overtaken(turn) {
+            match job {
+                Job::Keep {
+                    key,
+                    name,
+                    file,
+                    payload,
+                    instead_of,
+                    turns,
+                } => {
+                    let result = write_through(&file, &payload);
+                    let left = if result.is_ok() {
+                        for old in instead_of.iter().filter(|old| **old != file) {
+                            let _ = fs::remove_file(old);
+                        }
+                        Vec::new()
+                    } else {
+                        instead_of
+                    };
+                    let _ = outcomes.send(Outcome {
+                        key,
+                        name,
+                        turns,
+                        left,
+                        result,
+                    });
+                }
+                Job::Remove(files) => {
+                    for file in files {
+                        let _ = fs::remove_file(file);
+                    }
+                }
+                Job::Flush(done) => {
+                    let _ = done.send(());
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SeenTab {
+    tab: TabId,
+    version: u64,
+}
+
+struct Home {
+    folder: PathBuf,
+    /// Held for as long as this Hex lives.
+    lock: File,
+    lock_file: PathBuf,
+    jobs: Option<Sender<Job>>,
+    outcomes: Receiver<Outcome>,
+    writer: Option<JoinHandle<()>>,
+}
+
+impl Home {
+    fn new(root: &Path) -> io::Result<Self> {
+        fs::create_dir_all(root)?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |at| at.as_nanos());
+        let name = format!("{RUN}{}-{now:x}", std::process::id());
+        // Held before the folder is there, so nobody ever sees the folder without the lock.
+        let lock_file = root.join(format!("{name}.lock"));
+        let lock = File::create(&lock_file)?;
+        lock.lock()?;
+        let folder = root.join(name);
+        fs::create_dir_all(&folder)?;
+        let (jobs, todo) = channel();
+        let (said, outcomes) = channel();
+        let writer = std::thread::Builder::new()
+            .name("hex-unsaved-text".to_owned())
+            .spawn(move || write_copies(&todo, &said))?;
+        Ok(Self {
+            folder,
+            lock,
+            lock_file,
+            jobs: Some(jobs),
+            outcomes,
+            writer: Some(writer),
+        })
+    }
+
+    fn send(&self, job: Job) {
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.send(job);
+        }
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        self.jobs = None;
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+        // Only an empty folder goes. What is left in it is for the next Hex.
+        if fs::remove_dir(&self.folder).is_ok() {
+            let _ = fs::remove_file(&self.lock_file);
+        }
+        let _ = self.lock.unlock();
+    }
+}
+
+fn copies_in(folder: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|item| item.file_type().is_ok_and(|kind| kind.is_file()))
+        .map(|item| item.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("hor"))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+/// Keeps copies of the unsaved text of all tabs.
+#[derive(Default)]
 pub struct UnsavedBackups {
-    folder: Option<PathBuf>,
-    written_keys: HashMap<String, String>,
+    root: Option<PathBuf>,
+    home: Option<Home>,
+    /// Keys whose copy is written or on its way.
+    kept: HashSet<String>,
     seen: HashMap<String, SeenTab>,
+    /// Copies of an earlier Hex that a tab was restored from, by the key of that tab. They go when
+    /// the tab's own copy is on the disk.
+    taken: HashMap<String, Vec<PathBuf>>,
+    waiting: usize,
+    /// Tabs whose copy could not be written.
+    failing: HashSet<String>,
+    /// There was no folder to be had for this Hex, and whether a text needs it.
+    homeless: bool,
+    in_need: bool,
 }
 
 impl UnsavedBackups {
-    pub fn new(folder: Option<PathBuf>) -> Self {
+    /// Copies under `root`. Nothing is touched before [`Self::start`].
+    pub fn new(root: Option<PathBuf>) -> Self {
         Self {
-            folder,
-            written_keys: HashMap::new(),
-            seen: HashMap::new(),
+            root,
+            ..Self::default()
         }
     }
 
+    pub fn set_folder(&mut self, root: Option<PathBuf>) {
+        self.root = root;
+    }
+
+    /// The folder of this Hex, once it has one.
     pub fn folder(&self) -> Option<&Path> {
-        self.folder.as_deref()
+        self.home.as_ref().map(|home| home.folder.as_path())
     }
 
-    pub fn set_folder(&mut self, folder: Option<PathBuf>) {
-        self.folder = folder;
-    }
-
-    pub fn has(&self, path: Option<&Path>, name: &str) -> bool {
-        self.written_keys.contains_key(&backup_key_of(path, name))
-    }
-
-    pub fn backup_file_for(&self, path: Option<&Path>, name: &str) -> Option<PathBuf> {
-        let folder = self.folder.as_ref()?;
-        Some(folder.join(format!("{}.hor", backup_key_of(path, name))))
-    }
-
-    /// Writes a backup snapshot unless the exact same text was already persisted.
-    /// Returns `Ok(true)` if a write occurred.
-    pub fn keep(
-        &mut self,
-        storage: &dyn SettingsStorage,
-        path: Option<&Path>,
-        name: &str,
-        text: &str,
-    ) -> Result<bool, SessionError> {
-        let Some(file) = self.backup_file_for(path, name) else {
-            return Ok(false);
-        };
-        let key = backup_key_of(path, name);
-        if self.written_keys.get(&key).is_some_and(|last| last == text) {
-            return Ok(false);
+    /// Makes the folder of this Hex. Without it nothing is kept.
+    pub fn start(&mut self) -> io::Result<()> {
+        if self.home.is_none()
+            && let Some(root) = &self.root
+        {
+            self.homeless = true;
+            self.home = Some(Home::new(root)?);
+            self.homeless = false;
         }
-        let payload = format_backup_text(path, name, text);
-        storage.write(&file, &payload)?;
-        self.written_keys.insert(key, text.to_string());
-        Ok(true)
+        Ok(())
     }
 
-    /// Removes a document's backup after save or explicit discard.
-    pub fn drop_backup(
-        &mut self,
-        path: Option<&Path>,
-        name: &str,
-        remove_file: &dyn Fn(&Path) -> io::Result<()>,
-    ) {
-        let key = backup_key_of(path, name);
-        self.seen.remove(&key);
-        let existed = self.written_keys.remove(&key).is_some();
-        if let Some(folder) = &self.folder {
-            let file = folder.join(format!("{key}.hor"));
-            if existed || file.exists() {
-                let _ = remove_file(&file);
+    /// Moves every copy a Hex that is gone has left into the folder of this one and reads them.
+    /// The second list has the ones that can't be read and where they are now.
+    pub fn take_over(&mut self) -> (Vec<BackupEntry>, Vec<PathBuf>) {
+        let (mut entries, mut unreadable) = (Vec::new(), Vec::new());
+        let (Some(root), Some(home)) = (&self.root, &self.home) else {
+            return (entries, unreadable);
+        };
+        // Copies from before every Hex had a folder of its own lie in the root itself.
+        let mut left = copies_in(root);
+        let mut empty: Vec<(PathBuf, PathBuf, File)> = Vec::new();
+        for item in fs::read_dir(root).into_iter().flatten().flatten() {
+            let folder = item.path();
+            let name = item.file_name().to_string_lossy().into_owned();
+            if folder == home.folder
+                || !name.starts_with(RUN)
+                || !item.file_type().is_ok_and(|kind| kind.is_dir())
+            {
+                continue;
+            }
+            let lock_file = root.join(format!("{name}.lock"));
+            let Ok(lock) = File::options()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(&lock_file)
+            else {
+                continue;
+            };
+            match lock.try_lock() {
+                Ok(()) => {
+                    left.extend(copies_in(&folder));
+                    empty.push((folder, lock_file, lock));
+                }
+                // That Hex is running.
+                Err(TryLockError::WouldBlock) => {}
+                // A disk without locks. Better to see a text twice than never.
+                Err(TryLockError::Error(_)) => left.extend(copies_in(&folder)),
             }
         }
+        for (n, file) in left.into_iter().enumerate() {
+            let mine = home.folder.join(format!("taken-{n}.hor"));
+            // Another Hex that starts now may have been faster.
+            if fs::rename(&file, &mine).is_err() {
+                continue;
+            }
+            let read = fs::read(&mine)
+                .ok()
+                .and_then(|raw| String::from_utf8(raw).ok());
+            match read.and_then(|raw| parse_backup_text(&raw, mine.clone())) {
+                Some(entry) => entries.push(entry),
+                None => {
+                    let aside = root.join(UNREADABLE);
+                    let _ = fs::create_dir_all(&aside);
+                    let named = |n: usize| aside.join(format!("{}-{n}.hor", std::process::id()));
+                    let free = (n..).map(named).find(|file| !file.exists());
+                    let place = free.filter(|place| fs::rename(&mine, place).is_ok());
+                    unreadable.push(place.unwrap_or(mine));
+                }
+            }
+        }
+        for (folder, lock_file, lock) in empty {
+            for item in fs::read_dir(&folder).into_iter().flatten().flatten() {
+                // A copy that was being written when its Hex went, the one before it is whole.
+                if item.path().extension().is_some_and(|ext| ext == "tmp") {
+                    let _ = fs::remove_file(item.path());
+                }
+            }
+            if fs::remove_dir(&folder).is_ok() {
+                let _ = fs::remove_file(&lock_file);
+            }
+            let _ = lock.unlock();
+        }
+        (entries, unreadable)
     }
 
-    /// Scans all open tabs in [`Editor`], saving dirty ones and dropping backups for clean ones.
-    /// Returns the number of backup files written.
-    pub fn sync_editor(
-        &mut self,
-        editor: &Editor,
-        storage: &dyn SettingsStorage,
-        remove_file: &dyn Fn(&Path) -> io::Result<()>,
-    ) -> usize {
-        if self.folder.is_none() {
+    fn file_of(&self, key: &str) -> Option<PathBuf> {
+        Some(self.folder()?.join(format!("{key}.hor")))
+    }
+
+    fn keep(&mut self, key: &str, path: Option<&Path>, name: &str, text: &str, gone: Vec<PathBuf>) {
+        let Some(file) = self.file_of(key) else {
+            return;
+        };
+        let mut instead_of = self.taken.remove(key).unwrap_or_default();
+        instead_of.extend(gone);
+        self.kept.insert(key.to_owned());
+        self.waiting += 1;
+        if let Some(home) = &self.home {
+            home.send(Job::Keep {
+                key: key.to_owned(),
+                name: name.to_owned(),
+                file,
+                payload: format_backup_text(path, name, text),
+                instead_of,
+                turns: 1,
+            });
+        }
+    }
+
+    fn forget(&mut self, key: &str) {
+        self.seen.remove(key);
+        self.failing.remove(key);
+        let mut files = self.taken.remove(key).unwrap_or_default();
+        if self.kept.remove(key) {
+            files.extend(self.file_of(key));
+        }
+        if !files.is_empty()
+            && let Some(home) = &self.home
+        {
+            home.send(Job::Remove(files));
+        }
+    }
+
+    /// Removes a document's copy after it was saved or its changes were thrown away.
+    pub fn drop_backup(&mut self, path: Option<&Path>, name: &str) {
+        self.forget(&backup_key_of(path, name));
+    }
+
+    /// Everything was saved or thrown away by the person, so no copy is needed any more.
+    pub fn drop_all(&mut self) {
+        let keys: HashSet<String> = self.kept.iter().chain(self.taken.keys()).cloned().collect();
+        for key in keys {
+            self.forget(&key);
+        }
+        self.seen.clear();
+    }
+
+    /// What a tab has that is not saved: its key, the file and the text.
+    fn unsaved(tab: &EditorTab) -> (String, Option<&Path>, u64) {
+        match tab.diff() {
+            // The right side of a comparison is the file itself and can be typed into.
+            Some(diff) => (
+                format!("{}-diff", backup_key_of(Some(&diff.path), "")),
+                Some(&diff.path),
+                diff.right_editor().document().version(),
+            ),
+            None => (
+                backup_key_of(tab.path(), tab.name()),
+                tab.path(),
+                tab.document().version(),
+            ),
+        }
+    }
+
+    /// Hands the changed text of every tab to the writer and drops the copies of clean ones.
+    /// Returns how many copies are being written.
+    pub fn sync_editor(&mut self, editor: &Editor) -> usize {
+        if self.homeless {
+            self.in_need = editor.tabs().iter().any(EditorTab::is_dirty);
+            if !self.in_need || self.start().is_err() {
+                return 0;
+            }
+        }
+        if self.home.is_none() {
             return 0;
         }
         let mut writes = 0usize;
+        let mut open = HashSet::new();
         for tab in editor.tabs() {
-            let path = tab.path();
-            let name = tab.name();
-            let key = backup_key_of(path, name);
-            let dirty = tab.is_dirty();
-            let version = tab.document().version();
-            let text_len = tab.document().text().len();
-            let state = SeenTab {
+            let (key, path, version) = Self::unsaved(tab);
+            open.insert(key.clone());
+            let now = SeenTab {
+                tab: tab.id(),
                 version,
-                dirty,
-                name: name.to_string(),
-                text_len,
             };
-            if self.seen.get(&key).is_some_and(|prev| prev == &state) {
+            if self.seen.get(&key) == Some(&now) {
                 continue;
             }
-            self.seen.insert(key.clone(), state);
-
-            if dirty {
-                let text = tab.document().text();
-                if matches!(self.keep(storage, path, name, &text), Ok(true)) {
-                    writes += 1;
-                }
-            } else if self.written_keys.contains_key(&key) {
-                self.drop_backup(path, name, remove_file);
+            if tab.is_dirty() {
+                let text = match tab.diff() {
+                    Some(diff) => diff.right_editor().document().text(),
+                    None => tab.document().text(),
+                };
+                self.keep(&key, path, tab.name(), &text, Vec::new());
+                writes += 1;
+            } else {
+                self.forget(&key);
             }
+            self.seen.insert(key, now);
+        }
+        // Nobody says when a comparison is closed.
+        let closed: Vec<String> = self
+            .kept
+            .iter()
+            .filter(|key| key.ends_with("-diff") && !open.contains(*key))
+            .cloned()
+            .collect();
+        for key in closed {
+            self.forget(&key);
         }
         writes
     }
 
-    /// Moves a document's crash-recovery backup to its new path after `Editor::retarget_path`
-    /// succeeded for `old_path -> new_path`.
-    ///
-    /// Safety rules (no recoverable text is ever dropped):
-    /// - the old backup file is removed only **after** the new one was written successfully;
-    /// - a failed write keeps the old backup untouched ([`BackupRetarget::Kept`]);
-    /// - the live tab text (not the possibly 2 s old backup) is what lands in the new backup;
-    /// - a clean tab simply drops the old backup, since nothing is unsaved any more;
-    /// - when no tab is open at `new_path` (the retarget never happened) nothing changes.
+    /// Whether copies are still being written.
+    pub fn is_waiting(&self) -> bool {
+        self.waiting > 0
+    }
+
+    /// Whether copies could not be written and have to be tried again.
+    pub fn has_failed(&self) -> bool {
+        !self.failing.is_empty() || self.homeless && self.in_need
+    }
+
+    /// What the writer has to say: the tabs whose copy could not be written, said once until it
+    /// works again, and why. The next [`Self::sync_editor`] tries them again.
+    pub fn poll(&mut self) -> Option<(Vec<String>, io::Error)> {
+        let home = self.home.as_ref()?;
+        let mut names = Vec::new();
+        let mut why = None;
+        while let Ok(outcome) = home.outcomes.try_recv() {
+            let Outcome { key, name, .. } = outcome;
+            self.waiting = self.waiting.saturating_sub(outcome.turns);
+            match outcome.result {
+                Ok(()) => {
+                    self.failing.remove(&key);
+                }
+                Err(err) => {
+                    self.seen.remove(&key);
+                    if !outcome.left.is_empty() {
+                        self.taken
+                            .entry(key.clone())
+                            .or_default()
+                            .extend(outcome.left);
+                    }
+                    if self.failing.insert(key) {
+                        names.push(name);
+                        why = Some(err);
+                    }
+                }
+            }
+        }
+        why.map(|why| (names, why))
+    }
+
+    /// Waits until everything handed over so far is on the disk. `false` if that took too long.
+    pub fn flush(&self, at_most: Duration) -> bool {
+        let Some(home) = &self.home else {
+            return true;
+        };
+        let (done, wait) = channel();
+        home.send(Job::Flush(done));
+        wait.recv_timeout(at_most).is_ok()
+    }
+
+    /// Moves a document's copy to its new path after `Editor::retarget_path` succeeded for
+    /// `old_path -> new_path`. The old copy goes once the new one, with the text of the tab as it is
+    /// now, is on the disk. When no tab is open at `new_path` nothing changes.
     pub fn retarget(
         &mut self,
         editor: &Editor,
-        storage: &dyn SettingsStorage,
         old_path: &Path,
         new_path: &Path,
-        remove_file: &dyn Fn(&Path) -> io::Result<()>,
     ) -> BackupRetarget {
-        let Some(folder) = self.folder.clone() else {
+        if self.home.is_none() {
             return BackupRetarget::Untracked;
-        };
+        }
         let old_key = backup_key_of(Some(old_path), "");
         let new_key = backup_key_of(Some(new_path), "");
-        let old_file = folder.join(format!("{old_key}.hor"));
-        let had_old = self.written_keys.contains_key(&old_key) || storage.exists(&old_file);
+        let had_old = self.kept.contains(&old_key) || self.taken.contains_key(&old_key);
 
-        let Some(index) = editor.index_of_path(new_path) else {
+        let Some(tab) = editor
+            .index_of_path(new_path)
+            .and_then(|index| editor.tab(index))
+        else {
             return if had_old {
                 BackupRetarget::Kept("no open tab at the new path; old backup kept".to_owned())
             } else {
                 BackupRetarget::Untracked
             };
         };
-        let Some(tab) = editor.tab(index) else {
-            return BackupRetarget::Untracked;
-        };
 
         if !tab.is_dirty() {
             // Nothing is unsaved at the new path any more: the old backup is obsolete.
-            if had_old {
-                self.drop_backup(Some(old_path), "", remove_file);
-            }
-            self.seen.remove(&old_key);
+            self.forget(&old_key);
             return if had_old {
                 BackupRetarget::Dropped
             } else {
@@ -306,102 +732,104 @@ impl UnsavedBackups {
             };
         }
 
-        let text = tab.document().text();
-        let new_file = folder.join(format!("{new_key}.hor"));
-        // Rewrite even when the key is unchanged (case-only rename) so the header names the new path.
-        let payload = format_backup_text(Some(new_path), "", &text);
-        if let Err(err) = storage.write(&new_file, &payload) {
-            return BackupRetarget::Kept(format!(
-                "could not write backup for '{}': {err}; old backup kept",
-                new_path.display()
-            ));
-        }
-        self.written_keys.insert(new_key.clone(), text);
+        let mut gone = Vec::new();
         self.seen.remove(&old_key);
         self.seen.remove(&new_key);
         if old_key != new_key {
-            self.written_keys.remove(&old_key);
-            if had_old {
-                let _ = remove_file(&old_file);
+            gone = self.taken.remove(&old_key).unwrap_or_default();
+            if self.kept.remove(&old_key) {
+                gone.extend(self.file_of(&old_key));
             }
         }
+        // Rewritten even when the key is unchanged (case-only rename) so the header names the new path.
+        let text = tab.document().text();
+        self.keep(&new_key, Some(new_path), tab.name(), &text, gone);
         BackupRetarget::Moved
     }
 
-    /// Parses caller-enumerated `(backup_file, content)` pairs into valid [`BackupEntry`] records.
-    pub fn parse_entries(&self, raw_files: &[(PathBuf, String)]) -> Vec<BackupEntry> {
-        raw_files
-            .iter()
-            .filter_map(|(file, text)| parse_backup_text(text, file.clone()))
-            .collect()
-    }
-
-    /// Restores recoverable unsaved backups into [`Editor`].
+    /// Gives `editor` the unsaved text of [`Self::take_over`] back.
     ///
-    /// - Skips backups identical to current on-disk content (already saved).
-    /// - For missing/deleted files, opens an untitled buffer with the recovered text so no work is lost.
-    /// - For existing files with differing text, opens the file and applies the recovered text as
-    ///   one undoable edit (`Ctrl+Z` restores disk content).
+    /// - A copy that says what the file says is not needed any more.
+    /// - A file that is there gets the text as one edit, with its caret and its place kept. One undo
+    ///   shows what is on the disk.
+    /// - A file that was written after the copy was, or that already got another unsaved text, is
+    ///   shown as it is and the text is in a tab of its own.
+    /// - A text without a file, or whose file is gone or can't be opened, gets a tab under its name.
     pub fn restore_into_editor(
         &mut self,
         entries: Vec<BackupEntry>,
         editor: &mut Editor,
-        storage: &dyn SettingsStorage,
     ) -> BackupRestoreReport {
         let mut report = BackupRestoreReport::default();
+        let active = editor.active_tab().map(EditorTab::id);
         for entry in entries {
-            let normalized_backup = entry.text.replace("\r\n", "\n");
-            match entry.path.as_deref() {
-                Some(path) if storage.exists(path) => {
-                    if let Ok(on_disk) = storage.read(path)
-                        && as_shown(&on_disk) == as_shown(&normalized_backup)
-                    {
-                        report.skipped_clean += 1;
-                        continue;
-                    }
-                    if written_after(path, &entry.backup_file) {
-                        report.skipped_newer += 1;
-                        continue;
-                    }
-                    let opened = match editor.open(path) {
-                        Err(EditorError::BinaryFile { .. }) => editor.open_binary_as_text(path),
-                        opened => opened,
-                    };
-                    match opened {
-                        Ok(tab_id) => {
-                            if let Some(tab) = editor.tab_by_id_mut(tab_id) {
-                                tab.document_mut().select_all();
-                                tab.document_mut().replace(&entry.text);
-                                report.restored.push(entry.name);
-                            }
-                        }
-                        Err(err) => {
-                            // Never discard recoverable edits if the underlying file cannot be opened.
-                            let tab_id = editor.new_file();
-                            if let Some(tab) = editor.tab_by_id_mut(tab_id) {
-                                tab.document_mut().set_text(entry.text);
-                                report.restored.push(format!("{} (recovered)", entry.name));
-                            } else {
-                                report.failed.push((entry.name, err.to_string()));
-                            }
-                        }
-                    }
+            let shown = as_shown(&entry.text);
+            let file = entry.path.as_deref().filter(|path| path.exists());
+            if let Some(on_disk) = file.and_then(|path| fs::read_to_string(path).ok())
+                && as_shown(&on_disk) == shown
+            {
+                report.skipped_clean += 1;
+                self.done_with(&entry);
+                continue;
+            }
+            let tab = file.and_then(|path| {
+                match editor.open(path) {
+                    Err(EditorError::BinaryFile { .. }) => editor.open_binary_as_text(path),
+                    opened => opened,
                 }
-                _ => {
-                    // Untitled buffer or original file no longer exists on disk.
-                    let tab_id = editor.new_file();
-                    if let Some(tab) = editor.tab_by_id_mut(tab_id) {
-                        tab.document_mut().set_text(entry.text);
-                        report.restored.push(entry.name);
-                    }
+                .ok()
+                .map(|id| (path, id))
+            });
+            if let Some((path, id)) = tab
+                && let Some(tab) = editor.tab_by_id_mut(id)
+            {
+                if tab.document().text_equals(&shown) {
+                    report.skipped_clean += 1;
+                    self.done_with(&entry);
+                    continue;
+                }
+                if !tab.is_dirty() && !written_after(path, &entry.backup_file) {
+                    let scroll = tab.editor().scroll_pixels();
+                    // Writes over everything as it is. A selection would come back with an undo, and the next letter
+                    // typed would take the place of the whole text.
+                    tab.document_mut().replace(&shown);
+                    tab.editor_mut().set_scroll_pixels(scroll);
+                    self.taken
+                        .entry(backup_key_of(Some(path), ""))
+                        .or_default()
+                        .push(entry.backup_file);
+                    report.restored.push(entry.name);
+                    continue;
                 }
             }
+            let beside = tab.is_some();
+            let id = editor.new_file_named(&if beside {
+                format!("Unsaved {}", entry.name)
+            } else {
+                entry.name.clone()
+            });
+            if let Some(tab) = editor.tab_by_id_mut(id) {
+                tab.document_mut().set_text(shown);
+                self.taken
+                    .entry(backup_key_of(None, tab.name()))
+                    .or_default()
+                    .push(entry.backup_file);
+                if beside {
+                    report.beside.push(entry.name);
+                } else {
+                    report.restored.push(entry.name);
+                }
+            }
+        }
+        if let Some((index, _)) = active.and_then(|id| editor.tab_by_id(id)) {
+            let _ = editor.select_tab(index);
         }
         report
     }
 
-    pub fn clear_tracking(&mut self) {
-        self.written_keys.clear();
-        self.seen.clear();
+    fn done_with(&self, entry: &BackupEntry) {
+        if let Some(home) = &self.home {
+            home.send(Job::Remove(vec![entry.backup_file.clone()]));
+        }
     }
 }

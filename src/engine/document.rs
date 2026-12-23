@@ -775,16 +775,38 @@ impl Document {
             .count()
     }
 
+    /// The line each entity starts on, counted from 0, read in one go through the text.
+    pub(super) fn entity_lines(&self) -> Vec<usize> {
+        let source = self.source.as_bytes();
+        let (mut at, mut line) = (0, 0);
+        (self.entities.iter())
+            .map(|entity| {
+                let start = entity.range.start.min(source.len());
+                if start < at {
+                    (at, line) = (0, 0);
+                }
+                line += source[at..start]
+                    .iter()
+                    .filter(|&&byte| byte == b'\n')
+                    .count();
+                at = start;
+                line
+            })
+            .collect()
+    }
+
+    /// The innermost entity with something on `line`, counted from 0.
     pub(super) fn entity_at_line(&self, line: usize) -> Option<usize> {
-        let line_at = |offset| {
-            self.source.as_bytes()[..offset]
-                .iter()
-                .filter(|&&byte| byte == b'\n')
-                .count()
+        let mut ends = (self.source.bytes().enumerate())
+            .filter(|&(_, byte)| byte == b'\n')
+            .map(|(at, _)| at);
+        let start = match line.checked_sub(1) {
+            Some(before) => ends.nth(before)? + 1,
+            None => 0,
         };
+        let end = ends.next().unwrap_or(self.source.len());
         self.entities.iter().rposition(|entity| {
-            (line_at(entity.range.start)..=line_at(entity.range.end.saturating_sub(1)))
-                .contains(&line)
+            entity.range.start <= end && entity.range.end.saturating_sub(1) >= start
         })
     }
 
@@ -1787,6 +1809,42 @@ mod tests {
 
     fn doc(source: &str) -> Document {
         Document::parse("test.scene.hor".into(), source.into()).unwrap()
+    }
+
+    #[test]
+    fn a_line_knows_its_entity_and_an_entity_its_line() {
+        let document = doc(
+            "scene 2d\n\nentity One {\n  at: (0, 0)\n  entity Inside {\n    at: (1, 1)\n  }\n}\n\nentity Two { at: (2, 2) }\nentity Three {\n}",
+        );
+        let named = |line| {
+            let id = document.entity_at_line(line)?;
+            Some(document.entities[id].name.as_str())
+        };
+        let found: Vec<_> = (0..14).map(named).collect();
+        assert_eq!(
+            found,
+            [
+                None,
+                None,
+                Some("One"),
+                Some("One"),
+                Some("Inside"),
+                Some("Inside"),
+                Some("Inside"),
+                Some("One"),
+                None,
+                Some("Two"),
+                Some("Three"),
+                Some("Three"),
+                None,
+                None,
+            ]
+        );
+        let one_by_one: Vec<_> = (0..document.entities.len())
+            .map(|id| document.line_of(id))
+            .collect();
+        assert_eq!(document.entity_lines(), one_by_one);
+        assert_eq!(one_by_one, [2, 4, 9, 10]);
     }
 
     #[test]

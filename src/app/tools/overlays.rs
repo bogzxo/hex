@@ -16,7 +16,9 @@ use horizon_ui::{InlineLineValue, LineHeat, Ui};
 
 use crate::bridge::AppAction;
 use crate::testing::FileTestMark;
-use crate::tools::debug::{FunctionCost, debug_source_identity, function_costs, same_debug_source};
+use crate::tools::debug::{
+    FunctionCost, debug_source_identity, function_costs, is_unset, same_debug_source,
+};
 use crate::tools::debug_ui::{CausalAction, CausalLayer, TestDot, ValueZone};
 use crate::vcs::line_diff;
 
@@ -311,7 +313,9 @@ impl super::super::HexApp {
     fn tools_request_heat(&mut self) {
         let debug = &mut self.tools.debug;
         let extras = &mut self.tools_state.extras;
-        if !(debug.is_hidl() && debug.is_stopped()) {
+        // Counting it can take the adapter a moment, so only while somebody looks at it. It is asked for as soon as
+        // the heat is shown again.
+        if !(extras.heatmap.enabled && debug.is_hidl() && debug.is_stopped()) {
             extras.heat_request.asked = None;
             return;
         }
@@ -719,6 +723,9 @@ impl super::super::HexApp {
                 continue;
             }
             for variable in debug.cached_variables(scope.reference) {
+                if is_unset(&variable.value, variable.type_name.as_deref()) {
+                    continue;
+                }
                 if !variables.iter().any(|(name, _)| *name == variable.name) {
                     variables.push((variable.name.clone(), variable.value.clone()));
                 }

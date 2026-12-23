@@ -512,7 +512,7 @@ impl WelcomeView {
             ui,
             scroll,
             "symbol_misc",
-            "Command Palette (Ctrl+Shift+P)",
+            &crate::settings::keys_shown("Command Palette (Ctrl+Shift+P)"),
             true,
             false,
             Origin::Left,
@@ -1063,8 +1063,9 @@ impl WelcomeView {
         y = if beside { left_y - 12.0 } else { side_y };
 
         // Footer help row
+        let commands = crate::settings::keys_shown("Command Palette (Ctrl+Shift+P)");
         let footer: [(WidgetId, &str); 4] = [
-            (m.footer_commands, "Command Palette (Ctrl+Shift+P)"),
+            (m.footer_commands, &commands),
             (m.footer_keys, "Keyboard Shortcuts"),
             (m.footer_language, "HIDL Reference"),
             (m.footer_changes, "Release Notes"),

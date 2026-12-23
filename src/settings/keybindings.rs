@@ -200,6 +200,52 @@ pub struct KeyConflict {
     pub conflicts_with: Vec<String>,
 }
 
+/// `text` with the shortcuts in it written the way this system writes them.
+pub fn keys_shown(text: &str) -> String {
+    keys_shown_on(cfg!(target_os = "macos"), text)
+}
+
+fn keys_shown_on(mac: bool, text: &str) -> String {
+    let held = |word: &str| {
+        ["Ctrl+", "Shift+", "Alt+", "RawCtrl+"]
+            .iter()
+            .any(|k| word.starts_with(k))
+    };
+    let mut shown = String::with_capacity(text.len());
+    for word in text.split_inclusive([' ', '(', ')']) {
+        let mut keys = word.trim_end_matches([' ', '(', ')']);
+        if let Some(sentence) = keys.strip_suffix('.').filter(|k| !k.ends_with('+')) {
+            keys = sentence;
+        }
+        if held(keys) {
+            shown.push_str(&horizon_ui::display::shortcut_shown(keys, mac));
+            shown.push_str(&word[keys.len()..]);
+        } else {
+            shown.push_str(word);
+        }
+    }
+    shown
+}
+
+/// Back and forward through the places one was at. Option with the arrows goes by words on macOS.
+pub const GO_BACK: &str = if cfg!(target_os = "macos") {
+    "RawCtrl+-"
+} else {
+    "Alt+Left"
+};
+pub const GO_FORWARD: &str = if cfg!(target_os = "macos") {
+    "RawCtrl+Shift+-"
+} else {
+    "Alt+Right"
+};
+
+/// The key that is shown for Redo. The other one of the two works as well.
+pub const REDO: &str = if cfg!(target_os = "macos") {
+    "Ctrl+Shift+Z"
+} else {
+    "Ctrl+Y"
+};
+
 /// Visual Studio keymap overlay matching `DawnScene.Keys.VisualStudio.cs`.
 pub const VISUAL_STUDIO_LAYER: &[(&str, &str)] = &[
     ("designer_selection.zoom_in", "Ctrl+Shift+."),
@@ -224,14 +270,16 @@ pub const VISUAL_STUDIO_LAYER: &[(&str, &str)] = &[
     ("documents.close", "Ctrl+F4"),
     ("documents.reopen_closed", ""),
     ("find_menu.go_to_file", "Ctrl+Shift+T"),
+    ("edit.open_line_above", "Ctrl+Enter"),
+    ("edit.open_line_below", "Ctrl+Shift+Enter"),
 ];
 
 /// Secondary shortcuts active when Visual Studio keys are enabled.
 pub const VISUAL_STUDIO_EXTRAS: &[(&str, &str)] = &[
     ("go_to_all.command", "Ctrl+,"),
     ("code.rename_symbol", "Ctrl+R Ctrl+R"),
-    ("places.back", "Alt+Left"),
-    ("places.forward", "Alt+Right"),
+    ("places.back", GO_BACK),
+    ("places.forward", GO_FORWARD),
     ("code_server.show_hover", "Ctrl+Shift+I"),
     ("menus.explorer", "Ctrl+Shift+E"),
     ("documents.close", "Ctrl+W"),
@@ -246,7 +294,11 @@ pub const VISUAL_STUDIO_EXTRAS: &[(&str, &str)] = &[
 ];
 
 /// Secondary shortcuts active regardless of keymap layer.
-pub const DEFAULT_EXTRAS: &[(&str, &str)] = &[("code_server.format_document", "Ctrl+K Ctrl+D")];
+pub const DEFAULT_EXTRAS: &[(&str, &str)] = &[
+    ("code_server.format_document", "Ctrl+K Ctrl+D"),
+    #[cfg(target_os = "macos")]
+    ("edit.redo", "Ctrl+Y"),
+];
 
 /// Canonical default command descriptors for Hex's core workbench actions.
 pub fn default_hex_commands() -> Vec<CommandDescriptor> {
@@ -332,7 +384,7 @@ pub fn default_hex_commands() -> Vec<CommandDescriptor> {
             id: "edit.redo",
             label: "Redo",
             category: "Edit",
-            shortcut: "Ctrl+Y",
+            shortcut: REDO,
             action: AppAction::Redo,
         },
         CommandDescriptor {
@@ -472,14 +524,14 @@ pub fn default_hex_commands() -> Vec<CommandDescriptor> {
             id: "tabs.next",
             label: "Next Tab",
             category: "View",
-            shortcut: "Ctrl+Tab",
+            shortcut: "Ctrl+PageDown",
             action: AppAction::NextTab,
         },
         CommandDescriptor {
             id: "tabs.prev",
             label: "Previous Tab",
             category: "View",
-            shortcut: "Ctrl+Shift+Tab",
+            shortcut: "Ctrl+PageUp",
             action: AppAction::PrevTab,
         },
     ]
@@ -949,4 +1001,25 @@ pub fn write_keys_hor(hand_keys: &[(String, String)]) -> Result<String, Keybindi
 
 fn trim_label(label: &str) -> &str {
     label.trim_end_matches('.')
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn shortcuts_in_a_text_are_written_as_the_system_does() {
+        let on = |text: &str| super::keys_shown_on(true, text);
+        assert_eq!(on("Quick Open (Ctrl+P)"), "Quick Open (⌘P)");
+        assert_eq!(on("Restart  Ctrl+Shift+F5"), "Restart  ⇧⌘F5");
+        assert_eq!(
+            on("Press Ctrl+S. A game follows."),
+            "Press ⌘S. A game follows."
+        );
+        assert_eq!(on("Go Back (RawCtrl+-)"), "Go Back (⌃-)");
+        assert_eq!(on("Fixes (Ctrl+.)"), "Fixes (⌘.)");
+        assert_eq!(on("Run (F5)"), "Run (F5)");
+        assert_eq!(
+            super::keys_shown_on(false, "Quick Open (Ctrl+P)"),
+            "Quick Open (Ctrl+P)"
+        );
+    }
 }

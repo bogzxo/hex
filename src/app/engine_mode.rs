@@ -729,6 +729,14 @@ impl super::HexApp {
                 self.ui.request_redraw();
             }
         }
+        if let Some(view) = self.ui.get_mut::<SidePreview>(id)
+            && view.reading()
+        {
+            if view.poll() {
+                view.caret(line);
+            }
+            self.ui.request_redraw();
+        }
         self.engine_side_pictures(id, tab);
     }
 
@@ -1073,6 +1081,41 @@ impl super::HexApp {
             let path = path.to_path_buf();
             self.queue.push(AppAction::OpenFile(path));
         }
+    }
+
+    /// A file was chosen while the Engine is in front. A scene or prefab is shown there, on the entity at `line` when
+    /// one is given. True when it was; anything else is text, and the code workspace comes to the front for it.
+    pub(super) fn engine_show_chosen(&mut self, path: &Path, line: Option<usize>) -> bool {
+        if !self.engine_state.active {
+            return false;
+        }
+        if !is_entity_document(path) {
+            self.engine_leave();
+            return false;
+        }
+        let Some(id) = self.engine_state.widget else {
+            return false;
+        };
+        let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id) else {
+            return false;
+        };
+        view.focus_document(path.to_owned(), line.unwrap_or(0));
+        let shown = view.document_path() == Some(path);
+        let running = view.running;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        self.set_status(
+            if shown {
+                format!("Opened {name}")
+            } else if running {
+                format!("Stop the game first, then {name} can be opened.")
+            } else {
+                format!("{name} could not be opened. The Console of the Engine says why.")
+            },
+            !shown,
+        );
+        self.ui.set_focus(Some(id));
+        self.ui.request_redraw();
+        true
     }
 
     /// "Open in Engine": the scene or prefab in the editor is shown in the Engine workspace.
@@ -1746,5 +1789,155 @@ mod margin_tests {
         assert_eq!(poll_delay(true, true, false), Some(POLL_SHOWN));
         assert_eq!(poll_delay(true, true, true), Some(POLL_QUIET));
         assert_eq!(poll_delay(true, false, false), Some(POLL_QUIET));
+    }
+}
+
+#[cfg(test)]
+mod large_scene_tests {
+    use std::fs;
+    use std::time::{Duration, Instant};
+
+    use horizon::GameEngine;
+
+    use super::*;
+    use crate::HexApp;
+    use crate::app::args::LaunchOptions;
+    use crate::app::typing_tests::Window;
+
+    /// A scene like a big 3D one: many entities with a few lines each, half of them made from prefabs.
+    fn large_scene(folder: &Path, entities: usize) -> PathBuf {
+        let _ = fs::remove_dir_all(folder);
+        for part in ["scenes", "prefabs", "assets"] {
+            fs::create_dir_all(folder.join("project").join(part)).expect("a temporary folder");
+        }
+        let project = folder.join("project");
+        fs::write(project.join("project.hor"), "project { name: \"Large\" }\n").expect("written");
+        for prefab in 0..20 {
+            let text = format!(
+                "prefab\nentity Thing{prefab} {{\n  at: (0, 0)\n  Sprite2D sprite {{\n    asset_path: \"assets/t{prefab}.png\"\n  }}\n}}\n"
+            );
+            fs::write(
+                project.join(format!("prefabs/thing{prefab}.prefab.hor")),
+                text,
+            )
+            .expect("written");
+        }
+        let mut text = "scene 2d\n".to_owned();
+        for id in 0..entities {
+            let base = if id % 2 == 0 {
+                format!(" : prefabs.thing{}", id % 20)
+            } else {
+                String::new()
+            };
+            text += &format!(
+                "\nentity Part{id}{base} {{\n  at: ({id}, 4)\n  Sprite2D sprite {{\n    asset_path: \"assets/t{}.png\"\n    tint: 0xffffff\n    order_in_layer: 3\n  }}\n}}\n",
+                id % 20
+            );
+        }
+        let scene = project.join("scenes/large.scene.hor");
+        fs::write(&scene, text).expect("written");
+        scene
+    }
+
+    fn app(window: &mut Window) -> &mut HexApp {
+        window.0.top_scene_mut::<HexApp>().expect("the app")
+    }
+
+    #[test]
+    fn a_scene_chosen_in_the_search_box_opens_in_the_workspace_in_front() {
+        let folder = std::env::temp_dir().join(format!("hex-chosen-scene-{}", std::process::id()));
+        let scene = large_scene(&folder, 4);
+        let other = scene.with_file_name("other.scene.hor");
+        fs::write(&other, "scene 2d\nentity Only { at: (0, 0) }\n").expect("written");
+        let script = scene.with_file_name("notes.hor");
+        fs::write(&script, "// nothing\n").expect("written");
+        let mut hex = HexApp::new(LaunchOptions::default());
+        hex.test_data_dir = Some(folder.join("data"));
+        let mut window = Window(GameEngine::new(Default::default()));
+        window.0.set_scene(hex);
+        window.frame();
+        app(&mut window).open_folder(folder.join("project"));
+        window.frame();
+        // The scene in the Engine, the file in front in the code workspace, and which of the two is in front.
+        let choose = |window: &mut Window, path: &Path| {
+            app(window).nav_choose_file(path.to_owned(), None);
+            window.frame();
+            window.frame();
+            let app = app(window);
+            let engine = app.engine_active();
+            let shown = app
+                .engine_state
+                .widget
+                .and_then(|id| app.ui.get::<EngineWorkspaceView>(id))
+                .and_then(EngineWorkspaceView::document_path)
+                .map(Path::to_path_buf);
+            let text = app.with_editor(|editor| editor.active_path().map(Path::to_path_buf));
+            (engine, shown.filter(|_| engine), text)
+        };
+        let first = choose(&mut window, &scene);
+        assert_eq!(first, (false, None, Some(scene.clone())), "as text");
+        app(&mut window).engine_enter();
+        window.frame();
+        let second = choose(&mut window, &other);
+        assert_eq!(
+            second,
+            (true, Some(other.clone()), Some(scene.clone())),
+            "in the Engine"
+        );
+        let third = choose(&mut window, &script);
+        assert_eq!(
+            third,
+            (false, None, Some(script.clone())),
+            "text comes to the front"
+        );
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    /// The longest of some frames after `change`.
+    fn longest(window: &mut Window, frames: usize, change: impl FnOnce(&mut HexApp)) -> Duration {
+        let started = Instant::now();
+        change(app(window));
+        window.frame();
+        let mut longest = started.elapsed();
+        for _ in 1..frames {
+            let started = Instant::now();
+            window.frame();
+            longest = longest.max(started.elapsed());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        longest
+    }
+
+    #[test]
+    #[ignore = "measures, run it alone in a release build"]
+    fn how_long_a_large_scene_holds_up_a_frame() {
+        let folder = std::env::temp_dir().join(format!("hex-large-scene-{}", std::process::id()));
+        let scene = large_scene(&folder, 5000);
+        let mut hex = HexApp::new(LaunchOptions::default());
+        hex.test_data_dir = Some(folder.join("data"));
+        let mut window = Window(GameEngine::new(Default::default()));
+        window.0.set_scene(hex);
+        window.frame();
+        app(&mut window).open_folder(folder.join("project"));
+        for _ in 0..200 {
+            window.frame();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let opened = longest(&mut window, 300, |app| {
+            app.open_file_at(scene.clone(), None, None)
+        });
+        let moved = longest(&mut window, 60, |app| {
+            app.with_editor(|editor| editor.go_to_position(20_000, 0));
+            app.mount_active_editor();
+        });
+        let typed = longest(&mut window, 60, |app| {
+            app.with_mounted_editor(|code| code.insert_text(" "));
+        });
+        let engine = longest(&mut window, 200, HexApp::engine_enter);
+        let back = longest(&mut window, 200, HexApp::engine_leave);
+        println!(
+            "open {opened:.1?}, caret {moved:.1?}, letter {typed:.1?}, to the Engine {engine:.1?}, back {back:.1?}"
+        );
+        let _ = fs::remove_dir_all(&folder);
     }
 }

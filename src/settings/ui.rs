@@ -220,6 +220,13 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         )
         .group(TEXT),
         UiSetting::new(
+            "problems_in_lines",
+            "Problems in Their Lines",
+            SettingKind::Flag,
+            "Write what is wrong with a line after its text. The whole line is tinted when this is off.",
+        )
+        .group(TEXT),
+        UiSetting::new(
             "code_zoom",
             "Code Zoom",
             SettingKind::Number,
