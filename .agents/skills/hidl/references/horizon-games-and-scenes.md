@@ -37,8 +37,6 @@ project {
     entry: DotChase.Game.main,
     typing: checked,
     entry_scene: "scenes/Main.scene.hor",
-    tick_rate: 60,
-    workers: 2,
     layers: [floor, actors],
     tags: [player, coin],
     actions: [move_x, move_y, render_toggle],

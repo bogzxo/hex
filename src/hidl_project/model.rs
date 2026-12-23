@@ -401,7 +401,7 @@ pub fn parse_project_hor(source: &str) -> HidlProjectManifest {
             "assets" => m.asset_globs = unquoted.to_owned(),
             "locales" => m.locale_globs = unquoted.to_owned(),
             "theme" => m.theme = unquoted.to_owned(),
-            key if game2d::GAME_KEYS.contains(&key) => {
+            key if game2d::KEPT_KEYS.contains(&key) => {
                 extra_lines.push(line);
                 let delta = brace_bracket_delta(val);
                 if delta > 0 {
@@ -722,12 +722,14 @@ project {
     entry: Starter.main,
     typing: checked,
     entry_scene: "scenes/Main.scene.hor",
-    tick_rate: 60,
     layers: [ground, actors, pickups],
     tags: [player, pickup, hazard],
     actions: [move_x, jump, fire],
     keep: true,
-    workers: 4,
+    uses: [fs],
+    dependencies: {
+        Other: "../other",
+    },
 }
 "#;
         let mut manifest = parse_project_hor(original);
@@ -754,12 +756,12 @@ project {
         assert!(!saved.contains("entry: \"Starter.main\""));
         assert!(!saved.contains("typing: \"strict\""));
         assert!(saved.contains("entry_scene: \"scenes/Main.scene.hor\","));
-        assert!(saved.contains("tick_rate: 60,"));
         assert!(saved.contains("layers: [ground, actors, pickups],"));
         assert!(saved.contains("tags: [player, pickup, hazard],"));
         assert!(saved.contains("actions: [move_x, jump, fire],"));
         assert!(saved.contains("keep: true,"));
-        assert!(saved.contains("workers: 4,"));
+        assert!(saved.contains("uses: [fs],"));
+        assert!(saved.contains("Other: \"../other\","));
         assert!(saved.contains("std_sys_fs_read: true,"));
 
         // Re-parsing preserves every field cleanly.
@@ -771,7 +773,7 @@ project {
         assert_eq!(reloaded.typing, TypingMode::Strict);
         assert_eq!(reloaded.profile, ExecutionProfile::DevJit);
         assert!(reloaded.capabilities.std_sys_fs_read);
-        assert_eq!(reloaded.extra_fields.lines().count(), 7);
+        assert_eq!(reloaded.extra_fields.lines().count(), 9);
     }
 
     #[test]
