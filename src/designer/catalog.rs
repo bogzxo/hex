@@ -209,7 +209,7 @@ thread_local! {
     static PROPERTIES: RefCell<HashMap<String, Rc<Vec<String>>>> = RefCell::new(HashMap::new());
 }
 
-/// The properties `compositor.<kind>` takes, read once from the layout language and kept. Empty for a kind it does
+/// The properties a kind of component takes, read once from the layout language and kept. Empty for a kind it does
 /// not make.
 pub fn kind_properties(kind: &str) -> Rc<Vec<String>> {
     PROPERTIES.with(|cache| {
@@ -333,7 +333,7 @@ mod table_tests {
     use horizon_ui::{Ui, layout_script::ScriptedLayout};
     use std::path::Path;
 
-    const TABLE: &str = "../hidl/rust/crates/hidl-services/src/analysis/layouts.txt";
+    const TABLE: &str = "../hidl/rust/crates/hidl-syntax/src/layouts.txt";
 
     /// What the layout language answers to `compositor.kind({ property: value })`.
     fn refusal(kind: &str, property: &str, value: &str) -> Option<String> {

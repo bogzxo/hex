@@ -1,5 +1,5 @@
 //! The values of properties as the designer reads and writes them. A value is text in the layout file; here it is read
-//! back as a plain literal (a number, a text, `vec(...)`, a list, an object, a name) without running anything. Whatever
+//! back as a plain literal (a number, a text, `(4, 8)`, a list, an object, a name) without running anything. Whatever
 //! is more than a literal (a call, a function, an expression) is [`Literal::Code`], which the designer shows as the code
 //! it is and never evaluates, so reading a layout never executes it.
 
@@ -12,11 +12,11 @@ pub enum Literal {
     Bool(bool),
     Number(f64),
     Text(String),
-    /// `vec(a, b, ...)` of plain numbers.
+    /// `(a, b, ...)` of plain numbers, a size such as `80x12` or a colour such as `0xff8800`.
     Vector(Vec<f64>),
     List(Vec<Literal>),
     Object(Vec<(String, Literal)>),
-    /// A variable by name, such as the `panel` of `parent: panel`.
+    /// A word, such as the `top` of `anchor: top`.
     Name(String),
     /// Anything that is more than a literal.
     Code,
@@ -44,6 +44,14 @@ impl Literal {
         }
     }
 
+    /// One of a few words a property can be.
+    pub fn as_word(&self) -> Option<&str> {
+        match self {
+            Self::Text(word) | Self::Name(word) => Some(word),
+            _ => None,
+        }
+    }
+
     pub fn as_name(&self) -> Option<&str> {
         match self {
             Self::Name(name) => Some(name),
@@ -60,7 +68,7 @@ impl Literal {
         }
     }
 
-    /// Padding the way a layout writes it: one number for all four sides or `vec(left, top, right, bottom)`.
+    /// Padding the way a layout writes it: one number for all four sides or `(left, top, right, bottom)`.
     pub fn as_insets(&self) -> Option<[f32; 4]> {
         match self {
             Self::Number(n) => Some([*n as f32; 4]),
@@ -70,7 +78,7 @@ impl Literal {
         }
     }
 
-    /// A colour: `vec(r, g, b)` or `vec(r, g, b, a)` of 0 to 1, or a text such as `"#ff8800"`.
+    /// A colour, `0xff8800` or `0xff8800cc`.
     pub fn as_color(&self) -> Option<[f32; 4]> {
         match self {
             Self::Vector(v) if v.len() == 3 => Some([v[0] as f32, v[1] as f32, v[2] as f32, 1.0]),
@@ -107,8 +115,7 @@ pub fn parse_literal(text: &str) -> Literal {
     }
 }
 
-/// The values the HIDL server's language writes that the layout scripts don't: `1600x900`, `(8, 4)`, `50px` and
-/// `0xff8800`. Read as the numbers and colours they are, so a layout in that language places and paints like any.
+/// `1600x900`, `(8, 4)`, `50px` and `0xff8800`, as the numbers and colours they are.
 fn parse_hidl_forms(text: &str) -> Option<Literal> {
     let text = text.trim();
     if text.is_empty() || text.len() > 96 {
@@ -210,28 +217,6 @@ fn literal(tokens: &[SyntaxToken], at: &mut usize, depth: usize) -> Option<Liter
             *at += 1;
             Some(Literal::Name(token.text.clone()))
         }
-        TokenKind::Vector => {
-            if tokens.get(*at + 1)?.kind != TokenKind::OpenParenthesis {
-                return None;
-            }
-            *at += 2;
-            let mut numbers = Vec::new();
-            loop {
-                let next = tokens.get(*at)?;
-                match next.kind {
-                    TokenKind::CloseParenthesis => {
-                        *at += 1;
-                        break;
-                    }
-                    TokenKind::Comma => *at += 1,
-                    _ => match literal(tokens, at, depth + 1)? {
-                        Literal::Number(n) => numbers.push(n),
-                        _ => return None,
-                    },
-                }
-            }
-            Some(Literal::Vector(numbers))
-        }
         TokenKind::OpenSquare => {
             *at += 1;
             let mut items = Vec::new();
@@ -292,10 +277,10 @@ pub fn write_number(value: f64) -> String {
     written
 }
 
-/// `vec(a, b, ...)`.
+/// `(a, b, ...)`.
 pub fn write_vector(values: &[f64]) -> String {
     let parts: Vec<String> = values.iter().map(|value| write_number(*value)).collect();
-    format!("vec({})", parts.join(", "))
+    format!("({})", parts.join(", "))
 }
 
 /// A text with quotes round it and what needs it escaped.
@@ -329,7 +314,7 @@ pub fn from_field(field: Field, typed: &str) -> Result<String, String> {
             .ok_or_else(|| format!("'{typed}' isn't a number")),
         Field::Vector(count) => {
             let inner = typed
-                .strip_prefix("vec(")
+                .strip_prefix('(')
                 .and_then(|rest| rest.strip_suffix(')'))
                 .unwrap_or(typed);
             let numbers: Vec<f64> = inner
@@ -358,8 +343,10 @@ pub fn from_field(field: Field, typed: &str) -> Result<String, String> {
         Field::Word => {
             if typed.is_empty() {
                 Err("a word is needed".to_owned())
+            } else if super::shape::is_valid_name(typed) {
+                Ok(typed.to_owned())
             } else {
-                Ok(write_text(typed))
+                Err(format!("'{typed}' isn't one word"))
             }
         }
         Field::Name => {
@@ -372,10 +359,8 @@ pub fn from_field(field: Field, typed: &str) -> Result<String, String> {
         Field::Code => {
             if typed.is_empty() {
                 Err("write the value, or clear the property".to_owned())
-            } else if horizon_hidl::check_syntax(&format!("let probe = {typed};")).is_ok() {
-                Ok(typed.to_owned())
             } else {
-                Err("that isn't code the layout can read".to_owned())
+                Ok(typed.to_owned())
             }
         }
     }
@@ -385,16 +370,16 @@ pub fn from_field(field: Field, typed: &str) -> Result<String, String> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
     Number,
-    /// `vec(...)` of this many numbers.
+    /// `(...)` of this many numbers.
     Vector(usize),
     Text,
     /// A text written with `\n` for a line break.
     TextAsTyped,
     Bool,
-    /// One of a few words, written as a text.
+    /// One of a few words.
     Word,
     /// A name of another component.
     Name,
-    /// Anything that parses, written as typed.
+    /// Anything, written as typed. The server says whether it parses.
     Code,
 }

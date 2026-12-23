@@ -5,20 +5,22 @@
 //! when a trusted layout does not build. It is an approximation of the engine's layout (anchors, pivots, positions,
 //! sizes, stacks and grids, fill and padding), good for placing and picking, not a substitute for running the layout.
 //!
-//! [`LivePreview`] is the real thing: the layout built by the engine into a private [`Ui`] and painted by it. Building
-//! one runs the layout's code, so the host asks for it only for a layout it [trusts](super::session::Trust). It never
-//! forwards input, so no handler of the layout runs from the preview.
+//! [`LivePreview`] is the real thing: the layout with the values of its `@preview`, built and painted by the code a
+//! running game shows it with, in the font and the colours of a game. The host asks for it only for a layout it
+//! [trusts](super::session::Trust), because it reads the files the layout names. It never forwards input.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use glam::{Affine2, Vec2};
 use horizon_core::Rect;
-use horizon_graphics::{Canvas, Font};
+use horizon_graphics::Canvas;
 use horizon_input::InputState;
-use horizon_ui::layout_script::{IncludeResolver, UiLayout};
-use horizon_ui::{Theme, Ui, WidgetId};
+use horizon_ui::layout_script::{LayoutDocument, LayoutView};
+use horizon_ui::skin::AssetResolver;
+use horizon_ui::Ui;
 
 use super::catalog;
 use super::shape::{LayoutPart, LayoutShape};
@@ -123,7 +125,7 @@ pub fn origin_factor(name: &str) -> (f32, f32) {
 
 fn origin_of(part: &LayoutPart, key: &str) -> Option<(f32, f32)> {
     lit(part, key)
-        .and_then(|value| value.as_text().map(origin_factor))
+        .and_then(|value| value.as_word().map(origin_factor))
 }
 
 fn is_hidden(part: &LayoutPart) -> bool {
@@ -144,7 +146,7 @@ fn flow_of(part: &LayoutPart) -> Flow {
     let spacing = number(part, "spacing").unwrap_or(4.0).max(0.0);
     match part.kind.as_str() {
         "stack" | "collapsible" | "scroll" | "group" | "form" => Flow::Stack {
-            horizontal: lit(part, "direction").and_then(|value| value.as_text().map(|text| text == "horizontal")) == Some(true),
+            horizontal: lit(part, "direction").and_then(|value| value.as_word().map(|text| text == "horizontal")) == Some(true),
             spacing,
         },
         "grid" => Flow::Grid {
@@ -256,7 +258,7 @@ fn place(
     for part in children(shape, parent) {
         let hidden = is_hidden(part);
         let (mut width, mut height) = intrinsic(shape, part, measure, depth);
-        let fill = lit(part, "fill").and_then(|value| value.as_text().map(str::to_owned)).unwrap_or_default();
+        let fill = lit(part, "fill").and_then(|value| value.as_word().map(str::to_owned)).unwrap_or_default();
         let fills_across = matches!(fill.as_str(), "horizontal" | "both");
         let fills_down = matches!(fill.as_str(), "vertical" | "both");
 
@@ -396,46 +398,29 @@ pub fn content_of(part: &LayoutPart, rect: Rect) -> Rect {
 /// asked where things are, and is given no input.
 pub struct LivePreview {
     ui: RefCell<Ui>,
-    layout: UiLayout,
+    layout: LayoutView,
     size: (f32, f32),
-    by_widget: BTreeMap<WidgetId, String>,
 }
 
 impl LivePreview {
-    /// Builds a layout. `base` is the folder includes are read from, nothing outside of it. Running the layout's own
-    /// code is what this does: call it only for a layout that is trusted.
-    pub fn build(
-        text: &str,
-        path: &str,
-        base: Option<&Path>,
-        design: (f32, f32),
-        font: &Font,
-        theme: &Theme,
-    ) -> Result<Self, String> {
+    /// Builds a layout. `path` is its file, if it is in one: other layouts are read from the folder of that, and
+    /// pictures from the folder of the project.
+    pub fn build(text: &str, path: Option<&Path>, design: (f32, f32)) -> Result<Self, String> {
+        let base = path.and_then(Path::parent);
+        let files = |name: &str| LayoutDocument::parse(&read_include(base, name)?).map(Arc::new);
+        let tree = LayoutDocument::parse(text)?.preview(&files)?;
+        let project = path.and_then(|path| path.ancestors().find(|folder| folder.join("project.hor").is_file()));
+        let assets = project.or(base).map(|folder| Rc::new(Pictures(folder.to_path_buf())) as Rc<dyn AssetResolver>);
+
         let mut ui = Ui::new();
-        ui.font = font.clone();
-        ui.theme = *theme;
-
-        let root: Option<PathBuf> = base.map(Path::to_path_buf);
-        let mut resolver = move |name: &str| -> Result<String, String> { read_include(root.as_deref(), name) };
-        let resolve: &mut IncludeResolver<'_> = &mut resolver;
-        let layout = UiLayout::load_with_resolver(&mut ui, text, path, Some(resolve))?;
-
-        let design = if design.0 >= 1.0 && design.1 >= 1.0 {
-            design
-        } else {
-            layout
-                .design
-                .map_or(USUAL_DESIGN, |(size, _)| (size.x, size.y))
-        };
+        let layout = LayoutView::build(&mut ui, tree, assets)?;
+        let design = if design.0 >= 1.0 && design.1 >= 1.0 { design } else { USUAL_DESIGN };
         ui.update(&InputState::default(), Rect::new(0.0, 0.0, design.0, design.1), 0.0);
 
-        let by_widget = layout.parts.iter().map(|(name, id)| (*id, name.clone())).collect();
         Ok(Self {
             ui: RefCell::new(ui),
             layout,
             size: design,
-            by_widget,
         })
     }
 
@@ -444,34 +429,23 @@ impl LivePreview {
         self.size
     }
 
-    /// Where a named component is on that screen.
-    pub fn rect_of(&self, name: &str) -> Option<Rect> {
-        let id = self.layout.get(name)?;
-        self.ui.borrow().bounds(id)
+    /// Where the component written at a line and a column (1-based) is on that screen.
+    pub fn rect_at(&self, place: (usize, usize)) -> Option<Rect> {
+        let (_, id) = self.layout.places().iter().find(|(at, _)| *at == place)?;
+        self.ui.borrow().bounds(*id)
     }
 
-    /// The named component under a point of the screen, or the one a part of it that is not named is inside of.
-    pub fn name_at(&self, point: Vec2) -> Option<String> {
+    /// Where the innermost component under a point of the screen is written.
+    pub fn place_under(&self, point: Vec2) -> Option<(usize, usize)> {
         let ui = self.ui.borrow();
-        let mut at = ui.hit_test(point);
-        let mut steps = 0;
-        while let Some(id) = at {
-            if let Some(name) = self.by_widget.get(&id) {
-                return Some(name.clone());
-            }
-            steps += 1;
-            if steps > 256 {
-                break;
-            }
-            at = ui.parent(id);
-        }
-        None
+        let under = |id| ui.is_visible(id) && ui.bounds(id).is_some_and(|rect| rect.contains(point));
+        let mut places = self.layout.places().iter().rev();
+        places.find(|(_, id)| under(*id)).map(|(place, _)| *place)
     }
 
     /// Paints the layout with its screen's top left at `origin` and every layout unit `zoom` pixels, cut off at `clip`.
-    pub fn paint(&self, canvas: &mut Canvas, theme: &Theme, clip: Rect, origin: Vec2, zoom: f32) {
+    pub fn paint(&self, canvas: &mut Canvas, clip: Rect, origin: Vec2, zoom: f32) {
         let mut ui = self.ui.borrow_mut();
-        ui.theme = *theme;
         let matrix = Affine2::from_scale_angle_translation(Vec2::splat(zoom), 0.0, origin);
         canvas.clipped(clip, |canvas| {
             canvas.transformed(matrix, |canvas| {
@@ -481,15 +455,53 @@ impl LivePreview {
     }
 }
 
+/// The pictures of a project, by their paths from its folder.
+struct Pictures(PathBuf);
+
+impl AssetResolver for Pictures {
+    fn read(&self, path: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.0.join(inside(path)?)).ok()
+    }
+}
+
+/// A path that doesn't lead out of the folder it is in.
+fn inside(name: &str) -> Option<&Path> {
+    let path = Path::new(name);
+    let safe = path.components().all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+    (safe && !path.is_absolute()).then_some(path)
+}
+
 /// An include read from inside of the folder of the layout: a relative path with no way out of it.
 fn read_include(base: Option<&Path>, name: &str) -> Result<String, String> {
     let Some(base) = base else {
         return Err(format!("'{name}' can't be included: the layout is not in a file"));
     };
-    let relative = Path::new(name);
-    let safe = relative.components().all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
-    if relative.is_absolute() || !safe {
+    let Some(relative) = inside(name) else {
         return Err(format!("'{name}' is outside of the layout's folder"));
-    }
+    };
     std::fs::read_to_string(base.join(relative)).map_err(|error| format!("'{name}' can't be read: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_preview_is_what_a_game_lays_out_with_the_samples() {
+        let text = "layout\n@preview { scene.Hero.coins: 7 }\nstack hud {\n    anchor: top_left,\n    padding: 10,\n    \
+                    label coins { text: $\"COINS {scene.Hero.coins}\" },\n    spacer gap { size: 40x20 },\n}\n";
+        let live = LivePreview::build(text, None, (800.0, 600.0)).unwrap();
+        let (coins, gap) = (live.rect_at((6, 5)).unwrap(), live.rect_at((7, 5)).unwrap());
+        assert_eq!((coins.x, coins.y, gap.width, gap.height), (10.0, 10.0, 40.0, 20.0));
+        assert!(gap.y >= coins.y + coins.height);
+        assert_eq!(live.place_under(Vec2::new(12.0, 12.0)), Some((6, 5)));
+        let error = LivePreview::build("let a = compositor.stack({});", None, (0.0, 0.0)).err().unwrap();
+        assert!(error.contains("layout"), "{error}");
+    }
+
+    #[test]
+    fn nothing_is_read_from_outside() {
+        assert!(inside("images/a.png").is_some());
+        assert!(inside("../a.png").is_none() && inside("/etc/passwd").is_none());
+    }
 }

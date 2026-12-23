@@ -48,8 +48,8 @@ use crate::bridge::{AppAction, CommandDescriptor};
 use crate::designer::arrange::{Align, Spread};
 use crate::designer::extras::ViewState;
 use crate::designer::{
-    DesignerAction, DesignerView, ServiceNode, ServiceRequest, Trust, WireError,
-    tree_from_hidl_nodes, write_into,
+    DesignerAction, DesignerView, ServiceRequest, Trust, WireError, tree_from_hidl_nodes,
+    write_into,
 };
 use crate::dock::DockWorkbenchHost;
 use crate::editor::TabId;
@@ -87,8 +87,6 @@ struct Pane {
     last_revision: u64,
     idle: f32,
     asked: bool,
-    /// The version of the server's tree last handed to the designer.
-    tree_seen: Option<Option<i32>>,
     /// Where the editor's caret was when the designer was last told.
     last_caret: Option<TextPosition>,
     /// The version of the document a save was last looked for at.
@@ -239,32 +237,6 @@ fn split(body: Rect) -> (Rect, Rect) {
             body.height,
         ),
     )
-}
-
-/// The named components of the server's tree, parents before what is inside of them.
-fn service_nodes(nodes: &[HidlLayoutNode]) -> Vec<ServiceNode> {
-    fn walk(node: &HidlLayoutNode, parent: Option<&str>, out: &mut Vec<ServiceNode>, depth: usize) {
-        if depth > 64 {
-            return;
-        }
-        let name = node.name.as_deref().filter(|name| !name.is_empty());
-        if let Some(name) = name {
-            out.push(ServiceNode {
-                name: name.to_owned(),
-                kind: node.kind.clone(),
-                parent: parent.map(str::to_owned),
-                line: Some(node.range.start.line as usize),
-            });
-        }
-        for child in &node.children {
-            walk(child, name.or(parent), out, depth + 1);
-        }
-    }
-    let mut out = Vec::new();
-    for node in nodes {
-        walk(node, None, &mut out, 0);
-    }
-    out
 }
 
 impl Parts<'_> {
@@ -622,44 +594,10 @@ impl super::HexApp {
                 }
             }
         }
-        self.designer_take_tree(&view);
         self.designer_pump_service(&view);
         if self.designer_state.focus_pending && view != View::None {
             self.designer_state.focus_pending = false;
             self.focus_editor_slot();
-        }
-    }
-
-    /// Hands the designer the server's tree of the layout, once per answer, if it is current.
-    fn designer_take_tree(&mut self, view: &View) {
-        let View::Designer { id, path } = view else {
-            return;
-        };
-        let seen = self
-            .designer_state
-            .panes
-            .get(id)
-            .and_then(|pane| pane.tree_seen);
-        let Some((version, nodes)) = self
-            .tools_state
-            .intelligence
-            .layout
-            .as_ref()
-            .filter(|snapshot| {
-                !snapshot.stale && Some(snapshot.version) != seen && same_path(&snapshot.path, path)
-            })
-            .map(|snapshot| (snapshot.version, service_nodes(&snapshot.nodes)))
-        else {
-            return;
-        };
-        if let Some(parts) = self.designer_parts()
-            && let Some(pane) = parts.state.panes.get_mut(id)
-        {
-            pane.tree_seen = Some(version);
-            let widget = pane.widget;
-            if let Some(designer) = parts.ui.get_mut::<DesignerView>(widget) {
-                designer.set_service_nodes(nodes);
-            }
         }
     }
 
@@ -1288,7 +1226,6 @@ impl super::HexApp {
                     last_revision: u64::MAX,
                     idle: 0.0,
                     asked: false,
-                    tree_seen: None,
                     last_caret: None,
                     save_probe: None,
                     roots_given: false,
@@ -1298,7 +1235,9 @@ impl super::HexApp {
             );
             if !is_layout {
                 self.set_status(
-                    format!("{name} has no #define layout or layout; header: the designer has nothing to show yet."),
+                    format!(
+                        "{name} doesn't start with `layout`: the designer has nothing to show yet."
+                    ),
                     false,
                 );
             }
