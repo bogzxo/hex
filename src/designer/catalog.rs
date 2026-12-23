@@ -47,6 +47,7 @@ pub fn choices(property: &str) -> Option<&'static [&'static str]> {
     Some(match property {
         "anchor" | "pivot" | "align" => ORIGINS,
         "fill" => &["none", "horizontal", "vertical", "both"],
+        "header_align" => &["left", "center", "right"],
         "direction" => &["vertical", "horizontal"],
         "intro" => &["none", "pop", "fade", "slide"],
         "hover" => &["none", "grow", "shrink", "lift", "nudge", "pulse", "glow"],
@@ -460,6 +461,21 @@ mod table_tests {
                 .map_or("", |(_, ty)| ty),
             vec![],
         )
+    }
+
+    #[test]
+    fn a_layout_takes_every_word_that_is_offered() {
+        let mut refused = Vec::new();
+        for &kind in layout_script::KINDS {
+            for property in kind_properties(kind).iter() {
+                for word in shape(kind, property).1 {
+                    if let Some(why) = refusal(kind, property, &format!("\"{word}\"")) {
+                        refused.push(why);
+                    }
+                }
+            }
+        }
+        assert!(refused.is_empty(), "{refused:#?}");
     }
 
     fn table() -> String {

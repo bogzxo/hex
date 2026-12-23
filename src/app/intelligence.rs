@@ -577,7 +577,9 @@ impl super::HexApp {
         self.intelligence_state.resolved.insert(item, true);
         let session = self.tools_state.intelligence.completion.as_ref();
         let language = session.map_or("", |session| language_of(&session.mark.path));
-        let text = completion_card(language, &said.detail, &said.documentation);
+        let row = session.and_then(|session| session.items.get(item));
+        let declaration = row.map_or(&*said.detail, |row| declaration_beyond(row, &said.detail));
+        let text = completion_card(language, declaration, &said.documentation);
         let edits = said.additional_edits.clone();
         self.with_mounted_editor(|ed| ed.document_completion(item, &text, edits));
         self.mount_active_editor();
@@ -1825,6 +1827,15 @@ fn language_of(path: &Path) -> &str {
     path.extension().and_then(|end| end.to_str()).unwrap_or("")
 }
 
+/// `detail` as far as it says more than the row of the item does already.
+fn declaration_beyond<'a>(row: &Completion, detail: &'a str) -> &'a str {
+    if [row.kind, &*row.text, &*row.origin].contains(&detail) {
+        ""
+    } else {
+        detail
+    }
+}
+
 /// The card of an item: its declaration in the colours of the code, and what is written about it.
 fn completion_card(language: &str, declaration: &str, documentation: &str) -> String {
     let declaration = declaration.trim();
@@ -1855,13 +1866,10 @@ fn feed_completions(
             detail: (!item.origin.is_empty()).then(|| item.origin.clone()),
             documentation: Some(completion_card(
                 language,
-                if item.detail == item.kind {
-                    ""
-                } else {
-                    &item.detail
-                },
+                declaration_beyond(item, &item.detail),
                 &item.documentation,
             ))
+            .filter(|card| !card.is_empty())
             .filter(|_| item.resolve_item.is_none() || !item.documentation.is_empty()),
             insert_text: item.insert_text.clone(),
             kind: (!item.kind.is_empty()).then(|| item.kind.to_owned()),
