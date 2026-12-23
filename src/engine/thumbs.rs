@@ -18,7 +18,7 @@ use horizon_graphics::{Canvas, Filter, Font, Image};
 use horizon_ui::Theme;
 
 use super::document::Document;
-use super::{icon, prefabs};
+use super::{icon, prefab_picture, prefabs};
 
 /// The longest side of a thumbnail.
 const SIDE: u32 = 64;
@@ -373,12 +373,56 @@ fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
 
+/// The pictures of 3D prefabs. They may wait for a model to be prepared, which must not hold up the others.
+fn work_3d(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
+    while let Ok(job) = jobs.recv() {
+        let mut files = vec![job.path.to_path_buf()];
+        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let root = prefabs::base_dir(job.root.as_deref(), &job.path);
+            let root = root.as_deref().or(job.path.parent()).ok_or("The prefab has no directory")?;
+            prefab_picture::draw(root, &job.path, &mut files)
+        }));
+        let thumb = match drawn {
+            Ok(Ok(Some(picture))) => Thumb::Ready(picture),
+            Ok(Ok(None)) => Thumb::Icon,
+            Ok(Err(why)) => missing(why),
+            Err(_) => missing("The prefab could not be drawn"),
+        };
+        let stamps = files.into_iter().map(|file| (mtime(&file), file)).map(|(time, file)| (file, time)).collect();
+        if done.send(Done { path: job.path, built: Some((thumb, stamps)) }).is_err() {
+            break;
+        }
+    }
+}
+
+fn is_3d_prefab(path: &Path) -> bool {
+    let named = path.file_name().and_then(|name| name.to_str()).is_some_and(|name| ends_with(name, ".prefab.hor"));
+    named && std::fs::read_to_string(path).is_ok_and(|text| prefab_picture::is_3d(&text))
+}
+
 fn work(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
+    let mut slow: Option<SyncSender<Job>> = None;
     while let Ok(job) = jobs.recv() {
         let unchanged = job
             .check
             .as_ref()
             .is_some_and(|stamps| stamps.iter().all(|(path, time)| mtime(path) == *time));
+        if !unchanged && is_3d_prefab(&job.path) {
+            let slow = slow.get_or_insert_with(|| {
+                // There is room for every job that can be on its way, so this thread never waits for the other.
+                let (send, jobs) = sync_channel(CAPACITY * 2);
+                let done = done.clone();
+                _ = std::thread::Builder::new().name("prefab pictures".into()).spawn(move || work_3d(&jobs, &done));
+                send
+            });
+            if let Err(error) = slow.send(job) {
+                let built = Some((missing("The prefab could not be drawn"), Arc::from([])));
+                if done.send(Done { path: error.0.path, built }).is_err() {
+                    break;
+                }
+            }
+            continue;
+        }
         let built = (!unchanged).then(|| {
             // A broken file must not take the worker with it.
             std::panic::catch_unwind(|| build(&job.path, job.root.as_deref()))

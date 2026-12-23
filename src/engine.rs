@@ -11,6 +11,7 @@ mod gizmos;
 mod gizmos3d;
 mod grass3d;
 mod model_picture;
+mod prefab_picture;
 mod models;
 mod inspector;
 pub(crate) mod morph;
