@@ -30,7 +30,7 @@ use self::symbol_list::{OutlineKeys, OutlineList, SymbolRow};
 use super::HexApp;
 use crate::dock::DockWorkbenchHost;
 use crate::editor::{Crumb, CrumbKind, CrumbTarget, OutlineCrumb, TabId};
-use crate::search::{SymbolKind, extract_document_symbols};
+use crate::search::{SymbolKind, first_document_symbols};
 
 /// How long the typing has to stop before the outline is worked out again.
 const SETTLE_SECS: f32 = 0.3;
@@ -43,6 +43,8 @@ const CRUMB_PAD_Y: f32 = 3.0;
 const HEADER_H: f32 = 102.0;
 /// What the list is cut to, so a generated file does not make a list of a hundred thousand rows.
 const MOST_ITEMS: usize = 3000;
+/// Longer files show their outline a moment after their text.
+const LONG_LINES: usize = 20_000;
 
 /// How the outline is ordered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -317,9 +319,10 @@ impl HexApp {
                 widget.document().version(),
                 widget.caret_position().line,
                 !tab.is_diff() && !tab.is_placeholder(),
+                widget.document().line_count() > LONG_LINES,
             )
         });
-        let Some((id, version, caret_line, eligible)) = probe else {
+        let Some((id, version, caret_line, eligible, long)) = probe else {
             self.outline_forget();
             self.outline_sync_crumbs(false);
             return;
@@ -332,7 +335,8 @@ impl HexApp {
             st.tab = Some(id);
             st.version = version;
             st.dirty = true;
-            st.settle = SETTLE_SECS;
+            // Opening a long file fills its frame already.
+            st.settle = if long { 0.0 } else { SETTLE_SECS };
         } else if st.version != version {
             st.version = version;
             st.dirty = true;
@@ -351,7 +355,8 @@ impl HexApp {
             if crumbs_wanted {
                 let symbols = self.read_active_editor(|tab, widget| {
                     let from = tab.path().unwrap_or_else(|| Path::new(tab.name()));
-                    extract_document_symbols(from, tab.name(), widget.document().lines())
+                    let lines = widget.document().lines();
+                    first_document_symbols(from, tab.name(), lines, MOST_ITEMS)
                 });
                 self.outline_set_items(symbols.unwrap_or_default());
             } else {
@@ -387,7 +392,6 @@ impl HexApp {
         let st = &mut self.outline_state;
         st.items = symbols
             .into_iter()
-            .take(MOST_ITEMS)
             .map(|s| OutlineItem {
                 depth: usize::from(!s.container.is_empty()),
                 name: s.name,

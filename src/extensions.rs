@@ -455,6 +455,15 @@ impl Extensions {
 
     /// Dispatches a lifecycle event (e.g. `on_open`, `on_change`, `on_save`) to all
     /// active enabled extensions.
+    /// Whether an extension that runs has a function for `event`. Without one the text of the
+    /// editor needs no copy.
+    pub fn listens_to(&self, event: &str) -> bool {
+        self.entries.iter().any(|e| {
+            let runtime = e.runtime.as_ref();
+            e.enabled && e.failed.is_none() && runtime.is_some_and(|rt| rt.listens_to(event))
+        })
+    }
+
     pub fn raise_event(&mut self, event: &str, args: &[Value]) {
         for index in 0..self.entries.len() {
             if !self.entries[index].enabled || self.entries[index].failed.is_some() {

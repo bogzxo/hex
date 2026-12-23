@@ -696,7 +696,7 @@ impl super::super::HexApp {
         }
         let outcome = self
             .tools
-            .on_document_opened(&path, lines, Some(lang.as_str()), true);
+            .on_document_opened(&path, || lines, Some(lang.as_str()), true);
         self.tools_record_outcomes(vec![outcome.clone()]);
         match outcome {
             DocumentLifecycleOutcome::Started { server_name, .. } => {
