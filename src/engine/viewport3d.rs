@@ -2249,7 +2249,7 @@ mod tests {
         let mut world = DocumentWorld3D::new(Path::new("."));
         world.read(document);
         assert!(world.problems.is_empty(), "{:?}", world.problems);
-        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 18);
+        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 19);
     }
 
     #[test]
