@@ -12,6 +12,11 @@ use horizon::desktop::{BoundsStore, WindowBounds};
 use horizon::prelude::{EngineConfig, GameEngine};
 use horizon::ui::platform::{NativeDialogs, PlatformDialogs};
 
+/// Scenes, scripts and the interface make many small allocations, which Windows' own allocator is slow at.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn run_external_hidl(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 {
     let Some(bin) = resolve_module_binary(ModuleId::Hidl, "hidl") else {
         eprintln!(

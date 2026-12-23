@@ -13,6 +13,7 @@ name = "hex-ide"
 path = "src/main.rs"
 
 [dependencies]
+mimalloc = { version = "0.1", default-features = false, optional = true }
 horizon = { path = "../horizon/rust", default-features = false, features = ["assets", "tools", "editor", "effects", "nanite"] }
 horizon-core = { path = "../horizon/rust/crates/horizon-core" }
 horizon-docking = { path = "../horizon/rust/crates/horizon-docking" }
@@ -47,6 +48,8 @@ pollster = "1"
 [features]
 # Counts what each frame allocates, for `cargo bench --bench speed`.
 allocation-counts = ["horizon/allocation-counts"]
+# Another allocator than the system's for hex-ide.
+mimalloc = ["dep:mimalloc"]
 
 [[bench]]
 name = "speed"
