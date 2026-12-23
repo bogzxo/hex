@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use horizon::assets3d::{AssetPath, CookService, CookState, CookTicket, MeshSource};
 use horizon::components3d::Material3D;
-use horizon::render3d::nanite::CookOptions;
+use horizon::render3d::nanite::{CollisionMesh, CookOptions};
 use horizon_graphics::Image;
 
 use super::document::{Document, field_value, unquote};
@@ -120,6 +120,13 @@ impl Models {
         Some((material, maps.iter().any(Option::is_some)))
     }
 
+    /// The mesh of a model that physics uses, once it is there.
+    pub fn mesh(&self, asset: &str) -> Option<Arc<CollisionMesh>> {
+        let library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
+        let CookState::Ready(cooked) = library.state(self.models.get(asset)?.ticket)? else { return None };
+        Some(cooked.collision.clone())
+    }
+
     /// Some file of the project is another one now. What came from it is cooked again.
     pub fn changed(&mut self) {
         let mut library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
@@ -148,7 +155,7 @@ impl Models {
             let percent = match state {
                 Some(CookState::Ready(cooked)) => {
                     let header = cooked.mesh.header();
-                    ready.push((file.clone(), cooked.collision.clone()));
+                    ready.push((file.clone(), cooked.collision.clone(), model_picture::color_of(&cooked.materials)));
                     news.push(News::Says(
                         file,
                         format!(
@@ -180,8 +187,8 @@ impl Models {
         if !ready.is_empty() {
             let (count, send) = (ready.len(), self.pictures.0.clone());
             let draw = move || {
-                for (file, mesh) in ready {
-                    let picture = model_picture::draw(&mesh.positions, &mesh.indices);
+                for (file, mesh, color) in ready {
+                    let picture = model_picture::draw_colored(&mesh.positions, &mesh.indices, |_| color);
                     // Nobody waits for it any more when the project was closed.
                     if send.send((file, picture)).is_err() {
                         return;
