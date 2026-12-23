@@ -1171,4 +1171,68 @@ mod inherited_tests {
         let _ = std::fs::remove_dir(root.join("prefabs"));
         let _ = std::fs::remove_dir(root);
     }
+
+    /// A game refuses a document for one wrong name or for quotes too many, so its own reader looks at every field the
+    /// inspector can write, with every word it offers.
+    #[test]
+    fn the_game_takes_whatever_the_inspector_writes() {
+        use super::super::{document::COMPONENTS, pipeline};
+        use horizon::assets2d::{Registry, SceneSpec};
+
+        let mut registry = Registry::standard();
+        registry.set_layers(["hero".to_owned()]);
+        let (mut written, mut wrong) = (0, vec![]);
+        let mut look = |document: &Document, what: &str| {
+            written += 1;
+            match SceneSpec::parse(&document.source) {
+                Err(error) => wrong.push(format!("{what}: {error}")),
+                Ok(scene) => {
+                    let mut report = scene.apply(&mut horizon::scene::World::new(), &registry);
+                    // Hex has the engine without its sound, and a map without a file is none.
+                    report.unknown_components.retain(|kind| kind != "AudioSource2D");
+                    report.failures.retain(|_| !what.starts_with("Tilemap2D"));
+                    if !report.is_clean() {
+                        wrong.push(format!("{what}: {report:?}"));
+                    }
+                }
+            }
+        };
+        let solid = schema3d::components();
+        let kinds = COMPONENTS.iter().map(|kind| (*kind, false)).chain(solid.iter().map(|kind| (&**kind, true)));
+        for (kind, solid) in kinds {
+            let head = if solid { "scene 3d" } else { "scene 2d" };
+            let mut document = Document::parse("A.scene.hor".into(), format!("{head}\nentity A {{\n}}\n")).unwrap();
+            document.add_component(0, kind).unwrap();
+            look(&document, kind);
+            let mut fields: Vec<_> = left_out(&document.entities[0].components[0], &document.source)
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value))
+                .collect();
+            let known = schema3d::fields(kind);
+            fields.extend(known.iter().flat_map(|known| known.iter()).map(|field| (field.name.clone(), field.value.clone())));
+            for (key, value) in fields {
+                let words: Vec<String> = match (choices(kind, &key), schema3d::choices(kind, &key)) {
+                    (Some(words), _) | (_, Some(words)) => words.iter().map(|word| (*word).to_owned()).collect(),
+                    _ if kind == pipeline::COMPONENT => {
+                        pipeline::choices(&key).into_iter().flatten().map(|(_, word)| word).collect()
+                    }
+                    _ => vec![],
+                };
+                for value in std::iter::once(value).chain(words) {
+                    let mut document = document.clone();
+                    document.write_field(0, Some(0), &key, value.clone()).unwrap();
+                    look(&document, &format!("{kind}.{key}: {value}"));
+                }
+            }
+        }
+        for head in ["scene 2d", "scene 3d"] {
+            let mut document = Document::parse("A.scene.hor".into(), format!("{head}\nentity A {{\n}}\n")).unwrap();
+            for (key, value) in [("tag", "hero"), ("layer", "hero"), ("enabled", "false"), ("locked", "true")] {
+                document.write_field(0, None, key, value.to_owned()).unwrap();
+                look(&document, &format!("{head} {key}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{} of {written}\n{}", wrong.len(), wrong.join("\n"));
+        assert!(written > 300, "{written}");
+    }
 }
