@@ -6,11 +6,11 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use hidl_syntax::files as script_files;
+
 /// Most project files looked at, and the most bytes read from one text file.
 const MOST_FILES: usize = 50_000;
 const MOST_TEXT: u64 = 8 * 1024 * 1024;
-/// Folders that are never part of a game.
-const SKIPPED: &[&str] = &["target", "node_modules", "dist", "build", "publish", "out"];
 /// Extensions of assets that hold names of other files.
 const TEXT_ASSETS: &[&str] = &[
     "gltf",
@@ -85,10 +85,7 @@ impl Inventory {
                 let name = name.to_string_lossy();
                 let kind = entry.file_type()?;
                 if kind.is_dir() {
-                    if !name.starts_with('.')
-                        && !SKIPPED.contains(&name.as_ref())
-                        && !skip.contains(&path)
-                    {
+                    if !script_files::is_left_out(&name) && !skip.contains(&path) {
                         todo.push(path);
                     }
                 } else if kind.is_file() && !name.starts_with('.') {
@@ -113,6 +110,16 @@ impl Inventory {
             }
         }
         files.sort_by(|a, b| a.path.cmp(&b.path));
+        // The game takes the same ones, wherever they are. What else ends like a script is of another project.
+        let paths = files.iter().map(|file: &File| file.path.as_str());
+        let scripts: BTreeSet<_> = script_files::scripts(paths).into_iter().map(str::to_owned).collect();
+        for file in &mut files {
+            if scripts.contains(&file.path) {
+                file.kind = Kind::Script;
+            } else if file.kind == Kind::Script {
+                file.kind = Kind::Asset;
+            }
+        }
         Ok(Self { files })
     }
 }

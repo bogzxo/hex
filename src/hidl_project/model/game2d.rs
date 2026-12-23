@@ -134,9 +134,10 @@ struct ChunkData {{
 // Off-thread worker entry: runs on the pool without stalling the 60 TPS simulation tick.
 thread func generate_chunk(spec: ChunkSpec): ChunkData {{
     var heights: Buffer<int> = Buffer<int>(spec.width);
+    let start = spec.chunk_x * spec.width + spec.seed;
+    let height = spec.height;
     par for x in 0..spec.width {{
-        let ridge = ((spec.chunk_x * spec.width + x + spec.seed) % spec.height);
-        heights[x] = ridge;
+        heights[x] = (start + x) % height;
     }}
     ChunkData {{ chunk_x: spec.chunk_x, heights: heights }}
 }}
