@@ -33,6 +33,8 @@ mod readiness;
 mod reveal;
 mod rooms;
 pub(crate) mod session;
+#[cfg(test)]
+mod session_tests;
 mod shell;
 #[cfg(test)]
 mod recovery_tests;
@@ -1359,6 +1361,16 @@ impl HexApp {
         self.mount_active_editor();
         self.tabs_dirty = true;
         self.layout_dirty = true;
+
+        // Hex starts ready to type in the file it shows, unless something else has asked already.
+        let free = self
+            .ui
+            .focused()
+            .is_none_or(|id| Some(id) == self.workbench_host);
+        let other = self.engine_active() || self.dusk_active() || self.agentic_is_active();
+        if free && !other && !self.editor.is_empty() {
+            self.focus_editor_slot();
+        }
     }
 
     fn open_folder(&mut self, folder: PathBuf) {
