@@ -320,6 +320,15 @@ impl PublishDialog {
         changed
     }
 
+    /// The middle of the button for the browser and of the one that plays there, if they are to be seen.
+    #[cfg(test)]
+    pub(crate) fn browser_buttons(&self) -> [Option<Vec2>; 2] {
+        [Hit::Target(Target::Web), Hit::Play].map(|wanted| {
+            let hits = self.hits.borrow();
+            hits.iter().find(|(_, hit)| *hit == wanted).map(|(rect, _)| rect.center())
+        })
+    }
+
     fn hit_at(&self, point: Vec2) -> Option<Hit> {
         self.hits
             .borrow()

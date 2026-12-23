@@ -1475,12 +1475,17 @@ fn validate_external(target: &str) -> Result<&str, &'static str> {
     Ok(url)
 }
 
+/// Opens a link with the program that the variable `BROWSER` names, or with the one of the system.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open_external_url(target: &str) -> Result<(), String> {
     use std::process::{Command, Stdio};
 
     let url = validate_external(target).map_err(str::to_owned)?;
-    let mut command = if cfg!(windows) {
+    let mut command = if let Some(program) = std::env::var_os("BROWSER").filter(|name| !name.is_empty()) {
+        let mut c = Command::new(program);
+        c.arg(url);
+        c
+    } else if cfg!(windows) {
         let mut c = Command::new("rundll32.exe");
         c.arg("url.dll,FileProtocolHandler").arg(url);
         c

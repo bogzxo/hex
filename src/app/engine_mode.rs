@@ -1087,6 +1087,13 @@ impl super::HexApp {
         self.set_status(hint, false);
     }
 
+    /// Where the dialog for publishing has its buttons for the browser.
+    #[cfg(test)]
+    pub(super) fn publish_buttons(&self) -> [Option<Vec2>; 2] {
+        let dialog = self.engine_state.publish.and_then(|window| self.ui.get::<PublishDialog>(window.body));
+        dialog.map_or([None; 2], PublishDialog::browser_buttons)
+    }
+
     /// Whether a game preview child process is still running.
     pub(super) fn engine_has_child(&self) -> bool {
         self.engine_state.child.is_some() || self.engine_state.play_waiting
