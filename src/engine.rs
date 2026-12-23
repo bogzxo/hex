@@ -71,6 +71,8 @@ enum Hit {
     Preset(&'static str),
     NewFile { prefab: bool, solid: bool },
     AddEntity,
+    /// Only says something at the pointer.
+    Note,
     Create(Option<String>),
     Entity(usize),
     Fold(usize),
@@ -1884,6 +1886,7 @@ impl EngineWorkspaceView {
                 self.popup = None;
             }
             Hit::AddEntity => self.popup = Some(Popup::Create),
+            Hit::Note => {}
             Hit::Create(kind) => {
                 if !kind.as_deref().is_some_and(|kind| self.create_blocks(kind)) {
                     self.create(self.selected(), kind.as_deref(), Vec2::ZERO, None);
