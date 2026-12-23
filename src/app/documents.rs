@@ -971,7 +971,13 @@ impl super::HexApp {
                 "edit.open_line_below",
                 "Edit: Insert Line Below",
                 "Edit",
-                "",
+                "Ctrl+Enter",
+            ),
+            command(
+                "edit.open_line_above",
+                "Edit: Insert Line Above",
+                "Edit",
+                "Ctrl+Shift+Enter",
             ),
             command(
                 "edit.toggle_comment",
@@ -1316,6 +1322,7 @@ impl super::HexApp {
                 "copy_line_up" => ed.copy_line_up(),
                 "copy_line_down" => ed.copy_line_down(),
                 "open_line_below" => ed.open_line_below(),
+                "open_line_above" => ed.open_line_above(),
                 "toggle_comment" => ed.toggle_comment(),
                 "toggle_block_comment" => ed.toggle_block_comment(),
                 "comment_selection" => ed.comment_selection(),

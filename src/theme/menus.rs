@@ -1135,6 +1135,20 @@ impl MainMenuController {
                 "edit.join_lines",
             ),
             (
+                "Edit/selection/selection:lines",
+                "Insert Line Below",
+                "Ctrl+Enter",
+                "add",
+                "edit.open_line_below",
+            ),
+            (
+                "Edit/selection/selection:lines",
+                "Insert Line Above",
+                "Ctrl+Shift+Enter",
+                "add",
+                "edit.open_line_above",
+            ),
+            (
                 "Edit/selection/selection:carets",
                 "Add Next Occurrence",
                 "Ctrl+D",

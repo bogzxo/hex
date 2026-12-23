@@ -1204,6 +1204,7 @@ fn goes_on_while_held(action: &AppAction) -> bool {
         "edit.join_lines",
         "edit.move_line_down",
         "edit.move_line_up",
+        "edit.open_line_above",
         "edit.open_line_below",
         "edit.outdent",
         "places.back",

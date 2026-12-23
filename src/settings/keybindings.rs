@@ -224,6 +224,8 @@ pub const VISUAL_STUDIO_LAYER: &[(&str, &str)] = &[
     ("documents.close", "Ctrl+F4"),
     ("documents.reopen_closed", ""),
     ("find_menu.go_to_file", "Ctrl+Shift+T"),
+    ("edit.open_line_above", "Ctrl+Enter"),
+    ("edit.open_line_below", "Ctrl+Shift+Enter"),
 ];
 
 /// Secondary shortcuts active when Visual Studio keys are enabled.
