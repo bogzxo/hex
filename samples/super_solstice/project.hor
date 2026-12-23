@@ -6,8 +6,6 @@ project {
     entry: SuperSolstice.Game.main,
     typing: checked,
     entry_scene: "scenes/World1_1.scene.hor",
-    tick_rate: 60,
-    workers: 4,
     layers: [sky, ground, blocks, actors, projectiles, pickups],
     tags: [player, enemy, block, question_block, coin, powerup, flagpole, hazard],
     actions: [move_x, jump, run, fire, render_toggle],
