@@ -5,6 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use glam::{Quat, Vec2, Vec3};
 use horizon::assets3d::CookService;
@@ -38,6 +39,8 @@ use super::{Button, Hit, Region, icon, icon_button, label, pill};
 const LAYER: GpuLayer = GpuLayer(1);
 /// How soon it looks again whether a mesh or texture is ready.
 const LOADING: f32 = 0.05;
+/// Seconds from one picture to the next while the wind moves something and nothing else happens.
+const SWAYING: f32 = 1.0 / 30.0;
 /// The first step after a rest: how long the rest was says nothing about the movement.
 const FIRST_STEP: f32 = 1.0 / 60.0;
 /// The line round the selection. It has to be seen on every ground, so it is the same in every theme.
@@ -307,6 +310,8 @@ pub(super) struct Viewport3D {
     sliders: bool,
     counts: bool,
     stats: Stats3D,
+    /// What the wind counts its seconds from.
+    since: Instant,
 }
 
 /// Logical pixels that the pointer may move while a button is held and still have clicked.
@@ -377,6 +382,7 @@ impl Viewport3D {
             sliders: false,
             counts: false,
             stats: Stats3D::default(),
+            since: Instant::now(),
         }
     }
 
@@ -452,6 +458,7 @@ impl Viewport3D {
             outline: Some(OUTLINE),
             ..ViewRequest3D::default()
         };
+        self.extractor.set_time(self.since.elapsed().as_secs_f64());
         let mut world = self.extractor.extract(&self.scene.world, 1.0, std::slice::from_ref(&view));
         if !self.extractor.is_loading() && self.look_at_all(area.size()) {
             self.extractor.cut();
@@ -473,9 +480,15 @@ impl Viewport3D {
         if grass3d::grow(&mut self.scene, self.extractor.grass(), changed, provide) {
             frame.wake_after = Some(0.0);
         }
-        if self.extractor.is_loading() {
-            frame.wake_after = Some(frame.wake_after.map_or(LOADING, |after| after.min(LOADING)));
+        if let Some(next) = self.next_picture() {
+            frame.wake_after = Some(frame.wake_after.map_or(next, |after| after.min(next)));
         }
+    }
+
+    /// In how many seconds another picture is due although nobody does anything.
+    fn next_picture(&self) -> Option<f32> {
+        let sways = self.extractor.sways().then_some(SWAYING);
+        sways.or(self.extractor.is_loading().then_some(LOADING))
     }
 
     /// Whether it still stands where it was put when the document was opened.
@@ -2233,6 +2246,32 @@ mod tests {
         assert!(!view.look_at_all(BOUNDS.size()));
         assert_eq!(view.eye.at, Vec3::splat(9.0));
         assert!(view.first.is_none());
+    }
+
+    #[test]
+    fn the_view_goes_on_as_long_as_something_sways() {
+        let root = std::env::temp_dir().join(format!("hex-wind-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("tree.obj"), "v 0 0 0\nv 1 0 0\nv 0 2 0\nv 1 2 0\nf 1 2 3\nf 2 4 3\n").unwrap();
+        for (wind, strength, goes_on) in [("tree", 0.5, true), ("tree", 0.0, false), ("none", 0.5, false)] {
+            let source = format!("scene 3d\nentity Sky {{\n  WorldEnvironment3D environment {{\n    wind_strength: {strength}\n  }}\n}}\nentity Tree {{\n  NaniteMesh3D mesh {{\n    asset: \"tree.obj\",\n    wind: {wind}\n  }}\n}}\n");
+            let document = Document::parse("Test.scene.hor".into(), source).unwrap();
+            let mut view = Viewport3D::new(&root, Path::new("Test.scene.hor"));
+            view.scene.read(&document);
+            assert!(view.scene.problems.is_empty(), "{:?}", view.scene.problems);
+            let look = ViewRequest3D { camera: Some(view.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            let until = Instant::now() + std::time::Duration::from_secs(20);
+            loop {
+                view.extractor.extract(&view.scene.world, 1.0, std::slice::from_ref(&look));
+                if !view.extractor.is_loading() {
+                    break;
+                }
+                assert!(Instant::now() < until, "the tree never comes");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(view.next_picture(), goes_on.then_some(SWAYING), "{wind} {strength}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
