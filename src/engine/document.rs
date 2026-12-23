@@ -398,6 +398,7 @@ impl<'a> Parser<'a> {
                 ) || members
                     .get(end + 1)
                     .is_some_and(|i| matches!(self.text(*i), ":" | "="))
+                    || self.begins_a_component(&members[end..])
                     || self.source[self.tokens[self.close(members[end - 1])].range.end
                         ..self.tokens[candidate].range.start]
                         .contains('\n')
@@ -414,6 +415,16 @@ impl<'a> Parser<'a> {
             at = end;
         }
         fields
+    }
+
+    /// Whether a component begins here, on the same line as the field before it: `Kind {` or `Kind name {`.
+    fn begins_a_component(&self, members: &[usize]) -> bool {
+        let word = |at: usize| self.text(at).starts_with(|c: char| c.is_alphabetic() || c == '_');
+        match members {
+            [kind, open, ..] if word(*kind) && self.text(*open).starts_with('{') => true,
+            [kind, name, open, ..] => word(*kind) && word(*name) && self.text(*open).starts_with('{'),
+            _ => false,
+        }
     }
 
     fn field_token(&self, fields: &[Field], key: &str) -> Option<usize> {
@@ -1734,6 +1745,17 @@ mod tests {
                 ("jump_velocity", "375", None),
             ]
         );
+    }
+
+    #[test]
+    fn a_component_on_the_line_of_a_field_is_not_part_of_its_value() {
+        let input = "scene 3d\nentity Lamp { at: (0, 3, 0) OmniLight3D light { range: 6 } }\nentity Cup { at: (1, 0, 0) Collider3D { } }\n";
+        let mut document = Document::parse("Test.scene.hor".into(), input.into()).unwrap();
+        assert_eq!(document.entities[0].place(&document.source).position, Vec3::new(0.0, 3.0, 0.0));
+        assert_eq!(document.entities[1].place(&document.source).position, Vec3::X);
+        // Moving it used to write over its light.
+        document.write_field(0, None, "at", "(0, 4, 0)".into()).unwrap();
+        assert_eq!(document.source, input.replace("(0, 3, 0)", "(0, 4, 0)"));
     }
 
     #[test]
