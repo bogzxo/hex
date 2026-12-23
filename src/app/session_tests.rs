@@ -7,7 +7,9 @@
 //! `horizon/rust`, with the same profile.
 
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -527,6 +529,115 @@ fn a_game_never_stands_still_for_a_debugger() {
                 app.tools.debug.is_stopped() && told(app, "The game answered")
             });
             keys(&mut window, "Shift+F5");
+        },
+    );
+}
+
+const TO_BE_ENDED: &str = "HEX_TEST_GAME_LEFT";
+
+fn runs(process: u32) -> bool {
+    let id = process.to_string();
+    #[cfg(windows)]
+    let (program, args) = ("tasklist", ["/NH", "/FI", &format!("PID eq {id}")]);
+    #[cfg(not(windows))]
+    let (program, args) = ("ps", ["-o", "pid=,stat=", "-p", &id]);
+    let said = horizon_tooling::process::hidden(program)
+        .args(args)
+        .output();
+    let said = String::from_utf8_lossy(&said.expect("the processes").stdout).into_owned();
+    // One that has ended and that nobody has asked about yet is a Z.
+    said.contains(&id) && !said.contains('Z')
+}
+
+fn gone(process: u32, within: Duration) -> bool {
+    let until = Instant::now() + within;
+    while runs(process) {
+        if Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+/// Not a test of its own: a Hex with a game, for the test below to end.
+#[test]
+fn a_hex_with_a_game_to_be_ended() {
+    let (Some(folder), Some(at)) = (std::env::var_os(SANDBOX), std::env::var_os(TO_BE_ENDED))
+    else {
+        return;
+    };
+    let project = Path::new(&folder).join("game");
+    let mut window = start(Path::new(&folder), &[&project.display().to_string()]);
+    let stops = at == "breakpoint";
+    if stops {
+        let script = project.join("scripts/MarioController.hor");
+        let text = fs::read_to_string(&script).expect("the script");
+        let tick = "this.grounded = me.body.on_floor()";
+        let line = text.lines().position(|line| line.contains(tick));
+        let debug = &mut app(&mut window).tools.debug;
+        debug.toggle_breakpoint(&script, line.expect("a line") as u32);
+    }
+    keys(&mut window, "F5");
+    if stops {
+        wait(&mut window, "the stop", |app| app.tools.debug.is_stopped());
+    } else {
+        wait_for_steps(&mut window);
+    }
+    println!(
+        "game {}",
+        app(&mut window).engine_child_id().expect("a game")
+    );
+    loop {
+        window.frame();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_game_ends_with_the_hex_that_started_it() {
+    alone(
+        "a_game_ends_with_the_hex_that_started_it",
+        &["hidl", "horizon-player"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+
+            // Hex fails, or a test does.
+            let mut window = start(folder, &[&project.display().to_string()]);
+            keys(&mut window, "F5");
+            wait_for_steps(&mut window);
+            let game = app(&mut window).engine_child_id().expect("a game");
+            assert!(runs(game));
+            drop(window);
+            assert!(!runs(game), "the game outlives the window");
+
+            // Hex is ended from outside and can do nothing about it any more.
+            for at in ["running", "breakpoint"] {
+                let mut hex =
+                    horizon_tooling::process::hidden(std::env::current_exe().expect("me"))
+                        .args([
+                            "--exact",
+                            "app::session_tests::a_hex_with_a_game_to_be_ended",
+                        ])
+                        .args(["--nocapture", "--test-threads=1"])
+                        .env(TO_BE_ENDED, at)
+                        .stdout(Stdio::piped())
+                        .spawn()
+                        .expect("a Hex to end");
+                let said = BufReader::new(hex.stdout.take().expect("what it says")).lines();
+                let game = said
+                    .map_while(Result::ok)
+                    .find_map(|line| line.split_once("game ")?.1.trim().parse().ok());
+                hex.kill().expect("ended");
+                hex.wait().expect("gone");
+                let game = game.expect("a game was started");
+                assert!(
+                    gone(game, Duration::from_secs(20)),
+                    "left behind while {at}"
+                );
+            }
         },
     );
 }

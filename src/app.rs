@@ -3607,6 +3607,13 @@ impl HexApp {
     }
 }
 
+impl Drop for HexApp {
+    /// A game must not outlive the window either when Hex or a test fails and nothing is closed.
+    fn drop(&mut self) {
+        self.engine_stop(false);
+    }
+}
+
 impl Scene for HexApp {
     fn desktop_event(&mut self, _c: &mut SceneContext<'_>, event: &horizon::desktop::DesktopEvent) {
         if let horizon::desktop::DesktopEvent::ClipboardText(Ok(text)) = event {
