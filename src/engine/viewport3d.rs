@@ -26,6 +26,7 @@ use super::document::{self, Document, Place3};
 use super::gizmos::Tool;
 use super::models::{Models, News};
 use super::gizmos3d::{self, Grip, Pull, Stand};
+use super::grass3d::{self, Brush};
 use super::play::LivePoses;
 use super::scene_tree::ROW;
 use super::selection::{self, Along};
@@ -161,6 +162,8 @@ enum Hold {
     Frame(Vec2),
     /// Moves a slider.
     Slide(usize),
+    /// Paints grass.
+    Brush,
 }
 
 /// A handle that is dragged, and what for.
@@ -229,9 +232,13 @@ pub(super) struct Viewport3D {
     /// The folder of the project, which its meshes come from.
     root: PathBuf,
     meshes: Meshes3D,
+    library: Arc<Mutex<CookService>>,
+    pub(super) brush: Brush,
+    /// Physics knows the colliders of the scene as they are, with the shapes of all models.
+    ground_known: bool,
     models: Models,
     path: PathBuf,
-    scene: DocumentWorld3D,
+    pub(super) scene: DocumentWorld3D,
     extractor: Extractor3D,
     pub eye: Eye,
     /// The last documents, so that going back to one shows it at once.
@@ -299,7 +306,7 @@ impl Viewport3D {
         let workers = std::thread::available_parallelism().map_or(4, |count| (count.get() / 2).clamp(2, 6));
         let library = Arc::new(Mutex::new(CookService::new(root, WorkScheduler::new(workers))));
         let models = Models::new(library.clone(), root);
-        let meshes = Meshes3D::shared(library);
+        let meshes = Meshes3D::shared(library.clone());
         Self {
             root: root.to_owned(),
             path: path.to_owned(),
@@ -307,6 +314,9 @@ impl Viewport3D {
             extractor: extractor(&meshes),
             meshes,
             models,
+            library,
+            brush: Brush::default(),
+            ground_known: false,
             eye: Eye::default(),
             kept: HashMap::new(),
             first: Some(Eye::default()),
@@ -384,7 +394,9 @@ impl Viewport3D {
         if self.followed != followed || read && followed.is_some() {
             self.followed = followed;
             self.scene.follow(game.map_or(&BTreeMap::new(), |game| &game.solid), held);
+            self.ground_known = false;
         }
+        self.ground_known &= !read;
         self.models.read(document);
         self.look_as_the_game();
         if self.marked.as_ref().is_none_or(|(old, revision)| *old != chosen || *revision != document.revision()) {
@@ -412,6 +424,17 @@ impl Viewport3D {
             world = self.extractor.extract(&self.scene.world, 1.0, &[view]);
         }
         frame.world3d = Some(world);
+        let provide = |world: &mut World| {
+            if let Ok(mut library) = self.library.lock() {
+                library.provide_collisions(world);
+            }
+        };
+        let changed = !self.ground_known;
+        // The shape of a model is there with its mesh.
+        self.ground_known = !self.extractor.is_loading();
+        if grass3d::grow(&mut self.scene, self.extractor.grass(), changed, provide) {
+            frame.wake_after = Some(0.0);
+        }
         if self.extractor.is_loading() {
             frame.wake_after = Some(frame.wake_after.map_or(LOADING, |after| after.min(LOADING)));
         }
@@ -713,7 +736,7 @@ impl EngineWorkspaceView {
                 Tool::Move => ("move", "W", "Move (W)"),
                 Tool::Rotate => ("sync", "E", "Rotate (E)"),
                 Tool::Scale => ("screen-full", "R", "Scale (R)"),
-                Tool::Rect => ("symbol-ruler", "T", "Push and pull the faces of a block (T)"),
+                Tool::Rect => ("symbol-ruler", "T", "Push and pull the faces of a block, or paint a field of grass (T)"),
                 Tool::Transform => ("target", "Y", "Move and rotate (Y)"),
             };
             let rect = Rect::new(x, area.y + 7.0, 26.0, 26.0);
@@ -768,6 +791,22 @@ impl EngineWorkspaceView {
                 let rect = Rect::new(point.x + 14.0, point.y + 12.0, width, 24.0);
                 ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.floating());
                 label(ctx.canvas, ctx.font, &dragged.says, rect.x + 8.0, rect.y + 4.0, ctx.theme.text);
+            }
+        }
+        if let Some(point) = self.hover
+            && self.chosen_grass().is_some()
+            && area.contains(point)
+            && !hits.iter().any(|region| region.area.contains(point))
+        {
+            let eye = &view.eye;
+            ctx.canvas.clipped(area, |canvas| {
+                grass3d::paint_ring(canvas, ctx.theme, eye, area, &view.scene, &view.brush, point);
+            });
+            if !view.brush.is_painting() {
+                let says = format!("{:.1} m, larger with ] and smaller with [. Ctrl takes grass away.", view.brush.radius);
+                let rect = Rect::new(area.x + 8.0, area.bottom() - 66.0, ctx.font.measure(&says, 13.0).x + 20.0, 26.0);
+                ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.floating());
+                label(ctx.canvas, ctx.font, &says, rect.x + 10.0, rect.y + 5.0, ctx.theme.text);
             }
         }
         if let Some((Hold::Frame(from), to)) = view.hold {
@@ -1208,6 +1247,10 @@ impl EngineWorkspaceView {
     fn release_3d(&mut self, keep: bool) {
         let Some(view) = self.view3d.get_mut() else { return };
         view.let_go();
+        if self.end_stroke(keep) {
+            return;
+        }
+        let Some(view) = self.view3d.get_mut() else { return };
         if let (Some(dragged), Some(document)) = (view.dragged.take(), &mut self.document) {
             if keep {
                 document.finish_edit(dragged.before);
@@ -1262,6 +1305,14 @@ impl EngineWorkspaceView {
                     && p.button == MouseButton::Left
                     && !self.space
                     && self.grab_3d(p.position, area, event.modifiers.alt);
+                let painting = bare
+                    && free
+                    && !grabbed
+                    && p.button == MouseButton::Left
+                    && !self.space
+                    && !event.modifiers.alt
+                    && !event.modifiers.shift
+                    && self.begin_stroke(p.position, area, event.modifiers.primary());
                 let hand = self.space || tool == super::Tool::Hand;
                 let Some(view) = self.view3d.get_mut() else { return false };
                 let hold = match p.button {
@@ -1272,6 +1323,7 @@ impl EngineWorkspaceView {
                     }
                     _ if !bare => return false,
                     _ if grabbed => Hold::Grip,
+                    _ if painting => Hold::Brush,
                     MouseButton::Right => Hold::Look,
                     MouseButton::Middle => Hold::Pan,
                     MouseButton::Left if event.modifiers.alt => Hold::Orbit(view.pivot(selected)),
@@ -1306,6 +1358,7 @@ impl EngineWorkspaceView {
                     Hold::Pan => view.eye.pan(by, area.height),
                     Hold::Slide(which) => view.slide(which, p.position.x, area),
                     Hold::Frame(_) => {}
+                    Hold::Brush => self.stroke(p.position, area),
                     Hold::Grip => self.pull_3d(p.position, area, event.modifiers.primary(), event.modifiers.shift),
                 }
                 ctx.request_smooth();
@@ -1349,7 +1402,7 @@ impl EngineWorkspaceView {
                     view.press(*key, *down);
                     ctx.request_smooth();
                     true
-                } else if *key == Key::Escape && *down && view.dragged.is_some() {
+                } else if *key == Key::Escape && *down && (view.dragged.is_some() || view.brush.is_painting()) {
                     self.release_3d(false);
                     ctx.release();
                     true
@@ -1374,6 +1427,8 @@ impl EngineWorkspaceView {
                 } else if *key == Key::F && *down && !open && !event.modifiers.primary() {
                     view.frame(selected.filter(|_| !event.modifiers.shift), area.size());
                     ctx.request_smooth();
+                    true
+                } else if !open && self.brush_key(&event.event) {
                     true
                 } else {
                     false
@@ -1715,6 +1770,57 @@ mod tests {
             assert_eq!(view.look_at_all(BOUNDS.size()), !moved);
             assert_eq!(view.eye.at.distance(Vec3::X * 50.0) < 10.0, !moved, "{}", view.eye.at);
         }
+    }
+
+    #[test]
+    fn grass_grows_in_the_view_and_a_stroke_is_one_step() {
+        let source = "scene 3d\nentity Ground {\n  at: (0, -0.5, 0)\n  PrototypeBlock3D block {\n    size: (20, 1, 20)\n  }\n}\nentity Meadow {\n  GrassField3D grass {\n    size: (16, 4, 16)\n  }\n}\n";
+        let mut view = view();
+        view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
+        view.viewport.tool = Tool::Rect;
+        view.select(Some(1));
+        // What the view does with each picture, without a window.
+        let show = |view: &mut EngineWorkspaceView| {
+            let document = view.document.as_ref().unwrap();
+            let held = view.view3d.get_mut().as_mut().unwrap();
+            held.scene.read(document);
+            let look = ViewRequest3D { camera: Some(held.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            let mut changed = true;
+            for _ in 0..50 {
+                let grass = held.extractor.extract(&held.scene.world, 1.0, std::slice::from_ref(&look)).grass.clone();
+                if !grass3d::grow(&mut held.scene, held.extractor.grass(), changed, |_| {}) {
+                    return grass;
+                }
+                changed = false;
+            }
+            panic!("it never ends");
+        };
+        let full = |grass: &[horizon::render3d::grass::GrassField]| {
+            assert_eq!(grass.len(), 1);
+            grass[0].samples.iter().filter(|sample| *sample >> 16 & 255 == 255).count()
+        };
+        let before = full(&show(&mut view));
+        assert_eq!(before, 33 * 33);
+
+        let area = view.layout(BOUNDS).view;
+        let held = view.view3d.get_mut().as_mut().unwrap();
+        held.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
+        let (from, to) = (area.center(), area.center() + Vec2::new(90.0, 0.0));
+        let ctrl = Modifiers { control: true, super_key: true, ..Modifiers::default() };
+        for event in [
+            InputEvent::mouse(MouseButton::Left, true, from),
+            InputEvent::Pointer(horizon_input::Pointer::mouse(Phase::Move, to, MouseButton::Left)),
+            InputEvent::mouse(MouseButton::Left, false, to),
+        ] {
+            let event = Event { time: 0.0, event, modifiers: ctrl, mouse: to };
+            Widget::event(&mut view, &mut context(), &event);
+        }
+        assert!(view.document.as_ref().unwrap().source.contains("painted: \""));
+        let after = full(&show(&mut view));
+        assert!(after < before - 20, "{after} of {before}");
+        view.document.as_mut().unwrap().undo();
+        assert_eq!(view.document.as_ref().unwrap().source, source);
+        assert_eq!(full(&show(&mut view)), before);
     }
 
     #[test]
