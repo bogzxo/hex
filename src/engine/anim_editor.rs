@@ -138,8 +138,8 @@ pub(super) struct AnimEditor {
 }
 
 impl AnimEditor {
-    /// Shows `path`, sliced as `hint` says when an entity gives a frame size.
-    fn open(&self, path: &Path, hint: Option<Vec2>) {
+    /// Shows `path`, sliced into square frames when it is a strip of them.
+    fn open(&self, path: &Path) {
         let mut state = self.state.borrow_mut();
         if state.path.as_deref() == Some(path) {
             return;
@@ -151,15 +151,9 @@ impl AnimEditor {
         let (width, height) = image
             .as_ref()
             .map_or((1, 1), |image| (image.width(), image.height()));
-        let cell = hint
-            .filter(|cell| cell.x >= 1.0 && cell.y >= 1.0)
-            .map(|cell| (cell.x as u32, cell.y as u32))
-            // A strip of square frames is the usual sheet.
-            .unwrap_or(if width >= height * 2 && width % height == 0 {
-                (height, height)
-            } else {
-                (width, height)
-            });
+        // A strip of square frames is the usual sheet.
+        let strip = width >= height * 2 && width % height == 0;
+        let cell = (if strip { height } else { width }, height);
         state.path = Some(path.to_owned());
         state.image = image;
         state.cell = cell;
@@ -282,7 +276,6 @@ impl AnimEditor {
         ctx: &mut Paint<'_>,
         body: Rect,
         path: Option<&Path>,
-        hint: Option<Vec2>,
         hits: &mut Vec<Region>,
     ) {
         let t = ctx.theme;
@@ -298,7 +291,7 @@ impl AnimEditor {
             );
             return;
         };
-        self.open(path, hint);
+        self.open(path);
         let state = self.state.borrow();
         let Some(image) = &state.image else {
             label(

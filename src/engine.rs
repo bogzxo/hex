@@ -1205,14 +1205,6 @@ impl EngineWorkspaceView {
         self.selected = id;
         self.also.0.clear();
         self.inspector.scroll = 0.0;
-        self.dock.animation_cell = id.and_then(|id| {
-            let document = self.document.as_ref()?;
-            let node = document.entities.get(id)?;
-            node.components.iter().find_map(|component| {
-                document::field_value(&component.fields, &document.source, &["cell", "frame_size"])
-                    .and_then(vector)
-            })
-        });
     }
 
     fn selected(&self) -> Option<usize> {

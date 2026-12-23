@@ -232,7 +232,6 @@ pub(super) struct AssetsDock {
     pub metrics: Option<horizon::bridge::Metrics>,
     pub worker_count: usize,
     pub worker_tasks: Vec<WorkerTaskSpan>,
-    pub animation_cell: Option<glam::Vec2>,
     pub anim: AnimEditor,
     /// The card under the pointer, and its frames if it has any to act out.
     hovered_card: Option<PathBuf>,
@@ -663,7 +662,6 @@ impl AssetsDock {
                     ctx,
                     body,
                     selected.map(PathBuf::as_path),
-                    self.animation_cell,
                     hits,
                 );
             }
