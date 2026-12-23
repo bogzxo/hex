@@ -221,6 +221,18 @@ struct Landing {
     turn: Quat,
 }
 
+/// What to say about a model that was hardly made in metres.
+fn oddly_sized(name: &str, size: Vec3) -> Option<String> {
+    let most = size.max_element();
+    if most > 50.0 {
+        Some(format!("{name} is {most:.0} m large. If it was made in centimetres, give it a Scale of 0.01"))
+    } else if most > 0.0 && most < 0.05 {
+        Some(format!("{name} is only {:.1} cm large. Give it a larger Scale if it should be bigger", most * 100.0))
+    } else {
+        None
+    }
+}
+
 /// How something stands on a surface: upright, or with its up along the normal.
 fn standing(normal: Vec3, aligned: bool) -> Quat {
     if aligned && normal.is_normalized() { Quat::from_rotation_arc(Vec3::Y, normal) } else { Quat::IDENTITY }
@@ -275,6 +287,8 @@ pub(super) struct Viewport3D {
     dropped: Option<Dropped>,
     carried: Option<Carried>,
     landing: Option<Landing>,
+    /// What there is to say about the size of the model that landed last.
+    odd: Option<String>,
     /// V is held, and what is dragged goes with one of its corners.
     by_corner: bool,
     /// Metres.
@@ -351,6 +365,7 @@ impl Viewport3D {
             dropped: None,
             carried: None,
             landing: None,
+            odd: None,
             by_corner: false,
             grid: Some(0.25),
             own_axes: false,
@@ -539,8 +554,9 @@ impl Viewport3D {
             return None;
         }
         let id = self.scene.id_of(landing.index)?;
-        let (low, _) = bounds_of(&self.scene.world, &self.extractor, id)?;
+        let (low, high) = bounds_of(&self.scene.world, &self.extractor, id)?;
         let landing = self.landing.take()?;
+        self.odd = oddly_sized(&landing.name, high - low);
         // It still stands upright, so this is how far it reaches down along its own up.
         let lift = landing.at.y - low.y;
         let turned = !landing.turn.abs_diff_eq(Quat::IDENTITY, 1e-4);
@@ -1052,6 +1068,7 @@ impl EngineWorkspaceView {
         let Some(view) = self.view3d.get_mut() else { return };
         let mut problems = std::mem::take(&mut view.scene.problems);
         let mut news = Vec::new();
+        view.models.show(self.dock.bare.get_mut(), &mut news);
         if view.models.poll(&mut news) {
             ctx.redraw_after(LOADING);
         }
@@ -1122,6 +1139,7 @@ impl EngineWorkspaceView {
             self.result(result);
             ctx.redraw();
         }
+        problems.extend(self.view3d.get_mut().as_mut().and_then(|view| view.odd.take()));
         if self.view3d.get_mut().as_ref().is_some_and(|view| view.landing.is_some()) {
             ctx.redraw_after(LOADING);
         }
@@ -1929,6 +1947,53 @@ mod tests {
         };
         assert!(low.distance(Vec3::X) < 0.05 && high.distance(Vec3::new(2.0, 2.0, 0.0)) < 0.05, "{low} {high}");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_card_shows_a_model_that_no_scene_has() {
+        let root = std::env::temp_dir().join(format!("hex-cards-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        let bytes: Vec<u8> = [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0].iter().flat_map(|x| x.to_le_bytes()).collect();
+        std::fs::write(root.join("models/leaf.bin"), bytes).unwrap();
+        let text = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"buffers":[{"byteLength":36,"uri":"leaf.bin"}],
+            "bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,2,0]}]}"#;
+        let files = [root.join("models/broken.gltf"), root.join("models/leaf.gltf")];
+        std::fs::write(&files[0], "nothing").unwrap();
+        std::fs::write(&files[1], text).unwrap();
+        // One that takes long is left until a scene has it.
+        let large = root.join("models/large.glb");
+        std::fs::File::create(&large).unwrap().set_len(40 << 20).unwrap();
+        let files = [files.as_slice(), &[large.clone()]].concat();
+
+        let mut seen = Viewport3D::new(&root, Path::new("Test.scene.hor"));
+        let mut news = Vec::new();
+        let started = std::time::Instant::now();
+        loop {
+            seen.models.show(&files, &mut news);
+            if !seen.models.poll(&mut news) {
+                break;
+            }
+            assert!(started.elapsed().as_secs() < 20, "{news:?}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let says = |wanted: &Path, text: &str| {
+            news.iter().any(|news| matches!(news, News::Says(file, said) if file == wanted && said == text))
+        };
+        assert!(says(&files[0], "Can't be shown") && says(&files[1], "1 triangle") && says(&large, "40 MB"), "{news:?}");
+        assert!(news.iter().any(|news| matches!(news, News::Picture(file, _) if *file == files[1])), "{news:?}");
+        // Nothing in the scene is wrong, so there is nothing to complain about.
+        assert!(!news.iter().any(|news| matches!(news, News::Problem(_))), "{news:?}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_model_in_centimetres_is_noticed() {
+        assert!(oddly_sized("Fox", Vec3::new(25.0, 79.0, 155.0)).unwrap().contains("Fox is 155 m large"));
+        assert!(oddly_sized("Bolt", Vec3::splat(0.018)).unwrap().contains("1.8 cm"));
+        assert_eq!(oddly_sized("Figure", Vec3::new(0.6, 1.8, 0.4)), None);
+        assert_eq!(oddly_sized("Nothing", Vec3::ZERO), None);
     }
 
     #[test]

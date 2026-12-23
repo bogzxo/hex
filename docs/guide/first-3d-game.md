@@ -79,7 +79,9 @@ There is one sun and one environment for a scene, and as many lamps as you like.
 
 ## Put in a model
 
-Copy a `.glb` file into the folder `models` of the project. It appears under **Assets** after a moment, with a small picture. Drag it into the view, and it stands on whatever is under the pointer.
+Copy a `.glb` file into the folder `models` of the project. It appears under **Assets** after a moment, with a small picture. A file of more than 32 MB gets its picture once it is in a scene. Drag it into the view, and it stands on whatever is under the pointer.
+
+One unit is one metre. A model made in centimetres comes out a hundred times too large. The **Console** tab says so, and a **Scale** of 0.01 puts it right.
 
 The model brings its own materials. Add a `Material3D` to change them: it begins with the values of the model.
 

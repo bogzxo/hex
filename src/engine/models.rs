@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::SystemTime;
 
 use horizon::assets3d::{AssetPath, CookService, CookState, CookTicket, MeshSource};
 use horizon::components3d::Material3D;
@@ -15,6 +16,8 @@ use super::document::{Document, field_value, unquote};
 use super::model_picture;
 
 const MESH: &str = "NaniteMesh3D";
+/// Above that a file is only prepared for a scene that has the model, and not for its card alone.
+const LARGEST: u64 = 32 << 20;
 
 struct Model {
     ticket: CookTicket,
@@ -26,6 +29,10 @@ pub(super) struct Models {
     library: Arc<Mutex<CookService>>,
     root: PathBuf,
     models: HashMap<String, Model>,
+    /// One that no scene here has. It is prepared only for its card.
+    shown: Option<(PathBuf, Model)>,
+    /// The files whose cards had their turn, and when each was written.
+    had: HashMap<PathBuf, Option<SystemTime>>,
     /// The text they were found in.
     revision: Option<u64>,
     /// Pictures of models for their cards, drawn on a thread of their own.
@@ -47,6 +54,17 @@ pub(super) enum News {
     Problem(String),
 }
 
+fn written(file: &Path) -> Option<SystemTime> {
+    std::fs::metadata(file).ok()?.modified().ok()
+}
+
+/// How much there is to read for a model. A `.gltf` has its triangles in a file beside it.
+fn size_of(file: &Path) -> u64 {
+    let size = |file: &Path| std::fs::metadata(file).map_or(0, |about| about.len());
+    let beside = file.extension().is_some_and(|end| end.eq_ignore_ascii_case("gltf"));
+    size(file) + if beside { size(&file.with_extension("bin")) } else { 0 }
+}
+
 /// A count as one reads it: 1.24 M.
 fn short(count: u64) -> String {
     match count as f64 {
@@ -58,7 +76,40 @@ fn short(count: u64) -> String {
 
 impl Models {
     pub fn new(library: Arc<Mutex<CookService>>, root: &Path) -> Self {
-        Self { library, root: root.to_owned(), models: HashMap::new(), revision: None, pictures: channel(), drawing: 0 }
+        Self {
+            library,
+            root: root.to_owned(),
+            models: HashMap::new(),
+            shown: None,
+            had: HashMap::new(),
+            revision: None,
+            pictures: channel(),
+            drawing: 0,
+        }
+    }
+
+    /// Prepares the next of these files for its card, once nothing else is under way. The scene comes first.
+    pub fn show(&mut self, files: &[PathBuf], news: &mut Vec<News>) {
+        if self.shown.is_some() || self.models.values().any(|model| model.waits.is_some()) {
+            return;
+        }
+        for file in files {
+            if self.had.contains_key(file) {
+                continue;
+            }
+            self.had.insert(file.clone(), written(file));
+            let Ok(path) = file.strip_prefix(&self.root) else { continue };
+            let size = size_of(file);
+            if size > LARGEST {
+                news.push(News::Says(file.clone(), format!("{} MB", size >> 20)));
+                continue;
+            }
+            let path = path.to_string_lossy().replace('\\', "/");
+            let mut library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
+            let ticket = library.request(MeshSource::File(AssetPath::new(&path)), CookOptions::default());
+            self.shown = Some((file.clone(), Model { ticket, waits: Some(u32::MAX) }));
+            return;
+        }
     }
 
     /// Finds the models a document names. Costs nothing while the text is the same.
@@ -131,9 +182,11 @@ impl Models {
     pub fn changed(&mut self) {
         let mut library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
         library.changed(&AssetPath::default());
-        for model in self.models.values_mut() {
+        let shown = self.shown.iter_mut().map(|(_, model)| model);
+        for model in self.models.values_mut().chain(shown) {
             model.waits = Some(u32::MAX);
         }
+        self.had.retain(|file, then| written(file) == *then);
     }
 
     /// Takes what is new. Whether something is still on its way.
@@ -142,35 +195,37 @@ impl Models {
             self.drawing -= 1;
             news.extend(picture.map(|picture| News::Picture(file, picture)));
         }
-        if self.models.values().all(|model| model.waits.is_none()) {
+        if self.shown.is_none() && self.models.values().all(|model| model.waits.is_none()) {
             return self.drawing > 0;
         }
         let mut ready = Vec::new();
-        let library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut waits = false;
-        for (path, model) in &mut self.models {
+        let mut library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
+        // After the one for a card comes the next.
+        let mut waits = self.shown.is_some();
+        let of_scene = self.models.iter_mut().map(|(path, model)| {
+            (self.root.join(AssetPath::new(path).file()), Some(path), model)
+        });
+        let of_card = self.shown.iter_mut().map(|(file, model)| (file.clone(), None, model));
+        for (file, path, model) in of_scene.chain(of_card) {
             let Some(said) = model.waits else { continue };
-            let file = self.root.join(AssetPath::new(path).file());
             let state = library.update(model.ticket).or_else(|| library.state(model.ticket));
             let percent = match state {
                 Some(CookState::Ready(cooked)) => {
                     let header = cooked.mesh.header();
                     ready.push((file.clone(), cooked.collision.clone(), model_picture::color_of(&cooked.materials)));
-                    news.push(News::Says(
-                        file,
-                        format!(
-                            "{} tris, {} clusters, {:.1} MB",
-                            short(header.source_triangles),
-                            short(header.cluster_count.into()),
-                            header.file_bytes as f64 / 1e6
-                        ),
-                    ));
+                    // A card has room for no more than that.
+                    let count = header.source_triangles;
+                    let text = format!("{} triangle{}", short(count), if count == 1 { "" } else { "s" });
+                    self.had.insert(file.clone(), written(&file));
+                    news.push(News::Says(file, text));
                     model.waits = None;
                     continue;
                 }
                 Some(CookState::Failed(why)) => {
+                    self.had.insert(file.clone(), written(&file));
                     news.push(News::Says(file, "Can't be shown".into()));
-                    news.push(News::Problem(format!("{path} can't be shown: {why}")));
+                    // Why a file that nothing uses is broken can wait until something does.
+                    news.extend(path.map(|path| News::Problem(format!("{path} can't be shown: {why}"))));
                     model.waits = None;
                     continue;
                 }
@@ -182,6 +237,9 @@ impl Models {
                 model.waits = Some(percent);
                 news.push(News::Says(file, format!("Preparing {percent} %")));
             }
+        }
+        if let Some((_, model)) = self.shown.take_if(|(_, model)| model.waits.is_none()) {
+            library.release(model.ticket);
         }
         drop(library);
         if !ready.is_empty() {

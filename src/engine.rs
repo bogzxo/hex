@@ -1970,6 +1970,17 @@ impl EngineWorkspaceView {
         let Some(id) = self.selected() else { return };
         // A model doesn't turn white by it: its own material is what one goes on from.
         let own = (kind == "Material3D").then(|| self.material_of(id)).flatten();
+        self.write_component(id, kind, own);
+        // It comes after all the others, which is often below what there is room for.
+        if let Some(doc) = &self.document
+            && let Some(node) = doc.entities.get(id)
+            && let Some(added) = node.components.iter().position(|component| component.kind == kind)
+        {
+            self.inspector.show_component(doc, id, added, self.project.as_deref());
+        }
+    }
+
+    fn write_component(&mut self, id: usize, kind: &str, own: Option<(Vec<(String, String)>, bool)>) {
         let Some(doc) = &mut self.document else {
             return;
         };
@@ -2621,18 +2632,25 @@ impl EngineWorkspaceView {
                 }
             })
             .collect();
-        let path = root.join(format!("{}.prefab.hor", name.trim()));
+        let path = Document::folder(root, true).join(format!("{}.prefab.hor", name.trim()));
         let source = doc.prefab_source(id);
         Document::parse(path.clone(), source.clone())?;
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
-            .map_err(|e| e.to_string())?;
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::AlreadyExists => {
+                    format!("There is a prefab {} already. Give the entity another name first", name.trim())
+                }
+                _ => error.to_string(),
+            })?;
         if let Err(error) = file.write_all(source.as_bytes()) {
             let _ = std::fs::remove_file(path);
             return Err(error.to_string());
         }
+        let shown = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        self.push_console(format!("Saved as {shown}"), false);
         self.refresh_files();
         Ok(())
     }
@@ -3685,6 +3703,37 @@ mod script_saved_tests {
         let [flat, solid] = [false, true]
             .map(|solid| shown.area(|hit| *hit == Hit::NewFile { prefab: false, solid }));
         assert!(flat.intersection(solid).is_none(), "{flat:?} {solid:?}");
+    }
+
+    #[test]
+    fn a_new_component_is_scrolled_to() {
+        let parts = ["OmniLight3D light", "SpotLight3D spot", "Camera3D camera", "PrototypeBlock3D block"];
+        let parts: String = parts.iter().map(|part| format!("    {part} {{\n    }},\n")).collect();
+        let mut shown = Shown::new(&format!("scene 3d\nentity Thing {{\n    at: (0, 0, 0),\n{parts}}}\n"));
+        let is_there = |shown: &Shown| {
+            let hits = shown.view().hits.borrow();
+            hits.iter().any(|region| region.hit == Hit::RemoveComponent(4) && region.area.height > 20.0)
+        };
+        shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap().add_component("RigidBody3D");
+        shown.frame();
+        assert!(is_there(&shown), "{}", shown.view().inspector.scroll);
+        let view = shown.view();
+        assert!(view.inspector.scroll > 0.0 && view.inspector.scroll <= view.inspector.overflow.get());
+    }
+
+    #[test]
+    fn a_prefab_is_saved_where_the_project_keeps_them() {
+        let root = std::env::temp_dir().join(format!("hex-save-prefab-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("prefabs")).unwrap();
+        let mut view = EngineWorkspaceView::new();
+        view.root = Some(root.clone());
+        let source = "scene 3d\nentity Crate {\n    at: (1, 0, 0),\n}\n";
+        view.document = Some(Document::parse(root.join("Test.scene.hor"), source.into()).unwrap());
+        view.save_as_prefab(0).unwrap();
+        assert!(root.join("prefabs/Crate.prefab.hor").is_file());
+        let why = view.save_as_prefab(0).unwrap_err();
+        assert!(why.contains("a prefab Crate already"), "{why}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

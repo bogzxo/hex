@@ -743,6 +743,12 @@ impl Document {
         Self::parse(path.to_owned(), source)
     }
 
+    /// Where a project keeps its scenes or prefabs, if it has a place for them.
+    pub fn folder(root: &Path, prefab: bool) -> PathBuf {
+        let folder = root.join(if prefab { "prefabs" } else { "scenes" });
+        if folder.is_dir() { folder } else { root.to_path_buf() }
+    }
+
     pub fn new_file(root: &Path, prefab: bool, solid: bool) -> Result<Self, String> {
         let (stem, suffix, source) = match (prefab, solid) {
             (true, false) => ("New Prefab", "prefab.hor", "prefab 2d\nentity Root {\n    at: (0, 0),\n}\n"),
@@ -750,9 +756,7 @@ impl Document {
             (false, false) => ("New Scene", "scene.hor", "scene 2d\n"),
             (false, true) => ("New Scene", "scene.hor", NEW_3D),
         };
-        // Where a project keeps its scenes and prefabs, if it has a place for them.
-        let folder = root.join(if prefab { "prefabs" } else { "scenes" });
-        let folder = if folder.is_dir() { folder } else { root.to_path_buf() };
+        let folder = Self::folder(root, prefab);
         for index in 1..=1000 {
             let name = if index == 1 {
                 format!("{stem}.{suffix}")
