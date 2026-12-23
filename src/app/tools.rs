@@ -25,7 +25,7 @@ use crate::tools::{
 mod extras;
 mod overlays;
 mod run;
-mod sessions;
+pub(in crate::app) mod sessions;
 mod setup;
 mod setup_f5;
 

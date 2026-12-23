@@ -354,7 +354,7 @@ impl super::HexApp {
     }
 
     /// Makes the Terminal bottom tab visible and focused (no shell started here).
-    fn terminal_reveal(&mut self) {
+    pub(super) fn terminal_reveal(&mut self) {
         self.bottom_tab = BottomTab::Terminal;
         self.bottom_visible = true;
         self.dock.set_tool_panel_visible(BOTTOM_ID, true);

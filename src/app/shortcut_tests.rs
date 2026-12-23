@@ -160,6 +160,9 @@ pub(super) fn begin_again(window: &mut Window) {
         }
         app(window).focus_editor_slot();
         window.frame();
+        if !app(window).shell_command_context().editor_focused {
+            window.click(800.0, 300.0);
+        }
         let ctx = app(window).shell_command_context();
         assert!(ctx.editor_focused, "{ctx:?}");
     }

@@ -446,8 +446,9 @@ impl HexApp {
     pub(super) fn shell_command_context(&mut self) -> CommandContext {
         let focus = self.shell_probe_focus();
         let find_bar_focused = focus.find;
-        let modal_open =
-            focus.capturing_key || self.ui.focused().is_some_and(|id| self.ui.is_modal(id));
+        // The keyboard is mostly in a box of the dialog, not in the dialog itself.
+        let mut around = std::iter::successors(self.ui.focused(), |id| self.ui.parent(*id));
+        let modal_open = focus.capturing_key || around.any(|id| self.ui.is_modal(id));
         CommandContext {
             modal_open,
             palette_open: self.nav_picker_open()

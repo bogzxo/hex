@@ -35,6 +35,8 @@ mod rooms;
 pub(crate) mod session;
 mod shell;
 #[cfg(test)]
+mod safety_tests;
+#[cfg(test)]
 mod shortcut_tests;
 pub mod single_instance;
 mod subwindows;
