@@ -19,7 +19,7 @@ use horizon_tooling::{DiagnosticSeverity, PositionEncodingKind};
 use super::HexApp;
 use super::engine_mode::{position, replacement};
 use crate::bridge::{AppAction, CommandDescriptor};
-use crate::editor::TabId;
+use crate::editor::{SaveOutcome, TabId};
 
 /// Lines kept in sight above a definition, and lines a definition's room asks for.
 const BEFORE: usize = 2;
@@ -698,7 +698,8 @@ impl HexApp {
         let Some(index) = self.editor.index_of_path(&path) else {
             return true;
         };
-        match self.editor.save_tab(index) {
+        match self.editor.save_tab_aside(index, true) {
+            Ok(SaveOutcome::Writing(path)) => self.set_status(super::saving_words(&path), false),
             Ok(_) => self.set_status(format!("Saved {}", path.display()), false),
             Err(error) => self.set_status(error.to_string(), true),
         }

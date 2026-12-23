@@ -306,7 +306,7 @@ impl HexApp {
     fn dawn_scratch_save_active(&mut self) {
         let saved = self.with_editor(|ed| {
             let index = ed.active_index()?;
-            ed.save_tab(index).ok()
+            ed.save_tab_aside(index, true).ok()
         });
         let _ = saved;
         self.mount_active_editor();
@@ -367,7 +367,7 @@ impl HexApp {
         }
         let results = self.with_editor(|ed| {
             due.iter()
-                .map(|&i| ed.save_tab(i).is_ok())
+                .map(|&i| ed.save_tab_aside(i, true).is_ok())
                 .collect::<Vec<bool>>()
         });
         let _ = results;

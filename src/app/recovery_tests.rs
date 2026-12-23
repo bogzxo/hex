@@ -627,6 +627,52 @@ fn a_disk_that_is_full_at_the_start_is_asked_again() {
     until_copied(&mut window, &folder, 1);
 }
 
+/// A build that fills the disk makes every save wait. The window goes on, what is typed has its copy, and the file
+/// gets the text of the moment it was saved in.
+#[test]
+fn a_busy_disk_holds_up_neither_the_window_nor_the_copies() {
+    let folder = Folder::new("busy-disk");
+    let file = folder.file();
+    let mut window = hex(&folder.0);
+    app(&mut window).open_file_at(file.clone(), None, None);
+    window.frame();
+    window.frame();
+    window.click(800.0, 300.0);
+    app(&mut window).with_mounted_editor(|code| code.document_mut().select_all());
+    window.types("a");
+    let hold = app(&mut window).editor.hold_saves();
+    let held = hold.lock().expect("the disk");
+    let started = Instant::now();
+    app(&mut window).save_active(false);
+    assert!(started.elapsed() < Duration::from_secs(2), "the window waited");
+    window.frame();
+    assert!(said(&mut window).contains("the disk is busy"), "{}", said(&mut window));
+    window.types("b");
+    until_copied(&mut window, &folder, 1);
+    assert_eq!(fs::read_to_string(&file).expect("the file"), TEXT);
+
+    drop(held);
+    let started = Instant::now();
+    while app(&mut window).editor.is_writing() {
+        assert!(started.elapsed() < Duration::from_secs(20), "never saved");
+        window.frame();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    window.frame();
+    assert_eq!(fs::read_to_string(&file).expect("the file"), "a");
+    assert!(said(&mut window).contains("Saved"));
+    assert_eq!(tabs(&mut window), [("main.rs".to_owned(), "ab".to_owned(), true)]);
+    app(&mut window).mount_active_editor();
+    // Newer than the file, or the next Hex would take the file for one that somebody else changed.
+    let written = |path: &Path| fs::metadata(path).and_then(|data| data.modified()).ok();
+    let started = Instant::now();
+    while !copies(&folder.backups()).first().is_some_and(|copy| written(copy) >= written(&file)) {
+        assert!(started.elapsed() < Duration::from_secs(20), "the copy is older than the file");
+        window.frame();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A letter typed after a file was written over is added to it, also when something was selected.
 #[test]
 fn a_file_read_again_from_the_disk_is_not_left_selected() {
