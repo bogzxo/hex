@@ -581,8 +581,10 @@ func highest(): int => middle();
             keys(&mut window, "Down");
             window.frame();
             keys(&mut window, "Enter");
-            window.frame();
-            assert_eq!(caret(&mut window), TextPosition::new(3, 17));
+            wait(&mut window, "the second call of lowest", |app| {
+                let at = app.with_editor(|ed| ed.active_tab().map(|tab| tab.caret()));
+                at == Some(TextPosition::new(3, 17))
+            });
             assert!(room(app(&mut window)).is_empty(), "the list is closed");
             end(window);
         },
