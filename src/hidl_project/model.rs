@@ -289,8 +289,6 @@ pub struct HidlProjectManifest {
     pub asset_globs: String,
     pub locale_globs: String,
     pub theme: String,
-    /// Preserved trailing comments or custom `build(b: Build) { ... }` blocks.
-    pub preserved_tail: String,
     /// Extra `project { ... }` entries kept verbatim, one per line: the game keys of a 2D project
     /// (`entry_scene`, `layers`, ...) that the form does not edit.
     pub extra_fields: String,
@@ -314,32 +312,23 @@ impl Default for HidlProjectManifest {
             asset_globs: "assets/**".to_owned(),
             locale_globs: "locales/*.hor".to_owned(),
             theme: "Aero Dark".to_owned(),
-            preserved_tail: String::new(),
             extra_fields: String::new(),
         }
     }
 }
 
-/// Reads a `project.hor` string into [`HidlProjectManifest`], keeping any custom `build(...)`
-/// block or trailing comments verbatim in `preserved_tail`.
+/// Reads a `project.hor` string into [`HidlProjectManifest`].
 #[must_use]
 pub fn parse_project_hor(source: &str) -> HidlProjectManifest {
     let mut m = HidlProjectManifest {
         entry: String::new(),
         ..HidlProjectManifest::default()
     };
-    let mut tail_lines = Vec::new();
     let mut extra_lines: Vec<&str> = Vec::new();
-    let mut in_tail = false;
     let mut extra_depth: i32 = 0;
 
     for raw in source.lines() {
         let line = raw.trim();
-        if in_tail || line.starts_with("func build(") || line.starts_with("build(") {
-            in_tail = true;
-            tail_lines.push(raw);
-            continue;
-        }
         if extra_depth > 0 {
             extra_lines.push(line);
             extra_depth += brace_bracket_delta(line);
@@ -422,7 +411,6 @@ pub fn parse_project_hor(source: &str) -> HidlProjectManifest {
         }
     }
     m.extra_fields = extra_lines.join("\n");
-    m.preserved_tail = tail_lines.join("\n");
     m
 }
 
@@ -513,7 +501,7 @@ pub fn serialize_project_hor(m: &HidlProjectManifest) -> String {
         .capabilities
         .deterministic_rng_seed
         .map_or_else(|| "none".to_owned(), |s| s.to_string());
-    let mut out = format!(
+    format!(
         "// HIDL v1 Project Manifest (managed by Hex)\n\
 project {{\n\
     name: \"{name}\",\n\
@@ -572,13 +560,7 @@ project {{\n\
         win_h = m.window.height,
         resizable = m.window.resizable,
         dark_chrome = m.window.dark_chrome,
-    );
-    if !m.preserved_tail.trim().is_empty() {
-        out.push('\n');
-        out.push_str(m.preserved_tail.trim_end());
-        out.push('\n');
-    }
-    out
+    )
 }
 
 /// The preserved game keys as indented `project { ... }` lines, each ending in a newline.
