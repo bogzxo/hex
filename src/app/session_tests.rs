@@ -434,6 +434,61 @@ fn half_a_word_is_not_called_wrong_while_it_is_written() {
 }
 
 #[test]
+fn the_parameters_of_a_call_follow_the_caret_and_go_with_its_end() {
+    alone(
+        "the_parameters_of_a_call_follow_the_caret_and_go_with_its_end",
+        &["hidl"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+            let script = project.join("scripts/Chain.hor");
+            std::fs::write(&script, "func low(): int {\n    let a = \n}\n").expect("a script");
+            let mut window = start(folder, &[&project.display().to_string()]);
+            app(&mut window).dispatch(AppAction::OpenFile(script));
+            window.frame();
+            app(&mut window).with_mounted_editor(|code| {
+                code.document_mut().move_to(TextPosition::new(1, 12), false);
+            });
+            let marked = |app: &mut HexApp| {
+                let marked = |code: &mut horizon::ui::editor::CodeEditor| {
+                    let help = code.services().signature_help();
+                    help.map(|help| help.parameters.first().cloned().unwrap_or_default())
+                };
+                app.with_mounted_editor(marked).flatten()
+            };
+            let server = |app: &mut HexApp| !app.tools.lsp.running_servers().is_empty();
+            wait(&mut window, "the server", server);
+            // A bracket is closed as it is written, and written over at the end.
+            for letter in "clamp(1,2,3".chars() {
+                window.0.push_input(InputEvent::Text(letter.to_string()));
+                window.frame();
+            }
+            wait(&mut window, "the third", |app| {
+                marked(app).is_some_and(|it| it.starts_with("hi"))
+            });
+            keys(&mut window, "Left");
+            keys(&mut window, "Left");
+            wait(&mut window, "the second", |app| {
+                marked(app).is_some_and(|it| it.starts_with("lo"))
+            });
+            keys(&mut window, "End");
+            wait(&mut window, "no call", |app| marked(app).is_none());
+            keys(&mut window, "Left");
+            window.0.push_input(InputEvent::Text(",".to_owned()));
+            wait(&mut window, "a call", |app| marked(app).is_some());
+            window.0.push_input(InputEvent::Text(")".to_owned()));
+            window.0.push_input(InputEvent::Text(";".to_owned()));
+            wait(&mut window, "the end of the call", |app| {
+                marked(app).is_none()
+            });
+            app(&mut window).dispatch(AppAction::SaveActive);
+            end(window);
+        },
+    );
+}
+
+#[test]
 fn the_callers_of_a_function_open_row_by_row() {
     alone(
         "the_callers_of_a_function_open_row_by_row",
