@@ -116,7 +116,11 @@ mod tests {
         let text = fs::read_to_string(&first.script).unwrap();
         assert!(text.contains("namespace Mine.Game;") && text.contains("behaviour PlayerController("));
         assert!(text.contains("for prefabs.player {") && !text.contains("{{"));
-        assert!(!text.contains('"'), "HIDL refuses names of actions and layers in quotes");
+        let copied = fs::read_to_string(&first.prefab).unwrap();
+        for name in NEEDS.iter().flat_map(|(_, names)| names.iter()) {
+            let quoted = format!("\"{name}\"");
+            assert!(!text.contains(&quoted) && !copied.contains(&quoted), "HIDL refuses {quoted}, a known name, in quotes");
+        }
         let after = fs::read_to_string(root.join("project.hor")).unwrap();
         assert!(after.contains("layers: [world, props, actors, camera_blockers]"), "{after}");
         assert!(after.contains("tags: [player]") && after.contains("toggle_view]"), "{after}");
@@ -130,6 +134,11 @@ mod tests {
         let prefab = super::super::document::Document::load(&second.prefab).unwrap();
         assert!(prefab.is_3d() && prefab.entities[0].name == "Player2");
         assert!(prefab.entities[0].component("PlayerController2").is_some());
+        // Ordinary blocks stand on the first layer, and they stop the camera as well.
+        let mut scene = super::super::world3d::DocumentWorld3D::new(&root);
+        scene.read(&prefab);
+        let arms: Vec<_> = scene.world.query::<horizon::components3d::SpringArm3D>().map(|(_, arm)| arm.layer).collect();
+        assert_eq!(arms, [0b1001], "{:?}", scene.problems);
         let _ = fs::remove_dir_all(&root);
     }
 }

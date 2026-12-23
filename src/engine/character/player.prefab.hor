@@ -97,7 +97,8 @@ entity {{entity}} {
         SpringArm3D arm {
             length: 4,
             radius: 0.2,
-            layer: "camera_blockers",
+            // What stops the camera. Blocks stand on the first layer unless they say otherwise.
+            layer: [world, camera_blockers],
             return_speed: 8,
         },
         entity Eye {
