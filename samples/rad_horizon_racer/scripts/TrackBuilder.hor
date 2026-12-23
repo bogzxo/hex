@@ -16,7 +16,7 @@ thread func generate_highway_course(seed: int, length: int): list<vec3> {
     segments
 }
 
-// Parallel perspective depth projection helper mapping band z-depths into `(x, y, scale)`.
+// Perspective depth projection helper mapping band z-depths into `(x, y, scale)`.
 func project_road_bands(
     course: frozen list<vec3>,
     base_index: int,
@@ -27,7 +27,7 @@ func project_road_bands(
     let total = course.len();
     var dx = 0.0;
     var curve_accum = 0.0;
-    par for b in 0..band_count {
+    for b in 0..band_count {
         let dz = 1.0 + (b as f32) * 0.55;
         let inv_z = 1.0 / dz;
         let idx = if (total > 0) { (base_index + b) % total } else { 0 };
