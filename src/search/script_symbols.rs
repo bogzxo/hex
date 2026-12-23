@@ -185,7 +185,7 @@ pub(super) fn script_symbols<S: AsRef<str>>(
                     pending = Some((holds, name.to_owned()));
                     at = next + name.len();
                 } else if word == "on" && !owner.is_empty() && word_at(line, next).is_some() {
-                    // An event is found by its whole line, `on input.pressed("jump")`.
+                    // An event is found by its whole line, `on input.pressed(jump)`.
                     let head = line[start..].split(['{', '=']).next().unwrap_or("").trim();
                     add(head, owner, SymbolKind::Event, start);
                     pending = Some((Ground::Inside, String::new()));
@@ -321,7 +321,7 @@ behaviour Mario(
         let hidden = "}{";
         if (hidden) { var deeper = 1; }
     }
-    on input.pressed("jump") {
+    on input.pressed(jump) {
     }
     func step(dt: f32): f32 {
         let dx = dt;
@@ -350,7 +350,7 @@ let last = main();
                 "13 Mario/facing field",
                 "14 Mario/table field",
                 "15 Mario/on ready event",
-                "19 Mario/on input.pressed(\"jump\") event",
+                "19 Mario/on input.pressed(jump) event",
                 "21 Mario/step method",
                 "25 Mario/twice method",
                 "29 /Mood enum",

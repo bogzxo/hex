@@ -590,7 +590,7 @@ entity Hero: prefabs.Hero { at: (4, 0, 0) }
         now.write_field(id, Some(0), "exposure", "1.5".into())
             .unwrap();
         let was = now.clone();
-        set_preset(&mut now, "Unlit").unwrap();
+        set_preset(&mut now, "unlit").unwrap();
         assert_eq!(label(&now), Some("Unlit"));
         let edits = told(&live_edits(&was, &now));
         assert_eq!(edits.len(), 1);

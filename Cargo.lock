@@ -1212,6 +1212,7 @@ name = "hex-ide"
 version = "0.1.0"
 dependencies = [
  "glam 0.34.3",
+ "hidl-syntax",
  "horizon",
  "horizon-core",
  "horizon-docking",
@@ -1233,6 +1234,14 @@ dependencies = [
  "thiserror 2.0.21",
  "unicode-segmentation",
  "web-time",
+]
+
+[[package]]
+name = "hidl-syntax"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "smallvec",
 ]
 
 [[package]]

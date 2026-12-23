@@ -861,6 +861,8 @@ impl Document {
 
     pub fn finish_edit(&mut self, before: String) {
         if before != self.source {
+            #[cfg(test)]
+            assert_still_formatted(&before, &self.source);
             if self.undo.len() >= UNDO_LIMIT {
                 self.undo.remove(0);
             }
@@ -1004,12 +1006,6 @@ impl Document {
         let ended = source[block.start..block.tail].ends_with(',');
         let comma = if filled && !ended { "," } else { "" };
         let one_line = !source[block.start..block.close].contains('\n');
-        let short = entries.iter().all(|entry| !entry.contains('\n'));
-        if one_line && filled && short {
-            let added = entries.join(", ");
-            let text = if ended { format!(" {added},") } else { format!(", {added}") };
-            return vec![(block.tail..block.tail, text)];
-        }
         let line = self.line_start(block.close);
         let closing = &source[line..block.close];
         if !one_line && closing.trim().is_empty() {
@@ -1678,6 +1674,18 @@ pub(super) fn script_components(source: &str) -> Vec<(String, Vec<SchemaField>)>
     components
 }
 
+/// Every test that changes a document also proves that the change is written as `hidl fmt` has it.
+#[cfg(test)]
+fn assert_still_formatted(before: &str, after: &str) {
+    let formatted = |text: &str| {
+        let parsed = hidl_syntax::parse(text, hidl_syntax::ParseOptions { retain_trivia: true });
+        parsed.errors.is_empty().then(|| hidl_syntax::format(&parsed.ast))
+    };
+    if formatted(before).as_deref() == Some(before) {
+        assert_eq!(formatted(after).as_deref(), Some(after), "it was written in another way than the formatter does");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1865,11 +1873,11 @@ entity "My Crate": "props/crate.prefab.hor" {
         let cases = [
             (
                 "entity A { at: (0, 0) }",
-                "entity A { at: (0, 0), tag: a, Mover mover {} }",
+                "entity A {\n    at: (0, 0),\n    tag: a,\n    Mover mover {},\n}",
             ),
             (
                 "entity A { at: (0, 0), }",
-                "entity A { at: (0, 0), tag: a, Mover mover {}, }",
+                "entity A {\n    at: (0, 0),\n    tag: a,\n    Mover mover {},\n}",
             ),
             ("entity A {}", "entity A {\n    tag: a,\n    Mover mover {},\n}"),
             ("entity A {\n}", "entity A {\n    tag: a,\n    Mover mover {},\n}"),
