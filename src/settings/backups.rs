@@ -13,6 +13,7 @@
 //! ones before them, which takes many times as long as a frame.
 
 use crate::editor::{Editor, EditorError, EditorTab, NUL_DISPLAY_CHAR, TabId};
+use horizon_text::TextPosition;
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File, TryLockError},
@@ -20,7 +21,7 @@ use std::{
     path::{Path, PathBuf},
     sync::mpsc::{Receiver, Sender, channel},
     thread::JoinHandle,
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 pub const BACKUP_HEADER: &str = "// hex backup of ";
@@ -41,6 +42,8 @@ pub struct BackupEntry {
     pub path: Option<PathBuf>,
     pub name: String,
     pub text: String,
+    /// Where the caret was in this very text.
+    pub caret: Option<TextPosition>,
     pub backup_file: PathBuf,
 }
 
@@ -137,14 +140,21 @@ fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
-/// Formats a backup `.hor` file payload with the C# `// hex backup of ` header line.
-pub fn format_backup_text(path: Option<&Path>, name: &str, text: &str) -> String {
+/// Formats a backup `.hor` file payload with the C# `// hex backup of ` header line. The caret stands
+/// behind the name, after a tab, so that it and the text are always of the same moment.
+pub fn format_backup_text(
+    path: Option<&Path>,
+    name: &str,
+    text: &str,
+    caret: TextPosition,
+) -> String {
     let target = match path {
         None => format!("{BACKUP_UNTITLED}{name}"),
         Some(p) if cfg!(windows) => p.to_string_lossy().replace('\\', "/"),
         Some(p) => p.to_string_lossy().into_owned(),
     };
-    format!("{BACKUP_HEADER}{target}\n{text}")
+    let TextPosition { line, column } = caret;
+    format!("{BACKUP_HEADER}{target}\t{line}:{column}\n{text}")
 }
 
 /// Parses a single backup `.hor` file payload. Returns `None` if header is missing/invalid.
@@ -152,6 +162,14 @@ pub fn parse_backup_text(raw: &str, backup_file: PathBuf) -> Option<BackupEntry>
     let rest = raw.strip_prefix(BACKUP_HEADER)?;
     let nl = rest.find('\n')?;
     let target = rest[..nl].trim_end_matches('\r');
+    // Copies of before had no caret, and a name may have a tab in it.
+    let split = target.rsplit_once('\t').and_then(|(target, place)| {
+        let (line, column) = place.split_once(':')?;
+        let place = TextPosition::new(line.parse().ok()?, column.parse().ok()?);
+        Some((target, place))
+    });
+    let caret = split.map(|(_, place)| place);
+    let target = split.map_or(target, |(target, _)| target);
     let text = rest[nl + 1..].to_string();
     let (path, name) = if let Some(untitled_name) = target.strip_prefix(BACKUP_UNTITLED) {
         (None, untitled_name.to_string())
@@ -170,6 +188,7 @@ pub fn parse_backup_text(raw: &str, backup_file: PathBuf) -> Option<BackupEntry>
         path,
         name,
         text,
+        caret,
         backup_file,
     })
 }
@@ -530,9 +549,13 @@ impl UnsavedBackups {
         Some(self.folder()?.join(format!("{key}.hor")))
     }
 
-    fn keep(&mut self, key: &str, path: Option<&Path>, name: &str, text: &str, gone: Vec<PathBuf>) {
+    fn keep(&mut self, key: &str, tab: &EditorTab, path: Option<&Path>, gone: Vec<PathBuf>) {
         let Some(file) = self.file_of(key) else {
             return;
+        };
+        let document = match tab.diff() {
+            Some(diff) => diff.right_editor().document(),
+            None => tab.document(),
         };
         let mut instead_of = self.taken.remove(key).unwrap_or_default();
         instead_of.extend(gone);
@@ -541,9 +564,9 @@ impl UnsavedBackups {
         if let Some(home) = &self.home {
             home.send(Job::Keep {
                 key: key.to_owned(),
-                name: name.to_owned(),
+                name: tab.name().to_owned(),
                 file,
-                payload: format_backup_text(path, name, text),
+                payload: format_backup_text(path, tab.name(), &document.text(), document.caret()),
                 instead_of,
                 turns: 1,
             });
@@ -620,11 +643,7 @@ impl UnsavedBackups {
                 continue;
             }
             if tab.is_dirty() {
-                let text = match tab.diff() {
-                    Some(diff) => diff.right_editor().document().text(),
-                    None => tab.document().text(),
-                };
-                self.keep(&key, path, tab.name(), &text, Vec::new());
+                self.keep(&key, tab, path, Vec::new());
                 writes += 1;
             } else {
                 self.forget(&key);
@@ -742,8 +761,7 @@ impl UnsavedBackups {
             }
         }
         // Rewritten even when the key is unchanged (case-only rename) so the header names the new path.
-        let text = tab.document().text();
-        self.keep(&new_key, Some(new_path), tab.name(), &text, gone);
+        self.keep(&new_key, tab, Some(new_path), gone);
         BackupRetarget::Moved
     }
 
@@ -755,10 +773,14 @@ impl UnsavedBackups {
     /// - A file that was written after the copy was, or that already got another unsaved text, is
     ///   shown as it is and the text is in a tab of its own.
     /// - A text without a file, or whose file is gone or can't be opened, gets a tab under its name.
+    ///
+    /// The caret goes where it was in that text. `newer_caret` knows a later one in the same text: it is
+    /// asked with the file and the time of the copy.
     pub fn restore_into_editor(
         &mut self,
         entries: Vec<BackupEntry>,
         editor: &mut Editor,
+        newer_caret: &dyn Fn(&Path, SystemTime) -> Option<TextPosition>,
     ) -> BackupRestoreReport {
         let mut report = BackupRestoreReport::default();
         let active = editor.active_tab().map(EditorTab::id);
@@ -793,6 +815,11 @@ impl UnsavedBackups {
                     // Writes over everything as it is. A selection would come back with an undo, and the next letter
                     // typed would take the place of the whole text.
                     tab.document_mut().replace(&shown);
+                    let written = fs::metadata(&entry.backup_file).and_then(|m| m.modified());
+                    let newer = written.ok().and_then(|time| newer_caret(path, time));
+                    if let Some(caret) = newer.or(entry.caret) {
+                        tab.document_mut().move_to(caret, false);
+                    }
                     tab.editor_mut().set_scroll_pixels(scroll);
                     self.taken
                         .entry(backup_key_of(Some(path), ""))
@@ -810,6 +837,9 @@ impl UnsavedBackups {
             });
             if let Some(tab) = editor.tab_by_id_mut(id) {
                 tab.document_mut().set_text(shown);
+                if let Some(caret) = entry.caret {
+                    tab.document_mut().move_to(caret, false);
+                }
                 self.taken
                     .entry(backup_key_of(None, tab.name()))
                     .or_default()
