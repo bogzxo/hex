@@ -196,6 +196,11 @@ impl CommandPaletteView {
         self.changed = true;
     }
 
+    #[must_use]
+    pub fn hint(&self) -> &str {
+        &self.hint
+    }
+
     pub fn set_query(&mut self, query: impl Into<String>) {
         self.query = query.into();
         self.cursor_byte = self.query.len();

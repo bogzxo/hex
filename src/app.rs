@@ -3620,6 +3620,9 @@ impl Scene for HexApp {
             self.frame(c, dt);
             return;
         };
+        if self.typed_ahead.waits_long() {
+            self.nav_say_it_searches();
+        }
         self.frame(
             &mut SceneContext {
                 world: &mut *c.world,

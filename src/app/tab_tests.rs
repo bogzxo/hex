@@ -417,3 +417,35 @@ fn a_shortcut_and_all_that_follows_it_can_come_in_one_frame() {
     assert_eq!(window.text(), before);
     let _ = fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn enter_never_takes_a_file_from_the_list_of_something_else() {
+    let (mut window, folder) = with_four_files("slow-list");
+    let hint = |window: &mut Window| app(window).nav_picker_hint().unwrap_or_default();
+    for found in [true, false] {
+        app(&mut window).select_tab(0);
+        window.frame();
+        app(&mut window).dispatch(AppAction::OpenQuickOpen);
+        window.frame();
+        at_once(&mut window, "one", false);
+        // The rows are those of `one`, and those of `two` do not come.
+        app(&mut window).nav_picker_type("two");
+        app(&mut window).nav_hold_the_list_back(true);
+        at_once(&mut window, "\nzq", false);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        window.frame();
+        assert!(app(&mut window).nav_picker_open());
+        assert_eq!(front(&mut window), "main.rs");
+        assert!(hint(&mut window).starts_with("Still searching"));
+        if found {
+            app(&mut window).nav_hold_the_list_back(false);
+        } else {
+            tap(&mut window, Key::Escape);
+        }
+        at_once(&mut window, "", false);
+        assert!(!app(&mut window).nav_picker_open(), "found: {found}");
+        assert_eq!(front(&mut window), if found { "two.rs" } else { "main.rs" });
+        assert_eq!(window.text().starts_with("zq"), found, "{}", window.text());
+    }
+    let _ = fs::remove_dir_all(&folder);
+}
