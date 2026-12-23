@@ -21,13 +21,12 @@ pub(crate) use readiness::Readiness;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use package::{Entries, META};
-use regex::Regex;
 use reach::{Inventory, Kind};
 
 /// A project this large is refused rather than held in memory.
@@ -438,45 +437,6 @@ fn log_lines(emit: &mut dyn FnMut(Event), text: &str, most: usize) {
     }
 }
 
-/// A name as an identifier, for a name that needs quotes.
-fn identifier(name: &str) -> String {
-    let mut plain: String = name.chars().map(|c| if c.is_alphanumeric() { c } else { '_' }).collect();
-    if plain.is_empty() || plain.starts_with(|c: char| c.is_numeric()) {
-        plain.insert(0, '_');
-    } else if plain == name {
-        // It was in quotes because it is a word of the language.
-        plain.push('_');
-    }
-    plain
-}
-
-/// What scripts and scenes call a prefab: its file's name without the ending.
-fn prefab_name(path: &str) -> Option<String> {
-    let stem = path.rsplit('/').next()?.strip_suffix(".prefab.hor")?;
-    let plain = !stem.starts_with(|c: char| c.is_numeric()) && stem.chars().all(|c| c.is_alphanumeric() || c == '_');
-    Some(if plain && !stem.is_empty() { stem.to_owned() } else { identifier(stem) })
-}
-
-/// A scene or prefab in the spelling that `hidl` reads. The engine and this editor also write the name of an entity
-/// and the file of its prefab in quotes, which `hidl` takes for a mistake. Everything stays in its column.
-fn plain_headers(text: &str) -> String {
-    static HEADER: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"\bentity\s+(?:"([^"\n]*)"|\w+)(?:\s*:\s*"([^"\n]*\.prefab\.hor)")?"#).expect("a valid pattern")
-    });
-    let mut plain = text.to_owned();
-    let headers: Vec<_> = HEADER.captures_iter(text).collect();
-    for header in headers.iter().rev() {
-        let base = header.get(2).and_then(|path| Some((path.range(), format!("prefabs.{}", prefab_name(path.as_str())?))));
-        let name = header.get(1).map(|name| (name.range(), identifier(name.as_str())));
-        // From the back, so that what is still to come stays where it was found.
-        for (quoted, name) in base.into_iter().chain(name) {
-            let wide = text[quoted.clone()].chars().count() + 2;
-            plain.replace_range(quoted.start - 1..quoted.end + 1, &format!("{name:<wide$}"));
-        }
-    }
-    plain
-}
-
 /// The project as `hidl check` and `hidl build` read it: its manifest and script modules, and the scenes and prefabs,
 /// which say what the scripts can reach and whether it is a 3D game. `.layout.hor` UI layouts are neither and only
 /// go into the `.hpak`.
@@ -497,18 +457,11 @@ fn stage_modules(
                 && !f.path.split('/').any(|seg| seg.starts_with('.'))
         })
     {
-        let mut to = stage.join(&file.path);
-        if let Some(name) = prefab_name(&file.path) {
-            to.set_file_name(format!("{name}.prefab.hor"));
-        }
+        let to = stage.join(&file.path);
         if let Some(parent) = to.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        if matches!(file.kind, Kind::Scene | Kind::Prefab) {
-            fs::write(&to, plain_headers(&read_text(root, &file.path)?)).map_err(|e| format!("{}: {e}", file.path))?;
-        } else {
-            fs::copy(root.join(&file.path), &to).map_err(|e| format!("{}: {e}", file.path))?;
-        }
+        fs::copy(root.join(&file.path), &to).map_err(|e| format!("{}: {e}", file.path))?;
     }
     Ok(Some(stage))
 }
@@ -1259,18 +1212,6 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    #[test]
-    fn headers_with_quotes_become_plain_ones_in_the_same_columns() {
-        let text = "scene 3d\nentity \"My Thing\" : \"prefabs/New Prefab.prefab.hor\" { at: (0, 0, 0) }\nentity Lamp : \"prefabs/lamps/Lamp.prefab.hor\" {\n  Text2D text { text: \"an entity\" }\n  entity \"scene\" { }\n}\n";
-        let plain = plain_headers(text);
-        assert!(plain.contains("entity My_Thing   : prefabs.New_Prefab "), "{plain}");
-        assert!(plain.contains("entity Lamp : prefabs.Lamp ") && plain.contains("entity scene_  { }"), "{plain}");
-        assert!(plain.contains("text: \"an entity\""));
-        let columns = |text: &str| text.lines().map(|line| line.find('{')).collect::<Vec<_>>();
-        assert_eq!(columns(&plain), columns(text));
-        assert_eq!(plain_headers(&plain), plain);
-    }
-
     /// A 3D project whose script asks the physics, with a prefab the way it is dropped into a scene.
     fn solid_project() -> PathBuf {
         let root = project();
@@ -1295,8 +1236,8 @@ mod tests {
         let work = Work::new().unwrap();
         let staged = stage_modules(&work, &root, &inventory).unwrap().unwrap();
         let scene = fs::read_to_string(staged.join("scenes/Main.scene.hor")).unwrap();
-        assert!(scene.starts_with("scene 3d\nentity My_Hero   : prefabs.New_Prefab"), "{scene}");
-        assert!(staged.join("prefabs/New_Prefab.prefab.hor").is_file());
+        assert!(scene.starts_with("scene 3d\nentity \"My Hero\" : \"prefabs/New Prefab.prefab.hor\""), "{scene}");
+        assert!(staged.join("prefabs/New Prefab.prefab.hor").is_file());
         assert!(staged.join("scripts/Feet.hor").is_file());
         fs::remove_dir_all(root).unwrap();
     }
