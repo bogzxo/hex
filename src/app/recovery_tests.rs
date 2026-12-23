@@ -254,6 +254,28 @@ fn a_caret_that_moved_on_after_typing_is_back_there() {
     assert_eq!(caret(&mut next), MOVED);
 }
 
+/// A kill can come when the session is written and the last copy is not yet.
+#[test]
+fn the_caret_is_the_one_of_the_copy_when_the_session_is_of_a_later_text() {
+    let folder = Folder::new("older-copy");
+    let _ = Running::start("moved", &folder).kill_after(Duration::from_secs(9));
+    let copy = copies(&folder.backups()).pop().expect("a copy");
+    let written = fs::metadata(&copy).and_then(|data| data.modified());
+    let text = fs::read_to_string(&copy).expect("its text");
+    let at = |column| format!("\t{}:{column}\n", INSIDE.line);
+    let older = text
+        .replace(&at(INSIDE.column + 20), &at(INSIDE.column + 15))
+        .replace(&"a".repeat(20), &"a".repeat(15));
+    assert_eq!(older.len(), text.len() - 5);
+    fs::write(&copy, older).expect("an older copy");
+    let file = fs::File::options().write(true).open(&copy);
+    file.and_then(|file| file.set_modified(written?))
+        .expect("its time");
+    let mut next = hex(&folder.0);
+    let behind = TextPosition::new(INSIDE.line, INSIDE.column + 15);
+    assert_eq!(caret(&mut next), behind);
+}
+
 #[test]
 fn text_without_a_file_survives_and_comes_back_once() {
     let folder = Folder::new("untitled");

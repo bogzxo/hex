@@ -775,12 +775,12 @@ impl UnsavedBackups {
     /// - A text without a file, or whose file is gone or can't be opened, gets a tab under its name.
     ///
     /// The caret goes where it was in that text. `newer_caret` knows a later one in the same text: it is
-    /// asked with the file and the time of the copy.
+    /// asked with the file, the time of the copy and how long its text is.
     pub fn restore_into_editor(
         &mut self,
         entries: Vec<BackupEntry>,
         editor: &mut Editor,
-        newer_caret: &dyn Fn(&Path, SystemTime) -> Option<TextPosition>,
+        newer_caret: &dyn Fn(&Path, SystemTime, usize) -> Option<TextPosition>,
     ) -> BackupRestoreReport {
         let mut report = BackupRestoreReport::default();
         let active = editor.active_tab().map(EditorTab::id);
@@ -816,7 +816,9 @@ impl UnsavedBackups {
                     // typed would take the place of the whole text.
                     tab.document_mut().replace(&shown);
                     let written = fs::metadata(&entry.backup_file).and_then(|m| m.modified());
-                    let newer = written.ok().and_then(|time| newer_caret(path, time));
+                    let newer = written
+                        .ok()
+                        .and_then(|time| newer_caret(path, time, shown.len()));
                     if let Some(caret) = newer.or(entry.caret) {
                         tab.document_mut().move_to(caret, false);
                     }
