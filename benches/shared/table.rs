@@ -35,7 +35,7 @@ enum Kind {
 use Kind::{Frame, Wait};
 
 /// What the table says, and the row of the report it comes from.
-const ROWS: [(&str, &str, Kind); 21] = [
+const ROWS: &[(&str, &str, Kind)] = &[
     ("Start, process to first frame", "program/start", Wait),
     ("Open 120,000 files, tree there", "folder/big · tree", Wait),
     (
