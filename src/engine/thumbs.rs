@@ -40,7 +40,7 @@ const PERFORM_FILE: u64 = 4 * 1024 * 1024;
 const PERFORM_TEXELS: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
-pub(super) enum Thumb {
+pub(crate) enum Thumb {
     Loading,
     Ready(Image),
     /// There is nothing to draw, as for a prefab without a sprite: show the type's icon.
@@ -114,13 +114,13 @@ impl Inner {
 }
 
 #[derive(Default)]
-pub(super) struct ThumbCache {
+pub(crate) struct ThumbCache {
     inner: RefCell<Inner>,
 }
 
 impl ThumbCache {
     /// The directory prefab and texture references start from.
-    pub(super) fn set_root(&mut self, root: Option<&Path>) {
+    pub(crate) fn set_root(&mut self, root: Option<&Path>) {
         let inner = self.inner.get_mut();
         if inner.root.as_deref() != root {
             inner.root = root.map(Arc::from);
@@ -189,7 +189,7 @@ impl ThumbCache {
     }
 
     /// The thumbnail of a file of any kind; one with no picture to make shows its type.
-    pub(super) fn of(&self, path: &Path) -> Thumb {
+    pub(crate) fn of(&self, path: &Path) -> Thumb {
         if drawable(path) {
             self.get(path)
         } else {
@@ -198,7 +198,7 @@ impl ThumbCache {
     }
 
     /// Takes the finished work. True when a shown thumbnail changed.
-    pub(super) fn poll(&self) -> bool {
+    pub(crate) fn poll(&self) -> bool {
         let mut inner = self.inner.borrow_mut();
         let mut changed = false;
         while let Some(Ok(done)) = inner.results.as_ref().map(Receiver::try_recv) {
@@ -217,7 +217,7 @@ impl ThumbCache {
     }
 
     /// Whether the worker still owes an answer, so that another frame is wanted.
-    pub(super) fn pending(&self) -> bool {
+    pub(crate) fn pending(&self) -> bool {
         self.inner.borrow().pending > 0
     }
 

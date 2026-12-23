@@ -91,6 +91,7 @@ use horizon_tooling::{
 use super::tools::{CodeActionsSession, CompletionSession, HoverSession, RequestMark};
 use crate::bridge::DiagnosticItem;
 use crate::editor::TabId;
+use crate::engine::thumbs::{Thumb, ThumbCache};
 use crate::tools::Tools;
 use crate::tools::lifecycle::ServerSelection;
 use crate::tools::lsp::{LspCompleted, LspRequestKind};
@@ -141,6 +142,10 @@ pub(super) struct IntelligenceState {
     resolving: Option<Resolving>,
     /// What the server knows about the items of the list that is up, by their number. `None` for no answer.
     resolved: HashMap<usize, bool>,
+    /// The pictures of the files the list offers.
+    pictures: ThumbCache,
+    /// The name of the chosen item and its file.
+    pictured: Option<(String, Option<PathBuf>)>,
     /// The imports of the item just taken, which the server is still finding.
     late_import: Option<(RequestId, TabId, u64, usize)>,
     hover_pending: Option<(RequestId, String, u64)>,
@@ -551,6 +556,7 @@ impl super::HexApp {
         let Some(chosen) = chosen.filter(|_| self.intelligence_state.completion_fed) else {
             return;
         };
+        self.intelligence_show_picture(snap, chosen);
         let st = &self.intelligence_state;
         if st.resolved.contains_key(&chosen)
             || st
@@ -566,6 +572,42 @@ impl super::HexApp {
         match asked {
             Some(id) => self.intelligence_state.resolving = Some(Resolving { id, item: chosen }),
             None => _ = self.intelligence_state.resolved.insert(chosen, false),
+        }
+    }
+
+    /// Puts the picture of a chosen file on its card, for one that has one.
+    fn intelligence_show_picture(&mut self, snap: &Snap, chosen: usize) {
+        let session = self.tools_state.intelligence.completion.as_ref();
+        let item = session.and_then(|session| session.items.get(chosen));
+        let Some(item) = item.filter(|item| item.kind == "file") else {
+            return;
+        };
+        let st = &mut self.intelligence_state;
+        let known = st.pictured.as_ref();
+        if known.is_none_or(|(name, _)| *name != item.text) {
+            let file = {
+                let project = (snap.path.ancestors()).find(|dir| dir.join("project.hor").is_file());
+                st.pictures.set_root(project);
+                // A name says where its file is at the end of the row, a file is its own name.
+                [&item.origin, &item.text]
+                    .into_iter()
+                    .map(|name| project.unwrap_or(&snap.path).join(name))
+                    .find(|file| file.is_file())
+            };
+            st.pictured = Some((item.text.clone(), file));
+        }
+        let Some((_, Some(file))) = &st.pictured else {
+            return;
+        };
+        st.pictures.poll();
+        let picture = match st.pictures.of(file) {
+            Thumb::Ready(picture) => Some(picture),
+            _ => None,
+        };
+        let waits = st.pictures.pending();
+        self.with_mounted_editor(|ed| ed.services_mut().set_completion_picture(picture));
+        if waits {
+            self.ui.request_redraw();
         }
     }
 

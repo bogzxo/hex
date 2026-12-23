@@ -15,7 +15,7 @@ pub(crate) mod publish;
 pub(crate) mod runtime;
 mod scene_tree;
 pub(crate) mod side_preview;
-mod thumbs;
+pub(crate) mod thumbs;
 mod tools;
 mod trails;
 mod viewport;
