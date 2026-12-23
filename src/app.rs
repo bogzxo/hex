@@ -21,7 +21,7 @@ mod farewell;
 mod guidance;
 mod hex_link;
 mod hidl_build;
-mod hidl_project;
+pub(crate) mod hidl_project;
 mod intelligence;
 mod lightness;
 mod live_edit;

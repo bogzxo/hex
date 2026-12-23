@@ -1,5 +1,5 @@
-//! `NewHidlProjectWindow` (`780×560` draggable/resizable floating subwindow) — New HIDL Project
-//! Wizard with 4 visual template cards, project configuration fields, Typing Mode pills, Default
+//! `NewHidlProjectWindow` (draggable floating subwindow) — New HIDL Project
+//! Wizard with a card for every template, project configuration fields, Typing Mode pills, Default
 //! Theme picker, and `Create & Open Project` action.
 
 use std::cell::Cell;
@@ -8,12 +8,13 @@ use std::path::PathBuf;
 use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::Font;
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
+use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase};
+use horizon_ui::commands::CaretReach;
+use horizon_ui::settings::LineEdit;
 use horizon_ui::{Cursor, EventCtx, Paint, Widget};
 
 use super::model::{ProjectTemplate, TypingMode};
 
-pub const WIZARD_WIDTH: f32 = 780.0;
 pub const WIZARD_HEIGHT: f32 = 648.0;
 const THEMES: &[&str] = &["Aero Dark", "Solstice", "Light"];
 
@@ -34,18 +35,21 @@ pub enum WizardEvent {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveField {
-    None,
     Name,
-    ParentDir,
     Namespace,
+    ParentDir,
 }
+
+/// The size of the text in a field, and how far it is from the edge.
+const FIELD_PX: f32 = 12.0;
+const FIELD_PAD: f32 = 10.0;
 
 /// Visual New HIDL Project wizard widget.
 pub struct NewHidlProjectWindow {
     pub template: ProjectTemplate,
-    pub name: String,
-    pub parent_dir: String,
-    pub namespace: String,
+    name: LineEdit,
+    parent_dir: LineEdit,
+    namespace: LineEdit,
     pub typing: TypingMode,
     pub theme_idx: usize,
     pub error: Option<String>,
@@ -64,11 +68,14 @@ impl Default for NewHidlProjectWindow {
 impl NewHidlProjectWindow {
     #[must_use]
     pub fn new(default_parent: impl Into<String>) -> Self {
+        let mut name = LineEdit::new("my_hidl_app");
+        // The first thing one types is the name.
+        name.select_all();
         Self {
             template: ProjectTemplate::DesktopApp,
-            name: "my_hidl_app".to_owned(),
-            parent_dir: default_parent.into(),
-            namespace: "MyApp".to_owned(),
+            name,
+            parent_dir: LineEdit::new(default_parent),
+            namespace: LineEdit::new("MyApp"),
             typing: TypingMode::Gradual,
             theme_idx: 0,
             error: None,
@@ -80,25 +87,35 @@ impl NewHidlProjectWindow {
     }
 
     pub fn set_parent_dir(&mut self, dir: impl Into<String>) {
-        self.parent_dir = dir.into();
+        self.parent_dir.set_text(dir);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn name(&self) -> &str {
+        self.name.text()
+    }
+
+    /// The middle of a template's card.
+    #[cfg(test)]
+    pub(crate) fn card(&self, template: ProjectTemplate) -> Option<Vec2> {
+        let at = ProjectTemplate::ALL.iter().position(|one| *one == template)?;
+        let card = Self::card_rects(self.last_bounds.get())[at];
+        Some(Vec2::new(card.x + card.width * 0.5, card.y + card.height * 0.5))
     }
 
     pub fn take_events(&mut self) -> Vec<WizardEvent> {
         std::mem::take(&mut self.events)
     }
 
-    fn card_rects(b: Rect) -> [Rect; 4] {
+    fn card_rects(b: Rect) -> [Rect; 5] {
         let pad = 20.0;
         let gap = 14.0;
-        let w = (b.width - pad * 2.0 - gap) * 0.5;
         let h = 92.0;
-        let y0 = b.y + 34.0;
-        [
-            Rect::new(b.x + pad, y0, w, h),
-            Rect::new(b.x + pad + w + gap, y0, w, h),
-            Rect::new(b.x + pad, y0 + h + gap, w, h),
-            Rect::new(b.x + pad + w + gap, y0 + h + gap, w, h),
-        ]
+        std::array::from_fn(|n| {
+            let (row, column, columns) = if n < 3 { (0.0, n, 3.0) } else { (1.0, n - 3, 2.0) };
+            let w = (b.width - pad * 2.0 - gap * (columns - 1.0)) / columns;
+            Rect::new(b.x + pad + column as f32 * (w + gap), b.y + 34.0 + row * (h + gap), w, h)
+        })
     }
 
     fn sample_rects(b: Rect) -> [Rect; 3] {
@@ -155,12 +172,75 @@ impl NewHidlProjectWindow {
         (cancel, create)
     }
 
-    fn active_buffer(&mut self) -> Option<&mut String> {
+    fn line(&mut self) -> &mut LineEdit {
         match self.active_field {
-            ActiveField::Name => Some(&mut self.name),
-            ActiveField::ParentDir => Some(&mut self.parent_dir),
-            ActiveField::Namespace => Some(&mut self.namespace),
-            ActiveField::None => None,
+            ActiveField::Name => &mut self.name,
+            ActiveField::Namespace => &mut self.namespace,
+            ActiveField::ParentDir => &mut self.parent_dir,
+        }
+    }
+
+    /// The field at a point, and where its text begins.
+    fn field_at(b: Rect, point: Vec2) -> Option<(ActiveField, f32)> {
+        let (name, namespace, parent, _) = Self::field_rects(b);
+        [
+            (ActiveField::Name, name),
+            (ActiveField::Namespace, namespace),
+            (ActiveField::ParentDir, parent),
+        ]
+        .into_iter()
+        .find(|(_, rect)| rect.contains(point))
+        .map(|(field, rect)| (field, rect.x + FIELD_PAD))
+    }
+
+    /// After a key or a click the caret is in sight again.
+    fn settle(&mut self) {
+        let (name, _, parent, _) = Self::field_rects(self.last_bounds.get());
+        let field = if self.active_field == ActiveField::ParentDir { parent } else { name };
+        self.line().keep_caret_in(&Font::ui(), FIELD_PX, field.width - 2.0 * FIELD_PAD);
+    }
+
+    /// A key for the field that is typed into. Whether it was one.
+    fn key(&mut self, ctx: &mut EventCtx, key: Key, modifiers: Modifiers) -> bool {
+        match key {
+            Key::Enter | Key::KeypadEnter => self.create(),
+            Key::Tab => {
+                self.active_field = match (self.active_field, modifiers.shift) {
+                    (ActiveField::Name, false) | (ActiveField::ParentDir, true) => ActiveField::Namespace,
+                    (ActiveField::Namespace, false) | (ActiveField::Name, true) => ActiveField::ParentDir,
+                    (ActiveField::ParentDir, false) | (ActiveField::Namespace, true) => ActiveField::Name,
+                };
+                self.line().select_all();
+            }
+            Key::C | Key::X if modifiers.primary() => {
+                let text = self.line().selected_text().to_owned();
+                if !text.is_empty() {
+                    ctx.copy_text(text);
+                    if key == Key::X {
+                        self.line().backspace(CaretReach::One);
+                    }
+                }
+            }
+            _ => return self.line().key(key, modifiers),
+        }
+        true
+    }
+
+    fn create(&mut self) {
+        if self.name.text().trim().is_empty() {
+            self.error = Some("Enter a project name.".to_owned());
+        } else if self.parent_dir.text().trim().is_empty() {
+            self.error = Some("Choose a parent folder.".to_owned());
+        } else {
+            self.error = None;
+            self.events.push(WizardEvent::Create {
+                template: self.template,
+                name: self.name.text().trim().to_owned(),
+                parent_dir: PathBuf::from(self.parent_dir.text().trim()),
+                namespace: self.namespace.text().trim().to_owned(),
+                typing: self.typing,
+                theme: THEMES[self.theme_idx].to_owned(),
+            });
         }
     }
 }
@@ -182,7 +262,7 @@ impl NewHidlProjectWindow {
             t.muted,
         );
 
-        // 4 visual template cards (minimum 8px icon-to-label gap, generous 16px padding)
+        // A card for every template (minimum 8px icon-to-label gap, generous 16px padding)
         let cards = Self::card_rects(b);
         for (i, tpl) in ProjectTemplate::ALL.into_iter().enumerate() {
             let r = cards[i];
@@ -288,13 +368,24 @@ impl NewHidlProjectWindow {
         let draw_field = |c: &mut horizon_graphics::Canvas,
                           rect: Rect,
                           label: &str,
-                          value: &str,
+                          value: &LineEdit,
                           focused: bool| {
             c.text(&f, label, Vec2::new(rect.x, rect.y - 18.0), 11.5, t.muted);
             c.rounded_rect(rect, 6.0, t.background);
             c.stroke_rect(rect, 6.0, 1.0, if focused { t.accent } else { hairline });
-            let vy = rect.y + (rect.height - f.line_height(12.0)) * 0.5;
-            c.text(&f, value, Vec2::new(rect.x + 10.0, vy), 12.0, t.text);
+            let vy = rect.y + (rect.height - f.line_height(FIELD_PX)) * 0.5;
+            let inside = Rect::new(rect.x + FIELD_PAD, rect.y, rect.width - 2.0 * FIELD_PAD, rect.height);
+            let x = inside.x - value.scroll;
+            c.clipped(inside, |c| {
+                if focused && let Some((from, to)) = value.selection_span(&f, FIELD_PX) {
+                    c.fill_rect(Rect::new(x + from, rect.y + 6.0, to - from, rect.height - 12.0), t.selection);
+                }
+                c.text(&f, value.text(), Vec2::new(x, vy), FIELD_PX, t.text);
+                if focused {
+                    let at = x + value.caret_x(&f, FIELD_PX);
+                    c.fill_rect(Rect::new(at, rect.y + 7.0, 1.5, rect.height - 14.0), t.accent);
+                }
+            });
         };
         draw_field(
             c,
@@ -495,21 +586,7 @@ impl Widget for NewHidlProjectWindow {
                     if cancel_r.contains(position) {
                         self.events.push(WizardEvent::Close);
                     } else if create_r.contains(position) {
-                        if self.name.trim().is_empty() {
-                            self.error = Some("Enter a project name.".to_owned());
-                        } else if self.parent_dir.trim().is_empty() {
-                            self.error = Some("Choose a parent folder.".to_owned());
-                        } else {
-                            self.error = None;
-                            self.events.push(WizardEvent::Create {
-                                template: self.template,
-                                name: self.name.trim().to_owned(),
-                                parent_dir: PathBuf::from(self.parent_dir.trim()),
-                                namespace: self.namespace.trim().to_owned(),
-                                typing: self.typing,
-                                theme: THEMES[self.theme_idx].to_owned(),
-                            });
-                        }
+                        self.create();
                     } else {
                         for (i, r) in Self::card_rects(b).into_iter().enumerate() {
                             if r.contains(position) {
@@ -523,19 +600,18 @@ impl Widget for NewHidlProjectWindow {
                                 if let Some(slug) = tpl.sample_slug()
                                     && let Some(sample) = super::model::samples::find_sample(slug)
                                 {
-                                    self.name = sample.default_name.to_owned();
-                                    self.namespace = sample.default_namespace.to_owned();
+                                    self.name.set_text(sample.default_name);
+                                    self.namespace.set_text(sample.default_namespace);
                                 }
                             }
                         }
-                        let (name_r, ns_r, parent_r, browse_r) = Self::field_rects(b);
-                        if name_r.contains(position) {
-                            self.active_field = ActiveField::Name;
-                        } else if ns_r.contains(position) {
-                            self.active_field = ActiveField::Namespace;
-                        } else if parent_r.contains(position) {
-                            self.active_field = ActiveField::ParentDir;
-                        } else if browse_r.contains(position) {
+                        if let Some((field, left)) = Self::field_at(b, position) {
+                            let again = self.active_field == field;
+                            self.active_field = field;
+                            let line = self.line();
+                            let place = line.place_at(&Font::ui(), FIELD_PX, position.x - left);
+                            line.move_to(place, again && event.modifiers.shift);
+                        } else if Self::field_rects(b).3.contains(position) {
                             self.events.push(WizardEvent::BrowseParent);
                         }
                         for (i, r) in Self::typing_pills(b).into_iter().enumerate() {
@@ -557,20 +633,18 @@ impl Widget for NewHidlProjectWindow {
             InputEvent::Scroll(_) if b.contains(event.mouse) => {
                 ctx.consume();
             }
-            InputEvent::Text(text) => {
-                if let Some(buf) = self.active_buffer() {
-                    buf.push_str(text);
+            InputEvent::Text(text) | InputEvent::Paste(text) => {
+                if self.line().insert(text) {
+                    self.settle();
                     ctx.consume();
                     ctx.redraw();
                 }
             }
             InputEvent::Key {
-                key: Key::Backspace,
-                down: true,
-                ..
+                key, down: true, ..
             } => {
-                if let Some(buf) = self.active_buffer() {
-                    buf.pop();
+                if self.key(ctx, *key, event.modifiers) {
+                    self.settle();
                     ctx.consume();
                     ctx.redraw();
                 }
