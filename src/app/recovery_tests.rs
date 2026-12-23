@@ -119,6 +119,7 @@ fn a_hex_to_be_killed() {
     let started = Instant::now();
     while started.elapsed() < Duration::from_secs(60) {
         if !matches!(what, "still" | "moved") || typed < 20 {
+            println!("types {}", typed + 1);
             window.types(word);
             typed += 1;
             if what == "save" && typed % 5 == 0 {
@@ -160,7 +161,8 @@ impl Running {
     }
 
     /// Lets it go on for `time` and kills it. Says how many letters it had typed when it still had
-    /// `MAY_BE_LOST` to live, and how many at the end.
+    /// `MAY_BE_LOST` to live, and how many there can be at the end. The last one counts from before
+    /// it is typed, since a kill can come when it is saved and nothing was said about it yet.
     fn kill_after(mut self, time: Duration) -> (usize, usize) {
         let kill_at = Instant::now() + time;
         let killer = std::thread::spawn(move || {
@@ -170,11 +172,12 @@ impl Running {
         });
         let (mut safe, mut all) = (0, 0);
         for line in self.said.map_while(Result::ok) {
-            if let Some(count) = line.strip_prefix("typed ") {
+            if let Some(count) = line.strip_prefix("types ") {
                 all = count.parse().unwrap_or(all);
-                if Instant::now() + MAY_BE_LOST < kill_at {
-                    safe = all;
-                }
+            } else if let Some(count) = line.strip_prefix("typed ")
+                && Instant::now() + MAY_BE_LOST < kill_at
+            {
+                safe = count.parse().unwrap_or(safe);
             }
         }
         killer.join().expect("killed");
