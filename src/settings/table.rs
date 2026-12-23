@@ -620,6 +620,7 @@ fn build_rows() -> Vec<SettingRow> {
         number_row!("caret_fast_after", caret_fast_after, 0.0, 3.0),
         number_row!("caret_fast_rate", caret_fast_rate, 30.0, 200.0),
         flag_row!("sticky_scroll", sticky_scroll),
+        flag_row!("problems_in_lines", problems_in_lines),
         flag_row!("format_on_save", format_on_save),
         flag_row!("format_on_type", format_on_type),
         flag_row!("trim_whitespace", trim_whitespace),

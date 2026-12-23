@@ -22,10 +22,10 @@ use crate::bridge::AppAction;
 use crate::settings::{VISUAL_STUDIO_EXTRAS, VISUAL_STUDIO_LAYER};
 
 /// Several lines, so that a key which moves, indents or removes something shows it.
-const TEXT: &str = "fn main() {\n    one(1);\n    two(2);\n    three(3);\n}\n";
+pub(super) const TEXT: &str = "fn main() {\n    one(1);\n    two(2);\n    three(3);\n}\n";
 
 /// A window with a file open and the keyboard in it.
-fn with_a_file(name: &str) -> (Window, std::path::PathBuf) {
+pub(super) fn with_a_file(name: &str) -> (Window, std::path::PathBuf) {
     let folder = std::env::temp_dir().join(format!("hex-keys-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&folder);
     let project = folder.join("project");
@@ -46,12 +46,12 @@ fn with_a_file(name: &str) -> (Window, std::path::PathBuf) {
     (window, folder)
 }
 
-fn app(window: &mut Window) -> &mut HexApp {
+pub(super) fn app(window: &mut Window) -> &mut HexApp {
     window.0.top_scene_mut::<HexApp>().expect("the app")
 }
 
 /// Presses a stroke like a person on this system does.
-fn press(window: &mut Window, stroke: KeyStroke) {
+pub(super) fn press(window: &mut Window, stroke: KeyStroke) {
     // macOS keeps these three with Command for itself.
     let control = matches!(stroke.key, Key::Space | Key::Tab | Key::GraveAccent);
     let mac = cfg!(target_os = "macos") && !control;
@@ -81,15 +81,33 @@ const TAKEN_ELSEWHERE: &[(&str, &str)] = &[
     ("edit.redo", "the text with the keyboard redoes itself"),
     ("edit.collapse_carets", "the text closes its list first"),
     ("preview.toggle", "F7 is the preview only in Markdown"),
+    ("dusk.toggle", "Dusk takes it before the terminal can"),
+    ("dusk.page", "Dusk takes it, and only while it is open"),
 ];
+
+const IN_THE_EDITOR: CommandContext = CommandContext {
+    has_active_document: true,
+    editor_focused: true,
+    modal_open: false,
+    palette_open: false,
+    popup_open: false,
+    terminal_focused: false,
+    find_bar_focused: false,
+    settings_focused: false,
+    designer_active: false,
+    text_focused: false,
+    is_debugging: false,
+    game_running: false,
+    engine_active: false,
+    notebook_active: false,
+    ai_editing: false,
+    macro_ready: false,
+    now_seconds: 0.0,
+};
 
 /// The places the keyboard can be in, beside a file that is edited.
 fn elsewhere() -> [CommandContext; 6] {
-    let base = CommandContext {
-        has_active_document: true,
-        editor_focused: true,
-        ..CommandContext::default()
-    };
+    let base = IN_THE_EDITOR;
     [
         CommandContext {
             is_debugging: true,
@@ -134,7 +152,20 @@ fn started_in(app: &HexApp, ctx: CommandContext, chord: KeyChord) -> Option<AppA
 }
 
 /// The text and what is selected in it, with the caret in the middle of a word in the middle.
-fn begin_again(window: &mut Window) {
+pub(super) fn begin_again(window: &mut Window) {
+    let ctx = app(window).shell_command_context();
+    if !ctx.editor_focused || ctx.popup_open || ctx.palette_open {
+        for _ in 0..2 {
+            press(window, KeyStroke::new(Key::Escape, false, false, false));
+        }
+        app(window).focus_editor_slot();
+        window.frame();
+        if !app(window).shell_command_context().editor_focused {
+            window.click(800.0, 300.0);
+        }
+        let ctx = app(window).shell_command_context();
+        assert!(ctx.editor_focused, "{ctx:?}");
+    }
     let set = app(window).with_mounted_editor(|code| {
         if code.document().text() != TEXT {
             code.document_mut().set_text(TEXT.to_owned());
@@ -171,10 +202,10 @@ fn try_keys(window: &mut Window, written: &str, wanted: &AppAction) -> Result<()
             Err(format!("the editor takes them too and leaves {after:?}"))
         };
     }
-    let in_a_mode = elsewhere()
-        .into_iter()
-        .any(|ctx| started_in(app, ctx, chord).as_ref() == Some(wanted));
-    if in_a_mode {
+    // What starts nowhere but in a mode is not expected here. What the table gives to the plain editor is.
+    let starts = |ctx| started_in(app, ctx, chord).as_ref() == Some(wanted);
+    let only_in_a_mode = !starts(IN_THE_EDITOR) && elsewhere().into_iter().any(starts);
+    if only_in_a_mode {
         Ok(())
     } else {
         Err(format!("they start {heard:?}"))
@@ -272,7 +303,7 @@ fn every_shortcut_like_in_visual_studio_starts_its_command() {
 }
 
 /// Commands that start programs, ask the network or end the app.
-const LEAVE_ALONE: &[&str] = &[
+pub(super) const LEAVE_ALONE: &[&str] = &[
     "agent",
     "ai.",
     "app.quit",
@@ -420,4 +451,58 @@ fn escape_closes_the_suggestions_before_it_gives_up_the_carets() {
             Some((false, false))
         ]
     );
+}
+
+#[test]
+fn a_held_key_goes_on_until_it_is_let_go() {
+    let (mut window, folder) = with_a_file("held");
+    begin_again(&mut window);
+    let alt = InputEvent::Modifiers(Modifiers {
+        alt: true,
+        ..Modifiers::default()
+    });
+    let key = |down, repeat| InputEvent::Key {
+        key: Key::Up,
+        down,
+        repeat,
+    };
+    let line = |window: &mut Window| {
+        window.frame();
+        app(window).with_mounted_editor(|code| code.document().caret().line)
+    };
+    window.0.push_input(alt.clone());
+    window.0.push_input(key(true, false));
+    assert_eq!(line(&mut window), Some(1));
+    window.0.push_input(key(true, true));
+    assert_eq!(line(&mut window), Some(0));
+    let text = "    two(2);\nfn main() {\n    one(1);\n    three(3);\n}\n";
+    let now = app(&mut window).with_mounted_editor(|code| code.document().text());
+    assert_eq!(now.as_deref(), Some(text));
+    // Let go, a repeat belongs to nobody here any more.
+    window.0.push_input(key(false, false));
+    window.frame();
+    app(&mut window).shell_state.heard = Some(Vec::new());
+    window.0.push_input(key(true, true));
+    window.frame();
+    let heard = app(&mut window).shell_state.heard.take();
+    let _ = fs::remove_dir_all(&folder);
+    assert_eq!(heard, Some(Vec::new()));
+}
+
+#[test]
+fn the_unsaved_mark_comes_with_the_first_letter_and_goes_with_undo() {
+    let (mut window, folder) = with_a_file("mark");
+    begin_again(&mut window);
+    let marked = |window: &mut Window| {
+        window.frame();
+        let app = app(window);
+        assert!(!app.tabs_dirty, "the strip is made in the same frame");
+        !app.documents_state.shown_unsaved.is_empty()
+    };
+    assert!(!marked(&mut window));
+    window.0.push_input(InputEvent::Text("x".to_owned()));
+    assert!(marked(&mut window));
+    app(&mut window).with_mounted_editor(|code| code.document_mut().undo());
+    assert!(!marked(&mut window));
+    let _ = fs::remove_dir_all(&folder);
 }

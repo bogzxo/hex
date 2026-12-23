@@ -149,6 +149,7 @@ impl Applied {
             indent_guides: s.indent_guides,
             line_numbers: s.line_numbers,
             sticky_scroll: s.sticky_scroll,
+            problems_in_lines: s.problems_in_lines,
             ..base.clone()
         };
         Self {

@@ -1087,12 +1087,9 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
         "places.back" | "places.forward" | "editor.split" => {
             !ctx.find_bar_focused && !ctx.text_focused
         }
-        // Someone who types into a box does not mean the text of the file.
-        id if id.starts_with("edit.") || id.starts_with("dawn.carets") => {
-            id == "edit.find_in_files"
-                || id == "edit.replace_in_files"
-                || (!ctx.find_bar_focused && !ctx.text_focused)
-        }
+        // Someone who types into a box or walks through the tree does not mean the text of the file.
+        "edit.find_in_files" | "edit.replace_in_files" => true,
+        id if id.starts_with("edit.") || id.starts_with("dawn.carets") => ctx.editor_focused,
         id if belongs_to_a_mode(id) => match id.split('.').next() {
             Some("engine") => ctx.engine_active,
             Some("notebook") => ctx.notebook_active,

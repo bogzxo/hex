@@ -190,6 +190,8 @@ pub struct EditorViewConfig {
     pub highlight_todos: bool,
     pub line_numbers: bool,
     pub sticky_scroll: bool,
+    /// What is wrong with a line stands after its text.
+    pub problems_in_lines: bool,
     /// Tab leaves the text and goes to the next control, for people who work without a mouse.
     pub tab_moves_focus: bool,
 }
@@ -209,6 +211,7 @@ impl Default for EditorViewConfig {
             highlight_todos: true,
             line_numbers: true,
             sticky_scroll: true,
+            problems_in_lines: true,
             tab_moves_focus: false,
         }
     }
@@ -1829,39 +1832,22 @@ impl Editor {
         }
     }
 
+    /// What copying takes, the lines of the carets when nothing is selected.
     pub fn copy_selection(&self) -> Option<String> {
-        let w = self.active_widget()?;
-        let doc = w.document();
-        if !doc.has_selection() && !doc.has_extra_carets() {
-            return None;
-        }
-        Some(if doc.has_extra_carets() {
-            doc.selected_text_of_every()
-        } else {
-            doc.selected_text()
-        })
+        let text = self.active_widget()?.text_to_copy();
+        (!text.is_empty()).then_some(text)
     }
 
     pub fn cut_selection(&mut self) -> Option<String> {
-        let w = self.active_widget_mut()?;
-        if w.read_only {
-            return None;
-        }
-        let doc = w.document();
-        if !doc.has_selection() && !doc.has_extra_carets() {
-            return None;
-        }
-        let text = if doc.has_extra_carets() {
-            doc.selected_text_of_every()
-        } else {
-            doc.selected_text()
-        };
-        w.document_mut().delete();
-        Some(text)
+        let w = self.active_widget_mut().filter(|w| !w.read_only)?;
+        let text = w.cut_text();
+        (!text.is_empty()).then_some(text)
     }
 
     pub fn paste_text(&mut self, text: &str) {
-        self.insert_text(text);
+        if let Some(w) = self.active_widget_mut().filter(|w| !w.read_only) {
+            w.paste_text(text);
+        }
     }
 
     pub fn insert_text(&mut self, text: &str) {
@@ -1906,7 +1892,7 @@ impl Editor {
         if let Some(w) = self.active_widget_mut()
             && !w.read_only
         {
-            w.document_mut().indent_lines();
+            w.document_mut().indent_whole_lines();
         }
     }
 
@@ -2006,11 +1992,35 @@ impl Editor {
         }
     }
 
+    pub fn delete_lines(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().delete_lines();
+        }
+    }
+
+    pub fn join_lines(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().join_lines();
+        }
+    }
+
     pub fn open_line_below(&mut self) {
         if let Some(w) = self.active_widget_mut()
             && !w.read_only
         {
-            w.document_mut().open_line();
+            w.document_mut().new_line_below();
+        }
+    }
+
+    pub fn open_line_above(&mut self) {
+        if let Some(w) = self.active_widget_mut()
+            && !w.read_only
+        {
+            w.document_mut().new_line_above();
         }
     }
 
@@ -2840,5 +2850,6 @@ fn apply_view_config(widget: &mut CodeEditor, cfg: &EditorViewConfig, zoom: f32)
     widget.set_highlight_todos(cfg.highlight_todos);
     widget.line_numbers = cfg.line_numbers;
     widget.sticky_scroll = cfg.sticky_scroll;
+    widget.problem_text = cfg.problems_in_lines;
     widget.set_tab_moves_focus(cfg.tab_moves_focus);
 }

@@ -35,6 +35,8 @@ mod rooms;
 pub(crate) mod session;
 mod shell;
 #[cfg(test)]
+mod safety_tests;
+#[cfg(test)]
 mod shortcut_tests;
 pub mod single_instance;
 mod subwindows;
@@ -2568,6 +2570,8 @@ impl HexApp {
 
     fn sync_editor_tabs(&mut self) {
         let (summaries, active) = self.with_editor(|ed| (ed.tab_summaries(), ed.active_index()));
+        let unsaved = summaries.iter().filter(|tab| tab.dirty).map(|tab| tab.id);
+        self.documents_state.shown_unsaved = unsaved.collect();
         // Picture tabs show the preview's name; resolved before the Ui is borrowed.
         let summaries: Vec<_> = summaries
             .into_iter()
@@ -3507,6 +3511,7 @@ impl Scene for HexApp {
             self.sync_editor_tabs();
         }
         self.sync_status_bar();
+        self.rooms_choose(c.input);
         self.rooms_sync();
         self.shell_frame(dt);
         if self.module_enabled(crate::modules::ModuleId::Dusk) {
