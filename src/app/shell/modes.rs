@@ -3,6 +3,8 @@
 //! the centered title ("Welcome  -  folder") and the quiet build line after it.
 
 use glam::vec2;
+use horizon::SceneContext;
+use horizon::desktop::{DesktopSnapshot, FrameInsets};
 use horizon_core::{Insets, Origin, Rect};
 use horizon_layout::{Fill, Style};
 use horizon_ui::controls::Button;
@@ -107,6 +109,8 @@ pub(super) struct ModeState {
     pub(super) menu_placed_for: Option<(f32, f32)>,
     /// Whether the title bar has the Hex mark.
     icon_set: bool,
+    /// The room the system's own window buttons take at the left.
+    system_buttons: f32,
     /// The `22×22` top-left `H` brand mark rendered left of `File`.
     icon_widget: Option<WidgetId>,
     /// The menu bar is Dusk's `Terminal  View  Help` (see `MainMenuController::set_dusk`).
@@ -490,7 +494,22 @@ impl HexApp {
     /// Rendered as its own `20×20` `ImageView` so the full-color orange PNG is never tinted by
     /// the Aero Blue theme accent or skipped when `TitleBar::icon_file` is empty.
     fn shell_set_title_icon(&mut self, bar_id: WidgetId) {
+        let start = 14.0 + self.shell_state.modes.system_buttons;
         if self.shell_state.modes.icon_set {
+            let icon = self.shell_state.modes.icon_widget;
+            // Asking for the style to change it wakes the window, so it is looked at first.
+            let moved = icon
+                .and_then(|id| self.ui.style(id))
+                .is_some_and(|style| style.position.x != start);
+            if let Some(style) = icon.filter(|_| moved).and_then(|id| self.ui.style_mut(id)) {
+                style.position.x = start;
+                let at = style.position;
+                self.guidance_mount_mark(at, 0.0, 0);
+                if let Some(bar) = self.ui.get_mut::<TitleBar>(bar_id) {
+                    bar.leading_inset = start + 28.0;
+                }
+                self.layout_dirty = true;
+            }
             return;
         }
         self.shell_state.modes.icon_set = true;
@@ -499,7 +518,7 @@ impl HexApp {
         };
         if let Some(bar) = self.ui.get_mut::<TitleBar>(bar_id) {
             bar.set_icon_image(None);
-            bar.leading_inset = 42.0;
+            bar.leading_inset = start + 28.0;
         }
         let image = AppIconVariant::Stable.decode().ok();
         let mut view = ImageView::new(image);
@@ -507,20 +526,42 @@ impl HexApp {
         view.align = Origin::Center;
         let side = 22.0;
         let y = ((height - side) * 0.5).max(0.0).round();
-        self.guidance_mount_mark(vec2(14.0, y), side, PILL_Z + 1);
+        self.guidance_mount_mark(vec2(start, y), side, PILL_Z + 1);
         let id = self.ui.add(view);
         self.ui.set_style(
             id,
             Style {
                 anchor: Origin::TopLeft,
                 pivot: Some(Origin::TopLeft),
-                position: vec2(14.0, y),
+                position: vec2(start, y),
                 size: vec2(side, side),
                 ..Style::default()
             },
         );
         self.ui.set_z(id, PILL_Z);
         self.shell_state.modes.icon_widget = Some(id);
+    }
+
+    /// Leaves room for the three buttons macOS puts in the bar. They keep their size whatever Hex's is, and are gone in
+    /// full screen. Its bar moves the window where Hex has nothing to press.
+    pub(in crate::app) fn shell_share_title_bar(&mut self, c: &mut SceneContext<'_>) {
+        if !cfg!(target_os = "macos") {
+            return;
+        }
+        let full = c
+            .resources
+            .get::<DesktopSnapshot>()
+            .is_some_and(|window| window.fullscreen);
+        self.shell_state.modes.system_buttons = if full {
+            0.0
+        } else {
+            FrameInsets::MACOS_TRAFFIC_LIGHTS.leading / self.interface_scale.max(0.1)
+        };
+        let under = self.ui.hovered();
+        let empty = under.is_none() || under == self.title_bar;
+        let below = c.input.mouse.y > self.shell_frame_insets().top;
+        let menu = self.shell_state.menus.is_open(&self.ui);
+        c.commands.set_window_movable(below || (empty && !menu));
     }
 
     /// Puts the menu on the title bar, right of the mark, as wide as its titles are, and keeps

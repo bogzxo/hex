@@ -116,12 +116,16 @@ fn main() -> Result<(), horizon::RunError> {
 
     let (width, height) = options.window_size.unwrap_or((1440, 900));
     let mut config = EngineConfig::new("Hex", width, height).application();
-    config.window.decorations = false;
+    config.window.decorations = cfg!(target_os = "macos");
     config.window.resizable = true;
 
     let mut engine = GameEngine::new(config);
-    // The program draws the frame (C# `DesktopWindow`): resize edges, minimum size, window buttons.
-    engine.desktop.custom_frame = true;
+    // The program draws the frame (C# `DesktopWindow`): resize edges, minimum size, window buttons. On the Mac the
+    // system does, and Hex's bar runs under its three buttons.
+    let own_frame = !cfg!(target_os = "macos");
+    engine.desktop.custom_frame = own_frame;
+    engine.desktop.native_chrome = !own_frame;
+    engine.desktop.enforce_min_window_size = true;
     // Where the window was left comes back, and --size says otherwise for this run. With nothing
     // kept and no --size Hex comes up maximised, as C# does.
     const BOUNDS_FOLDER: &str = "hex-ide";

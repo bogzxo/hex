@@ -1010,6 +1010,7 @@ impl HexApp {
     /// What the engine says about the window, mirrored onto the title bar, the operating
     /// system's title and the bounds file.
     pub(super) fn chrome_sync_window(&mut self, c: &mut SceneContext<'_>, dt: f32) {
+        self.shell_share_title_bar(c);
         let snapshot = c.resources.get::<DesktopSnapshot>();
         if let Some(snap) = snapshot {
             if snap.maximized != self.chrome.maximized {

@@ -95,7 +95,12 @@ use crate::workspace::{ExplorerPanel, Workspace};
 
 pub use args::LaunchOptions;
 
-const TITLE_BAR_H: f32 = horizon_ui::theme::ThemeMetrics::TOP_BAR_H;
+/// As tall as the system's own bar on macOS, whose three buttons stand in its middle.
+const TITLE_BAR_H: f32 = if cfg!(target_os = "macos") {
+    horizon::desktop::FrameInsets::MACOS_TRAFFIC_LIGHTS.height
+} else {
+    horizon_ui::theme::ThemeMetrics::TOP_BAR_H
+};
 #[allow(dead_code)]
 const MENU_BAR_H: f32 = 28.0;
 const STATUS_BAR_H: f32 = horizon_ui::theme::ThemeMetrics::STATUS_BAR_H;
@@ -1163,9 +1168,10 @@ impl HexApp {
             self.interface_scale = scale;
         }
 
-        // Title bar (frameless desktop chrome, `44px` per `ThemeMetrics::TOP_BAR_H`)
+        // Title bar (frameless desktop chrome)
         let mut bar = TitleBar::new("Hex");
         bar.height = TITLE_BAR_H;
+        bar.window_buttons = !cfg!(target_os = "macos");
         let title_bar = self.ui.add(bar);
         self.ui.set_style(
             title_bar,

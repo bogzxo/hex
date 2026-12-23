@@ -428,3 +428,62 @@ fn a_letter_typed_after_unsaved_text_came_back_is_added_to_it() {
     );
     let _ = fs::remove_dir_all(&folder);
 }
+
+/// macOS puts its three buttons at the left of the bar, everywhere else Hex draws its own at the right.
+#[test]
+fn the_title_bar_has_the_buttons_of_the_system() {
+    use horizon::desktop::DesktopSnapshot;
+    use horizon_ui::panels::TitleBar;
+
+    let folder = std::env::temp_dir().join(format!("hex-typing-bar-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    let mut app = HexApp::new(LaunchOptions::default());
+    app.test_data_dir = Some(folder.join("data"));
+    let mut window = Window(GameEngine::new(Default::default()));
+    window.0.set_scene(app);
+    let mut bar = |fullscreen| {
+        window.0.resources.insert(DesktopSnapshot {
+            fullscreen,
+            ..DesktopSnapshot::default()
+        });
+        window.frame();
+        window.frame();
+        let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+        let bar = app.ui.get::<TitleBar>(app.title_bar.expect("a title bar"));
+        let bar = bar.expect("mounted");
+        (bar.buttons_room() > 0.0, bar.leading_inset)
+    };
+    let mac = cfg!(target_os = "macos");
+    let (own, left) = bar(false);
+    assert_eq!(own, !mac);
+    assert_eq!(left, if mac { 114.0 } else { 42.0 });
+    // In full screen the system takes its buttons away.
+    assert_eq!(bar(true).1, 42.0);
+    assert_eq!(bar(false).1, left);
+    let _ = fs::remove_dir_all(&folder);
+}
+
+/// A window nobody touches draws nothing: no part of the bars asks for another frame every frame.
+#[test]
+fn a_window_at_rest_asks_for_no_frames() {
+    let folder = std::env::temp_dir().join(format!("hex-typing-rest-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    let mut app = HexApp::new(LaunchOptions::default());
+    app.test_data_dir = Some(folder.join("data"));
+    let mut window = Window(GameEngine::new(Default::default()));
+    window.0.set_scene(app);
+    let (mut quiet, mut before) = (0, 0);
+    for _ in 0..600 {
+        window.frame();
+        let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+        // Counted up by everything that asks for a frame.
+        let now = app.ui.generation();
+        quiet = if now == before { quiet + 1 } else { 0 };
+        before = now;
+    }
+    assert!(
+        quiet > 60,
+        "still drawing after 600 frames, {quiet} quiet ones"
+    );
+    let _ = fs::remove_dir_all(&folder);
+}
