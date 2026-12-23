@@ -85,6 +85,19 @@ One unit is one metre. A model made in centimetres comes out a hundred times too
 
 The model brings its own materials. Add a `Material3D` to change them: it begins with the values of the model.
 
+Plants sway in the wind, in the game and in the view while the button **Motion** above it is on. How strong the wind blows is the **Wind** of the `WorldEnvironment3D`.
+
+## A figure that moves
+
+The player is `models/figure.glb`, a plain figure with bones and eight clips: `idle`, `walk`, `run`, `sprint`, `jump`, `fall`, `crouch` and `crouch_walk`. Every model with bones works the same way:
+
+- `Animator3D` plays a clip. Drag a model with bones into the scene and it has one already, if one of its clips is called idle. In the Inspector **clip** is a list of what the model has.
+- While **Motion** above the view is on, the figure you choose plays its clip there.
+- In a script, `animator.play("run", 0.15)` goes over to another clip within 0.15 seconds.
+- `BoneAttachment3D` makes an entity follow a bone, a lamp in a hand for example. Put the entity inside the figure and choose the **bone** from the list.
+
+To play as a figure of your own, open `prefabs/player.prefab.hor` and choose its file as the **asset** of `Mannequin`. If its clips have other names, change them in `animate` in `scripts/PlayerController.hor`.
+
 ## Write a script
 
 A script is a behaviour that belongs to an entity. This one makes a thing go up and down. Save it as `scripts/Lift.hor`:
