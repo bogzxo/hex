@@ -419,6 +419,18 @@ fn a_shortcut_and_all_that_follows_it_can_come_in_one_frame() {
 }
 
 #[test]
+fn a_line_after_the_name_counts_while_the_folder_is_still_read() {
+    let (mut window, folder) = with_four_files("slow-folder");
+    let _reading = app(&mut window).nav_read_files_slowly();
+    app(&mut window).dispatch(AppAction::OpenQuickOpen);
+    window.frame();
+    at_once(&mut window, "three:2:1\nzq", false);
+    assert_eq!(front(&mut window), "three.rs");
+    assert_eq!(window.text(), "fn a() {}\nzq");
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn enter_never_takes_a_file_from_the_list_of_something_else() {
     let (mut window, folder) = with_four_files("slow-list");
     let hint = |window: &mut Window| app(window).nav_picker_hint().unwrap_or_default();

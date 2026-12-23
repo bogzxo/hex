@@ -1689,6 +1689,18 @@ impl super::HexApp {
         }
     }
 
+    /// Lets the index of the files stay unread for as long as what this gives is kept.
+    #[cfg(test)]
+    pub(super) fn nav_read_files_slowly(&mut self) -> impl Sized + use<> {
+        let (kept, rx) = mpsc::channel();
+        let (roots, rules) = (self.nav_roots(), self.nav_exclude_rules());
+        let index = &mut self.navigation_state.files;
+        (index.roots, index.rules, index.dirty) = (roots, rules, false);
+        index.files = None;
+        index.building = Some(rx);
+        kept
+    }
+
     /// Says beneath the list that the choice is known and what it is chosen from is not.
     pub(super) fn nav_say_it_searches(&mut self) {
         let Some(picker) = self.navigation_state.picker.as_ref() else {
@@ -1925,7 +1937,7 @@ impl super::HexApp {
             // Still being read, or nothing to read: what is open and visited recently, the way
             // quick open's cold start is (`SeedQuickOpenChoices`).
             let reading = self.navigation_state.files.building.is_some();
-            let rows = self.nav_seed_rows(&roots, &recent, &query);
+            let rows = self.nav_seed_rows(&roots, &recent, &query, line, column);
             let hint = if reading {
                 format!("Indexing files in {place}...")
             } else {
@@ -1994,7 +2006,14 @@ impl super::HexApp {
     }
 
     /// The open and recently visited files of `roots` that match `query`.
-    fn nav_seed_rows(&self, roots: &[PathBuf], recent: &[PathBuf], query: &str) -> Vec<NavRow> {
+    fn nav_seed_rows(
+        &self,
+        roots: &[PathBuf],
+        recent: &[PathBuf],
+        query: &str,
+        line: Option<usize>,
+        column: Option<usize>,
+    ) -> Vec<NavRow> {
         let mut seen = HashSet::new();
         let mut rows = Vec::new();
         let open = self.editor.open_paths();
@@ -2030,8 +2049,8 @@ impl super::HexApp {
                 icon: crate::workspace::hor_kind_icon(path).unwrap_or("file"),
                 target: NavTarget::File {
                     path: path.clone(),
-                    line: None,
-                    column: None,
+                    line,
+                    column: line.and(column),
                 },
             });
         }
