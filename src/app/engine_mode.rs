@@ -14,6 +14,7 @@ use glam::{Vec2, vec2};
 use horizon::ui::editor::CodeEditor;
 use horizon_core::{Insets, Origin, Rect};
 use horizon_text::TextPosition;
+use horizon_tooling::FileChange;
 use horizon_ui::floating_window::WINDOW_CLOSING;
 use horizon_ui::{Action, FloatingWindow, WidgetId, WindowSize};
 
@@ -62,6 +63,7 @@ struct GameLine {
 #[derive(Default)]
 pub(super) struct EngineState {
     active: bool,
+    project_files: crate::engine::listing::ProjectFiles,
     widget: Option<WidgetId>,
     child: Option<Child>,
     /// Held by the thread that waits for the last stopped game. Its files are free when the
@@ -1537,7 +1539,8 @@ impl super::HexApp {
         // Without a game the window still comes back for what was found in the project's folder.
         let view = self.engine_state.widget.filter(|_| self.engine_state.active);
         let folder = view.and_then(|id| self.ui.get::<EngineWorkspaceView>(id)).and_then(EngineWorkspaceView::folder_delay);
-        game.into_iter().chain(folder).min()
+        let code = self.engine_state.project_files.delay();
+        game.into_iter().chain(folder).chain(code).min()
     }
 
     /// Whether the last stopped game still has its files.
@@ -1646,11 +1649,29 @@ impl super::HexApp {
         );
     }
 
+    /// Tells the language server what other programs did to the scripts, scenes and prefabs of the project, or its
+    /// errors would stay after they were repaired.
+    fn engine_follow_project(&mut self) {
+        let is_hidl = |path: &Path| path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("hor"));
+        if !self.editor.active_path().is_some_and(is_hidl) {
+            return;
+        }
+        let Some(root) = self.engine_root() else { return };
+        let changes: Vec<_> = (self.engine_state.project_files.poll(&root).into_iter())
+            .map(|(path, there)| (path, if there { FileChange::Changed } else { FileChange::Deleted }))
+            .collect();
+        if !changes.is_empty() {
+            let now = self.now_ms();
+            self.tools.on_files_changed(&changes, now);
+        }
+    }
+
     /// Every frame: what the game wrote goes to the Tasks output and the Engine console,
     /// frame time is updated, and the end of the game is noticed.
     pub(super) fn engine_tick(&mut self) {
         if !self.engine_state.active {
             self.engine_track_dawn_focus();
+            self.engine_follow_project();
         }
         self.engine_side_sync();
         if self.engine_state.play_waiting && !self.engine_closing() {

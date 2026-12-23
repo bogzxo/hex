@@ -433,6 +433,39 @@ fn half_a_word_is_not_called_wrong_while_it_is_written() {
     );
 }
 
+/// The script of the wizard's 3D game knows about a prefab that another program writes, wrong and right again.
+#[test]
+fn a_script_is_told_when_its_prefab_is_right_again() {
+    alone(
+        "a_script_is_told_when_its_prefab_is_right_again",
+        &["hidl"],
+        |folder| {
+            use crate::hidl_project::{ProjectTemplate, TypingMode, scaffold_project};
+            let made = scaffold_project(ProjectTemplate::Scene3d, folder, "yard", "Yard", TypingMode::Gradual, "");
+            let (project, _) = made.expect("a project");
+            let prefab = project.join("prefabs/coin.prefab.hor");
+            let right = std::fs::read_to_string(&prefab).expect("the prefab");
+            let mut window = start(folder, &[&project.display().to_string()]);
+            app(&mut window).dispatch(AppAction::OpenFile(project.join("scripts/Coin.hor")));
+            let wrong = |app: &mut HexApp| app.with_editor(|ed| ed.shared_diagnostics().len());
+            wait(&mut window, "the colours", |app| {
+                let coloured = |code: &mut horizon::ui::editor::CodeEditor| {
+                    !code.services().semantic_tokens().is_empty()
+                };
+                app.with_mounted_editor(coloured).unwrap_or(false)
+            });
+            assert_eq!(wrong(app(&mut window)), 0);
+            for _ in 0..2 {
+                std::fs::write(&prefab, right.replace("    Coin coin {},\n", "")).expect("written");
+                wait(&mut window, "that it is not attached", |app| wrong(app) > 0);
+                std::fs::write(&prefab, &right).expect("written");
+                wait(&mut window, "that it is attached", |app| wrong(app) == 0);
+            }
+            end(window);
+        },
+    );
+}
+
 #[test]
 fn the_parameters_of_a_call_follow_the_caret_and_go_with_its_end() {
     alone(

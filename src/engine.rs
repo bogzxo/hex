@@ -14,7 +14,7 @@ mod model_picture;
 mod prefab_picture;
 mod models;
 mod inspector;
-mod listing;
+pub(crate) mod listing;
 pub(crate) mod morph;
 mod pipeline;
 mod play;
