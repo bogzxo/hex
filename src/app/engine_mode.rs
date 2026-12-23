@@ -4,6 +4,7 @@ mod morph;
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
@@ -62,6 +63,11 @@ pub(super) struct EngineState {
     active: bool,
     widget: Option<WidgetId>,
     child: Option<Child>,
+    /// Held by the thread that waits for the last stopped game. Its files are free when the
+    /// thread has let go.
+    closing: Option<Arc<()>>,
+    /// Play was asked for while the last game was still closing.
+    play_waiting: bool,
     lines: Option<Receiver<GameLine>>,
     paused: bool,
     scanned_root: Option<PathBuf>,
@@ -1008,7 +1014,7 @@ impl super::HexApp {
 
     /// Whether a game preview child process is still running.
     pub(super) fn engine_has_child(&self) -> bool {
-        self.engine_state.child.is_some()
+        self.engine_state.child.is_some() || self.engine_state.play_waiting
     }
 
     /// Back to the code workspace. A game that is running keeps running.
@@ -1311,6 +1317,12 @@ impl super::HexApp {
             self.set_status("The game is already running", false);
             return;
         }
+        if self.engine_closing() {
+            self.engine_state.play_waiting = true;
+            self.set_status("The game starts when the last one has closed", false);
+            return;
+        }
+        self.engine_state.play_waiting = false;
         let Some(root) = self.engine_root() else {
             self.set_status("Open the game's folder first", true);
             return;
@@ -1413,16 +1425,25 @@ impl super::HexApp {
     }
 
     pub(super) fn engine_stop(&mut self, say: bool) {
+        let waiting = std::mem::take(&mut self.engine_state.play_waiting);
         let Some(mut child) = self.engine_state.child.take() else {
             if say {
-                self.set_status("No game is running", false);
+                let said = if waiting { "Game preview stopped" } else { "No game is running" };
+                self.set_status(said, false);
             }
             return;
         };
         let _ = child.kill();
-        let _ = child.wait();
+        // Waiting for it takes some hundred milliseconds, which is not for the window's thread.
+        let held = Arc::new(());
+        self.engine_state.closing = Some(held.clone());
+        let runtime = self.engine_state.runtime.take();
+        self.farewell.run("hex-close-game", move || {
+            let _ = child.wait();
+            drop(runtime);
+            drop(held);
+        });
         self.engine_state.lines = None;
-        self.engine_state.runtime = None;
         self.engine_state.paused = false;
         self.engine_clear_pause_file();
         self.engine_sync_view();
@@ -1433,11 +1454,19 @@ impl super::HexApp {
 
     /// When the next frame is owed to the running game. `None` while none runs.
     pub(super) fn engine_poll_delay(&self) -> Option<std::time::Duration> {
+        if self.engine_state.play_waiting {
+            return Some(POLL_SHOWN);
+        }
         poll_delay(
             self.engine_state.child.is_some(),
             self.engine_state.active,
             self.engine_state.paused,
         )
+    }
+
+    /// Whether the last stopped game still has its files.
+    fn engine_closing(&self) -> bool {
+        self.engine_state.closing.as_ref().is_some_and(|held| Arc::strong_count(held) > 1)
     }
 
     fn engine_pause_file(&self) -> Option<PathBuf> {
@@ -1543,6 +1572,9 @@ impl super::HexApp {
             self.engine_track_dawn_focus();
         }
         self.engine_side_sync();
+        if self.engine_state.play_waiting && !self.engine_closing() {
+            self.engine_run();
+        }
         if !self.engine_state.active && self.engine_state.child.is_none() {
             self.engine_state.last_frame_at = None;
             return;
