@@ -1073,7 +1073,7 @@ impl EngineWorkspaceView {
             document.create_3d(None, name, Some((BLOCK, &fields)), on_the_ground, None)
         } else {
             let Some(seed) = blockout::SEEDS.iter().find(|seed| seed.name == name) else { return false };
-            document.create_group(name, place, &seed.text())
+            document.create_group(name, place, seed.children())
         };
         let added = (document.entities.len() > made)
             .then(|| document.entities.iter().rposition(|node| node.parent.is_none()))

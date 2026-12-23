@@ -7,7 +7,7 @@ use horizon::bridge::BridgeMessage;
 use horizon::components2d::{LightingMode2D, PipelinePreset2D, PipelineSettings2D};
 use horizon_core::Color;
 
-use super::document::{Component, Document, Entity, Format, field_value, quoted, triple, unquote};
+use super::document::{Component, Document, Entity, field_value, origin_near, triple, tuple, unquote};
 use super::inspector;
 
 pub(super) const COMPONENT: &str = "RenderPipeline2D";
@@ -47,13 +47,13 @@ pub(super) fn choices(key: &str) -> Option<Vec<(String, String)>> {
     let words = |words: &[&str]| {
         words
             .iter()
-            .map(|word| ((*word).to_owned(), quoted(word)))
+            .map(|word| ((*word).to_owned(), (*word).to_owned()))
             .collect()
     };
     Some(match key.rsplit('.').next()? {
         "preset" => PRESETS
             .iter()
-            .map(|(name, word)| ((*name).to_owned(), quoted(word)))
+            .map(|(name, word)| ((*name).to_owned(), (*word).to_owned()))
             .collect(),
         "lighting_mode" => words(LightingMode2D::NAMES),
         "tonemap" => words(TONE_MAPS),
@@ -64,15 +64,15 @@ pub(super) fn choices(key: &str) -> Option<Vec<(String, String)>> {
 fn color(color: Color) -> String {
     let byte = |part: f32| (part.clamp(0.0, 1.0) * 255.0).round() as u32;
     let [r, g, b, _] = color.to_array();
-    format!("0x{:02X}{:02X}{:02X}", byte(r), byte(g), byte(b))
+    format!("0x{:02x}{:02x}{:02x}", byte(r), byte(g), byte(b))
 }
 
 /// What `preset` sets a field to, as a scene file has it.
 fn preset_value(preset: PipelinePreset2D, key: &str) -> Option<String> {
     let set = PipelineSettings2D::preset(preset);
     Some(match key {
-        "preset" => quoted(preset.name()),
-        "lighting_mode" => quoted(LightingMode2D::NAMES[set.lighting_mode as usize]),
+        "preset" => preset.name().to_owned(),
+        "lighting_mode" => LightingMode2D::NAMES[set.lighting_mode as usize].to_owned(),
         "ambient" => color(set.ambient),
         "ambient_intensity" => set.ambient_intensity.to_string(),
         "shadows" => set.shadows.to_string(),
@@ -84,7 +84,7 @@ fn preset_value(preset: PipelinePreset2D, key: &str) -> Option<String> {
         "bloom" => set.bloom.to_string(),
         "bloom_intensity" => set.bloom_intensity.to_string(),
         "bloom_threshold" => set.bloom_threshold.to_string(),
-        "tonemap" => quoted(set.tone_map.name()),
+        "tonemap" => set.tone_map.name().to_owned(),
         "exposure" => set.exposure.to_string(),
         _ => return None,
     })
@@ -121,7 +121,7 @@ pub(super) fn find(doc: &Document) -> Option<(usize, usize)> {
 fn is_pipeline(component: &Component) -> bool {
     matches!(
         component.kind.rsplit('.').next(),
-        Some(COMPONENT | "LightingSettings2D" | "Pipeline2D")
+        Some(COMPONENT)
     )
 }
 
@@ -155,15 +155,15 @@ pub(super) fn set_preset(doc: &mut Document, word: &str) -> Result<usize, String
             })
             .find(|name| !taken(name))
             .unwrap_or_default();
-        let reference = Some(("preset", preset.name()));
-        doc.create(None, &name, Some(COMPONENT), glam::Vec2::ZERO, reference)?;
+        let fields = format!("preset: {}", preset.name());
+        doc.create(None, &name, Some((COMPONENT, &fields)), glam::Vec2::ZERO, None)?;
         return doc
             .entities
             .iter()
             .position(|entity| entity.name == name)
             .ok_or_else(|| "The render settings were not made".into());
     };
-    let mut values = vec![("preset".to_owned(), quoted(preset.name()))];
+    let mut values = vec![("preset".to_owned(), preset.name().to_owned())];
     for field in &doc.entities[id].components[index].fields {
         let key = field.name.to_ascii_lowercase();
         if key != "preset"
@@ -209,12 +209,12 @@ fn pose(doc: &Document, id: usize) -> (&'static str, Vec<(&'static str, String)>
         return ("Transform3D", fields.map(|(key, value)| (key, triple(value))).into());
     }
     let t = doc.entities[id].transform(&doc.source);
-    let pair = |v: glam::Vec2| format!("({}, {})", v.x, v.y);
     let fields = vec![
-        ("at", pair(t.position)),
+        ("at", tuple(t.position)),
         ("rotation", t.rotation.to_string()),
-        ("scale", pair(t.scale)),
-        ("size", pair(t.size)),
+        ("scale", tuple(t.scale)),
+        ("size", tuple(t.size)),
+        ("origin", origin_near(t.pivot).0.to_owned()),
     ];
     ("Transform2D", fields)
 }
@@ -257,7 +257,7 @@ fn changed(
             .collect();
         if field_value(&now.fields, source, &["preset"]).is_none() {
             let preset = preset_of(now, source);
-            out.insert(0, ("preset".into(), quoted(preset.name())));
+            out.insert(0, ("preset".into(), preset.name().to_owned()));
         }
     }
     out
@@ -305,8 +305,6 @@ pub(super) fn live_edits(was: &Document, now: &Document) -> Vec<BridgeMessage> {
             Some(before) => changes_of(was, before, now, id, &paths[id], &mut out),
             // It comes with everything in it.
             None if entity.parent.is_some_and(|parent| old[parent].is_none()) => {}
-            // The old way of writing scenes has no text for one entity by itself.
-            None if matches!(now.format, Format::LegacyScene | Format::LegacyPrefab) => {}
             None => out.push(BridgeMessage::AddToScene {
                 parent: entity.parent.map(|parent| paths[parent].clone()).unwrap_or_default(),
                 path: now.path.to_string_lossy().replace('\\', "/"),
@@ -371,8 +369,7 @@ fn component_changes(
     out: &mut Vec<BridgeMessage>,
 ) {
     let known = |kind: &str| {
-        let is_pose = ["Transform2D", "Transform3D"].iter().any(|pose| kind.eq_ignore_ascii_case(pose));
-        !is_pose && (super::document::builtin(kind) || super::schema3d::fields(kind).is_some())
+        super::document::builtin(kind) || super::schema3d::fields(kind).is_some()
     };
     let mut kinds: Vec<&str> = vec![];
     for component in entity.components.iter().chain(&old.components) {
@@ -429,7 +426,7 @@ entity Torch {
   Light2D glow { radius: 90 },
   TorchFlicker flicker { speed: 2 },
 }
-entity Hero : prefabs.Hero {
+entity Hero: prefabs.Hero {
   sprite.metallic: 0.1,
 }
 "#;
@@ -469,7 +466,7 @@ entity Hero : prefabs.Hero {
         assert!(live_edits(&was, &was).is_empty());
         let now = doc(&SCENE
             .replace("(10, 20)", "(11, 20)")
-            .replace("roughness: 0.5", "emissive: 0.75")
+            .replace("roughness: 0.5", "normal_strength: 0.75")
             .replace("radius: 90", "radius: 120")
             .replace("speed: 2", "speed: 3")
             .replace("metallic: 0.1", "metallic: 0.9"));
@@ -477,7 +474,7 @@ entity Hero : prefabs.Hero {
             told(&live_edits(&was, &now)),
             [
                 "Torch Transform2D at: (11, 20)",
-                "Torch Sprite2D emissive: 0.75, roughness: 1",
+                "Torch Sprite2D normal_strength: 0.75, roughness: 1",
                 "Torch Light2D radius: 120",
                 "Hero sprite metallic: 0.9",
             ]
@@ -495,7 +492,7 @@ entity Hall {
   },
 }
 entity Lamp { at: (0, 3, 0), OmniLight3D light { range: 6, color: 0xFFFFFF } }
-entity Hero : prefabs.Hero { at: (4, 0, 0) }
+entity Hero: prefabs.Hero { at: (4, 0, 0) }
 "#;
 
     #[test]
@@ -508,14 +505,14 @@ entity Hero : prefabs.Hero { at: (4, 0, 0) }
         };
         assert_eq!(edits("(1, 0, 2)", "(1, 0.5, 2)"), ["Hall/Pillar Transform3D at: (1, 0.5, 2)"]);
         assert_eq!(
-            edits("at: (4, 0, 0)", "at: (4, 0, 0) rotation: (0, 90, 0) scale: (2, 2, 2)"),
+            edits("at: (4, 0, 0)", "at: (4, 0, 0), rotation: (0, 90, 0), scale: (2, 2, 2)"),
             ["Hero Transform3D rotation: (0, 90, 0), scale: (2, 2, 2)"]
         );
         assert_eq!(edits("(1, 3, 1)", "(1, 4, 1)"), ["Hall/Pillar PrototypeBlock3D size: (1, 4, 1)"]);
         assert_eq!(edits("range: 6", "range: 9"), ["Lamp OmniLight3D range: 9"]);
         // The second material is not taken for the first.
         assert_eq!(edits("metallic: 1", "metallic: 0.5"), ["Hall/Pillar Material3D#1 metallic: 0.5"]);
-        assert_eq!(edits("roughness: 0.8", ""), ["Hall/Pillar Material3D roughness: 0.6"]);
+        assert_eq!(edits(", roughness: 0.8", ""), ["Hall/Pillar Material3D roughness: 0.6"]);
         // Scripts take theirs at the next Play.
         assert!(edits("speed: 2", "speed: 3").is_empty());
         assert_eq!(
@@ -531,18 +528,18 @@ entity Hero : prefabs.Hero { at: (4, 0, 0) }
             let now = doc(&ROOM.replace(from, to));
             (told(&live_edits(&doc(ROOM), &now)), told(&live_edits(&now, &doc(ROOM))))
         };
-        let (gone, back) = edits("entity Hero : prefabs.Hero { at: (4, 0, 0) }", "");
+        let (gone, back) = edits("entity Hero: prefabs.Hero { at: (4, 0, 0) }", "");
         assert_eq!(gone, ["remove Hero"]);
-        assert_eq!(back, ["add to '' scene 3d entity Hero : prefabs.Hero { at: (4, 0, 0) }"]);
+        assert_eq!(back, ["add to '' scene 3d entity Hero: prefabs.Hero { at: (4, 0, 0) }"]);
         // A new one brings what is in it, and one with another prefab is another one.
-        let (new, gone) = edits("  entity Pillar {", "  entity Shelf { entity Cup { at: (0, 1, 0) } }\n  entity Pillar {");
+        let (new, gone) = edits("  entity Pillar {", "  entity Shelf { entity Cup { at: (0, 1, 0) } },\n  entity Pillar {");
         assert_eq!(new, ["add to 'Hall' scene 3d entity Shelf { entity Cup { at: (0, 1, 0) } }"]);
         assert_eq!(gone, ["remove Hall/Shelf"]);
         let (other, _) = edits("prefabs.Hero", "prefabs.Guard");
-        assert_eq!(other, ["remove Hero", "add to '' scene 3d entity Hero : prefabs.Guard { at: (4, 0, 0) }"]);
+        assert_eq!(other, ["remove Hero", "add to '' scene 3d entity Hero: prefabs.Guard { at: (4, 0, 0) }"]);
 
         // Without the first material the second one is the first.
-        let (gone, back) = edits("    Material3D wood { slot: \"Wood\" roughness: 0.8 }\n", "");
+        let (gone, back) = edits("    Material3D wood { slot: \"Wood\", roughness: 0.8 },\n", "");
         assert_eq!(gone, ["Hall/Pillar without Material3D"]);
         assert_eq!(
             back,
@@ -552,14 +549,14 @@ entity Hero : prefabs.Hero { at: (4, 0, 0) }
                 "Hall/Pillar Material3D#1 slot: \"Iron\", metallic: 1",
             ]
         );
-        let (gone, back) = edits("    Material3D iron { slot: \"Iron\" metallic: 1 }\n", "");
+        let (gone, back) = edits("    Material3D iron { slot: \"Iron\", metallic: 1 },\n", "");
         assert_eq!(gone, ["Hall/Pillar without Material3D#1"]);
         assert_eq!(back, ["Hall/Pillar Material3D#1 slot: \"Iron\", metallic: 1"]);
 
-        let (off, on) = edits("at: (1, 0, 2)", "at: (1, 0, 2) enabled: false tag: \"wall\" layer: actors");
-        assert_eq!(off, ["Hall/Pillar Entity enabled: false, tag: \"wall\", layer: actors"]);
+        let (off, on) = edits("at: (1, 0, 2)", "at: (1, 0, 2), enabled: false, tag: wall, layer: actors");
+        assert_eq!(off, ["Hall/Pillar Entity enabled: false, tag: wall, layer: actors"]);
         assert_eq!(on, ["Hall/Pillar Entity enabled: true, tag: \"\", layer: 0"]);
-        let (off, on) = edits("range: 6", "range: 6 enabled: false");
+        let (off, on) = edits("range: 6", "range: 6, enabled: false");
         assert_eq!((off[0].as_str(), on[0].as_str()), ("Lamp OmniLight3D enabled: false", "Lamp OmniLight3D enabled: true"));
     }
 
@@ -585,10 +582,10 @@ entity Hero : prefabs.Hero { at: (4, 0, 0) }
         let edits = told(&live_edits(&was, &now));
         assert_eq!(edits.len(), 1);
         assert!(edits[0].starts_with("add to '' scene 2d entity RenderPipeline"), "{edits:?}");
-        assert!(edits[0].contains("preset: \"pathtraced\""), "{edits:?}");
+        assert!(edits[0].contains("preset: pathtraced"), "{edits:?}");
 
         // What the file says of the things a preset decides goes along with the next one.
-        now.write_field(id, Some(0), "lighting_mode", "\"pathtraced\"".into())
+        now.write_field(id, Some(0), "lighting_mode", "pathtraced".into())
             .unwrap();
         now.write_field(id, Some(0), "exposure", "1.5".into())
             .unwrap();
@@ -598,8 +595,8 @@ entity Hero : prefabs.Hero { at: (4, 0, 0) }
         let edits = told(&live_edits(&was, &now));
         assert_eq!(edits.len(), 1);
         for part in [
-            "preset: \"unlit\"",
-            "lighting_mode: \"unlit\"",
+            "preset: unlit",
+            "lighting_mode: unlit",
             "exposure: 1.5",
         ] {
             assert!(edits[0].contains(part), "{edits:?}");
@@ -612,7 +609,7 @@ entity Hero : prefabs.Hero { at: (4, 0, 0) }
             &doc(&was.source.replace("pathtraced", "unlit")),
             &now,
         ));
-        assert!(edits[0].contains("preset: \"pathtraced\""), "{edits:?}");
+        assert!(edits[0].contains("preset: pathtraced"), "{edits:?}");
         assert!(set_preset(&mut doc("prefab 2d\nentity A {}\n"), "pbr").is_err());
     }
 
@@ -627,10 +624,7 @@ entity Hero : prefabs.Hero { at: (4, 0, 0) }
         }
         for (key, field) in [("preset", "cinematic"), ("lighting_mode", "pathtraced")] {
             let words = choices(key).unwrap();
-            assert!(
-                words.iter().any(|(_, word)| *word == quoted(field)),
-                "{key}"
-            );
+            assert!(words.iter().any(|(_, word)| *word == field), "{key}");
         }
     }
 }

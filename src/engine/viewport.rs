@@ -521,7 +521,7 @@ impl Viewport {
         let mut sprites = Vec::new();
         if relative.ends_with(".prefab.hor") {
             let source = format!(
-                "scene 2d\nentity Ghost : {} {{\n}}\n",
+                "scene 2d\nentity Ghost: {} {{}}\n",
                 super::document::quoted(&relative)
             );
             let doc = Document::parse(root.join("ghost.scene.hor"), source).ok()?;
@@ -604,9 +604,9 @@ impl Viewport {
             scene.entities[*id].visible && node.components.iter().any(|c| c.kind.contains("Camera"))
         }) {
             let center = scene.entities[cam_id].world.translation;
-            let size = Self::field(cam_node, doc, &["viewport", "size"])
+            let size = Self::field(cam_node, doc, &["viewport"])
                 .and_then(vector)
-                .unwrap_or(Vec2::new(320.0, 180.0))
+                .unwrap_or(Vec2::new(1280.0, 720.0))
                 .abs()
                 .max(Vec2::ONE);
             let zoom = ((area.width - 48.0).max(64.0) / size.x)
@@ -986,7 +986,7 @@ impl Viewport {
             };
 
             // Every visible entity (with `.prefab.hor` inheritance & dotted overrides) in the order
-            // of `(layer_rank, sorting_order / z_index, doc_index)`, so backgrounds draw behind
+            // of `(layer_rank, z_order, doc_index)`, so backgrounds draw behind
             // road strips, props, enemies, and the player.
             let scene = self.scene(doc, root);
             self.pose(&scene, doc, overlay.live);
@@ -1203,7 +1203,7 @@ impl Viewport {
                             };
                             let affine = Affine2::from_scale_angle_translation(
                                 wscale * flip * view_zoom,
-                                -pose.rotation,
+                                -pose.rotation.to_radians(),
                                 screen(pose.position),
                             );
                             canvas.transformed(affine, |canvas| {

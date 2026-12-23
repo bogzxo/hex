@@ -227,18 +227,18 @@ impl AnimEditor {
         let (column, row) = (state.first % columns, state.first / columns);
         // Frames of one row are a step apart; others are listed one by one.
         let steps = if column + state.count <= columns {
-            format!("step: vec({width}, 0), frames: {}", state.count)
+            format!("step: ({width}, 0), frames: {}", state.count)
         } else {
             let listed: Vec<String> = (state.first + 1..state.first + state.count)
                 .map(|index| {
                     let (x, y) = state.origin(index);
-                    format!("vec({x}, {y})")
+                    format!("({x}, {y})")
                 })
                 .collect();
             format!("frames: [{}]", listed.join(", "))
         };
         let source = format!(
-            "{HEADER}\nlet sheet = {{\n    images: {{\n        {stem}: {{\n            file: {},\n            cell: vec({width}, {height}),\n            sprites: {{\n                {clip}: {{ cell: vec({column}, {row}), {steps}, time: {}, repeat: {} }}\n            }}\n        }}\n    }}\n}};\n",
+            "{HEADER}\nlet sheet = {{\n    images: {{\n        {stem}: {{\n            file: {},\n            cell: ({width}, {height}),\n            sprites: {{\n                {clip}: {{ cell: ({column}, {row}), {steps}, time: {}, repeat: {} }},\n            }},\n        }},\n    }},\n}};\n",
             super::document::quoted(file),
             1.0 / state.fps as f32,
             u8::from(!state.looped),

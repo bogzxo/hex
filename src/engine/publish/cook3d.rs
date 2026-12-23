@@ -137,14 +137,14 @@ mod tests {
         assert!(!named_otherwise(scene, "models/room.gltf") && !named_otherwise(scene, "models/wood.png"));
         assert!(named_otherwise("mesh.asset = \"models/room.gltf#Table\";", "models/room.gltf"));
         assert!(named_otherwise("Sprite2D s { my_asset: \"models/wood.png\" }", "models/wood.png"));
-        assert!(named_otherwise("sprite { asset_path: models.wood.png }", "models/wood.png"));
+        assert!(named_otherwise("sprite { asset: models.wood.png }", "models/wood.png"));
     }
 
     #[test]
     fn what_only_a_cooked_model_names_is_left_out_as_well() {
         let mut entries = Entries::new();
         for (path, text) in [
-            ("A.scene.hor", "scene 3d\nentity A { NaniteMesh3D m { asset: \"m/room.gltf\" }, Sound { clip: \"m/hum.ogg\" } }"),
+            ("A.scene.hor", "scene 3d\nentity A { NaniteMesh3D m { asset: \"m/room.gltf\" }, AudioSource3D hum { audio: \"m/hum.ogg\" } }"),
             ("m/room.gltf", r#"{"buffers":[{"uri":"room.bin"}],"images":[{"uri":"both.png"}]}"#),
             ("m/other.gltf", r#"{"images":[{"uri":"both.png"}]}"#),
             ("m/room.bin", "12345"),
