@@ -411,7 +411,7 @@ pub fn parse_project_hor(source: &str) -> HidlProjectManifest {
             "assets" => m.asset_globs = unquoted.to_owned(),
             "locales" => m.locale_globs = unquoted.to_owned(),
             "theme" => m.theme = unquoted.to_owned(),
-            key if game2d::GAME_KEYS.contains(&key) => {
+            key if game2d::KEPT_KEYS.contains(&key) => {
                 extra_lines.push(line);
                 let delta = brace_bracket_delta(val);
                 if delta > 0 {
@@ -749,6 +749,13 @@ project {
     actions: [move_x, jump, fire],
     keep: true,
     workers: 4,
+    uses: [fs],
+    dependencies: {
+        Other: "../other",
+    },
+    options: { trace: false },
+    allow_loose: [Starter.Old],
+    rust_plugins: ["tools"],
 }
 "#;
         let mut manifest = parse_project_hor(original);
@@ -781,6 +788,15 @@ project {
         assert!(saved.contains("actions: [move_x, jump, fire],"));
         assert!(saved.contains("keep: true,"));
         assert!(saved.contains("workers: 4,"));
+        for kept in [
+            "uses: [fs],",
+            "Other: \"../other\",",
+            "options: { trace: false },",
+            "allow_loose: [Starter.Old],",
+            "rust_plugins: [\"tools\"],",
+        ] {
+            assert!(saved.contains(kept), "{kept} is lost in {saved}");
+        }
         assert!(saved.contains("std_sys_fs_read: true,"));
 
         // Re-parsing preserves every field cleanly.
@@ -792,7 +808,7 @@ project {
         assert_eq!(reloaded.typing, TypingMode::Strict);
         assert_eq!(reloaded.profile, ExecutionProfile::DevJit);
         assert!(reloaded.capabilities.std_sys_fs_read);
-        assert_eq!(reloaded.extra_fields.lines().count(), 7);
+        assert_eq!(reloaded.extra_fields.lines().count(), 14);
     }
 
     #[test]

@@ -257,8 +257,11 @@ mod tests {
             checks.summary(Some(&folder));
             count() == 3
         });
-        until("it runs", || folder.join("held").exists());
-        assert!(!cfg!(windows) || !is_over(&folder));
+        // The two before it left their `held` behind, so on Windows only the hold tells that it runs.
+        until("it runs", || match cfg!(windows) {
+            true => folder.join("held").exists() && !is_over(&folder),
+            false => folder.join("held").exists(),
+        });
         drop(checks);
         until("it ends with Hex, and so does what it started", || is_over(&folder));
         assert_eq!(count(), 3);
