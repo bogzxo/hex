@@ -1125,11 +1125,11 @@ mod tests {
         folder.write("block.png", &png(2, 1, &[RED, WHITE]));
         folder.write(
             "prefabs/block.prefab.hor",
-            b"prefab\nentity Block {\n  Sprite2D sprite { asset_path: \"block.png\" }\n}\n",
+            b"prefab 2d\nentity Block {\n  Sprite2D sprite { asset: \"block.png\" },\n}\n",
         );
         let path = folder.write(
             "prefabs/both.prefab.hor",
-            b"prefab\nentity Both : \"prefabs.block\" {\n  entity child {\n    at: (2, 0)\n    Sprite2D sprite { asset_path: \"block.png\", tint: 0x00FF00, flip_x: true }\n  }\n}\n",
+            b"prefab 2d\nentity Both : \"prefabs.block\" {\n  entity child {\n    at: (2, 0),\n    Sprite2D sprite { asset: \"block.png\", tint: 0x00FF00, flip_x: true },\n  },\n}\n",
         );
         let mut cache = ThumbCache::default();
         cache.set_root(Some(&folder.0));
@@ -1150,7 +1150,7 @@ mod tests {
         let picture = folder.write("dot.png", &png(1, 1, &[RED]));
         let path = folder.write(
             "prefabs/dot.prefab.hor",
-            b"prefab\nentity Dot {\n  Sprite2D sprite { asset_path: \"dot.png\" }\n}\n",
+            b"prefab 2d\nentity Dot {\n  Sprite2D sprite { asset: \"dot.png\" },\n}\n",
         );
         let mut cache = ThumbCache::default();
         cache.set_root(Some(&folder.0));

@@ -516,6 +516,12 @@ impl EditorTab {
     }
 }
 
+/// The second view of a file that is shown beside itself. The tab has the text and its history.
+struct Twin {
+    widget: CodeEditor,
+    is_set_up: bool,
+}
+
 /// Multi-document editor state manager for Hex IDE.
 ///
 /// Cheap and side-effect-free on [`Editor::default`]: opens no files and performs
@@ -543,6 +549,9 @@ pub struct Editor {
     split_secondary: Option<TabId>,
     split_ratio: f32,
     split_focused_secondary: bool,
+    /// The active tab is in the left pane.
+    split_active_left: bool,
+    twin: Option<Twin>,
     pending_close: Option<PendingClosePrompt>,
     last_external_poll: Option<Instant>,
     actions: ActionQueue,
@@ -571,6 +580,8 @@ impl Default for Editor {
             split_secondary: None,
             split_ratio: 0.5,
             split_focused_secondary: false,
+            split_active_left: true,
+            twin: None,
             pending_close: None,
             last_external_poll: None,
             actions: ActionQueue::new(),
@@ -755,7 +766,7 @@ impl Editor {
             compared: RefCell::default(),
         };
         self.tabs.push(tab);
-        self.active = Some(self.tabs.len() - 1);
+        self.bring_forward(self.tabs.len() - 1);
         id
     }
 
@@ -855,7 +866,7 @@ impl Editor {
     /// Opens `path` and distinguishes new tabs, already-open tabs, and binary prompts.
     pub fn open_checked(&mut self, path: &Path) -> Result<OpenOutcome, EditorError> {
         if let Some(existing) = self.index_of_path(path) {
-            self.active = Some(existing);
+            self.bring_forward(existing);
             return Ok(OpenOutcome::AlreadyOpen(self.tabs[existing].id));
         }
 
@@ -883,10 +894,13 @@ impl Editor {
     /// show. `None` when it cannot be read as text.
     pub fn open_background(&mut self, path: &Path) -> Option<TabId> {
         let front = self.active;
+        // It goes into neither pane.
+        let split = std::mem::take(&mut self.split_enabled);
         let opened = match self.open_checked(path) {
             Ok(OpenOutcome::Opened(id) | OpenOutcome::AlreadyOpen(id)) => Some(id),
             _ => None,
         };
+        self.split_enabled = split;
         self.active = front;
         opened
     }
@@ -895,7 +909,7 @@ impl Editor {
     /// just like C# Hex (`OpenTextWithEncoding(path, source.Replace('\0', '\u2400'), encoding)`).
     pub fn open_binary_as_text(&mut self, path: &Path) -> Result<TabId, EditorError> {
         if let Some(existing) = self.index_of_path(path) {
-            self.active = Some(existing);
+            self.bring_forward(existing);
             return Ok(self.tabs[existing].id);
         }
 
@@ -1488,23 +1502,6 @@ impl Editor {
         self.place_was = now;
     }
 
-    /// The tabs shown in a split, ordered left to right (by position in the tab strip), so the
-    /// panes keep their sides while the keyboard moves between them.
-    pub fn split_pair_in_order(&self) -> Option<(TabId, TabId)> {
-        if !self.is_split() {
-            return None;
-        }
-        let active = self.active?;
-        let primary = self.tabs.get(active)?.id;
-        let secondary = self.split_secondary?;
-        let secondary_index = self.tabs.iter().position(|t| t.id == secondary)?;
-        if secondary_index < active {
-            Some((secondary, primary))
-        } else {
-            Some((primary, secondary))
-        }
-    }
-
     // ---------------------------------------------------------------------
     // Split-editor current-document consistency
     // ---------------------------------------------------------------------
@@ -1516,6 +1513,80 @@ impl Editor {
     pub fn split_tabs(&self) -> (Option<TabId>, Option<TabId>) {
         let primary = self.active_tab().map(EditorTab::id);
         (primary, self.split_secondary.filter(|_| self.split_enabled))
+    }
+
+    /// Whether both panes show the active file.
+    pub fn is_twin(&self) -> bool {
+        self.is_split()
+            && self.twin.is_some()
+            && self.split_secondary == self.active_tab().map(EditorTab::id)
+    }
+
+    /// Whether the pane with the active tab is the left one of a split.
+    pub fn active_pane_is_left(&self) -> bool {
+        self.split_active_left || !self.is_split()
+    }
+
+    pub fn set_active_pane_left(&mut self, left: bool) {
+        self.split_active_left = left;
+    }
+
+    /// Shows the active file a second time beside itself, with a caret, scroll and folds of its own.
+    pub fn split_with_itself(&mut self) -> bool {
+        let Some(active) = self.active_tab().filter(|tab| tab.can_split()) else {
+            return false;
+        };
+        let id = active.id;
+        let view = active.widget.scroll_offset();
+        let mut widget = CodeEditor::new(active.widget.document().text());
+        // The other pane has the text. Whoever goes to this one gets the text there first.
+        widget.read_only = true;
+        widget.set_scroll_offset(view);
+        self.twin = Some(Twin {
+            widget,
+            is_set_up: false,
+        });
+        self.split_enabled = true;
+        self.split_secondary = Some(id);
+        self.split_focused_secondary = false;
+        // The new pane is the one that is used next, so a file opened now comes up in it.
+        self.split_active_left = false;
+        true
+    }
+
+    /// Exchanges the second view of the active file with `slot`, the way [`Self::swap_tab_widget`]
+    /// does it with the editor of a tab.
+    pub fn swap_twin_widget(&mut self, slot: &mut CodeEditor) -> bool {
+        let Some(mut twin) = self.twin.take() else {
+            return false;
+        };
+        if !twin.is_set_up {
+            let tab = self.active_tab();
+            let path = tab.and_then(|tab| tab.path.clone());
+            self.configure_widget(&mut twin.widget, path.as_deref());
+            if let Some(id) = self
+                .active_tab()
+                .and_then(|tab| tab.language_override.clone())
+            {
+                twin.widget.set_language_id(&id);
+            }
+            twin.is_set_up = true;
+        }
+        std::mem::swap(&mut twin.widget, slot);
+        self.twin = Some(twin);
+        true
+    }
+
+    /// The panes of a file shown twice changed their roles: the one with the text is on the other side.
+    pub fn turn_twin(&mut self) {
+        self.split_active_left = !self.split_active_left;
+    }
+
+    /// Settings or the language changed: the second view takes them over when it is next shown.
+    fn twin_needs_setup(&mut self) {
+        if let Some(twin) = &mut self.twin {
+            twin.is_set_up = false;
+        }
     }
 
     pub fn split_ratio(&self) -> f32 {
@@ -1541,32 +1612,13 @@ impl Editor {
         true
     }
 
-    /// Splits the active document with the most recent other splittable tab, or collapses back.
+    /// Shows the active file twice, side by side, or goes back to one pane.
     pub fn toggle_split(&mut self) -> bool {
         if self.is_split() {
             self.unsplit();
             return false;
         }
-        let Some(active) = self.active_tab() else {
-            return false;
-        };
-        if !active.can_split() {
-            return false;
-        }
-        let active_id = active.id;
-        let other = self
-            .tabs
-            .iter()
-            .rev()
-            .find(|t| t.id != active_id && t.can_split())
-            .map(EditorTab::id);
-        let Some(other_id) = other else {
-            return false;
-        };
-        self.split_enabled = true;
-        self.split_secondary = Some(other_id);
-        self.split_focused_secondary = false;
-        true
+        self.split_with_itself()
     }
 
     pub fn open_to_side(&mut self, id: TabId) -> bool {
@@ -1578,11 +1630,13 @@ impl Editor {
         }
         let active_id = self.active_tab().map(EditorTab::id);
         if active_id == Some(id) {
-            return false;
+            return self.split_with_itself();
         }
+        self.twin = None;
         self.split_enabled = true;
         self.split_secondary = Some(id);
         self.split_focused_secondary = true;
+        self.split_active_left = true;
         true
     }
 
@@ -1590,6 +1644,7 @@ impl Editor {
         self.split_enabled = false;
         self.split_secondary = None;
         self.split_focused_secondary = false;
+        self.twin = None;
     }
 
     // ---------------------------------------------------------------------
@@ -2284,6 +2339,7 @@ impl Editor {
         if self.tabs[index].diff.is_some() || self.tabs[index].placeholder {
             return false;
         }
+        self.twin_needs_setup();
         let path_opt = self.tabs[index].path.clone();
         match language_id {
             Some(id) => {
@@ -2323,6 +2379,7 @@ impl Editor {
     /// Applies `files.associations` globs across all open and future tabs.
     pub fn set_file_associations(&mut self, entries: Vec<(String, String)>) {
         self.file_associations = entries;
+        self.twin_needs_setup();
         for tab in &mut self.tabs {
             tab.widget
                 .registry_mut()
@@ -2425,6 +2482,11 @@ impl Editor {
         self.set_shared_diagnostics(items.into());
     }
 
+    /// The problems that are shown.
+    pub(crate) fn shared_diagnostics(&self) -> &[DiagnosticItem] {
+        &self.diagnostics
+    }
+
     /// [`Self::set_diagnostics`] with a list others hold as well.
     pub(crate) fn set_shared_diagnostics(&mut self, items: Arc<[DiagnosticItem]>) {
         for tab in &mut self.tabs {
@@ -2496,6 +2558,7 @@ impl Editor {
     pub fn toggle_tab_moves_focus(&mut self) -> bool {
         let leaves = !self.config.tab_moves_focus;
         self.config.tab_moves_focus = leaves;
+        self.twin_needs_setup();
         for tab in &mut self.tabs {
             tab.widget.set_tab_moves_focus(leaves);
         }
@@ -2535,6 +2598,7 @@ impl Editor {
 
     pub fn apply_editor_settings(&mut self, config: EditorViewConfig) {
         self.config = config;
+        self.twin_needs_setup();
         let zoom = self.zoom;
         let cfg = self.config.clone();
         for tab in &mut self.tabs {
@@ -2606,7 +2670,7 @@ impl Editor {
             compared: RefCell::default(),
         };
         self.tabs.push(tab);
-        self.active = Some(self.tabs.len() - 1);
+        self.bring_forward(self.tabs.len() - 1);
         id
     }
 
@@ -2628,6 +2692,7 @@ impl Editor {
     }
 
     fn apply_zoom_to_tabs(&mut self) {
+        self.twin_needs_setup();
         let px = (self.config.base_font_px * self.zoom).clamp(6.0, 96.0);
         for tab in &mut self.tabs {
             tab.widget.set_font_size(px);
@@ -2643,6 +2708,7 @@ impl Editor {
             let clamped = doc.clamp(TextPosition::new(line_0based, col_0based));
             doc.move_to(clamped, false);
             w.reveal_caret();
+            w.focus_text();
         }
     }
 
@@ -2677,6 +2743,16 @@ impl Editor {
         Ok(())
     }
 
+    /// Puts a tab in front, in the pane that is used.
+    fn bring_forward(&mut self, index: usize) {
+        let prev = self.active_tab().map(EditorTab::id);
+        self.active = Some(index);
+        self.sync_split_after_select(prev, self.tabs[index].id);
+        if let Some(widget) = self.active_widget_mut() {
+            widget.focus_text();
+        }
+    }
+
     fn sync_split_after_select(&mut self, prev: Option<TabId>, next: TabId) {
         if !self.split_enabled {
             return;
@@ -2686,10 +2762,16 @@ impl Editor {
             self.unsplit();
             return;
         }
+        if self.is_twin() {
+            return;
+        }
+        // Another file came into the pane: the one that was shown twice stays beside it.
+        self.twin = None;
         if self.split_secondary == Some(next) {
             // Keep the two panes showing distinct tabs when swapping focus onto the secondary tab.
             self.split_secondary = prev.filter(|&id| id != next);
             self.split_focused_secondary = false;
+            self.split_active_left = !self.split_active_left;
         }
         if self.split_secondary.is_none() {
             self.unsplit();
@@ -2698,6 +2780,12 @@ impl Editor {
 
     fn sync_split_after_close(&mut self, closed_id: TabId) {
         if !self.split_enabled {
+            return;
+        }
+        if self.twin.is_some() {
+            if self.split_secondary == Some(closed_id) {
+                self.unsplit();
+            }
             return;
         }
         if self.split_secondary == Some(closed_id) {
@@ -2709,7 +2797,9 @@ impl Editor {
                 .find(|t| Some(t.id) != active_id && t.can_split())
                 .map(EditorTab::id);
         }
-        if self.split_secondary.is_none() || self.tabs.len() < 2 {
+        // The pane whose file closed shows the one that is beside it already.
+        let active_id = self.active_tab().map(EditorTab::id);
+        if self.split_secondary.is_none() || self.split_secondary == active_id {
             self.unsplit();
         }
     }
@@ -2759,7 +2849,8 @@ impl Editor {
                 .split_secondary
                 .is_some_and(|sid| self.tabs.iter().any(|t| t.id == sid && t.can_split()));
             let active_ok = self.active_tab().is_some_and(EditorTab::can_split);
-            if !still_has_secondary || !active_ok || self.tabs.len() < 2 {
+            let enough = self.is_twin() || self.twin.is_none() && self.tabs.len() >= 2;
+            if !still_has_secondary || !active_ok || !enough {
                 self.unsplit();
             }
         }

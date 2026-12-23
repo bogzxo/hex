@@ -144,7 +144,7 @@ mod tests {
     fn what_only_a_cooked_model_names_is_left_out_as_well() {
         let mut entries = Entries::new();
         for (path, text) in [
-            ("A.scene.hor", "scene 3d\nentity A { NaniteMesh3D m { asset: \"m/room.gltf\" } Sound { clip: \"m/hum.ogg\" } }"),
+            ("A.scene.hor", "scene 3d\nentity A { NaniteMesh3D m { asset: \"m/room.gltf\" }, Sound { clip: \"m/hum.ogg\" } }"),
             ("m/room.gltf", r#"{"buffers":[{"uri":"room.bin"}],"images":[{"uri":"both.png"}]}"#),
             ("m/other.gltf", r#"{"images":[{"uri":"both.png"}]}"#),
             ("m/room.bin", "12345"),

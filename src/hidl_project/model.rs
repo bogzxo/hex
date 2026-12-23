@@ -656,7 +656,7 @@ func main(args: list<text>): int {{\n\
                 .map_err(|e| format!("Failed to write src/app.hor: {e}"))?;
             fs::write(
                 root.join("layouts/main.hor"),
-                format!("namespace {ns}.Layouts;\n\nshape MainLayout {{\n    padding: int = 20,\n    gap: int = 12,\n}}\n"),
+                format!("namespace {ns}.Layouts;\n\nstruct MainLayout {{\n    padding: int = 20,\n    gap: int = 12,\n}}\n"),
             )
             .ok();
         }

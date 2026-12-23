@@ -1625,6 +1625,7 @@ impl Widget for DebugConsolePanel {
             } => {
                 match *key {
                     Key::Enter | Key::KeypadEnter => self.submit(),
+                    Key::Escape if self.input.text.is_empty() => return,
                     Key::Escape => {
                         self.input.take();
                         self.hist_cursor = None;

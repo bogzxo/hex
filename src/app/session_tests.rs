@@ -7,8 +7,11 @@
 //! `horizon/rust`, with the same profile.
 
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use horizon::GameEngine;
@@ -26,7 +29,8 @@ use crate::tools::output::OutputChannelId;
 
 const SANDBOX: &str = "HEX_TEST_SESSION";
 const TEXT: &str = "fn main() {\n    one();\n    two();\n}\n";
-const LONG: Duration = Duration::from_secs(60);
+/// Only for what never happens: on a machine with much else to do a game takes a minute to load.
+const LONG: Duration = Duration::from_secs(300);
 
 /// Runs `body` in a process of its own, with a folder that is its whole world.
 fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
@@ -214,6 +218,15 @@ fn work_goes_on_where_it_was_left() {
             app(&mut window).mount_active_editor();
             assert_eq!(shown.0, ["other.rs", "main.rs"]);
             assert_eq!(shown.1.as_deref(), Some(file.as_path()));
+            // The file is shown twice from the first restart to the end of the second.
+            let split = app(&mut window).editor.is_split();
+            assert_eq!(split, letter == "c", "before {letter}");
+            assert_eq!(app(&mut window).editor.is_twin(), split);
+            if letter != "d" {
+                app(&mut window).dispatch(AppAction::RunCommand("editor.split".to_owned()));
+                window.frame();
+                window.frame();
+            }
             window.types(letter);
             expected.push_str(letter);
             assert_eq!(window.text(), TEXT.replace("one();", &expected));
@@ -328,7 +341,8 @@ fn a_game_is_opened_played_stopped_and_published() {
             window.frame();
             window.frame();
             press(&mut window, KeyStroke::new(Key::Enter, false, false, false));
-            // Done is what has not grown for two seconds.
+            // Done is what is there with all the pictures and has not grown for two seconds.
+            let least = size(&project.join("assets"));
             let dist = project.join("dist");
             let (mut most, mut since) = (0, Instant::now());
             wait(&mut window, "the game to be published", |_| {
@@ -336,7 +350,7 @@ fn a_game_is_opened_played_stopped_and_published() {
                 if now != most {
                     (most, since) = (now, Instant::now());
                 }
-                most > 0 && since.elapsed() > Duration::from_secs(2)
+                most > least && since.elapsed() > Duration::from_secs(2)
             });
             let mut made = fs::read_dir(&dist).expect("the output").flatten();
             let name = made.next().expect("a game").file_name();
@@ -344,7 +358,197 @@ fn a_game_is_opened_played_stopped_and_published() {
                 name.to_string_lossy().starts_with("Super_Solstice"),
                 "{name:?}"
             );
-            assert!(most > size(&project.join("assets")), "{most} bytes");
+            end(window);
+        },
+    );
+}
+
+#[test]
+fn a_script_has_the_colours_of_its_server_in_a_folder_nobody_trusted() {
+    alone(
+        "a_script_has_the_colours_of_its_server_in_a_folder_nobody_trusted",
+        &["hidl"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+            let mut window = start(folder, &[&project.display().to_string()]);
+            assert!(!app(&mut window).tools.policy.can_start("hidl"));
+            let script = project.join("scripts/MarioController.hor");
+            app(&mut window).dispatch(AppAction::OpenFile(script));
+            wait(&mut window, "the colours", |app| {
+                let coloured = |code: &mut horizon::ui::editor::CodeEditor| {
+                    !code.services().semantic_tokens().is_empty()
+                };
+                app.with_mounted_editor(coloured).unwrap_or(false)
+            });
+            end(window);
+        },
+    );
+}
+
+#[test]
+fn half_a_word_is_not_called_wrong_while_it_is_written() {
+    alone(
+        "half_a_word_is_not_called_wrong_while_it_is_written",
+        &["hidl"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+            let script = project.join("scripts/Chain.hor");
+            let text = "func lowest(): int => 1;\nfunc middle(): int {\n    return lowest();\n}\n";
+            std::fs::write(&script, text).expect("a script");
+            let mut window = start(folder, &[&project.display().to_string()]);
+            app(&mut window).dispatch(AppAction::OpenFile(script));
+            wait(&mut window, "the colours", |app| {
+                let coloured = |code: &mut horizon::ui::editor::CodeEditor| {
+                    !code.services().semantic_tokens().is_empty()
+                };
+                app.with_mounted_editor(coloured).unwrap_or(false)
+            });
+            let wrong = |app: &mut HexApp| app.with_editor(|ed| ed.shared_diagnostics().len());
+            assert_eq!(wrong(app(&mut window)), 0);
+            app(&mut window).with_mounted_editor(|code| {
+                let at = TextPosition::new(2, "    return ".len());
+                code.document_mut().move_to(at, false);
+            });
+            // Every letter is checked long before the next one, and most of what is there is wrong.
+            for letter in "lowest(); let that = lowest() + lowes".chars() {
+                let next = Instant::now() + Duration::from_millis(130);
+                window.0.push_input(InputEvent::Text(letter.to_string()));
+                while Instant::now() < next {
+                    window.frame();
+                    assert_eq!(wrong(app(&mut window)), 0, "at the letter {letter}");
+                    std::thread::sleep(Duration::from_millis(4));
+                }
+            }
+            wait(&mut window, "what is wrong", |app| wrong(app) > 0);
+            for _ in 0..40 {
+                app(&mut window).with_editor(|ed| ed.undo());
+            }
+            wait(&mut window, "nothing wrong", |app| wrong(app) == 0);
+            end(window);
+        },
+    );
+}
+
+#[test]
+fn the_parameters_of_a_call_follow_the_caret_and_go_with_its_end() {
+    alone(
+        "the_parameters_of_a_call_follow_the_caret_and_go_with_its_end",
+        &["hidl"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+            let script = project.join("scripts/Chain.hor");
+            std::fs::write(&script, "func low(): int {\n    let a = \n}\n").expect("a script");
+            let mut window = start(folder, &[&project.display().to_string()]);
+            app(&mut window).dispatch(AppAction::OpenFile(script));
+            window.frame();
+            app(&mut window).with_mounted_editor(|code| {
+                code.document_mut().move_to(TextPosition::new(1, 12), false);
+            });
+            let marked = |app: &mut HexApp| {
+                let marked = |code: &mut horizon::ui::editor::CodeEditor| {
+                    let help = code.services().signature_help();
+                    help.map(|help| help.parameters.first().cloned().unwrap_or_default())
+                };
+                app.with_mounted_editor(marked).flatten()
+            };
+            let server = |app: &mut HexApp| !app.tools.lsp.running_servers().is_empty();
+            wait(&mut window, "the server", server);
+            // A bracket is closed as it is written, and written over at the end.
+            for letter in "clamp(1,2,3".chars() {
+                window.0.push_input(InputEvent::Text(letter.to_string()));
+                window.frame();
+            }
+            wait(&mut window, "the third", |app| {
+                marked(app).is_some_and(|it| it.starts_with("hi"))
+            });
+            keys(&mut window, "Left");
+            keys(&mut window, "Left");
+            wait(&mut window, "the second", |app| {
+                marked(app).is_some_and(|it| it.starts_with("lo"))
+            });
+            keys(&mut window, "End");
+            wait(&mut window, "no call", |app| marked(app).is_none());
+            keys(&mut window, "Left");
+            window.0.push_input(InputEvent::Text(",".to_owned()));
+            wait(&mut window, "a call", |app| marked(app).is_some());
+            window.0.push_input(InputEvent::Text(")".to_owned()));
+            window.0.push_input(InputEvent::Text(";".to_owned()));
+            wait(&mut window, "the end of the call", |app| {
+                marked(app).is_none()
+            });
+            app(&mut window).dispatch(AppAction::SaveActive);
+            end(window);
+        },
+    );
+}
+
+#[test]
+fn the_callers_of_a_function_open_row_by_row() {
+    alone(
+        "the_callers_of_a_function_open_row_by_row",
+        &["hidl"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+            let script = project.join("scripts/Chain.hor");
+            let text = "func lowest(): int => 1;
+func middle(): int {
+    let one = lowest();
+    return one + lowest();
+}
+func highest(): int => middle();
+";
+            std::fs::write(&script, text).expect("a script");
+            let mut window = start(folder, &[&project.display().to_string()]);
+            app(&mut window).dispatch(AppAction::OpenFile(script.clone()));
+            window.frame();
+            app(&mut window).with_mounted_editor(|code| {
+                code.document_mut().move_to(TextPosition::new(0, 7), false);
+            });
+            let room = |app: &mut HexApp| {
+                let text = |code: &mut horizon::ui::editor::CodeEditor| {
+                    code.room_content_mut::<horizon::ui::editor::CodeEditor>()
+                        .map(|room| room.document().text())
+                };
+                app.with_mounted_editor(text).flatten().unwrap_or_default()
+            };
+            keys(&mut window, "Alt+Shift+H");
+            wait(&mut window, "the callers", |app| !room(app).is_empty());
+            let first = "\u{25b8} middle  \u{b7}  Chain.hor  \u{b7}  let one = lowest();
+  return one + lowest();";
+            assert_eq!(room(app(&mut window)), first);
+
+            // Right opens the function, also from the row of its second call, and Left closes it.
+            keys(&mut window, "Down");
+            window.frame();
+            keys(&mut window, "Right");
+            wait(&mut window, "what calls middle", |app| {
+                room(app).lines().count() == 3
+            });
+            let opened = room(app(&mut window));
+            assert_eq!(
+                opened.lines().next_back(),
+                Some(
+                    "    \u{25b8} highest  \u{b7}  Chain.hor  \u{b7}  func highest(): int => middle();"
+                )
+            );
+            keys(&mut window, "Left");
+            window.frame();
+            assert_eq!(room(app(&mut window)), first);
+
+            keys(&mut window, "Down");
+            window.frame();
+            keys(&mut window, "Enter");
+            window.frame();
+            assert_eq!(caret(&mut window), TextPosition::new(3, 17));
+            assert!(room(app(&mut window)).is_empty(), "the list is closed");
             end(window);
         },
     );
@@ -369,7 +573,7 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
             };
             let ready = line_of(
                 &mut window,
-                "me.sprite.asset_path = \"assets/sprites/hero_idle",
+                "me.sprite.asset = \"assets/sprites/hero_idle",
             );
             let tick = line_of(&mut window, "this.grounded = me.body.on_floor()");
             let stopped_at = |window: &mut Window, line: u32| {
@@ -428,14 +632,27 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
             let before = Instant::now();
             keys(&mut window, "Shift+F5");
             let took = before.elapsed();
+            // Waiting for the answer to a goodbye would take 3 s.
             assert!(
-                took < Duration::from_secs(1),
+                took < Duration::from_millis(2500),
                 "the window stood for {took:?}"
             );
             let app_ = app(&mut window);
             assert!(!app_.engine_has_child() && !app_.tools.debug.is_debugging());
         },
     );
+}
+
+/// What the game says to the debugger, held back until it may be heard.
+struct Late<R>(R, Arc<AtomicBool>);
+
+impl<R: std::io::Read> std::io::Read for Late<R> {
+    fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+        while !self.1.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.0.read(into)
+    }
 }
 
 /// Until the game has gone through some steps from now on.
@@ -479,27 +696,141 @@ fn a_game_never_stands_still_for_a_debugger() {
             assert_eq!(app(&mut window).tools.debug.script_breakpoints(), 0);
             wait_for_steps(&mut window);
 
-            // A debugger that gets no answer goes away by itself, and says so.
+            // A game that answers late runs in the meantime, and Hex says that it still waits.
             app(&mut window).dispatch(AppAction::RunCommand("debug.detach".to_owned()));
-            let (link, mut silent) = horizon::bridge::MemoryLink::pair();
-            let (_inbox, input, output) = horizon::bridge::debug::over(link);
-            app(&mut window).tools.debug.attach_game(input, output);
-            wait(&mut window, "the debugger to give up", |app| {
-                !app.tools.debug.is_debugging()
-            });
-            let app_ = app(&mut window);
-            assert!(app_.engine_has_child());
-            let said = app_.tools.output.channel(&OutputChannelId::Debug);
-            let said = said.map(|said| said.joined_text()).unwrap_or_default();
-            assert!(said.contains("The game goes on without it"), "{said}");
+            // The goodbye of the first debugger goes over the same line, and its answer with it.
             wait_for_steps(&mut window);
-            let mut asked = Vec::new();
-            while let Ok(Some(message)) = silent.try_read_message() {
-                let packet = horizon::bridge::debug::packet(&message).expect("a request");
-                asked.push(packet["command"].as_str().unwrap_or_default().to_owned());
-            }
-            assert_eq!(asked, ["initialize", "disconnect"]);
+            let app_ = app(&mut window);
+            let (input, output) = app_.engine_debugger().expect("a link to the game");
+            let answers = Arc::new(AtomicBool::new(false));
+            let late = Late(input, Arc::clone(&answers));
+            app_.tools.debug.attach_game(late, output);
+            let told = |app: &HexApp, what: &str| {
+                let said = app.tools.output.channel(&OutputChannelId::Debug);
+                said.is_some_and(|said| said.joined_text().contains(what))
+            };
+            wait(&mut window, "the word that it waits", |app| {
+                told(app, "Still waiting for the game")
+            });
+            wait_for_steps(&mut window);
+            assert!(app(&mut window).tools.debug.is_game());
+
+            // Its answer still counts, with the breakpoint that was set while it was silent.
+            app(&mut window).tools.debug.toggle_breakpoint(&script, 39);
+            answers.store(true, Ordering::Relaxed);
+            wait(&mut window, "the stop", |app| {
+                app.tools.debug.is_stopped() && told(app, "The game answered")
+            });
             keys(&mut window, "Shift+F5");
+        },
+    );
+}
+
+const TO_BE_ENDED: &str = "HEX_TEST_GAME_LEFT";
+
+fn runs(process: u32) -> bool {
+    let id = process.to_string();
+    #[cfg(windows)]
+    let (program, args) = ("tasklist", ["/NH", "/FI", &format!("PID eq {id}")]);
+    #[cfg(not(windows))]
+    let (program, args) = ("ps", ["-o", "pid=,stat=", "-p", &id]);
+    let said = horizon_tooling::process::hidden(program)
+        .args(args)
+        .output();
+    let said = String::from_utf8_lossy(&said.expect("the processes").stdout).into_owned();
+    // One that has ended and that nobody has asked about yet is a Z.
+    said.contains(&id) && !said.contains('Z')
+}
+
+fn gone(process: u32, within: Duration) -> bool {
+    let until = Instant::now() + within;
+    while runs(process) {
+        if Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+/// Not a test of its own: a Hex with a game, for the test below to end.
+#[test]
+fn a_hex_with_a_game_to_be_ended() {
+    let (Some(folder), Some(at)) = (std::env::var_os(SANDBOX), std::env::var_os(TO_BE_ENDED))
+    else {
+        return;
+    };
+    let project = Path::new(&folder).join("game");
+    let mut window = start(Path::new(&folder), &[&project.display().to_string()]);
+    let stops = at == "breakpoint";
+    if stops {
+        let script = project.join("scripts/MarioController.hor");
+        let text = fs::read_to_string(&script).expect("the script");
+        let tick = "this.grounded = me.body.on_floor()";
+        let line = text.lines().position(|line| line.contains(tick));
+        let debug = &mut app(&mut window).tools.debug;
+        debug.toggle_breakpoint(&script, line.expect("a line") as u32);
+    }
+    keys(&mut window, "F5");
+    if stops {
+        wait(&mut window, "the stop", |app| app.tools.debug.is_stopped());
+    } else {
+        wait_for_steps(&mut window);
+    }
+    println!(
+        "game {}",
+        app(&mut window).engine_child_id().expect("a game")
+    );
+    loop {
+        window.frame();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_game_ends_with_the_hex_that_started_it() {
+    alone(
+        "a_game_ends_with_the_hex_that_started_it",
+        &["hidl", "horizon-player"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+
+            // Hex fails, or a test does.
+            let mut window = start(folder, &[&project.display().to_string()]);
+            keys(&mut window, "F5");
+            wait_for_steps(&mut window);
+            let game = app(&mut window).engine_child_id().expect("a game");
+            assert!(runs(game));
+            drop(window);
+            assert!(!runs(game), "the game outlives the window");
+
+            // Hex is ended from outside and can do nothing about it any more.
+            for at in ["running", "breakpoint"] {
+                let mut hex =
+                    horizon_tooling::process::hidden(std::env::current_exe().expect("me"))
+                        .args([
+                            "--exact",
+                            "app::session_tests::a_hex_with_a_game_to_be_ended",
+                        ])
+                        .args(["--nocapture", "--test-threads=1"])
+                        .env(TO_BE_ENDED, at)
+                        .stdout(Stdio::piped())
+                        .spawn()
+                        .expect("a Hex to end");
+                let said = BufReader::new(hex.stdout.take().expect("what it says")).lines();
+                let game = said
+                    .map_while(Result::ok)
+                    .find_map(|line| line.split_once("game ")?.1.trim().parse().ok());
+                hex.kill().expect("ended");
+                hex.wait().expect("gone");
+                let game = game.expect("a game was started");
+                assert!(
+                    gone(game, Duration::from_secs(20)),
+                    "left behind while {at}"
+                );
+            }
         },
     );
 }

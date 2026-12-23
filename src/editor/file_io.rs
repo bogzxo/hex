@@ -297,7 +297,8 @@ pub fn has_mixed_line_endings(text: &str) -> bool {
 ///
 /// Mirrors C# `HexDocument.CrLf = source.Contains("\r\n")`.
 pub fn detect_line_ending(text: &str) -> LineEnding {
-    if text.contains("\r\n") {
+    // Looking for one letter is much quicker, and most files have none.
+    if text.contains('\r') && text.contains("\r\n") {
         LineEnding::CrLf
     } else {
         LineEnding::Lf
@@ -306,7 +307,7 @@ pub fn detect_line_ending(text: &str) -> LineEnding {
 
 /// Normalizes `\r\n` to `\n` for in-memory editing in Horizon's `TextDocument`.
 pub fn normalize_to_lf(text: &str) -> String {
-    if text.contains("\r\n") {
+    if text.contains('\r') {
         text.replace("\r\n", "\n")
     } else {
         text.to_owned()

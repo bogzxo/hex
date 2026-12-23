@@ -2,7 +2,7 @@
 // Call chain: main -> compute_batch -> adjust_ratio -> narrow_stride -> divide_payload.
 // Fixed: the stride computed in adjust_ratio stays positive for every step.
 
-shape Batch {
+struct Batch {
     step: int,
     payload: int,
 }

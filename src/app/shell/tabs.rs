@@ -55,6 +55,13 @@ impl ContextMenu {
         self.bar.open_menu(0);
     }
 
+    /// Beneath `place`, or above it where there is no room.
+    fn open_beside(&mut self, place: Rect, font: &Font) {
+        self.anchor = Rect::new(place.x, place.y, 40.0, place.height);
+        self.bar.prepare_measure(font);
+        self.bar.open_menu(0);
+    }
+
     fn is_open(&self) -> bool {
         self.bar.is_open()
     }
@@ -186,11 +193,17 @@ impl HexApp {
             if let Some(menu) = self.ui.get_mut::<ContextMenu>(id) {
                 menu.close();
             }
-            if self.ui.focused() == Some(id) {
-                self.ui.set_focus(None);
-            }
+            self.shell_menu_gives_keys_back(id);
         }
         self.shell_state.tabs.target = None;
+    }
+
+    /// The text has the keyboard after a menu of the text or of its tabs.
+    fn shell_menu_gives_keys_back(&mut self, menu: WidgetId) {
+        if self.ui.focused() == Some(menu) {
+            self.ui.set_focus(None);
+            self.focus_center();
+        }
     }
 
     /// Which tab of the center strip is under `point` (in UI units), if any.
@@ -222,7 +235,7 @@ impl HexApp {
         let Some(tab) = summaries.get(index) else {
             return true;
         };
-        let can_open_to_side = active != Some(index)
+        let can_open_to_side = !(active == Some(index) && self.editor.is_twin())
             && self
                 .editor
                 .tab(index)
@@ -282,6 +295,31 @@ impl HexApp {
         if let Some(menu) = self.ui.get_mut::<ContextMenu>(id) {
             menu.set_menu(model);
             menu.open_at(at, &font);
+        }
+        self.ui.set_focus(Some(id));
+        self.shell_state.tabs.editor_actions = actions;
+    }
+
+    /// Opens a menu of the code beneath its line with the caret, the first entry lit.
+    pub(in crate::app) fn shell_open_menu_at_caret(
+        &mut self,
+        model: MenuModel,
+        actions: HashMap<u64, AppAction>,
+    ) {
+        let caret = self.read_active_editor(|_, code| code.place_of(code.document().caret()));
+        // The caret is out of view: at the top of the code.
+        let place = caret.flatten().or_else(|| {
+            let host = self.ui.get::<DockWorkbenchHost>(self.workbench_host?)?;
+            let code = host.center_rects().1;
+            Some(Rect::new(code.x + code.width * 0.5, code.y, 1.0, 1.0))
+        });
+        let Some(place) = place else { return };
+        self.shell_state.menus.dismiss(&mut self.ui, &self.theme);
+        let id = self.shell_tab_menu_widget(&model, true);
+        let font = self.ui.font.clone();
+        if let Some(menu) = self.ui.get_mut::<ContextMenu>(id) {
+            menu.set_menu(model);
+            menu.open_beside(place, &font);
         }
         self.ui.set_focus(Some(id));
         self.shell_state.tabs.editor_actions = actions;
@@ -369,9 +407,7 @@ impl HexApp {
         if self.shell_state.tabs.editor_widget == Some(widget) {
             if let Action::Command(id) = action {
                 let picked = self.shell_state.tabs.editor_actions.get(id).cloned();
-                if self.ui.focused() == Some(widget) {
-                    self.ui.set_focus(None);
-                }
+                self.shell_menu_gives_keys_back(widget);
                 if let Some(picked) = picked {
                     self.queue.push(picked);
                 }
@@ -386,9 +422,7 @@ impl HexApp {
         };
         let picked = self.shell_state.tabs.actions.get(id).copied();
         let target = self.shell_state.tabs.target.take();
-        if self.ui.focused() == Some(widget) {
-            self.ui.set_focus(None);
-        }
+        self.shell_menu_gives_keys_back(widget);
         if let (Some(picked), Some(target)) = (picked, target) {
             self.shell_run_tab_action(target, picked);
         }
@@ -505,7 +539,7 @@ impl HexApp {
     /// Shows a file in the explorer, its folders opened up to it.
     fn shell_reveal_in_explorer(&mut self, path: &Path) {
         self.queue
-            .push(AppAction::ShowSidebarView(SidebarView::Explorer));
+            .push(AppAction::RevealSidebarView(SidebarView::Explorer));
         if !self.workspace_reveal_path(path) {
             self.set_status("That file is not in the workspace.", true);
         }

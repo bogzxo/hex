@@ -1,249 +1,248 @@
 scene 2d
 settings {
-  gravity: (0, 0)
-  clear: 0x0e0d16
-  tick_rate: 60
+    gravity: (0, 0),
+    clear: 0x0e0d16,
+    tick_rate: 60,
 }
 
 entity Camera {
-  at: (0, 0)
-  Camera2D view {
-    viewport: (544, 340)
-    zoom: 1
-    active: true
-  }
+    at: (0, 0),
+    Camera2D view {
+        viewport: (544, 340),
+        zoom: 1,
+        active: true,
+    },
 }
 
 entity RenderPipeline {
-  RenderPipeline2D pipeline {
-    preset: "pathtraced"
-    ambient: 0x8a86d8
-    ambient_intensity: 0.55
-    bloom: true
-    bloom_intensity: 0.4
-    bloom_threshold: 0.85
-    exposure: 1.15
-  }
-  RenderSwitch switch {
-  }
+    RenderPipeline2D pipeline {
+        preset: pathtraced,
+        ambient: 0x8a86d8,
+        ambient_intensity: 0.55,
+        bloom: true,
+        bloom_intensity: 0.4,
+        bloom_threshold: 0.85,
+        exposure: 1.15,
+    },
+    RenderSwitch switch {},
 }
 
 entity FloorMain {
-  at: (0, 0)
-  size: (512, 320)
-  layer: floor
-  Sprite2D sprite {
-    asset_path: "assets/sprites/floor_stone.png"
-    normal_path: "assets/sprites/floor_stone_n.png"
-    orm_path: "assets/sprites/floor_stone_orm.png"
-    tiled: true
-  }
+    at: (0, 0),
+    size: (512, 320),
+    layer: floor,
+    Sprite2D sprite {
+        asset: "assets/sprites/floor_stone.png",
+        normal_map: "assets/sprites/floor_stone_n.png",
+        orm_map: "assets/sprites/floor_stone_orm.png",
+        tiled: true,
+    },
 }
 
 entity WallNorthLeft {
-  at: (-160, 144)
-  size: (256, 32)
-  layer: walls
-  Sprite2D sprite {
-    asset_path: "assets/sprites/wall_brick.png"
-    normal_path: "assets/sprites/wall_brick_n.png"
-    orm_path: "assets/sprites/wall_brick_orm.png"
-    tiled: true
-    casts_shadows: true
-  }
-  Collider2D solid {
-    size: (256, 32)
-  }
+    at: (-160, 144),
+    size: (256, 32),
+    layer: walls,
+    Sprite2D sprite {
+        asset: "assets/sprites/wall_brick.png",
+        normal_map: "assets/sprites/wall_brick_n.png",
+        orm_map: "assets/sprites/wall_brick_orm.png",
+        tiled: true,
+        cast_shadows: true,
+    },
+    Collider2D solid {
+        size: (256, 32),
+    },
 }
 
 entity WallNorthRight {
-  at: (160, 144)
-  size: (256, 32)
-  layer: walls
-  Sprite2D sprite {
-    asset_path: "assets/sprites/wall_brick.png"
-    normal_path: "assets/sprites/wall_brick_n.png"
-    orm_path: "assets/sprites/wall_brick_orm.png"
-    tiled: true
-    casts_shadows: true
-  }
-  Collider2D solid {
-    size: (256, 32)
-  }
+    at: (160, 144),
+    size: (256, 32),
+    layer: walls,
+    Sprite2D sprite {
+        asset: "assets/sprites/wall_brick.png",
+        normal_map: "assets/sprites/wall_brick_n.png",
+        orm_map: "assets/sprites/wall_brick_orm.png",
+        tiled: true,
+        cast_shadows: true,
+    },
+    Collider2D solid {
+        size: (256, 32),
+    },
 }
 
 entity BossDoor {
-  at: (0, 144)
-  size: (32, 32)
-  tag: door
-  layer: walls
-  Sprite2D sprite {
-    asset_path: "assets/sprites/locked_door.png"
-    normal_path: "assets/sprites/locked_door_n.png"
-    orm_path: "assets/sprites/locked_door_orm.png"
-    casts_shadows: true
-  }
-  Collider2D solid {
-    size: (32, 32)
-  }
+    at: (0, 144),
+    size: (32, 32),
+    tag: door,
+    layer: walls,
+    Sprite2D sprite {
+        asset: "assets/sprites/locked_door.png",
+        normal_map: "assets/sprites/locked_door_n.png",
+        orm_map: "assets/sprites/locked_door_orm.png",
+        cast_shadows: true,
+    },
+    Collider2D solid {
+        size: (32, 32),
+    },
 }
 
 entity WallSouth {
-  at: (0, -144)
-  size: (512, 32)
-  layer: walls
-  Sprite2D sprite {
-    asset_path: "assets/sprites/wall_brick.png"
-    normal_path: "assets/sprites/wall_brick_n.png"
-    orm_path: "assets/sprites/wall_brick_orm.png"
-    tiled: true
-    casts_shadows: true
-  }
-  Collider2D solid {
-    size: (512, 32)
-  }
+    at: (0, -144),
+    size: (512, 32),
+    layer: walls,
+    Sprite2D sprite {
+        asset: "assets/sprites/wall_brick.png",
+        normal_map: "assets/sprites/wall_brick_n.png",
+        orm_map: "assets/sprites/wall_brick_orm.png",
+        tiled: true,
+        cast_shadows: true,
+    },
+    Collider2D solid {
+        size: (512, 32),
+    },
 }
 
 entity WallWest {
-  at: (-240, 0)
-  size: (32, 288)
-  layer: walls
-  Sprite2D sprite {
-    asset_path: "assets/sprites/wall_brick.png"
-    normal_path: "assets/sprites/wall_brick_n.png"
-    orm_path: "assets/sprites/wall_brick_orm.png"
-    tiled: true
-    casts_shadows: true
-  }
-  Collider2D solid {
-    size: (32, 288)
-  }
+    at: (-240, 0),
+    size: (32, 288),
+    layer: walls,
+    Sprite2D sprite {
+        asset: "assets/sprites/wall_brick.png",
+        normal_map: "assets/sprites/wall_brick_n.png",
+        orm_map: "assets/sprites/wall_brick_orm.png",
+        tiled: true,
+        cast_shadows: true,
+    },
+    Collider2D solid {
+        size: (32, 288),
+    },
 }
 
 entity WallEast {
-  at: (240, 0)
-  size: (32, 288)
-  layer: walls
-  Sprite2D sprite {
-    asset_path: "assets/sprites/wall_brick.png"
-    normal_path: "assets/sprites/wall_brick_n.png"
-    orm_path: "assets/sprites/wall_brick_orm.png"
-    tiled: true
-    casts_shadows: true
-  }
-  Collider2D solid {
-    size: (32, 288)
-  }
+    at: (240, 0),
+    size: (32, 288),
+    layer: walls,
+    Sprite2D sprite {
+        asset: "assets/sprites/wall_brick.png",
+        normal_map: "assets/sprites/wall_brick_n.png",
+        orm_map: "assets/sprites/wall_brick_orm.png",
+        tiled: true,
+        cast_shadows: true,
+    },
+    Collider2D solid {
+        size: (32, 288),
+    },
 }
 
 entity PillarWest {
-  at: (-96, 32)
-  size: (32, 32)
-  layer: walls
-  Sprite2D sprite {
-    asset_path: "assets/sprites/wall_brick.png"
-    normal_path: "assets/sprites/wall_brick_n.png"
-    orm_path: "assets/sprites/wall_brick_orm.png"
-    tiled: true
-    casts_shadows: true
-  }
-  Collider2D solid {
-    size: (32, 32)
-  }
+    at: (-96, 32),
+    size: (32, 32),
+    layer: walls,
+    Sprite2D sprite {
+        asset: "assets/sprites/wall_brick.png",
+        normal_map: "assets/sprites/wall_brick_n.png",
+        orm_map: "assets/sprites/wall_brick_orm.png",
+        tiled: true,
+        cast_shadows: true,
+    },
+    Collider2D solid {
+        size: (32, 32),
+    },
 }
 
 entity PillarEast {
-  at: (96, -24)
-  size: (32, 32)
-  layer: walls
-  Sprite2D sprite {
-    asset_path: "assets/sprites/wall_brick.png"
-    normal_path: "assets/sprites/wall_brick_n.png"
-    orm_path: "assets/sprites/wall_brick_orm.png"
-    tiled: true
-    casts_shadows: true
-  }
-  Collider2D solid {
-    size: (32, 32)
-  }
+    at: (96, -24),
+    size: (32, 32),
+    layer: walls,
+    Sprite2D sprite {
+        asset: "assets/sprites/wall_brick.png",
+        normal_map: "assets/sprites/wall_brick_n.png",
+        orm_map: "assets/sprites/wall_brick_orm.png",
+        tiled: true,
+        cast_shadows: true,
+    },
+    Collider2D solid {
+        size: (32, 32),
+    },
 }
 
-entity TorchNW : prefabs.torch {
-  at: (-192, 112)
+entity TorchNW: prefabs.torch {
+    at: (-192, 112),
 }
 
-entity TorchNE : prefabs.torch {
-  at: (192, 112)
+entity TorchNE: prefabs.torch {
+    at: (192, 112),
 }
 
-entity TorchDoorLeft : prefabs.torch {
-  at: (-48, 110)
+entity TorchDoorLeft: prefabs.torch {
+    at: (-48, 110),
 }
 
-entity TorchDoorRight : prefabs.torch {
-  at: (48, 110)
+entity TorchDoorRight: prefabs.torch {
+    at: (48, 110),
 }
 
-entity TorchSW : prefabs.torch {
-  at: (-192, -104)
+entity TorchSW: prefabs.torch {
+    at: (-192, -104),
 }
 
-entity TorchSE : prefabs.torch {
-  at: (192, -104)
+entity TorchSE: prefabs.torch {
+    at: (192, -104),
 }
 
-entity Hero : prefabs.hero {
-  at: (0, -72)
+entity Hero: prefabs.hero {
+    at: (0, -72),
 }
 
-entity StalkerWest : prefabs.stalker {
-  at: (-156, 24)
+entity StalkerWest: prefabs.stalker {
+    at: (-156, 24),
 }
 
-entity StalkerEast : prefabs.stalker {
-  at: (148, 48)
-  sprite.asset_path: "assets/sprites/skeleton_mage.png"
-  sprite.normal_path: "assets/sprites/skeleton_mage_n.png"
-  sprite.orm_path: "assets/sprites/skeleton_mage_orm.png"
-  sprite.emissive_path: "assets/sprites/skeleton_mage_e.png"
+entity StalkerEast: prefabs.stalker {
+    at: (148, 48),
+    sprite.asset: "assets/sprites/skeleton_mage.png",
+    sprite.normal_map: "assets/sprites/skeleton_mage_n.png",
+    sprite.orm_map: "assets/sprites/skeleton_mage_orm.png",
+    sprite.emissive_map: "assets/sprites/skeleton_mage_e.png",
 }
 
-entity EliteStalker : prefabs.stalker {
-  at: (0, 64)
-  sprite.tint: 0xff6b8b
-  health.max: 6
-  health.current: 6
-  ai.speed: 216
+entity EliteStalker: prefabs.stalker {
+    at: (0, 64),
+    sprite.tint: 0xff6b8b,
+    health.max: 6,
+    health.current: 6,
+    ai.speed: 216,
 }
 
 entity TreasureChest {
-  at: (-176, 80)
-  size: (24, 24)
-  tag: chest
-  layer: triggers
-  Sprite2D sprite {
-    asset_path: "assets/sprites/chest_closed.png"
-    normal_path: "assets/sprites/chest_closed_n.png"
-    orm_path: "assets/sprites/chest_closed_orm.png"
-    casts_shadows: true
-  }
-  Collider2D hull {
-    size: (24, 24)
-  }
+    at: (-176, 80),
+    size: (24, 24),
+    tag: chest,
+    layer: triggers,
+    Sprite2D sprite {
+        asset: "assets/sprites/chest_closed.png",
+        normal_map: "assets/sprites/chest_closed_n.png",
+        orm_map: "assets/sprites/chest_closed_orm.png",
+        cast_shadows: true,
+    },
+    Collider2D hull {
+        size: (24, 24),
+    },
 }
 
-entity SanctuaryKey : prefabs.key_pickup {
-  at: (-140, 82)
+entity SanctuaryKey: prefabs.key_pickup {
+    at: (-140, 82),
 }
 
-entity HealingFlask : prefabs.potion_pickup {
-  at: (176, -80)
+entity HealingFlask: prefabs.potion_pickup {
+    at: (176, -80),
 }
 
 entity Hud {
-  at: (0, 0)
-  CanvasLayer layer {
-    layout_path: "layouts/hud.layout.hor"
-    order: 10
-  }
+    at: (0, 0),
+    CanvasLayer layer {
+        layout: "layouts/hud.layout.hor",
+        order: 10,
+    },
 }

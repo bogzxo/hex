@@ -166,6 +166,38 @@ pub fn label_match_spans(text: &str, query: &str) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// The spans for a row a host chose itself: a word of the query as it is written, else its letters in
+/// their order. What comes before the last `/` is about the folder and not about the name.
+#[must_use]
+pub fn chosen_match_spans(text: &str, query: &str) -> Vec<(usize, usize)> {
+    let query = query.trim_start_matches(['@', '#', ':', ' ']);
+    // `name:12` goes to a line of the file.
+    let query = match query.split_once(':') {
+        Some((name, line)) if line.starts_with(|c: char| c.is_ascii_digit()) => name,
+        _ => query,
+    };
+    let name = query.rsplit(['/', '\\']).next().unwrap_or(query).trim();
+    let spans = label_match_spans(text, name);
+    if !spans.is_empty() || name.is_empty() {
+        return spans;
+    }
+    let Some((_, letters)) = crate::search::fuzzy_score(text, name) else {
+        return Vec::new();
+    };
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut letters = letters.into_iter().peekable();
+    for (index, (byte, c)) in text.char_indices().enumerate() {
+        if letters.next_if_eq(&index).is_none() {
+            continue;
+        }
+        match spans.last_mut() {
+            Some((start, length)) if *start + *length == byte => *length += c.len_utf8(),
+            _ => spans.push((byte, c.len_utf8())),
+        }
+    }
+    spans
+}
+
 /// Serialize a [`RecentList`] to compact JSON without performing any file I/O.
 #[must_use]
 pub fn encode_recents_json(recents: &RecentList) -> String {
@@ -180,4 +212,32 @@ pub fn decode_recents_json(raw: &str, max_items: usize) -> RecentList {
         list.set_items(items);
     }
     list
+}
+
+#[cfg(test)]
+mod chosen_tests {
+    use super::chosen_match_spans;
+
+    #[test]
+    fn the_letters_of_a_chosen_row_are_marked() {
+        let shown = |text: &str, query: &str| -> Vec<String> {
+            chosen_match_spans(text, query)
+                .into_iter()
+                .map(|(start, length)| text[start..start + length].to_owned())
+                .collect()
+        };
+        assert_eq!(
+            shown("MarioController.hor", "marctr")
+                .concat()
+                .to_lowercase(),
+            "marctr"
+        );
+        assert_eq!(shown("MarioController.hor", "control"), ["Control"]);
+        assert_eq!(shown("MarioController.hor", "scripts/mario:12"), ["Mario"]);
+        assert_eq!(shown("jump", "@ju"), ["ju"]);
+        assert!(shown("Level.hor", "xyz").is_empty());
+        assert!(shown("Level.hor", "").is_empty());
+        // Letters of more than one byte.
+        assert_eq!(shown("\u{fc}ber.txt", "br").concat(), "br");
+    }
 }

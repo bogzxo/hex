@@ -2,7 +2,7 @@
 // Call chain: main -> compute_batch -> adjust_ratio -> narrow_stride -> divide_payload.
 // The bad value is computed in adjust_ratio and only fails three frames lower, on step 3.
 
-shape Batch {
+struct Batch {
     step: int,
     payload: int,
 }

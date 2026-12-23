@@ -1158,12 +1158,12 @@ mod inherited_tests {
         let prefab = root.join("prefabs").join("hero.prefab.hor");
         std::fs::write(
             &prefab,
-            "prefab\nentity Hero {\n  Mover controller {\n    jump_velocity: 420\n  }\n}\n",
+            "prefab 2d\nentity Hero {\n  Mover controller {\n    jump_velocity: 420\n  }\n}\n",
         )
         .unwrap();
         let scene = |body: &str| {
             let source = format!(
-                "scene 2d\nentity Player: prefabs.hero {{\n  at: (0, 0)\n{body}}}\n"
+                "scene 2d\nentity Player: prefabs.hero {{\n  at: (0, 0),\n{body}}}\n"
             );
             Document::parse(root.join("a.scene.hor"), source).unwrap()
         };

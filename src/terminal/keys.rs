@@ -55,14 +55,14 @@ let keys = {
     list_commands: "Ctrl+Shift+L",
     scroll_top: "Ctrl+Shift+Home",
     scroll_bottom: "Ctrl+Shift+End",
-    find: "Ctrl+Shift+F",
+    find: "Ctrl+F",
     find_next: "F3",
     find_previous: "Shift+F3",
     history_search: "Ctrl+R",
     run_in_split: "Ctrl+Shift+Enter",
     broadcast: "Ctrl+Shift+B",
 
-    palette: "Ctrl+Shift+P",
+    palette: "",
     copy: "Ctrl+Shift+C",
     clear: "",
     clear_history: "",
@@ -76,6 +76,9 @@ let keys = {
     open_keys: ""
 };
 "#;
+
+/// Over the default keys on macOS, where Ctrl is written for Command and the shell has Control.
+pub(super) const MAC_KEYS_HOR: &str = "#define dusk\n\nlet keys = {\n    clear: \"Ctrl+K\"\n};\n";
 
 /// Every command of the terminal's own: `(name, title)` as Horizon's host names them, plus the
 /// aliases Hex's `run_command` also answers (`rename_tab` for `ask_rename`).

@@ -1797,7 +1797,7 @@ mod margin_tests {
         let scene = dir.join("level.scene.hor");
         std::fs::write(
             &scene,
-            "scene 2d\nentity Block {\n  Sprite2D sprite {\n    asset_path: \"block.png\"\n  }\n}\n",
+            "scene 2d\nentity Block {\n  Sprite2D sprite {\n    asset: \"block.png\",\n  },\n}\n",
         )
         .expect("scene written");
 
@@ -1865,7 +1865,7 @@ mod large_scene_tests {
         fs::write(project.join("project.hor"), "project { name: \"Large\" }\n").expect("written");
         for prefab in 0..20 {
             let text = format!(
-                "prefab\nentity Thing{prefab} {{\n  at: (0, 0)\n  Sprite2D sprite {{\n    asset_path: \"assets/t{prefab}.png\"\n  }}\n}}\n"
+                "prefab 2d\nentity Thing{prefab} {{\n  at: (0, 0),\n  Sprite2D sprite {{\n    asset: \"assets/t{prefab}.png\",\n  }},\n}}\n"
             );
             fs::write(
                 project.join(format!("prefabs/thing{prefab}.prefab.hor")),
@@ -1881,7 +1881,7 @@ mod large_scene_tests {
                 String::new()
             };
             text += &format!(
-                "\nentity Part{id}{base} {{\n  at: ({id}, 4)\n  Sprite2D sprite {{\n    asset_path: \"assets/t{}.png\"\n    tint: 0xffffff\n    order_in_layer: 3\n  }}\n}}\n",
+                "\nentity Part{id}{base} {{\n  at: ({id}, 4),\n  Sprite2D sprite {{\n    asset: \"assets/t{}.png\",\n    tint: 0xffffff,\n    order_in_layer: 3\n  }}\n}}\n",
                 id % 20
             );
         }

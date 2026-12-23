@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 
+use horizon::Typed;
 use horizon_input::{InputEvent, Key, Modifiers};
 
 use horizon_ui::commands::parse_chord;
@@ -43,7 +44,7 @@ fn hold(window: &mut Window, control: bool, shift: bool) {
     window.frame();
 }
 
-fn tap(window: &mut Window, key: Key) {
+pub(super) fn tap(window: &mut Window, key: Key) {
     for down in [true, false] {
         window.0.push_input(InputEvent::Key {
             key,
@@ -327,5 +328,188 @@ fn the_outline_is_used_with_the_keys_alone() {
     tap(&mut window, Key::Escape);
     window.types("x");
     assert_ne!(window.text(), text, "the file has the keyboard again");
+    let _ = fs::remove_dir_all(&folder);
+}
+
+/// Types `keys` as fast as they can come: all in one frame, or each in its own. `\n` is Enter.
+fn at_once(window: &mut Window, keys: &str, one_frame: bool) {
+    for c in keys.chars() {
+        let mut text = [0; 4];
+        for down in [true, false] {
+            window.0.push_typed(Typed::Key {
+                key: if c == '\n' { Key::Enter } else { Key::Unknown },
+                down,
+                repeat: false,
+                text: (down && c != '\n').then(|| &*c.encode_utf8(&mut text)),
+            });
+        }
+        if !one_frame {
+            window.frame();
+        }
+    }
+    for _ in 0..200 {
+        window.frame();
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn what_is_typed_right_after_enter_goes_where_the_box_led() {
+    for one_frame in [false, true] {
+        // The box, what is typed into it, the file and the line it leads to.
+        let boxes = [
+            (AppAction::OpenQuickOpen, "two\n", "two.rs", 0),
+            (AppAction::OpenQuickOpen, "three:2\n", "three.rs", 1),
+            (AppAction::OpenGoToSymbol, "bee\n", "main.rs", 6),
+            (AppAction::OpenGoToLine, "3\n", "main.rs", 2),
+            (AppAction::GoToAll, "bee\n", "main.rs", 6),
+            (AppAction::ToggleCommandPalette, "Next Tab\n", "one.rs", 0),
+        ];
+        for (at, (open, asked, file, to)) in boxes.into_iter().enumerate() {
+            let (mut window, folder) = with_four_files(&format!("enter-{at}-{one_frame}"));
+            let main = folder.join("project/main.rs");
+            app(&mut window).open_file_at(main, Some(4), Some(0));
+            window.frame();
+            let with_symbol = format!("{}\nfn bee() {{}}\n", window.text());
+            app(&mut window).with_mounted_editor(|code| code.set_text(&with_symbol));
+            window.frame();
+
+            app(&mut window).dispatch(open);
+            window.frame();
+            at_once(&mut window, &format!("{asked}zq"), one_frame);
+            let what = format!("{asked:?}, in one frame: {one_frame}");
+            assert!(!app(&mut window).nav_picker_open(), "{what}");
+            assert!(!app(&mut window).shell_command_palette_open(), "{what}");
+            assert_eq!(front(&mut window), file, "{what}");
+            assert_eq!(line(&mut window), to, "{what}");
+            let text = window.text();
+            let typed = text.lines().nth(to).expect("the line");
+            assert!(typed.contains("zq"), "{what}: {text}");
+            let _ = fs::remove_dir_all(&folder);
+        }
+    }
+}
+
+/// The shortcut, the name, `Enter` and the new text of a quick hand, all while one frame took long.
+#[test]
+fn a_shortcut_and_all_that_follows_it_can_come_in_one_frame() {
+    let (mut window, folder) = with_four_files("one-long-frame");
+    let before = window.text();
+    let mac = cfg!(target_os = "macos");
+    for held in [true, false] {
+        window.0.push_input(InputEvent::Modifiers(Modifiers {
+            control: held && !mac,
+            super_key: held && mac,
+            ..Modifiers::default()
+        }));
+        if held {
+            for down in [true, false] {
+                window.0.push_input(InputEvent::key(Key::P, down));
+            }
+        }
+    }
+    at_once(&mut window, "two\nzq", true);
+    assert!(!app(&mut window).nav_picker_open());
+    assert_eq!(front(&mut window), "two.rs");
+    assert!(window.text().starts_with("zq"), "{}", window.text());
+    app(&mut window).select_tab(3);
+    window.frame();
+    assert_eq!(window.text(), before);
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_line_after_the_name_counts_while_the_folder_is_still_read() {
+    let (mut window, folder) = with_four_files("slow-folder");
+    let _reading = app(&mut window).nav_read_files_slowly();
+    app(&mut window).dispatch(AppAction::OpenQuickOpen);
+    window.frame();
+    at_once(&mut window, "three:2:1\nzq", false);
+    assert_eq!(front(&mut window), "three.rs");
+    assert_eq!(window.text(), "fn a() {}\nzq");
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn declarations_are_listed_before_all_are_read_and_enter_waits_for_all() {
+    let (mut window, folder) = with_four_files("slow-declarations");
+    let project = folder.join("project");
+    // What a file that is open declares comes from its tab.
+    for file in ["closed.rs", "other.rs"] {
+        fs::write(project.join(file), "\n").expect("a file");
+    }
+    app(&mut window).dispatch(AppAction::OpenQuickOpen);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !app(&mut window).nav_files_read() {
+        assert!(std::time::Instant::now() < until, "the files are not read");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        window.frame();
+    }
+    let declared = |name: &str, file: &str| crate::search::SymbolEntry {
+        name: name.to_owned(),
+        container: String::new(),
+        kind: crate::search::SymbolKind::Function,
+        path: project.join(file),
+        relative: file.to_owned(),
+        line: 0,
+        column: 3,
+    };
+    let give = app(&mut window).nav_give_symbols();
+    let part = vec![declared("read_all_of_it", "closed.rs")];
+    give.send(Some(part)).expect("a list that waits");
+    at_once(&mut window, "#read", false);
+    while app(&mut window).nav_listed() != [project.join("closed.rs")] {
+        assert!(
+            std::time::Instant::now() < until,
+            "the first part is not listed: {:?}",
+            app(&mut window).nav_picker_hint()
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        window.frame();
+    }
+
+    // What fits better is in the last part.
+    at_once(&mut window, "\nzq", false);
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    window.frame();
+    assert!(app(&mut window).nav_picker_open());
+    let part = vec![declared("read", "other.rs")];
+    give.send(Some(part)).expect("a list that waits");
+    give.send(None).expect("a list that waits");
+    at_once(&mut window, "", false);
+    assert!(!app(&mut window).nav_picker_open());
+    assert_eq!(front(&mut window), "other.rs");
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn enter_never_takes_a_file_from_the_list_of_something_else() {
+    let (mut window, folder) = with_four_files("slow-list");
+    let hint = |window: &mut Window| app(window).nav_picker_hint().unwrap_or_default();
+    for found in [true, false] {
+        app(&mut window).select_tab(0);
+        window.frame();
+        app(&mut window).dispatch(AppAction::OpenQuickOpen);
+        window.frame();
+        at_once(&mut window, "one", false);
+        // The rows are those of `one`, and those of `two` do not come.
+        app(&mut window).nav_picker_type("two");
+        app(&mut window).nav_hold_the_list_back(true);
+        at_once(&mut window, "\nzq", false);
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        window.frame();
+        assert!(app(&mut window).nav_picker_open());
+        assert_eq!(front(&mut window), "main.rs");
+        assert!(hint(&mut window).starts_with("Still searching"));
+        if found {
+            app(&mut window).nav_hold_the_list_back(false);
+        } else {
+            tap(&mut window, Key::Escape);
+        }
+        at_once(&mut window, "", false);
+        assert!(!app(&mut window).nav_picker_open(), "found: {found}");
+        assert_eq!(front(&mut window), if found { "two.rs" } else { "main.rs" });
+        assert_eq!(window.text().starts_with("zq"), found, "{}", window.text());
+    }
     let _ = fs::remove_dir_all(&folder);
 }

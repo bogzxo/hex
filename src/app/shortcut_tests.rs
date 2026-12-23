@@ -661,3 +661,103 @@ fn suggestions_come_back_after_a_space_and_stay_away_after_escape() {
         "after a colon, a space, its answer, a close, a quick answer, Escape, a late answer, a letter"
     );
 }
+
+#[test]
+fn the_shell_keeps_its_keys_and_the_rest_works_from_the_terminal() {
+    let stroke = |keys: &str| parse_chord(keys).expect("keys").first;
+    for (keys, elsewhere, mac) in [
+        ("Ctrl+P", false, false),
+        ("Ctrl+,", false, false),
+        ("Ctrl+1", false, false),
+        ("Ctrl+Shift+M", false, false),
+        // End of input, forward, the last word, the last command, a whole line.
+        ("Ctrl+D", true, false),
+        ("Ctrl+F", true, false),
+        ("Ctrl+W", true, false),
+        ("Ctrl+K", true, false),
+        ("Ctrl+Left", true, false),
+        ("Ctrl+Shift+Left", true, false),
+        ("Ctrl+Alt+P", true, false),
+        ("Alt+B", true, true),
+        ("F5", true, true),
+        ("Tab", true, true),
+    ] {
+        let keys_of = |mac| super::shell::belongs_to_the_shell(stroke(keys), mac);
+        assert_eq!(keys_of(false), elsewhere, "{keys}");
+        assert_eq!(keys_of(true), mac, "{keys} on macOS");
+    }
+}
+
+#[test]
+fn quick_open_works_from_the_terminal_and_gives_it_back() {
+    let (mut window, folder) = with_a_file("terminal-keys");
+    let to_the_terminal = |window: &mut Window| {
+        let app = app(window);
+        app.terminal_reveal();
+        app.terminal_with(|terminal| {
+            if terminal.active_pane().is_none() {
+                terminal.open_tab(None, None, false);
+            }
+        });
+        app.terminal_reveal();
+        window.frame();
+        assert!(app_context(window).terminal_focused);
+    };
+    let stroke = |keys: &str| parse_chord(keys).expect("keys").first;
+    to_the_terminal(&mut window);
+    press(&mut window, stroke("Ctrl+P"));
+    assert!(app(&mut window).nav_picker_open());
+    press(&mut window, stroke("Escape"));
+    assert!(
+        app_context(&mut window).terminal_focused,
+        "it has the keys again"
+    );
+
+    // Its search has the key of every search, the one in all files comes from there too.
+    press(&mut window, stroke("Ctrl+F"));
+    let searches = |window: &mut Window| {
+        let search = app(window).terminal_with(|terminal| terminal.find_open());
+        search == Some(true)
+    };
+    assert!(searches(&mut window));
+    press(&mut window, stroke("Escape"));
+    assert!(!searches(&mut window));
+    to_the_terminal(&mut window);
+    press(&mut window, stroke("Ctrl+Shift+F"));
+    assert!(!searches(&mut window) && !app_context(&mut window).terminal_focused);
+    assert_eq!(app(&mut window).sidebar_view, crate::SidebarView::Search);
+    to_the_terminal(&mut window);
+    press(&mut window, stroke("Ctrl+Shift+P"));
+    assert!(app(&mut window).shell_command_palette_open());
+    press(&mut window, stroke("Escape"));
+    to_the_terminal(&mut window);
+
+    // A full screen program gets the keys with Control. On macOS the terminal's are with Command.
+    let search_key = Modifiers {
+        control: !cfg!(target_os = "macos"),
+        super_key: cfg!(target_os = "macos"),
+        ..Modifiers::default()
+    };
+    let takes_it = |window: &mut Window| {
+        let key = app(window).terminal_with(|terminal| terminal.match_shortcut(Key::F, search_key));
+        key.flatten().is_some()
+    };
+    assert!(takes_it(&mut window));
+    let writes = |window: &mut Window, what: &str| {
+        app(window)
+            .terminal_with(|terminal| terminal.active_pane_mut().expect("a pane").feed_str(what));
+    };
+    writes(&mut window, "\x1b[?1049h");
+    assert_eq!(takes_it(&mut window), cfg!(target_os = "macos"));
+    writes(&mut window, "\x1b[?1049l");
+    assert!(takes_it(&mut window));
+
+    // No key closes the file in front.
+    press(&mut window, stroke("Ctrl+W"));
+    assert_eq!(app(&mut window).editor.tab_summaries().len(), 1);
+    let _ = fs::remove_dir_all(&folder);
+}
+
+fn app_context(window: &mut Window) -> CommandContext {
+    app(window).shell_command_context()
+}

@@ -1,257 +1,258 @@
 scene 2d
 settings {
-  gravity: (0, -980)
-  clear: 0x5c94fc
-  tick_rate: 60
+    gravity: (0, -980),
+    clear: 0x5c94fc,
+    tick_rate: 60,
 }
 
 entity Camera {
-  at: (40, 16)
-  Camera2D view {
-    viewport: (480, 270)
-    zoom: 1
-    active: true
-  }
-  CameraFollow follow {
-    min_x: 40
-    max_x: 600
-    fixed_y: 16
-  }
+    at: (40, 16),
+    Camera2D view {
+        viewport: (480, 270),
+        zoom: 1,
+        active: true,
+    },
+    CameraFollow follow {
+        min_x: 40,
+        max_x: 600,
+        fixed_y: 16,
+    },
 }
 
 entity RenderPipeline {
-  RenderPipeline2D pipeline {
-    preset: "pathtraced"
-    ambient: 0xbfd4ff
-    ambient_intensity: 0.75
-    bloom: true
-    bloom_intensity: 0.3
-    bloom_threshold: 0.9
-  }
-  RenderSwitch switch {
-  }
+    RenderPipeline2D pipeline {
+        preset: pathtraced,
+        ambient: 0xbfd4ff,
+        ambient_intensity: 0.75,
+        bloom: true,
+        bloom_intensity: 0.3,
+        bloom_threshold: 0.9,
+    },
+    RenderSwitch switch {},
 }
 
 entity Sun {
-  at: (0, 0)
-  Light2D light {
-    type: "Directional"
-    direction: -1.1
-    intensity: 0.9
-    height: 70
-    softness: 6
-    color: 0xffe6b8
-  }
+    at: (0, 0),
+    Light2D light {
+        type: directional,
+        direction: -63,
+        intensity: 0.9,
+        height: 70,
+        softness: 6,
+        color: 0xffe6b8,
+    },
 }
 
 entity CloudLeft {
-  at: (-120, 108)
-  size: (48, 24)
-  layer: sky
-  Sprite2D sprite {
-    asset_path: "assets/sprites/cloud_bg.png"
-    emissive: 1
-  }
+    at: (-120, 108),
+    size: (48, 24),
+    layer: sky,
+    Sprite2D sprite {
+        asset: "assets/sprites/cloud_bg.png",
+        emissive: 0xffffff,
+    },
 }
 
 entity CloudMid {
-  at: (160, 118)
-  size: (48, 24)
-  layer: sky
-  Sprite2D sprite {
-    asset_path: "assets/sprites/cloud_bg.png"
-    emissive: 1
-  }
+    at: (160, 118),
+    size: (48, 24),
+    layer: sky,
+    Sprite2D sprite {
+        asset: "assets/sprites/cloud_bg.png",
+        emissive: 0xffffff,
+    },
 }
 
 entity CloudRight {
-  at: (490, 104)
-  size: (48, 24)
-  layer: sky
-  Sprite2D sprite {
-    asset_path: "assets/sprites/cloud_bg.png"
-    emissive: 1
-  }
+    at: (490, 104),
+    size: (48, 24),
+    layer: sky,
+    Sprite2D sprite {
+        asset: "assets/sprites/cloud_bg.png",
+        emissive: 0xffffff,
+    },
 }
 
 entity HillStart {
-  at: (-90, -64)
-  size: (64, 32)
-  layer: sky
-  Sprite2D sprite {
-    asset_path: "assets/sprites/hill_bg.png"
-    emissive: 0.4
-  }
+    at: (-90, -64),
+    size: (64, 32),
+    layer: sky,
+    Sprite2D sprite {
+        asset: "assets/sprites/hill_bg.png",
+        emissive: 0xffffff,
+        emissive_strength: 0.4,
+    },
 }
 
 entity HillMid {
-  at: (420, -64)
-  size: (64, 32)
-  layer: sky
-  Sprite2D sprite {
-    asset_path: "assets/sprites/hill_bg.png"
-    emissive: 0.4
-  }
+    at: (420, -64),
+    size: (64, 32),
+    layer: sky,
+    Sprite2D sprite {
+        asset: "assets/sprites/hill_bg.png",
+        emissive: 0xffffff,
+        emissive_strength: 0.4,
+    },
 }
 
 entity GroundWest {
-  at: (-10, -96)
-  size: (448, 32)
-  layer: ground
-  Sprite2D sprite {
-    asset_path: "assets/sprites/ground_tile.png"
-    normal_path: "assets/sprites/ground_tile_n.png"
-    orm_path: "assets/sprites/ground_tile_orm.png"
-    tiled: true
-    casts_shadows: true
-  }
-  Collider2D solid {
-    size: (448, 32)
-  }
+    at: (-10, -96),
+    size: (448, 32),
+    layer: ground,
+    Sprite2D sprite {
+        asset: "assets/sprites/ground_tile.png",
+        normal_map: "assets/sprites/ground_tile_n.png",
+        orm_map: "assets/sprites/ground_tile_orm.png",
+        tiled: true,
+        cast_shadows: true,
+    },
+    Collider2D solid {
+        size: (448, 32),
+    },
 }
 
 entity GroundEast {
-  at: (540, -96)
-  size: (512, 32)
-  layer: ground
-  Sprite2D sprite {
-    asset_path: "assets/sprites/ground_tile.png"
-    normal_path: "assets/sprites/ground_tile_n.png"
-    orm_path: "assets/sprites/ground_tile_orm.png"
-    tiled: true
-    casts_shadows: true
-  }
-  Collider2D solid {
-    size: (512, 32)
-  }
+    at: (540, -96),
+    size: (512, 32),
+    layer: ground,
+    Sprite2D sprite {
+        asset: "assets/sprites/ground_tile.png",
+        normal_map: "assets/sprites/ground_tile_n.png",
+        orm_map: "assets/sprites/ground_tile_orm.png",
+        tiled: true,
+        cast_shadows: true,
+    },
+    Collider2D solid {
+        size: (512, 32),
+    },
 }
 
 entity PipeIntro {
-  at: (154, -64)
-  size: (40, 32)
-  layer: blocks
-  Sprite2D sprite {
-    asset_path: "assets/sprites/pipe_top.png"
-    normal_path: "assets/sprites/pipe_top_n.png"
-    orm_path: "assets/sprites/pipe_top_orm.png"
-    casts_shadows: true
-  }
-  Collider2D solid {
-    size: (36, 32)
-  }
+    at: (154, -64),
+    size: (40, 32),
+    layer: blocks,
+    Sprite2D sprite {
+        asset: "assets/sprites/pipe_top.png",
+        normal_map: "assets/sprites/pipe_top_n.png",
+        orm_map: "assets/sprites/pipe_top_orm.png",
+        cast_shadows: true,
+    },
+    Collider2D solid {
+        size: (36, 32),
+    },
 }
 
 entity PipeHigh {
-  at: (346, -56)
-  size: (40, 48)
-  layer: blocks
-  Sprite2D sprite {
-    asset_path: "assets/sprites/pipe_top.png"
-    normal_path: "assets/sprites/pipe_top_n.png"
-    orm_path: "assets/sprites/pipe_top_orm.png"
-    casts_shadows: true
-  }
-  Collider2D solid {
-    size: (36, 48)
-  }
+    at: (346, -56),
+    size: (40, 48),
+    layer: blocks,
+    Sprite2D sprite {
+        asset: "assets/sprites/pipe_top.png",
+        normal_map: "assets/sprites/pipe_top_n.png",
+        orm_map: "assets/sprites/pipe_top_orm.png",
+        cast_shadows: true,
+    },
+    Collider2D solid {
+        size: (36, 48),
+    },
 }
 
-entity QuestionCoinIntro : prefabs.question_block {
-  at: (-48, -16)
+entity QuestionCoinIntro: prefabs.question_block {
+    at: (-48, -16),
 }
 
-entity BrickLeft : prefabs.brick_block {
-  at: (32, -12)
+entity BrickLeft: prefabs.brick_block {
+    at: (32, -12),
 }
 
-entity QuestionPowerup : prefabs.question_block {
-  at: (64, -12)
-  block_logic.contents: "fire_flower"
-  block_logic.coins: 1
+entity QuestionPowerup: prefabs.question_block {
+    at: (64, -12),
+    block_logic.contents: "fire_flower",
+    block_logic.coins: 1,
 }
 
-entity BrickMid : prefabs.brick_block {
-  at: (96, -12)
+entity BrickMid: prefabs.brick_block {
+    at: (96, -12),
 }
 
-entity QuestionMultiCoin : prefabs.question_block {
-  at: (64, 52)
-  block_logic.contents: "coin"
-  block_logic.coins: 3
+entity QuestionMultiCoin: prefabs.question_block {
+    at: (64, 52),
+    block_logic.contents: "coin",
+    block_logic.coins: 3,
 }
 
-entity CoinArc1 : prefabs.coin {
-  at: (224, -12)
+entity CoinArc1: prefabs.coin {
+    at: (224, -12),
 }
 
-entity CoinArc2 : prefabs.coin {
-  at: (248, 8)
+entity CoinArc2: prefabs.coin {
+    at: (248, 8),
 }
 
-entity CoinArc3 : prefabs.coin {
-  at: (272, -12)
+entity CoinArc3: prefabs.coin {
+    at: (272, -12),
 }
 
-entity StairStep1 : prefabs.brick_block {
-  at: (592, -64)
+entity StairStep1: prefabs.brick_block {
+    at: (592, -64),
 }
 
-entity StairStep2 : prefabs.brick_block {
-  at: (624, -64)
+entity StairStep2: prefabs.brick_block {
+    at: (624, -64),
 }
 
-entity StairStep2Top : prefabs.brick_block {
-  at: (624, -32)
+entity StairStep2Top: prefabs.brick_block {
+    at: (624, -32),
 }
 
-entity StairStep3 : prefabs.brick_block {
-  at: (656, -64)
+entity StairStep3: prefabs.brick_block {
+    at: (656, -64),
 }
 
-entity StairStep3Mid : prefabs.brick_block {
-  at: (656, -32)
+entity StairStep3Mid: prefabs.brick_block {
+    at: (656, -32),
 }
 
-entity StairStep3Top : prefabs.brick_block {
-  at: (656, 0)
+entity StairStep3Top: prefabs.brick_block {
+    at: (656, 0),
 }
 
-entity GoalFlagpole : prefabs.flagpole {
-  at: (736, -32)
+entity GoalFlagpole: prefabs.flagpole {
+    at: (736, -32),
 }
 
-entity Hero : prefabs.player {
-  at: (-96, -64)
+entity Hero: prefabs.player {
+    at: (-96, -64),
 }
 
-entity StomperIntro : prefabs.stomper {
-  at: (40, -68)
+entity StomperIntro: prefabs.stomper {
+    at: (40, -68),
 }
 
-entity RedTroopa : prefabs.stomper {
-  at: (432, -68)
-  sprite.asset_path: "assets/sprites/shell_troopa.png"
-  sprite.normal_path: "assets/sprites/shell_troopa_n.png"
-  sprite.orm_path: "assets/sprites/shell_troopa_orm.png"
-  sprite.tint: 0xff5252
-  ai.speed: 220
+entity RedTroopa: prefabs.stomper {
+    at: (432, -68),
+    sprite.asset: "assets/sprites/shell_troopa.png",
+    sprite.normal_map: "assets/sprites/shell_troopa_n.png",
+    sprite.orm_map: "assets/sprites/shell_troopa_orm.png",
+    sprite.tint: 0xff5252,
+    ai.speed: 220,
 }
 
-entity StomperEnd : prefabs.stomper {
-  at: (512, -68)
+entity StomperEnd: prefabs.stomper {
+    at: (512, -68),
 }
 
 entity BonusSpawner {
-  at: (0, 0)
-  LevelGenerator generator {
-    seed: 1985
-  }
+    at: (0, 0),
+    LevelGenerator generator {
+        seed: 1985,
+    },
 }
 
 entity Hud {
-  at: (0, 0)
-  CanvasLayer layer {
-    layout_path: "layouts/hud.layout.hor"
-    order: 10
-  }
+    at: (0, 0),
+    CanvasLayer layer {
+        layout: "layouts/hud.layout.hor",
+        order: 10,
+    },
 }

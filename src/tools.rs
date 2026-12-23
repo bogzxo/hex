@@ -316,7 +316,8 @@ impl Tools {
         if !self.policy.is_server_enabled(server_name) {
             return Err(ExtensionRefusal::Disabled(server_name.to_owned()));
         }
-        if !self.policy.can_start(server_name) {
+        // Hex brings the server of HIDL itself and starts it in every folder.
+        if server_name != HIDL_SERVER_NAME && !self.policy.can_start(server_name) {
             return Err(ExtensionRefusal::NotTrusted(server_name.to_owned()));
         }
         Ok(())
@@ -596,10 +597,12 @@ impl Tools {
     /// Connects a newly opened document to its language server following Hex C# selection,
     /// project `needs`, opt-in trust gating, and once-per-session missing-server feedback.
     /// Set `allow_start = false` for dry selection checks without launching a process.
+    ///
+    /// `lines` is only asked for the text when a server gets it.
     pub fn on_document_opened(
         &mut self,
         path: &Path,
-        lines: Vec<String>,
+        lines: impl FnOnce() -> Vec<String>,
         explicit_language_id: Option<&str>,
         allow_start: bool,
     ) -> DocumentLifecycleOutcome {
@@ -653,7 +656,7 @@ impl Tools {
                     &root,
                     solution.as_deref(),
                     path,
-                    lines,
+                    lines(),
                 ) {
                     Ok(server_key) => DocumentLifecycleOutcome::Started {
                         server_key,
@@ -689,7 +692,7 @@ impl Tools {
         allow_start: bool,
     ) -> DocumentLifecycleOutcome {
         self.lsp.close_document(old_path);
-        self.on_document_opened(new_path, lines, explicit_language_id, allow_start)
+        self.on_document_opened(new_path, || lines, explicit_language_id, allow_start)
     }
 
     /// Mirrors `HexLanguages.LanguageChanged`: switches a document's server binding.
@@ -701,7 +704,7 @@ impl Tools {
         allow_start: bool,
     ) -> DocumentLifecycleOutcome {
         self.lsp.close_document(path);
-        self.on_document_opened(path, lines, Some(new_language_id), allow_start)
+        self.on_document_opened(path, || lines, Some(new_language_id), allow_start)
     }
 
     /// Mirrors `HexLanguages.WorkspaceChanged`: stops servers whose root/solution changed
@@ -734,7 +737,7 @@ impl Tools {
         let mut outcomes = Vec::with_capacity(to_rebind.len());
         for (path, lines, lang) in to_rebind {
             self.lsp.close_document(&path);
-            outcomes.push(self.on_document_opened(&path, lines, lang.as_deref(), allow_restart));
+            outcomes.push(self.on_document_opened(&path, || lines, lang.as_deref(), allow_restart));
         }
         outcomes
     }
@@ -1654,7 +1657,7 @@ impl Tools {
                 if self.debug.is_stopped() || self.debug.is_running() {
                     self.debug.continue_or_pause();
                 } else {
-                    actions.push(AppAction::ShowSidebarView(SidebarView::Tools));
+                    actions.push(AppAction::RevealSidebarView(SidebarView::Tools));
                 }
             }
             "debug.stop" => self.debug.stop(),
@@ -1688,7 +1691,7 @@ impl Tools {
                 }
             }
             "tasks.run_build_task" => {
-                actions.push(AppAction::ShowBottomTab(BottomTab::Output));
+                actions.push(AppAction::RevealBottomTab(BottomTab::Output));
             }
             "tasks.run_task" | "tasks.configure_tasks" => {
                 actions.push(AppAction::ShowSidebarView(SidebarView::Tools));

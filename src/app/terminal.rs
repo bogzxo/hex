@@ -202,7 +202,7 @@ impl super::HexApp {
         if !path.exists() {
             const STARTER: &str = "// Keys over the terminal's own: a command by its name and the key it is on\n\
 // (\"\" for none), written like Ctrl+Shift+T. Delete or change the line below.\n\
-#define dusk\n\nlet keys = {\n    find: \"Ctrl+Shift+F\"\n};\n";
+#define dusk\n\nlet keys = {\n    find: \"Ctrl+F\"\n};\n";
             std::fs::create_dir_all(&folder).ok()?;
             std::fs::write(&path, STARTER).ok()?;
         }
@@ -596,7 +596,7 @@ impl super::HexApp {
         self.terminal_with(|term| term.update_drag_hover(point, files));
     }
 
-    /// Find in the active terminal pane (`terminal.find`, `Ctrl+Shift+F` while it has focus): the
+    /// Find in the active terminal pane (`terminal.find`, `Ctrl+F` while it has focus): the
     /// terminal is shown with the find bar open and the keyboard in it. `Escape` closes the bar
     /// and leaves the keyboard in the pane; `Enter`/`F3` and `Shift+Enter`/`Shift+F3` step.
     pub(super) fn terminal_find(&mut self) {
@@ -850,7 +850,7 @@ impl super::HexApp {
         self.set_status(line, is_error);
         if is_error && !self.terminal_problems.is_empty() {
             self.queue
-                .push(AppAction::ShowBottomTab(BottomTab::Problems));
+                .push(AppAction::RevealBottomTab(BottomTab::Problems));
         }
     }
 

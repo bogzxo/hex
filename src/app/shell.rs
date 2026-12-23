@@ -28,14 +28,15 @@ pub(super) use status::status_problems_text;
 #[allow(unused_imports)]
 pub(super) use toasts::{NoticeAction, NoticeSeverity};
 
-use horizon_input::{InputEvent, InputState, Key};
+use horizon_input::{InputEvent, InputState, Key, Modifiers};
 use horizon_ui::commands::{KeyChord, KeyStroke, MenuModel, parse_chord};
 use horizon_ui::menus::MenuBar;
 use horizon_ui::{Action, WidgetId};
 
 use super::HexApp;
 use super::commands::{
-    self, CHORD_WAIT_SECONDS, CommandContext, CommandOutcome, CommandRouter, is_command_available,
+    self, CHORD_WAIT_SECONDS, CommandContext, CommandOutcome, CommandRouter, canonical_command_id,
+    is_command_available,
 };
 use crate::bridge::{AppAction, BottomTab, CommandDescriptor};
 use crate::dock::{BOTTOM_ID, DockWorkbenchHost, SIDEBAR_ID};
@@ -289,6 +290,14 @@ impl HexApp {
         }
 
         self.shell_state.router.tick(ctx.now_seconds);
+        // What neither the terminal nor its shell has a use for works from there as from a text box.
+        let in_a_terminal =
+            ctx.terminal_focused && !ctx.modal_open && !ctx.palette_open && !ctx.popup_open;
+        let ctx = CommandContext {
+            terminal_focused: ctx.terminal_focused && !in_a_terminal,
+            text_focused: ctx.text_focused || in_a_terminal,
+            ..ctx
+        };
         if ctx.blocks_commands() {
             self.shell_state.held = None;
             self.shell_state.router.cancel_chord();
@@ -299,13 +308,21 @@ impl HexApp {
         self.shell_repeat_held(input);
         let keybindings = Rc::clone(&self.keybindings);
         let keybindings = keybindings.borrow();
-        let can_pick = |id: &str| is_command_available(ctx, id);
+        let can_pick = |id: &str| {
+            is_command_available(ctx, id) && !(in_a_terminal && is_for_the_file_in_front(id))
+        };
         let typing = ctx.is_typing();
         let mut extensions: Option<Vec<ExtensionCommandInfo>> = None;
         let mut fired: Option<AppAction> = None;
         let mut fired_by = None;
 
         for stroke in key_strokes(input) {
+            if in_a_terminal
+                && self.shell_state.router.pending().is_none()
+                && self.shell_terminal_takes(stroke, input.modifiers)
+            {
+                continue;
+            }
             let outcome = self.shell_state.router.handle_stroke(
                 stroke,
                 &keybindings,
@@ -443,6 +460,16 @@ impl HexApp {
                 chord.second.is_none() && key_strokes(input).any(|stroke| stroke == chord.first);
             pressed.then_some(id)
         })
+    }
+
+    /// Whether a key in the terminal is for the terminal: one of its own shortcuts or one of the shell.
+    fn shell_terminal_takes(&mut self, stroke: KeyStroke, held: Modifiers) -> bool {
+        let mac = cfg!(target_os = "macos");
+        if belongs_to_the_shell(stroke, mac) {
+            return true;
+        }
+        self.terminal_with(|terminal| terminal.match_shortcut(stroke.key, held).is_some())
+            .unwrap_or(false)
     }
 
     /// Live focus and workbench state for the router (mirrors C# `DawnScene.Keys.cs`).
@@ -1162,6 +1189,52 @@ impl HexApp {
 // -------------------------------------------------------------------------------------------
 
 /// Non-repeating, non-modifier key presses of this frame as strokes.
+/// Whether the shell or the programs in a terminal have a use for a key, `mac` as on macOS, where all
+/// of theirs are without Command. Elsewhere they share Control with Hex: the letters and what moves
+/// the caret are theirs, except `Ctrl+P`, which does there what the arrow up does.
+pub(super) fn belongs_to_the_shell(stroke: KeyStroke, mac: bool) -> bool {
+    if stroke.raw_control || !stroke.control {
+        return true;
+    }
+    if mac {
+        return false;
+    }
+    if stroke.alt {
+        return true;
+    }
+    let free = matches!(
+        stroke.key,
+        Key::P
+            | Key::Number0
+            | Key::Number1
+            | Key::Number2
+            | Key::Number3
+            | Key::Number4
+            | Key::Number5
+            | Key::Number6
+            | Key::Number7
+            | Key::Number8
+            | Key::Number9
+            | Key::Comma
+            | Key::Period
+            | Key::Semicolon
+            | Key::Equal
+            | Key::Minus
+            | Key::Tab
+    );
+    let letter = (Key::A as usize..=Key::Z as usize).contains(&(stroke.key as usize));
+    !(free || stroke.shift && letter)
+}
+
+/// What works on the file in front, which somebody in a terminal does not look at. Closing it instead
+/// of the terminal would be the worst of them.
+fn is_for_the_file_in_front(command: &str) -> bool {
+    matches!(
+        canonical_command_id(command),
+        "file.close_tab" | "file.revert" | "edit.find_in_file" | "edit.replace_in_file"
+    )
+}
+
 fn key_strokes(input: &InputState) -> impl Iterator<Item = KeyStroke> + '_ {
     input.events().iter().filter_map(|ev| {
         let InputEvent::Key {

@@ -3478,7 +3478,7 @@ mod script_saved_tests {
         std::fs::write(&script, hop(300)).expect("a script");
         std::fs::write(
             root.join("prefabs/frog.prefab.hor"),
-            "prefab\nentity Frog {\n  Hop hop {\n  }\n}\n",
+            "prefab 2d\nentity Frog {\n  Hop hop {\n  }\n}\n",
         )
         .expect("a prefab");
         std::fs::write(

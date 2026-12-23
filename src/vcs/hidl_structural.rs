@@ -593,7 +593,7 @@ mod meaning_tests {
         }
     }
 
-    const BEFORE: &str = "prefab\nentity Car {\n  at: (0, 1)\n  Sprite2D sprite {\n    color: 0xff0000\n    asset_path: \"a.png\"\n  }\n}\n";
+    const BEFORE: &str = "prefab 2d\nentity Car {\n  at: (0, 1),\n  Sprite2D sprite {\n    color: 0xff0000,\n    asset_path: \"a.png\",\n  },\n}\n";
 
     #[test]
     fn a_changed_property_is_named_with_its_entity() {

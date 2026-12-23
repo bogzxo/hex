@@ -33,82 +33,82 @@ actions: [move_x, jump, fire],
 workers: 4,";
 
 const PLAYER_PREFAB: &str = "\
-prefab
+prefab 2d
 entity Player {
-  at: (0, 0)
-  tag: player
-  layer: actors
-  Sprite2D sprite {
-    asset_path: \"assets/sprites/player_idle.png\"
-  }
-  CharacterBody2D body {}
-  Collider2D feet {
-    size: (20, 4)
-    offset: (0, -14)
-  }
-  Hurtbox2D hurt {
-    size: (20, 28)
-  }
-  Health health {
-    max: 3
-  }
-  PlayerController controller {
-    speed: 180
-  }
-  entity Muzzle {
-    at: (18, 12)
-  }
+    at: (0, 0),
+    tag: player,
+    layer: actors,
+    Sprite2D sprite {
+        asset: \"assets/sprites/player_idle.png\",
+    },
+    CharacterBody2D body {},
+    Collider2D feet {
+        size: (20, 4),
+        offset: (0, -14),
+    },
+    Hurtbox2D hurt {
+        size: (20, 28),
+    },
+    Health health {
+        max: 3,
+    },
+    PlayerController controller {
+        speed: 180,
+    },
+    entity Muzzle {
+        at: (18, 12),
+    },
 }
 ";
 
 const COIN_PREFAB: &str = "\
-prefab
+prefab 2d
 entity Coin {
-  at: (0, 0)
-  tag: pickup
-  layer: pickups
-  Sprite2D sprite {
-    asset_path: \"assets/sprites/coin.png\"
-  }
-  Collider2D pickup {
-    size: (12, 12)
-  }
+    at: (0, 0),
+    tag: pickup,
+    layer: pickups,
+    Sprite2D sprite {
+        asset: \"assets/sprites/coin.png\",
+    },
+    Collider2D pickup {
+        size: (12, 12),
+    },
 }
 ";
 
 const MAIN_SCENE: &str = "\
 scene 2d
 settings {
-  gravity: (0, -900)
-  clear: 0x14131b
-  tick_rate: 60
+    gravity: (0, -900),
+    clear: 0x14131b,
+    tick_rate: 60,
 }
 entity Camera {
-  at: (0, 0)
-  Camera2D view {}
+    at: (0, 0),
+    Camera2D view {},
 }
 entity Ground {
-  at: (0, -96)
-  layer: ground
-  Sprite2D sprite {
-    asset_path: \"assets/sprites/tiles.png\"
-  }
-  Collider2D body {
-    size: (512, 32)
-  }
+    at: (0, -96),
+    layer: ground,
+    Sprite2D sprite {
+        asset: \"assets/sprites/tiles.png\",
+    },
+    Collider2D body {
+        size: (512, 32),
+    },
 }
-entity Hero : prefabs.player {
-  at: (-96, -48)
+entity Hero: prefabs.player {
+    at: (-96, -48),
 }
-entity CoinNear : prefabs.coin {
-  at: (-16, -40)
+entity CoinNear: prefabs.coin {
+    at: (-16, -40),
 }
-entity CoinMid : prefabs.coin {
-  at: (48, -8)
-  sprite.tint: 0xffe08a
+entity CoinMid: prefabs.coin {
+    at: (48, -8),
+    sprite.tint: 0xffe08a,
 }
-entity CoinFar : prefabs.coin {
-  at: (128, -40)
+entity CoinFar: prefabs.coin {
+    at: (128, -40),
 }
 ";
 
@@ -118,17 +118,17 @@ fn world_gen_script(ns: &str) -> String {
 namespace {ns};
 
 // Dimensions and seed for a procedurally generated terrain chunk.
-shape ChunkSpec {{
+struct ChunkSpec {{
     chunk_x: int = 0,
     width: int = 16,
     height: int = 8,
-    seed: int = 1337
+    seed: int = 1337,
 }}
 
 // Packed tile heights computed off the simulation thread.
-shape ChunkData {{
+struct ChunkData {{
     chunk_x: int = 0,
-    heights: Buffer<int>
+    heights: Buffer<int>,
 }}
 
 // Off-thread worker entry: runs on the pool without stalling the 60 TPS simulation tick.
@@ -152,7 +152,7 @@ namespace {ns};
 // Hit points carried by anything that can be hurt.
 component Health {{
     @range(1, 99) max: int = 3,
-    current: int = 3
+    current: int = 3,
 }}
 
 // Drives the player prefab. The body, sprite and the Muzzle child come from the prefab.

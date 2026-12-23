@@ -1545,7 +1545,7 @@ mod tests {
     #[test]
     fn a_window_is_made_wider_in_the_view() {
         let mut view = view();
-        let source = "scene 3d\nentity Wall {\n  at: (0, 0, -5)\n  PrototypeBlock3D block {\n    shape: window_wall\n    size: (4, 3, 0.2)\n    opening: (0, 1, 1, 1)\n  }\n}\n";
+        let source = "scene 3d\nentity Wall {\n  at: (0, 0, -5),\n  PrototypeBlock3D block {\n    shape: window_wall,\n    size: (4, 3, 0.2),\n    opening: (0, 1, 1, 1)\n  }\n}\n";
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
         let area = view.layout(BOUNDS).view;
         view.select(Some(0));
@@ -1741,7 +1741,7 @@ mod tests {
 
     #[test]
     fn a_scene_opens_where_its_game_looks_from() {
-        let source = "scene 3d\nentity Player {\n  at: (0, 1, 0)\n  SpringArm3D arm {\n    length: 4\n  }\n  entity Eyes {\n    Camera3D camera {\n      active: true\n    }\n  }\n}\n";
+        let source = "scene 3d\nentity Player {\n  at: (0, 1, 0),\n  SpringArm3D arm {\n    length: 4\n  },\n  entity Eyes {\n    Camera3D camera {\n      active: true\n    }\n  }\n}\n";
         let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
         let mut view = Viewport3D::new(Path::new("."), Path::new("Test.scene.hor"));
         view.scene.read(&document);
@@ -1761,7 +1761,7 @@ mod tests {
 
     #[test]
     fn a_scene_without_a_camera_is_seen_whole_unless_somebody_moved() {
-        let source = "scene 3d\nentity Wall {\n  at: (50, 0, 0)\n  PrototypeBlock3D block {\n    size: (4, 3, 0.2)\n  }\n}\n";
+        let source = "scene 3d\nentity Wall {\n  at: (50, 0, 0),\n  PrototypeBlock3D block {\n    size: (4, 3, 0.2)\n  }\n}\n";
         let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
         for moved in [false, true] {
             let mut view = Viewport3D::new(Path::new("."), Path::new("Test.scene.hor"));
@@ -1789,7 +1789,7 @@ mod tests {
 
     #[test]
     fn grass_grows_in_the_view_and_a_stroke_is_one_step() {
-        let source = "scene 3d\nentity Ground {\n  at: (0, -0.5, 0)\n  PrototypeBlock3D block {\n    size: (20, 1, 20)\n  }\n}\nentity Meadow {\n  GrassField3D grass {\n    size: (16, 4, 16)\n  }\n}\n";
+        let source = "scene 3d\nentity Ground {\n  at: (0, -0.5, 0),\n  PrototypeBlock3D block {\n    size: (20, 1, 20)\n  }\n}\nentity Meadow {\n  GrassField3D grass {\n    size: (16, 4, 16)\n  }\n}\n";
         let mut view = view();
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
         view.viewport.tool = Tool::Rect;
