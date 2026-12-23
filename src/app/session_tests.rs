@@ -216,6 +216,19 @@ fn work_goes_on_where_it_was_left() {
             app(&mut window).mount_active_editor();
             assert_eq!(shown.0, ["other.rs", "main.rs"]);
             assert_eq!(shown.1.as_deref(), Some(file.as_path()));
+            // The file is shown twice from the first restart to the end of the second.
+            let split = app(&mut window).editor.is_split();
+            assert_eq!(split, letter == "c", "before {letter}");
+            assert_eq!(app(&mut window).editor.is_twin(), split);
+            if letter != "d" {
+                app(&mut window).dispatch(AppAction::RunCommand("editor.split_same".to_owned()));
+                window.frame();
+                window.frame();
+            }
+            if letter == "c" {
+                app(&mut window).dispatch(AppAction::RunCommand("editor.split".to_owned()));
+                window.frame();
+            }
             window.types(letter);
             expected.push_str(letter);
             assert_eq!(window.text(), TEXT.replace("one();", &expected));
