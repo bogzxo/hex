@@ -593,16 +593,16 @@ mod meaning_tests {
         }
     }
 
-    const BEFORE: &str = "prefab 2d\nentity Car {\n  at: (0, 1),\n  Sprite2D sprite {\n    color: 0xff0000,\n    asset_path: \"a.png\",\n  },\n}\n";
+    const BEFORE: &str = "prefab 2d\nentity Car {\n  at: (0, 1),\n  Sprite2D sprite {\n    tint: 0xff0000,\n    asset: \"a.png\",\n  },\n}\n";
 
     #[test]
     fn a_changed_property_is_named_with_its_entity() {
         let after = BEFORE.replace("0xff0000", "0x00ff00");
         let changes = semantic_changes(BEFORE, &after);
         assert_eq!(changes.len(), 1);
-        assert_eq!(change_name(&changes[0]), "Car \u{203a} sprite.color");
+        assert_eq!(change_name(&changes[0]), "Car \u{203a} sprite.tint");
         assert_eq!(changes[0].before.as_deref(), Some("0xff0000"));
-        assert_eq!(color_of("sprite.color", "0x00ff00"), Some([0, 255, 0, 255]));
+        assert_eq!(color_of("sprite.tint", "0x00ff00"), Some([0, 255, 0, 255]));
     }
 
     #[test]

@@ -1881,7 +1881,7 @@ mod large_scene_tests {
                 String::new()
             };
             text += &format!(
-                "\nentity Part{id}{base} {{\n  at: ({id}, 4)\n  Sprite2D sprite {{\n    asset: \"assets/t{}.png\"\n    tint: 0xffffff\n    order_in_layer: 3\n  }}\n}}\n",
+                "\nentity Part{id}{base} {{\n  at: ({id}, 4),\n  Sprite2D sprite {{\n    asset: \"assets/t{}.png\",\n    tint: 0xffffff,\n    order_in_layer: 3\n  }}\n}}\n",
                 id % 20
             );
         }

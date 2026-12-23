@@ -13,7 +13,7 @@ use horizon::core::threading::WorkScheduler;
 use horizon::Frame;
 use horizon::render3d::{DebugView, GpuLayer, PickAnswer, PickTicket, Settings3D, Stats3D};
 use horizon::scene::{EntityId, World};
-use horizon::scene3d::{Extractor3D, Meshes3D, ViewRequest3D};
+use horizon::scene3d::{Detail3D, Extractor3D, Meshes3D, ViewRequest3D};
 use horizon_core::{Color, Rect};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, ScrollUnit};
 use horizon_ui::{EventCtx, Paint};
@@ -73,6 +73,8 @@ pub(super) enum Chip {
     Axes,
     /// One of the three sliders of the detail.
     Slide(usize),
+    /// Gives the detail back to the scene.
+    AsTheScene,
     /// Between the sliders, where a click is not meant for the scene.
     Panel,
 }
@@ -109,16 +111,17 @@ impl Detail {
         low * (high / low).powf(share.clamp(0.0, 1.0))
     }
 
-    fn apply(self, settings: &mut Settings3D) {
+    fn chosen(self) -> Detail3D {
         let or_off = |ends, share: f32| if share < OFF { Self::value(ends, share) } else { 0.0 };
-        settings.threshold_px = Self::value(ERROR, 1.0 - self.0[0]);
-        settings.triangle_budget = or_off(BUDGET, self.0[1]) as u32;
-        settings.detail_distance = or_off(DISTANCE, self.0[2]);
+        Detail3D {
+            threshold_px: Self::value(ERROR, 1.0 - self.0[0]),
+            triangle_budget: or_off(BUDGET, self.0[1]) as u32,
+            detail_distance: or_off(DISTANCE, self.0[2]),
+        }
     }
 
     fn says(self, which: usize) -> String {
-        let mut settings = Settings3D::default();
-        self.apply(&mut settings);
+        let settings = self.chosen();
         match which {
             0 => format!("Pixel error  {:.1} px", settings.threshold_px),
             1 if settings.triangle_budget == 0 => "Triangle budget  none".into(),
@@ -268,7 +271,10 @@ pub(super) struct Viewport3D {
     marked: Option<(Vec<usize>, u64)>,
     debug: DebugView,
     frozen: bool,
+    /// What the picture is drawn with, and whether that was chosen here. Otherwise it is what the scene asks for, and the
+    /// game shows the same.
     detail: Detail,
+    own_detail: bool,
     /// Whether the sliders are open, and whether the counts are shown.
     sliders: bool,
     counts: bool,
@@ -337,6 +343,7 @@ impl Viewport3D {
             debug: DebugView::Lit,
             frozen: false,
             detail: Detail::default(),
+            own_detail: false,
             sliders: false,
             counts: false,
             stats: Stats3D::default(),
@@ -405,13 +412,11 @@ impl Viewport3D {
         }
         let extent = (area.size() * frame.scale_factor).round().max(Vec2::ONE).as_uvec2().to_array();
         self.extent = extent;
-        let mut settings = Settings3D::default();
-        self.detail.apply(&mut settings);
         let view = ViewRequest3D {
             layer: LAYER,
             extent,
             camera: Some(self.eye.camera()),
-            settings,
+            detail: self.own_detail.then(|| self.detail.chosen()),
             debug: self.debug,
             freeze_culling: self.frozen,
             outline: Some(OUTLINE),
@@ -422,6 +427,9 @@ impl Viewport3D {
             self.extractor.cut();
             let view = ViewRequest3D { camera: Some(self.eye.camera()), ..view };
             world = self.extractor.extract(&self.scene.world, 1.0, &[view]);
+        }
+        if let (false, Some(shown)) = (self.own_detail, world.views.first()) {
+            self.detail = Detail::of(&shown.settings);
         }
         frame.world3d = Some(world);
         let provide = |world: &mut World| {
@@ -671,6 +679,7 @@ impl Viewport3D {
     fn slide(&mut self, which: usize, x: f32, area: Rect) {
         let track = track(area, which);
         self.detail.0[which] = ((x - track.x) / track.width).clamp(0.0, 1.0);
+        self.own_detail = true;
     }
 
     fn let_go(&mut self) {
@@ -832,6 +841,11 @@ impl EngineWorkspaceView {
                 let grip = Rect::new(track.x - 8.0, track.y - 9.0, track.width + 16.0, 22.0);
                 hits.push(Region::new(grip, Hit::View3D(Chip::Slide(which)), "Drag to adjust"));
             }
+            if view.own_detail {
+                let back = Rect::new(panel.x, panel.bottom() + 6.0, panel.width, 26.0);
+                pill(ctx, back, "Only in this view  ·  as the scene has it", false);
+                hits.push(Region::new(back, Hit::View3D(Chip::AsTheScene), "Go back to the quality of the scene's environment, which the game has too"));
+            }
         }
         if view.counts {
             view.extractor.read_stats(&mut view.stats);
@@ -877,6 +891,7 @@ impl EngineWorkspaceView {
             }
             Chip::Counts => view.counts = !view.counts,
             Chip::Detail => view.sliders = !view.sliders,
+            Chip::AsTheScene => view.own_detail = false,
             Chip::Grid => {
                 view.grid = match view.grid {
                     Some(1.0) => Some(0.5),
@@ -1058,7 +1073,7 @@ impl EngineWorkspaceView {
             document.create_3d(None, name, Some((BLOCK, &fields)), on_the_ground, None)
         } else {
             let Some(seed) = blockout::SEEDS.iter().find(|seed| seed.name == name) else { return false };
-            document.create_group(name, place, &seed.text())
+            document.create_group(name, place, seed.children())
         };
         let added = (document.entities.len() > made)
             .then(|| document.entities.iter().rposition(|node| node.parent.is_none()))
@@ -1530,7 +1545,7 @@ mod tests {
     #[test]
     fn a_window_is_made_wider_in_the_view() {
         let mut view = view();
-        let source = "scene 3d\nentity Wall {\n  at: (0, 0, -5)\n  PrototypeBlock3D block {\n    shape: window_wall\n    size: (4, 3, 0.2)\n    opening: (0, 1, 1, 1)\n  }\n}\n";
+        let source = "scene 3d\nentity Wall {\n  at: (0, 0, -5),\n  PrototypeBlock3D block {\n    shape: window_wall,\n    size: (4, 3, 0.2),\n    opening: (0, 1, 1, 1)\n  }\n}\n";
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
         let area = view.layout(BOUNDS).view;
         view.select(Some(0));
@@ -1726,7 +1741,7 @@ mod tests {
 
     #[test]
     fn a_scene_opens_where_its_game_looks_from() {
-        let source = "scene 3d\nentity Player {\n  at: (0, 1, 0)\n  SpringArm3D arm {\n    length: 4\n  }\n  entity Eyes {\n    Camera3D camera {\n      active: true\n    }\n  }\n}\n";
+        let source = "scene 3d\nentity Player {\n  at: (0, 1, 0),\n  SpringArm3D arm {\n    length: 4\n  },\n  entity Eyes {\n    Camera3D camera {\n      active: true\n    }\n  }\n}\n";
         let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
         let mut view = Viewport3D::new(Path::new("."), Path::new("Test.scene.hor"));
         view.scene.read(&document);
@@ -1746,7 +1761,7 @@ mod tests {
 
     #[test]
     fn a_scene_without_a_camera_is_seen_whole_unless_somebody_moved() {
-        let source = "scene 3d\nentity Wall {\n  at: (50, 0, 0)\n  PrototypeBlock3D block {\n    size: (4, 3, 0.2)\n  }\n}\n";
+        let source = "scene 3d\nentity Wall {\n  at: (50, 0, 0),\n  PrototypeBlock3D block {\n    size: (4, 3, 0.2)\n  }\n}\n";
         let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
         for moved in [false, true] {
             let mut view = Viewport3D::new(Path::new("."), Path::new("Test.scene.hor"));
@@ -1774,7 +1789,7 @@ mod tests {
 
     #[test]
     fn grass_grows_in_the_view_and_a_stroke_is_one_step() {
-        let source = "scene 3d\nentity Ground {\n  at: (0, -0.5, 0)\n  PrototypeBlock3D block {\n    size: (20, 1, 20)\n  }\n}\nentity Meadow {\n  GrassField3D grass {\n    size: (16, 4, 16)\n  }\n}\n";
+        let source = "scene 3d\nentity Ground {\n  at: (0, -0.5, 0),\n  PrototypeBlock3D block {\n    size: (20, 1, 20)\n  }\n}\nentity Meadow {\n  GrassField3D grass {\n    size: (16, 4, 16)\n  }\n}\n";
         let mut view = view();
         view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
         view.viewport.tool = Tool::Rect;
@@ -1842,12 +1857,12 @@ mod tests {
     }
 
     #[test]
-    fn the_sliders_start_at_the_engines_own_settings() {
-        let mut settings = Settings3D::default();
-        Detail::default().apply(&mut settings);
-        let own = Settings3D::default();
-        assert!((settings.threshold_px - own.threshold_px).abs() < 1e-3);
-        assert!(settings.triangle_budget.abs_diff(own.triangle_budget) < 10);
-        assert!((settings.detail_distance - own.detail_distance).abs() < 0.1);
+    fn the_sliders_show_the_engines_settings_and_those_of_a_scene() {
+        for settings in [Settings3D::default(), Settings3D::low(), Settings3D::balanced(), Settings3D::high()] {
+            let shown = Detail::of(&settings).chosen();
+            assert!((shown.threshold_px - settings.threshold_px).abs() < 1e-3);
+            assert!(shown.triangle_budget.abs_diff(settings.triangle_budget) < 100, "{shown:?}");
+            assert!((shown.detail_distance - settings.detail_distance).abs() < 0.1);
+        }
     }
 }

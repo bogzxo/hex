@@ -137,7 +137,7 @@ impl EngineWorkspaceView {
     pub(super) fn spawn_asset(&mut self, path: PathBuf, parent: Option<usize>, at: Vec2) {
         let relative = self.reference(&path);
         let (kind, reference) = match Category::path(&path) {
-            Some(Category::Sprites) => (Some("Sprite2D"), ("asset_path", &*relative)),
+            Some(Category::Sprites) => (Some("Sprite2D"), ("asset", &*relative)),
             Some(Category::Prefabs) => (None, ("prefab", &*relative)),
             Some(Category::Models) if self.is_3d() => (None, ("asset", &*relative)),
             _ => return,
@@ -151,7 +151,7 @@ impl EngineWorkspaceView {
             return;
         };
         let before = doc.entities.len();
-        let result = doc.create(parent, &name, kind, at, Some(reference));
+        let result = doc.create(parent, &name, kind.map(|kind| (kind, "")), at, Some(reference));
         let added = (doc.entities.len() > before)
             .then(|| doc.entities.iter().rposition(|node| node.parent == parent))
             .flatten();
@@ -246,12 +246,12 @@ impl EngineWorkspaceView {
             Some(component) => doc.write_fields(
                 id,
                 Some(component),
-                vec![("asset_path".into(), sheet), ("sprite_name".into(), clip)],
+                vec![("asset".into(), sheet), ("sprite_name".into(), clip)],
             ),
             None => doc.add_component_with_fields(
                 id,
                 "Sprite2D",
-                &[("asset_path", &sheet), ("sprite_name", &clip)],
+                &[("asset", &sheet), ("sprite_name", &clip)],
             ),
         };
         self.result(result);

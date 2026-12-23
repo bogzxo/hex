@@ -88,7 +88,7 @@ impl Target {
     pub fn detail(self) -> &'static str {
         match self {
             Self::MacApp => "Game.app with the player, the pack and the baked project",
-            Self::Standalone => "A folder with a launcher, the player and the pack",
+            Self::Standalone => "A folder with the game's program and its pack",
             Self::PackOnly => "Only game.hpak, for a player you already have",
             Self::Windows => "Needs a Windows horizon-player.exe in targets/windows-x64",
             Self::Linux => "Needs a Linux horizon-player in targets/linux-x64",
@@ -970,19 +970,9 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
                 )
                 .map_err(|e| e.to_string())?;
             }
-            (target, Some(player)) => {
-                package::bundle_native(
-                    &product,
-                    &name,
-                    target.windows(),
-                    player,
-                    scene,
-                    &pack_path,
-                    &entries,
-                    from_pack,
-                )
-                .map_err(|e| e.to_string())?;
-                if target.windows() && package::is_3d(&entries) {
+            (target, Some(player)) if target.windows() => {
+                package::bundle_windows(&product, &name, player, &pack_path).map_err(|e| e.to_string())?;
+                if package::is_3d(&entries) {
                     let with = package::add_compiler(&product, player).map_err(|e| e.to_string())?;
                     emit(Event::Log(if with {
                         "3D: dxcompiler.dll ships with the game".into()
@@ -990,6 +980,18 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
                         "3D: no dxcompiler.dll beside the player, so the game draws without mesh shaders".into()
                     }));
                 }
+            }
+            (_, Some(player)) => {
+                package::bundle_native(
+                    &product,
+                    &name,
+                    player,
+                    scene,
+                    &pack_path,
+                    &entries,
+                    from_pack,
+                )
+                .map_err(|e| e.to_string())?;
             }
             (_, None) => return Err("No player to bundle".into()),
         }
@@ -1128,7 +1130,11 @@ mod tests {
     #[ignore = "reads a project that isn't in the repository"]
     fn what_publishing_a_large_scene_costs() {
         let from = |name: &str| PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("{name} names a folder")));
-        let mut options = options(&from("PUBLISH"), Target::PackOnly);
+        // With a player it makes the folder of a game for Windows.
+        let player = std::env::var_os("HORIZON_PLAYER").map(PathBuf::from);
+        let target = if player.is_some() { Target::Windows } else { Target::PackOnly };
+        let mut options = options(&from("PUBLISH"), target);
+        options.player = player;
         options.output = from("PUBLISH_TO");
         options.hidl = std::env::var_os("HIDL").map(PathBuf::from);
         let started = std::time::Instant::now();
@@ -1138,7 +1144,7 @@ mod tests {
             }
         });
         let report = report.unwrap();
-        println!("{} has {} MB", report.output.display(), fs::metadata(&report.output).unwrap().len() >> 20);
+        println!("{} has {} MB", report.output.display(), report.bytes >> 20);
     }
 
     #[test]
@@ -1440,13 +1446,41 @@ mod tests {
         for from_pack in [false, true] {
             let folder = root.join(format!("out-{from_pack}"));
             package::bundle_native(
-                &folder, "Dash", true, &player, "s.hor", &player, &entries, from_pack,
+                &folder, "Dash", &player, "s.hor", &player, &entries, from_pack,
             )
             .unwrap();
-            let launcher = fs::read_to_string(folder.join("Dash.cmd")).unwrap();
-            assert_eq!(launcher.contains("--pack \"%~dp0game.hpak\""), from_pack);
-            assert_eq!(launcher.contains("--project \"%~dp0project\""), !from_pack);
+            let launcher = fs::read_to_string(folder.join("Dash")).unwrap();
+            assert_eq!(launcher.contains("--pack \"$base/game.hpak\""), from_pack);
+            assert_eq!(launcher.contains("--project \"$base/project\""), !from_pack);
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_game_for_windows_is_one_program_without_a_console() {
+        let root = project();
+        let (player, pack, folder) = (root.join("horizon-player.exe"), root.join("pack"), root.join("out"));
+        fs::write(&pack, b"pack").unwrap();
+        let mut program = vec![0u8; 0x200];
+        program[..2].copy_from_slice(b"MZ");
+        program[0x3c] = 0x80;
+        program[0x80..0x84].copy_from_slice(b"PE\0\0");
+        let field = 0x80 + 24 + 68;
+        program[field] = 3;
+        fs::write(&player, &program).unwrap();
+        package::bundle_windows(&folder, "Dash", &player, &pack).unwrap();
+        let mut files: Vec<_> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect();
+        files.sort();
+        assert_eq!(files, ["Dash.exe", "game.hpak"]);
+        assert_eq!(fs::read(&player).unwrap(), program, "Hex plays with this one");
+        program[field] = 2;
+        assert_eq!(fs::read(folder.join("Dash.exe")).unwrap(), program);
+        // Something else than a player for Windows is refused before anything is written.
+        for wrong in [&b"player"[..], b"MZ", &program[..field]] {
+            fs::write(&player, wrong).unwrap();
+            assert!(package::bundle_windows(&root.join("no"), "Dash", &player, &pack).is_err());
+        }
+        assert!(!root.join("no").exists());
         fs::remove_dir_all(root).unwrap();
     }
 

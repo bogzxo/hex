@@ -119,8 +119,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("hex-prefab-picture-{}", std::process::id()));
         std::fs::create_dir_all(root.join("prefabs")).unwrap();
         let file = root.join("prefabs/Post.prefab.hor");
-        let text = "prefab 3d\nentity Post {\n  PrototypeBlock3D block { size: (1, 1, 1) material: \"orange\" }\n  entity Top {\n    \
-                    at: (0, 1, 0)\n    PrototypeBlock3D block { size: (1, 1, 1) material: \"blue\" }\n  }\n}\n";
+        let text = "prefab 3d\nentity Post {\n  PrototypeBlock3D block { size: (1, 1, 1), material: \"orange\" },\n  entity Top {\n    \
+                    at: (0, 1, 0),\n    PrototypeBlock3D block { size: (1, 1, 1), material: \"blue\" }\n  }\n}\n";
         assert!(is_3d(text) && !is_3d("prefab 2d\nentity A {}") && !is_3d(""));
         std::fs::write(&file, text).unwrap();
         let picture = draw(&root, &file, &mut Vec::new());

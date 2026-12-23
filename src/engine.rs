@@ -200,16 +200,15 @@ fn write_transform(
     }
     let mut transform = doc.entities[id].transform(&doc.source);
     if key == "rotation" {
-        transform.rotation = document::number(input)
-            .ok_or("Enter a rotation in degrees")?
-            .to_radians();
+        transform.rotation = document::number(input).ok_or("Enter a rotation in degrees")?;
+    } else if key == "origin" {
+        transform.pivot = document::pivot_of(input).ok_or("There is no such origin")?;
     } else {
         let vector = vector(input).ok_or("Enter two numbers as (x, y)")?;
         match key {
             "at" => transform.position = vector,
             "scale" => transform.scale = vector,
             "size" => transform.size = vector.max(Vec2::ONE),
-            "pivot" => transform.pivot = vector.clamp(Vec2::ZERO, Vec2::ONE),
             _ => return Err("Unknown transform field".into()),
         }
     }
@@ -1515,7 +1514,6 @@ impl EngineWorkspaceView {
                 .chain(
                     self.component_kinds()
                         .into_iter()
-                        .filter(|kind| kind != "Transform2D")
                         .map(|kind| (format!("Create {kind}"), Hit::Create(Some(kind)))),
                 )
                 .collect(),
@@ -1819,15 +1817,19 @@ impl EngineWorkspaceView {
         };
         let result = match (property.component, &*property.key) {
             (None, "name") => doc.rename(id, &unquote(raw)),
-            (None, "at" | "rotation" | "scale" | "size" | "pivot") => {
+            (None, "at" | "rotation" | "scale" | "size" | "origin") => {
                 write_transform(doc, id, &property.key, raw, true)
             }
             _ => {
+                let now = inspector::inherited(doc, id, property, self.project.as_deref())
+                    .unwrap_or_else(|| inspector::value(doc, id, property));
                 let raw = match property.kind {
+                    _ if inspector::is_name(property, &now) => match unquote(raw).trim() {
+                        "" if &*property.key == "tag" => "untagged".to_owned(),
+                        "" => now,
+                        name => name.to_owned(),
+                    },
                     Kind::Text | Kind::Reference => quoted(&unquote(raw)),
-                    Kind::Choice if !doc.is_3d() && pipeline::choices(&property.key).is_some() => {
-                        quoted(&unquote(raw))
-                    }
                     _ => raw.to_owned(),
                 };
                 doc.write_field(id, property.component, &property.key, raw)
@@ -1876,7 +1878,7 @@ impl EngineWorkspaceView {
             } else {
                 "Entity"
             }),
-            kind,
+            kind.map(|kind| (kind, "")),
             position,
             reference,
         );
@@ -2210,9 +2212,14 @@ impl EngineWorkspaceView {
                 .iter()
                 .map(|word| ((*word).to_owned(), (*word).to_owned()))
                 .collect(),
-            Kind::Choice if &*property.key == "layer" => (0..8)
-                .map(|i| (format!("Layer {i}"), i.to_string()))
-                .collect(),
+            Kind::Choice if &*property.key == "origin" => {
+                document::ORIGINS.iter().map(|(name, _)| ((*name).to_owned(), (*name).to_owned())).collect()
+            }
+            Kind::Choice if matches!(property.key.rsplit('.').next(), Some("layer" | "sorting_layer")) => {
+                let manifest = self.project.as_ref().map(|root| std::fs::read_to_string(root.join("project.hor")));
+                let layers = horizon::assets2d::project_layers(&manifest.and_then(Result::ok).unwrap_or_default());
+                layers.into_iter().map(|name| (name.clone(), name)).collect()
+            }
             Kind::Choice if pipeline::choices(&property.key).is_some() => {
                 pipeline::choices(&property.key).unwrap_or_default()
             }
@@ -2305,6 +2312,7 @@ impl EngineWorkspaceView {
         let doc = self.document.as_ref()?;
         let component = doc.entities[id].components.get(property.component?)?;
         schema3d::choices(&component.kind, &property.key)
+            .or_else(|| inspector::choices(&component.kind, &property.key))
     }
 
     /// The components that an entity of the open document can have.
@@ -2560,7 +2568,9 @@ impl EngineWorkspaceView {
                 }
                 let inverse = parent.inverse();
                 let initial_world = parent.transform_point2(initial.position);
-                let world_delta = (at - *point) / self.viewport.zoom;
+                // The screen has Y down, a scene has it up.
+                let up = Vec2::new(1.0, -1.0);
+                let world_delta = (at - *point) * up / self.viewport.zoom;
                 let local_delta = inverse.transform_vector2(world_delta);
                 let mut t = *initial;
                 match handle {
@@ -2590,13 +2600,9 @@ impl EngineWorkspaceView {
                         let center = self.viewport.to_screen(layout.view, initial_world);
                         let a = *point - center;
                         let b = at - center;
-                        let angle = a.perp_dot(b).atan2(a.dot(b));
-                        t.rotation = initial.rotation + angle;
+                        t.rotation = initial.rotation - a.perp_dot(b).atan2(a.dot(b)).to_degrees();
                         if modifiers.shift {
-                            t.rotation = (t.rotation.to_degrees() / 15.0)
-                                .round()
-                                .mul_add(15.0, 0.0)
-                                .to_radians();
+                            t.rotation = (t.rotation / 15.0).round() * 15.0;
                         }
                     }
                     Handle::Scale | Handle::ScaleX | Handle::ScaleY => {
@@ -2610,20 +2616,21 @@ impl EngineWorkspaceView {
                     }
                     Handle::Edge(dir) => {
                         let delta =
-                            glam::Mat2::from_angle(-initial.rotation) * local_delta / initial.scale;
-                        let size = (initial.size + delta * *dir).max(Vec2::ONE);
+                            glam::Mat2::from_angle(-initial.rotation.to_radians()) * local_delta / initial.scale;
+                        let dir = *dir * up;
+                        let size = (initial.size + delta * dir).max(Vec2::ONE);
                         let shift =
-                            (size - initial.size) * (*dir + initial.pivot * 2.0 - Vec2::ONE) * 0.5;
+                            (size - initial.size) * (dir + initial.pivot * 2.0 - Vec2::ONE) * 0.5;
                         t.position +=
-                            glam::Mat2::from_angle(initial.rotation) * (shift * initial.scale);
+                            glam::Mat2::from_angle(initial.rotation.to_radians()) * (shift * initial.scale);
                         t.size = size;
                     }
                     Handle::Pivot => {
                         let delta =
-                            glam::Mat2::from_angle(-initial.rotation) * local_delta / initial.scale;
-                        t.pivot =
-                            (initial.pivot + delta / initial.size).clamp(Vec2::ZERO, Vec2::ONE);
-                        t.position += glam::Mat2::from_angle(initial.rotation)
+                            glam::Mat2::from_angle(-initial.rotation.to_radians()) * local_delta / initial.scale;
+                        // A file has names for nine points, so it goes from one to the next.
+                        t.pivot = document::origin_near(initial.pivot + delta / initial.size).1;
+                        t.position += glam::Mat2::from_angle(initial.rotation.to_radians())
                             * ((t.pivot - initial.pivot) * initial.size * initial.scale);
                     }
                 }
@@ -2653,8 +2660,6 @@ impl EngineWorkspaceView {
                 };
                 if property.kind.axes().is_some() {
                     let mut values: Vec<f32> = raw
-                        .trim_start_matches("vec")
-                        .trim_start_matches("rect")
                         .trim_matches(['(', ')', '[', ']'])
                         .split(',')
                         .filter_map(document::number)
@@ -2677,7 +2682,7 @@ impl EngineWorkspaceView {
                     if property.component.is_none()
                         && matches!(
                             &*property.key,
-                            "at" | "rotation" | "scale" | "size" | "pivot"
+                            "at" | "rotation" | "scale" | "size"
                         )
                     {
                         let _ = write_transform(doc, *id, &property.key, &value, false);
@@ -2916,10 +2921,7 @@ impl Widget for EngineWorkspaceView {
                 ctx.font,
                 &format!(
                     "{:.1}°",
-                    doc.entities[*id]
-                        .transform(&doc.source)
-                        .rotation
-                        .to_degrees()
+                    doc.entities[*id].transform(&doc.source).rotation
                 ),
                 point.x + 10.0,
                 point.y + 8.0,
@@ -3099,7 +3101,7 @@ impl Widget for EngineWorkspaceView {
             self.component_kinds()
                 .into_iter()
                 .filter(|kind| {
-                    !matches!(&**kind, "Transform2D" | "RigidBody2D" | "Animator2D" | "RigidBody3D")
+                    !matches!(&**kind, "RigidBody2D" | "Animator2D" | "RigidBody3D")
                 })
                 .map(|kind| {
                     let title = format!("Create {} · {kind}", if self.is_3d() { "3D" } else { "2D" });
@@ -3478,7 +3480,7 @@ mod script_saved_tests {
         std::fs::write(&script, hop(300)).expect("a script");
         std::fs::write(
             root.join("prefabs/frog.prefab.hor"),
-            "prefab\nentity Frog {\n  Hop hop {\n  }\n}\n",
+            "prefab 2d\nentity Frog {\n  Hop hop {\n  }\n}\n",
         )
         .expect("a prefab");
         std::fs::write(

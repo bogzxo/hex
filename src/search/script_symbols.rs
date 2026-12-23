@@ -373,7 +373,7 @@ let last = main();
 entity Player : prefabs.base {
   at: (0, 0),
   Sprite2D sprite {
-    asset_path: "a.png",
+    asset: "a.png",
   },
   entity Muzzle {
     at: (14, 10),

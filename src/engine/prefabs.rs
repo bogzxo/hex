@@ -8,20 +8,18 @@ use std::rc::Rc;
 use glam::{Affine2, Vec2};
 use horizon_core::Color;
 
-use super::document::{Document, Entity, field_value, number, unquote, vector};
+use super::document::{Document, field_value, number, pivot_of, unquote, vector};
 
 /// How many prefabs deep a `base` chain or a nest of prefab children is followed.
 pub(super) const MAX_PREFAB_DEPTH: usize = 8;
 /// The most sprites a prefab's children add to one entity.
 const MAX_CHILDREN: usize = 64;
-const SPRITE_ASSET_KEYS: &[&str] = &["asset_path", "texture", "image", "sprite", "asset"];
-const SIZE_KEYS: &[&str] = &["size", "cell"];
 
 /// Gives the document a `base` names, or none.
 pub(super) type Load<'a> = dyn FnMut(&str) -> Option<Rc<Document>> + 'a;
 
 /// Effective rendering properties of an entity after merging `.prefab.hor` inheritance and
-/// inline or dotted overrides (`strip.asset_path`, `Sprite2D.asset_path`, etc.).
+/// dotted overrides such as `sprite.tint`.
 #[derive(Default)]
 pub(super) struct Look {
     pub asset_path: Option<String>,
@@ -32,8 +30,12 @@ pub(super) struct Look {
     pub flip_y: bool,
     pub tiled: bool,
     pub tint: Color,
+    /// What its sprite is drawn with, else what the entity is in.
     pub layer: Option<String>,
     pub z_order: i32,
+    sorting_layer: Option<String>,
+    order_in_layer: f32,
+    z_offset: f32,
     pub has_sprite_comp: bool,
     pub has_tilemap: bool,
     pub has_camera: bool,
@@ -144,12 +146,8 @@ pub(super) fn find_image(root: Option<&Path>, file: &str) -> Option<PathBuf> {
     path.starts_with(root).then_some(path)
 }
 
-pub(super) fn parse_bool_field(raw: &str) -> Option<bool> {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "true" | "1" => Some(true),
-        "false" | "0" => Some(false),
-        _ => None,
-    }
+fn parse_bool_field(raw: &str) -> Option<bool> {
+    raw.trim().parse().ok()
 }
 
 /// A colour as a scene file writes it: `0xRRGGBB`, `#RRGGBB`, or either with alpha.
@@ -186,7 +184,8 @@ pub(super) fn default_layer_rank(layer: &str) -> i32 {
         "player" | "player_car" => 30,
         "fx" | "foreground" | "particles" => 40,
         "ui" | "hud" => 50,
-        _ => 0,
+        // A layer can also be its number.
+        number => number.parse().unwrap_or(0),
     }
 }
 
@@ -213,214 +212,78 @@ pub(super) fn parse_project_layers(source: &str) -> HashMap<String, i32> {
     map
 }
 
-fn dotted_field_value<'a>(
-    entity: &'a Entity,
-    source: &'a str,
-    keys: &[&str],
-    sprite_names: &[String],
-) -> Option<&'a str> {
-    for field in &entity.fields {
-        let Some((prefix, attr)) = field.name.split_once('.') else {
-            continue;
-        };
-        if !keys.iter().any(|k| attr.eq_ignore_ascii_case(k)) {
-            continue;
-        }
-        let pl = prefix.to_ascii_lowercase();
-        let matches_sprite = pl == "strip"
-            || pl.contains("sprite")
-            || sprite_names.iter().any(|n| n.eq_ignore_ascii_case(prefix));
-        if matches_sprite
-            && let Some(val) = field_value(std::slice::from_ref(field), source, &[&field.name])
-        {
-            return Some(val);
+/// Writes what a file says of a sprite over what `out` already has. `value` is what it has for a field.
+fn apply_sprite<'a>(out: &mut Look, value: impl Fn(&str) -> Option<&'a str>) {
+    if let Some(asset) = value("asset") {
+        out.asset_path = Some(unquote(asset));
+    }
+    if let Some(cell) = value("cell").and_then(vector) {
+        out.cell = Some(cell);
+    }
+    for (key, on) in [("tiled", &mut out.tiled), ("flip_x", &mut out.flip_x), ("flip_y", &mut out.flip_y)] {
+        if let Some(now) = value(key).and_then(parse_bool_field) {
+            *on = now;
         }
     }
-    None
-}
-
-fn any_dotted_field_value<'a>(
-    entity: &'a Entity,
-    source: &'a str,
-    keys: &[&str],
-) -> Option<&'a str> {
-    for field in &entity.fields {
-        let Some((_prefix, attr)) = field.name.split_once('.') else {
-            continue;
-        };
-        if keys.iter().any(|k| attr.eq_ignore_ascii_case(k))
-            && let Some(val) = field_value(std::slice::from_ref(field), source, &[&field.name])
-        {
-            return Some(val);
-        }
+    if let Some(tint) = value("tint").and_then(parse_tint) {
+        out.tint = tint;
     }
-    None
-}
-
-fn explicit_size(doc: &Document, id: usize) -> Option<Vec2> {
-    let node = &doc.entities[id];
-    if let Some(size) = node
-        .components
-        .iter()
-        .find_map(|c| field_value(&c.fields, &doc.source, SIZE_KEYS).and_then(vector))
-    {
-        return Some(size);
+    if let Some(layer) = value("sorting_layer") {
+        out.sorting_layer = Some(unquote(layer).trim().to_owned());
     }
-    let fields = node
-        .component("Transform2D")
-        .map_or(node.fields.as_slice(), |c| &c.fields);
-    field_value(fields, &doc.source, &["size"])
-        .or_else(|| field_value(&node.fields, &doc.source, &["size"]))
-        .and_then(vector)
+    if let Some(order) = value("order_in_layer").and_then(number) {
+        out.order_in_layer = order;
+    }
 }
 
 /// Writes what entity `idx` of `d` says of its looks over what `out` already has.
 fn apply_layer(out: &mut Look, d: &Document, idx: usize, sprite_names: &[String]) {
     let node = &d.entities[idx];
-    let transform = node.transform(&d.source);
-    if field_value(&node.fields, &d.source, &["pivot"]).is_some()
-        || node
-            .component("Transform2D")
-            .and_then(|c| field_value(&c.fields, &d.source, &["pivot"]))
-            .is_some()
-    {
-        out.pivot = transform.pivot;
+    let own = |key: &str| field_value(&node.fields, &d.source, &[key]);
+    if let Some(pivot) = own("origin").and_then(pivot_of) {
+        out.pivot = pivot;
     }
-    if let Some(layer) = field_value(&node.fields, &d.source, &["layer"]) {
+    if let Some(layer) = own("layer") {
         out.layer = Some(unquote(layer).trim().to_owned());
     }
-    if let Some(z) = field_value(
-        &node.fields,
-        &d.source,
-        &["sorting_order", "z_index", "z", "order"],
-    )
-    .and_then(number)
-    {
-        out.z_order = (z * 100.0).round() as i32;
+    if let Some(offset) = own("z_offset").and_then(number) {
+        out.z_offset = offset;
     }
-    if let Some(sz) = explicit_size(d, idx) {
-        out.size = Some(sz);
-    }
-    if let Some(asset) = field_value(&node.fields, &d.source, SPRITE_ASSET_KEYS) {
-        out.asset_path = Some(unquote(asset));
+    if let Some(size) = own("size").and_then(vector) {
+        out.size = Some(size);
     }
     for c in &node.components {
-        let kind_l = c.kind.to_ascii_lowercase();
-        if kind_l.contains("sprite") || kind_l.contains("image") {
-            out.has_sprite_comp = true;
-            if let Some(asset) = field_value(&c.fields, &d.source, SPRITE_ASSET_KEYS) {
-                out.asset_path = Some(unquote(asset));
+        let value = |key: &str| field_value(&c.fields, &d.source, &[key]);
+        match c.kind.as_str() {
+            "Sprite2D" => {
+                out.has_sprite_comp = true;
+                apply_sprite(out, value);
             }
-            if let Some(cell) =
-                field_value(&c.fields, &d.source, &["cell", "frame_size"]).and_then(vector)
-            {
-                out.cell = Some(cell);
+            "Tilemap2D" => out.has_tilemap = true,
+            "Camera2D" => {
+                out.has_camera = true;
+                if let Some(size) = value("viewport").and_then(vector) {
+                    out.camera_size = size;
+                }
             }
-            if let Some(sz) = field_value(&c.fields, &d.source, &["size"]).and_then(vector) {
-                out.size = Some(sz);
+            "Light2D" => {
+                out.has_light = true;
+                if let Some(radius) = value("radius").and_then(number) {
+                    out.light_radius = radius.clamp(1.0, 4096.0);
+                }
             }
-            if let Some(tiled) =
-                field_value(&c.fields, &d.source, &["tiled"]).and_then(parse_bool_field)
-            {
-                out.tiled = tiled;
+            "ParticleEmitter2D" => out.has_particle = true,
+            "Collider2D" | "Hitbox2D" | "Hurtbox2D" => {
+                let size = value("size").and_then(vector).unwrap_or(Vec2::ZERO);
+                let offset = value("offset").and_then(vector).unwrap_or_default();
+                out.colliders.push((c.kind.trim_end_matches("2D").to_owned(), size, offset));
             }
-            if let Some(fx) =
-                field_value(&c.fields, &d.source, &["flip_x"]).and_then(parse_bool_field)
-            {
-                out.flip_x = fx;
-            }
-            if let Some(fy) =
-                field_value(&c.fields, &d.source, &["flip_y"]).and_then(parse_bool_field)
-            {
-                out.flip_y = fy;
-            }
-            if let Some(tint) =
-                field_value(&c.fields, &d.source, &["tint", "color"]).and_then(parse_tint)
-            {
-                out.tint = tint;
-            }
-            if let Some(z) = field_value(
-                &c.fields,
-                &d.source,
-                &["sorting_order", "order_in_layer", "z_index", "order"],
-            )
-            .and_then(number)
-            {
-                out.z_order = (z * 100.0).round() as i32;
-            }
-        }
-        if kind_l.contains("tilemap") {
-            out.has_tilemap = true;
-        }
-        if kind_l.contains("camera") {
-            out.has_camera = true;
-            if let Some(sz) =
-                field_value(&c.fields, &d.source, &["viewport", "size"]).and_then(vector)
-            {
-                out.camera_size = sz;
-            }
-        }
-        if kind_l.contains("light") {
-            out.has_light = true;
-            if let Some(r) = field_value(&c.fields, &d.source, &["radius"]).and_then(number) {
-                out.light_radius = r.clamp(1.0, 4096.0);
-            }
-        }
-        if kind_l.contains("particle") {
-            out.has_particle = true;
-        }
-        for key in ["Collider", "Hitbox", "Hurtbox"] {
-            if c.kind.contains(key) {
-                let size = field_value(&c.fields, &d.source, &["size"])
-                    .and_then(vector)
-                    .unwrap_or(Vec2::ZERO);
-                let offset = field_value(&c.fields, &d.source, &["offset", "at"])
-                    .and_then(vector)
-                    .unwrap_or_default();
-                out.colliders.push((key.to_owned(), size, offset));
-            }
+            _ => {}
         }
     }
-    // Apply v2 dotted overrides (`strip.asset_path`, `Sprite2D.tint`, etc.) last so they
-    // win over inherited/inline component defaults.
-    if let Some(asset) = dotted_field_value(node, &d.source, SPRITE_ASSET_KEYS, sprite_names)
-        .or_else(|| any_dotted_field_value(node, &d.source, &["asset_path"]))
-    {
-        out.asset_path = Some(unquote(asset));
-    }
-    if let Some(sz) = dotted_field_value(node, &d.source, SIZE_KEYS, sprite_names).and_then(vector)
-    {
-        out.size = Some(sz);
-    }
-    if let Some(fx) =
-        dotted_field_value(node, &d.source, &["flip_x"], sprite_names).and_then(parse_bool_field)
-    {
-        out.flip_x = fx;
-    }
-    if let Some(tiled) =
-        dotted_field_value(node, &d.source, &["tiled"], sprite_names).and_then(parse_bool_field)
-    {
-        out.tiled = tiled;
-    }
-    if let Some(fy) =
-        dotted_field_value(node, &d.source, &["flip_y"], sprite_names).and_then(parse_bool_field)
-    {
-        out.flip_y = fy;
-    }
-    if let Some(tint) =
-        dotted_field_value(node, &d.source, &["tint", "color"], sprite_names).and_then(parse_tint)
-    {
-        out.tint = tint;
-    }
-    if let Some(z) = dotted_field_value(
-        node,
-        &d.source,
-        &["sorting_order", "order_in_layer", "z_index", "order"],
-        sprite_names,
-    )
-    .and_then(number)
-    {
-        out.z_order = (z * 100.0).round() as i32;
+    // `sprite.tint` of an instance is over what its prefab says of the sprite.
+    for name in sprite_names {
+        apply_sprite(out, |key| own(&format!("{name}.{key}")));
     }
 }
 
@@ -458,13 +321,12 @@ fn look_at(
     let mut out = Look {
         pivot: Vec2::splat(0.5),
         tint: Color::WHITE,
-        camera_size: Vec2::new(320.0, 180.0),
-        light_radius: 64.0,
+        camera_size: Vec2::new(1280.0, 720.0),
+        light_radius: 128.0,
         ..Default::default()
     };
 
-    // Sprite component instance names across the inheritance chain, so dotted overrides like
-    // `strip.asset_path` resolve.
+    // What the sprites are called across the inheritance chain, for overrides such as `sprite.tint`.
     let mut sprite_names: Vec<String> = Vec::new();
     let layers = chain
         .iter()
@@ -473,8 +335,7 @@ fn look_at(
         .chain(std::iter::once((doc, id)));
     for (d, idx) in layers.clone() {
         for c in &d.entities[idx].components {
-            let kind_l = c.kind.to_ascii_lowercase();
-            if (kind_l.contains("sprite") || kind_l.contains("image")) && !c.name.is_empty() {
+            if c.kind == "Sprite2D" {
                 sprite_names.push(c.name.clone());
             }
         }
@@ -483,6 +344,11 @@ fn look_at(
     for (d, idx) in layers {
         apply_layer(&mut out, d, idx, &sprite_names);
     }
+    if out.sorting_layer.is_some() {
+        out.layer = out.sorting_layer.take();
+    }
+    // The offset only decides between those of one order.
+    out.z_order = (out.order_in_layer * 1000.0 + out.z_offset.clamp(-499.0, 499.0)).round() as i32;
 
     // The children of the nearest prefab in the chain that has any come with the instance.
     if depth + 1 < MAX_PREFAB_DEPTH

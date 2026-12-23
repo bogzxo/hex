@@ -302,6 +302,9 @@ impl DocumentWorld3D {
             || self.has::<DirectionalLight3D>(&there)
             || self.has::<OmniLight3D>(&there)
             || self.has::<SpotLight3D>(&there);
+        // How the scene is drawn stays its own under any light.
+        let own = self.world.query::<WorldEnvironment3D>().find(|(id, _)| there(*id)).map(|(_, own)| own.clone());
+        let own = own.unwrap_or_default();
         let (sun, sky) = match self.light {
             Light::Scene => (!lit, !sky),
             _ => (true, true),
@@ -319,6 +322,18 @@ impl DocumentWorld3D {
         self.world.set_spatial(self.sun, Spatial::D3(pose));
         if let Some(light) = self.world.get_mut::<DirectionalLight3D>(self.sun) {
             (light.color, light.illuminance) = (color, illuminance);
+        }
+        if let Some(sky) = self.world.get_mut::<WorldEnvironment3D>(self.sky) {
+            *sky = WorldEnvironment3D {
+                quality: own.quality,
+                ambient_occlusion: own.ambient_occlusion,
+                antialiasing: own.antialiasing,
+                reflections: own.reflections,
+                detail_error: own.detail_error,
+                triangle_budget: own.triangle_budget,
+                detail_distance: own.detail_distance,
+                ..WorldEnvironment3D::default()
+            };
         }
         self.world.set_entity_enabled(self.sun, sun);
         self.world.set_entity_enabled(self.sky, sky);
@@ -486,7 +501,7 @@ fn is_alone(spec: &EntitySpec, component: &ComponentSpec) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horizon::components3d::PrototypeBlock3D;
+    use horizon::components3d::{PrototypeBlock3D, Quality3D};
     use horizon::render3d::nanite::gpu::INSTANCE_VISIBLE;
     use horizon::scene3d::{Extractor3D, ViewRequest3D};
 
@@ -494,7 +509,7 @@ mod tests {
         let mut text = String::from("scene 3d\nentity Hall {\n");
         for i in 0..blocks {
             text += &format!(
-                "  entity Block{i} {{\n    at: ({i}, 0.5, 0)\n    PrototypeBlock3D block {{ shape: box size: (0.8, 1, 0.8) material: \"orange\" }}\n  }}\n"
+                "  entity Block{i} {{\n    at: ({i}, 0.5, 0),\n    PrototypeBlock3D block {{ shape: box, size: (0.8, 1, 0.8), material: \"orange\" }}\n  }}\n"
             );
         }
         text + "}\n"
@@ -598,6 +613,16 @@ mod tests {
         assert_eq!(suns(&world), 1);
         world.set_light(Light::Evening);
         assert_eq!(world.world.entity(world.sun).map(|sun| sun.enabled), Some(true));
+
+        // Under each light it is drawn as finely as in the game.
+        document.add_component(0, "WorldEnvironment3D").unwrap();
+        document.write_field(0, Some(1), "quality", "performance".into()).unwrap();
+        world.read(&document);
+        for light in [Light::Scene, Light::Day, Light::Evening] {
+            world.set_light(light);
+            let there = world.world.query::<WorldEnvironment3D>().filter(|(id, _)| world.world.hierarchy_enabled(*id));
+            assert!(there.map(|(_, sky)| sky.quality).all(|quality| quality == Quality3D::Performance), "{light:?}");
+        }
     }
 
     #[test]

@@ -67,7 +67,7 @@ fn is_curve(key: &str, value: &str) -> bool {
     if !named {
         return false;
     }
-    let points = (value.starts_with('(') || value.starts_with('[') || value.starts_with("vec"))
+    let points = value.starts_with(['(', '['])
         && value.matches(',').count() == 3;
     let easing = matches!(
         value.trim_matches('"'),
@@ -131,13 +131,13 @@ fn last(key: &str) -> &str {
 
 /// Whether a field names a surface map of a sprite.
 pub(super) fn is_map(key: &str) -> bool {
-    MAPS.iter().any(|names| names.contains(&last(key)))
+    MAPS.contains(&last(key))
 }
 
 /// Whether a reference field takes a picture, by its name or by what it holds now.
 pub(super) fn is_picture(key: &str, value: &str) -> bool {
     is_map(key)
-        || matches!(last(key), "asset_path" | "texture" | "image" | "sprite")
+        || matches!(last(key), "texture" | "image" | "sprite")
         || unquote(value).rsplit_once('.').is_some_and(|(_, ext)| {
             ["png", "jpg", "jpeg", "ase", "aseprite"]
                 .iter()
@@ -145,38 +145,8 @@ pub(super) fn is_picture(key: &str, value: &str) -> bool {
         })
 }
 
-/// The maps of a sprite, each by the names a scene file may give it.
-const MAPS: [&[&str]; 3] = [
-    &["normal_path", "normal_map", "normal_map_path"],
-    &[
-        "orm_path",
-        "orm_map",
-        "mask_path",
-        "mask_map",
-        "roughness_path",
-        "roughness_map",
-    ],
-    &["emissive_path", "emissive_map", "emissive_map_path"],
-];
-
-/// What `fields` has for `key`, by any of its names.
-fn written<'a>(fields: &[super::document::Field], source: &'a str, key: &str) -> Option<&'a str> {
-    let names = match key {
-        "height" => &["height", "z_height"],
-        "softness" => &["softness", "shadow_softness"],
-        "lighting_mode" => &["lighting_mode", "mode"],
-        "ambient" => &["ambient", "ambient_color"],
-        "gi_rays" => &["gi_rays", "rays"],
-        "gi_bounces" => &["gi_bounces", "bounces"],
-        _ => {
-            return match MAPS.iter().find(|names| names[0] == key) {
-                Some(names) => field_value(fields, source, names),
-                None => field_value(fields, source, &[key]),
-            };
-        }
-    };
-    field_value(fields, source, names)
-}
+/// The maps of a sprite.
+const MAPS: [&str; 3] = ["normal_map", "orm_map", "emissive_map"];
 
 fn classify(key: &str, value: &str) -> Kind {
     let key = last(key);
@@ -210,7 +180,6 @@ fn classify(key: &str, value: &str) -> Kind {
                 | "roughness"
                 | "metallic"
                 | "shadow_footprint"
-                | "emissive"
                 | "normal_strength"
                 | "emissive_strength"
                 | "bounce"
@@ -229,16 +198,17 @@ fn classify(key: &str, value: &str) -> Kind {
             Kind::Number
         };
     }
-    if matches!(
-        key,
-        "tag" | "layer" | "projection" | "mode" | "blend" | "preset" | "lighting_mode" | "tonemap"
-    ) {
+    let word = value.starts_with(|c: char| c.is_ascii_alphabetic())
+        && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if matches!(key, "tag" | "layer" | "sorting_layer" | "projection" | "mode" | "blend")
+        || word && (key == "origin" || CHOICES.iter().any(|(_, name, _)| *name == key) || pipeline::choices(key).is_some())
+    {
         return Kind::Choice;
     }
     if matches!(
         key,
         "asset"
-            | "asset_path"
+            | "layout"
             | "texture"
             | "image"
             | "sprite"
@@ -255,6 +225,35 @@ fn classify(key: &str, value: &str) -> Kind {
         return Kind::Reference;
     }
     Kind::Text
+}
+
+const SHAPES: &[&str] = &["box", "circle"];
+const BLEND_MODES: &[&str] = &["alpha", "additive", "multiply", "premultiplied", "replace"];
+
+/// The fields of 2D components that take one of some words.
+const CHOICES: &[(&str, &str, &[&str])] = &[
+    ("Sprite2D", "blend_mode", BLEND_MODES),
+    ("ParticleEmitter2D", "blend_mode", BLEND_MODES),
+    ("ParticleEmitter2D", "space", &["world", "local"]),
+    ("Light2D", "type", &["point", "spot", "directional"]),
+    ("RigidBody2D", "kind", &["static", "dynamic", "kinematic"]),
+    ("Collider2D", "shape", SHAPES),
+    ("Hitbox2D", "shape", SHAPES),
+    ("Hurtbox2D", "shape", SHAPES),
+    ("AudioSource2D", "bus", &["music", "effects", "interface"]),
+    ("AudioSource2D", "rolloff", &["linear", "logarithmic"]),
+];
+
+/// The words a field of a 2D component takes, if it takes only some.
+pub(super) fn choices(component: &str, key: &str) -> Option<&'static [&'static str]> {
+    CHOICES.iter().find(|(kind, name, _)| *kind == component && *name == key).map(|(_, _, words)| *words)
+}
+
+/// Whether a scene has the value of a field without quotes, as it does with the names of tags and layers and with the
+/// words the engine knows. `raw` is what the field is now: a script can have texts to choose from.
+pub(super) fn is_name(property: &Property, raw: &str) -> bool {
+    matches!(last(&property.key), "tag" | "layer" | "sorting_layer" | "mask")
+        || property.kind == Kind::Choice && !raw.starts_with('"')
 }
 
 /// A line of the inspector, made when the selection or a document changes.
@@ -321,11 +320,8 @@ fn title_of(key: &str) -> String {
     match name {
         "at" => return "Position".into(),
         "rotation" => return "Rotation (\u{b0})".into(),
-        "casts_shadows" | "cast_shadows" => return "Casts shadow".into(),
-        "normal_path" => return "Normal map".into(),
-        "orm_path" => return "ORM map".into(),
-        "emissive_path" => return "Emissive map".into(),
-        "asset_path" => return "Texture".into(),
+        "cast_shadows" => return "Casts shadow".into(),
+        "orm_map" => return "ORM map".into(),
         _ => {}
     }
     let spaced = name.replace('_', " ");
@@ -449,13 +445,10 @@ impl Inspector {
         for (key, raw) in [
             ("enabled", "true"),
             ("name", "\"\""),
-            ("tag", "\"\""),
-            ("layer", "0"),
+            ("tag", "untagged"),
+            ("layer", "default"),
         ] {
-            let mut property = Property::new(None, key, raw);
-            if key == "layer" {
-                property.kind = Kind::Choice;
-            }
+            let property = Property::new(None, key, raw);
             let shown = if key != "name"
                 && field_value(&node.fields, &doc.source, &[key]).is_none()
                 && let (Some(pd), Some(pr)) = (prefab_doc.as_ref(), prefab_root)
@@ -502,7 +495,7 @@ impl Inspector {
                     ("rotation", "0"),
                     ("scale", "(1, 1)"),
                     ("size", "(40, 40)"),
-                    ("pivot", "(0.5, 0.5)"),
+                    ("origin", "center"),
                 ],
             )
         };
@@ -510,11 +503,7 @@ impl Inspector {
         if !self.collapsed.contains(&usize::MAX) {
             for &(key, default) in places {
                 let property = Property::new(None, key, default);
-                let inline_has = field_value(&node.fields, &doc.source, &[key]).is_some()
-                    || node
-                        .component("Transform2D")
-                        .and_then(|c| field_value(&c.fields, &doc.source, &[key]))
-                        .is_some();
+                let inline_has = field_value(&node.fields, &doc.source, &[key]).is_some();
                 let shown = if !inline_has
                     && key != "at"
                     && let Some(pd) = prefab_doc.as_ref()
@@ -528,9 +517,6 @@ impl Inspector {
             }
         }
         for (i, component) in node.components.iter().enumerate() {
-            if component.kind.eq_ignore_ascii_case("Transform2D") {
-                continue;
-            }
             items.push(section(i, &component.kind, Some(i)));
             if self.collapsed.contains(&i) {
                 continue;
@@ -571,42 +557,23 @@ impl Inspector {
         // written as dotted overrides (`<name>.<field>`) onto the instance.
         if let (Some(pd), Some(pr)) = (prefab_doc.as_ref(), prefab_root) {
             for (pi, pcomp) in pr.components.iter().enumerate() {
-                if pcomp.kind.eq_ignore_ascii_case("Transform2D") {
-                    continue;
-                }
-                let shadowed = node.components.iter().any(|local| {
-                    local.kind.eq_ignore_ascii_case(&pcomp.kind)
-                        && (!pcomp.name.is_empty() && local.name.eq_ignore_ascii_case(&pcomp.name)
-                            || pcomp.name.is_empty())
-                });
+                let shadowed =
+                    node.components.iter().any(|local| local.kind == pcomp.kind && local.name == pcomp.name);
                 if shadowed {
                     continue;
                 }
                 let fold = 10_000 + pi;
-                let title = if pcomp.name.is_empty() {
-                    format!("{} (prefab)", pcomp.kind)
-                } else {
-                    format!("{} \u{b7} {} (prefab)", pcomp.kind, pcomp.name)
-                };
+                let title = format!("{} \u{b7} {} (prefab)", pcomp.kind, pcomp.name);
                 items.push(section(fold, &title, None));
                 if self.collapsed.contains(&fold) {
                     continue;
                 }
-                let prefix = if pcomp.name.is_empty() {
-                    pcomp.kind.as_str()
-                } else {
-                    pcomp.name.as_str()
-                };
+                let prefix = pcomp.name.as_str();
                 for field in &pcomp.fields {
                     let override_key = format!("{prefix}.{}", field.name);
-                    let kind_override_key = format!("{}.{}", pcomp.kind, field.name);
-                    let raw = field_value(
-                        &node.fields,
-                        &doc.source,
-                        &[&override_key, &kind_override_key],
-                    )
-                    .or_else(|| field_value(&pcomp.fields, &pd.source, &[&field.name]))
-                    .unwrap_or_default();
+                    let raw = field_value(&node.fields, &doc.source, &[&override_key])
+                        .or_else(|| field_value(&pcomp.fields, &pd.source, &[&field.name]))
+                        .unwrap_or_default();
                     let mut property = Property::new(None, &override_key, raw);
                     if let Some(range) = self.ranges.get(&(pcomp.kind.clone(), field.name.clone()))
                     {
@@ -617,13 +584,7 @@ impl Inspector {
                 }
                 for (key, default_raw) in left_out(pcomp, &pd.source) {
                     let override_key = format!("{prefix}.{key}");
-                    let kind_override_key = format!("{}.{key}", pcomp.kind);
-                    let raw = field_value(
-                        &node.fields,
-                        &doc.source,
-                        &[&override_key, &kind_override_key],
-                    )
-                    .unwrap_or(&default_raw);
+                    let raw = field_value(&node.fields, &doc.source, &[&override_key]).unwrap_or(&default_raw);
                     let property = Property::new(None, &override_key, raw);
                     items.push(self.field(doc, id, root, property, raw));
                 }
@@ -633,58 +594,82 @@ impl Inspector {
     }
 }
 
-pub(super) fn default_fields(kind: &str) -> &'static [(&'static str, &'static str)] {
+/// The fields of a 2D component that the inspector shows also when the file leaves them out, with their defaults.
+fn default_fields(kind: &str) -> &'static [(&'static str, &'static str)] {
     match kind {
         "Sprite2D" => &[
-            ("asset_path", "\"\""),
-            ("tint", "0xFFFFFF"),
+            ("asset", "\"\""),
+            ("tint", "0xffffff"),
             ("tiled", "false"),
-            ("casts_shadows", "false"),
+            ("sorting_layer", "0"),
+            ("order_in_layer", "0"),
+            ("blend_mode", "alpha"),
+            ("cast_shadows", "false"),
             ("shadow_footprint", "1"),
-            ("normal_path", "\"\""),
-            ("orm_path", "\"\""),
-            ("emissive_path", "\"\""),
+            ("normal_map", "\"\""),
+            ("orm_map", "\"\""),
+            ("emissive_map", "\"\""),
             ("roughness", "1"),
             ("metallic", "0"),
-            ("emissive", "0"),
             ("normal_strength", "1"),
+            ("emissive", "0x000000"),
             ("emissive_strength", "1"),
         ],
         "Camera2D" => &[
-            ("viewport", "(320, 180)"),
+            ("viewport", "(1280, 720)"),
             ("zoom", "1"),
             ("active", "true"),
         ],
-        "RigidBody2D" | "CharacterBody2D" => &[
+        "RigidBody2D" => &[
+            ("kind", "dynamic"),
             ("mass", "1"),
-            ("velocity", "(0, 0)"),
-            ("gravity", "true"),
-            ("friction", "0.5"),
+            ("gravity_scale", "1"),
+            ("friction", "0"),
+            ("restitution", "0.3"),
+            ("linear_damping", "0"),
         ],
-        "Collider2D" | "Hitbox2D" | "Hurtbox2D" => &[
-            ("size", "(40, 40)"),
+        "CharacterBody2D" => &[
+            ("size", "(1, 1)"),
+            ("max_speed", "90"),
+            ("jump_speed", "215"),
+            ("gravity_scale", "1"),
+            ("top_down", "false"),
+        ],
+        "Collider2D" => &[
+            ("shape", "box"),
+            ("size", "(1, 1)"),
             ("offset", "(0, 0)"),
+            ("sensor", "false"),
+            ("enabled", "true"),
+        ],
+        "Hitbox2D" | "Hurtbox2D" => &[
+            ("shape", "box"),
+            ("size", "(1, 1)"),
+            ("offset", "(0, 0)"),
+            ("active", "true"),
             ("enabled", "true"),
         ],
         "Tilemap2D" => &[
             ("asset", "\"\""),
-            ("size", "(256, 256)"),
-            ("tile_size", "(16, 16)"),
+            ("origin", "(0, 0)"),
+            ("opacity", "1"),
+            ("collision", "false"),
         ],
         "Light2D" => &[
+            ("type", "point"),
             ("radius", "128"),
             ("intensity", "1"),
-            ("color", "0xFFFFFF"),
+            ("color", "0xffffff"),
             ("height", "48"),
             ("softness", "0"),
             ("bounce", "1"),
             ("cast_shadows", "true"),
             ("enabled", "true"),
         ],
-        "ParticleEmitter2D" => &[("rate", "12"), ("lifetime", "1"), ("emitting", "true")],
+        "ParticleEmitter2D" => &[("rate", "0"), ("lifetime", "2.5"), ("emitting", "true")],
         "AudioSource2D" => &[("audio", "\"\""), ("volume", "1"), ("loop", "false")],
-        "Animator2D" => &[("asset", "\"\""), ("speed", "1"), ("playing", "true")],
-        "CanvasLayer" => &[("layer", "0"), ("visible", "true")],
+        "Animator2D" => &[("speed", "1"), ("playing", "true")],
+        "CanvasLayer" => &[("layout", "\"\""), ("order", "0"), ("visible", "true")],
         _ => &[],
     }
 }
@@ -697,7 +682,7 @@ pub(super) fn default_value(component: &Component, source: &str, key: &str) -> O
     // The metalness of a sprite with a map is that of the map.
     if component.kind == "Sprite2D"
         && key == "metallic"
-        && written(&component.fields, source, "orm_path")
+        && field_value(&component.fields, source, &["orm_map"])
             .is_some_and(|raw| !unquote(raw).is_empty())
     {
         return Some("1".into());
@@ -720,7 +705,7 @@ fn left_out(component: &Component, source: &str) -> Vec<(&'static str, String)> 
             .collect()
     };
     keys.into_iter()
-        .filter(|key| written(&component.fields, source, key).is_none())
+        .filter(|key| field_value(&component.fields, source, &[key]).is_none())
         .filter_map(|key| Some((key, default_value(component, source, key)?)))
         .collect()
 }
@@ -744,10 +729,10 @@ pub(super) fn value(doc: &Document, id: usize, property: &Property) -> String {
         let pair = |v: glam::Vec2| format!("({}, {})", v.x, v.y);
         match name {
             "at" => return pair(transform.position),
-            "rotation" => return transform.rotation.to_degrees().to_string(),
+            "rotation" => return transform.rotation.to_string(),
             "scale" => return pair(transform.scale),
             "size" => return pair(transform.size),
-            "pivot" => return pair(transform.pivot),
+            "origin" => return origin_near(transform.pivot).0.to_owned(),
             _ => {}
         }
     }
@@ -759,7 +744,8 @@ pub(super) fn value(doc: &Document, id: usize, property: &Property) -> String {
         .unwrap_or_else(|| {
             match name {
                 "enabled" => "true",
-                "layer" => "0",
+                "tag" => "untagged",
+                "layer" => "default",
                 _ => "\"\"",
             }
             .into()
@@ -783,11 +769,9 @@ pub(super) fn inherited(
     }
     let prefab = Document::load(&prefabs::locate(root?, node.base.as_deref()?).ok()?).ok()?;
     let component = prefab.entities.first()?.components.iter().find(|component| {
-        component.name.eq_ignore_ascii_case(prefix) || component.kind.eq_ignore_ascii_case(prefix)
+        component.name == prefix
     })?;
-    let by_kind = format!("{}.{field}", component.kind);
-    field_value(&node.fields, &doc.source, &[&by_kind])
-        .or_else(|| field_value(&component.fields, &prefab.source, &[field]))
+    field_value(&component.fields, &prefab.source, &[field])
         .map(str::to_owned)
         .or_else(|| default_value(component, &prefab.source, field))
 }
@@ -991,9 +975,7 @@ impl Inspector {
 
 /// The parts of `(a, b)` or `[a, b, c, d]`, without collecting them.
 fn parts(raw: &str) -> impl Iterator<Item = &str> {
-    raw.trim_start_matches("vec")
-        .trim_start_matches("rect")
-        .trim_matches(['(', ')', '[', ']'])
+    raw.trim_matches(['(', ')', '[', ']'])
         .split(',')
         .map(str::trim)
 }
@@ -1158,12 +1140,12 @@ mod inherited_tests {
         let prefab = root.join("prefabs").join("hero.prefab.hor");
         std::fs::write(
             &prefab,
-            "prefab\nentity Hero {\n  Mover controller {\n    jump_velocity: 420\n  }\n}\n",
+            "prefab 2d\nentity Hero {\n    Mover controller {\n        jump_velocity: 420,\n    },\n}\n",
         )
         .unwrap();
         let scene = |body: &str| {
             let source = format!(
-                "scene 2d\nentity Player: prefabs.hero {{\n  at: (0, 0)\n{body}}}\n"
+                "scene 2d\nentity Player: prefabs.hero {{\n    at: (0, 0),\n{body}}}\n"
             );
             Document::parse(root.join("a.scene.hor"), source).unwrap()
         };
@@ -1174,7 +1156,7 @@ mod inherited_tests {
             inherited(&plain, 0, &property, Some(&root)).as_deref(),
             Some("420")
         );
-        let own = scene("  controller.jump_velocity: 300\n");
+        let own = scene("    controller.jump_velocity: 300,\n");
         assert_eq!(inherited(&own, 0, &property, Some(&root)), None);
         assert_eq!(value(&own, 0, &property), "300");
 

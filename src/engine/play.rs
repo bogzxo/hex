@@ -159,7 +159,7 @@ impl LivePoses {
             if let Some(entity) = entity.filter(|&entity| entity < doc.entities.len()) {
                 self.local.insert(
                     entity,
-                    Affine2::from_scale_angle_translation(pose.scale, pose.rotation, pose.position),
+                    Affine2::from_scale_angle_translation(pose.scale, pose.rotation.to_radians(), pose.position),
                 );
             }
         }
@@ -809,13 +809,13 @@ mod solid_tests {
     const SCENE: &str = r#"scene 3d
 entity Hall {
   entity Lift {
-    at: (1, 0, 2)
-    PrototypeBlock3D block { shape: box size: (1, 1, 1) }
-    Material3D paint { roughness: 0.8 }
-    Material3D trim { slot: "Trim" metallic: 1 }
-  }
+    at: (1, 0, 2),
+    PrototypeBlock3D block { shape: box, size: (1, 1, 1) },
+    Material3D paint { roughness: 0.8 },
+    Material3D trim { slot: "Trim", metallic: 1 },
+  },
 }
-entity Lamp { at: (0, 3, 0) OmniLight3D light { range: 6 } }
+entity Lamp { at: (0, 3, 0), OmniLight3D light { range: 6 } }
 "#;
 
     struct Level;
@@ -930,9 +930,9 @@ entity Lamp { at: (0, 3, 0) OmniLight3D light { range: 6 } }
         let text = SCENE
             .replace(
                 "  entity Lift {",
-                "  entity Shelf {\n    at: (5, 0, 0)\n    entity Cup { at: (0, 1, 0) PrototypeBlock3D block { shape: cylinder } }\n  }\n  entity Lift {\n    enabled: false\n    layer: actors",
+                "  entity Shelf {\n    at: (5, 0, 0),\n    entity Cup { at: (0, 1, 0), PrototypeBlock3D block { shape: cylinder } },\n  },\n  entity Lift {\n    enabled: false,\n    layer: actors,",
             )
-            .replace("    Material3D paint { roughness: 0.8 }\n", "")
+            .replace("    Material3D paint { roughness: 0.8 },\n", "")
             .replace("entity Lamp {", "entity Lantern {");
         let after = Document::parse("Level.scene.hor".into(), text).unwrap();
         session.tick(&after);

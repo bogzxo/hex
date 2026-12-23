@@ -540,8 +540,7 @@ impl SceneTree {
                 }
                 let kind = node
                     .components
-                    .iter()
-                    .find(|c| c.kind != "Transform2D")
+                    .first()
                     .map(|c| c.kind.as_str());
                 let (glyph, fallback) = if node.base.is_some() {
                     ("package", "◇")
