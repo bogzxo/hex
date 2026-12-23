@@ -12,7 +12,7 @@
 //! engine into a private [`Ui`](horizon_ui::Ui) that is painted and asked where things are and never given input.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 
 use glam::Vec2;
@@ -30,7 +30,6 @@ use super::catalog;
 use super::inspector::{self, Editor};
 use super::preview::{self, LivePreview, StaticPreview, USUAL_DESIGN};
 use super::resize::{self, Grip};
-use super::seam::{self, ServiceNode};
 use super::service::{Change, ServiceModel, ServiceRequest};
 use super::session::{DesignerSession, Notice, SyncOutcome, Trust};
 use super::shape::LayoutPart;
@@ -41,6 +40,8 @@ use super::wire::{self, WirePosition, WireValue};
 mod arranging;
 mod editors;
 mod handles;
+#[cfg(test)]
+mod served;
 mod wiring;
 
 use editors::{Picker, SliderDrag};
@@ -312,7 +313,6 @@ pub struct DesignerView {
     session: DesignerSession,
     actions: Vec<DesignerAction>,
     status: Option<Notice>,
-    service: Option<(u64, Vec<ServiceNode>)>,
 
     zoom: f32,
     pan: Vec2,
@@ -341,8 +341,10 @@ pub struct DesignerView {
     wire: ServiceModel,
     pending_since: Option<Instant>,
     revision_seen: (u64, Instant),
-    /// The server refused to edit: the local rewrite makes the changes until it is available again.
-    edit_refused: bool,
+    /// The changes the server is asked for after the one it is making.
+    waiting: VecDeque<Change>,
+    /// The id of what was pasted, to select it when the tree with it is there.
+    made: Option<String>,
     follow_caret: bool,
     last_caret: Option<WirePosition>,
     announced: Vec<String>,
@@ -373,7 +375,6 @@ impl DesignerView {
             session,
             actions: Vec::new(),
             status: None,
-            service: None,
             zoom: 0.0,
             pan: Vec2::ZERO,
             surface: Cell::new(Rect::new(0.0, 0.0, 0.0, 0.0)),
@@ -398,7 +399,8 @@ impl DesignerView {
             wire: ServiceModel::default(),
             pending_since: None,
             revision_seen: (0, Instant::now()),
-            edit_refused: false,
+            waiting: VecDeque::new(),
+            made: None,
             follow_caret: false,
             last_caret: None,
             announced: Vec::new(),
@@ -480,22 +482,6 @@ impl DesignerView {
         self.session.push_to(document)
     }
 
-    /// What the HIDL server says the layout's components are, to show where it reads the layout differently. Only
-    /// about the text as it is now: a change of the layout drops it, ask again.
-    pub fn set_service_nodes(&mut self, nodes: Vec<ServiceNode>) {
-        self.service = Some((self.session.revision(), nodes));
-    }
-
-    /// Where the server and the designer read the layout differently, while what the server said is current.
-    pub fn service_disagreements(&self) -> Vec<String> {
-        match &self.service {
-            Some((revision, nodes)) if *revision == self.session.revision() => {
-                seam::disagreements(self.session.shape(), nodes)
-            }
-            _ => Vec::new(),
-        }
-    }
-
     /* Commands, for the app's key bindings and menus */
 
     pub fn set_trust(&mut self, trust: Trust) {
@@ -532,7 +518,7 @@ impl DesignerView {
                 part.parent().map(str::to_owned)
             }
         });
-        let name = self.session.shape().unique_name(self.session.text(), kind);
+        let name = self.session.shape().unique_name(kind);
         let properties = catalog::starting_properties(kind)
             .into_iter()
             .map(|(key, written)| {
@@ -558,16 +544,24 @@ impl DesignerView {
         self.change(Change::Delete { names });
     }
 
+    /// Copies the selected component with what is in it, next to it.
     pub fn duplicate_selection(&mut self) {
-        if self.session.is_service_model() {
-            self.duplicate_through_server();
+        let Some(part) = self.session.primary() else {
             return;
-        }
-        let before = self.session.revision();
-        if let Some(name) = self.session.primary().map(|part| part.name.clone()) {
-            let _ = self.session.duplicate_component(&name);
-        }
-        self.finish(before);
+        };
+        let (name, parent) = (part.name.clone(), part.parent().map(str::to_owned));
+        let Some(code) = self.code_of(&name) else {
+            self.say("The HIDL server hasn't read the layout yet.", false);
+            return;
+        };
+        let siblings = self.session.shape().children_of(parent.as_deref());
+        let index = siblings.take_while(|sibling| sibling.name != name).count() + 1;
+        self.change(Change::Paste {
+            code,
+            parent,
+            index: Some(index),
+            label: format!("duplicate {name}"),
+        });
     }
 
     pub fn zoom_in(&mut self) {
@@ -589,7 +583,7 @@ impl DesignerView {
         let position = self
             .session
             .primary()
-            .and_then(|part| self.session.declaration_position(&part.name));
+            .and_then(|part| self.place_of(&part.name));
         if let Some((line, column)) = position {
             self.actions
                 .push(DesignerAction::ShowSource { line, column });
@@ -636,7 +630,7 @@ impl DesignerView {
         if cache.revision == Some(revision) {
             return;
         }
-        let design = self.session.design_size().unwrap_or(USUAL_DESIGN);
+        let design = self.session.screen().unwrap_or(USUAL_DESIGN);
         let measure = |text: &str, px: f32| {
             let size = font.measure(text, px);
             (size.x, size.y)
@@ -647,8 +641,8 @@ impl DesignerView {
     }
 
     /// The engine's own build of the layout, for a layout that is trusted and parses.
-    fn ensure_live(&self, font: &Font, theme: &Theme) {
-        let revision = self.session.revision();
+    fn ensure_live(&self) {
+        let revision = self.session.code_revision();
         let mut cache = self.cache.borrow_mut();
         if self.session.trust() != Trust::Trusted
             || self.session.is_broken()
@@ -663,13 +657,7 @@ impl DesignerView {
         if cache.live_for == Some(key) {
             return;
         }
-        let path = self.session.path().map_or_else(
-            || "layout.hor".to_owned(),
-            |path| path.to_string_lossy().into_owned(),
-        );
-        let base = self.session.path().and_then(std::path::Path::parent);
-        let design = cache.design;
-        match LivePreview::build(self.session.text(), &path, base, design, font, theme) {
+        match LivePreview::build(self.session.text(), self.session.path(), cache.design) {
             Ok(live) => {
                 cache.live = Some(live);
                 cache.live_error = None;
@@ -684,7 +672,7 @@ impl DesignerView {
 
     fn live_is_current(&self, cache: &Cache) -> bool {
         cache.live.is_some()
-            && cache.live_for == Some((self.session.revision(), self.session.trust()))
+            && cache.live_for == Some((self.session.code_revision(), self.session.trust()))
     }
 
     /// The picture an image component of the surface shows, when it names one the designer can read.
@@ -713,14 +701,20 @@ impl DesignerView {
         self.ensure_static(font);
         let cache = self.cache.borrow();
         if self.live_is_current(&cache) {
-            if let Some(name) = cache.live.as_ref().and_then(|live| live.name_at(point)) {
-                if self.session.shape().find(&name).is_some() {
-                    return Some(name);
-                }
-            }
+            let place = cache.live.as_ref().and_then(|live| live.place_under(point));
+            return place.and_then(|place| self.name_written_at(place));
             return None;
         }
         cache.stat.name_at(point).map(str::to_owned)
+    }
+
+    fn name_written_at(&self, place: (usize, usize)) -> Option<String> {
+        let here = |name: &str| {
+            let at = self.wire.position_of(name);
+            at.is_some_and(|at| (at.line as usize + 1, at.character as usize + 1) == place)
+        };
+        let names = self.session.shape().parts.iter().map(|part| &part.name);
+        names.into_iter().find(|name| here(name)).cloned()
     }
 
     fn rect_of(&self, name: &str) -> Option<Rect> {
@@ -729,7 +723,14 @@ impl DesignerView {
         }
         let cache = self.cache.borrow();
         if self.live_is_current(&cache) {
-            if let Some(rect) = cache.live.as_ref().and_then(|live| live.rect_of(name)) {
+            let place = self
+                .wire
+                .position_of(name)
+                .map(|at| (at.line as usize + 1, at.character as usize + 1));
+            if let Some(rect) = place
+                .zip(cache.live.as_ref())
+                .and_then(|(place, live)| live.rect_at(place))
+            {
                 return Some(rect);
             }
         }
@@ -1163,7 +1164,7 @@ impl DesignerView {
             Target::Filter => (Field::Code, self.filter.clone()),
             Target::LocaleKey(key) => (Field::Code, key.clone()),
             Target::Screen => {
-                let (w, h) = self.session.design_size().unwrap_or(USUAL_DESIGN);
+                let (w, h) = self.session.screen().unwrap_or(USUAL_DESIGN);
                 (
                     Field::Vector(2),
                     format!(
@@ -1208,51 +1209,24 @@ impl DesignerView {
             }
             return;
         }
-        // A change of one value goes to the server when it can take it; the rest, and everything that can't, is
-        // the local rewrite's
-        if let Some(change) = self.typed_change(&edit) {
-            if self.try_server(&change) {
-                return;
-            }
-        }
-        let before = self.session.revision();
         let result = match &edit.target {
-            Target::Rename(name) => self.session.rename(name, edit.buffer.trim()),
-            Target::Filter | Target::LocaleKey(_) => Ok(()),
             Target::Screen => {
                 values::from_field(Field::Vector(2), &edit.buffer).and_then(|written| {
-                    let numbers = match values::parse_literal(&written) {
-                        Literal::Vector(numbers) if numbers.len() == 2 => numbers,
-                        _ => return Err("the screen takes two numbers".to_owned()),
-                    };
-                    self.session
-                        .set_design_size(numbers[0] as f32, numbers[1] as f32)
+                    let screen = values::parse_literal(&written).as_pair();
+                    match screen.filter(|(width, height)| *width >= 1.0 && *height >= 1.0) {
+                        Some(screen) => Ok(self.session.set_screen(Some(screen))),
+                        None => {
+                            Err("the screen has to be bigger than nothing either way".to_owned())
+                        }
+                    }
                 })
             }
-            Target::Property { owner, key } => {
-                if edit.buffer.trim().is_empty() {
-                    if self
-                        .session
-                        .shape()
-                        .find(owner)
-                        .is_some_and(|part| part.value(key).is_some())
-                    {
-                        self.session.clear_property(owner, key)
-                    } else {
-                        Ok(())
-                    }
-                } else {
-                    self.session.set_from_field(
-                        owner,
-                        key,
-                        edit.field,
-                        &edit.buffer,
-                        Some(edit.gesture),
-                    )
+            _ => self.typed_change(&edit).map(|change| {
+                if let Some(change) = change {
+                    self.change(change);
                 }
-            }
+            }),
         };
-        self.finish(before);
         if let Err(why) = result {
             self.status = Some(Notice {
                 text: why,
@@ -1262,11 +1236,14 @@ impl DesignerView {
         }
     }
 
-    /// What typing into a field changes, as a change the server can take, when it is one value of a component.
-    fn typed_change(&self, edit: &Edit) -> Option<Change> {
-        match &edit.target {
+    /// What typing into a field changes, or why it can't be that.
+    fn typed_change(&self, edit: &Edit) -> Result<Option<Change>, String> {
+        Ok(match &edit.target {
             Target::Rename(from) => {
                 let to = edit.buffer.trim();
+                if !to.is_empty() && !super::shape::is_valid_name(to) {
+                    return Err(format!("{to} can't be the name of a component."));
+                }
                 (!to.is_empty() && to != from).then(|| Change::Rename {
                     from: from.clone(),
                     to: to.to_owned(),
@@ -1274,7 +1251,7 @@ impl DesignerView {
             }
             Target::Property { owner, key } => {
                 if edit.buffer.trim().is_empty() {
-                    return self
+                    let clear = self
                         .session
                         .shape()
                         .find(owner)
@@ -1283,21 +1260,33 @@ impl DesignerView {
                             owner: owner.clone(),
                             key: key.clone(),
                         });
+                    return Ok(clear);
                 }
                 let existing = self.current_typed(owner, key);
-                // Read the way the local rewrite reads a field (so a pair typed `100, 50` is a pair), then given the type
-                // the server has the value as. What doesn't read is the local rewrite's to refuse, with its reason.
-                let written = values::from_field(edit.field, &edit.buffer).ok()?;
-                let value = inspector::local_to_wire(&written, key, existing);
+                let typed = edit.buffer.trim();
+                let color = inspector::is_color_property(key)
+                    .then(|| wire::parse_color_literal(typed))
+                    .flatten();
+                let value = match color {
+                    Some(rgba) => WireValue::Color {
+                        rgba,
+                        literal: wire::color_literal(rgba),
+                    },
+                    None => inspector::local_to_wire(
+                        &values::from_field(edit.field, typed)?,
+                        key,
+                        existing,
+                    ),
+                };
                 Some(Change::Set {
                     owner: owner.clone(),
                     key: key.clone(),
                     value,
-                    gesture: None,
+                    gesture: Some(edit.gesture),
                 })
             }
             Target::Screen | Target::Filter | Target::LocaleKey(_) => None,
-        }
+        })
     }
 
     fn start_property(&mut self, owner: &str, key: &str) {
@@ -1328,7 +1317,7 @@ impl DesignerView {
 
     /// The screens a layout is commonly designed for.
     fn open_screen_menu(&mut self, anchor: Rect) {
-        let now = self.session.design_size();
+        let now = self.session.screen();
         let items = arrange::SCREEN_PRESETS
             .iter()
             .map(|(name, (width, height))| MenuItem {
@@ -1469,9 +1458,7 @@ impl DesignerView {
             MenuAction::Command(command) => self.run_command(command),
             MenuAction::Button(button, anchor) => self.press_button(button, anchor),
             MenuAction::Screen { width, height } => {
-                let before = self.session.revision();
-                let _ = self.session.set_design_size(width, height);
-                self.finish(before);
+                self.session.set_screen(Some((width, height)));
             }
         }
     }
@@ -1479,7 +1466,12 @@ impl DesignerView {
     /* Moving things on the surface */
 
     fn position_of(&self, name: &str) -> Option<(f32, f32)> {
-        match self.session.literal(name, "pos") {
+        // From where it will be, when it is on its way already
+        let literal = match self.coming(name, "pos") {
+            Some(value) => Some(values::parse_literal(&value.source())),
+            None => self.session.literal(name, "pos"),
+        };
+        match literal {
             None => Some((0.0, 0.0)),
             Some(Literal::Vector(numbers)) if numbers.len() == 2 => {
                 Some((numbers[0] as f32, numbers[1] as f32))
@@ -1495,13 +1487,11 @@ impl DesignerView {
             (f64::from(x.round()), f64::from(y.round())),
             false,
         );
-        // A layout only the server reads takes each step as its own change
-        let gesture = (!self.session.is_service_model()).then_some(gesture);
         self.change(Change::Set {
             owner: name.to_owned(),
             key: "pos".to_owned(),
             value,
-            gesture,
+            gesture: Some(gesture),
         });
     }
 
@@ -2252,14 +2242,13 @@ impl DesignerView {
                 edit.buffer = values::write_number(next);
                 edit.cursor = edit.buffer.len();
                 edit.anchor = None;
-                // Shown at once, as one step of the history for the whole run of them
-                if let Target::Property { owner, key } = edit.target.clone() {
-                    let (field, typed, gesture) = (edit.field, edit.buffer.clone(), edit.gesture);
-                    let before = self.session.revision();
-                    let _ = self
-                        .session
-                        .set_from_field(&owner, &key, field, &typed, Some(gesture));
-                    self.finish(before);
+                // Made at once, as one step of the history for the whole run of them
+                let change = self
+                    .edit
+                    .as_ref()
+                    .and_then(|edit| self.typed_change(edit).ok().flatten());
+                if let Some(change) = change {
+                    self.change(change);
                 }
             }
             _ => {}
@@ -2951,16 +2940,10 @@ impl DesignerView {
 
         let foot = Rect::new(rect.x, rect.y + rect.height - 18.0, rect.width, 18.0);
         canvas.fill_rect(foot, theme.surface);
-        let disagreements = self.service_disagreements();
-        let (note, color) = match disagreements.first() {
-            Some(first) => (format!("HIDL server differs: {first}"), WARN),
-            None if self.service.is_some() => ("HIDL server agrees".to_owned(), theme.muted),
-            None => (self.service_summary(), theme.muted),
-        };
         put_in(
             canvas,
             font,
-            &note,
+            &self.service_summary(),
             Rect::new(
                 foot.x + HEAD_PAD,
                 foot.y,
@@ -2968,7 +2951,7 @@ impl DesignerView {
                 foot.height,
             ),
             SMALL_PX - 1.0,
-            color,
+            theme.muted,
         );
     }
 
@@ -3001,7 +2984,7 @@ impl DesignerView {
             return;
         }
         self.ensure_static(font);
-        self.ensure_live(font, theme);
+        self.ensure_live();
         let cache = self.cache.borrow();
         let design = cache.design;
         let (origin, zoom) = self.transform(area, design);
@@ -3058,7 +3041,7 @@ impl DesignerView {
             let live = self.live_is_current(&cache);
             if live {
                 if let Some(live) = &cache.live {
-                    live.paint(c, theme, area, origin, zoom);
+                    live.paint(c, area, origin, zoom);
                 }
             } else {
                 for node in cache
@@ -3323,7 +3306,7 @@ impl DesignerView {
                 .clone()
                 .map(|why| format!("Live preview failed, shown as data: {why}"))
         } else if self.session.trust() == Trust::Untrusted {
-            Some("Shown as data. The layout's code is not run.".to_owned())
+            Some("Shown as data. The files it names are not read.".to_owned())
         } else {
             None
         }
@@ -3381,7 +3364,7 @@ impl DesignerView {
                     Row::Screen => {
                         put(c, font, "size", line.x + SECTION_PAD, middle, SMALL_PX, theme.muted);
                         let cell = Self::value_cell(line);
-                        let (w, h) = self.session.design_size().unwrap_or(USUAL_DESIGN);
+                        let (w, h) = self.session.screen().unwrap_or(USUAL_DESIGN);
                         let value = format!("{}, {}", values::write_number(w.into()), values::write_number(h.into()));
                         self.paint_cell(c, font, theme, cell, &value, Target::Screen, true, None);
                     }
@@ -3457,15 +3440,6 @@ impl DesignerView {
                     catalog::describe_property(&part.kind, key).to_owned(),
                     theme.muted,
                 ));
-            }
-            for issue in self
-                .session
-                .issues()
-                .into_iter()
-                .filter(|issue| issue.component == part.name)
-                .take(2)
-            {
-                lines.push((issue.message, WARN));
             }
             if lines.is_empty() {
                 lines.push((catalog::describe_kind(&part.kind).to_owned(), theme.muted));
@@ -3840,7 +3814,7 @@ fn c_filter_box(
 mod toolbar_tests {
     use super::*;
 
-    const LAYOUT: &str = "layout Menu {\n    stack root {\n        button play {\n            text: \"Play\"\n        }\n    }\n}\n";
+    const LAYOUT: &str = "layout\nstack root {\n    button play { label: \"Play\" },\n}\n";
 
     fn view() -> DesignerView {
         DesignerView::open(LAYOUT, None, Trust::Untrusted)

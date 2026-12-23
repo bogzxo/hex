@@ -1139,6 +1139,10 @@ pub enum WireOp {
     MoveComponent { node: String, parent: String, index: Option<usize> },
     RenameComponent { node: String, name: Option<String> },
     SetStyle { node: String, style: Option<String> },
+    /// Components as they are written, with everything in them.
+    InsertCode { parent: String, index: Option<usize>, code: String },
+    /// Puts components that are in the same one into a new one.
+    WrapComponents { nodes: Vec<String>, kind: String, name: String },
 }
 
 impl WireOp {
@@ -1185,6 +1189,16 @@ impl WireOp {
             }
             Self::RenameComponent { node, name } => json!({ "op": "renameComponent", "node": node, "name": name }),
             Self::SetStyle { node, style } => json!({ "op": "setStyle", "node": node, "style": style }),
+            Self::InsertCode { parent, index, code } => {
+                let mut out = json!({ "op": "insertCode", "parent": parent, "code": code });
+                if let (Some(index), Some(map)) = (index, out.as_object_mut()) {
+                    map.insert("index".to_owned(), json!(index));
+                }
+                out
+            }
+            Self::WrapComponents { nodes, kind, name } => {
+                json!({ "op": "wrapComponents", "nodes": nodes, "kind": kind, "name": name })
+            }
         }
     }
 }

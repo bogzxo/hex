@@ -1,33 +1,27 @@
 //! The view's side of the HIDL server (WP-3.9) and of the editor: what it asks, how it reads the answers, how a change
-//! the person made goes to the server or, failing that, to the local rewrite, and the small hooks the app calls (the
-//! caret, a save, the folders pictures are in).
+//! the person made goes to the server, and the small hooks the app calls (the caret, a save, the folders pictures are
+//! in).
 //!
 //! The view holds no connection. The app asks it for the requests it wants made ([`DesignerView::take_service_requests`]),
 //! makes them against the document's language server, and hands each answer back with
-//! [`DesignerView::accept_service_reply`]. A view with no server behaves as it always did.
+//! [`DesignerView::accept_service_reply`]. With no server a layout is only looked at.
 
 use super::*;
-use crate::designer::service::{self, PendingEdit};
+use crate::designer::service;
 use crate::designer::wire::{
     self, AssetInfo, Capabilities, EditReply, LayoutTree, PreviewTree, Swatches, WireError,
 };
 
 /// How long the layout has to rest before the server is asked about it again.
 const REST_SECONDS: f32 = 0.35;
-/// How long an edit waits for the server before the change is made some other way.
+/// How long an edit waits for the server before it is given up.
 const EDIT_TIMEOUT_SECONDS: f32 = 8.0;
 
 impl DesignerView {
     /// Whether the document has a HIDL server to ask. The app says so each time it knows.
     pub fn set_service_available(&mut self, available: bool) {
-        if self.wire.is_available() != available {
-            self.edit_refused = false;
-        }
-        if !available {
-            if let Some(PendingEdit { change, .. }) = self.wire.drop_pending() {
-                self.pending_since = None;
-                self.make_without_server(&change);
-            }
+        if !available && self.wire.drop_pending().is_some() {
+            self.give_up("The HIDL server went away, the last change was not made.");
         }
         self.wire.set_available(available);
     }
@@ -60,10 +54,10 @@ impl DesignerView {
         if !self.wire.is_available() {
             return String::new();
         }
-        let mode = if self.session.is_service_model() {
-            "layout read from the server"
+        let mode = if self.session.is_read() {
+            "layout read"
         } else {
-            "server connected"
+            "reading the layout"
         };
         match self.wire.pending() {
             Some(_) => format!("HIDL: {mode}, making a change"),
@@ -75,17 +69,12 @@ impl DesignerView {
 
     /// Notes that the layout was saved as it is.
     pub fn mark_saved(&mut self) {
-        let before = self.session.revision();
         self.session.mark_saved();
-        self.wire.retarget(before, self.session.revision());
     }
 
     /// Notes a save of the file when the text saved is the layout's code. Says whether it was.
     pub fn mark_saved_as(&mut self, text: &str) -> bool {
-        let before = self.session.revision();
-        let was = self.session.mark_saved_as(text);
-        self.wire.retarget(before, self.session.revision());
-        was
+        self.session.mark_saved_as(text)
     }
 
     /// Whether the layout has changes that are not saved.
@@ -95,8 +84,8 @@ impl DesignerView {
 
     /* The caret */
 
-    /// The editor's caret went to a line and a byte of it (0-based): selects the component the code there is in. The
-    /// designer's own reading answers when it can, then the server's tree, and the server is asked where neither knows.
+    /// The editor's caret went to a line and a byte of it (0-based): selects the component the code there is in, by
+    /// the server's tree, or by asking the server when that is of older code.
     pub fn caret_moved(&mut self, line: usize, byte_column: usize) {
         if !self.follow_caret
             || self.edit.is_some()
@@ -119,20 +108,12 @@ impl DesignerView {
             return;
         }
         self.last_caret = Some(position);
-        self.select_at(offset, position);
+        self.select_at(position);
     }
 
-    fn select_at(&mut self, offset: usize, position: wire::WirePosition) {
-        let revision = self.session.revision();
-        let mut name = if self.session.is_service_model() {
-            None
-        } else {
-            self.session.part_at_offset(offset)
-        };
-        if name.is_none() && self.wire.tree_is_current(revision) {
-            name = self.wire.name_at(position);
-        }
-        match name {
+    fn select_at(&mut self, position: wire::WirePosition) {
+        let current = self.wire.tree_is_current(self.session.code_revision());
+        match current.then(|| self.wire.name_at(position)).flatten() {
             Some(name) => self.select_from_code(&name),
             None => self.wire.ask_node_at(position),
         }
@@ -162,23 +143,40 @@ impl DesignerView {
         let Some(name) = self.session.primary().map(|part| part.name.clone()) else {
             return;
         };
-        let place = if self.session.is_service_model() {
-            self.wire
-                .position_of(&name)
-                .and_then(|position| wire::offset_of(self.session.text(), position))
-                .map(|offset| {
-                    let text = self.session.text();
-                    let line = text[..offset].matches('\n').count();
-                    let column = offset - text[..offset].rfind('\n').map_or(0, |at| at + 1);
-                    (line, column)
-                })
-        } else {
-            self.session.declaration_position(&name)
-        };
+        let place = self.place_of(&name);
         if let Some((line, column)) = place {
             self.actions
                 .push(DesignerAction::SelectionAt { line, column });
         }
+    }
+
+    /// Where a component is written: the line and the byte of it, 0-based.
+    pub(super) fn place_of(&self, name: &str) -> Option<(usize, usize)> {
+        let text = self.session.text();
+        let offset = wire::offset_of(text, self.wire.position_of(name)?)?;
+        let start = text[..offset].rfind('\n').map_or(0, |at| at + 1);
+        Some((text[..offset].matches('\n').count(), offset - start))
+    }
+
+    /// What is written for a component, with everything in it.
+    pub(super) fn code_of(&self, name: &str) -> Option<String> {
+        if !self.wire.tree_is_current(self.session.code_revision()) {
+            return None;
+        }
+        let (text, range) = (self.session.text(), self.wire.node(name)?.range?);
+        let (start, end) = (
+            wire::offset_of(text, range.start)?,
+            wire::offset_of(text, range.end)?,
+        );
+        let line = &text[text[..start].rfind('\n').map_or(0, |at| at + 1)..];
+        let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+        let mut lines = text.get(start..end)?.split('\n');
+        let mut code = lines.next()?.to_owned();
+        for line in lines {
+            code.push('\n');
+            code.push_str(line.strip_prefix(indent).unwrap_or(line.trim_start()));
+        }
+        Some(code)
     }
 
     /* Asking */
@@ -186,24 +184,22 @@ impl DesignerView {
     /// What the view wants asked of the server now. Call it each tick; it holds back while the layout is being
     /// changed, and comes back with the questions about the new text when it rests.
     pub fn take_service_requests(&mut self) -> Vec<ServiceRequest> {
-        let revision = self.session.revision();
+        let revision = self.session.code_revision();
         if self.revision_seen.0 != revision {
             self.revision_seen = (revision, Instant::now());
         }
         if let Some(since) = self.pending_since {
-            if since.elapsed().as_secs_f32() > EDIT_TIMEOUT_SECONDS {
-                self.pending_since = None;
-                if let Some(PendingEdit { change, .. }) = self.wire.drop_pending() {
-                    self.edit_refused = true;
-                    self.make_without_server(&change);
-                }
+            if since.elapsed().as_secs_f32() > EDIT_TIMEOUT_SECONDS
+                && self.wire.drop_pending().is_some()
+            {
+                self.give_up("The HIDL server didn't answer, the change was not made.");
             }
         }
         let resting = self.drag.is_none()
             && self.edit.is_none()
             && self.slider.is_none()
             && self.revision_seen.1.elapsed().as_secs_f32() >= REST_SECONDS;
-        if self.wire.is_available() && resting {
+        if self.wire.is_available() && (resting || !self.waiting.is_empty()) {
             self.wire.ask_context(revision);
         }
 
@@ -255,6 +251,7 @@ impl DesignerView {
                     reply.ok().and_then(|value| Capabilities::from_json(&value))
                 {
                     self.wire.accept_capabilities(capabilities);
+                    self.send_next();
                 }
             }
             ServiceRequest::LayoutTree { .. } => {
@@ -266,7 +263,7 @@ impl DesignerView {
                 }
             }
             ServiceRequest::NodeAt { .. } => {
-                if stale || !self.wire.tree_is_current(self.session.revision()) {
+                if stale || !self.wire.tree_is_current(self.session.code_revision()) {
                     return;
                 }
                 let name = reply
@@ -282,7 +279,8 @@ impl DesignerView {
                     stale,
                     reply.ok().and_then(|value| PreviewTree::from_json(&value)),
                 ) {
-                    self.wire.accept_preview(preview, self.session.revision());
+                    self.wire
+                        .accept_preview(preview, self.session.code_revision());
                 }
             }
             ServiceRequest::Swatches => {
@@ -305,19 +303,20 @@ impl DesignerView {
     }
 
     fn take_tree(&mut self, tree: LayoutTree) {
-        // Code the designer's own reading finds nothing in, in the language of the server: the server's tree is the layout
-        if tree.is_layout
-            && !tree.nodes.is_empty()
-            && (self.session.is_service_model() || self.session.shape().parts.is_empty())
-        {
+        if tree.is_layout {
             let (shape, _) = service::shape_from_tree(&tree);
-            self.session.adopt_service_shape(shape, tree.has_errors);
+            self.session.adopt_shape(shape, tree.has_errors);
         }
-        let revision = self.session.revision();
-        let source = self.session.source();
-        self.wire
-            .accept_tree(tree, revision, self.session.shape(), source);
-        self.wire.mark_asked(revision);
+        let revision = self.session.code_revision();
+        self.wire.accept_tree(tree, revision);
+        if let Some(name) = self
+            .made
+            .take()
+            .and_then(|id| self.wire.ids().name_of(&id).map(str::to_owned))
+        {
+            self.session.select(Some(&name));
+        }
+        self.send_next();
         // The caret may have been waiting for this
         if let Some(position) = self.last_caret {
             if let Some(name) = self.wire.name_at(position) {
@@ -358,62 +357,46 @@ impl DesignerView {
             return;
         };
         self.pending_since = None;
-        let current = !stale && pending.revision == self.session.revision();
-        match reply {
-            Ok(value) => {
-                let Some(done) = EditReply::from_json(&value) else {
-                    self.make_without_server(&pending.change);
-                    return;
-                };
-                if !current {
-                    self.say("The layout changed while the server was making that change. It was not made.", true);
-                    return;
-                }
-                if !done.changed || done.edits.is_empty() {
-                    return;
-                }
-                let text = match wire::apply_edits(self.session.text(), &done.edits) {
-                    Ok(text) => text,
-                    Err(_) => {
-                        self.make_without_server(&pending.change);
-                        return;
-                    }
-                };
-                let before = self.session.revision();
-                let select = self.selection_after(&pending.change);
-                let adopted = self
-                    .session
-                    .adopt_edit(&text, &pending.change.label(), select);
-                self.finish(before);
-                if adopted.is_err() {
-                    // The designer reads the code differently and refused it: its own rewrite makes the change
-                    self.make_without_server(&pending.change);
-                }
-            }
-            Err(error) => {
-                if error.is_verdict() {
-                    self.say(&error.message, true);
-                    return;
-                }
-                if matches!(
-                    error.kind,
-                    wire::WireErrorKind::Unsupported | wire::WireErrorKind::NoSession
-                ) {
-                    self.edit_refused = true;
-                }
-                if !current {
-                    self.say("The layout changed while the server was making that change. It was not made.", true);
-                    return;
-                }
-                self.make_without_server(&pending.change);
-            }
+        if stale || pending.revision != self.session.code_revision() {
+            self.give_up(
+                "The layout changed while the server was making that change. It was not made.",
+            );
+            return;
         }
+        let done = match reply {
+            Ok(value) => EditReply::from_json(&value),
+            Err(error) => {
+                self.give_up(&error.message);
+                return;
+            }
+        };
+        let text = done.map(|done| (wire::apply_edits(self.session.text(), &done.edits), done));
+        let Some((Ok(text), done)) = text else {
+            self.give_up("The HIDL server's answer can't be read, the change was not made.");
+            return;
+        };
+        if !done.changed || done.edits.is_empty() {
+            self.send_next();
+            return;
+        }
+        let before = self.session.revision();
+        let select = self.selection_after(&pending.change);
+        if matches!(pending.change, Change::Paste { .. }) {
+            self.made = done.nodes.into_iter().next().flatten();
+        }
+        let gesture = match &pending.change {
+            Change::Set { gesture, .. } => *gesture,
+            _ => None,
+        };
+        self.session
+            .adopt_edit(&text, &pending.change.label(), select, gesture);
+        self.finish(before);
     }
 
     /// What is selected after a change the server made.
     fn selection_after(&self, change: &Change) -> Option<Vec<String>> {
         match change {
-            Change::Add { name, .. } => Some(vec![name.clone()]),
+            Change::Add { name, .. } | Change::Group { name, .. } => Some(vec![name.clone()]),
             Change::Rename { from, to } => Some(
                 self.session
                     .selection()
@@ -433,131 +416,92 @@ impl DesignerView {
 
     /* Changes */
 
-    /// Makes a change the person asked for: by the server when it can take it, by the local rewrite when it can't, and
-    /// with the reason on the status line when neither can. Says whether it was made or sent.
+    /// Has the server make a change the person asked for, after those it was asked for before. Says whether it was
+    /// asked; the reason why not is on the status line.
     pub(super) fn change(&mut self, change: Change) -> bool {
-        if self.try_server(&change) {
+        if !self.wire.is_available() {
+            self.say(
+                "A layout is changed by the HIDL server, and there is none for this file.",
+                true,
+            );
+            return false;
+        }
+        if !self.wire.edits() {
+            self.say("This HIDL server doesn't change layouts.", true);
+            return false;
+        }
+        // Steps of the same value that weren't sent are one step
+        if let (
+            Change::Set { owner, key, .. },
+            Some(Change::Set {
+                owner: last,
+                key: same,
+                ..
+            }),
+        ) = (&change, self.waiting.back())
+        {
+            if owner == last && key == same {
+                self.waiting.pop_back();
+            }
+        }
+        self.waiting.push_back(change);
+        self.send_next()
+    }
+
+    /// Sends the next change when the server can take one. Says whether nothing was wrong with it.
+    fn send_next(&mut self) -> bool {
+        let revision = self.session.code_revision();
+        if self.waiting.is_empty() || !self.wire.can_edit(revision) {
             return true;
         }
-        self.make_without_server(&change)
-    }
-
-    /// Sends a change to the server. Says whether it went (a change that can't, or that the server isn't there for,
-    /// stays to be made by the local rewrite).
-    pub(super) fn try_server(&mut self, change: &Change) -> bool {
-        // A run of small steps (typing, a slider) is the local rewrite's: one step of the history for the whole run
-        if matches!(
-            change,
-            Change::Set {
-                gesture: Some(_),
-                ..
-            }
-        ) {
+        if self.session.is_broken() {
+            self.give_up(
+                "The code has errors. Fix them in the code first, then the designer can change it.",
+            );
             return false;
         }
-        let revision = self.session.revision();
-        if self.edit_refused || !self.wire.can_edit(revision) {
-            return false;
-        }
-        let operations = match self.wire.tree() {
-            Some(tree) => match service::operations_for(change, tree, self.wire.ids()) {
-                Ok(operations) if !operations.is_empty() => operations,
-                _ => return false,
-            },
-            None => return false,
+        let Some((change, tree)) = self.waiting.pop_front().zip(self.wire.tree()) else {
+            return true;
         };
-        match self.wire.begin_edit(change.clone(), operations, revision) {
-            Ok(_) => {
-                self.pending_since = Some(Instant::now());
-                true
-            }
-            Err(_) => false,
-        }
-    }
-
-    pub(super) fn make_without_server(&mut self, change: &Change) -> bool {
-        let before = self.session.revision();
-        let result = self.apply_local(change);
-        self.finish(before);
-        match result {
-            Ok(()) => true,
+        let operations = service::operations_for(&change, tree, self.wire.ids());
+        let sent = operations.and_then(|operations| match operations.is_empty() {
+            true => Ok(false),
+            false => self
+                .wire
+                .begin_edit(change, operations, revision)
+                .map(|_| true),
+        });
+        match sent {
+            Ok(true) => self.pending_since = Some(Instant::now()),
+            Ok(false) => return self.send_next(),
             Err(why) => {
-                self.say(&why, true);
-                false
+                self.give_up(&why);
+                return false;
             }
         }
+        true
     }
 
-    fn apply_local(&mut self, change: &Change) -> Result<(), String> {
-        if self.session.is_service_model() {
-            return Err("This layout is read from the HIDL server, and the server could not make that change.".to_owned());
-        }
-        match change {
-            Change::Set {
-                owner,
-                key,
-                value,
-                gesture,
-            } => self
-                .session
-                .set_property(owner, key, &inspector::wire_to_local(value), *gesture),
-            Change::SetMany {
-                owner,
-                values,
-                label,
-            } => {
-                let written: Vec<(String, String)> = values
-                    .iter()
-                    .map(|(key, value)| (key.clone(), inspector::wire_to_local(value)))
-                    .collect();
-                self.session.set_properties(owner, &written, label)
-            }
-            Change::SetEach { edits, label } => {
-                let written: Vec<(String, Vec<(String, String)>)> = edits
-                    .iter()
-                    .map(|(owner, values)| {
-                        (
-                            owner.clone(),
-                            values
-                                .iter()
-                                .map(|(key, value)| (key.clone(), inspector::wire_to_local(value)))
-                                .collect(),
-                        )
-                    })
-                    .collect();
-                self.session.set_properties_of(&written, label)
-            }
-            Change::Clear { owner, key } => self.session.clear_property(owner, key),
-            Change::Rename { from, to } => self.session.rename(from, to),
-            Change::Add {
-                kind,
-                parent,
-                index,
-                ..
-            } => self
-                .session
-                .add_component(kind, parent.as_deref(), *index)
-                .map(|_| ()),
-            Change::Delete { names } => {
-                if names.as_slice() == self.session.selection() {
-                    self.session.delete_selected()
-                } else {
-                    for name in names {
-                        self.session.delete_component(name)?;
-                    }
-                    Ok(())
-                }
-            }
-            Change::Move {
-                name,
-                parent,
-                index,
-            } => self.session.move_component(name, parent.as_deref(), *index),
-            Change::SetStyle { .. } => Err(
-                "A style can only be set through the HIDL server, which isn't answering."
-                    .to_owned(),
-            ),
-        }
+    /// Lets go of the changes that wait for the server, with the reason on the status line.
+    fn give_up(&mut self, why: &str) {
+        self.pending_since = None;
+        self.waiting.clear();
+        self.say(why, true);
+    }
+
+    /// The value a property has when the changes on their way are made, if one of them sets it.
+    pub(super) fn coming(&self, name: &str, property: &str) -> Option<&WireValue> {
+        let pending = self.wire.pending().map(|pending| &pending.change);
+        self.waiting
+            .iter()
+            .rev()
+            .chain(pending)
+            .find_map(|change| match change {
+                Change::Set {
+                    owner, key, value, ..
+                } if owner == name && key == property => Some(value),
+                _ => None,
+            })
     }
 
     /// A line for the status bar, and the banner, in the view and for the app.
@@ -574,7 +518,7 @@ impl DesignerView {
 
     /// What the server typed a property as, while its tree is about the text the designer has.
     pub(super) fn current_typed(&self, name: &str, key: &str) -> Option<&WireValue> {
-        if !self.wire.tree_is_current(self.session.revision()) {
+        if !self.wire.tree_is_current(self.session.code_revision()) {
             return None;
         }
         self.wire

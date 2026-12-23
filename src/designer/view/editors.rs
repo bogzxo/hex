@@ -138,36 +138,23 @@ impl DesignerView {
         if let Some(slider) = self.slider.as_mut() {
             slider.live = value;
         }
-        // A layout the server alone reads is written once, when the pointer lets go
-        if !self.session.is_service_model() {
-            let before = self.session.revision();
-            let _ = self.session.set_property(
-                &drag.owner,
-                &drag.key,
-                &values::write_number(value),
-                Some(drag.gesture),
-            );
-            self.finish(before);
-        }
     }
 
     pub(super) fn end_slider(&mut self) {
         let Some(drag) = self.slider.take() else {
             return;
         };
-        if self.session.is_service_model() {
-            let value = inspector::local_to_wire(
-                &values::write_number(drag.live),
-                &drag.key,
-                drag.existing.as_ref(),
-            );
-            self.change(Change::Set {
-                owner: drag.owner,
-                key: drag.key,
-                value,
-                gesture: None,
-            });
-        }
+        let value = inspector::local_to_wire(
+            &values::write_number(drag.live),
+            &drag.key,
+            drag.existing.as_ref(),
+        );
+        self.change(Change::Set {
+            owner: drag.owner,
+            key: drag.key,
+            value,
+            gesture: None,
+        });
     }
 
     /* The colour picker */
@@ -216,23 +203,6 @@ impl DesignerView {
 
     /// Writes a colour the person picked in one go (a swatch, the hex field).
     fn pick_color(&mut self, owner: &str, key: &str, value: WireValue) {
-        // A theme colour is a name only the server's tree can take; the local rewrite writes the colour it is
-        let server = self.wire.can_edit(self.session.revision()) && !self.edit_refused;
-        let theme_rgba = match &value {
-            WireValue::Word(name) if !server => self
-                .wire
-                .swatches()
-                .and_then(|swatches| swatches.theme_named(name))
-                .map(|swatch| swatch.rgba),
-            _ => None,
-        };
-        let value = match theme_rgba {
-            Some(rgba) => WireValue::Color {
-                rgba,
-                literal: wire::color_literal(rgba),
-            },
-            None => value,
-        };
         self.change(Change::Set {
             owner: owner.to_owned(),
             key: key.to_owned(),
@@ -249,20 +219,6 @@ impl DesignerView {
         let rgba = inspector::hsv_to_rgba(picker.hsv);
         if let Some(open) = self.picker.as_mut() {
             open.hex = wire::color_literal(rgba);
-        }
-        if !self.session.is_service_model() {
-            let value = WireValue::Color {
-                rgba,
-                literal: wire::color_literal(rgba),
-            };
-            let before = self.session.revision();
-            let _ = self.session.set_property(
-                &picker.owner,
-                &picker.key,
-                &inspector::wire_to_local(&value),
-                Some(picker.gesture),
-            );
-            self.finish(before);
         }
     }
 
@@ -290,7 +246,7 @@ impl DesignerView {
         }
     }
 
-    /// Lets go of a drag of the picker: a layout that only the server reads is written now.
+    /// Lets go of a drag of the picker: the colour is written now.
     pub(super) fn picker_release(&mut self) {
         let Some(picker) = self.picker.as_mut() else {
             return;
@@ -298,19 +254,17 @@ impl DesignerView {
         if picker.drag.take().is_none() {
             return;
         }
-        if self.session.is_service_model() {
-            let picker = picker.clone();
-            let rgba = inspector::hsv_to_rgba(picker.hsv);
-            self.change(Change::Set {
-                owner: picker.owner,
-                key: picker.key,
-                value: WireValue::Color {
-                    rgba,
-                    literal: wire::color_literal(rgba),
-                },
-                gesture: None,
-            });
-        }
+        let picker = picker.clone();
+        let rgba = inspector::hsv_to_rgba(picker.hsv);
+        self.change(Change::Set {
+            owner: picker.owner,
+            key: picker.key,
+            value: WireValue::Color {
+                rgba,
+                literal: wire::color_literal(rgba),
+            },
+            gesture: None,
+        });
     }
 
     /// A press while the picker is open. Always handled: a press outside of it closes it.
@@ -468,7 +422,7 @@ impl DesignerView {
 
     /// The styles of the layout the server read, when the component can take one.
     pub(super) fn styles_of(&self) -> Vec<String> {
-        if !self.wire.tree_is_current(self.session.revision()) {
+        if !self.wire.tree_is_current(self.session.code_revision()) {
             return Vec::new();
         }
         self.wire
@@ -479,7 +433,7 @@ impl DesignerView {
 
     /// The style of a component, while the server's tree is about the text.
     pub(super) fn style_of(&self, owner: &str) -> Option<String> {
-        if !self.wire.tree_is_current(self.session.revision()) {
+        if !self.wire.tree_is_current(self.session.code_revision()) {
             return None;
         }
         self.wire.node(owner)?.style.clone()
@@ -487,7 +441,7 @@ impl DesignerView {
 
     pub(super) fn has_style_row(&self) -> bool {
         self.session.primary().is_some_and(|part| {
-            self.wire.tree_is_current(self.session.revision())
+            self.wire.tree_is_current(self.session.code_revision())
                 && self.wire.node(&part.name).is_some()
                 && (!self.styles_of().is_empty() || self.style_of(&part.name).is_some())
         })
@@ -528,7 +482,7 @@ impl DesignerView {
 
     pub(super) fn locale_detail(&self, owner: &str, key: &str) -> Option<LocaleView> {
         let typed = self.current_typed(owner, key)?;
-        let preview = self.wire.preview_node(owner, self.session.revision());
+        let preview = self.wire.preview_node(owner, self.session.code_revision());
         inspector::locale_view(typed, preview, key)
     }
 
@@ -548,7 +502,7 @@ impl DesignerView {
 
     /// What a component says as the server's preview puts it in the layout's language, for a `$key` on the surface.
     pub(super) fn localized_text(&self, name: &str) -> Option<String> {
-        let node = self.wire.preview_node(name, self.session.revision())?;
+        let node = self.wire.preview_node(name, self.session.code_revision())?;
         ["text", "label", "title", "placeholder"]
             .iter()
             .find_map(|key| {

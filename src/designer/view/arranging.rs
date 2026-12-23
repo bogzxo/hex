@@ -1,15 +1,12 @@
 //! Arranging what is on the screen: front and back, grouping, the clipboard, locking, the contrast check and the
 //! view state kept for the document.
 //!
-//! Order, delete and add go through [`DesignerView::change`](super::DesignerView), so they reach the HIDL server
-//! when it can take them. Grouping and pasting more than one component are the local rewrite's: they are refused
-//! with a line in the status bar while the layout is only known to the server.
+//! Every change goes through [`DesignerView::change`](super::DesignerView) to the HIDL server.
 
 use super::*;
 use crate::designer::arrange as maths;
 use crate::designer::extras::{self, ViewState};
 use crate::designer::session::TreeRow;
-use crate::designer::shape::{self, LayoutShape};
 
 /// Keys of a component that hold its text colour, nearest first.
 const TEXT_COLORS: [&str; 3] = ["color", "text_color", "foreground"];
@@ -127,39 +124,63 @@ impl DesignerView {
         }
     }
 
+    /// The selected components in the order they are written, without those inside of another one of them.
+    fn outer_selection(&self) -> Vec<String> {
+        let (shape, selected) = (self.session.shape(), self.session.selection());
+        let outer = |name: &str| {
+            !selected
+                .iter()
+                .any(|other| other != name && shape.is_inside(name, other))
+        };
+        let names = shape.parts.iter().map(|part| &part.name);
+        names
+            .filter(|name| selected.contains(name) && outer(name))
+            .cloned()
+            .collect()
+    }
+
     /// Wraps the selection in a new `stack` or `panel`.
     pub fn group_selection(&mut self, kind: &str) {
-        if self.session.is_service_model() {
-            self.say(
-                "Grouping is not available for a layout the HIDL server reads yet.",
-                false,
-            );
+        let names = self.outer_selection();
+        if names.is_empty() {
+            self.say("Select what to group first.", false);
             return;
         }
-        let before = self.session.revision();
-        let _ = self.session.group_selection(kind);
-        self.finish(before);
+        let name = self.session.shape().unique_name(kind);
+        self.change(Change::Group {
+            names,
+            kind: kind.to_owned(),
+            name,
+        });
     }
 
     /// The selection as code for the host's clipboard, `None` when nothing is selected. The designer keeps its own
     /// copy too, so a paste works when the host has no clipboard to give.
     pub fn copy_selection(&mut self) -> Option<String> {
-        let text = self.session.copy_text();
-        match &text {
-            Some(text) => {
-                self.clipboard = Some(text.clone());
-                let count = self.session.selection().len();
-                self.say(
-                    &format!(
-                        "Copied {count} component{}.",
-                        if count == 1 { "" } else { "s" }
-                    ),
-                    false,
-                );
-            }
-            None => self.say("Select what to copy first.", false),
+        let names = self.outer_selection();
+        if names.is_empty() {
+            self.say("Select what to copy first.", false);
+            return None;
         }
-        text
+        let Some(code) = names
+            .iter()
+            .map(|name| self.code_of(name))
+            .collect::<Option<Vec<_>>>()
+        else {
+            self.say("The HIDL server hasn't read the layout yet.", false);
+            return None;
+        };
+        let text = code.join(",\n");
+        self.clipboard = Some(text.clone());
+        let count = self.session.selection().len();
+        self.say(
+            &format!(
+                "Copied {count} component{}.",
+                if count == 1 { "" } else { "s" }
+            ),
+            false,
+        );
+        Some(text)
     }
 
     /// Copies the selection and takes it out of the layout.
@@ -172,8 +193,15 @@ impl DesignerView {
     /// Pastes code the host's clipboard gave, or what was last copied here when it gave none, into the selected
     /// container (or beside the selected component, or onto the screen).
     pub fn paste(&mut self, from_host: Option<&str>) {
-        let Some(text) = from_host
-            .filter(|text| text.contains("compositor."))
+        let component = |text: &&str| {
+            let word = text
+                .trim_start()
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .next();
+            text.contains('{') && word.is_some_and(catalog::is_known_kind)
+        };
+        let Some(code) = from_host
+            .filter(component)
             .map(str::to_owned)
             .or_else(|| self.clipboard.clone())
         else {
@@ -187,100 +215,12 @@ impl DesignerView {
                 part.parent().map(str::to_owned)
             }
         });
-        if self.session.is_service_model() {
-            self.paste_through_server(&text, parent);
-            return;
-        }
-        let before = self.session.revision();
-        let _ = self.session.paste_text(&text, parent.as_deref());
-        self.finish(before);
-    }
-
-    /// A layout only the server reads takes one component at a time, as an insert.
-    fn paste_through_server(&mut self, text: &str, parent: Option<String>) {
-        let copy = LayoutShape::from_text(text);
-        let Some(top) = copy.parts.iter().find(|part| part.parent().is_none()) else {
-            self.say("There are no components to paste.", false);
-            return;
-        };
-        let name = self
-            .session
-            .shape()
-            .unique_name(self.session.text(), &top.name);
-        let properties = top
-            .properties
-            .iter()
-            .filter(|(key, _)| key != shape::PARENT && !key.starts_with("on_"))
-            .map(|(key, written)| (key.clone(), inspector::local_to_wire(written, key, None)))
-            .collect();
-        self.change(Change::Add {
-            kind: top.kind.clone(),
-            name,
+        self.change(Change::Paste {
+            code,
             parent,
             index: None,
-            properties,
+            label: "paste".to_owned(),
         });
-        if copy.parts.len() > 1 {
-            self.say(
-                "Pasted the first component without what is inside of it.",
-                false,
-            );
-        }
-    }
-
-    /// Duplicates the primary selection through the server, for a layout only the server reads: the copy comes
-    /// without what is inside of the original.
-    pub(super) fn duplicate_through_server(&mut self) {
-        let Some(name) = self.session.primary().map(|part| part.name.clone()) else {
-            return;
-        };
-        let (Some(node), Some(part)) = (self.wire.node(&name), self.session.shape().find(&name))
-        else {
-            self.say(
-                "Duplicate needs the HIDL server's reading of the layout, and it is not there yet.",
-                false,
-            );
-            return;
-        };
-        let parent = part.parent().map(str::to_owned);
-        let index = self
-            .session
-            .shape()
-            .children_of(parent.as_deref())
-            .position(|sibling| sibling.name == name)
-            .map(|at| at + 1);
-        let properties: Vec<(String, WireValue)> = node
-            .properties
-            .iter()
-            .filter(|property| {
-                property.is_field()
-                    && property.name != shape::PARENT
-                    && !property.name.starts_with("on_")
-            })
-            .filter(|property| !matches!(property.value, WireValue::Component))
-            .map(|property| (property.name.clone(), property.value.clone()))
-            .collect();
-        let kind = part.kind.clone();
-        let copy = self
-            .session
-            .shape()
-            .unique_name(self.session.text(), &format!("{name}_copy"));
-        let has_inside = self
-            .session
-            .shape()
-            .children_of(Some(name.as_str()))
-            .next()
-            .is_some();
-        self.change(Change::Add {
-            kind,
-            name: copy,
-            parent,
-            index,
-            properties,
-        });
-        if has_inside {
-            self.say("Duplicated without what is inside of it.", false);
-        }
     }
 
     /* Redlines */
@@ -508,11 +448,8 @@ impl DesignerView {
     /// Checks the layout against the screens of the preset menu: every top-level component must lie inside each
     /// screen, either where it is or with the design centred on it. The result is said in the status bar.
     pub fn screen_check(&mut self) {
-        let Some((dw, dh)) = self.session.design_size() else {
-            self.say(
-                "The layout has no screen size to check from. Set one with Screen.",
-                false,
-            );
+        let Some((dw, dh)) = self.session.screen() else {
+            self.say("Choose the screen to check from first, with Screen.", false);
             return;
         };
         let rects: Vec<(String, Rect)> = self
@@ -584,7 +521,7 @@ impl DesignerView {
     /// Says how the selected components' text colour does on what is behind it (WCAG 2.2), using the HIDL server's
     /// reading of the colours. With nothing selected, every component with a text colour is checked.
     pub fn check_contrast(&mut self) {
-        if !self.wire.tree_is_current(self.session.revision()) {
+        if !self.wire.tree_is_current(self.session.code_revision()) {
             self.say("The contrast check needs the HIDL server's reading of the layout, and it is not up to date.", false);
             return;
         }
@@ -784,19 +721,15 @@ impl DesignerView {
         }
         let before = self.session.revision();
         let selection = Some(self.session.selection().to_vec());
-        match self
-            .session
-            .adopt_edit(&text, &format!("rename ${from}"), selection)
-        {
-            Ok(()) => self.say(
-                &format!(
-                    "Renamed ${from} to ${to} in {count} place{}.",
-                    if count == 1 { "" } else { "s" }
-                ),
-                false,
+        self.session
+            .adopt_edit(&text, &format!("rename ${from}"), selection, None);
+        self.say(
+            &format!(
+                "Renamed ${from} to ${to} in {count} place{}.",
+                if count == 1 { "" } else { "s" }
             ),
-            Err(why) => self.say(&why, true),
-        }
+            false,
+        );
         self.finish(before);
     }
 
@@ -829,65 +762,95 @@ impl DesignerView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
-    fn view(text: &str) -> DesignerView {
-        DesignerView::new(DesignerSession::open(text, None, Trust::Untrusted))
+    /// A view with what the server says of the layout.
+    fn view() -> DesignerView {
+        let text = "layout\nstack page {\n    panel a {},\n    label b { text: \"b\" },\n}\n";
+        let mut view = DesignerView::new(DesignerSession::open(text, None, Trust::Untrusted));
+        let node = |id: &str, kind: &str, name: &str, line: u32| {
+            json!({ "id": id, "kind": kind, "name": name, "propertyList": [], "range": {
+                "start": { "line": line, "character": 4 }, "end": { "line": line, "character": 14 } } })
+        };
+        let mut root = node("0", "stack", "page", 1);
+        root["children"] = json!([node("0.0", "panel", "a", 2), node("0.1", "label", "b", 3)]);
+        let tree = json!({ "isLayout": true, "nodes": [root] });
+        view.set_service_available(true);
+        view.accept_service_reply(&ServiceRequest::LayoutTree { at: None }, Ok(tree), false);
+        view.take_service_requests();
+        view
     }
 
-    const LAYOUT: &str = "let a = compositor.panel({});\nlet b = compositor.label({ text: \"b\" });\nlet c = compositor.label({ text: \"c\" });\n";
+    fn asked(view: &mut DesignerView) -> Vec<Value> {
+        let edits = view
+            .take_service_requests()
+            .into_iter()
+            .filter_map(|request| match request {
+                ServiceRequest::Edit { operations, .. } => Some(operations),
+                _ => None,
+            });
+        edits
+            .flatten()
+            .map(|operation| operation.to_json())
+            .collect()
+    }
 
     #[test]
-    fn reorder_changes_the_declaration_order() {
-        let mut v = view(LAYOUT);
+    fn what_is_copied_is_asked_for_as_it_is_written() {
+        let mut v = view();
         v.session.select(Some("a"));
-        v.reorder_selection(true, false);
-        let names: Vec<_> = v
-            .session
-            .shape()
-            .parts
-            .iter()
-            .map(|p| p.name.clone())
-            .collect();
-        assert_eq!(names, ["b", "a", "c"]);
-        v.reorder_selection(true, true);
-        let names: Vec<_> = v
-            .session
-            .shape()
-            .parts
-            .iter()
-            .map(|p| p.name.clone())
-            .collect();
-        assert_eq!(names, ["b", "c", "a"]);
-    }
-
-    #[test]
-    fn copy_then_paste_adds_a_renamed_copy() {
-        let mut v = view(LAYOUT);
+        assert_eq!(v.copy_selection().as_deref(), Some("panel a {}"));
         v.session.select(Some("b"));
-        let text = v.copy_selection().expect("copied");
-        assert!(text.contains("compositor.label"));
-        v.paste(None);
-        assert_eq!(v.session.shape().parts.len(), 4);
+        v.paste(Some("no components at all"));
         assert_eq!(
-            v.session
-                .shape()
-                .parts
-                .iter()
-                .filter(|p| p.kind == "label")
-                .count(),
-            3
+            asked(&mut v),
+            [json!({ "op": "insertCode", "parent": "0", "code": "panel a {}" })]
         );
     }
 
     #[test]
+    fn neighbours_are_grouped_and_moved_by_the_server() {
+        let mut v = view();
+        v.session.select(Some("a"));
+        v.reorder_selection(true, false);
+        assert_eq!(
+            asked(&mut v),
+            [json!({ "op": "moveComponent", "node": "0.0", "parent": "0", "index": 1 })]
+        );
+        let mut v = view();
+        v.session.select(Some("b"));
+        v.session.toggle_selected("a");
+        v.group_selection("panel");
+        let nodes = json!(["0.0", "0.1"]);
+        assert_eq!(
+            asked(&mut v),
+            [json!({ "op": "wrapComponents", "nodes": nodes, "kind": "panel", "name": "panel" })]
+        );
+    }
+
+    #[test]
+    fn with_no_server_nothing_is_changed_and_it_says_so() {
+        let mut v = view();
+        v.set_service_available(false);
+        v.session.select(Some("a"));
+        v.delete_selection();
+        assert!(
+            v.drain_actions()
+                .iter()
+                .any(|action| matches!(action, DesignerAction::Status(notice) if notice.is_error))
+        );
+        assert!(asked(&mut v).is_empty());
+    }
+
+    #[test]
     fn locked_components_are_remembered_in_the_view_state() {
-        let mut v = view(LAYOUT);
+        let mut v = view();
         v.session.select(Some("b"));
         v.toggle_lock_selection();
         assert!(v.is_locked("b"));
         let state = v.view_state();
         assert_eq!(state.locked, ["b"]);
-        let mut other = view(LAYOUT);
+        let mut other = view();
         other.apply_view_state(&state);
         assert!(other.is_locked("b"));
     }

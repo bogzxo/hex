@@ -1,30 +1,28 @@
-// Top-down dungeon HUD rendered over Dungeon1.scene.hor via CanvasLayer.
-let hud = compositor.stack({
-    anchor: "top_left",
-    pivot: "top_left",
-    fill: "horizontal",
-    direction: "horizontal",
+// What Dungeon1.scene.hor shows over the game, through its CanvasLayer.
+layout
+@preview {
+    scene.Hero.health.current: 6,
+    scene.Hero.health.max: 6,
+    scene.Hero.controller.keys: 0,
+}
+stack hud {
+    anchor: top_left,
+    fill: horizontal,
+    direction: horizontal,
     padding: 10,
     spacing: 22,
-    color: (0.05, 0.04, 0.09, 0.78),
+    color: 0x0d0a17c7,
     radius: 0,
-});
-
-let hud_title = compositor.label({
-    parent: hud,
-    text: "SOLSTICE DUNGEON  ·  SANCTUM FLOOR 1",
-    bold: true,
-    color: (1.0, 0.84, 0.45, 1.0),
-});
-
-let hud_goal = compositor.label({
-    parent: hud,
-    text: "Defeat stalkers, take the golden key, unlock the north door!",
-    color: (0.95, 0.94, 0.98, 0.95),
-});
-
-let hud_controls = compositor.label({
-    parent: hud,
-    text: "WASD/Arrows: Move  ·  Space/J: Attack  ·  Shift: Dash  ·  E: Interact  ·  P: Lighting",
-    color: (0.84, 0.86, 0.98, 0.85),
-});
+    label title { text: "SANCTUM FLOOR 1", bold, color: 0xffd673 },
+    label health {
+        text: $"HP {scene.Hero.health.current}/{scene.Hero.health.max}",
+        color: 0xf2f0faf2,
+        when scene.Hero.health.current <= 2 { color: 0xff6b5e },
+    },
+    label keys { text: $"KEYS {scene.Hero.controller.keys}", color: 0xffd673 },
+    label enemies { text: $"ENEMIES {world.query(enemy).length}", color: 0xf2f0faf2 },
+    label controls {
+        text: "WASD/Arrows: Move  ·  Space/J: Attack  ·  Shift: Dash  ·  E: Interact  ·  P: Lighting",
+        color: 0xd6dbfad9,
+    },
+}

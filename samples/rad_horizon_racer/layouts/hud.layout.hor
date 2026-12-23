@@ -1,30 +1,28 @@
-// 1987 arcade pseudo-3D racer HUD rendered over CoastHighway.scene.hor via CanvasLayer.
-let hud = compositor.stack({
-    anchor: "top_left",
-    pivot: "top_left",
-    fill: "horizontal",
-    direction: "horizontal",
+// What CoastHighway.scene.hor shows over the race, through its CanvasLayer.
+layout
+@preview {
+    scene.PlayerCar.telemetry.speed_kmh: 212.0,
+    scene.PlayerCar.telemetry.time_left: 48.0,
+    scene.PlayerCar.telemetry.score: 3400,
+}
+stack hud {
+    anchor: top_left,
+    fill: horizontal,
+    direction: horizontal,
     padding: 10,
     spacing: 22,
-    color: (0.08, 0.06, 0.16, 0.74),
+    color: 0x140f29bd,
     radius: 0,
-});
-
-let hud_stage = compositor.label({
-    parent: hud,
-    text: "RAD HORIZON RACER  ·  COAST HIGHWAY",
-    bold: true,
-    color: (1.0, 0.56, 0.78, 1.0),
-});
-
-let hud_goal = compositor.label({
-    parent: hud,
-    text: "Weave traffic & beat the sunset checkpoint!",
-    color: (0.96, 0.95, 1.0, 0.95),
-});
-
-let hud_controls = compositor.label({
-    parent: hud,
-    text: "W/Up: Throttle  ·  S/Down: Brake  ·  A/D: Steer  ·  Shift: Turbo  ·  Tab: Sunset/Neon Night",
-    color: (0.84, 0.9, 1.0, 0.85),
-});
+    label stage { text: "COAST HIGHWAY", bold, color: 0xff8fc7 },
+    label speed { text: $"{round(scene.PlayerCar.telemetry.speed_kmh)} KM/H", color: 0xf5f2fff2 },
+    label time {
+        text: $"TIME {ceil(scene.PlayerCar.telemetry.time_left)}",
+        color: 0xf5f2fff2,
+        when scene.PlayerCar.telemetry.time_left < 10 { color: 0xff6b5e },
+    },
+    label score { text: $"SCORE {scene.PlayerCar.telemetry.score}", color: 0xf5f2fff2 },
+    label controls {
+        text: "W/Up: Throttle  ·  S/Down: Brake  ·  A/D: Steer  ·  Shift: Turbo  ·  Tab: Night",
+        color: 0xd6e6ffd9,
+    },
+}

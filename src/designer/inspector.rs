@@ -357,33 +357,6 @@ fn parse_typed(text: &str, existing: Option<&WireValue>, key: &str, depth: usize
     Ok(WireValue::Expression(text.to_owned()))
 }
 
-/// A value of the server as the local rewrite writes it: what a layout of code says for it.
-pub fn wire_to_local(value: &WireValue) -> String {
-    match value {
-        WireValue::Int(n) => n.to_string(),
-        WireValue::Float(f) => values::write_number(*f),
-        WireValue::Measure { value, .. } => values::write_number(*value),
-        WireValue::Bool(b) => b.to_string(),
-        WireValue::Null | WireValue::Component => "null".to_owned(),
-        WireValue::Text(s) | WireValue::Word(s) => values::write_text(s),
-        WireValue::Size { width, height } => values::write_vector(&[*width as f64, *height as f64]),
-        WireValue::Color { rgba, .. } => {
-            let parts: Vec<f64> = if (rgba[3] - 1.0).abs() < 0.001 {
-                rgba[..3].iter().map(|c| f64::from(*c)).collect()
-            } else {
-                rgba.iter().map(|c| f64::from(*c)).collect()
-            };
-            values::write_vector(&parts)
-        }
-        WireValue::Locale { key, relative, .. } => values::write_text(&if *relative { format!("$.{key}") } else { format!("${key}") }),
-        WireValue::Tuple(items) if items.iter().all(|item| item.as_number().is_some()) => {
-            let numbers: Vec<f64> = items.iter().filter_map(WireValue::as_number).collect();
-            values::write_vector(&numbers)
-        }
-        other => other.source(),
-    }
-}
-
 /// What the code of a layout says for a value, as the server's value, given what was there (to keep a number the type
 /// it was).
 pub fn local_to_wire(written: &str, key: &str, existing: Option<&WireValue>) -> WireValue {
@@ -417,7 +390,11 @@ pub fn local_to_wire(written: &str, key: &str, existing: Option<&WireValue>) -> 
                 return WireValue::Color { rgba, literal: wire::color_literal(rgba) };
             }
             let whole = |n: &f64| n.fract() == 0.0;
+            let sized = existing.is_none() && matches!(key, "size" | "min_size" | "max_size");
             match existing {
+                _ if sized && numbers.len() == 2 && numbers.iter().all(|n| whole(n) && *n >= 0.0) => {
+                    WireValue::Size { width: numbers[0] as u64, height: numbers[1] as u64 }
+                }
                 Some(WireValue::Size { .. }) if numbers.len() == 2 && numbers.iter().all(|n| whole(n) && *n >= 0.0) => {
                     WireValue::Size { width: numbers[0] as u64, height: numbers[1] as u64 }
                 }

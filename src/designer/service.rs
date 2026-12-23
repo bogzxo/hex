@@ -3,13 +3,11 @@
 //!
 //! There is no connection here. The model queues [`ServiceRequest`]s; the host (`app/designer.rs`) sends them, with
 //! the document's URI and the version the server has it at, and hands every answer back to the view, which reads it
-//! into this model. So the designer works the same with no server, an old one, or one that refuses: a change that the
-//! server can't take is made by the local rewrite (see [`Change`]).
+//! into this model.
 //!
 //! Components are the designer's by name and the server's by id (an index path such as `0.1.2`, good for one version
-//! of the document). [`IdMap`] is the two views of one tree. For a layout the local reading can't see at all (code in
-//! the language of the server), [`shape_from_tree`] makes the shape out of the server's tree, and [`ModelSource`]
-//! says the server is the only way to change it.
+//! of the document). [`IdMap`] is the two views of one tree, and [`shape_from_tree`] makes the shape the designer
+//! works on out of it.
 
 use serde_json::Value;
 
@@ -17,16 +15,6 @@ use super::shape::{LayoutPart, LayoutShape, PARENT, is_valid_name, sanitize_name
 use super::wire::{
     self, Capabilities, LayoutTree, PreviewTree, Swatches, WireNode, WireOp, WirePosition, WirePreviewNode, WireValue,
 };
-
-/// Where the designer's components come from.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum ModelSource {
-    /// Read out of the code by the designer, edited by the local rewrite.
-    #[default]
-    Local,
-    /// Made from the server's tree, edited only through the server.
-    Service,
-}
 
 /// A request for the host to make.
 #[derive(Clone, Debug, PartialEq)]
@@ -142,41 +130,6 @@ impl IdMap {
     }
 }
 
-/// The ids of a tree for the names a shape has, matched by name where the server has one and by place otherwise: the
-/// layout the designer read and the tree the server read are of the same text, so the n-th declared component of a
-/// kind is the n-th of that kind in the tree.
-pub fn map_local(shape: &LayoutShape, tree: &LayoutTree) -> IdMap {
-    let mut map = IdMap::default();
-    let nodes = tree.walk();
-    for (node, _) in &nodes {
-        if let Some(name) = node.name.as_deref() {
-            if shape.find(name).is_some() && map.id_of(name).is_none() {
-                map.pairs.push((name.to_owned(), node.id.clone()));
-            }
-        }
-    }
-    // What the server has no name for: by order among the unnamed of the same kind
-    for part in &shape.parts {
-        if map.id_of(&part.name).is_some() {
-            continue;
-        }
-        let nth = shape.parts.iter().take_while(|other| other.name != part.name).filter(|other| other.kind == part.kind && map.id_of(&other.name).is_none()).count();
-        let unnamed = nodes
-            .iter()
-            .map(|(node, _)| *node)
-            .filter(|node| node.name.is_none() && squash_kind(&node.kind) == squash_kind(&part.kind) && map.name_of(&node.id).is_none())
-            .nth(nth);
-        if let Some(node) = unnamed {
-            map.pairs.push((part.name.clone(), node.id.clone()));
-        }
-    }
-    map
-}
-
-fn squash_kind(kind: &str) -> String {
-    kind.chars().filter(|c| *c != '_').map(|c| c.to_ascii_lowercase()).collect()
-}
-
 /// The layout as the server's tree has it, in the shape the designer works on: every component a part, named as the
 /// server names it (or `kind_0_1` from its id), each inside of the one it is inside of, its properties as written.
 pub fn shape_from_tree(tree: &LayoutTree) -> (LayoutShape, IdMap) {
@@ -217,8 +170,7 @@ pub fn shape_from_tree(tree: &LayoutTree) -> (LayoutShape, IdMap) {
 
 /* Changes */
 
-/// A change the person made, in the designer's terms. The same change is a list of server operations
-/// ([`operations_for`]) or a call of the local rewrite, whichever the host and the server allow.
+/// A change the person made, in the designer's terms. [`operations_for`] says what the server is asked for it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
     Set { owner: String, key: String, value: WireValue, gesture: Option<u64> },
@@ -231,6 +183,10 @@ pub enum Change {
     Delete { names: Vec<String> },
     Move { name: String, parent: Option<String>, index: usize },
     SetStyle { owner: String, style: Option<String> },
+    /// Components as they are written, with everything in them. `label` is what the history calls it.
+    Paste { code: String, parent: Option<String>, index: Option<usize>, label: String },
+    /// Components that are in the same one, put into a new one.
+    Group { names: Vec<String>, kind: String, name: String },
 }
 
 impl Change {
@@ -249,6 +205,8 @@ impl Change {
                 Some(style) => format!("style of {owner}: {style}"),
                 None => format!("no style for {owner}"),
             },
+            Self::Paste { label, .. } => label.clone(),
+            Self::Group { name, .. } => format!("group into {name}"),
         }
     }
 }
@@ -332,6 +290,14 @@ pub fn operations_for(change: &Change, tree: &LayoutTree, ids: &IdMap) -> Result
             vec![WireOp::MoveComponent { node: node.id.clone(), parent: parent_id(parent)?, index: Some(*index) }]
         }
         Change::SetStyle { owner, style } => vec![WireOp::SetStyle { node: node_of(owner)?.id.clone(), style: style.clone() }],
+        Change::Paste { code, parent, index, .. } => {
+            vec![WireOp::InsertCode { parent: parent_id(parent)?, index: *index, code: code.clone() }]
+        }
+        Change::Group { names, kind, name } => vec![WireOp::WrapComponents {
+            nodes: names.iter().map(|name| node_of(name).map(|node| node.id.clone())).collect::<Result<_, _>>()?,
+            kind: kind.clone(),
+            name: name.clone(),
+        }],
     })
 }
 
@@ -342,7 +308,7 @@ pub fn operations_for(change: &Change, tree: &LayoutTree, ids: &IdMap) -> Result
 pub struct PendingEdit {
     pub token: u64,
     pub change: Change,
-    /// The session's revision when it was sent: an answer for older text is not applied.
+    /// The revision of the code when it was sent: an answer for older text is not applied.
     pub revision: u64,
 }
 
@@ -409,12 +375,9 @@ impl ServiceModel {
         self.tree.is_some() && self.tree_revision == Some(revision)
     }
 
-    /// Takes a tree of the document as it is at `revision`, and the mapping of its components to the designer's.
-    pub fn accept_tree(&mut self, tree: LayoutTree, revision: u64, shape: &LayoutShape, source: ModelSource) {
-        self.ids = match source {
-            ModelSource::Service => shape_from_tree(&tree).1,
-            ModelSource::Local => map_local(shape, &tree),
-        };
+    /// Takes a tree of the document as it is at `revision`.
+    pub fn accept_tree(&mut self, tree: LayoutTree, revision: u64) {
+        self.ids = shape_from_tree(&tree).1;
         self.tree = Some(tree);
         self.tree_revision = Some(revision);
     }
@@ -497,28 +460,6 @@ impl ServiceModel {
         }
     }
 
-    /// Notes that the tree of this revision is already in hand, so the same revision isn't asked for again (taking a
-    /// tree for code the designer couldn't read changes the revision).
-    pub fn mark_asked(&mut self, revision: u64) {
-        self.asked_context = Some(revision);
-    }
-
-    /// Moves what is known of the text at revision `from` to the revision `to` it became with no change of the code
-    /// (the designer notes a save as a new revision).
-    pub fn retarget(&mut self, from: u64, to: u64) {
-        if self.tree_revision == Some(from) {
-            self.tree_revision = Some(to);
-        }
-        if self.asked_context == Some(from) {
-            self.asked_context = Some(to);
-        }
-        if let Some((at, _)) = &mut self.preview {
-            if *at == from {
-                *at = to;
-            }
-        }
-    }
-
     /// Asks which component a place of the code is in, once for each place.
     pub fn ask_node_at(&mut self, at: WirePosition) {
         if self.available && self.last_node_at != Some(at) {
@@ -537,15 +478,20 @@ impl ServiceModel {
         std::mem::take(&mut self.outbox)
     }
 
+    /// Whether the server says it makes changes of layouts. One that has said nothing yet may.
+    pub fn edits(&self) -> bool {
+        self.capabilities.as_ref().is_none_or(|capabilities| {
+            capabilities.is_understood() && capabilities.has_method(wire::DESIGNER_EDIT_REQUEST)
+        })
+    }
+
     /// Whether a change can go to the server now: it is there, it can edit, its tree is of this text, and no other
     /// edit is waiting for an answer.
     pub fn can_edit(&self, revision: u64) -> bool {
         self.available
             && self.pending.is_none()
             && self.tree_is_current(revision)
-            && self.capabilities.as_ref().is_none_or(|capabilities| {
-                capabilities.is_understood() && capabilities.has_method(wire::DESIGNER_EDIT_REQUEST)
-            })
+            && self.edits()
     }
 
     /// Queues an edit of the server for a change. The operations are checked against what the server can do.
@@ -563,6 +509,8 @@ impl ServiceModel {
                     WireOp::MoveComponent { .. } => "moveComponent",
                     WireOp::RenameComponent { .. } => "renameComponent",
                     WireOp::SetStyle { .. } => "setStyle",
+                    WireOp::InsertCode { .. } => "insertCode",
+                    WireOp::WrapComponents { .. } => "wrapComponents",
                 };
                 if !capabilities.operations.is_empty() && !capabilities.has_operation(name) {
                     return Err(format!("the server doesn't do {name}"));
@@ -673,7 +621,7 @@ mod tests {
         model.set_available(true);
         assert!(!model.can_edit(1));
         let (shape, _) = shape_from_tree(&tree());
-        model.accept_tree(tree(), 1, &shape, ModelSource::Service);
+        model.accept_tree(tree(), 1);
         assert!(model.can_edit(1));
         assert!(!model.can_edit(2));
         let change = Change::Delete { names: vec!["quit".to_owned()] };
