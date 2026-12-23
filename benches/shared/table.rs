@@ -75,6 +75,21 @@ const ROWS: [(&str, &str, Kind); 21] = [
         Wait,
     ),
     (
+        "First script of a game of 500, its colours",
+        "first/big · colours",
+        Wait,
+    ),
+    (
+        "First script of a game of 500, suggestions",
+        "first/big · suggestions",
+        Wait,
+    ),
+    (
+        "First script of a game of 500, Go to Definition",
+        "first/big · definition",
+        Wait,
+    ),
+    (
         "Go to File in 120,000, key to rows",
         "files/big · key to rows",
         Wait,

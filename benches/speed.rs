@@ -608,8 +608,11 @@ fn built(name: &str) -> Option<PathBuf> {
     let name = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     let beside = repository().join("../hidl/rust/target/release");
     let folders = own.ancestors().skip(1).take(6).map(Path::to_path_buf);
-    let mut folders = folders.chain([beside]);
-    folders.find_map(|folder| Some(folder.join(&name)).filter(|path| path.is_file()))
+    let found = folders.chain([beside]).map(|folder| folder.join(&name));
+    // The copy that an earlier run put beside this program is older than what was built since.
+    let written = |path: &PathBuf| fs::metadata(path).and_then(|data| data.modified()).ok();
+    let found: Vec<_> = found.filter(|path| path.is_file()).collect();
+    found.into_iter().rev().max_by_key(written)
 }
 
 /// From the dot behind `this` until the list of a real language server is on screen.
@@ -814,7 +817,10 @@ fn first_script(
                 report.add(&format!("{name} · {what}"), [ms(began)]);
                 report.add(&format!("{name} · {what}, longest frame"), [longest]);
             } else {
-                eprintln!("{name}: no {what} came");
+                eprintln!(
+                    "{name}: no {what} came, {}",
+                    window.app().status_info().message
+                );
             }
             card = window.quit();
         }

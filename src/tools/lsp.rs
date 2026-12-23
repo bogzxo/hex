@@ -598,8 +598,10 @@ impl LspManager {
     }
 
     pub fn triggers_completion(&self, path: &Path, ch: char) -> bool {
-        self.server_for(path)
-            .is_some_and(|(_, m)| m.server.triggers_completion(ch))
+        // One that is still starting has not said yet, and a dot is one for all of them.
+        self.server_for(path).is_some_and(|(_, m)| {
+            m.server.triggers_completion(ch) || ch == '.' && !m.server.is_ready()
+        })
     }
 
     pub fn triggers_formatting(&self, path: &Path, ch: char) -> bool {
