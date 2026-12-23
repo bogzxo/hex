@@ -146,6 +146,14 @@ A click beside a line number sets a breakpoint. The game stops when it comes to 
 
 A fault in a script doesn't end a published game. The rest of it goes on, and the fault is written down once with its file and line. On Windows that is in `%LOCALAPPDATA%\Horizon\logs`, in a file with the game's name. The one of the start before is kept beside it. Ask for that file when somebody tells you that something doesn't work.
 
+### In a browser
+
+Choose **Web Browser** as the platform in **Publish…** and the game becomes a folder of files for a web page. **Play in Browser** then opens it on your computer. A double click on `index.html` isn't enough, because a browser doesn't let such a page load the rest of its files.
+
+To show the game to others, put the whole folder on a web server. Two things have to be right there. The address has to begin with `https://`, and the server has to answer requests for a part of a file, which web servers usually do by themselves. Whoever plays needs a browser with WebGPU.
+
+A page has no threads. When a script uses `thread func`, `par for` or `par map`, publishing stops and names the file and the line. Use a plain function, `for` or `map` there.
+
 ## When something isn't as it should be
 
 | What you see | What it is |
