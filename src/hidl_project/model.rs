@@ -730,6 +730,9 @@ project {
     dependencies: {
         Other: "../other",
     },
+    options: { trace: false },
+    allow_loose: [Starter.Old],
+    rust_plugins: ["tools"],
 }
 "#;
         let mut manifest = parse_project_hor(original);
@@ -760,8 +763,15 @@ project {
         assert!(saved.contains("tags: [player, pickup, hazard],"));
         assert!(saved.contains("actions: [move_x, jump, fire],"));
         assert!(saved.contains("keep: true,"));
-        assert!(saved.contains("uses: [fs],"));
-        assert!(saved.contains("Other: \"../other\","));
+        for kept in [
+            "uses: [fs],",
+            "Other: \"../other\",",
+            "options: { trace: false },",
+            "allow_loose: [Starter.Old],",
+            "rust_plugins: [\"tools\"],",
+        ] {
+            assert!(saved.contains(kept), "{kept} is lost in {saved}");
+        }
         assert!(saved.contains("std_sys_fs_read: true,"));
 
         // Re-parsing preserves every field cleanly.
@@ -773,7 +783,7 @@ project {
         assert_eq!(reloaded.typing, TypingMode::Strict);
         assert_eq!(reloaded.profile, ExecutionProfile::DevJit);
         assert!(reloaded.capabilities.std_sys_fs_read);
-        assert_eq!(reloaded.extra_fields.lines().count(), 9);
+        assert_eq!(reloaded.extra_fields.lines().count(), 12);
     }
 
     #[test]
