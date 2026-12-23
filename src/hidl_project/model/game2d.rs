@@ -201,7 +201,7 @@ fn project_source(name: &str, namespace: &str, typing: TypingMode) -> String {
     out
 }
 
-fn put(root: &Path, relative: &str, bytes: impl AsRef<[u8]>) -> Result<(), String> {
+pub(super) fn put(root: &Path, relative: &str, bytes: impl AsRef<[u8]>) -> Result<(), String> {
     let path = root.join(relative);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)

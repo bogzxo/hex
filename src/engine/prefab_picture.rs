@@ -16,7 +16,7 @@ use horizon::render3d::nanite::CookOptions;
 use horizon::scene::World;
 use horizon_graphics::Image;
 
-use super::model_picture::{self, GREY};
+use super::model_picture::{self, shown};
 
 /// A picture without the models that take longer is better than none.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -42,11 +42,6 @@ impl Shape {
         self.triangles.extend(triangles.iter().map(|triangle| triangle.map(|at| first + at)));
         self.colors.extend((0..triangles.len()).map(color));
     }
-}
-
-/// From the light that a material sends back to what a screen shows.
-fn shown(color: [f32; 4]) -> [f32; 3] {
-    [color[0], color[1], color[2]].map(|part| part.clamp(0.0, 1.0).powf(1.0 / 2.2))
 }
 
 /// The renderer shows a name it doesn't know as putty.
@@ -85,7 +80,7 @@ pub(super) fn draw(root: &Path, file: &Path, made_from: &mut Vec<PathBuf>) -> Re
             shape.add(place, mesh.positions.iter().copied(), &mesh.indices, |_| color);
         }
         for mesh in entity.components::<NaniteMesh3D>().filter(|mesh| !mesh.asset.is_empty()) {
-            models.push((mesh.asset.clone(), place, own.unwrap_or(GREY)));
+            models.push((mesh.asset.clone(), place, own));
         }
     }
     if !models.is_empty() {
@@ -98,6 +93,7 @@ pub(super) fn draw(root: &Path, file: &Path, made_from: &mut Vec<PathBuf>) -> Re
                 match service.state(ticket) {
                     Some(CookState::Ready(cooked)) => {
                         let mesh = &cooked.collision;
+                        let color = color.unwrap_or_else(|| model_picture::color_of(&cooked.materials));
                         shape.add(place, mesh.positions.iter().map(|at| Vec3::from(*at)), &mesh.indices, |_| color);
                         break;
                     }

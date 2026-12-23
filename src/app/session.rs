@@ -600,12 +600,31 @@ impl super::HexApp {
     }
 
     /// Call immediately after a document is saved so its owned backup is dropped.
+    ///
+    /// When the disk was slow, more may have been typed since. The copy of that stays until the next one is written,
+    /// which happens at once, so that it is newer than the file.
     pub(super) fn session_on_document_saved(&mut self, path: Option<&Path>, name: &str) {
-        self.session_state
-            .controller
-            .backups_mut()
-            .drop_backup(path, name);
+        let more = path.is_some_and(|path| {
+            self.with_editor(|ed| ed.tabs().iter().any(|tab| tab.path() == Some(path) && !tab.is_diff() && tab.is_dirty()))
+        });
+        let backups = self.session_state.controller.backups_mut();
+        if more {
+            backups.copy_again(path, name);
+            self.session_keep_copies();
+        } else {
+            backups.drop_backup(path, name);
+        }
         self.session_state.controller.mark_dirty();
+    }
+
+    /// Hands the unsaved text of all tabs to the thread that keeps copies, for when the window is about to wait.
+    pub(super) fn session_keep_copies(&mut self) {
+        if !self.session_state.initialized || self.session_state.shutting_down {
+            return;
+        }
+        self.unmount_active_editor();
+        self.session_state.controller.backups_mut().sync_editor(&self.editor);
+        self.mount_active_editor();
     }
 
     /// Call after a document is closed and its changes were saved or explicitly discarded.

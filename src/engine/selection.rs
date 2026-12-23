@@ -55,7 +55,7 @@ impl Along {
             let place = Place3::of(parent.inverse() * by * *world);
             // Only what the handle changes, so that the others keep their numbers to the last digit.
             let place = match grip {
-                Grip::Move(_) | Grip::Plane(_) => Place3 { position: place.position, ..*was },
+                Grip::Move(_) | Grip::Plane(_) | Grip::Corner(_) => Place3 { position: place.position, ..*was },
                 Grip::Turn(_) => Place3 { scale: was.scale, ..place },
                 _ => Place3 { rotation: was.rotation, ..place },
             };

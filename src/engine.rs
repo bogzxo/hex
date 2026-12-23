@@ -6,7 +6,7 @@ mod camera3d;
 mod color_popover;
 mod document;
 mod blockout;
-mod character;
+pub(crate) mod character;
 mod gizmos;
 mod gizmos3d;
 mod grass3d;
@@ -14,18 +14,21 @@ mod model_picture;
 mod prefab_picture;
 mod models;
 mod inspector;
-mod listing;
+pub(crate) mod listing;
 pub(crate) mod morph;
 mod pipeline;
 mod play;
 pub(crate) use play::movement_override;
+pub(crate) use saves::SaveNews;
 mod prefabs;
 pub(crate) mod publish;
 pub(crate) mod runtime;
+mod saves;
 mod schema3d;
 mod scene_tree;
 mod selection;
 pub(crate) mod side_preview;
+mod snap3d;
 pub(crate) mod thumbs;
 mod tools;
 mod trails;
@@ -506,6 +509,8 @@ pub(crate) struct EngineWorkspaceView {
     play_keep: bool,
     /// The scene that runs, as the preview was last told of it.
     live: Option<Document>,
+    /// Documents that a busy disk is still writing.
+    saves: saves::Saves,
     /// When the files of the open documents were looked at last, and as what.
     files_seen: (Option<Instant>, HashMap<PathBuf, (Option<SystemTime>, u64)>),
     /// The scene the project says the game starts with.
@@ -571,6 +576,7 @@ impl EngineWorkspaceView {
             paused: false,
             frame_ms: 0.0,
             play_document: None,
+            saves: saves::Saves::default(),
             files_seen: Default::default(),
             first_scene: None,
             lister: Lister::default(),
@@ -858,6 +864,10 @@ impl EngineWorkspaceView {
         let open = self.document.iter().map(|document| &document.path).chain(self.open_documents.keys());
         let mut changed = Vec::new();
         for path in open {
+            // Until its save is through, the file has a text of Hex that the document doesn't count as its own yet.
+            if self.saves.is_writing(path) {
+                continue;
+            }
             let stamp = std::fs::metadata(path).map_or((None, 0), |file| (file.modified().ok(), file.len()));
             // A file that is gone stays open as it was. Saving says so.
             if stamp.0.is_some() && seen.get(path) != Some(&stamp) {
@@ -1165,33 +1175,6 @@ impl EngineWorkspaceView {
             .filter(|document| document.dirty())
             .filter_map(|document| Some(document.path.file_name()?.to_string_lossy().into_owned()))
             .collect()
-    }
-
-    /// Writes every document [`unsaved_documents`](Self::unsaved_documents) names.
-    pub(crate) fn save_unsaved_documents(&mut self) -> Result<(), String> {
-        let current = if self.running && !self.play_keep {
-            self.play_document.as_mut()
-        } else {
-            self.document.as_mut()
-        };
-        current
-            .into_iter()
-            .chain(self.open_documents.values_mut())
-            .try_for_each(Document::save)
-    }
-
-    pub(crate) fn save(&mut self) -> bool {
-        if self.running && !self.play_keep {
-            self.push_console(
-                "Keep Changes or stop the preview before saving.".into(),
-                true,
-            );
-            return false;
-        }
-        let result = self.document.as_mut().map_or(Ok(()), Document::save);
-        let saved = result.is_ok();
-        self.result(result);
-        saved
     }
 
     pub(crate) fn history(&mut self, redo: bool) {
@@ -1987,6 +1970,17 @@ impl EngineWorkspaceView {
         let Some(id) = self.selected() else { return };
         // A model doesn't turn white by it: its own material is what one goes on from.
         let own = (kind == "Material3D").then(|| self.material_of(id)).flatten();
+        self.write_component(id, kind, own);
+        // It comes after all the others, which is often below what there is room for.
+        if let Some(doc) = &self.document
+            && let Some(node) = doc.entities.get(id)
+            && let Some(added) = node.components.iter().position(|component| component.kind == kind)
+        {
+            self.inspector.show_component(doc, id, added, self.project.as_deref());
+        }
+    }
+
+    fn write_component(&mut self, id: usize, kind: &str, own: Option<(Vec<(String, String)>, bool)>) {
         let Some(doc) = &mut self.document else {
             return;
         };
@@ -2054,7 +2048,7 @@ impl EngineWorkspaceView {
                 // Shown disabled until a game runs.
                 "engine:pause" | "engine:step" | "engine:back" | "eject" if !self.running => {}
                 "save" => {
-                    self.save();
+                    self.save_aside();
                 }
                 "zoom" => self.viewport.reset(self.layout(bounds).view),
                 "grid" => self.viewport.grid = !self.viewport.grid,
@@ -2085,7 +2079,7 @@ impl EngineWorkspaceView {
                 "keep" => {
                     let before = self.play_keep;
                     self.play_keep = true;
-                    if !self.save() {
+                    if !self.save_aside() {
                         self.play_keep = before;
                     }
                 }
@@ -2492,7 +2486,7 @@ impl EngineWorkspaceView {
     fn prefab_command(&mut self, action: &str) {
         let Some(id) = self.selected() else { return };
         let result = (|| -> Result<(), String> {
-            let doc = self.document.as_mut().ok_or("No scene")?;
+            let doc = self.document.as_ref().ok_or("No scene")?;
             let base = doc.entities[id].base.as_ref().ok_or("No prefab instance")?;
             let root = self.project.as_deref().ok_or("No workspace")?;
             let path = prefabs::locate(root, base)?;
@@ -2500,19 +2494,17 @@ impl EngineWorkspaceView {
                 self.load(path);
                 return Ok(());
             }
-            let mut prefab = Document::load(&path)?;
-            if !prefab.format.prefab() || prefab.entities.is_empty() {
-                return Err("The prefab has no editable root".into());
-            }
-            match action {
-                "apply" => {
-                    doc.apply_to_prefab(id, &mut prefab)?;
-                    prefab.save()
+            self.change_prefab(&path, |doc, prefab| {
+                if !prefab.format.prefab() || prefab.entities.is_empty() {
+                    return Err("The prefab has no editable root".into());
                 }
-                "revert" => doc.revert_from_prefab(id, &prefab),
-                "unpack" => doc.unpack_from(id, &prefab),
-                _ => Ok(()),
-            }
+                match action {
+                    "apply" => doc.apply_to_prefab(id, prefab),
+                    "revert" => doc.revert_from_prefab(id, prefab),
+                    "unpack" => doc.unpack_from(id, prefab),
+                    _ => Ok(()),
+                }
+            })
         })();
         self.result(result);
     }
@@ -2595,34 +2587,34 @@ impl EngineWorkspaceView {
         property: &Property,
         apply: bool,
     ) -> Result<(), String> {
-        let doc = self.document.as_mut().ok_or("No scene")?;
+        let doc = self.document.as_ref().ok_or("No scene")?;
         let base = doc.entities[index]
             .base
             .as_ref()
             .ok_or("No prefab instance")?;
         let root = self.project.as_deref().ok_or("No workspace")?;
         let base = prefabs::locate(root, base)?;
-        let mut prefab = Document::load(&base)?;
-        let root_entity = prefab.entities.first().ok_or("No prefab root")?;
-        let component = property.component.and_then(|i| {
-            root_entity
-                .components
-                .iter()
-                .position(|c| c.kind == doc.entities[index].components[i].kind)
-        });
-        if property.component.is_some() && component.is_none() {
-            return Err("The prefab lacks this component".into());
-        }
-        let mut target = property.clone();
-        target.component = component;
-        if apply {
-            let value = inspector::value(doc, index, property);
-            prefab.write_field(0, component, &property.key, value)?;
-            prefab.save()
-        } else {
-            let value = inspector::value(&prefab, 0, &target);
-            doc.write_field(index, property.component, &property.key, value)
-        }
+        self.change_prefab(&base, |doc, prefab| {
+            let root_entity = prefab.entities.first().ok_or("No prefab root")?;
+            let component = property.component.and_then(|i| {
+                root_entity
+                    .components
+                    .iter()
+                    .position(|c| c.kind == doc.entities[index].components[i].kind)
+            });
+            if property.component.is_some() && component.is_none() {
+                return Err("The prefab lacks this component".into());
+            }
+            if apply {
+                let value = inspector::value(doc, index, property);
+                prefab.write_field(0, component, &property.key, value)
+            } else {
+                let mut target = property.clone();
+                target.component = component;
+                let value = inspector::value(prefab, 0, &target);
+                doc.write_field(index, property.component, &property.key, value)
+            }
+        })
     }
 
     fn save_as_prefab(&mut self, id: usize) -> Result<(), String> {
@@ -2640,18 +2632,25 @@ impl EngineWorkspaceView {
                 }
             })
             .collect();
-        let path = root.join(format!("{}.prefab.hor", name.trim()));
+        let path = Document::folder(root, true).join(format!("{}.prefab.hor", name.trim()));
         let source = doc.prefab_source(id);
         Document::parse(path.clone(), source.clone())?;
         let mut file = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
-            .map_err(|e| e.to_string())?;
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::AlreadyExists => {
+                    format!("There is a prefab {} already. Give the entity another name first", name.trim())
+                }
+                _ => error.to_string(),
+            })?;
         if let Err(error) = file.write_all(source.as_bytes()) {
             let _ = std::fs::remove_file(path);
             return Err(error.to_string());
         }
+        let shown = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+        self.push_console(format!("Saved as {shown}"), false);
         self.refresh_files();
         Ok(())
     }
@@ -3687,6 +3686,54 @@ mod script_saved_tests {
         shown.click(Vec2::new(empty.center().x, empty.bottom() - 4.0));
         assert!(shown.view().edit.is_none());
         assert!(shown.source().contains("at: (5, 6)"), "{}", shown.source());
+    }
+
+    #[test]
+    fn an_empty_view_offers_a_scene_of_both_kinds_or_a_whole_game() {
+        let mut shown = Shown::new("scene 2d\n");
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        (view.document, view.project) = (None, None);
+        shown.frame();
+        let button = shown.area(|hit| *hit == Hit::Toolbar("engine:new_game"));
+        shown.click(button.center());
+        let asked: Vec<_> = shown.ui.drain_actions().collect();
+        assert!(asked.iter().any(|(_, action)| *action == Action::Custom("engine:new_game".into())), "{asked:?}");
+        shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap().project = Some(std::env::temp_dir());
+        shown.frame();
+        let [flat, solid] = [false, true]
+            .map(|solid| shown.area(|hit| *hit == Hit::NewFile { prefab: false, solid }));
+        assert!(flat.intersection(solid).is_none(), "{flat:?} {solid:?}");
+    }
+
+    #[test]
+    fn a_new_component_is_scrolled_to() {
+        let parts = ["OmniLight3D light", "SpotLight3D spot", "Camera3D camera", "PrototypeBlock3D block"];
+        let parts: String = parts.iter().map(|part| format!("    {part} {{\n    }},\n")).collect();
+        let mut shown = Shown::new(&format!("scene 3d\nentity Thing {{\n    at: (0, 0, 0),\n{parts}}}\n"));
+        let is_there = |shown: &Shown| {
+            let hits = shown.view().hits.borrow();
+            hits.iter().any(|region| region.hit == Hit::RemoveComponent(4) && region.area.height > 20.0)
+        };
+        shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap().add_component("RigidBody3D");
+        shown.frame();
+        assert!(is_there(&shown), "{}", shown.view().inspector.scroll);
+        let view = shown.view();
+        assert!(view.inspector.scroll > 0.0 && view.inspector.scroll <= view.inspector.overflow.get());
+    }
+
+    #[test]
+    fn a_prefab_is_saved_where_the_project_keeps_them() {
+        let root = std::env::temp_dir().join(format!("hex-save-prefab-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("prefabs")).unwrap();
+        let mut view = EngineWorkspaceView::new();
+        view.root = Some(root.clone());
+        let source = "scene 3d\nentity Crate {\n    at: (1, 0, 0),\n}\n";
+        view.document = Some(Document::parse(root.join("Test.scene.hor"), source.into()).unwrap());
+        view.save_as_prefab(0).unwrap();
+        assert!(root.join("prefabs/Crate.prefab.hor").is_file());
+        let why = view.save_as_prefab(0).unwrap_err();
+        assert!(why.contains("a prefab Crate already"), "{why}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

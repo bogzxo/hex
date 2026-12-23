@@ -21,7 +21,7 @@ mod farewell;
 mod guidance;
 mod hex_link;
 mod hidl_build;
-mod hidl_project;
+pub(crate) mod hidl_project;
 mod intelligence;
 mod lightness;
 mod live_edit;
@@ -1939,6 +1939,10 @@ impl HexApp {
         }
         self.unmount_active_editor();
         self.session_shutdown();
+        // What was saved a moment ago isn't asked about.
+        self.editor.finish_saves();
+        self.saves_tick();
+        self.unmount_active_editor();
         if !self.confirm_close_all_for_exit() || !self.confirm_engine_documents_for_exit() {
             self.session_state.shutting_down = false;
             return false;
@@ -1976,13 +1980,15 @@ impl HexApp {
 
     /// Notify Tools (LSP didSave, `tasks.hor` refresh), the session (drop crash-recovery backup)
     /// and extensions that `p` was written to disk.
+    ///
+    /// The text is the one that was saved, which a tab can have left behind when the disk was slow.
     fn after_path_saved(&mut self, p: &Path) {
         let found = self
             .editor
             .tabs()
             .iter()
-            .find(|t| t.path() == Some(p))
-            .map(|t| (t.document().text(), t.name().to_owned()));
+            .find(|t| t.path() == Some(p) && !t.is_diff())
+            .map(|t| (t.saved_text().to_owned(), t.name().to_owned()));
         let (text, name) = match found {
             Some((text, name)) => (Some(text), name),
             None => (None, String::new()),
@@ -2001,6 +2007,37 @@ impl HexApp {
         self.tools_on_document_saved(p, text);
         self.session_on_document_saved(Some(p), &name);
         self.notify_extension_save(p);
+    }
+
+    /// What a save nobody asked for brings with it.
+    fn after_quiet_save(&mut self, path: &Path) {
+        let tab = self.editor.tabs().iter().find(|t| t.path() == Some(path) && !t.is_diff());
+        let (text, name) = tab.map(|tab| (tab.saved_text().to_owned(), tab.name().to_owned())).unzip();
+        self.tools.on_document_saved(path, text);
+        self.session_on_document_saved(Some(path), name.as_deref().unwrap_or_default());
+        self.tabs_dirty = true;
+    }
+
+    /// Every frame: what a save brings with it, once a disk that took its time has the file. Says when to look again.
+    fn saves_tick(&mut self) -> Option<std::time::Duration> {
+        for done in self.editor.take_written() {
+            match done.result {
+                Ok(()) if done.quiet => self.after_quiet_save(&done.path),
+                Ok(()) => {
+                    let untouched = |ed: &mut Editor| ed.tab_by_id(done.tab).is_some_and(|(_, tab)| !tab.is_dirty());
+                    if self.with_editor(untouched) {
+                        self.designer_mark_saved(&done.path);
+                    }
+                    self.after_path_saved(&done.path);
+                    self.set_status(format!("Saved {}", done.path.display()), false);
+                }
+                Err(err) if done.quiet => self.set_status(format!("Auto-save failed: {err}"), true),
+                Err(err) => self.set_status(format!("Save failed: {err}"), true),
+            }
+            self.tabs_dirty = true;
+        }
+        let scenes = self.engine_saves_tick();
+        (scenes || self.editor.is_writing()).then_some(std::time::Duration::from_millis(30))
     }
 
     /// Like [`Self::after_path_saved`] for the active tab, also covering Save As (path moved)
@@ -2059,9 +2096,10 @@ impl HexApp {
                 return;
             };
             let target = PathBuf::from(picked);
+            self.session_keep_copies();
             self.with_editor(|ed| ed.save_active_as(&target))
         } else {
-            self.with_editor(|ed| ed.save_active())
+            self.with_editor(|ed| ed.save_active_aside(true))
         };
 
         match outcome {
@@ -2070,6 +2108,7 @@ impl HexApp {
                 self.tabs_dirty = true;
                 self.set_status(format!("Saved {}", p.display()), false);
             }
+            Ok(SaveOutcome::Writing(p)) => self.set_status(saving_words(&p), false),
             Ok(SaveOutcome::Unchanged(p)) => {
                 self.set_status(format!("No changes in {}", p.display()), false);
             }
@@ -2112,9 +2151,19 @@ impl HexApp {
         self.mount_active_editor();
     }
 
+    /// Saves everything for something that needs the files themselves, as a build or a run does.
+    fn save_all_now(&mut self) {
+        self.save_all();
+        self.session_keep_copies();
+        self.editor.finish_saves();
+        self.saves_tick();
+        self.mount_active_editor();
+    }
+
     fn save_all(&mut self) {
-        let results = self.with_editor(|ed| ed.save_all());
+        let results = self.with_editor(|ed| ed.save_all_aside());
         let mut saved = 0usize;
+        let mut writing = 0usize;
         let mut failed = 0usize;
         for (_, res) in results {
             match res {
@@ -2122,6 +2171,7 @@ impl HexApp {
                     self.after_path_saved(&p);
                     saved += 1;
                 }
+                Ok(SaveOutcome::Writing(_)) => writing += 1,
                 Ok(_) => {}
                 Err(_) => failed += 1,
             }
@@ -2131,6 +2181,8 @@ impl HexApp {
         self.tabs_dirty = true;
         if failed > 0 {
             self.set_status(format!("Saved {saved} file(s), {failed} failed"), true);
+        } else if writing > 0 {
+            self.set_status(format!("Saving {writing} file(s), the disk is busy"), false);
         } else if saved == 0 {
             self.set_status("Nothing to save", false);
         } else {
@@ -2353,6 +2405,7 @@ impl HexApp {
                     }
                 });
                 self.mount_active_editor();
+                self.focus_center();
             }
             AppAction::ReplaceInFile => {
                 self.with_editor(|ed| {
@@ -2361,6 +2414,7 @@ impl HexApp {
                     }
                 });
                 self.mount_active_editor();
+                self.focus_center();
             }
             AppAction::GoToLine(line) => {
                 self.with_editor(|ed| ed.go_to_line(line));
@@ -3678,6 +3732,9 @@ impl HexApp {
         if let Some(wait) = self.session_tick() {
             c.commands.request_redraw_after(wait);
         }
+        if let Some(wait) = self.saves_tick() {
+            c.commands.request_redraw_after(wait);
+        }
         self.mount_active_editor();
         // Split-view / diff shortcuts (Ctrl+\, Alt+Left/Right, Ctrl+Shift+T) last, on settled state.
         self.documents_tick(c.input);
@@ -3925,4 +3982,9 @@ fn host_commands() -> Vec<CommandDescriptor> {
             .map(|&(id, title, category)| make(id, title, category)),
     )
     .collect()
+}
+
+/// Said when a save goes on behind the window.
+fn saving_words(path: &Path) -> String {
+    format!("Saving {}, the disk is busy", path.display())
 }

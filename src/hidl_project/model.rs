@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 mod game2d;
+mod game3d;
 #[cfg(test)]
 mod play_tests;
 pub mod samples;
@@ -14,6 +15,7 @@ pub enum ProjectTemplate {
     #[default]
     DesktopApp,
     Scene2d,
+    Scene3d,
     CliScript,
     Library,
     SampleSuperSolstice,
@@ -22,10 +24,11 @@ pub enum ProjectTemplate {
 }
 
 impl ProjectTemplate {
-    /// Core 4 starter templates shown in the top 2×2 grid.
-    pub const ALL: [Self; 4] = [
+    /// The starter templates, three in the first row of cards and two below.
+    pub const ALL: [Self; 5] = [
         Self::DesktopApp,
         Self::Scene2d,
+        Self::Scene3d,
         Self::CliScript,
         Self::Library,
     ];
@@ -51,7 +54,8 @@ impl ProjectTemplate {
     pub const fn title(self) -> &'static str {
         match self {
             Self::DesktopApp => "Horizon.UI Desktop App",
-            Self::Scene2d => "2D Game (Horizon + HIDL v1)",
+            Self::Scene2d => "2D Game",
+            Self::Scene3d => "3D Game",
             Self::CliScript => "CLI / Automation Script",
             Self::Library => "HIDL Library / Package",
             Self::SampleSuperSolstice => "Super Solstice",
@@ -64,7 +68,8 @@ impl ProjectTemplate {
     pub const fn badge(self) -> &'static str {
         match self {
             Self::DesktopApp => "GUI · .exe",
-            Self::Scene2d => "2D · Turnkey",
+            Self::Scene2d => "Ready to play",
+            Self::Scene3d => "Ready to play",
             Self::CliScript => "std/sys",
             Self::Library => "Package",
             Self::SampleSuperSolstice => "Platformer",
@@ -78,6 +83,7 @@ impl ProjectTemplate {
         match self {
             Self::DesktopApp => "\u{25A3}",
             Self::Scene2d => "\u{25B6}",
+            Self::Scene3d => "\u{25C6}",
             Self::CliScript => ">_",
             Self::Library => "{}",
             Self::SampleSuperSolstice => "\u{2605}",
@@ -94,6 +100,9 @@ impl ProjectTemplate {
             }
             Self::Scene2d => {
                 "Player prefab, scene, coins and a HIDL script.\nPress Play or open it in the Engine."
+            }
+            Self::Scene3d => {
+                "A yard of blocks, a player who walks and jumps,\ncoins and a gate. Press Play and build on."
             }
             Self::CliScript => {
                 "Entry point func main(args: list<text>): int.\nUses capability-gated std/sys modules."
@@ -114,6 +123,7 @@ impl ProjectTemplate {
         match self {
             Self::DesktopApp => "src/app.hor",
             Self::Scene2d => "scripts/PlayerController.hor",
+            Self::Scene3d => "scenes/Main.scene.hor",
             Self::CliScript => "src/main.hor",
             Self::Library => "src/lib.hor",
             Self::SampleSuperSolstice => "scenes/World1_1.scene.hor",
@@ -594,11 +604,18 @@ pub fn scaffold_project(
     if clean_name.is_empty() {
         return Err("Project name cannot be empty.".to_owned());
     }
+    if let Some(c) = clean_name.chars().find(|c| c.is_control() || r#"/\:*?"<>|"#.contains(*c)) {
+        return Err(format!("A project name can't have {c} in it."));
+    }
+    let root = parent_dir.join(clean_name);
+    // What is there is somebody's work.
+    if fs::read_dir(&root).is_ok_and(|mut inside| inside.next().is_some()) || root.is_file() {
+        return Err(format!("There is already a {clean_name} in that folder. Choose another name."));
+    }
     if let Some(slug) = template.sample_slug() {
         return samples::clone_sample(slug, parent_dir, clean_name, namespace);
     }
-    let root = parent_dir.join(clean_name);
-    if template == ProjectTemplate::Scene2d {
+    if matches!(template, ProjectTemplate::Scene2d | ProjectTemplate::Scene3d) {
         let namespace = namespace.trim();
         let namespace = if namespace.is_empty() {
             "App"
@@ -607,7 +624,10 @@ pub fn scaffold_project(
         };
         fs::create_dir_all(&root)
             .map_err(|e| format!("Failed to create {}: {e}", root.display()))?;
-        return game2d::scaffold(&root, clean_name, namespace, typing);
+        return match template {
+            ProjectTemplate::Scene3d => game3d::scaffold(&root, clean_name, namespace, typing),
+            _ => game2d::scaffold(&root, clean_name, namespace, typing),
+        };
     }
     fs::create_dir_all(root.join("src"))
         .map_err(|e| format!("Failed to create {}: {e}", root.display()))?;
@@ -672,8 +692,9 @@ func main(args: list<text>): int {{\n\
             )
             .ok();
         }
-        // Scaffolded above by `game2d` / `samples`.
+        // Scaffolded above by `game2d`, `game3d` and `samples`.
         ProjectTemplate::Scene2d
+        | ProjectTemplate::Scene3d
         | ProjectTemplate::SampleSuperSolstice
         | ProjectTemplate::SampleRadHorizonRacer
         | ProjectTemplate::SampleSolsticeDungeon => {}

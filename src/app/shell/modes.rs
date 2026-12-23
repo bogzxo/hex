@@ -746,7 +746,7 @@ impl HexApp {
 
     /// What a pill does: each workspace leaves the others cleanly (Engine, Agentic and Dusk are
     /// one at a time), then the pill's own workspace is entered.
-    fn shell_switch_mode(&mut self, mode: WorkspaceMode) {
+    pub(in crate::app) fn shell_switch_mode(&mut self, mode: WorkspaceMode) {
         if mode == WorkspaceMode::Engine && !self.module_enabled(crate::modules::ModuleId::Engine) {
             self.set_status("Engine module is disabled.", true);
             return;

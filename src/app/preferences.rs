@@ -1321,14 +1321,7 @@ impl super::HexApp {
         let outcome = self.with_editor(|ed| ed.save_active_quietly());
         match outcome {
             Ok(SaveOutcome::Saved(path)) => {
-                let (text, name) = self
-                    .editor
-                    .active_tab()
-                    .map(|tab| (tab.document().text(), tab.name().to_owned()))
-                    .unzip();
-                self.tools.on_document_saved(&path, text);
-                self.session_on_document_saved(Some(&path), name.as_deref().unwrap_or_default());
-                self.tabs_dirty = true;
+                self.after_quiet_save(&path);
             }
             Ok(SaveOutcome::ExternalConflict(path)) => {
                 self.set_status(

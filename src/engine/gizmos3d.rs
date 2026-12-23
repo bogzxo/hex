@@ -8,6 +8,7 @@ use horizon_ui::Theme;
 use super::camera3d::Eye;
 use super::document::Place3;
 use super::gizmos::Tool;
+use super::snap3d::Neighbours;
 
 /// How long an arrow is and how wide a ring, in logical pixels, however far away they are.
 const ARROW: f32 = 84.0;
@@ -35,6 +36,8 @@ pub(super) enum Grip {
     Face(usize, f32),
     /// An edge of the opening in a wall, or all of it.
     Hole(Edge),
+    /// All of it by one of its corners, which was here.
+    Corner(Vec3),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -275,6 +278,8 @@ pub(super) fn paint(canvas: &mut Canvas, theme: &Theme, tool: Tool, eye: &Eye, v
                 canvas.circle(middle, if on { 5.0 } else { 3.5 }, ink(axis));
             }
             Grip::Hole(_) => canvas.fill_polygon(&points, if on { theme.text } else { theme.accent }),
+            // The view draws the corner itself, it is no part of a tool.
+            Grip::Corner(_) => {}
         }
     }
 }
@@ -338,6 +343,8 @@ pub(super) struct Pulled {
     pub opening: Option<Vec4>,
     /// What it says beside the pointer.
     pub says: String,
+    /// The neighbours that it has met, by their numbers.
+    pub met: Vec<usize>,
 }
 
 /// How far along a line the place is that is nearest to a ray. `None` when they run side by side.
@@ -361,15 +368,36 @@ pub(super) fn snapped(value: f32, step: Option<f32>) -> f32 {
 }
 
 impl Pull {
-    /// What the drag asks for with the pointer at `ray`. `both` moves the opposite face too.
-    pub fn to(&self, ray: (Vec3, Vec3), grid: Option<f32>, both: bool) -> Option<Pulled> {
+    /// What the drag asks for when all of it has gone by so much.
+    pub fn carried(&self, by: Vec3) -> Pulled {
+        let position = self.parent.inverse().transform_point3(self.stand.at + by);
+        let says = format!("{:+.2}, {:+.2}, {:+.2} m", by.x, by.y, by.z);
+        Pulled { place: Place3 { position, ..self.place }, size: self.size, opening: None, says, met: vec![] }
+    }
+
+    /// What the drag asks for with the pointer at `ray`. `both` moves the opposite face too. Neighbours pull it to
+    /// their sides from as many metres as stand beside them, unless the grid has a line that is nearer.
+    pub fn to(&self, ray: (Vec3, Vec3), grid: Option<f32>, near: Option<(&Neighbours, f32)>, both: bool) -> Option<Pulled> {
         let Stand { at, own, axes, .. } = self.stand;
-        let mut pulled = Pulled { place: self.place, size: self.size, opening: None, says: String::new() };
+        let mut pulled = Pulled { place: self.place, size: self.size, opening: None, says: String::new(), met: vec![] };
         let moved = |way: Vec3| Some(along(ray, at, way)? - along(self.ray, at, way)?);
         // Along the world's axes a thing lands on the grid itself, along others it moves by whole steps of it.
         let straight = axes.abs_diff_eq(Quat::IDENTITY, 1e-5);
-        let settle = |by: Vec3, axis: usize| {
-            if straight { snapped(at[axis] + by[axis], grid) - at[axis] } else { snapped(by[axis], grid) }
+        let nearer = |to: f32, stepped: f32, from: f32| grid.is_none() || (to - from).abs() <= (stepped - from).abs();
+        let mut met = vec![];
+        let mut settle = |by: Vec3, axis: usize| {
+            if !straight {
+                return snapped(by[axis], grid);
+            }
+            let stepped = snapped(at[axis] + by[axis], grid) - at[axis];
+            let side = near.and_then(|(near, within)| near.meet(axis, by, within));
+            match side.filter(|(to, _)| nearer(*to, stepped, by[axis])) {
+                Some((to, other)) => {
+                    met.push(other);
+                    to
+                }
+                None => stepped,
+            }
         };
         let inverse = || self.parent.inverse();
         match self.grip {
@@ -422,7 +450,20 @@ impl Pull {
                 let way = out / metre;
                 let by = (along(ray, face, way)? - along(self.ray, face, way)?) / metre;
                 let ends = if both { 2.0 } else { 1.0 };
-                let size = snapped(self.size[axis] + by * ends, grid).max(THINNEST);
+                let mut size = snapped(self.size[axis] + by * ends, grid);
+                // Along an axis of the world it may also reach the side of a neighbour.
+                if let Some(across) = (0..3).find(|across| way[*across].abs() > 0.9999)
+                    && let Some((near, within)) = near
+                    && let Some((side, other)) = near.side(across, face[across] + by * metre * way[across], within)
+                {
+                    let to = (side - face[across]) / (metre * way[across]);
+                    let stepped = (size - self.size[axis]) / ends;
+                    if nearer(to, stepped, by) {
+                        size = self.size[axis] + to * ends;
+                        met.push(other);
+                    }
+                }
+                let size = size.max(THINNEST);
                 let grown = (size - self.size[axis]) * 0.5;
                 pulled.size[axis] = size;
                 // The middle goes along with the face, and the origin keeps its part of the size from it.
@@ -446,7 +487,10 @@ impl Pull {
                     Edge::Middle => format!("{:+.2}, {:.2} m", opening.x, opening.y),
                 };
             }
+            // It goes where the corner goes, see `carried`.
+            Grip::Corner(_) => return None,
         }
+        pulled.met = met;
         (pulled.place.position.is_finite() && pulled.place.rotation.is_finite()).then_some(pulled)
     }
 }
@@ -471,7 +515,7 @@ mod tests {
     }
 
     fn drag(eye: &Eye, pull: &Pull, to: Vec3, grid: Option<f32>, both: bool) -> Pulled {
-        pull.to(eye.ray(eye.on_screen(to, SIZE).unwrap(), SIZE), grid, both).unwrap()
+        pull.to(eye.ray(eye.on_screen(to, SIZE).unwrap(), SIZE), grid, None, both).unwrap()
     }
 
     #[test]
@@ -536,6 +580,25 @@ mod tests {
             let free = drag(&eye, &pull, to, None, false).place.position;
             assert!((free[axis] - place.position[axis] - 1.21).abs() < 0.01, "{free}");
         }
+    }
+
+    #[test]
+    fn a_neighbour_pulls_harder_than_a_line_of_the_grid_that_is_further() {
+        let own = (Vec3::splat(-0.5), Vec3::splat(0.5));
+        let near = Neighbours { own, others: vec![(Vec3::new(2.13, -0.5, -0.5), Vec3::new(3.0, 0.5, 0.5))] };
+        let go = |grip, from: Vec3, to: Vec3, grid| {
+            let (eye, pull) = pull(grip, Place3::default(), Vec3::ONE, from);
+            pull.to(eye.ray(eye.on_screen(to, SIZE).unwrap(), SIZE), grid, Some((&near, 0.1)), false).unwrap()
+        };
+        let moved = go(Grip::Move(0), Vec3::ZERO, Vec3::X * 1.6, Some(0.25));
+        assert!((moved.place.position.x - 1.63).abs() < 1e-3, "{moved:?}");
+        assert_eq!(moved.met, [0]);
+        let moved = go(Grip::Move(0), Vec3::ZERO, Vec3::X * 0.98, Some(0.25));
+        assert!((moved.place.position.x - 1.0).abs() < 1e-4 && moved.met.is_empty(), "{moved:?}");
+        // A face that is pulled reaches it too.
+        let wider = go(Grip::Face(0, 1.0), Vec3::X * 0.5, Vec3::X * 2.1, None);
+        assert!((wider.size.x - 2.63).abs() < 1e-3 && wider.met == [0], "{wider:?}");
+        assert!((wider.place.position.x - 0.815).abs() < 1e-3, "{wider:?}");
     }
 
     #[test]

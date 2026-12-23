@@ -9,17 +9,27 @@
 //! - per frame in `update`: `self.hidl_project_tick();`
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use horizon::ui::file_browser::FileDialogRequest;
+use horizon::ui::platform::PlatformDialogs;
 use horizon_ui::{FloatingWindow, WindowSize};
 
 use super::HexApp;
+use super::shell::WorkspaceMode;
 use super::windows::{Mounted, mount_window};
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::hidl_project::{
-    ConfigEvent, HidlProjectConfigWindow, HidlProjectManifest, NewHidlProjectWindow, WizardEvent,
+    ConfigEvent, HidlProjectConfigWindow, HidlProjectManifest, NewHidlProjectWindow, ProjectTemplate, WizardEvent,
     parse_project_hor, scaffold_project, serialize_project_hor,
 };
+
+pub(crate) const GUIDE_3D: &str = include_str!("../../docs/guide/first-3d-game.md");
+/// The guides of the Help menu: the command, the name of the page and its text.
+const GUIDES: [(&str, &str, &str); 2] = [
+    ("help.guide", "Finding Your Way Around Hex", include_str!("../../docs/guide/hex.md")),
+    ("help.first_3d_game", "Your First 3D Game", GUIDE_3D),
+];
 
 /// Per-instance host state for HIDL project wizard & visual `project.hor` editor.
 #[derive(Default)]
@@ -47,6 +57,20 @@ impl HexApp {
                 shortcut: "",
                 action: AppAction::RunCommand("hidl.project_settings".to_owned()),
             },
+            CommandDescriptor {
+                id: "help.guide",
+                label: "Help: Finding Your Way Around Hex",
+                category: "Help",
+                shortcut: "",
+                action: AppAction::RunCommand("help.guide".to_owned()),
+            },
+            CommandDescriptor {
+                id: "help.first_3d_game",
+                label: "Help: Your First 3D Game",
+                category: "Help",
+                shortcut: "",
+                action: AppAction::RunCommand("help.first_3d_game".to_owned()),
+            },
         ]
     }
 
@@ -54,22 +78,47 @@ impl HexApp {
         match id {
             "hidl.new_project" => self.hidl_project_open_wizard(),
             "hidl.project_settings" => self.hidl_project_open_config(),
-            _ => return false,
+            _ => match GUIDES.iter().find(|(command, ..)| *command == id) {
+                Some((_, title, text)) => self.hidl_project_open_guide(title, text),
+                None => return false,
+            },
         }
         true
+    }
+
+    /// A guide is a file beside the settings, written again when Hex has a newer one, and opens as a page.
+    fn hidl_project_open_guide(&mut self, title: &str, guide: &str) {
+        let settings = self.session_state.controller.paths().map(|paths| paths.settings_file.clone());
+        let folder = settings.as_deref().and_then(Path::parent).map_or_else(std::env::temp_dir, Path::to_path_buf);
+        let file = folder.join("guides").join(format!("{title}.md"));
+        let written = if fs::read_to_string(&file).is_ok_and(|text| text == guide) {
+            Ok(())
+        } else {
+            fs::create_dir_all(folder.join("guides")).and_then(|()| fs::write(&file, guide))
+        };
+        match written {
+            Ok(()) => {
+                // The other workspaces would cover the page.
+                self.shell_switch_mode(WorkspaceMode::Dawn);
+                self.open_file_at(file, None, None);
+            }
+            Err(err) => self.set_status(format!("The guide can't be opened: {err}"), true),
+        }
     }
 
     pub(in crate::app) fn hidl_project_open_wizard(&mut self) {
         let default_parent = self
             .primary_root()
-            .and_then(|p| p.parent().map(|d| d.to_string_lossy().into_owned()))
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .or_else(crate::app::dawn_extras::onboarding::starter_folder)
+            .map(|folder| folder.to_string_lossy().into_owned())
             .unwrap_or_default();
         let window = match self.hidl_project_state.wizard {
             Some(window) => window,
             None => {
                 let frame = FloatingWindow::new("New HIDL Project")
                     .with_icon("new_folder")
-                    .with_size(WindowSize::Medium)
+                    .with_size(WindowSize::Large)
                     .with_fixed_height(crate::hidl_project::wizard_ui::WIZARD_HEIGHT)
                     .with_body_padding(0.0);
                 let wizard = NewHidlProjectWindow::new(default_parent);
@@ -79,6 +128,15 @@ impl HexApp {
             }
         };
         self.window_show(window);
+    }
+
+    /// The wizard on the card of a 3D game, for who asks from the Engine workspace.
+    pub(in crate::app) fn hidl_project_open_game_wizard(&mut self) {
+        self.hidl_project_open_wizard();
+        let wizard = self.hidl_project_state.wizard.and_then(|w| self.ui.get_mut::<NewHidlProjectWindow>(w.body));
+        if let Some(wizard) = wizard {
+            wizard.template = ProjectTemplate::Scene3d;
+        }
     }
 
     pub(in crate::app) fn hidl_project_open_config(&mut self) {
@@ -148,7 +206,15 @@ impl HexApp {
                 match ev {
                     WizardEvent::Close => self.hidl_project_close_wizard(),
                     WizardEvent::BrowseParent => {
-                        self.set_status("Enter or paste a parent directory path.", false);
+                        let before = self.primary_root().and_then(|root| root.parent().map(PathBuf::from));
+                        let start = before.unwrap_or_default().to_string_lossy().into_owned();
+                        let request = FileDialogRequest::folder("Parent Folder", start);
+                        if let Some(folder) = PlatformDialogs::open_folder(&request)
+                            && let Some(wizard) = self.ui.get_mut::<NewHidlProjectWindow>(id)
+                        {
+                            wizard.set_parent_dir(folder);
+                            self.ui.request_redraw();
+                        }
                     }
                     WizardEvent::Create {
                         template,
@@ -212,5 +278,108 @@ impl HexApp {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::args::LaunchOptions;
+    use crate::app::shortcut_tests::app;
+    use crate::app::typing_tests::Window;
+    use crate::hidl_project::ProjectTemplate;
+    use horizon::Typed;
+    use horizon_input::{InputEvent, Key, Modifiers};
+
+    #[test]
+    fn the_guides_open_as_they_are_in_this_hex() {
+        let folder = std::env::temp_dir().join(format!("hex-guide-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let mut hex = HexApp::new(LaunchOptions::default());
+        hex.test_data_dir = Some(folder.clone());
+        let mut window = Window(horizon::GameEngine::new(Default::default()));
+        window.0.set_scene(hex);
+        window.frame();
+        let twice = [None, Some("the guide of an older Hex")];
+        for (old, (command, title, text)) in twice.into_iter().flat_map(|old| GUIDES.map(|guide| (old, guide))) {
+            let file = folder.join(format!("guides/{title}.md"));
+            if let Some(old) = old {
+                fs::write(&file, old).expect("written");
+            }
+            app(&mut window).engine_enter();
+            app(&mut window).dispatch(AppAction::RunCommand(command.to_owned()));
+            window.frame();
+            assert!(!app(&mut window).engine_active(), "the Engine workspace covers the page");
+            assert_eq!(fs::read_to_string(&file).expect("the guide"), text);
+            assert_eq!(app(&mut window).editor.active_path().and_then(Path::file_name), file.file_name());
+        }
+        app(&mut window).session_shutdown();
+        drop(window);
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    fn wizard(window: &mut Window) -> &mut NewHidlProjectWindow {
+        let hex = app(window);
+        let id = hex.hidl_project_state.wizard.expect("the wizard").body;
+        hex.ui.get_mut::<NewHidlProjectWindow>(id).expect("its body")
+    }
+
+    fn press(window: &mut Window, key: Key, control: bool) {
+        window.0.push_input(InputEvent::Modifiers(Modifiers {
+            control: control && !cfg!(target_os = "macos"),
+            super_key: control && cfg!(target_os = "macos"),
+            ..Modifiers::default()
+        }));
+        for down in [true, false] {
+            window.0.push_typed(Typed::Key { key, down, repeat: false, text: None });
+            window.frame();
+        }
+        window.0.push_input(InputEvent::Modifiers(Modifiers::default()));
+        window.frame();
+    }
+
+    /// The way a new person goes: a name, the 3D card, Create. The second one of the same name is refused.
+    #[test]
+    fn a_name_a_card_and_enter_make_a_3d_game() {
+        let folder = std::env::temp_dir().join(format!("hex-wizard-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).expect("a folder");
+        let mut hex = HexApp::new(LaunchOptions::default());
+        hex.test_data_dir = Some(folder.join("data"));
+        let mut window = Window(horizon::GameEngine::new(Default::default()));
+        window.0.set_scene(hex);
+        window.frame();
+        for turn in 0..2 {
+            assert!(app(&mut window).hidl_project_run_command("hidl.new_project"));
+            for _ in 0..40 {
+                window.frame();
+            }
+            wizard(&mut window).set_parent_dir(folder.to_string_lossy());
+            if turn == 0 {
+                // The suggested name is selected, so it goes with the first letter.
+                window.types("Yarn");
+                press(&mut window, Key::A, true);
+                window.types("Yard");
+            }
+            let card = wizard(&mut window).card(ProjectTemplate::Scene3d).expect("a card");
+            window.click(card.x, card.y);
+            assert_eq!(wizard(&mut window).template, ProjectTemplate::Scene3d);
+            press(&mut window, Key::Enter, false);
+            assert_eq!(wizard(&mut window).name(), "Yard");
+            assert_eq!(wizard(&mut window).namespace(), "Yard");
+            let scene = folder.join("Yard/scenes/Main.scene.hor");
+            if turn == 0 {
+                assert_eq!(wizard(&mut window).error, None);
+                assert!(scene.is_file());
+                fs::write(&scene, "mine").expect("written");
+            } else {
+                let error = wizard(&mut window).error.clone().expect("it says no");
+                assert!(error.contains("There is already a Yard"), "{error}");
+                assert_eq!(fs::read_to_string(&scene).expect("the scene"), "mine");
+            }
+        }
+        app(&mut window).session_shutdown();
+        drop(window);
+        let _ = fs::remove_dir_all(&folder);
     }
 }

@@ -290,6 +290,18 @@ enum Item {
     },
 }
 
+impl Item {
+    /// From its top to that of the next one.
+    fn height(&self) -> f32 {
+        match self {
+            Self::Preview { .. } => 46.0,
+            Self::Buttons { .. } | Self::Field { .. } => 30.0,
+            Self::Section { .. } => 29.0,
+            Self::Note { .. } => 24.0,
+        }
+    }
+}
+
 /// The lines and what they were made from.
 struct Built {
     revision: u64,
@@ -310,6 +322,8 @@ pub(super) struct Inspector {
     pub scroll: f32,
     /// How far the properties went past the bottom when they were last painted.
     pub overflow: Cell<f32>,
+    /// How much of the properties there was room for.
+    room: Cell<f32>,
     pub ranges: HashMap<(String, String), (f32, f32)>,
     built: RefCell<Option<Built>>,
 }
@@ -342,6 +356,20 @@ impl Inspector {
     }
 
     /// The lines for entity `id`, made again only if something they show changed.
+    /// Scrolls to a component, as far as it takes to see it whole.
+    pub fn show_component(&mut self, doc: &Document, id: usize, component: usize, root: Option<&Path>) {
+        let items = self.items(doc, id, root);
+        let is_its = |item: &Item| matches!(item, Item::Section { fold, .. } if *fold == component);
+        let Some(first) = items.iter().position(is_its) else { return };
+        let rest = &items[first + 1..];
+        let count = rest.iter().position(|item| matches!(item, Item::Section { .. })).unwrap_or(rest.len());
+        let height = |items: &[Item]| items.iter().map(Item::height).sum::<f32>();
+        let top = height(&items[..first]);
+        let bottom = top + height(&items[first..=first + count]);
+        // One that is taller than the pane starts at its top.
+        self.scroll = self.scroll.max(bottom - self.room.get()).min(top).max(0.0);
+    }
+
     fn items(&self, doc: &Document, id: usize, root: Option<&Path>) -> Rc<[Item]> {
         let mut built = self.built.borrow_mut();
         if let Some(built) = built.as_mut()
@@ -829,14 +857,16 @@ impl Inspector {
             bounds.width,
             (bounds.height - 74.0).max(0.0),
         );
-        let mut y = clip.y - self.scroll;
+        self.room.set(clip.height);
+        let mut end = clip.y - self.scroll;
         let font = ctx.font;
         ctx.canvas.clipped(clip, |canvas| {
             for item in items.iter() {
+                let y = end;
+                end += item.height();
                 match item {
                     Item::Preview { path, name } => {
                         let picture = Rect::new(clip.x + 9.0, y, 40.0, 40.0);
-                        y += 46.0;
                         if !picture.intersects(clip) {
                             continue;
                         }
@@ -871,7 +901,6 @@ impl Inspector {
                                 hits.push(Region::new(rect, hit, Rc::clone(base)));
                             }
                         }
-                        y += 30.0;
                     }
                     Item::Section {
                         fold,
@@ -879,7 +908,6 @@ impl Inspector {
                         remove,
                     } => {
                         let card = Rect::new(clip.x + 8.0, y, clip.width - 16.0, 26.0);
-                        y += 29.0;
                         canvas.rounded_rect(card, 4.0, t.raised());
                         canvas.clipped(card, |canvas| {
                             label(canvas, font, title, card.x + 6.0, card.y + 5.0, t.text)
@@ -912,7 +940,6 @@ impl Inspector {
                     }
                     Item::Note { text, more } => {
                         let row = Rect::new(clip.x + 8.0, y, clip.width - 16.0, 22.0);
-                        y += 24.0;
                         label(canvas, font, text, row.x + 6.0, row.y + 3.0, t.readable_muted());
                         if let Some(rect) = row.intersection(clip) {
                             hits.push(Region::new(rect, Hit::Note, *more));
@@ -927,7 +954,6 @@ impl Inspector {
                         picture,
                     } => {
                         let row = Rect::new(clip.x + 9.0, y, clip.width - 18.0, 27.0);
-                        y += 30.0;
                         if !row.intersects(clip) {
                             continue;
                         }
@@ -974,7 +1000,7 @@ impl Inspector {
             }
         });
         self.overflow
-            .set((y + self.scroll - clip.bottom()).max(0.0));
+            .set((end + self.scroll - clip.bottom()).max(0.0));
         let add = Rect::new(
             bounds.x + 9.0,
             bounds.bottom() - 33.0,

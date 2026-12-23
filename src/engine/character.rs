@@ -67,6 +67,18 @@ fn completed(project: &str) -> Option<String> {
     Some(text)
 }
 
+/// The prefab and the script of a character, for a project whose blocks stand on the layer `solid`.
+pub(crate) fn texts(namespace: &str, prefab: &str, script: &str, entity: &str, solid: &str) -> (String, String) {
+    let fill = |text: &str| {
+        text.replace("{{namespace}}", namespace)
+            .replace("{{prefab}}", prefab)
+            .replace("{{solid}}", solid)
+            .replace("{{script}}", script)
+            .replace("{{entity}}", entity)
+    };
+    (fill(PREFAB), fill(SCRIPT))
+}
+
 /// Copies the character into the project in `root`.
 pub(super) fn duplicate(root: &Path) -> Result<Character, String> {
     let manifest = root.join("project.hor");
@@ -86,13 +98,7 @@ pub(super) fn duplicate(root: &Path) -> Result<Character, String> {
                 && !root.join(format!("scripts/{script}.hor")).exists()
         })
         .ok_or("There are too many players")?;
-    let fill = |text: &str| {
-        text.replace("{{namespace}}", namespace(&project))
-            .replace("{{prefab}}", &prefab_name)
-            .replace("{{solid}}", &solid)
-            .replace("{{script}}", &script_name)
-            .replace("{{entity}}", &entity)
-    };
+    let (prefab, script) = texts(namespace(&project), &prefab_name, &script_name, &entity, &solid);
     let made = Character {
         prefab: root.join(format!("prefabs/{prefab_name}.prefab.hor")),
         script: root.join(format!("scripts/{script_name}.hor")),
@@ -101,8 +107,8 @@ pub(super) fn duplicate(root: &Path) -> Result<Character, String> {
         path.parent().map_or(Ok(()), fs::create_dir_all).map_err(|e| e.to_string())?;
         fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
     };
-    write(&made.prefab, &fill(PREFAB))?;
-    write(&made.script, &fill(SCRIPT))?;
+    write(&made.prefab, &prefab)?;
+    write(&made.script, &script)?;
     if project_after != project {
         write(&manifest, &project_after)?;
     }

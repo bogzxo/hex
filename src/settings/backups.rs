@@ -592,6 +592,11 @@ impl UnsavedBackups {
         self.forget(&backup_key_of(path, name));
     }
 
+    /// The next [`Self::sync_editor`] writes the copy of this document again, also when its text is the same.
+    pub fn copy_again(&mut self, path: Option<&Path>, name: &str) {
+        self.seen.remove(&backup_key_of(path, name));
+    }
+
     /// Everything was saved or thrown away by the person, so no copy is needed any more.
     pub fn drop_all(&mut self) {
         let keys: HashSet<String> = self.kept.iter().chain(self.taken.keys()).cloned().collect();

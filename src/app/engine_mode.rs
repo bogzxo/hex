@@ -14,6 +14,7 @@ use glam::{Vec2, vec2};
 use horizon::ui::editor::CodeEditor;
 use horizon_core::{Insets, Origin, Rect};
 use horizon_text::TextPosition;
+use horizon_tooling::FileChange;
 use horizon_ui::floating_window::WINDOW_CLOSING;
 use horizon_ui::{Action, FloatingWindow, WidgetId, WindowSize};
 
@@ -24,7 +25,7 @@ use crate::editor::TabId;
 use crate::engine::publish::{self, PublishDialog};
 use crate::engine::runtime::Picked;
 use crate::engine::side_preview::{self, SidePreview};
-use crate::engine::{EngineWorkspaceView, movement_override, runtime::Runtime};
+use crate::engine::{EngineWorkspaceView, SaveNews, movement_override, runtime::Runtime};
 
 /// The most often a dragged number is replayed.
 const OVERRIDE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
@@ -62,6 +63,7 @@ struct GameLine {
 #[derive(Default)]
 pub(super) struct EngineState {
     active: bool,
+    project_files: crate::engine::listing::ProjectFiles,
     widget: Option<WidgetId>,
     child: Option<Child>,
     /// Held by the thread that waits for the last stopped game. Its files are free when the
@@ -396,7 +398,9 @@ impl super::HexApp {
             self.engine_refresh_workspace_data();
             return id;
         }
-        let id = self.ui.add(EngineWorkspaceView::new());
+        let mut view = EngineWorkspaceView::new();
+        view.write_with(self.editor.disk());
+        let id = self.ui.add(view);
         self.ui.set_visible(id, false);
         self.engine_state.widget = Some(id);
         self.engine_refresh_workspace_data();
@@ -462,6 +466,7 @@ impl super::HexApp {
         };
         match name.as_str() {
             "engine:publish_game" => self.engine_publish_open(),
+            "engine:new_game" => self.hidl_project_open_game_wizard(),
             "engine:back" => {
                 if !self
                     .engine_state
@@ -557,6 +562,8 @@ impl super::HexApp {
         else {
             return true;
         };
+        // What was saved a moment ago isn't asked about.
+        view.finish_saves();
         let names = view.unsaved_documents();
         if names.is_empty() {
             return true;
@@ -572,6 +579,27 @@ impl super::HexApp {
             self.set_status(format!("Could not save before closing: {error}"), true);
         }
         saved.is_ok()
+    }
+
+    /// Every frame: what there is to say about scenes that a busy disk writes, and whether it still does.
+    pub(super) fn engine_saves_tick(&mut self) -> bool {
+        let Some(view) = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id)) else {
+            return false;
+        };
+        let turned = view.window_in_front(self.window_focused);
+        let (news, busy) = view.saves_tick();
+        if turned {
+            self.ui.request_redraw();
+        }
+        for news in news {
+            match news {
+                SaveNews::Waits(path) => self.set_status(super::saving_words(&path), false),
+                SaveNews::Saved(path) => self.set_status(format!("Saved {}", path.display()), false),
+                SaveNews::Failed(error) => self.set_status(format!("Save failed: {error}"), true),
+            }
+            self.ui.request_redraw();
+        }
+        busy
     }
 
     /// The running game's `(oldest, newest, current)` tick, when it records its history.
@@ -917,7 +945,7 @@ impl super::HexApp {
                     .and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id))
                 {
                     if id == "engine.save_document" {
-                        view.save();
+                        view.save_aside();
                     } else {
                         view.history(id == "engine.redo_document");
                     }
@@ -1537,7 +1565,8 @@ impl super::HexApp {
         // Without a game the window still comes back for what was found in the project's folder.
         let view = self.engine_state.widget.filter(|_| self.engine_state.active);
         let folder = view.and_then(|id| self.ui.get::<EngineWorkspaceView>(id)).and_then(EngineWorkspaceView::folder_delay);
-        game.into_iter().chain(folder).min()
+        let code = self.engine_state.project_files.delay();
+        game.into_iter().chain(folder).chain(code).min()
     }
 
     /// Whether the last stopped game still has its files.
@@ -1646,11 +1675,29 @@ impl super::HexApp {
         );
     }
 
+    /// Tells the language server what other programs did to the scripts, scenes and prefabs of the project, or its
+    /// errors would stay after they were repaired.
+    fn engine_follow_project(&mut self) {
+        let is_hidl = |path: &Path| path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("hor"));
+        if !self.editor.active_path().is_some_and(is_hidl) {
+            return;
+        }
+        let Some(root) = self.engine_root() else { return };
+        let changes: Vec<_> = (self.engine_state.project_files.poll(&root).into_iter())
+            .map(|(path, there)| (path, if there { FileChange::Changed } else { FileChange::Deleted }))
+            .collect();
+        if !changes.is_empty() {
+            let now = self.now_ms();
+            self.tools.on_files_changed(&changes, now);
+        }
+    }
+
     /// Every frame: what the game wrote goes to the Tasks output and the Engine console,
     /// frame time is updated, and the end of the game is noticed.
     pub(super) fn engine_tick(&mut self) {
         if !self.engine_state.active {
             self.engine_track_dawn_focus();
+            self.engine_follow_project();
         }
         self.engine_side_sync();
         if self.engine_state.play_waiting && !self.engine_closing() {

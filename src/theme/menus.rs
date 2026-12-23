@@ -2414,6 +2414,22 @@ impl MainMenuController {
     fn build_help_menu(&mut self) {
         self.add(
             "Help/help",
+            "Finding Your Way Around Hex",
+            "",
+            "book",
+            run("help.guide"),
+            Rule::Always,
+        );
+        self.add(
+            "Help/help",
+            "Your First 3D Game",
+            "",
+            "book",
+            run("help.first_3d_game"),
+            Rule::Always,
+        );
+        self.add(
+            "Help/help",
             "HIDL Reference...",
             "",
             "book",

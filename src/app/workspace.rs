@@ -1102,12 +1102,20 @@ impl super::HexApp {
     /// with `Editor::retarget_path`, keeping dirty state, caret and undo history. A collision
     /// (destination already open, or the editor refusing) never closes or overwrites a tab:
     /// the old path stays open and the mapping is kept in `pending_retargets`.
-    fn workspace_handle_rename(
+    ///
+    /// A save that was still on its way writes the file under its old name once more. That text is the newer one, so it
+    /// goes to the new name as well.
+    pub(super) fn workspace_handle_rename(
         &mut self,
         from: &Path,
         to: &Path,
         is_dir: bool,
     ) -> (bool, Option<(String, bool)>) {
+        let written_late: Vec<PathBuf> = (self.editor.tabs().iter())
+            .filter(|tab| self.editor.is_writing_tab(tab.id()))
+            .filter_map(|tab| tab.path().map(Path::to_path_buf))
+            .collect();
+        self.editor.finish_saves();
         let affected: Vec<(PathBuf, PathBuf, bool)> = self
             .editor
             .tabs()
@@ -1135,6 +1143,14 @@ impl super::HexApp {
         let mut kept_dirty = 0usize;
 
         for (old_path, new_path, is_dirty) in affected {
+            if written_late.contains(&old_path) && !same_path(&old_path, &new_path) && new_path.is_file() {
+                // When it was written before the file got its new name, there is nothing left to move.
+                let _ = std::fs::rename(&old_path, &new_path);
+                if is_dir && let Some(folder) = old_path.parent() {
+                    // Only goes when it is empty.
+                    let _ = std::fs::remove_dir(folder);
+                }
+            }
             // Another tab (never this one: case-only renames match themselves) already owns
             // the destination.
             let occupied = self.editor.tabs().iter().any(|t| {
