@@ -3738,7 +3738,7 @@ mod script_saved_tests {
         view.dock.selected = Some(2);
         assert_eq!(shown(&view), ["project.hor", "Main.scene.hor", "Hop.hor"]);
         assert_eq!(look(&mut view), (false, Vec::new()));
-        assert_eq!(view.folder_delay(), None, "the window rests when nothing happens");
+        assert!(view.folder_delay().is_some_and(|wait| wait > Duration::from_secs(1)), "the window mostly rests");
 
         // Another program copies a model there and writes the script.
         write("models/chair.glb", "a model");

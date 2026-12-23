@@ -98,7 +98,7 @@ entity {{entity}} {
             length: 4,
             radius: 0.2,
             // What stops the camera. Blocks stand on the first layer unless they say otherwise.
-            layer: [world, camera_blockers],
+            layer: [{{solid}}, camera_blockers],
             return_speed: 8,
         },
         entity Eye {

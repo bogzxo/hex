@@ -47,7 +47,10 @@ fn completed(project: &str) -> Option<String> {
             let open = at + text[at..].find('[')? + 1;
             let close = open + text[open..].find(']')?;
             let there: Vec<_> = text[open..close].split(',').map(|name| name.trim().trim_matches('"')).collect();
-            let missing: Vec<_> = names.iter().copied().filter(|name| !there.contains(name)).collect();
+            // Blocks stand on the first layer, whatever a project calls it.
+            let has_first = list == "layers" && !there[0].is_empty();
+            let wanted = names.iter().copied().skip(usize::from(has_first));
+            let missing: Vec<_> = wanted.filter(|name| !there.contains(name)).collect();
             if missing.is_empty() {
                 continue;
             }
@@ -69,6 +72,9 @@ pub(super) fn duplicate(root: &Path) -> Result<Character, String> {
     let manifest = root.join("project.hor");
     let project = fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
     let project_after = completed(&project).ok_or("project.hor could not be read")?;
+    let layers = value_at(&project_after, "layers").map_or("", |at| project_after[at..].trim_start());
+    let first = layers.trim_start_matches('[').split([',', ']']).next().unwrap_or_default();
+    let solid = first.trim().trim_matches('"').to_owned();
     let names = |number: u32| match number {
         1 => ("player".to_owned(), "PlayerController".to_owned(), "Player".to_owned()),
         _ => (format!("player_{number}"), format!("PlayerController{number}"), format!("Player{number}")),
@@ -83,6 +89,7 @@ pub(super) fn duplicate(root: &Path) -> Result<Character, String> {
     let fill = |text: &str| {
         text.replace("{{namespace}}", namespace(&project))
             .replace("{{prefab}}", &prefab_name)
+            .replace("{{solid}}", &solid)
             .replace("{{script}}", &script_name)
             .replace("{{entity}}", &entity)
     };
@@ -140,5 +147,30 @@ mod tests {
         let arms: Vec<_> = scene.world.query::<horizon::components3d::SpringArm3D>().map(|(_, arm)| arm.layer).collect();
         assert_eq!(arms, [0b1001], "{:?}", scene.problems);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_camera_is_stopped_by_the_first_layer_whatever_its_name() {
+        for (layers, after) in [
+            ("layers: [ground, actors, pickups]", "layers: [ground, actors, pickups, camera_blockers]"),
+            ("layers: []", "layers: [world, actors, camera_blockers]"),
+            ("version: 1.0.0", "layers: [world, actors, camera_blockers]"),
+        ] {
+            let root = std::env::temp_dir().join(format!("hex-character-layers-{}", std::process::id()));
+            fs::create_dir_all(&root).unwrap();
+            fs::write(root.join("project.hor"), format!("project {{\n    name: \"Mine\",\n    {layers},\n}}\n")).unwrap();
+            let made = duplicate(&root).unwrap();
+            let project = fs::read_to_string(root.join("project.hor")).unwrap();
+            assert!(project.contains(after), "{project}");
+            let script = fs::read_to_string(&made.script).unwrap();
+            let first = if layers.contains("ground") { "ground" } else { "world" };
+            assert!(script.contains(&format!("this.crouch_height, {first});")), "the ceiling is made of blocks too");
+            let prefab = super::super::document::Document::load(&made.prefab).unwrap();
+            let mut scene = super::super::world3d::DocumentWorld3D::new(&root);
+            scene.read(&prefab);
+            let arms: Vec<_> = scene.world.query::<horizon::components3d::SpringArm3D>().map(|(_, arm)| arm.layer).collect();
+            assert!(arms.len() == 1 && arms[0] & 1 == 1 && arms[0].count_ones() == 2, "{arms:?} {:?}", scene.problems);
+            fs::remove_dir_all(&root).unwrap();
+        }
     }
 }

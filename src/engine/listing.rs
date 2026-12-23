@@ -13,6 +13,8 @@ pub(super) type Stamp = (Option<SystemTime>, u64);
 
 /// At most this often. A big project is looked at less often, for the disk to have rest.
 const EVERY: Duration = Duration::from_secs(1);
+/// How often when nothing else wakes the window, so that a new file is there before the pointer is over the list.
+const IDLE: Duration = Duration::from_secs(2);
 /// How many times as long as a look took nobody looks again.
 const REST: u32 = 20;
 /// How soon the window comes back for the answer of a look.
@@ -130,13 +132,13 @@ impl Lister {
         None
     }
 
-    /// When [`Self::poll`] has something to do. `None` lets the window rest.
+    /// When [`Self::poll`] has something to do.
     pub fn delay(&self) -> Option<Duration> {
         if self.looking.is_some() {
             return Some(SOON);
         }
-        let looked = self.looked.filter(|_| self.owed)?;
-        Some(self.rest.saturating_sub(looked.elapsed()).max(Duration::from_millis(1)))
+        let rest = if self.owed { self.rest } else { self.rest.max(IDLE) };
+        Some(rest.saturating_sub(self.looked?.elapsed()).max(Duration::from_millis(1)))
     }
 
     #[cfg(test)]
@@ -170,10 +172,11 @@ mod tests {
     }
 
     #[test]
-    fn it_rests_when_nobody_asks() {
+    fn it_looks_now_and_then_and_sooner_when_somebody_asks() {
         let mut lister = Lister::default();
+        assert_eq!(lister.delay(), None, "without a project there is nothing to look at");
         lister.start(Listing::default());
-        assert_eq!(lister.delay(), None);
+        assert!(lister.delay().is_some_and(|wait| wait > EVERY && wait <= IDLE));
         assert!(lister.poll(Path::new("nowhere")).is_none());
         assert!(lister.delay().is_some_and(|wait| wait <= EVERY), "who asked too early gets a look later");
         lister.hurry();
@@ -183,6 +186,7 @@ mod tests {
             assert!(lister.poll(Path::new("nowhere")).is_none(), "there was nothing and there is nothing");
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(lister.delay(), None);
+        // A look that took long, as on a busy machine, is followed by a longer rest.
+        assert!(lister.delay().is_some_and(|wait| wait > EVERY));
     }
 }
