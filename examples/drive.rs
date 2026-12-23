@@ -189,7 +189,8 @@ impl Hex {
                 app.enqueue(AppAction::OpenFileAt { path, line, column });
                 self.wait(Duration::from_millis(300));
             }
-            "type" => self.typed(rest),
+            // With its spaces, also those at its ends.
+            "type" => self.typed(line.split_once(' ').map_or("", |(_, text)| text)),
             "key" => words.iter().for_each(|keys| self.press(keys)),
             "move" => self.pointer(Phase::Move, at(0), left),
             "click" => self.click(at(0), left, words.get(2).map_or(1, |_| number(2) as usize)),
