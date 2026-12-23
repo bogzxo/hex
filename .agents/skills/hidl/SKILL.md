@@ -40,7 +40,6 @@ project {
     version: 1.0.0,
     entry: MyApp.Main.main,
     typing: checked,
-    workers: 4,
     uses: [fs, net],
 }
 ```
@@ -48,7 +47,7 @@ project {
 - `typing:` defaults to `loose`. Always write `typing: checked`. `strict` is the stricter level.
 - `entry` is a qualified function name (`MyApp.Main.main`, not `main`). The function returns `int`, and in command-line programs takes `list<text>`.
 - `uses:` grants exactly the listed capabilities. Without it, the program has full access to the machine.
-- Games add `entry_scene`, `tick_rate`, `layers`, `tags` and `actions`. Keep `entry_scene:` on one line.
+- Games add `entry_scene`, `layers`, `tags` and `actions`. Keep `entry_scene:` on one line.
 - Other accepted keys: `dependencies`, `options`, `allow_loose`, `keep`, `rust_plugins`. Any other key is error `C005`. Do not add `lints:`; the CLI rejects the whole manifest.
 
 | File | Role |

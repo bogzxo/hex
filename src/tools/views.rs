@@ -2808,7 +2808,7 @@ mod tests {
         panel.set_diagnostics(vec![
             item("unknown name (R001)", Severity::Error),
             item("unused (W001)", Severity::Warning),
-            item("serial par for (P005)", Severity::Warning),
+            item("serial par map (P005)", Severity::Warning),
             item("boxed access (P001)", Severity::Info),
         ]);
         assert_eq!(panel.category_counts(), (1, 1, 2));

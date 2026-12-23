@@ -138,7 +138,7 @@ thread func generate_chunk(spec: ChunkSpec): ChunkData {{
     let heights: Buffer<int> = Buffer<int>(spec.width);
     let start = spec.chunk_x * spec.width + spec.seed;
     let height = spec.height;
-    par for x in 0..heights.length {{
+    for x in 0..heights.length {{
         heights[x] = (start + x) % height;
     }}
     ChunkData {{ chunk_x: spec.chunk_x, heights: heights }}
@@ -333,7 +333,6 @@ mod tests {
         let world_gen = fs::read_to_string(root.join(WORLD_GEN_SCRIPT)).unwrap();
         assert!(world_gen.contains("thread func generate_chunk("));
         assert!(world_gen.contains("Buffer<int>"));
-        assert!(world_gen.contains("par for "));
         let _ = fs::remove_dir_all(root.parent().unwrap());
     }
 
