@@ -70,6 +70,14 @@ struct Node {
     children: Vec<Node>,
 }
 
+/// How the running game has something of the scene. What it doesn't say is as in the document.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Shown {
+    pub pose: Option<Transform3D>,
+    /// Off as well once the game has taken it away.
+    pub enabled: Option<bool>,
+}
+
 /// The light to work in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Light {
@@ -209,26 +217,35 @@ impl DocumentWorld3D {
         self.indices.extend(self.ids.iter().enumerate().filter_map(|(at, id)| Some(((*id)?, at))));
     }
 
-    /// Puts what the running game has moved where the game has it, by the names from the root of the scene down, and
-    /// everything else where the document has it. `held` is an entity somebody is dragging, which follows the hand.
-    pub fn follow(&mut self, game: &BTreeMap<String, Transform3D>, held: Option<usize>) {
+    /// Shows what the running game has moved or taken away as the game has it, by the names from the root of the scene
+    /// down, and everything else as the document has it. `held` is an entity somebody is dragging, which follows the hand.
+    pub fn follow(&mut self, game: &BTreeMap<String, Shown>, held: Option<usize>) {
         let held = held.and_then(|index| self.id_of(index));
         let before = std::mem::take(&mut self.followed);
-        for (path, pose) in game {
-            let Some(id) = node_at(&self.nodes, path).map(|node| node.id).filter(|id| Some(*id) != held) else {
-                continue;
-            };
+        let own = |node: &Node| {
+            (node.id, node.pose.map_or(Spatial::None, |pose| Spatial::D3(place(&pose))), node.enabled)
+        };
+        for (path, shown) in game {
+            let node = node_at(&self.nodes, path).filter(|node| Some(node.id) != held);
+            let Some((id, pose, enabled)) = node.map(own) else { continue };
             self.followed.push(id);
-            if self.world.spatial(id) != Some(Spatial::D3(*pose)) {
-                self.world.set_spatial(id, Spatial::D3(*pose));
-            }
+            self.show(id, shown.pose.map_or(pose, Spatial::D3), shown.enabled.unwrap_or(enabled));
         }
         for id in before {
             if !self.followed.contains(&id)
-                && let Some(node) = node_of(&self.nodes, id)
+                && let Some((id, pose, enabled)) = node_of(&self.nodes, id).map(own)
             {
-                self.world.set_spatial(id, node.pose.map_or(Spatial::None, |pose| Spatial::D3(place(&pose))));
+                self.show(id, pose, enabled);
             }
+        }
+    }
+
+    fn show(&mut self, id: EntityId, pose: Spatial, enabled: bool) {
+        if self.world.spatial(id) != Some(pose) {
+            self.world.set_spatial(id, pose);
+        }
+        if self.world.entity(id).is_some_and(|entity| entity.enabled != enabled) {
+            self.world.set_entity_enabled(id, enabled);
         }
     }
 
@@ -502,7 +519,10 @@ mod tests {
         let at = |world: &DocumentWorld3D, index: usize| {
             world.world.world_matrix(world.id_of(index).unwrap()).unwrap().translation
         };
-        let pose = |x: f32| Transform3D { position: Vec3::new(x, 0.0, 0.0), ..Transform3D::default() };
+        let pose = |x: f32| {
+            let pose = Transform3D { position: Vec3::new(x, 0.0, 0.0), ..Transform3D::default() };
+            Shown { pose: Some(pose), enabled: None }
+        };
         let game = BTreeMap::from([
             ("Hall/Block0".to_owned(), pose(20.0)),
             ("Hall/Block1".to_owned(), pose(30.0)),

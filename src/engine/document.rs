@@ -1313,6 +1313,11 @@ impl Document {
             .unwrap_or_default()
     }
 
+    /// What the file has of an entity, with everything in it.
+    pub fn text_of(&self, index: usize) -> &str {
+        &self.source[self.entities[index].range.clone()]
+    }
+
     fn removal(&self, range: Range<usize>) -> Range<usize> {
         if !self.format.legacy() {
             return range;

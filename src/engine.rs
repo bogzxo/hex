@@ -737,8 +737,17 @@ impl EngineWorkspaceView {
         {
             return Vec::new();
         }
-        let edits = pipeline::live_edits(live, doc);
+        let mut edits = pipeline::live_edits(live, doc);
         live.clone_from(doc);
+        for edit in &mut edits {
+            // The game knows its files by their place in the project.
+            if let horizon::bridge::BridgeMessage::AddToScene { path, .. } = edit
+                && let Some(root) = &self.root
+                && let Ok(inside) = doc.path.strip_prefix(root)
+            {
+                *path = inside.to_string_lossy().replace('\\', "/");
+            }
+        }
         edits
     }
 

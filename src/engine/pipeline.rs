@@ -1,11 +1,13 @@
 //! The render pipeline of a scene as the toolbar and the inspector show it, and the edits of a
 //! document as the running preview is told of them.
 
+use std::collections::HashMap;
+
 use horizon::bridge::BridgeMessage;
 use horizon::components2d::{LightingMode2D, PipelinePreset2D, PipelineSettings2D};
 use horizon_core::Color;
 
-use super::document::{Component, Document, field_value, quoted, triple, unquote};
+use super::document::{Component, Document, Entity, Format, field_value, quoted, triple, unquote};
 use super::inspector;
 
 pub(super) const COMPONENT: &str = "RenderPipeline2D";
@@ -217,15 +219,6 @@ fn pose(doc: &Document, id: usize) -> (&'static str, Vec<(&'static str, String)>
     ("Transform2D", fields)
 }
 
-/// How the game is told which component is meant: by its type, and by a number when others of its type stand before it.
-fn called(component: &Component, among: &[Component]) -> String {
-    let before = among.iter().take_while(|other| !std::ptr::eq(*other, component));
-    match before.filter(|other| other.kind == component.kind).count() {
-        0 => component.kind.clone(),
-        nth => format!("{}#{nth}", component.kind),
-    }
-}
-
 /// The fields of `now` that `was` has another value for, and those only `was` has with the value
 /// they fall back to.
 fn changed(
@@ -243,7 +236,8 @@ fn changed(
         .collect();
     let gone = was.iter().flat_map(|(was, _)| &was.fields);
     for field in gone.filter(|field| field_value(&now.fields, source, &[&field.name]).is_none()) {
-        if let Some(value) = inspector::default_value(now, source, &field.name) {
+        let none = || (field.name == "enabled").then(|| "true".to_owned());
+        if let Some(value) = inspector::default_value(now, source, &field.name).or_else(none) {
             out.push((field.name.clone(), value));
         }
     }
@@ -269,79 +263,156 @@ fn changed(
     out
 }
 
-/// What the running scene has to be told for it to be as `now` when it was as `was`: poses and
-/// the fields of components the engine itself has. Scripts take theirs at the next Play.
+/// The names that lead to each entity from the root of the scene down. The second of two with one name is `Lamp#1`,
+/// which the game reads the same way.
+fn numbered_paths(doc: &Document) -> Vec<Vec<String>> {
+    let mut seen: HashMap<(Option<usize>, &str), usize> = HashMap::new();
+    let mut paths: Vec<Vec<String>> = Vec::with_capacity(doc.entities.len());
+    for entity in &doc.entities {
+        let nth = seen.entry((entity.parent, &entity.name)).or_default();
+        let own = if *nth == 0 { entity.name.clone() } else { format!("{}#{nth}", entity.name) };
+        *nth += 1;
+        let above = entity.parent.map(|parent| paths[parent].clone()).unwrap_or_default();
+        paths.push(above.into_iter().chain([own]).collect());
+    }
+    paths
+}
+
+/// What the running scene has to be told for it to be as `now` when it was as `was`: entities that came or went,
+/// poses, and the components the engine itself has. Scripts of an entity that was there take theirs at the next Play.
 pub(super) fn live_edits(was: &Document, now: &Document) -> Vec<BridgeMessage> {
+    let (old_paths, paths) = (numbered_paths(was), numbered_paths(now));
+    let by_path: HashMap<_, _> = old_paths.iter().enumerate().map(|(id, path)| (path.as_slice(), id)).collect();
+    // The entity each one was before. What is in a new one is new as well, and so is an instance of another prefab.
+    let mut old: Vec<Option<usize>> = Vec::with_capacity(paths.len());
+    for (entity, path) in now.entities.iter().zip(&paths) {
+        let found = by_path.get(path.as_slice()).copied();
+        let found = found.filter(|id| was.entities[*id].base == entity.base);
+        old.push(found.filter(|_| entity.parent.is_none_or(|parent| old[parent].is_some())));
+    }
+    let mut kept = vec![false; was.entities.len()];
+    old.iter().flatten().for_each(|id| kept[*id] = true);
+
     let mut out = Vec::new();
+    // From the last to the first, so that the numbers of those before stay right.
+    for (id, entity) in was.entities.iter().enumerate().rev() {
+        if !kept[id] && entity.parent.is_none_or(|parent| kept[parent]) {
+            out.push(BridgeMessage::RemoveFromScene { entity: old_paths[id].clone() });
+        }
+    }
     for (id, entity) in now.entities.iter().enumerate() {
-        let names = path(now, id);
-        let old = (0..was.entities.len()).find(|i| path(was, *i) == names);
-        if old.is_none() {
-            if entity.parent.is_some() || entity.base.is_some() {
-                continue;
-            }
-            out.push(BridgeMessage::SpawnEntity {
-                name: entity.name.clone(),
-                parent: None,
-            });
-        }
-        let before = old.map(|old| pose(was, old));
-        let (transform, pose) = pose(now, id);
-        let moved: Vec<_> = pose
-            .into_iter()
-            .enumerate()
-            .filter(|(i, part)| before.as_ref().is_none_or(|(_, before)| before[*i] != *part))
-            .map(|(_, (key, value))| (key.to_owned(), value))
-            .collect();
-        if !moved.is_empty() {
-            out.push(set(&names, transform, &moved));
-        }
-        let old = old.map(|old| &was.entities[old]);
-        for component in &entity.components {
-            let known = super::document::builtin(&component.kind)
-                || super::schema3d::fields(&component.kind).is_some();
-            if component.kind.eq_ignore_ascii_case("Transform2D") || !known {
-                continue;
-            }
-            let called = called(component, &entity.components);
-            let before = old.and_then(|old| {
-                let same = |c: &&Component| {
-                    c.name == component.name && self::called(c, &old.components) == called
-                };
-                old.components.iter().find(same)
-            });
-            let fields = changed(
-                before.map(|before| (before, was.source.as_str())),
-                (component, &now.source),
-            );
-            if !fields.is_empty() || before.is_none() {
-                out.push(set(&names, &called, &fields));
-            }
-        }
-        // `sprite.tint: ...` on an instance is a field of a component its prefab has, and
-        // `Child.sprite.tint: ...` one of an entity in it.
-        for field in entity
-            .fields
-            .iter()
-            .filter(|field| field.name.contains('.'))
-        {
-            let value = field_value(&entity.fields, &now.source, &[&field.name]);
-            let before = old.and_then(|old| field_value(&old.fields, &was.source, &[&field.name]));
-            let parts: Vec<_> = field.name.split('.').collect();
-            if let (Some(value), [children @ .., component, key]) = (value, parts.as_slice())
-                && before != Some(value)
-            {
-                let mut names = names.clone();
-                names.extend(children.iter().map(|name| (*name).to_owned()));
-                out.push(set(
-                    &names,
-                    component,
-                    &[((*key).to_owned(), value.to_owned())],
-                ));
-            }
+        match old[id] {
+            Some(before) => changes_of(was, before, now, id, &paths[id], &mut out),
+            // It comes with everything in it.
+            None if entity.parent.is_some_and(|parent| old[parent].is_none()) => {}
+            // The old way of writing scenes has no text for one entity by itself.
+            None if matches!(now.format, Format::LegacyScene | Format::LegacyPrefab) => {}
+            None => out.push(BridgeMessage::AddToScene {
+                parent: entity.parent.map(|parent| paths[parent].clone()).unwrap_or_default(),
+                path: now.path.to_string_lossy().replace('\\', "/"),
+                source: format!("scene {}\n{}\n", if now.is_3d() { "3d" } else { "2d" }, now.text_of(id)),
+            }),
         }
     }
     out
+}
+
+/// What is another in the entity `id` than it was in `before`.
+fn changes_of(
+    was: &Document,
+    before: usize,
+    now: &Document,
+    id: usize,
+    names: &[String],
+    out: &mut Vec<BridgeMessage>,
+) {
+    let (entity, old) = (&now.entities[id], &was.entities[before]);
+    let (transform, pose_now) = pose(now, id);
+    let moved = pose_now.into_iter().zip(pose(was, before).1);
+    let moved: Vec<_> = moved.filter(|(now, was)| now != was).map(|((key, value), _)| (key.to_owned(), value)).collect();
+    if !moved.is_empty() {
+        out.push(set(names, transform, &moved));
+    }
+    let mut own = vec![];
+    if entity.visible(&now.source) != old.visible(&was.source) {
+        own.push(("enabled".to_owned(), entity.visible(&now.source).to_string()));
+    }
+    for (key, none) in [("tag", "\"\""), ("layer", "0")] {
+        let [now, was] = [(entity, now), (old, was)].map(|(e, doc)| field_value(&e.fields, &doc.source, &[key]));
+        if now != was {
+            own.push((key.to_owned(), now.unwrap_or(none).to_owned()));
+        }
+    }
+    if !own.is_empty() {
+        out.push(set(names, "Entity", &own));
+    }
+    component_changes((old, was), (entity, now), names, out);
+    // `sprite.tint: ...` on an instance is a field of a component its prefab has, and
+    // `Child.sprite.tint: ...` one of an entity in it.
+    for field in entity.fields.iter().filter(|field| field.name.contains('.')) {
+        let value = field_value(&entity.fields, &now.source, &[&field.name]);
+        let before = field_value(&old.fields, &was.source, &[&field.name]);
+        let parts: Vec<_> = field.name.split('.').collect();
+        if let (Some(value), [children @ .., component, key]) = (value, parts.as_slice())
+            && before != Some(value)
+        {
+            let names: Vec<_> = names.iter().cloned().chain(children.iter().map(|name| (*name).to_owned())).collect();
+            out.push(set(&names, component, &[((*key).to_owned(), value.to_owned())]));
+        }
+    }
+}
+
+/// What is another in the components of an entity. The game counts those of one kind, so one that went is taken out
+/// before the others are told about theirs.
+fn component_changes(
+    (old, was): (&Entity, &Document),
+    (entity, now): (&Entity, &Document),
+    names: &[String],
+    out: &mut Vec<BridgeMessage>,
+) {
+    let known = |kind: &str| {
+        let is_pose = ["Transform2D", "Transform3D"].iter().any(|pose| kind.eq_ignore_ascii_case(pose));
+        !is_pose && (super::document::builtin(kind) || super::schema3d::fields(kind).is_some())
+    };
+    let mut kinds: Vec<&str> = vec![];
+    for component in entity.components.iter().chain(&old.components) {
+        if known(&component.kind) && !kinds.contains(&&*component.kind) {
+            kinds.push(&component.kind);
+        }
+    }
+    for kind in kinds {
+        let of = |entity: &'_ Entity| -> Vec<usize> {
+            let all = entity.components.iter().enumerate();
+            all.filter(|(_, component)| component.kind == kind).map(|(at, _)| at).collect()
+        };
+        let (before, after) = (of(old), of(entity));
+        let called = |nth: usize| if nth == 0 { kind.to_owned() } else { format!("{kind}#{nth}") };
+        let is_there = |at: &usize| after.iter().any(|now| entity.components[*now].name == old.components[*at].name);
+        // One of a kind may have another name now and is the same.
+        let single = before.len() == 1 && after.len() == 1;
+        let mut stays: Vec<usize> = before.iter().copied().filter(|at| single || is_there(at)).collect();
+        let in_order = |stays: &[usize]| {
+            stays.len() <= after.len()
+                && stays.iter().zip(&after).all(|(was, now)| {
+                    single || old.components[*was].name == entity.components[*now].name
+                })
+        };
+        if !in_order(&stays) {
+            stays.clear();
+        }
+        for (nth, at) in before.iter().enumerate().rev() {
+            if !stays.contains(at) {
+                out.push(BridgeMessage::RemoveComponent { entity: names.to_vec(), component: called(nth) });
+            }
+        }
+        for (nth, at) in after.iter().enumerate() {
+            let before = stays.get(nth).map(|at| (&old.components[*at], was.source.as_str()));
+            let fields = changed(before, (&entity.components[*at], &now.source));
+            if !fields.is_empty() || before.is_none() {
+                out.push(set(names, &called(nth), &fields));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -382,7 +453,11 @@ entity Hero : prefabs.Hero {
                         fields.replace('\n', ", ")
                     )
                 }
-                BridgeMessage::SpawnEntity { name, .. } => format!("spawn {name}"),
+                BridgeMessage::RemoveComponent { entity, component } => format!("{} without {component}", entity.join("/")),
+                BridgeMessage::AddToScene { parent, source, .. } => {
+                    format!("add to '{}' {}", parent.join("/"), source.trim().replace('\n', " "))
+                }
+                BridgeMessage::RemoveFromScene { entity } => format!("remove {}", entity.join("/")),
                 _ => "?".into(),
             })
             .collect()
@@ -445,12 +520,58 @@ entity Hero : prefabs.Hero { at: (4, 0, 0) }
         assert!(edits("speed: 2", "speed: 3").is_empty());
         assert_eq!(
             edits("entity Hero", "entity Cup { at: (0, 1, 0) PrototypeBlock3D block { shape: cylinder } }\nentity Hero"),
+            ["add to '' scene 3d entity Cup { at: (0, 1, 0) PrototypeBlock3D block { shape: cylinder } }"]
+        );
+    }
+
+    #[test]
+    fn a_running_3d_game_is_told_of_what_came_and_what_went() {
+        let edits = |from: &str, to: &str| {
+            assert!(ROOM.contains(from));
+            let now = doc(&ROOM.replace(from, to));
+            (told(&live_edits(&doc(ROOM), &now)), told(&live_edits(&now, &doc(ROOM))))
+        };
+        let (gone, back) = edits("entity Hero : prefabs.Hero { at: (4, 0, 0) }", "");
+        assert_eq!(gone, ["remove Hero"]);
+        assert_eq!(back, ["add to '' scene 3d entity Hero : prefabs.Hero { at: (4, 0, 0) }"]);
+        // A new one brings what is in it, and one with another prefab is another one.
+        let (new, gone) = edits("  entity Pillar {", "  entity Shelf { entity Cup { at: (0, 1, 0) } }\n  entity Pillar {");
+        assert_eq!(new, ["add to 'Hall' scene 3d entity Shelf { entity Cup { at: (0, 1, 0) } }"]);
+        assert_eq!(gone, ["remove Hall/Shelf"]);
+        let (other, _) = edits("prefabs.Hero", "prefabs.Guard");
+        assert_eq!(other, ["remove Hero", "add to '' scene 3d entity Hero : prefabs.Guard { at: (4, 0, 0) }"]);
+
+        // Without the first material the second one is the first.
+        let (gone, back) = edits("    Material3D wood { slot: \"Wood\" roughness: 0.8 }\n", "");
+        assert_eq!(gone, ["Hall/Pillar without Material3D"]);
+        assert_eq!(
+            back,
             [
-                "spawn Cup",
-                "Cup Transform3D at: (0, 1, 0), rotation: (0, 0, 0), scale: (1, 1, 1)",
-                "Cup PrototypeBlock3D shape: cylinder",
+                "Hall/Pillar without Material3D",
+                "Hall/Pillar Material3D slot: \"Wood\", roughness: 0.8",
+                "Hall/Pillar Material3D#1 slot: \"Iron\", metallic: 1",
             ]
         );
+        let (gone, back) = edits("    Material3D iron { slot: \"Iron\" metallic: 1 }\n", "");
+        assert_eq!(gone, ["Hall/Pillar without Material3D#1"]);
+        assert_eq!(back, ["Hall/Pillar Material3D#1 slot: \"Iron\", metallic: 1"]);
+
+        let (off, on) = edits("at: (1, 0, 2)", "at: (1, 0, 2) enabled: false tag: \"wall\" layer: actors");
+        assert_eq!(off, ["Hall/Pillar Entity enabled: false, tag: \"wall\", layer: actors"]);
+        assert_eq!(on, ["Hall/Pillar Entity enabled: true, tag: \"\", layer: 0"]);
+        let (off, on) = edits("range: 6", "range: 6 enabled: false");
+        assert_eq!((off[0].as_str(), on[0].as_str()), ("Lamp OmniLight3D enabled: false", "Lamp OmniLight3D enabled: true"));
+    }
+
+    #[test]
+    fn two_of_one_name_are_told_apart() {
+        let two = "scene 3d\nentity Lamp { at: (1, 0, 0) }\nentity Lamp { at: (2, 0, 0) }\n";
+        let was = doc(two);
+        assert!(live_edits(&was, &was).is_empty());
+        let moved = doc(&two.replace("(2, 0, 0)", "(3, 0, 0)"));
+        assert_eq!(told(&live_edits(&was, &moved)), ["Lamp#1 Transform3D at: (3, 0, 0)"]);
+        let one = doc("scene 3d\nentity Lamp { at: (1, 0, 0) }\n");
+        assert_eq!(told(&live_edits(&was, &one)), ["remove Lamp#1"]);
     }
 
     #[test]
@@ -462,11 +583,9 @@ entity Hero : prefabs.Hero { at: (4, 0, 0) }
         assert_eq!(label(&now), Some("Path-Traced PBR GI"));
         assert!(is_component(&now, id, Some(0)));
         let edits = told(&live_edits(&was, &now));
-        assert_eq!(edits[0], "spawn RenderPipeline");
-        assert_eq!(
-            edits[2],
-            "RenderPipeline RenderPipeline2D preset: \"pathtraced\""
-        );
+        assert_eq!(edits.len(), 1);
+        assert!(edits[0].starts_with("add to '' scene 2d entity RenderPipeline"), "{edits:?}");
+        assert!(edits[0].contains("preset: \"pathtraced\""), "{edits:?}");
 
         // What the file says of the things a preset decides goes along with the next one.
         now.write_field(id, Some(0), "lighting_mode", "\"pathtraced\"".into())
