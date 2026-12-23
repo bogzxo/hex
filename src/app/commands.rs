@@ -1114,6 +1114,7 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
             _ => ctx.ai_editing,
         },
         "debug.restart"
+        | "debug.detach"
         | "debug.step_back"
         | "debug.reverse_continue"
         | "debug.step_over"

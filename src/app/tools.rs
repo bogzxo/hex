@@ -40,6 +40,8 @@ pub(super) use sessions::{
 pub(super) struct ToolsState {
     /// Text queued for the OS clipboard via `SceneContext::commands.copy_text`.
     pub(super) pending_clipboard: Option<String>,
+    /// The game the debugger was last in, by its process, with how many breakpoints there were.
+    pub(super) debugged_game: Option<(u32, usize)>,
     /// Most recently resolved task plan (never executed here; handed to terminal/host).
     pub(super) pending_task_plan: Option<TaskPlan>,
     /// What the language servers answered, with the guarded ways to act on it (completion list,
@@ -315,6 +317,10 @@ impl super::HexApp {
             }
             "debug.stop" => {
                 self.tools_stop_debugging();
+                true
+            }
+            "debug.detach" => {
+                self.tools_detach_debugger();
                 true
             }
             "debug.restart" => {
@@ -752,6 +758,7 @@ impl super::HexApp {
         }
 
         // 3. Poll LSP & DAP subsystems once.
+        self.tools_follow_game();
         let update = self.tools.poll(self.now_ms());
         self.tools_queue_debug_actions(update.actions);
         if update.diagnostics_changed {
@@ -767,6 +774,16 @@ impl super::HexApp {
             self.tools_handle_extension_event(ev);
         }
         let debugger_spoke = !update.debug_events.is_empty();
+        // The line a game stopped at is in the text, not in the Engine workspace.
+        if self.tools.debug.is_game()
+            && self.engine_active()
+            && update.debug_events.iter().any(|event| {
+                matches!(event, DebugManagerEvent::SessionEvent(event)
+                    if event.kind == horizon_tooling::DebugEventKind::Stopped)
+            })
+        {
+            self.engine_leave();
+        }
         for ev in update.debug_events {
             self.tools_state.debug_panel_dirty = true;
             match &ev {

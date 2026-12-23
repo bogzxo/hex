@@ -583,6 +583,8 @@ pub struct DebugManager {
     pending_stop_mark: Option<MarkKind>,
     pending_print_mark: bool,
     watched: Option<WatchedTest>,
+    /// The session looks into the scripts of the game that runs.
+    game: bool,
 }
 
 impl Default for DebugManager {
@@ -645,6 +647,7 @@ impl DebugManager {
             pending_stop_mark: None,
             pending_print_mark: false,
             watched: None,
+            game: false,
         }
     }
 
@@ -1162,6 +1165,61 @@ impl DebugManager {
         Ok(())
     }
 
+    /// Looks into the scripts of a running game over the link to it. Its breakpoints are those
+    /// that are set, and stopping the session lets the game go on.
+    pub fn attach_game<R, W>(&mut self, input: R, output: W)
+    where
+        R: std::io::Read + Send + 'static,
+        W: std::io::Write + Send + 'static,
+    {
+        self.stop();
+        let session = Arc::new(DebugSession::over(input, output, None, false));
+        if let Some(ref cb) = self.woken {
+            let inner = Arc::clone(cb);
+            session.set_woken(move || inner());
+        }
+        if !self.function_breakpoints.is_empty() {
+            session.set_initial_function_breakpoints(&self.function_breakpoints);
+        }
+        let mut options = AttachOptions::new(0);
+        options.kind = horizon_tooling::HIDL_KIND.to_owned();
+        options.just_my_code = self.just_my_code;
+        session.attach(options, self.enabled_dap_breakpoints());
+        self.sessions += 1;
+        self.session = Some(session);
+        self.game = true;
+    }
+
+    /// Whether the session is one with the running game.
+    pub fn is_game(&self) -> bool {
+        self.game && self.session.is_some()
+    }
+
+    /// Whether the session itself keeps the steps that ran, to go back to and to count. A game
+    /// tells of its own history over the link instead.
+    pub fn keeps_time(&self) -> bool {
+        self.is_hidl() && !self.is_game()
+    }
+
+    /// Whether an answer is on its way.
+    pub fn is_waiting(&self) -> bool {
+        !self.in_flight.is_empty() || self.state() == Some(DebugState::Starting)
+    }
+
+    /// How many breakpoints that are on a running script can stop at.
+    pub fn script_breakpoints(&self) -> usize {
+        let of_files: usize = self
+            .breakpoints
+            .iter()
+            .filter(|(path, _)| {
+                path.extension()
+                    .is_some_and(|end| end.eq_ignore_ascii_case("hor"))
+            })
+            .map(|(_, list)| list.iter().filter(|spec| spec.enabled).count())
+            .sum();
+        of_files + self.function_breakpoints.len()
+    }
+
     pub fn restart(&mut self) -> Result<(), String> {
         if let Some(watched) = self.watched.clone() {
             return self.watch_it_fail(
@@ -1228,9 +1286,10 @@ impl DebugManager {
     }
 
     pub fn stop(&mut self) {
+        let game = self.is_game();
         if let Some(session) = self.take_session() {
             session.stop();
-            session.dispose();
+            Self::part_from(session, game);
         }
     }
 
@@ -1249,10 +1308,22 @@ impl DebugManager {
         session
     }
 
+    /// Waits for the last answer of a session that was told to end. That of a game comes over the
+    /// link the window reads, so the window can't be what waits for it.
+    fn part_from(session: Arc<DebugSession>, game: bool) {
+        if !game {
+            return session.dispose();
+        }
+        let _ = std::thread::Builder::new()
+            .name("debugger-leaves".to_owned())
+            .spawn(move || session.dispose());
+    }
+
     pub fn detach(&mut self) {
+        let game = self.is_game();
         if let Some(session) = self.session.take() {
             session.detach_without_terminating();
-            session.dispose();
+            Self::part_from(session, game);
         }
         self.clear_runtime_state();
     }
@@ -1505,7 +1576,7 @@ impl DebugManager {
 
     /// Asks the HIDL adapter where the session is in time. `count` is at most 128.
     pub fn request_timeline(&mut self, start: u32, count: u32) -> Option<i64> {
-        if !self.is_hidl() {
+        if !self.keeps_time() {
             return None;
         }
         let s = self.session.clone()?;
@@ -1546,7 +1617,7 @@ impl DebugManager {
     }
 
     fn jump(&mut self, kind: DebugRequestKind) -> Option<i64> {
-        if !self.is_hidl() {
+        if !self.keeps_time() {
             return None;
         }
         if let Some(request) = self.in_flight.iter().find(|request| {
@@ -1593,6 +1664,9 @@ impl DebugManager {
         if !self.is_hidl() {
             return Err("fix and resume needs a HIDL debug session".to_owned());
         }
+        if self.is_game() {
+            return Err("Save the script. The running game takes it by itself.".to_owned());
+        }
         if !self.is_stopped() {
             return Err("stop the entry before fixing it".to_owned());
         }
@@ -1628,7 +1702,8 @@ impl DebugManager {
         path: &Path,
         text: Option<String>,
     ) -> Option<Result<i64, String>> {
-        if !(self.is_hidl() && self.is_stopped()) {
+        // A running game takes the saved script by itself.
+        if !(self.keeps_time() && self.is_stopped()) {
             return None;
         }
         let is_hor = path
@@ -1687,7 +1762,7 @@ impl DebugManager {
 
     /// Requests per-line execution counts and allocation counts (`hidl/heatmap`) for `path`.
     pub fn request_heatmap(&mut self, path: &Path, up_to: Option<u64>) -> Option<i64> {
-        if !self.is_hidl() {
+        if !self.keeps_time() {
             return None;
         }
         let mut args = serde_json::json!({
@@ -1784,6 +1859,9 @@ impl DebugManager {
         if !self.is_hidl() {
             return Err("Asking why needs a HIDL debug session.".to_owned());
         }
+        if self.is_game() {
+            return Err("A running game does not keep what wrote its values.".to_owned());
+        }
         if !self.is_stopped() {
             return Err("Pause the program to ask why.".to_owned());
         }
@@ -1864,7 +1942,7 @@ impl DebugManager {
     /// Asks the adapter what the functions of `path` cost. Does nothing once the adapter has
     /// refused, or while a request is on its way.
     pub fn request_function_costs(&mut self, path: &Path) {
-        if self.costs_unsupported || self.costs_request.is_some() || !self.is_hidl() {
+        if self.costs_unsupported || self.costs_request.is_some() || !self.keeps_time() {
             return;
         }
         if let Ok(id) = self.extension_request(
@@ -1944,7 +2022,8 @@ impl DebugManager {
     }
 
     fn sample_pins(&mut self) {
-        if self.pins.is_empty() || !self.is_stopped() {
+        // The values of a game come with its own ticks.
+        if self.pins.is_empty() || !self.is_stopped() || self.is_game() {
             return;
         }
         let position = if !self.is_hidl() {
@@ -2284,7 +2363,7 @@ impl DebugManager {
                 events.push(DebugManagerEvent::Failed(err));
                 self.session = None;
                 session.stop();
-                session.dispose();
+                Self::part_from(session.clone(), self.game);
                 self.clear_runtime_state();
             }
         }
@@ -2609,8 +2688,11 @@ impl DebugManager {
         self.function_costs = None;
         self.costs_request = None;
         self.costs_unsupported = false;
-        self.ribbon.clear();
-        self.pins.clear_history();
+        // What a game recorded is still its history when the debugger leaves it.
+        if !std::mem::take(&mut self.game) {
+            self.ribbon.clear();
+            self.pins.clear_history();
+        }
         self.stops = 0;
         self.position_known = false;
         self.pending_stop_mark = None;

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use horizon::bridge::{
     BridgeConnection, BridgeControlAction, BridgeMessage, HelloAck, MemoryLink, Metrics,
-    PROTOCOL_VERSION, PumpHandle, spawn_pump,
+    PROTOCOL_VERSION, PumpHandle, debug, spawn_pump,
 };
 use horizon_ui::LineHeat;
 use serde_json::{Value, json};
@@ -132,6 +132,8 @@ pub(crate) struct Runtime {
     ribbon_after: u64,
     /// The names whose values the ribbon draws.
     pinned: Vec<String>,
+    /// Takes what the game says to the debugger that looks into its scripts.
+    debugger: Option<debug::Inbox>,
 }
 
 impl Runtime {
@@ -156,6 +158,7 @@ impl Runtime {
             ribbon_due: Instant::now(),
             ribbon_after: 0,
             pinned: Vec::new(),
+            debugger: None,
         })
     }
 
@@ -180,6 +183,14 @@ impl Runtime {
         self.connection
             .as_mut()
             .is_some_and(|(link, _)| link.send(message).is_ok())
+    }
+
+    /// Streams for the debugger that looks into the scripts of the game.
+    pub fn debugger(&mut self) -> Option<(debug::Input, debug::Output)> {
+        let (link, _) = self.connection.as_ref().filter(|_| self.connected)?;
+        let (inbox, input, output) = debug::over(link.clone());
+        self.debugger = Some(inbox);
+        Some((input, output))
     }
 
     /// Whether the game has said hello, before which it takes no messages.
@@ -376,6 +387,7 @@ impl Runtime {
             if (link.is_closed() || pump.is_finished()) && messages.is_empty() {
                 self.connected = false;
                 self.connection = None;
+                self.debugger = None;
                 self.pending_step = None;
                 self.checkpoints.clear();
                 self.history = None;
@@ -403,6 +415,13 @@ impl Runtime {
                         }));
                     if self.connected {
                         self.refresh = Instant::now() - Duration::from_secs(1);
+                    }
+                }
+                message if debug::packet(&message).is_some() => {
+                    if let (Some(inbox), Some(packet)) = (&self.debugger, debug::packet(&message))
+                        && !inbox.push(packet)
+                    {
+                        self.debugger = None;
                     }
                 }
                 BridgeMessage::State(state) => sample.paused = Some(state.paused),

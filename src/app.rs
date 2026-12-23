@@ -3600,6 +3600,7 @@ impl Scene for HexApp {
         }
         self.quiet_bottom_tabs();
         if let Some(after) = self.engine_poll_delay() {
+            let after = after.min(self.tools_game_delay());
             c.commands.request_redraw_after(after);
         }
         self.guidance_frame(frame_started.elapsed().as_secs_f32() * 1000.0);
