@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use horizon::GameEngine;
+use horizon_text::TextPosition;
 use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
 
 use crate::HexApp;
@@ -76,7 +77,7 @@ fn said(window: &mut Window) -> String {
     app(window).shell_said()
 }
 
-fn copies(folder: &Path) -> Vec<PathBuf> {
+pub(super) fn copies(folder: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for item in fs::read_dir(folder).into_iter().flatten().flatten() {
         if item.path().is_dir() {
@@ -477,4 +478,38 @@ fn a_disk_that_is_full_at_the_start_is_asked_again() {
     window.types("x");
     fs::remove_file(folder.backups()).expect("out of the way");
     until_copied(&mut window, &folder, 1);
+}
+
+/// A letter typed after a file was written over is added to it, also when something was selected.
+#[test]
+fn a_file_read_again_from_the_disk_is_not_left_selected() {
+    let folder = Folder::new("read-again");
+    let file = folder.file();
+    let mut window = hex(&folder.0);
+    app(&mut window).open_file_at(file.clone(), None, None);
+    window.frame();
+    window.frame();
+    window.click(800.0, 300.0);
+    for (round, everything) in [(1, false), (2, true)] {
+        let on_disk = format!("{TEXT}// round {round}\n");
+        fs::write(&file, &on_disk).expect("changed by another program");
+        app(&mut window).with_mounted_editor(|code| {
+            let document = code.document_mut();
+            if everything {
+                document.select_all();
+            } else {
+                document.select(TextPosition::new(0, 0), TextPosition::new(0, 2));
+            }
+        });
+        app(&mut window).with_editor(|editor| {
+            let index = editor.index_of_path(&file).expect("the tab");
+            editor.reload_tab(index).expect("read again");
+        });
+        app(&mut window).mount_active_editor();
+        window.frame();
+        assert_eq!(window.text(), on_disk);
+        window.types("z");
+        assert_eq!(window.text().replacen('z', "", 1), on_disk, "round {round}");
+        app(&mut window).with_mounted_editor(|code| code.document_mut().undo());
+    }
 }

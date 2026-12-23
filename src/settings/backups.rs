@@ -762,11 +762,9 @@ impl UnsavedBackups {
                 }
                 if !tab.is_dirty() && !written_after(path, &entry.backup_file) {
                     let scroll = tab.editor().scroll_pixels();
-                    let caret = tab.document().caret();
-                    let document = tab.document_mut();
-                    document.select_all();
-                    document.replace(&shown);
-                    document.move_to(caret, false);
+                    // Writes over everything as it is. A selection would come back with an undo, and the next letter
+                    // typed would take the place of the whole text.
+                    tab.document_mut().replace(&shown);
                     tab.editor_mut().set_scroll_pixels(scroll);
                     self.taken
                         .entry(backup_key_of(Some(path), ""))

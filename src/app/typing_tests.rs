@@ -336,3 +336,78 @@ fn a_key_changes_the_lines_the_extensions_share_and_copies_none_of_the_others() 
 
     let _ = fs::remove_dir_all(&folder);
 }
+
+/// Unsaved text comes back at the next start with nothing selected, or the first letter typed would take its place.
+#[test]
+fn a_letter_typed_after_unsaved_text_came_back_is_added_to_it() {
+    const SAVED: &str = "fn main() {}\n";
+    let folder = std::env::temp_dir().join(format!("hex-typing-restored-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).expect("a temporary folder");
+    let file = folder.join("kept.rs");
+    fs::write(&file, SAVED).expect("a file");
+    let start = || {
+        let mut app = HexApp::new(LaunchOptions::default());
+        app.test_data_dir = Some(folder.join("data"));
+        let mut window = Window(GameEngine::new(Default::default()));
+        window.0.set_scene(app);
+        window.frame();
+        window
+    };
+    // As choosing the file with the keyboard does, without a click that would move the caret.
+    let choose = |window: &mut Window| {
+        let app = window.0.top_scene_mut::<HexApp>().expect("the app");
+        app.open_file_at(file.clone(), None, None);
+        app.focus_editor_slot();
+        window.frame();
+        window.frame();
+    };
+
+    let mut window = start();
+    choose(&mut window);
+    window.types("ab");
+    let unsaved = format!("ab{SAVED}");
+    assert_eq!(window.text(), unsaved);
+    let copied = || {
+        crate::app::recovery_tests::copies(&folder.join("data"))
+            .iter()
+            .any(|copy| fs::read_to_string(copy).is_ok_and(|text| text.contains(&unsaved)))
+    };
+    for _ in 0..1000 {
+        if copied() {
+            break;
+        }
+        window.frame();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(copied(), "no copy of the unsaved text");
+    // Ended without being asked, as by a crash.
+    drop(window);
+
+    let mut window = start();
+    choose(&mut window);
+    assert_eq!(window.text(), unsaved, "what came back");
+    window.types("z");
+    let typed = window.text();
+    assert_eq!(
+        typed.replacen('z', "", 1),
+        unsaved,
+        "with a letter: {typed:?}"
+    );
+
+    // Taking back what was typed and what came back leaves nothing selected either.
+    window.holding_shortcut_key();
+    window.key(Key::Z, Some("\u{1a}"));
+    assert_eq!(window.text(), unsaved, "undone once");
+    window.key(Key::Z, Some("\u{1a}"));
+    window.holding(false, false);
+    assert_eq!(window.text(), SAVED, "undone twice");
+    window.types("z");
+    let typed = window.text();
+    assert_eq!(
+        typed.replacen('z', "", 1),
+        SAVED,
+        "after the undo: {typed:?}"
+    );
+    let _ = fs::remove_dir_all(&folder);
+}
