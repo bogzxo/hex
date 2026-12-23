@@ -12,7 +12,7 @@ use horizon_core::Rect;
 use horizon_ui::Paint;
 use horizon_ui::motion::ScrollEase;
 
-use super::document::{Document, field_value, unquote};
+use super::document::{Document, Entity, field_value, unquote};
 use super::thumbs::{self, Thumb, ThumbCache};
 use super::{Hit, Region, icon, label, pill};
 
@@ -51,6 +51,52 @@ struct Rows {
     collapsed: u64,
     expanded: u64,
     rows: Rc<[Row]>,
+}
+
+/// What an entity is, by the first of these components it has. A lamp in its case is a lamp, and a player with a hull a
+/// player.
+const SIGNS: &[(&str, &str, &str)] = &[
+    ("Camera3D", "device-camera-video", "▱"),
+    ("Camera2D", "device-camera", "▱"),
+    ("DirectionalLight3D", "color-mode", "☼"),
+    ("WorldEnvironment3D", "cloud", "☁"),
+    ("OmniLight3D", "lightbulb", "✦"),
+    ("SpotLight3D", "lightbulb", "✦"),
+    ("Light2D", "lightbulb", "✦"),
+    ("LightProbeVolume3D", "sparkle", "✧"),
+    ("ReflectionProbe3D", "mirror", "✧"),
+    ("CharacterBody3D", "person", "◎"),
+    ("CharacterBody2D", "symbol-class", "◎"),
+    ("GrassField3D", "graph", "≋"),
+    ("NaniteMesh3D", "ruby", "◆"),
+    ("PrototypeBlock3D", "symbol-method", "■"),
+    ("Sprite2D", "file-media", "▣"),
+    ("SpriteRenderer", "file-media", "▣"),
+    ("Tilemap2D", "layout", "▤"),
+    ("CanvasLayer", "layers", "▱"),
+    ("AudioSource3D", "unmute", "♫"),
+    ("AudioSource2D", "unmute", "♫"),
+    ("AudioListener3D", "mic", "♫"),
+    ("RigidBody3D", "symbol-class", "◎"),
+    ("RigidBody2D", "symbol-class", "◎"),
+    ("SpringArm3D", "link", "◇"),
+    ("Joint3D", "link", "◇"),
+    ("BoneAttachment3D", "plug", "◇"),
+    ("Collider3D", "shield", "▢"),
+];
+
+/// The icon for a row, and what stands for it without the font of icons.
+fn sign(node: &Entity, is_parent: bool) -> (&'static str, &'static str) {
+    if node.base.is_some() {
+        return ("package", "◇");
+    }
+    let has = |wanted: &str| node.components.iter().any(|part| part.kind.rsplit('.').next() == Some(wanted));
+    match SIGNS.iter().find(|(kind, _, _)| has(kind)) {
+        Some((_, glyph, fallback)) => (glyph, fallback),
+        // Only there to hold the others together.
+        None if is_parent && node.components.is_empty() => ("folder", "▸"),
+        None => ("symbol-object", "◇"),
+    }
 }
 
 /// The name without its trailing number, for a name that has one.
@@ -538,29 +584,8 @@ impl SceneTree {
                         hits.push(Region::new(r, Hit::Fold(id), "Expand or collapse children"));
                     }
                 }
-                let kind = node
-                    .components
-                    .first()
-                    .map(|c| c.kind.as_str());
-                let (glyph, fallback) = if node.base.is_some() {
-                    ("package", "◇")
-                } else {
-                    match kind
-                        .unwrap_or_default()
-                        .rsplit('.')
-                        .next()
-                        .unwrap_or_default()
-                    {
-                        "Camera2D" => ("device-camera", "▱"),
-                        "Sprite2D" | "SpriteRenderer" => ("file-media", "▣"),
-                        "RigidBody2D" | "CharacterBody2D" => ("symbol-class", "◎"),
-                        "Tilemap2D" => ("layout", "▤"),
-                        "Light2D" => ("lightbulb", "✦"),
-                        "AudioSource2D" => ("unmute", "♫"),
-                        "CanvasLayer" => ("layers", "▱"),
-                        _ => ("symbol-object", "◇"),
-                    }
-                };
+                let is_parent = doc.entities.get(id + 1).is_some_and(|child| child.parent == Some(id));
+                let (glyph, fallback) = sign(node, is_parent);
                 let picture = pictures.get(id).and_then(Option::as_deref);
                 match picture.map(|path| (path, thumbs.of(path))) {
                     Some((path, thumb @ Thumb::Ready(_))) => thumbs::paint(
@@ -649,5 +674,30 @@ impl SceneTree {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_has_a_sign_of_its_own() {
+        for (kind, glyph, _) in SIGNS {
+            assert!(crate::theme::Theme::codicon(glyph).is_some(), "{kind} has no icon {glyph}");
+        }
+        let source = "scene 3d\nentity Yard {\n    entity Wall {\n        PrototypeBlock3D block {},\n    },\n}\n\
+            entity Lantern {\n    PrototypeBlock3D case {},\n    OmniLight3D light {},\n}\n\
+            entity Spot {\n}\nentity Coin: prefabs.coin {\n}\n";
+        let document = Document::parse("Test.scene.hor".into(), source.into()).unwrap();
+        let signs: Vec<_> = (0..document.entities.len())
+            .map(|id| {
+                let is_parent = document.entities.get(id + 1).is_some_and(|child| child.parent == Some(id));
+                (&*document.entities[id].name, sign(&document.entities[id], is_parent).0)
+            })
+            .collect();
+        let wanted =
+            [("Yard", "folder"), ("Wall", "symbol-method"), ("Lantern", "lightbulb"), ("Spot", "symbol-object"), ("Coin", "package")];
+        assert_eq!(signs, wanted);
     }
 }
