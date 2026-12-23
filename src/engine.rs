@@ -37,7 +37,7 @@ mod viewport3d;
 mod world3d;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -2419,11 +2419,19 @@ impl EngineWorkspaceView {
                     .take(120)
                     .collect()
             }
+            Kind::Text if !self.names_of_model(id, &property).is_empty() => {
+                let names = self.names_of_model(id, &property).into_iter().map(|name| (name.clone(), quoted(&name)));
+                std::iter::once(("None".to_owned(), quoted(""))).chain(names).collect()
+            }
             Kind::Reference => self
                 .dock
                 .files
                 .iter()
-                .take(60)
+                .filter(|path| {
+                    let is_model = self.is_field_of(id, &property, "NaniteMesh3D");
+                    !is_model || Category::path(path) == Some(Category::Models)
+                })
+                .take(120)
                 .map(|path| {
                     let path = self.reference(path);
                     (path.clone(), quoted(&path))
@@ -2461,6 +2469,36 @@ impl EngineWorkspaceView {
     }
 
     /// The words a field of a 3D component takes.
+    fn is_field_of(&self, id: usize, property: &Property, kind: &str) -> bool {
+        let component = |doc: &Document| Some(doc.entities.get(id)?.components.get(property.component?)?.kind == kind);
+        self.document.as_ref().and_then(component) == Some(true)
+    }
+
+    /// The clips or bones a field can name, from the model it is about. Empty for any other field, and until the model
+    /// is ready.
+    fn names_of_model(&self, id: usize, property: &Property) -> Vec<String> {
+        let names = || {
+            let doc = self.document.as_ref()?;
+            let clips = match &*property.key {
+                "clip" if self.is_field_of(id, property, "Animator3D") => true,
+                "bone" if self.is_field_of(id, property, "BoneAttachment3D") => false,
+                _ => return None,
+            };
+            // What hangs on a bone is a child of the one that has the bones.
+            let owner = if clips { id } else { doc.entities[id].parent? };
+            let mesh = doc.entities[owner].component("NaniteMesh3D")?;
+            let rig = self.rig_of(&unquote(document::field_value(&mesh.fields, &doc.source, &["asset"])?))?;
+            let mut names: Vec<String> = match clips {
+                true => rig.clips.iter().map(|clip| clip.name.clone()).collect(),
+                false => rig.joints.iter().map(|joint| joint.name.clone()).collect(),
+            };
+            let mut seen = HashSet::new();
+            names.retain(|name| !name.is_empty() && seen.insert(name.clone()));
+            Some(names)
+        };
+        names().unwrap_or_default()
+    }
+
     fn words_of(&self, id: usize, property: &Property) -> Option<&'static [&'static str]> {
         let doc = self.document.as_ref()?;
         let component = doc.entities[id].components.get(property.component?)?;

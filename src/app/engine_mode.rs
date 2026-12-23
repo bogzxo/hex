@@ -581,6 +581,18 @@ impl super::HexApp {
         saved.is_ok()
     }
 
+    /// Another number once a scene was changed or saved.
+    pub(super) fn engine_texts_state(&self) -> u64 {
+        let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        view.map_or(0, EngineWorkspaceView::texts_state)
+    }
+
+    /// Gives a scene the unsaved text of a Hex before this one back.
+    pub(super) fn engine_take_back(&mut self, path: &Path, text: &str) -> Result<bool, String> {
+        let id = self.engine_mount();
+        self.ui.get_mut::<EngineWorkspaceView>(id).ok_or("No Engine workspace")?.take_back(path, text)
+    }
+
     /// Every frame: what there is to say about scenes that a busy disk writes, and whether it still does.
     pub(super) fn engine_saves_tick(&mut self) -> bool {
         let Some(view) = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id)) else {

@@ -152,23 +152,23 @@ entity Player: prefabs.player {
 }
 
 entity CoinAhead: prefabs.coin {
-    at: (0, 1, 2),
+    at: (0, 0.6, 2),
 }
 
 entity CoinCorner: prefabs.coin {
-    at: (9, 1, 8),
+    at: (9, 0.6, 8),
 }
 
 entity CoinUpstairs: prefabs.coin {
-    at: (-6, 3, -6),
+    at: (-6, 2.6, -6),
 }
 
 entity CoinLow: prefabs.coin {
-    at: (4, 2, -3),
+    at: (4, 1.6, -3),
 }
 
 entity CoinHigh: prefabs.coin {
-    at: (7, 3, -5),
+    at: (7, 2.6, -5),
 }
 ";
 
@@ -228,6 +228,7 @@ pub(super) fn scaffold(
     put(root, "project.hor", project_source(name, namespace, typing))?;
     put(root, "prefabs/player.prefab.hor", prefab)?;
     put(root, "scripts/PlayerController.hor", script)?;
+    put(root, character::FIGURE_PLACE, character::FIGURE)?;
     put(root, "prefabs/coin.prefab.hor", COIN_PREFAB)?;
     put(root, "scripts/Coin.hor", own(COIN_SCRIPT))?;
     put(root, "scripts/Gate.hor", own(GATE_SCRIPT))?;

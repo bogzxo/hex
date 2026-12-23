@@ -22,8 +22,9 @@ use super::shell::NoticeSeverity;
 use crate::bridge::{AppAction, BottomTab, SidebarView};
 use crate::dock::{BOTTOM_ID, SIDEBAR_ID};
 use crate::editor::TabId;
+use crate::engine::EngineWorkspaceView;
 use crate::settings::{
-    AuxiliaryWindowSnapshot, BackupRestoreReport, BackupRetarget, CredentialStore, LEGACY_FILE,
+    AuxiliaryWindowSnapshot, BACKUP_AFTER, BACKUP_AGAIN, BackupRestoreReport, BackupRetarget, CredentialStore, LEGACY_FILE,
     LEGACY_KEYS_FILE, SessionController, SessionPaths, SessionSaveReport, SettingsPanel,
     StartupReport, TERMINAL_SESSIONS_FILE, WindowBounds,
 };
@@ -52,6 +53,8 @@ pub(super) struct SessionState {
     terminal_dirty: bool,
     /// The terminal had tabs at some point this run (an empty session may then be saved).
     terminal_seen_tabs: bool,
+    /// The state of the scenes of the Engine workspace that was last looked at, and when its copy is due.
+    scenes_copied: (u64, Option<Instant>),
 }
 
 impl Default for SessionState {
@@ -69,6 +72,7 @@ impl Default for SessionState {
             terminal_written: None,
             terminal_dirty: false,
             terminal_seen_tabs: false,
+            scenes_copied: (0, None),
         }
     }
 }
@@ -394,8 +398,10 @@ impl super::HexApp {
             });
         }
 
+        let mut backups = report.backups;
+        self.session_restore_scenes(&mut backups);
         // Surface concise non-secret startup notices.
-        if !self.session_say_recovered(&report.backups) && !report.skipped_documents.is_empty() {
+        if !self.session_say_recovered(&backups) && !report.skipped_documents.is_empty() {
             self.set_status(
                 format!(
                     "Skipped {} missing file(s) from previous session",
@@ -406,6 +412,34 @@ impl super::HexApp {
         }
         for warning in report.warnings {
             self.log_output(format!("[session] {warning}"));
+        }
+    }
+
+    /// Gives the Engine workspace its unsaved scenes back. One that can't have its text any more, because the file is
+    /// another one by now or gone, gets a tab beside it like any other text.
+    fn session_restore_scenes(&mut self, report: &mut BackupRestoreReport) {
+        for entry in std::mem::take(&mut report.scenes) {
+            let modified = |path: &Path| std::fs::metadata(path).and_then(|about| about.modified()).ok();
+            let path = entry.path.clone().unwrap_or_default();
+            let written = modified(&path);
+            let as_copied = written.is_some() && written <= modified(&entry.backup_file);
+            let back = if as_copied { self.engine_take_back(&path, &entry.text) } else { Err(String::new()) };
+            let backups = self.session_state.controller.backups_mut();
+            match back {
+                Ok(true) => {
+                    report.restored.push(format!("{} in the Engine workspace", entry.name));
+                    backups.scene_is_back(entry);
+                }
+                Ok(false) => backups.done_with(&entry),
+                Err(_) => {
+                    self.unmount_active_editor();
+                    let backups = self.session_state.controller.backups_mut();
+                    let other = backups.restore_into_editor(vec![entry], &mut self.editor, &|_, _, _| None);
+                    self.mount_active_editor();
+                    report.restored.extend(other.restored);
+                    report.beside.extend(other.beside);
+                }
+            }
         }
     }
 
@@ -783,6 +817,7 @@ impl super::HexApp {
         if let Some((names, why)) = self.session_state.controller.copies_failed(now) {
             self.set_status(crate::settings::no_copy(&names, &why), true);
         }
+        let scenes = self.session_copy_scenes(now);
         if self.session_state.controller.is_due(now) {
             // The terminal reports changes itself; the periodic save is the safety net.
             self.session_save_terminal(true);
@@ -807,7 +842,30 @@ impl super::HexApp {
             }
             self.mount_active_editor();
         }
-        self.session_state.controller.wants_frame_in(now)
+        let texts = self.session_state.controller.wants_frame_in(now);
+        texts.into_iter().chain(scenes).min()
+    }
+
+    /// Copies the unsaved scenes a second after one was changed or saved. How long until the next copy is due.
+    fn session_copy_scenes(&mut self, now: Instant) -> Option<Duration> {
+        let state = self.engine_texts_state();
+        let (seen, due) = &mut self.session_state.scenes_copied;
+        if *seen != state {
+            *seen = state;
+            due.get_or_insert(now + BACKUP_AFTER);
+        }
+        if self.session_state.controller.backups_mut().has_failed_scene() {
+            due.get_or_insert(now + BACKUP_AGAIN);
+        }
+        let at = (*due)?;
+        if at > now {
+            return Some(at - now);
+        }
+        *due = None;
+        if let Some(view) = self.engine_state_widget().and_then(|id| self.ui.get::<EngineWorkspaceView>(id)) {
+            self.session_state.controller.backups_mut().sync_scenes(view.unsaved_texts());
+        }
+        None
     }
 
     /// Clean close/shutdown hook: unmounts the active editor, persists final session state,

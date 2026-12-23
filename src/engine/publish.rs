@@ -860,7 +860,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         if let (Some(exe), Some(stage)) = (&options.hidl, &modules)
             && scripts > 0
         {
-            let run = run_hidl(exe, &["build", &stage.to_string_lossy()], &[])?;
+            let run = run_hidl(exe, &["build", "--emit-mir", &stage.to_string_lossy()], &[])?;
             if run.code != Some(0) || run.out.trim().is_empty() {
                 log_lines(emit, &readiness::strip_stage(&run.err, stage), 20);
                 return Err("hidl build produced no program".into());
@@ -1441,6 +1441,39 @@ mod tests {
         assert_eq!(run.code, Some(0), "{}", run.err);
         assert!(run.out.contains("scripts: NativeAOT image"), "{}", run.out);
         assert!(!run.err.contains("fault"), "{}", run.err);
+    }
+
+    /// A player can't mend a script. The rest of the game goes on, and what went wrong is told once.
+    #[test]
+    fn a_published_game_goes_on_after_a_script_fails() {
+        let root = solid_project();
+        let feet = "namespace Dash;\n\nbehaviour Feet(reach: f32 = 2.0) {\n  var ticks: int = 0;\n\n  on fixed_tick(dt) {\n    \
+                    this.ticks += 1;\n    if (this.ticks == 60) print(\"still here \");\n    let steps = [1, 2, 3];\n    \
+                    this.reach = steps[this.ticks] * 1.0;\n  }\n}\n";
+        fs::write(root.join("scripts/Feet.hor"), feet).unwrap();
+        let player = program("HORIZON_PLAYER", "horizon-player");
+        for tier in [Tier::Bytecode, Tier::AotImage] {
+            let mut options = options(&root, Target::PackOnly);
+            options.hidl = Some(program("HIDL", "hidl"));
+            options.player = Some(player.clone());
+            options.tier = tier;
+            let mut log = Vec::new();
+            let report = publish(&options, &mut |event| {
+                if let Event::Log(line) = event {
+                    log.push(line);
+                }
+            });
+            let report = report.unwrap_or_else(|e| panic!("{e}\n{}", log.join("\n")));
+            let mut command = Command::new(&player);
+            command.arg("--pack").arg(&report.output);
+            command.env("HORIZON_WINDOW", "background").env("HORIZON_QUIT_AFTER", "3");
+            let run = run(command).unwrap();
+            let said = format!("{tier:?}\n{}{}", run.out, run.err);
+            assert_eq!(run.code, Some(0), "{said}");
+            assert_eq!(said.matches("Feet.hor:10").count(), 1, "{said}");
+            assert!(said.contains("still here"), "{said}");
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

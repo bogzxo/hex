@@ -150,6 +150,35 @@ impl EngineWorkspaceView {
         result.and(errors.into_iter().next().map_or(Ok(()), Err))
     }
 
+    /// The documents that aren't saved, with a number that is another one after each change, and the largest number of
+    /// all, which costs nothing to ask for in every frame.
+    pub(crate) fn unsaved_texts(&self) -> impl Iterator<Item = (&Path, u64, &str)> {
+        let shown = if self.running && !self.play_keep { &self.play_document } else { &self.document };
+        let all = shown.iter().chain(self.open_documents.values());
+        all.filter(|document| document.dirty()).map(|document| (&*document.path, document.revision(), &*document.source))
+    }
+
+    /// Another number once a document was changed or saved.
+    pub(crate) fn texts_state(&self) -> u64 {
+        let shown = if self.running && !self.play_keep { &self.play_document } else { &self.document };
+        shown.iter().chain(self.open_documents.values()).map(Document::state).max().unwrap_or_default()
+    }
+
+    /// Shows a scene with the unsaved text that a Hex before this one had of it. `false` when its file has that text.
+    pub(crate) fn take_back(&mut self, path: &Path, text: &str) -> Result<bool, String> {
+        let mut document = Document::load(path)?;
+        if *document.source == *text {
+            return Ok(false);
+        }
+        document.take_back(text)?;
+        if self.document.as_ref().is_some_and(|shown| shown.path == path) {
+            self.document = None;
+        }
+        self.open_documents.insert(path.to_owned(), document);
+        self.load(path.to_owned());
+        Ok(true)
+    }
+
     /// Waits for what is on its way, before Hex asks about what isn't saved.
     pub(crate) fn finish_saves(&mut self) {
         if !self.saves.waiting.is_empty() {
@@ -226,6 +255,32 @@ mod tests {
     fn put(view: &mut EngineWorkspaceView, x: u32) {
         let document = view.document.as_mut().expect("a scene");
         document.write_field(0, None, "at", format!("({x}, 0, 0)")).expect("moved");
+    }
+
+    #[test]
+    fn a_scene_gets_its_unsaved_text_back() {
+        let project = Project::new("back");
+        let path = project.write("Main.scene.hor", &scene(1));
+        let mut view = project.opened(&path);
+        let before = view.texts_state();
+        assert_eq!(view.unsaved_texts().count(), 0);
+        put(&mut view, 2);
+        assert!(view.texts_state() > before);
+        let text = view.unsaved_texts().next().expect("not saved").2.to_owned();
+
+        let mut next = project.opened(&path);
+        assert_eq!(next.take_back(&path, &text), Ok(true));
+        let document = next.document.as_mut().expect("on show");
+        assert!(document.dirty() && document.source == scene(2));
+        document.undo();
+        assert_eq!(document.source, scene(1));
+        assert_eq!(next.take_back(&path, &scene(1)), Ok(false));
+        assert!(next.take_back(&path, "scene 3d\nentity {").is_err());
+        assert_eq!(next.document.as_ref().expect("still there").source, scene(1));
+        let before = next.texts_state();
+        put(&mut next, 5);
+        assert!(next.save());
+        assert!(next.texts_state() > before && next.unsaved_texts().count() == 0);
     }
 
     #[test]

@@ -1659,7 +1659,9 @@ impl SessionController {
                 (document.unsaved_bytes == Some(bytes))
                     .then(|| TextPosition::new(document.cursor_line, document.cursor_column))
             };
+            let (scenes, entries) = entries.into_iter().partition(|entry| entry.scene);
             report.backups = self.backups.restore_into_editor(entries, editor, &newer);
+            report.backups.scenes = scenes;
             report.backups.unreadable = unreadable;
         }
 

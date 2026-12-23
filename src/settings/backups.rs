@@ -26,6 +26,8 @@ use std::{
 
 pub const BACKUP_HEADER: &str = "// hex backup of ";
 pub const BACKUP_UNTITLED: &str = "untitled:";
+/// Stands behind the name of a copy that came from the Engine workspace, where a tab has its caret.
+const SCENE: &str = "\tscene";
 /// How long after a change its copy is written.
 pub const BACKUP_AFTER: Duration = Duration::from_secs(1);
 /// How long after a copy could not be written it is tried again.
@@ -44,6 +46,8 @@ pub struct BackupEntry {
     pub text: String,
     /// Where the caret was in this very text.
     pub caret: Option<TextPosition>,
+    /// It was a scene or a prefab of the Engine workspace, and not a tab.
+    pub scene: bool,
     pub backup_file: PathBuf,
 }
 
@@ -57,6 +61,8 @@ pub struct BackupRestoreReport {
     pub beside: Vec<String>,
     /// Copies of what the file says already.
     pub skipped_clean: usize,
+    /// Scenes and prefabs of the Engine workspace, which it still has to get back.
+    pub scenes: Vec<BackupEntry>,
     /// Copies that could not be read and where they are now.
     pub unreadable: Vec<PathBuf>,
 }
@@ -157,11 +163,17 @@ pub fn format_backup_text(
     format!("{BACKUP_HEADER}{target}\t{line}:{column}\n{text}")
 }
 
+fn scene_key_of(path: &Path) -> String {
+    format!("{}-scene", backup_key_of(Some(path), ""))
+}
+
 /// Parses a single backup `.hor` file payload. Returns `None` if header is missing/invalid.
 pub fn parse_backup_text(raw: &str, backup_file: PathBuf) -> Option<BackupEntry> {
     let rest = raw.strip_prefix(BACKUP_HEADER)?;
     let nl = rest.find('\n')?;
     let target = rest[..nl].trim_end_matches('\r');
+    let scene = target.ends_with(SCENE);
+    let target = target.strip_suffix(SCENE).unwrap_or(target);
     // Copies of before had no caret, and a name may have a tab in it.
     let split = target.rsplit_once('\t').and_then(|(target, place)| {
         let (line, column) = place.split_once(':')?;
@@ -182,13 +194,17 @@ pub fn parse_backup_text(raw: &str, backup_file: PathBuf) -> Option<BackupEntry>
             .to_string();
         (Some(p), name)
     };
-    let key = backup_key_of(path.as_deref(), &name);
+    let key = match &path {
+        Some(path) if scene => scene_key_of(path),
+        _ => backup_key_of(path.as_deref(), &name),
+    };
     Some(BackupEntry {
         key,
         path,
         name,
         text,
         caret,
+        scene,
         backup_file,
     })
 }
@@ -429,6 +445,8 @@ pub struct UnsavedBackups {
     /// Keys whose copy is written or on its way.
     kept: HashSet<String>,
     seen: HashMap<String, SeenTab>,
+    /// The scenes that have a copy, and the state each is of.
+    scenes: HashMap<String, u64>,
     /// Copies of an earlier Hex that a tab was restored from, by the key of that tab. They go when
     /// the tab's own copy is on the disk.
     taken: HashMap<String, Vec<PathBuf>>,
@@ -575,6 +593,7 @@ impl UnsavedBackups {
 
     fn forget(&mut self, key: &str) {
         self.seen.remove(key);
+        self.scenes.remove(key);
         self.failing.remove(key);
         let mut files = self.taken.remove(key).unwrap_or_default();
         if self.kept.remove(key) {
@@ -604,6 +623,54 @@ impl UnsavedBackups {
             self.forget(&key);
         }
         self.seen.clear();
+    }
+
+    /// Hands every scene of the Engine workspace that isn't saved to the writer, with a number that is another one
+    /// after each change. The copies of all others go.
+    pub fn sync_scenes<'a>(&mut self, unsaved: impl Iterator<Item = (&'a Path, u64, &'a str)>) {
+        let unsaved: Vec<_> = unsaved.collect();
+        if self.homeless && (unsaved.is_empty() || self.start().is_err()) {
+            return;
+        }
+        let Some(folder) = self.folder().map(Path::to_owned) else { return };
+        let mut open = HashSet::new();
+        for (path, state, text) in unsaved {
+            let key = scene_key_of(path);
+            open.insert(key.clone());
+            if self.scenes.insert(key.clone(), state) == Some(state) {
+                continue;
+            }
+            self.kept.insert(key.clone());
+            self.waiting += 1;
+            let target = path.to_string_lossy();
+            let target = if cfg!(windows) { target.replace('\\', "/") } else { target.into_owned() };
+            if let Some(home) = &self.home {
+                home.send(Job::Keep {
+                    file: folder.join(format!("{key}.hor")),
+                    name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+                    payload: format!("{BACKUP_HEADER}{target}{SCENE}\n{text}"),
+                    instead_of: self.taken.remove(&key).unwrap_or_default(),
+                    key,
+                    turns: 1,
+                });
+            }
+        }
+        let known = self.kept.iter().chain(self.taken.keys());
+        let gone: Vec<String> =
+            known.filter(|key| key.ends_with("-scene") && !open.contains(*key)).cloned().collect();
+        for key in gone {
+            self.forget(&key);
+        }
+    }
+
+    /// Whether the copy of a scene could not be written and has to be tried again.
+    pub fn has_failed_scene(&self) -> bool {
+        self.failing.iter().any(|key| key.ends_with("-scene"))
+    }
+
+    /// The Engine workspace has the scene of `entry` again. The old copy goes when there is a new one.
+    pub fn scene_is_back(&mut self, entry: BackupEntry) {
+        self.taken.entry(entry.key).or_default().push(entry.backup_file);
     }
 
     /// What a tab has that is not saved: its key, the file and the text.
@@ -693,6 +760,7 @@ impl UnsavedBackups {
                 }
                 Err(err) => {
                     self.seen.remove(&key);
+                    self.scenes.remove(&key);
                     if !outcome.left.is_empty() {
                         self.taken
                             .entry(key.clone())
@@ -864,7 +932,8 @@ impl UnsavedBackups {
         report
     }
 
-    fn done_with(&self, entry: &BackupEntry) {
+    /// Its text is on the disk already.
+    pub fn done_with(&self, entry: &BackupEntry) {
         if let Some(home) = &self.home {
             home.send(Job::Remove(vec![entry.backup_file.clone()]));
         }

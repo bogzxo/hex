@@ -48,7 +48,7 @@ fn declares(word: &str) -> Option<(SymbolKind, Ground)> {
 fn goes_before(word: &str) -> bool {
     matches!(
         word,
-        "public" | "private" | "open" | "abstract" | "partial" | "static" | "comptime" | "thread"
+        "public" | "private" | "open" | "abstract" | "partial" | "static" | "thread"
     )
 }
 

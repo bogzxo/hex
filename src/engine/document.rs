@@ -671,6 +671,8 @@ pub(super) struct Document {
     pub format: Format,
     /// Changes whenever `source` does, so what was worked out from the text can be kept.
     revision: u64,
+    /// Counts on with `revision` when the file gets its text.
+    kept: u64,
     /// A place has three numbers.
     solid: bool,
     saved: String,
@@ -732,6 +734,7 @@ impl Document {
             entities,
             format,
             revision: next_revision(),
+            kept: 0,
             solid,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -801,6 +804,20 @@ impl Document {
     /// A save of `text` is through. The document may have gone on since.
     pub(super) fn now_on_disk(&mut self, text: &str) {
         text.clone_into(&mut self.saved);
+        self.kept = next_revision();
+    }
+
+    /// Another number after each change and after each save.
+    pub(super) fn state(&self) -> u64 {
+        self.revision.max(self.kept)
+    }
+
+    /// Gets the text again that it had when Hex ended without asking. One step back shows what the file has.
+    pub(super) fn take_back(&mut self, text: &str) -> Result<(), String> {
+        let before = self.source.clone();
+        self.replace_source(text.to_owned())?;
+        self.undo.push(before);
+        Ok(())
     }
 
     fn replace_source(&mut self, source: String) -> Result<(), String> {
@@ -1408,13 +1425,24 @@ impl Document {
         kind: &str,
         fields: &[(&str, &str)],
     ) -> Result<(), String> {
+        self.bring_component(index, kind, fields, true)
+    }
+
+    /// The same, and without `record` it belongs to the step before.
+    pub fn bring_component(
+        &mut self,
+        index: usize,
+        kind: &str,
+        fields: &[(&str, &str)],
+        record: bool,
+    ) -> Result<(), String> {
         let node = &self.entities[index];
         if node.components.iter().any(|c| c.kind == kind) {
             return Ok(());
         }
         let entries: Vec<_> = fields.iter().map(|(key, value)| format!("{key}: {value}")).collect();
         let text = block_text(&format!("{kind} {}", instance_name(kind, &node.components)), &entries);
-        self.patch(self.append(&node.block, &[text]), true)
+        self.patch(self.append(&node.block, &[text]), record)
     }
 
     pub fn remove_component(&mut self, index: usize, component: usize) -> Result<(), String> {
