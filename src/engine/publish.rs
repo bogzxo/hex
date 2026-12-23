@@ -14,6 +14,7 @@ mod dialog;
 mod package;
 mod reach;
 mod readiness;
+mod serve;
 
 pub(crate) use dialog::{CLOSE, PublishDialog};
 pub(crate) use reach::Manifest;
@@ -27,6 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
+use horizon::assets3d::CACHE_DIRECTORY;
 use package::{Entries, META};
 use reach::{Inventory, Kind};
 
@@ -55,15 +57,17 @@ pub(crate) enum Target {
     PackOnly,
     Windows,
     Linux,
+    Web,
 }
 
 impl Target {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::MacApp,
         Self::Standalone,
         Self::PackOnly,
         Self::Windows,
         Self::Linux,
+        Self::Web,
     ];
 
     /// What a game is by default here: an `.app` on macOS, a program folder elsewhere.
@@ -82,6 +86,7 @@ impl Target {
             Self::PackOnly => "Cooked .hpak Content Pack Only",
             Self::Windows => "Windows (.exe)",
             Self::Linux => "Linux",
+            Self::Web => "Web Browser",
         }
     }
 
@@ -92,6 +97,7 @@ impl Target {
             Self::PackOnly => "Only game.hpak, for a player you already have",
             Self::Windows => "Needs a Windows horizon-player.exe in targets/windows-x64",
             Self::Linux => "Needs a Linux horizon-player in targets/linux-x64",
+            Self::Web => "A folder for a web server. Needs the page of the engine in targets/web",
         }
     }
 
@@ -102,6 +108,7 @@ impl Target {
             Self::PackOnly => false,
             Self::Windows => cfg!(windows),
             Self::Linux => cfg!(target_os = "linux"),
+            Self::Web => false,
         }
     }
 
@@ -115,6 +122,7 @@ impl Target {
             Self::MacApp => Some("macos-arm64"),
             Self::Windows => Some("windows-x64"),
             Self::Linux => Some("linux-x64"),
+            Self::Web => Some("web"),
             Self::Standalone | Self::PackOnly => None,
         }
     }
@@ -125,6 +133,7 @@ impl Target {
             Self::PackOnly => ".hpak",
             Self::Windows => "-windows",
             Self::Linux => "-linux",
+            Self::Web => "-web",
             Self::Standalone => {
                 if cfg!(windows) {
                     "-windows"
@@ -175,6 +184,9 @@ fn pack_manifest(options: &Options, tier: Tier, cooked: &Manifest) -> serde_json
         "scripts": cooked.scripts,
         "assets": cooked.assets,
     });
+    if options.target == Target::Web {
+        manifest["cooked"] = package::COOKED_BESIDE.into();
+    }
     if cooked.scripts > 0 {
         manifest["script"] = match tier {
             Tier::Bytecode => serde_json::json!({ "generator": tier.generator() }),
@@ -578,7 +590,9 @@ fn build_image(
 }
 
 fn executable_name(target: Target) -> &'static str {
-    if target.windows() {
+    if target == Target::Web {
+        "horizon-page.js"
+    } else if target.windows() {
         "horizon-player.exe"
     } else {
         "horizon-player"
@@ -646,6 +660,13 @@ pub(crate) fn locate_player(target: Target) -> Result<PathBuf, String> {
         .cloned()
         .ok_or_else(|| {
             let looked: Vec<_> = candidates.iter().map(|p| p.display().to_string()).collect();
+            if target == Target::Web {
+                return format!(
+                    "No {} found. Looked in: {}. `web/build.ps1 horizon-page -Release` of the engine builds it.",
+                    executable_name(target),
+                    looked.join(", ")
+                );
+            }
             format!(
                 "No {} found. Looked in: {}. Build it with `cargo build -p horizon --features nanite --bin horizon-player` or choose the .hpak-only target.",
                 executable_name(target),
@@ -666,7 +687,7 @@ fn check_player(path: &Path) -> Result<(), String> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_ascii_lowercase());
-    if !name.is_some_and(|n| n.starts_with("horizon-player")) {
+    if !name.is_some_and(|n| n.starts_with("horizon-player") || n == "horizon-page.js") {
         return Err(format!(
             "{} is not horizon-player; the IDE binary is never shipped",
             path.display()
@@ -840,12 +861,19 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
 
     // 4. Cook the pack: baked documents, reachable assets, program bytecode, a manifest.
     let pack_path = work.0.join("game.hpak");
+    let mut beside = Entries::new();
     let (entries, sha256, tier) = step(options, emit, 3, |emit| {
         let mut tier = options.tier;
         let mut entries = baked.clone();
         let assets = inventory.files.iter().filter(|f| f.kind == Kind::Asset && plan.kept.contains(&f.path));
         let paths: Vec<&str> = assets.clone().map(|f| f.path.as_str()).collect();
         let left = cook3d::cook(root, &mut entries, &paths, options.cancel.as_deref(), emit)?;
+        if options.target == Target::Web {
+            // A page fetches of these what the picture needs, in parts.
+            let all = std::mem::take(&mut entries);
+            (beside, entries) = all.into_iter().partition(|(path, _)| path.starts_with(CACHE_DIRECTORY));
+            cook3d::can_run_in_a_browser(&entries, &paths, &left)?;
+        }
         let assets = assets.filter(|f| !left.contains(&f.path));
         let total: u64 = entries.values().map(|b| b.len() as u64).chain(assets.clone().map(|f| f.size)).sum();
         if total > MOST_BYTES {
@@ -956,6 +984,10 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         match (options.target, &player) {
             (Target::PackOnly, _) => {
                 fs::copy(&pack_path, &product).map_err(|e| e.to_string())?;
+            }
+            (Target::Web, Some(player)) => {
+                package::bundle_web(&product, &options.name, player, &pack_path, &beside).map_err(|e| e.to_string())?;
+                emit(Event::Log("A browser opens it from a web server that answers requests for parts of a file".into()));
             }
             (Target::MacApp, Some(player)) => {
                 package::bundle_mac(
@@ -1122,6 +1154,45 @@ mod tests {
         let cooked = |end: &str| pack.keys().filter(|path| path.starts_with(".hex/cache/nanite/") && path.ends_with(end)).count();
         assert_eq!((cooked("/packed.json"), cooked(".hmesh")), (1, 2), "{:?}", pack.keys());
         assert!(!pack.contains_key("models/chair.obj"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_3d_game_for_the_browser_has_its_models_beside_the_page() {
+        let root = project();
+        let scene = "scene 3d\nentity Chair {\n  NaniteMesh3D mesh { asset: \"models/chair.obj\" }\n}\n";
+        let chair = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\nf 4 3 2 1\nf 5 6 7 8\n\
+                     f 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
+        let put = |path: &str, text: &str| {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        put("project.hor", "project { name: \"Dash & <Co>\", namespace: Dash, version: 1.2.3, entry_scene: \"scenes/Main.scene.hor\" }\n");
+        put("scenes/Main.scene.hor", scene);
+        put("models/chair.obj", chair);
+        put("page/game.html", "<title>Horizon Game</title><canvas>");
+        put("page/horizon-page.js", "js");
+        put("page/horizon-page_bg.wasm", "wasm");
+        let mut options = options(&root, Target::Web);
+        options.player = Some(root.join("page/horizon-page.js"));
+        let report = publish(&options, &mut |_| {}).unwrap();
+        let read = |name: &str| fs::read(report.output.join(name)).unwrap();
+        assert_eq!(String::from_utf8(read("index.html")).unwrap(), "<title>Dash &amp; &lt;Co></title><canvas>");
+        assert_eq!((read("horizon-page.js"), read("horizon-page_bg.wasm")), (b"js".to_vec(), b"wasm".to_vec()));
+        let pack = horizon::gameplay::Pack::from_bytes(&read("game.hpak")).unwrap();
+        assert_eq!(pack.cooked_beside().as_deref(), Some("cooked"));
+        let names = horizon::gameplay::ProjectFiles::list(&pack);
+        assert!(names.iter().all(|name| name.ends_with(".hor")), "{names:?}");
+        let cooked: Vec<_> = fs::read_dir(report.output.join("cooked")).unwrap().map(|file| file.unwrap().file_name()).collect();
+        assert!(cooked.iter().any(|name| name == "packed.json"), "{cooked:?}");
+        assert!(cooked.iter().any(|name| name.to_string_lossy().ends_with(".hmesh")), "{cooked:?}");
+
+        // Only a script names this one, and nobody can cook it there.
+        put("models/table.obj", chair);
+        put("scripts/Swap.hor", "namespace Dash;\n\nfunc table(): text => \"models/table.obj\";\n");
+        let error = publish(&options, &mut |_| {}).unwrap_err();
+        assert!(error.contains("models/table.obj") && !error.contains("chair"), "{error}");
         fs::remove_dir_all(root).unwrap();
     }
 

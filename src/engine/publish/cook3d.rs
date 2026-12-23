@@ -127,6 +127,22 @@ pub(super) fn cook(
     Ok(left)
 }
 
+/// A browser can't cook, so a model that is still a file of its own has nobody who could show it. `left` stay at home.
+pub(super) fn can_run_in_a_browser(entries: &Entries, assets: &[&str], left: &BTreeSet<String>) -> Result<(), String> {
+    if !entries.iter().any(|(path, bytes)| path.ends_with(".hor") && is_3d_document(bytes)) {
+        return Ok(());
+    }
+    let is_model = |path: &str| [".glb", ".gltf", ".obj"].iter().any(|end| path.to_lowercase().ends_with(end));
+    let raw: Vec<_> = assets.iter().copied().filter(|path| is_model(path) && !left.contains(*path)).collect();
+    if raw.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "A browser can't cook models, and these are not cooked: {}. Give each of them an entity in a scene or a prefab. A script can show a model that one of these has",
+        raw.join(", ")
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

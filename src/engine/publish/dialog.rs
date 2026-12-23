@@ -38,6 +38,8 @@ enum Hit {
     Publish,
     Cancel,
     Reveal,
+    /// Plays what was published for the browser.
+    Play,
 }
 
 enum Preview {
@@ -203,6 +205,21 @@ impl PublishDialog {
             self.cancel.store(true, Ordering::Relaxed);
         }
         self.editing = false;
+    }
+
+    /// The folder of the game that was published for the browser.
+    fn page(&self) -> Option<PathBuf> {
+        let Some(Ok(report)) = &self.result else { return None };
+        report.output.join("horizon-page.js").is_file().then(|| report.output.clone())
+    }
+
+    fn play(&mut self) {
+        let Some(folder) = self.page() else { return };
+        let played = super::serve::serve(&folder).and_then(|address| crate::app::open_external_url(&address).map(|()| address));
+        self.log.push(match played {
+            Ok(address) => format!("The game is at {address} as long as Hex is open"),
+            Err(error) => format!("The game can't be opened in the browser: {error}"),
+        });
     }
 
     fn reveal(&self) {
@@ -776,6 +793,10 @@ impl PublishDialog {
                 let rect = place(84.0);
                 self.button(ctx, rect, "Reveal", false, true, Hit::Reveal, &mut hits);
             }
+            if self.page().is_some() {
+                let rect = place(132.0);
+                self.button(ctx, rect, "Play in Browser", false, true, Hit::Play, &mut hits);
+            }
         }
         let status_w = (bx - x).max(0.0);
         let (status, tone) = match &self.result {
@@ -961,6 +982,7 @@ impl Widget for PublishDialog {
                         self.log.push("Cancelling after the current stage".into());
                     }
                     Some(Hit::Reveal) => self.reveal(),
+                    Some(Hit::Play) => self.play(),
                     _ => {}
                 }
                 ctx.redraw();

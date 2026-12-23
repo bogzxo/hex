@@ -107,6 +107,7 @@ use crate::vcs::{SourceControl, SourceControlView};
 use crate::workspace::{ExplorerPanel, Workspace};
 
 pub use args::LaunchOptions;
+pub(crate) use previews::open_external_url;
 
 /// As tall as the system's own bar on macOS, whose three buttons stand in its middle.
 const TITLE_BAR_H: f32 = if cfg!(target_os = "macos") {

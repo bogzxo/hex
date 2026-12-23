@@ -1476,7 +1476,7 @@ fn validate_external(target: &str) -> Result<&str, &'static str> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn open_external_url(target: &str) -> Result<(), String> {
+pub(crate) fn open_external_url(target: &str) -> Result<(), String> {
     use std::process::{Command, Stdio};
 
     let url = validate_external(target).map_err(str::to_owned)?;
@@ -1507,7 +1507,7 @@ fn open_external_url(target: &str) -> Result<(), String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn open_external_url(target: &str) -> Result<(), String> {
+pub(crate) fn open_external_url(target: &str) -> Result<(), String> {
     validate_external(target).map_err(str::to_owned)?;
     Err("links cannot be opened from this build".to_owned())
 }

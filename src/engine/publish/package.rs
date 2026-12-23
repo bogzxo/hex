@@ -274,6 +274,28 @@ pub(super) fn bundle_windows(folder: &Path, name: &str, player: &Path, pack: &Pa
     Ok(())
 }
 
+/// The folder beside a page with the cooked files of a 3D game.
+pub(super) const COOKED_BESIDE: &str = "cooked";
+
+/// A folder for a web server. `page` is the program of the engine's page, with what belongs to it beside it.
+pub(super) fn bundle_web(folder: &Path, title: &str, page: &Path, pack: &Path, cooked: &Entries) -> io::Result<()> {
+    let from = page.parent().unwrap_or(Path::new(""));
+    let html = fs::read_to_string(from.join("game.html"))?;
+    let title = title.replace('&', "&amp;").replace('<', "&lt;");
+    fs::create_dir_all(folder.join(COOKED_BESIDE))?;
+    fs::write(folder.join("index.html"), html.replace("<title>Horizon Game</title>", &format!("<title>{title}</title>")))?;
+    for file in ["horizon-page.js", "horizon-page_bg.wasm"] {
+        fs::copy(from.join(file), folder.join(file))?;
+    }
+    fs::copy(pack, folder.join("game.hpak"))?;
+    for (path, bytes) in cooked {
+        // Their names are made from what is in them, so they can all lie beside each other.
+        let name = path.rsplit('/').next().unwrap_or(path);
+        fs::write(folder.join(COOKED_BESIDE).join(name), bytes)?;
+    }
+    Ok(())
+}
+
 pub(super) fn bundle_native(
     folder: &Path,
     name: &str,
