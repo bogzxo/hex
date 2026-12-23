@@ -10,8 +10,20 @@ const SAMPLES: usize = 3;
 /// The empty rim, in pixels.
 const RIM: f32 = 3.0;
 
+/// What a model without a colour gets.
+pub(super) const GREY: [f32; 3] = [0.86, 0.87, 0.9];
+
 /// A model from above and from one side, as large as fits. Nothing when it has no surface.
 pub(super) fn draw(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Option<Image> {
+    draw_colored(positions, triangles, |_| GREY)
+}
+
+/// The same with a colour for each triangle, by its number.
+pub(super) fn draw_colored(
+    positions: &[[f32; 3]],
+    triangles: &[[u32; 3]],
+    color: impl Fn(usize) -> [f32; 3],
+) -> Option<Image> {
     let back = Vec3::new(0.6, 0.5, 1.0).normalize();
     let right = Vec3::Y.cross(back).normalize();
     let up = back.cross(right);
@@ -32,8 +44,8 @@ pub(super) fn draw(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Option<Ima
     let from = Vec2::splat(wide as f32 * 0.5) - (low + high).truncate() * 0.5 * scale;
 
     let mut depth = vec![f32::MIN; wide * wide];
-    let mut shade = vec![0.0_f32; wide * wide];
-    for triangle in triangles {
+    let mut shade = vec![Vec3::ZERO; wide * wide];
+    for (number, triangle) in triangles.iter().enumerate() {
         let [Some(a), Some(b), Some(c)] = triangle.map(|at| seen.get(at as usize).filter(|at| at.is_finite())) else {
             continue;
         };
@@ -43,7 +55,7 @@ pub(super) fn draw(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Option<Ima
             // Both sides of a sheet are to be seen.
             if normal.dot(back) < 0.0 { -normal } else { normal }
         };
-        let bright = 0.3 + 0.7 * normal.dot(light).max(0.0);
+        let bright = Vec3::from(color(number)) * (0.3 + 0.7 * normal.dot(light).max(0.0));
         let [p, q, r] = [a, b, c].map(|at| at.truncate() * scale + from);
         let area = (q - p).perp_dot(r - p);
         if area.abs() < 1e-9 {
@@ -68,9 +80,9 @@ pub(super) fn draw(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Option<Ima
     for place in 0..SIDE * SIDE {
         let (x, y) = (place % SIDE * SAMPLES, place / SIDE * SAMPLES);
         let samples = (0..SAMPLES * SAMPLES).map(|i| (y + i / SAMPLES) * wide + x + i % SAMPLES);
-        let (sum, count) = samples.filter(|at| depth[*at] > f32::MIN).fold((0.0, 0), |(sum, count), at| (sum + shade[at], count + 1));
-        let grey = if count == 0 { 0.0 } else { sum / count as f32 };
-        out.extend([0.86, 0.87, 0.9].map(|tint: f32| (grey * tint * 255.0) as u8));
+        let (sum, count) = samples.filter(|at| depth[*at] > f32::MIN).fold((Vec3::ZERO, 0), |(sum, count), at| (sum + shade[at], count + 1));
+        let shown = if count == 0 { Vec3::ZERO } else { sum / count as f32 };
+        out.extend(shown.to_array().map(|part| (part * 255.0) as u8));
         out.push((count * 255 / (SAMPLES * SAMPLES)) as u8);
     }
     out.iter().skip(3).step_by(4).any(|alpha| *alpha > 0).then_some(())?;

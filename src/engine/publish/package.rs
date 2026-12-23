@@ -215,14 +215,16 @@ pub(super) fn bundle_mac(
 /// The shader compiler that DX12 needs for mesh shaders, with its licence.
 const COMPILER: [&str; 3] = ["dxcompiler.dll", "LICENSE.rtf", "ThirdPartyNotices.rtf"];
 
+/// Whether a document is a 3D scene or prefab.
+pub(super) fn is_3d_document(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("//"));
+    line.is_some_and(|line| matches!(line.split_whitespace().collect::<Vec<_>>()[..], ["scene" | "prefab", "3d", ..]))
+}
+
 /// Whether something in the pack is a 3D scene or prefab.
 pub(super) fn is_3d(project: &Entries) -> bool {
-    let first = |bytes: &[u8]| {
-        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).into_owned();
-        let line = text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("//"));
-        line.is_some_and(|line| matches!(line.split_whitespace().collect::<Vec<_>>()[..], ["scene" | "prefab", "3d", ..]))
-    };
-    project.iter().any(|(path, bytes)| path.ends_with(".hor") && first(bytes))
+    project.iter().any(|(path, bytes)| path.ends_with(".hor") && is_3d_document(bytes))
 }
 
 /// Puts the shader compiler beside a 3D game, from beside the player. `false` when there is none: the game
@@ -243,10 +245,38 @@ pub(super) fn add_compiler(folder: &Path, player: &Path) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Makes a Windows program one that has no console: two bytes in its header say so. Hex plays with the same player as
+/// it was built, which has one.
+fn without_console(program: &mut [u8]) -> io::Result<()> {
+    const WINDOW: u16 = 2;
+    const CONSOLE: u16 = 3;
+    let number = |at: usize| program.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let header = number(0x3c).filter(|&at| program.starts_with(b"MZ") && number(at) == Some(0x4550));
+    // Behind the signature and the file header, at the same place for 32 and 64 bits.
+    let field = header.and_then(|at| program.get_mut(at + 24 + 68..at + 24 + 70));
+    match field {
+        Some(field) if [WINDOW, CONSOLE].contains(&u16::from_le_bytes([field[0], field[1]])) => {
+            field.copy_from_slice(&WINDOW.to_le_bytes());
+            Ok(())
+        }
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "The player is no Windows program")),
+    }
+}
+
+/// The folder of a game for Windows: a program with the game's name that finds the pack beside it, which knows the
+/// scene the game starts with.
+pub(super) fn bundle_windows(folder: &Path, name: &str, player: &Path, pack: &Path) -> io::Result<()> {
+    let mut program = fs::read(player)?;
+    without_console(&mut program)?;
+    fs::create_dir_all(folder)?;
+    fs::write(folder.join(format!("{name}.exe")), program)?;
+    fs::copy(pack, folder.join("game.hpak"))?;
+    Ok(())
+}
+
 pub(super) fn bundle_native(
     folder: &Path,
     name: &str,
-    windows: bool,
     player: &Path,
     scene: &str,
     pack: &Path,
@@ -254,50 +284,25 @@ pub(super) fn bundle_native(
     from_pack: bool,
 ) -> io::Result<()> {
     fs::create_dir_all(folder)?;
-    let engine = if windows {
-        "horizon-player.exe"
-    } else {
-        "horizon-player"
-    };
+    let engine = "horizon-player";
     fs::copy(player, folder.join(engine))?;
     executable(&folder.join(engine))?;
     fs::copy(pack, folder.join("game.hpak"))?;
     materialize(&folder.join("project"), project)?;
-    if windows {
-        if scene.contains(['"', '\r', '\n']) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Invalid Windows scene name",
-            ));
-        }
-        let source = if from_pack {
-            "--pack \"%~dp0game.hpak\""
-        } else {
-            "--project \"%~dp0project\""
-        };
-        fs::write(
-            folder.join(format!("{name}.cmd")),
-            format!(
-                "@echo off\r\nsetlocal DisableDelayedExpansion\r\n\"%~dp0{engine}\" {source} --scene \"{}\" %*\r\n",
-                scene.replace('%', "%%")
-            ),
-        )
+    let launcher = folder.join(name);
+    let source = if from_pack {
+        "--pack \"$base/game.hpak\""
     } else {
-        let launcher = folder.join(name);
-        let source = if from_pack {
-            "--pack \"$base/game.hpak\""
-        } else {
-            "--project \"$base/project\""
-        };
-        fs::write(
-            &launcher,
-            format!(
-                "#!/bin/sh\nset -eu\nbase=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec \"$base/{engine}\" {source} --scene {} \"$@\"\n",
-                shell_arg(scene)
-            ),
-        )?;
-        executable(&launcher)
-    }
+        "--project \"$base/project\""
+    };
+    fs::write(
+        &launcher,
+        format!(
+            "#!/bin/sh\nset -eu\nbase=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec \"$base/{engine}\" {source} --scene {} \"$@\"\n",
+            shell_arg(scene)
+        ),
+    )?;
+    executable(&launcher)
 }
 
 pub(super) fn executable_magic(path: &Path) -> io::Result<[u8; 4]> {

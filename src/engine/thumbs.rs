@@ -18,7 +18,7 @@ use horizon_graphics::{Canvas, Filter, Font, Image};
 use horizon_ui::Theme;
 
 use super::document::Document;
-use super::{icon, prefabs};
+use super::{icon, prefab_picture, prefabs};
 
 /// The longest side of a thumbnail.
 const SIDE: u32 = 64;
@@ -373,12 +373,56 @@ fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
 
+/// The pictures of 3D prefabs. They may wait for a model to be prepared, which must not hold up the others.
+fn work_3d(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
+    while let Ok(job) = jobs.recv() {
+        let mut files = vec![job.path.to_path_buf()];
+        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let root = prefabs::base_dir(job.root.as_deref(), &job.path);
+            let root = root.as_deref().or(job.path.parent()).ok_or("The prefab has no directory")?;
+            prefab_picture::draw(root, &job.path, &mut files)
+        }));
+        let thumb = match drawn {
+            Ok(Ok(Some(picture))) => Thumb::Ready(picture),
+            Ok(Ok(None)) => Thumb::Icon,
+            Ok(Err(why)) => missing(why),
+            Err(_) => missing("The prefab could not be drawn"),
+        };
+        let stamps = files.into_iter().map(|file| (mtime(&file), file)).map(|(time, file)| (file, time)).collect();
+        if done.send(Done { path: job.path, built: Some((thumb, stamps)) }).is_err() {
+            break;
+        }
+    }
+}
+
+fn is_3d_prefab(path: &Path) -> bool {
+    let named = path.file_name().and_then(|name| name.to_str()).is_some_and(|name| ends_with(name, ".prefab.hor"));
+    named && std::fs::read_to_string(path).is_ok_and(|text| prefab_picture::is_3d(&text))
+}
+
 fn work(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
+    let mut slow: Option<SyncSender<Job>> = None;
     while let Ok(job) = jobs.recv() {
         let unchanged = job
             .check
             .as_ref()
             .is_some_and(|stamps| stamps.iter().all(|(path, time)| mtime(path) == *time));
+        if !unchanged && is_3d_prefab(&job.path) {
+            let slow = slow.get_or_insert_with(|| {
+                // There is room for every job that can be on its way, so this thread never waits for the other.
+                let (send, jobs) = sync_channel(CAPACITY * 2);
+                let done = done.clone();
+                _ = std::thread::Builder::new().name("prefab pictures".into()).spawn(move || work_3d(&jobs, &done));
+                send
+            });
+            if let Err(error) = slow.send(job) {
+                let built = Some((missing("The prefab could not be drawn"), Arc::from([])));
+                if done.send(Done { path: error.0.path, built }).is_err() {
+                    break;
+                }
+            }
+            continue;
+        }
         let built = (!unchanged).then(|| {
             // A broken file must not take the worker with it.
             std::panic::catch_unwind(|| build(&job.path, job.root.as_deref()))
@@ -652,10 +696,7 @@ fn perform_frames(path: &Path, root: Option<&Path>) -> Option<Vec<(Image, Rect)>
         if ends_with(file, ".prefab.hor") {
             return None;
         }
-        return match look.cell.filter(|cell| cell.cmpgt(Vec2::ZERO).all()) {
-            Some(cell) if !is_sheet(&picture) => Some(cells(small_file(&picture)?, cell)),
-            _ => perform_frames(&picture, root),
-        };
+        return perform_frames(&picture, root);
     }
     numbered_siblings(path).or_else(|| {
         // A strip of square frames.
@@ -765,7 +806,6 @@ struct Sprite {
     plain_size: Vec2,
     pivot: Vec2,
     asset: String,
-    cell: Option<Vec2>,
     tiled: bool,
     tint: Color,
     order: (i32, i32),
@@ -829,7 +869,6 @@ fn composite(path: &Path, root: Option<&Path>, stamps: &mut Vec<Stamp>) -> Resul
                 plain_size: doc.entities[id].transform(&doc.source).size,
                 pivot: look.pivot,
                 asset,
-                cell: look.cell,
                 tiled: look.tiled,
                 tint: look.tint,
                 order: (rank(look.layer.as_deref()), look.z_order),
@@ -841,7 +880,6 @@ fn composite(path: &Path, root: Option<&Path>, stamps: &mut Vec<Stamp>) -> Resul
             plain_size: child.plain_size,
             pivot: child.pivot,
             asset: child.asset,
-            cell: child.cell,
             tiled: child.tiled,
             tint: child.tint,
             order: (rank(child.layer.as_deref()), child.z_order),
@@ -875,7 +913,6 @@ fn composite(path: &Path, root: Option<&Path>, stamps: &mut Vec<Stamp>) -> Resul
     let rect = |sprite: &Sprite, image: &Image| {
         let size = prefabs::sprite_size(
             sprite.size,
-            sprite.cell,
             Some(image.size()),
             sprite.plain_size,
         );
@@ -927,10 +964,6 @@ fn composite(path: &Path, root: Option<&Path>, stamps: &mut Vec<Stamp>) -> Resul
         }
         let from_pixels = to_pixels.inverse();
         let picture = image.size();
-        let frame = sprite
-            .cell
-            .filter(|cell| cell.cmpgt(Vec2::ZERO).all())
-            .map_or(picture, |cell| cell.min(picture));
         let tint = [sprite.tint.r, sprite.tint.g, sprite.tint.b, sprite.tint.a];
         for y in 0..height {
             for x in 0..width {
@@ -941,13 +974,13 @@ fn composite(path: &Path, root: Option<&Path>, stamps: &mut Vec<Stamp>) -> Resul
                 if !(0.0..1.0).contains(&across) || !(0.0..1.0).contains(&down) {
                     continue;
                 }
-                let texel = if sprite.tiled && sprite.cell.is_none() {
+                let texel = if sprite.tiled {
                     Vec2::new(
                         (across * size.x).rem_euclid(picture.x),
                         (down * size.y).rem_euclid(picture.y),
                     )
                 } else {
-                    Vec2::new(across, down) * frame
+                    Vec2::new(across, down) * picture
                 };
                 let texel_x = (texel.x as u32).min(image.width() - 1);
                 let texel_y = (texel.y as u32).min(image.height() - 1);

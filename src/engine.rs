@@ -11,6 +11,7 @@ mod gizmos;
 mod gizmos3d;
 mod grass3d;
 mod model_picture;
+mod prefab_picture;
 mod models;
 mod inspector;
 pub(crate) mod morph;
@@ -36,6 +37,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 use glam::Vec2;
 use horizon_core::{Color, Rect};
@@ -47,7 +49,7 @@ use anim_editor::Control;
 use assets_dock::{AssetsDock, Category, Severity, Tab};
 use color_popover::{Part, Popover};
 use document::{COMPONENTS, Document, Transform, quoted, unquote, vector};
-use gizmos::{Handle, Tool};
+use gizmos::{Handle, Pull, Tool};
 use inspector::{Inspector, Kind, Property};
 use play::PlayState;
 use scene_tree::{ROW, SceneTree};
@@ -58,6 +60,8 @@ use viewport::{Ghost, Overlay, Viewport};
 const ICON_MIN: f32 = 16.0;
 
 const TOOLBAR: f32 = 40.0;
+/// How often the files of the open documents are looked at.
+const LOOK_AT_FILES: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug, PartialEq)]
 enum Hit {
@@ -196,16 +200,15 @@ fn write_transform(
     }
     let mut transform = doc.entities[id].transform(&doc.source);
     if key == "rotation" {
-        transform.rotation = document::number(input)
-            .ok_or("Enter a rotation in degrees")?
-            .to_radians();
+        transform.rotation = document::number(input).ok_or("Enter a rotation in degrees")?;
+    } else if key == "origin" {
+        transform.pivot = document::pivot_of(input).ok_or("There is no such origin")?;
     } else {
         let vector = vector(input).ok_or("Enter two numbers as (x, y)")?;
         match key {
             "at" => transform.position = vector,
             "scale" => transform.scale = vector,
             "size" => transform.size = vector.max(Vec2::ONE),
-            "pivot" => transform.pivot = vector.clamp(Vec2::ZERO, Vec2::ONE),
             _ => return Err("Unknown transform field".into()),
         }
     }
@@ -480,6 +483,8 @@ pub(crate) struct EngineWorkspaceView {
     play_keep: bool,
     /// The scene that runs, as the preview was last told of it.
     live: Option<Document>,
+    /// When the files of the open documents were looked at last, and as what.
+    files_seen: (Option<Instant>, HashMap<PathBuf, (Option<SystemTime>, u64)>),
     files_to_open: Vec<(PathBuf, Option<(usize, usize)>)>,
     scripts: Vec<(String, PathBuf, Vec<document::SchemaField>)>,
     behaviours: HashMap<String, (PathBuf, (usize, usize))>,
@@ -535,6 +540,7 @@ impl EngineWorkspaceView {
             paused: false,
             frame_ms: 0.0,
             play_document: None,
+            files_seen: Default::default(),
             play_keep: false,
             live: None,
             files_to_open: Vec::new(),
@@ -725,6 +731,67 @@ impl EngineWorkspaceView {
         self.live = self.document.as_ref().filter(same).cloned();
     }
 
+    /// Takes over what other programs, agents and the text editor wrote into the files of the open documents. A
+    /// running game hears of it like of any edit. Whether something is to be drawn again.
+    pub(crate) fn follow_files(&mut self) -> bool {
+        let (looked, seen) = &mut self.files_seen;
+        if self.drag.is_some() || self.edit.is_some() || looked.is_some_and(|at| at.elapsed() < LOOK_AT_FILES) {
+            return false;
+        }
+        *looked = Some(Instant::now());
+        let open = self.document.iter().map(|document| &document.path).chain(self.open_documents.keys());
+        let mut changed = Vec::new();
+        for path in open {
+            let stamp = std::fs::metadata(path).map_or((None, 0), |file| (file.modified().ok(), file.len()));
+            // A file that is gone stays open as it was. Saving says so.
+            if stamp.0.is_some() && seen.get(path) != Some(&stamp) {
+                changed.push((path.clone(), stamp));
+            }
+        }
+        let mut redraw = false;
+        for (path, stamp) in changed {
+            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            self.files_seen.1.insert(path.clone(), stamp);
+            let shown = self.document.as_ref().is_some_and(|document| document.path == path);
+            let chosen: Vec<Vec<String>> = match &self.document {
+                Some(document) if shown => {
+                    let mut names = pipeline::numbered_paths(document);
+                    let also = self.also.0.iter().copied();
+                    let ids = self.selected.into_iter().chain(also).filter(|id| *id < names.len());
+                    ids.collect::<Vec<_>>().into_iter().map(|id| std::mem::take(&mut names[id])).collect()
+                }
+                _ => Vec::new(),
+            };
+            // What a stopped game leaves behind is the scene as its file has it.
+            if let Some(kept) = self.play_document.as_mut().filter(|document| document.path == path) {
+                _ = kept.follow_file(text.clone());
+            }
+            let document = if shown { self.document.as_mut() } else { self.open_documents.get_mut(&path) };
+            let Some(document) = document else { continue };
+            match document.follow_file(text) {
+                Ok(false) => {}
+                Ok(true) if shown => {
+                    let names = pipeline::numbered_paths(document);
+                    let find = |name: &Vec<String>| names.iter().position(|other| other == name);
+                    let mut found = chosen.iter().filter_map(find);
+                    self.selected = found.next();
+                    self.also.0 = found.collect();
+                    self.popover = None;
+                    self.forget_pictures();
+                    self.result(Ok(()));
+                    redraw = true;
+                }
+                Ok(true) => redraw = true,
+                Err(why) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    self.push_console(format!("{name}: {why}"), true);
+                    redraw = true;
+                }
+            }
+        }
+        redraw
+    }
+
     /// What the preview has not been told of yet.
     pub(crate) fn live_edits(&mut self) -> Vec<horizon::bridge::BridgeMessage> {
         let (Some(live), Some(doc)) = (&mut self.live, &self.document) else {
@@ -737,8 +804,17 @@ impl EngineWorkspaceView {
         {
             return Vec::new();
         }
-        let edits = pipeline::live_edits(live, doc);
+        let mut edits = pipeline::live_edits(live, doc);
         live.clone_from(doc);
+        for edit in &mut edits {
+            // The game knows its files by their place in the project.
+            if let horizon::bridge::BridgeMessage::AddToScene { path, .. } = edit
+                && let Some(root) = &self.root
+                && let Ok(inside) = doc.path.strip_prefix(root)
+            {
+                *path = inside.to_string_lossy().replace('\\', "/");
+            }
+        }
         edits
     }
 
@@ -1129,14 +1205,6 @@ impl EngineWorkspaceView {
         self.selected = id;
         self.also.0.clear();
         self.inspector.scroll = 0.0;
-        self.dock.animation_cell = id.and_then(|id| {
-            let document = self.document.as_ref()?;
-            let node = document.entities.get(id)?;
-            node.components.iter().find_map(|component| {
-                document::field_value(&component.fields, &document.source, &["cell", "frame_size"])
-                    .and_then(vector)
-            })
-        });
     }
 
     fn selected(&self) -> Option<usize> {
@@ -1438,7 +1506,6 @@ impl EngineWorkspaceView {
                 .chain(
                     self.component_kinds()
                         .into_iter()
-                        .filter(|kind| kind != "Transform2D")
                         .map(|kind| (format!("Create {kind}"), Hit::Create(Some(kind)))),
                 )
                 .collect(),
@@ -1742,15 +1809,19 @@ impl EngineWorkspaceView {
         };
         let result = match (property.component, &*property.key) {
             (None, "name") => doc.rename(id, &unquote(raw)),
-            (None, "at" | "rotation" | "scale" | "size" | "pivot") => {
+            (None, "at" | "rotation" | "scale" | "size" | "origin") => {
                 write_transform(doc, id, &property.key, raw, true)
             }
             _ => {
+                let now = inspector::inherited(doc, id, property, self.project.as_deref())
+                    .unwrap_or_else(|| inspector::value(doc, id, property));
                 let raw = match property.kind {
+                    _ if inspector::is_name(property, &now) => match unquote(raw).trim() {
+                        "" if &*property.key == "tag" => "untagged".to_owned(),
+                        "" => now,
+                        name => name.to_owned(),
+                    },
                     Kind::Text | Kind::Reference => quoted(&unquote(raw)),
-                    Kind::Choice if !doc.is_3d() && pipeline::choices(&property.key).is_some() => {
-                        quoted(&unquote(raw))
-                    }
                     _ => raw.to_owned(),
                 };
                 doc.write_field(id, property.component, &property.key, raw)
@@ -1799,7 +1870,7 @@ impl EngineWorkspaceView {
             } else {
                 "Entity"
             }),
-            kind,
+            kind.map(|kind| (kind, "")),
             position,
             reference,
         );
@@ -2133,9 +2204,14 @@ impl EngineWorkspaceView {
                 .iter()
                 .map(|word| ((*word).to_owned(), (*word).to_owned()))
                 .collect(),
-            Kind::Choice if &*property.key == "layer" => (0..8)
-                .map(|i| (format!("Layer {i}"), i.to_string()))
-                .collect(),
+            Kind::Choice if &*property.key == "origin" => {
+                document::ORIGINS.iter().map(|(name, _)| ((*name).to_owned(), (*name).to_owned())).collect()
+            }
+            Kind::Choice if matches!(property.key.rsplit('.').next(), Some("layer" | "sorting_layer")) => {
+                let manifest = self.project.as_ref().map(|root| std::fs::read_to_string(root.join("project.hor")));
+                let layers = horizon::assets2d::project_layers(&manifest.and_then(Result::ok).unwrap_or_default());
+                layers.into_iter().map(|name| (name.clone(), name)).collect()
+            }
             Kind::Choice if pipeline::choices(&property.key).is_some() => {
                 pipeline::choices(&property.key).unwrap_or_default()
             }
@@ -2228,6 +2304,7 @@ impl EngineWorkspaceView {
         let doc = self.document.as_ref()?;
         let component = doc.entities[id].components.get(property.component?)?;
         schema3d::choices(&component.kind, &property.key)
+            .or_else(|| inspector::choices(&component.kind, &property.key))
     }
 
     /// The components that an entity of the open document can have.
@@ -2481,75 +2558,19 @@ impl EngineWorkspaceView {
                 if parent.matrix2.determinant().abs() < 0.00001 {
                     return;
                 }
-                let inverse = parent.inverse();
-                let initial_world = parent.transform_point2(initial.position);
-                let world_delta = (at - *point) / self.viewport.zoom;
-                let local_delta = inverse.transform_vector2(world_delta);
-                let mut t = *initial;
-                match handle {
-                    Handle::Move | Handle::X | Handle::Y => {
-                        let mut delta = world_delta;
-                        if matches!(handle, Handle::X) {
-                            delta.y = 0.0;
-                        }
-                        if matches!(handle, Handle::Y) {
-                            delta.x = 0.0;
-                        }
-                        let wanted = self.viewport.adjusted(
-                            doc,
-                            *id,
-                            initial_world + delta,
-                            modifiers.primary(),
-                            self.viewport.zoom,
-                        );
-                        let snapped = match handle {
-                            Handle::X => Vec2::new(wanted.x, initial_world.y),
-                            Handle::Y => Vec2::new(initial_world.x, wanted.y),
-                            _ => wanted,
-                        };
-                        t.position = inverse.transform_point2(snapped);
-                    }
-                    Handle::Rotate => {
-                        let center = self.viewport.to_screen(layout.view, initial_world);
-                        let a = *point - center;
-                        let b = at - center;
-                        let angle = a.perp_dot(b).atan2(a.dot(b));
-                        t.rotation = initial.rotation + angle;
-                        if modifiers.shift {
-                            t.rotation = (t.rotation.to_degrees() / 15.0)
-                                .round()
-                                .mul_add(15.0, 0.0)
-                                .to_radians();
-                        }
-                    }
-                    Handle::Scale | Handle::ScaleX | Handle::ScaleY => {
-                        let d = (at - *point) / 60.0;
-                        let factor = match handle {
-                            Handle::ScaleX => Vec2::new((1.0 + d.x).max(0.025), 1.0),
-                            Handle::ScaleY => Vec2::new(1.0, (1.0 - d.y).max(0.025)),
-                            _ => Vec2::splat((1.0 + (d.x + d.y) * 0.5).max(0.025)),
-                        };
-                        t.scale = initial.scale * factor;
-                    }
-                    Handle::Edge(dir) => {
-                        let delta =
-                            glam::Mat2::from_angle(-initial.rotation) * local_delta / initial.scale;
-                        let size = (initial.size + delta * *dir).max(Vec2::ONE);
-                        let shift =
-                            (size - initial.size) * (*dir + initial.pivot * 2.0 - Vec2::ONE) * 0.5;
-                        t.position +=
-                            glam::Mat2::from_angle(initial.rotation) * (shift * initial.scale);
-                        t.size = size;
-                    }
-                    Handle::Pivot => {
-                        let delta =
-                            glam::Mat2::from_angle(-initial.rotation) * local_delta / initial.scale;
-                        t.pivot =
-                            (initial.pivot + delta / initial.size).clamp(Vec2::ZERO, Vec2::ONE);
-                        t.position += glam::Mat2::from_angle(initial.rotation)
-                            * ((t.pivot - initial.pivot) * initial.size * initial.scale);
-                    }
-                }
+                let pull = Pull {
+                    handle: *handle,
+                    initial,
+                    parent,
+                    from: *point,
+                    to: at,
+                    center: self.viewport.to_screen(layout.view, parent.transform_point2(initial.position)),
+                    zoom: self.viewport.zoom,
+                    steps: modifiers.shift,
+                };
+                let t = pull.pose(|wanted| {
+                    self.viewport.adjusted(doc, *id, wanted, modifiers.primary(), self.viewport.zoom)
+                });
                 let _ = doc.transform(*id, t, false);
             }
             Drag::Scrub {
@@ -2576,8 +2597,6 @@ impl EngineWorkspaceView {
                 };
                 if property.kind.axes().is_some() {
                     let mut values: Vec<f32> = raw
-                        .trim_start_matches("vec")
-                        .trim_start_matches("rect")
                         .trim_matches(['(', ')', '[', ']'])
                         .split(',')
                         .filter_map(document::number)
@@ -2600,7 +2619,7 @@ impl EngineWorkspaceView {
                     if property.component.is_none()
                         && matches!(
                             &*property.key,
-                            "at" | "rotation" | "scale" | "size" | "pivot"
+                            "at" | "rotation" | "scale" | "size"
                         )
                     {
                         let _ = write_transform(doc, *id, &property.key, &value, false);
@@ -2839,10 +2858,7 @@ impl Widget for EngineWorkspaceView {
                 ctx.font,
                 &format!(
                     "{:.1}°",
-                    doc.entities[*id]
-                        .transform(&doc.source)
-                        .rotation
-                        .to_degrees()
+                    doc.entities[*id].transform(&doc.source).rotation
                 ),
                 point.x + 10.0,
                 point.y + 8.0,
@@ -3022,7 +3038,7 @@ impl Widget for EngineWorkspaceView {
             self.component_kinds()
                 .into_iter()
                 .filter(|kind| {
-                    !matches!(&**kind, "Transform2D" | "RigidBody2D" | "Animator2D" | "RigidBody3D")
+                    !matches!(&**kind, "RigidBody2D" | "Animator2D" | "RigidBody3D")
                 })
                 .map(|kind| {
                     let title = format!("Create {} · {kind}", if self.is_3d() { "3D" } else { "2D" });
@@ -3361,6 +3377,36 @@ mod script_saved_tests {
     }
 
     #[test]
+    fn the_scene_follows_its_file_and_so_does_the_running_game() {
+        let root = std::env::temp_dir().join(format!("hex-follows-file-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("Main.scene.hor");
+        let entity = |name: &str, x: u32| format!("entity {name} {{\n  at: ({x}, 0, 0)\n}}\n");
+        std::fs::write(&path, format!("scene 3d\n{}{}", entity("A", 1), entity("B", 1))).unwrap();
+        let mut view = EngineWorkspaceView::new();
+        view.set_workspace_data(Some(root.clone()), None);
+        view.load(path.clone());
+        view.select(Some(1));
+        view.set_runtime(true, false);
+        view.follow_scene(&path);
+        assert!(!view.follow_files());
+        view.files_seen.0 = None;
+        // One goes, one comes and the chosen one moves.
+        std::fs::write(&path, format!("scene 3d\n{}{}", entity("B", 25), entity("Lamp", 3))).unwrap();
+        assert!(view.follow_files());
+        assert!(!view.follow_files(), "it was looked at just now");
+        assert_eq!(view.selected, Some(0), "B is still the one that is chosen");
+        let edits = format!("{:?}", view.live_edits());
+        for wanted in ["RemoveFromScene", "AddToScene", "Lamp", "25"] {
+            assert!(edits.contains(wanted), "{wanted} in {edits}");
+        }
+        // Stop doesn't bring the old scene back.
+        view.set_runtime(false, false);
+        assert!(view.document.as_ref().unwrap().source.contains("Lamp"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn the_jump_arc_follows_a_saved_default() {
         let root = std::env::temp_dir().join(format!("hex-arc-default-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -3371,7 +3417,7 @@ mod script_saved_tests {
         std::fs::write(&script, hop(300)).expect("a script");
         std::fs::write(
             root.join("prefabs/frog.prefab.hor"),
-            "prefab\nentity Frog {\n  Hop hop {\n  }\n}\n",
+            "prefab 2d\nentity Frog {\n  Hop hop {\n  }\n}\n",
         )
         .expect("a prefab");
         std::fs::write(

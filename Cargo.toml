@@ -44,6 +44,8 @@ rfd = { version = "0.18", default-features = false, features = ["common-controls
 [dev-dependencies]
 # The benchmark draws without a window, and asking for the graphics card is an async call.
 pollster = "1"
+# What Hex writes has to be what the formatter of the language makes of it.
+hidl-syntax = { path = "../hidl/rust/crates/hidl-syntax" }
 
 [features]
 # Counts what each frame allocates, for `cargo bench --bench speed`.

@@ -9,6 +9,7 @@
 //! player makes it because it adds its gameplay prelude to the scripts, and only takes an image of
 //! the very program it runs.
 
+mod cook3d;
 mod dialog;
 mod package;
 mod reach;
@@ -87,7 +88,7 @@ impl Target {
     pub fn detail(self) -> &'static str {
         match self {
             Self::MacApp => "Game.app with the player, the pack and the baked project",
-            Self::Standalone => "A folder with a launcher, the player and the pack",
+            Self::Standalone => "A folder with the game's program and its pack",
             Self::PackOnly => "Only game.hpak, for a player you already have",
             Self::Windows => "Needs a Windows horizon-player.exe in targets/windows-x64",
             Self::Linux => "Needs a Linux horizon-player in targets/linux-x64",
@@ -836,24 +837,21 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
     })?
     .ok_or("No plan")?;
     baked.retain(|path, _| plan.kept.contains(path));
-    let total: u64 = plan
-        .manifest
-        .asset_bytes
-        .saturating_add(baked.values().map(|b| b.len() as u64).sum());
-    if total > MOST_BYTES {
-        return Err("The game is larger than 2 GiB".into());
-    }
 
     // 4. Cook the pack: baked documents, reachable assets, program bytecode, a manifest.
     let pack_path = work.0.join("game.hpak");
     let (entries, sha256, tier) = step(options, emit, 3, |emit| {
         let mut tier = options.tier;
         let mut entries = baked.clone();
-        for file in inventory
-            .files
-            .iter()
-            .filter(|f| f.kind == Kind::Asset && plan.kept.contains(&f.path))
-        {
+        let assets = inventory.files.iter().filter(|f| f.kind == Kind::Asset && plan.kept.contains(&f.path));
+        let paths: Vec<&str> = assets.clone().map(|f| f.path.as_str()).collect();
+        let left = cook3d::cook(root, &mut entries, &paths, options.cancel.as_deref(), emit)?;
+        let assets = assets.filter(|f| !left.contains(&f.path));
+        let total: u64 = entries.values().map(|b| b.len() as u64).chain(assets.clone().map(|f| f.size)).sum();
+        if total > MOST_BYTES {
+            return Err("The game is larger than 2 GiB".into());
+        }
+        for file in assets {
             let bytes =
                 fs::read(root.join(&file.path)).map_err(|e| format!("{}: {e}", file.path))?;
             entries.insert(file.path.clone(), bytes);
@@ -972,19 +970,9 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
                 )
                 .map_err(|e| e.to_string())?;
             }
-            (target, Some(player)) => {
-                package::bundle_native(
-                    &product,
-                    &name,
-                    target.windows(),
-                    player,
-                    scene,
-                    &pack_path,
-                    &entries,
-                    from_pack,
-                )
-                .map_err(|e| e.to_string())?;
-                if target.windows() && package::is_3d(&entries) {
+            (target, Some(player)) if target.windows() => {
+                package::bundle_windows(&product, &name, player, &pack_path).map_err(|e| e.to_string())?;
+                if package::is_3d(&entries) {
                     let with = package::add_compiler(&product, player).map_err(|e| e.to_string())?;
                     emit(Event::Log(if with {
                         "3D: dxcompiler.dll ships with the game".into()
@@ -992,6 +980,18 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
                         "3D: no dxcompiler.dll beside the player, so the game draws without mesh shaders".into()
                     }));
                 }
+            }
+            (_, Some(player)) => {
+                package::bundle_native(
+                    &product,
+                    &name,
+                    player,
+                    scene,
+                    &pack_path,
+                    &entries,
+                    from_pack,
+                )
+                .map_err(|e| e.to_string())?;
             }
             (_, None) => return Err("No player to bundle".into()),
         }
@@ -1105,6 +1105,46 @@ mod tests {
         assert!(!String::from_utf8_lossy(&pack["scenes/Main.scene.hor"]).contains("the level"));
         assert!(pack.contains_key("__hpak__/manifest.json"));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_3d_game_ships_cooked_and_without_its_models() {
+        let root = project();
+        let scene = "scene 3d\nentity Chair {\n  NaniteMesh3D mesh { asset: \"models/chair.obj\" }\n}\nentity Floor {\n  \
+                     PrototypeBlock3D block { shape: box }\n}\n";
+        let chair = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\nf 4 3 2 1\nf 5 6 7 8\n\
+                     f 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
+        fs::create_dir_all(root.join("models")).unwrap();
+        fs::write(root.join("scenes/Main.scene.hor"), scene).unwrap();
+        fs::write(root.join("models/chair.obj"), chair).unwrap();
+        let report = publish(&options(&root, Target::PackOnly), &mut |_| {}).unwrap();
+        let pack = package::read_pack(&fs::read(&report.output).unwrap()).unwrap();
+        let cooked = |end: &str| pack.keys().filter(|path| path.starts_with(".hex/cache/nanite/") && path.ends_with(end)).count();
+        assert_eq!((cooked("/packed.json"), cooked(".hmesh")), (1, 2), "{:?}", pack.keys());
+        assert!(!pack.contains_key("models/chair.obj"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// `PUBLISH=<project> PUBLISH_TO=<folder> cargo test --lib what_publishing_a_large_scene -- --ignored --nocapture`
+    #[test]
+    #[ignore = "reads a project that isn't in the repository"]
+    fn what_publishing_a_large_scene_costs() {
+        let from = |name: &str| PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("{name} names a folder")));
+        // With a player it makes the folder of a game for Windows.
+        let player = std::env::var_os("HORIZON_PLAYER").map(PathBuf::from);
+        let target = if player.is_some() { Target::Windows } else { Target::PackOnly };
+        let mut options = options(&from("PUBLISH"), target);
+        options.player = player;
+        options.output = from("PUBLISH_TO");
+        options.hidl = std::env::var_os("HIDL").map(PathBuf::from);
+        let started = std::time::Instant::now();
+        let report = publish(&options, &mut |event| {
+            if let Event::Log(line) = event {
+                println!("{:7.1} s  {line}", started.elapsed().as_secs_f32());
+            }
+        });
+        let report = report.unwrap();
+        println!("{} has {} MB", report.output.display(), report.bytes >> 20);
     }
 
     #[test]
@@ -1406,13 +1446,41 @@ mod tests {
         for from_pack in [false, true] {
             let folder = root.join(format!("out-{from_pack}"));
             package::bundle_native(
-                &folder, "Dash", true, &player, "s.hor", &player, &entries, from_pack,
+                &folder, "Dash", &player, "s.hor", &player, &entries, from_pack,
             )
             .unwrap();
-            let launcher = fs::read_to_string(folder.join("Dash.cmd")).unwrap();
-            assert_eq!(launcher.contains("--pack \"%~dp0game.hpak\""), from_pack);
-            assert_eq!(launcher.contains("--project \"%~dp0project\""), !from_pack);
+            let launcher = fs::read_to_string(folder.join("Dash")).unwrap();
+            assert_eq!(launcher.contains("--pack \"$base/game.hpak\""), from_pack);
+            assert_eq!(launcher.contains("--project \"$base/project\""), !from_pack);
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_game_for_windows_is_one_program_without_a_console() {
+        let root = project();
+        let (player, pack, folder) = (root.join("horizon-player.exe"), root.join("pack"), root.join("out"));
+        fs::write(&pack, b"pack").unwrap();
+        let mut program = vec![0u8; 0x200];
+        program[..2].copy_from_slice(b"MZ");
+        program[0x3c] = 0x80;
+        program[0x80..0x84].copy_from_slice(b"PE\0\0");
+        let field = 0x80 + 24 + 68;
+        program[field] = 3;
+        fs::write(&player, &program).unwrap();
+        package::bundle_windows(&folder, "Dash", &player, &pack).unwrap();
+        let mut files: Vec<_> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name()).collect();
+        files.sort();
+        assert_eq!(files, ["Dash.exe", "game.hpak"]);
+        assert_eq!(fs::read(&player).unwrap(), program, "Hex plays with this one");
+        program[field] = 2;
+        assert_eq!(fs::read(folder.join("Dash.exe")).unwrap(), program);
+        // Something else than a player for Windows is refused before anything is written.
+        for wrong in [&b"player"[..], b"MZ", &program[..field]] {
+            fs::write(&player, wrong).unwrap();
+            assert!(package::bundle_windows(&root.join("no"), "Dash", &player, &pack).is_err());
+        }
+        assert!(!root.join("no").exists());
         fs::remove_dir_all(root).unwrap();
     }
 

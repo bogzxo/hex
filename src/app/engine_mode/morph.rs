@@ -161,7 +161,7 @@ mod tests {
         let prefab = dir.join("player.prefab.hor");
         std::fs::write(
             &prefab,
-            "prefab\nentity Player {\n  at: (0, 0)\n  size: (32, 32)\n}\n",
+            "prefab 2d\nentity Player {\n  at: (0, 0),\n  size: (32, 32)\n}\n",
         )
         .expect("prefab written");
         let mut app = HexApp::new(LaunchOptions::default());

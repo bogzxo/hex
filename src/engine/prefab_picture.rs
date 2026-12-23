@@ -1,0 +1,137 @@
+//! The small picture of a 3D prefab on its card among the assets: its blocks and models, drawn by the processor like
+//! the picture of a model. Making it may wait for a model that is prepared first, so it is done on a thread of its own.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use glam::Vec3;
+use horizon::assets2d::{Assets2D, PrefabOverrides, Registry, SceneAssets, project_layers};
+use horizon::assets3d::{CookService, CookState, MeshSource};
+use horizon::components3d::{BlockCsg3D, Material3D, NaniteMesh3D, PrototypeBlock3D};
+use horizon::content::{ContentStore, DiskSource};
+use horizon::core::threading::WorkScheduler;
+use horizon::render3d::material::PrototypePreset;
+use horizon::render3d::nanite::CookOptions;
+use horizon::scene::World;
+use horizon_graphics::Image;
+
+use super::model_picture::{self, GREY};
+
+/// A picture without the models that take longer is better than none.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Triangles of everything in the prefab, and the colour of each.
+#[derive(Default)]
+struct Shape {
+    positions: Vec<[f32; 3]>,
+    triangles: Vec<[u32; 3]>,
+    colors: Vec<[f32; 3]>,
+}
+
+impl Shape {
+    fn add(
+        &mut self,
+        place: glam::Affine3,
+        positions: impl Iterator<Item = Vec3>,
+        triangles: &[[u32; 3]],
+        color: impl Fn(usize) -> [f32; 3],
+    ) {
+        let first = self.positions.len() as u32;
+        self.positions.extend(positions.map(|at| place.transform_point3(at).to_array()));
+        self.triangles.extend(triangles.iter().map(|triangle| triangle.map(|at| first + at)));
+        self.colors.extend((0..triangles.len()).map(color));
+    }
+}
+
+/// From the light that a material sends back to what a screen shows.
+fn shown(color: [f32; 4]) -> [f32; 3] {
+    [color[0], color[1], color[2]].map(|part| part.clamp(0.0, 1.0).powf(1.0 / 2.2))
+}
+
+/// The renderer shows a name it doesn't know as putty.
+fn preset(name: &str) -> PrototypePreset {
+    PrototypePreset::from_name(name).unwrap_or(PrototypePreset::Putty)
+}
+
+/// Whether the text of a prefab is one of 3D.
+pub(super) fn is_3d(text: &str) -> bool {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("//"));
+    line.is_some_and(|line| line.split_whitespace().take(2).eq(["prefab", "3d"]))
+}
+
+/// `Ok(None)` when nothing of it can be seen. `made_from` gets the files that change the picture when they change.
+pub(super) fn draw(root: &Path, file: &Path, made_from: &mut Vec<PathBuf>) -> Result<Option<Image>, String> {
+    let name = file.strip_prefix(root).map_err(|_| "The prefab isn't in its project")?;
+    let name = name.to_string_lossy().replace('\\', "/");
+    let assets = Assets2D::new(Arc::new(ContentStore::new(Arc::new(DiskSource::with_root(root)))));
+    let mut registry = Registry::standard();
+    registry.set_layers(project_layers(&assets.text("project.hor").unwrap_or_default()));
+    let scope = SceneAssets::new(&assets, &*name);
+    let mut world = World::new();
+    let prefab = scope.prefab_spec(&name).map_err(|error| error.to_string())?;
+    // Scripts and whatever else the editor doesn't know show nothing.
+    _ = prefab.instantiate_with(&mut world, None, &registry, &PrefabOverrides::default(), Some(&scope));
+
+    let mut shape = Shape::default();
+    let mut models = Vec::new();
+    for (id, entity) in world.iter().filter(|(id, _)| world.hierarchy_enabled(*id)) {
+        let Some(place) = world.world_matrix(id) else { continue };
+        let own = entity.components::<Material3D>().next().map(|material| shown(material.base_color.to_array()));
+        // What is cut out of a block is not to be seen. The hole isn't either, which is fine at this size.
+        for block in entity.components::<PrototypeBlock3D>().filter(|block| block.csg != BlockCsg3D::Subtract) {
+            let mesh = block.spec().mesh();
+            let color = own.unwrap_or_else(|| shown(preset(&block.material).material().base_color));
+            shape.add(place, mesh.positions.iter().copied(), &mesh.indices, |_| color);
+        }
+        for mesh in entity.components::<NaniteMesh3D>().filter(|mesh| !mesh.asset.is_empty()) {
+            models.push((mesh.asset.clone(), place, own.unwrap_or(GREY)));
+        }
+    }
+    if !models.is_empty() {
+        let mut service = CookService::new(root, WorkScheduler::new(1));
+        let until = Instant::now() + PATIENCE;
+        for (asset, place, color) in models {
+            made_from.push(root.join(asset.file()));
+            let ticket = service.request(MeshSource::File(asset), CookOptions::default());
+            while Instant::now() < until {
+                match service.state(ticket) {
+                    Some(CookState::Ready(cooked)) => {
+                        let mesh = &cooked.collision;
+                        shape.add(place, mesh.positions.iter().map(|at| Vec3::from(*at)), &mesh.indices, |_| color);
+                        break;
+                    }
+                    Some(CookState::Failed(_)) | None => break,
+                    _ => std::thread::sleep(Duration::from_millis(20)),
+                }
+            }
+        }
+    }
+    Ok(model_picture::draw_colored(&shape.positions, &shape.triangles, |at| shape.colors[at]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_prefab_of_blocks_has_a_picture_in_the_colours_of_its_blocks() {
+        let root = std::env::temp_dir().join(format!("hex-prefab-picture-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("prefabs")).unwrap();
+        let file = root.join("prefabs/Post.prefab.hor");
+        let text = "prefab 3d\nentity Post {\n  PrototypeBlock3D block { size: (1, 1, 1), material: \"orange\" },\n  entity Top {\n    \
+                    at: (0, 1, 0),\n    PrototypeBlock3D block { size: (1, 1, 1), material: \"blue\" }\n  }\n}\n";
+        assert!(is_3d(text) && !is_3d("prefab 2d\nentity A {}") && !is_3d(""));
+        std::fs::write(&file, text).unwrap();
+        let picture = draw(&root, &file, &mut Vec::new());
+        std::fs::write(&file, "prefab 3d\nentity Post { }\n").unwrap();
+        let empty = draw(&root, &file, &mut Vec::new());
+        std::fs::remove_dir_all(&root).unwrap();
+        let picture = picture.unwrap().unwrap();
+        let pixels: Vec<[u8; 4]> = picture.rgba().as_chunks::<4>().0.iter().copied().filter(|p| p[3] == 255).collect();
+        let (upper, lower) = (pixels[pixels.len() / 4], pixels[pixels.len() * 3 / 4]);
+        assert!(upper[2] > upper[0], "blue above: {upper:?}");
+        assert!(lower[0] > lower[2], "orange below: {lower:?}");
+        assert!(empty.unwrap().is_none());
+    }
+}

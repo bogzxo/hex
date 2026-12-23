@@ -54,7 +54,6 @@ struct SceneEntity {
 /// One sprite of the picture that follows a dragged asset.
 struct GhostSprite {
     image: Image,
-    cell: Option<Vec2>,
     tiled: bool,
     /// Where it is drawn, Y down, in the space `place` leads out of.
     rect: Rect,
@@ -420,7 +419,7 @@ impl Viewport {
             .as_deref()
             .and_then(|path| self.image(path))
             .map(|img| img.size());
-        let size = prefabs::sprite_size(resolved.size, resolved.cell, natural, entity.plain_size);
+        let size = prefabs::sprite_size(resolved.size, natural, entity.plain_size);
         Rect::from_min_size(-size * resolved.pivot, size)
     }
 
@@ -521,7 +520,7 @@ impl Viewport {
         let mut sprites = Vec::new();
         if relative.ends_with(".prefab.hor") {
             let source = format!(
-                "scene 2d\nentity Ghost : {} {{\n}}\n",
+                "scene 2d\nentity Ghost: {} {{}}\n",
                 super::document::quoted(&relative)
             );
             let doc = Document::parse(root.join("ghost.scene.hor"), source).ok()?;
@@ -535,13 +534,11 @@ impl Viewport {
             {
                 let size = prefabs::sprite_size(
                     look.size,
-                    look.cell,
                     Some(image.size()),
                     Vec2::splat(40.0),
                 );
                 sprites.push(GhostSprite {
                     image,
-                    cell: look.cell,
                     tiled: look.tiled,
                     rect: y_up_to_screen_rect(Rect::from_min_size(-size * look.pivot, size)),
                     place: mirror * flip * mirror,
@@ -554,13 +551,11 @@ impl Viewport {
                 };
                 let size = prefabs::sprite_size(
                     child.size,
-                    child.cell,
                     Some(image.size()),
                     child.plain_size,
                 );
                 sprites.push(GhostSprite {
                     image,
-                    cell: child.cell,
                     tiled: child.tiled,
                     rect: y_up_to_screen_rect(Rect::from_min_size(-size * child.pivot, size)),
                     place: mirror * flip * child.world * mirror,
@@ -571,7 +566,6 @@ impl Viewport {
             let size = image.size();
             sprites.push(GhostSprite {
                 image,
-                cell: None,
                 tiled: false,
                 rect: Rect::from_min_size(-size * 0.5, size),
                 place: Affine2::IDENTITY,
@@ -586,10 +580,7 @@ impl Viewport {
         for sprite in &ghost.sprites {
             canvas.transformed(out * sprite.place, |canvas| {
                 let tint = sprite.tint.with_alpha(sprite.tint.a * 0.55);
-                if let Some(cell) = sprite.cell.filter(|cell| cell.cmpgt(Vec2::ZERO).all()) {
-                    let source = Rect::from_min_size(Vec2::ZERO, cell.min(sprite.image.size()));
-                    canvas.sprite(&sprite.image, source, sprite.rect, tint);
-                } else if sprite.tiled {
+                if sprite.tiled {
                     tile(canvas, &sprite.image, sprite.rect, tint);
                 } else {
                     canvas.image(&sprite.image, sprite.rect, tint);
@@ -604,9 +595,9 @@ impl Viewport {
             scene.entities[*id].visible && node.components.iter().any(|c| c.kind.contains("Camera"))
         }) {
             let center = scene.entities[cam_id].world.translation;
-            let size = Self::field(cam_node, doc, &["viewport", "size"])
+            let size = Self::field(cam_node, doc, &["viewport"])
                 .and_then(vector)
-                .unwrap_or(Vec2::new(320.0, 180.0))
+                .unwrap_or(Vec2::new(1280.0, 720.0))
                 .abs()
                 .max(Vec2::ONE);
             let zoom = ((area.width - 48.0).max(64.0) / size.x)
@@ -766,20 +757,12 @@ impl Viewport {
         let Some(image) = self.image(&child.asset) else {
             return;
         };
-        let size =
-            prefabs::sprite_size(child.size, child.cell, Some(image.size()), child.plain_size);
+        let size = prefabs::sprite_size(child.size, Some(image.size()), child.plain_size);
         let rect = y_up_to_screen_rect(Rect::from_min_size(-size * child.pivot, size));
         // The child's place is Y up; mirroring both sides of it gives the Y down one.
         let mirror = Affine2::from_scale(Vec2::new(1.0, -1.0));
         canvas.transformed(mirror * child.world * mirror, |canvas| {
-            if let Some(cell) = child.cell.filter(|cell| cell.cmpgt(Vec2::ZERO).all()) {
-                canvas.sprite(
-                    &image,
-                    Rect::from_min_size(Vec2::ZERO, cell.min(image.size())),
-                    rect,
-                    child.tint,
-                );
-            } else if child.tiled {
+            if child.tiled {
                 tile(canvas, &image, rect, child.tint);
             } else {
                 canvas.image(&image, rect, child.tint);
@@ -986,7 +969,7 @@ impl Viewport {
             };
 
             // Every visible entity (with `.prefab.hor` inheritance & dotted overrides) in the order
-            // of `(layer_rank, sorting_order / z_index, doc_index)`, so backgrounds draw behind
+            // of `(layer_rank, z_order, doc_index)`, so backgrounds draw behind
             // road strips, props, enemies, and the player.
             let scene = self.scene(doc, root);
             self.pose(&scene, doc, overlay.live);
@@ -1029,16 +1012,7 @@ impl Viewport {
                         self.paint_child(canvas, child);
                     }
                     if let Some(image) = &image {
-                        if let Some(cell) =
-                            resolved.cell.filter(|cell| cell.cmpgt(Vec2::ZERO).all())
-                        {
-                            canvas.sprite(
-                                image,
-                                Rect::from_min_size(Vec2::ZERO, cell.min(image.size())),
-                                srect,
-                                resolved.tint,
-                            );
-                        } else if resolved.tiled {
+                        if resolved.tiled {
                             tile(canvas, image, srect, resolved.tint);
                         } else {
                             canvas.image(image, srect, resolved.tint);
@@ -1061,7 +1035,7 @@ impl Viewport {
                     }
 
                     if resolved.has_tilemap {
-                        let cell = resolved.cell.unwrap_or(Vec2::splat(16.0)).max(Vec2::ONE);
+                        let cell = Vec2::splat(16.0);
                         for i in 1..((srect.width / cell.x) as usize).min(128) {
                             let x = srect.x + i as f32 * cell.x;
                             canvas.line(
@@ -1189,10 +1163,7 @@ impl Viewport {
                         if resolved.flip_x { -1.0 } else { 1.0 },
                         if resolved.flip_y { -1.0 } else { 1.0 },
                     );
-                    let source = resolved
-                        .cell
-                        .filter(|cell| cell.cmpgt(Vec2::ZERO).all())
-                        .map_or(image.size(), |cell| cell.min(image.size()));
+                    let source = image.size();
                     for (trail, tint) in [
                         (&trails.ghost, ghost_ink.with_alpha(0.22)),
                         (&trails.live, resolved.tint.with_alpha(0.28)),
@@ -1203,7 +1174,7 @@ impl Viewport {
                             };
                             let affine = Affine2::from_scale_angle_translation(
                                 wscale * flip * view_zoom,
-                                -pose.rotation,
+                                -pose.rotation.to_radians(),
                                 screen(pose.position),
                             );
                             canvas.transformed(affine, |canvas| {

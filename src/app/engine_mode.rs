@@ -1680,6 +1680,7 @@ impl super::HexApp {
             }
             view.set_runtime(self.engine_state.child.is_some(), self.engine_state.paused);
             view.frame_ms = self.engine_state.frame_ms;
+            wrote |= view.follow_files();
             let refreshed = sample.as_ref().is_some_and(|sample| {
                 sample.rows.is_some()
                     || sample.metrics.is_some()
@@ -1880,7 +1881,7 @@ mod large_scene_tests {
                 String::new()
             };
             text += &format!(
-                "\nentity Part{id}{base} {{\n  at: ({id}, 4)\n  Sprite2D sprite {{\n    asset: \"assets/t{}.png\"\n    tint: 0xffffff\n    order_in_layer: 3\n  }}\n}}\n",
+                "\nentity Part{id}{base} {{\n  at: ({id}, 4),\n  Sprite2D sprite {{\n    asset: \"assets/t{}.png\",\n    tint: 0xffffff,\n    order_in_layer: 3\n  }}\n}}\n",
                 id % 20
             );
         }

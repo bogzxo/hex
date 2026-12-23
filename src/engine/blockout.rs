@@ -3,6 +3,8 @@
 
 use glam::Vec3;
 
+use super::document::block_text;
+
 /// A block of a seed: its name, place, turn about the upright, shape and size, and further fields.
 type Block = (&'static str, [f32; 3], f32, &'static str, [f32; 3], &'static str);
 
@@ -91,17 +93,19 @@ pub(super) fn middle(shape: &str) -> Vec3 {
 }
 
 impl Seed {
-    /// The children of the entity it makes, as the text of a scene.
-    pub fn text(&self) -> String {
-        let mut text = String::new();
-        for (name, at, turn, shape, size, more) in self.blocks {
-            let turn = if *turn == 0.0 { String::new() } else { format!("\n      rotation: (0, {turn}, 0)") };
-            let more = if more.is_empty() { String::new() } else { format!("\n        {more}") };
-            text.push_str(&format!(
-                "\n    entity {name} {{\n      at: ({}, {}, {}){turn}\n      PrototypeBlock3D block {{\n        shape: {shape}\n        size: ({}, {}, {}){more}\n      }}\n    }}",
-                at[0], at[1], at[2], size[0], size[1], size[2]
-            ));
-        }
-        text
+    /// The children of the entity it makes, as a scene has them.
+    pub fn children(&self) -> Vec<String> {
+        let tuple = |[x, y, z]: [f32; 3]| format!("({x}, {y}, {z})");
+        let child = |(name, at, turn, shape, size, more): &Block| {
+            let mut block = vec![format!("shape: {shape}"), format!("size: {}", tuple(*size))];
+            block.extend(more.lines().map(str::to_owned));
+            let mut entries = vec![format!("at: {}", tuple(*at))];
+            if *turn != 0.0 {
+                entries.push(format!("rotation: (0, {turn}, 0)"));
+            }
+            entries.push(block_text("PrototypeBlock3D block", &block));
+            block_text(&format!("entity {name}"), &entries)
+        };
+        self.blocks.iter().map(child).collect()
     }
 }

@@ -706,7 +706,7 @@ entity Chair { NaniteMesh3D mesh { asset: "models/room.gltf#Chair" } }
         write(
             "Main.scene.hor",
             r#"scene 2d
-entity Hero : "Hero.prefab.hor" { sprite.normal_path: "sprites/dents.png" }
+entity Hero : "Hero.prefab.hor" { sprite.normal_map: "sprites/dents.png" }
 entity Torch {
   Sprite2D sprite {
     asset: "sprites/torch.png",
@@ -723,13 +723,13 @@ entity Hero {
   Sprite2D sprite {
     asset: "sprites/idle.png",
     normal_map: "sprites/bumps.png",
-    mask_path: "sprites/mask.png",
+    orm_map: "sprites/mask.png",
     emissive_map: "sprites/eyes.png",
   },
 }
 "#,
         );
-        write("Hero.hor", "behaviour Hero { on ready { me.sprite.asset_path = \"sprites/run.png\"; } }");
+        write("Hero.hor", "behaviour Hero { on ready { me.sprite.asset = \"sprites/run.png\"; } }");
         let shipped = [
             "dents", "torch", "metal", "fire", "idle", "bumps", "mask", "eyes", "run", "run_n",
             "run_orm", "run_e", "idle_normal",

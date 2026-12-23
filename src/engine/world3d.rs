@@ -70,6 +70,14 @@ struct Node {
     children: Vec<Node>,
 }
 
+/// How the running game has something of the scene. What it doesn't say is as in the document.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Shown {
+    pub pose: Option<Transform3D>,
+    /// Off as well once the game has taken it away.
+    pub enabled: Option<bool>,
+}
+
 /// The light to work in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Light {
@@ -209,26 +217,35 @@ impl DocumentWorld3D {
         self.indices.extend(self.ids.iter().enumerate().filter_map(|(at, id)| Some(((*id)?, at))));
     }
 
-    /// Puts what the running game has moved where the game has it, by the names from the root of the scene down, and
-    /// everything else where the document has it. `held` is an entity somebody is dragging, which follows the hand.
-    pub fn follow(&mut self, game: &BTreeMap<String, Transform3D>, held: Option<usize>) {
+    /// Shows what the running game has moved or taken away as the game has it, by the names from the root of the scene
+    /// down, and everything else as the document has it. `held` is an entity somebody is dragging, which follows the hand.
+    pub fn follow(&mut self, game: &BTreeMap<String, Shown>, held: Option<usize>) {
         let held = held.and_then(|index| self.id_of(index));
         let before = std::mem::take(&mut self.followed);
-        for (path, pose) in game {
-            let Some(id) = node_at(&self.nodes, path).map(|node| node.id).filter(|id| Some(*id) != held) else {
-                continue;
-            };
+        let own = |node: &Node| {
+            (node.id, node.pose.map_or(Spatial::None, |pose| Spatial::D3(place(&pose))), node.enabled)
+        };
+        for (path, shown) in game {
+            let node = node_at(&self.nodes, path).filter(|node| Some(node.id) != held);
+            let Some((id, pose, enabled)) = node.map(own) else { continue };
             self.followed.push(id);
-            if self.world.spatial(id) != Some(Spatial::D3(*pose)) {
-                self.world.set_spatial(id, Spatial::D3(*pose));
-            }
+            self.show(id, shown.pose.map_or(pose, Spatial::D3), shown.enabled.unwrap_or(enabled));
         }
         for id in before {
             if !self.followed.contains(&id)
-                && let Some(node) = node_of(&self.nodes, id)
+                && let Some((id, pose, enabled)) = node_of(&self.nodes, id).map(own)
             {
-                self.world.set_spatial(id, node.pose.map_or(Spatial::None, |pose| Spatial::D3(place(&pose))));
+                self.show(id, pose, enabled);
             }
+        }
+    }
+
+    fn show(&mut self, id: EntityId, pose: Spatial, enabled: bool) {
+        if self.world.spatial(id) != Some(pose) {
+            self.world.set_spatial(id, pose);
+        }
+        if self.world.entity(id).is_some_and(|entity| entity.enabled != enabled) {
+            self.world.set_entity_enabled(id, enabled);
         }
     }
 
@@ -285,6 +302,9 @@ impl DocumentWorld3D {
             || self.has::<DirectionalLight3D>(&there)
             || self.has::<OmniLight3D>(&there)
             || self.has::<SpotLight3D>(&there);
+        // How the scene is drawn stays its own under any light.
+        let own = self.world.query::<WorldEnvironment3D>().find(|(id, _)| there(*id)).map(|(_, own)| own.clone());
+        let own = own.unwrap_or_default();
         let (sun, sky) = match self.light {
             Light::Scene => (!lit, !sky),
             _ => (true, true),
@@ -302,6 +322,18 @@ impl DocumentWorld3D {
         self.world.set_spatial(self.sun, Spatial::D3(pose));
         if let Some(light) = self.world.get_mut::<DirectionalLight3D>(self.sun) {
             (light.color, light.illuminance) = (color, illuminance);
+        }
+        if let Some(sky) = self.world.get_mut::<WorldEnvironment3D>(self.sky) {
+            *sky = WorldEnvironment3D {
+                quality: own.quality,
+                ambient_occlusion: own.ambient_occlusion,
+                antialiasing: own.antialiasing,
+                reflections: own.reflections,
+                detail_error: own.detail_error,
+                triangle_budget: own.triangle_budget,
+                detail_distance: own.detail_distance,
+                ..WorldEnvironment3D::default()
+            };
         }
         self.world.set_entity_enabled(self.sun, sun);
         self.world.set_entity_enabled(self.sky, sky);
@@ -469,7 +501,7 @@ fn is_alone(spec: &EntitySpec, component: &ComponentSpec) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horizon::components3d::PrototypeBlock3D;
+    use horizon::components3d::{PrototypeBlock3D, Quality3D};
     use horizon::render3d::nanite::gpu::INSTANCE_VISIBLE;
     use horizon::scene3d::{Extractor3D, ViewRequest3D};
 
@@ -477,7 +509,7 @@ mod tests {
         let mut text = String::from("scene 3d\nentity Hall {\n");
         for i in 0..blocks {
             text += &format!(
-                "  entity Block{i} {{\n    at: ({i}, 0.5, 0)\n    PrototypeBlock3D block {{ shape: box size: (0.8, 1, 0.8) material: \"orange\" }}\n  }}\n"
+                "  entity Block{i} {{\n    at: ({i}, 0.5, 0),\n    PrototypeBlock3D block {{ shape: box, size: (0.8, 1, 0.8), material: \"orange\" }},\n  }},\n"
             );
         }
         text + "}\n"
@@ -502,7 +534,10 @@ mod tests {
         let at = |world: &DocumentWorld3D, index: usize| {
             world.world.world_matrix(world.id_of(index).unwrap()).unwrap().translation
         };
-        let pose = |x: f32| Transform3D { position: Vec3::new(x, 0.0, 0.0), ..Transform3D::default() };
+        let pose = |x: f32| {
+            let pose = Transform3D { position: Vec3::new(x, 0.0, 0.0), ..Transform3D::default() };
+            Shown { pose: Some(pose), enabled: None }
+        };
         let game = BTreeMap::from([
             ("Hall/Block0".to_owned(), pose(20.0)),
             ("Hall/Block1".to_owned(), pose(30.0)),
@@ -578,6 +613,16 @@ mod tests {
         assert_eq!(suns(&world), 1);
         world.set_light(Light::Evening);
         assert_eq!(world.world.entity(world.sun).map(|sun| sun.enabled), Some(true));
+
+        // Under each light it is drawn as finely as in the game.
+        document.add_component(0, "WorldEnvironment3D").unwrap();
+        document.write_field(0, Some(1), "quality", "performance".into()).unwrap();
+        world.read(&document);
+        for light in [Light::Scene, Light::Day, Light::Evening] {
+            world.set_light(light);
+            let there = world.world.query::<WorldEnvironment3D>().filter(|(id, _)| world.world.hierarchy_enabled(*id));
+            assert!(there.map(|(_, sky)| sky.quality).all(|quality| quality == Quality3D::Performance), "{light:?}");
+        }
     }
 
     #[test]

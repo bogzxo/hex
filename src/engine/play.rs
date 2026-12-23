@@ -15,6 +15,7 @@ use horizon_ui::{Action, EventCtx, LineHeat, Paint};
 use serde_json::Value;
 
 use super::document::{Document, field_value, unquote, vector};
+use super::world3d::Shown;
 use super::pipeline;
 use super::runtime::{History, Picked};
 use super::trails::{ARC, Pose, Trails, Tunables};
@@ -68,8 +69,10 @@ pub(super) struct LivePoses {
     places: HashMap<u64, Option<String>>,
     /// The local transforms of the entities that differ from the document.
     pub local: HashMap<usize, Affine2>,
-    /// The same in 3D, by the names from the root of the scene down, so that what comes from a prefab is there too.
-    pub solid: BTreeMap<String, Transform3D>,
+    /// What each id stood for when the game still had it.
+    named: HashMap<u64, String>,
+    /// What is another in a 3D scene, by the names from the root down, so that what comes from a prefab is there too.
+    pub solid: BTreeMap<String, Shown>,
     /// Changes whenever `solid` does.
     pub solid_version: u64,
 }
@@ -78,6 +81,7 @@ impl LivePoses {
     pub fn clear(&mut self) {
         self.ids.clear();
         self.places.clear();
+        self.named.clear();
         self.local.clear();
         self.take_solid(BTreeMap::new());
     }
@@ -89,24 +93,30 @@ impl LivePoses {
                 .iter()
                 .any(|(id, place)| self.places.get(id) != Some(place));
         if changed {
+            let named = places.iter().filter_map(|(id, place)| Some((*id, place.clone()?)));
+            self.named.extend(named);
             self.places = places.into_iter().collect();
             self.ids.clear();
         }
     }
 
-    fn take_solid(&mut self, solid: BTreeMap<String, Transform3D>) {
+    fn take_solid(&mut self, solid: BTreeMap<String, Shown>) {
         if self.solid != solid {
             self.solid = solid;
             self.solid_version += 1;
         }
     }
 
-    /// The poses of a list of runtime changes of a 3D scene. An entity that the game made itself has no place in the
+    /// What a list of runtime changes says of the places in a 3D scene, and of what is gone from it. An entity that the game made itself has no place in the
     /// scene and is left out.
     fn apply_solid(&mut self, changes: &Value) {
         let moved = changes.as_array().into_iter().flatten().filter_map(|change| {
-            let place = self.places.get(&change["entityId"].as_u64()?)?.clone()?;
-            Some((place, read_solid(&change["properties"]["transform3D"])?))
+            let place = self.named.get(&change["entityId"].as_u64()?)?.clone();
+            let properties = &change["properties"];
+            let is_gone = change["kind"] == "destroyed";
+            let enabled = if is_gone { Some(false) } else { properties["enabled"].as_bool() };
+            let shown = Shown { pose: read_solid(&properties["transform3D"]), enabled };
+            (shown != Shown::default()).then_some((place, shown))
         });
         let moved = moved.collect();
         self.take_solid(moved);
@@ -149,7 +159,7 @@ impl LivePoses {
             if let Some(entity) = entity.filter(|&entity| entity < doc.entities.len()) {
                 self.local.insert(
                     entity,
-                    Affine2::from_scale_angle_translation(pose.scale, pose.rotation, pose.position),
+                    Affine2::from_scale_angle_translation(pose.scale, pose.rotation.to_radians(), pose.position),
                 );
             }
         }
@@ -787,7 +797,7 @@ mod override_tests {
 mod solid_tests {
     use std::path::Path;
 
-    use horizon::assets2d::{Registry, SceneSpec};
+    use horizon::assets2d::{EntityLayer, Registry, SceneSpec};
     use horizon::bridge::MemoryLink;
     use horizon::components3d::{Material3D, OmniLight3D, PrototypeBlock3D};
     use horizon::scene::{EntityId, Spatial, World};
@@ -799,13 +809,13 @@ mod solid_tests {
     const SCENE: &str = r#"scene 3d
 entity Hall {
   entity Lift {
-    at: (1, 0, 2)
-    PrototypeBlock3D block { shape: box size: (1, 1, 1) }
-    Material3D paint { roughness: 0.8 }
-    Material3D trim { slot: "Trim" metallic: 1 }
-  }
+    at: (1, 0, 2),
+    PrototypeBlock3D block { shape: box, size: (1, 1, 1) },
+    Material3D paint { roughness: 0.8 },
+    Material3D trim { slot: "Trim", metallic: 1 },
+  },
 }
-entity Lamp { at: (0, 3, 0) OmniLight3D light { range: 6 } }
+entity Lamp { at: (0, 3, 0), OmniLight3D light { range: 6 } }
 "#;
 
     struct Level;
@@ -828,20 +838,27 @@ entity Lamp { at: (0, 3, 0) OmniLight3D light { range: 6 } }
             let (game, link) = MemoryLink::pair();
             let mut engine = GameEngine::new(EngineConfig::new("test", 640, 360));
             engine.start(Level);
-            engine.resources.insert(LocalBridge::new(game).with_authoring());
+            let mut registry = Registry::standard();
+            registry.set_layers(["ground", "actors"].map(String::from));
+            let bridge = LocalBridge::new(game).with_authoring().with_registry(move |work| work(&registry));
+            engine.resources.insert(bridge);
             engine.pump_local_bridge().unwrap();
             let told = Document::parse("Level.scene.hor".into(), SCENE.into()).unwrap();
-            let mut poses = LivePoses::default();
-            let world = engine.scenes.world().unwrap();
-            // What the player answers when Hex asks for its entities.
+            let mut session = Self { engine, link, poses: LivePoses::default(), told };
+            session.tell_places();
+            session
+        }
+
+        /// What the player answers when Hex asks for its entities.
+        fn tell_places(&mut self) {
+            let world = self.engine.scenes.world().unwrap();
             let place = |id: EntityId| {
                 let names = std::iter::successors(Some(id), |id| world.parent_of(*id).flatten());
                 let mut names: Vec<_> = names.map(|id| world.entity(id).unwrap().name.as_str()).collect();
                 names.reverse();
                 ((u64::from(id.generation()) << 32) | id.index() as u64, Some(names.join("/")))
             };
-            poses.set_places(world.iter().map(|(id, _)| place(id)).collect());
-            Self { engine, link, poses, told }
+            self.poses.set_places(world.iter().map(|(id, _)| place(id)).collect());
         }
 
         fn world(&mut self) -> &mut World {
@@ -904,5 +921,66 @@ entity Lamp { at: (0, 3, 0) OmniLight3D light { range: 6 } }
             assert_eq!(view.world.world_matrix(view.id_of(lift).unwrap()).unwrap().translation.x, shown);
         }
         assert!(session.poses.solid.is_empty());
+    }
+
+    #[test]
+    fn what_comes_and_goes_in_the_scene_does_so_in_the_running_game() {
+        let mut session = Session::new();
+        let before = session.told.clone();
+        let text = SCENE
+            .replace(
+                "  entity Lift {",
+                "  entity Shelf {\n    at: (5, 0, 0),\n    entity Cup { at: (0, 1, 0), PrototypeBlock3D block { shape: cylinder } },\n  },\n  entity Lift {\n    enabled: false,\n    layer: actors,",
+            )
+            .replace("    Material3D paint { roughness: 0.8 },\n", "")
+            .replace("entity Lamp {", "entity Lantern {");
+        let after = Document::parse("Level.scene.hor".into(), text).unwrap();
+        session.tick(&after);
+        let world = session.world();
+        let metals = |world: &World| -> Vec<f32> {
+            let lift = world.find("Lift").unwrap();
+            world.entity(lift).unwrap().components::<Material3D>().map(|material| material.metallic).collect()
+        };
+        let cup = world.find("Cup").expect("it came with the shelf");
+        assert_eq!(world.world_matrix(cup).unwrap().translation.to_array(), [5.0, 1.0, 0.0]);
+        assert!(world.get::<PrototypeBlock3D>(cup).is_some());
+        let lift = world.find("Lift").unwrap();
+        assert!(!world.entity(lift).unwrap().enabled);
+        assert_eq!(world.get::<EntityLayer>(lift), Some(&EntityLayer(2)));
+        assert_eq!(metals(world), [1.0]);
+        assert!(world.find("Lamp").is_none());
+        assert!(world.get::<OmniLight3D>(world.find("Lantern").unwrap()).is_some());
+        session.tell_places();
+        session.tick(&after);
+        assert!(session.poses.solid.is_empty(), "the scene says all of it, so the game has changed nothing");
+
+        session.tick(&before);
+        let world = session.world();
+        assert!(world.find("Shelf").is_none() && world.find("Cup").is_none() && world.find("Lantern").is_none());
+        assert!(world.entity(world.find("Lift").unwrap()).unwrap().enabled);
+        assert_eq!(metals(world), [0.0, 1.0]);
+
+        // What the game takes away or hides itself is gone from the view of the scene too, and comes back with a rewind.
+        session.tell_places();
+        let world = session.world();
+        let [lift, lamp] = ["Lift", "Lamp"].map(|name| world.find(name).unwrap());
+        world.set_entity_enabled(lift, false);
+        world.destroy(lamp);
+        session.tell_places();
+        session.tick(&before);
+        let mut view = DocumentWorld3D::new(Path::new("."));
+        view.read(&before);
+        let seen = |view: &DocumentWorld3D| {
+            ["Lift", "Lamp"].map(|name| view.world.hierarchy_enabled(view.world.find(name).unwrap()))
+        };
+        assert_eq!(seen(&view), [true, true]);
+        view.follow(&session.poses.solid, None);
+        assert_eq!(seen(&view), [false, false]);
+        session.world().set_entity_enabled(lift, true);
+        session.tick(&before);
+        view.follow(&session.poses.solid, None);
+        assert_eq!(seen(&view), [true, false]);
+        view.follow(&BTreeMap::new(), None);
+        assert_eq!(seen(&view), [true, true]);
     }
 }
