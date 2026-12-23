@@ -1668,7 +1668,7 @@ impl MainMenuController {
         self.add(
             "Go/open",
             "Go to Symbol...",
-            "",
+            "Ctrl+Shift+.",
             "symbol-variable",
             AppAction::OpenGoToSymbol,
             Rule::ActiveFile,

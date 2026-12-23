@@ -29,6 +29,10 @@ pub enum SymbolKind {
     Constant,
     Variable,
     Module,
+    /// An entity of a scene or a prefab.
+    Entity,
+    /// What a script does when something happens, `on ready`.
+    Event,
     Other,
 }
 
@@ -47,6 +51,8 @@ impl SymbolKind {
             Self::Constant => "constant",
             Self::Variable => "variable",
             Self::Module => "module",
+            Self::Entity => "entity",
+            Self::Event => "event",
             Self::Other => "symbol",
         }
     }
@@ -63,20 +69,22 @@ impl SymbolKind {
             Self::Field | Self::Constant => "field",
             Self::Variable => "variable",
             Self::Module => "namespace",
+            Self::Entity => "entity",
+            Self::Event => "event",
             Self::Other => "other",
         }
     }
 
     /// Whether Go to All lists this kind (`HexCodeIndex.GoesToAll`), the types and members of code.
     pub const fn goes_to_all(self) -> bool {
-        !matches!(self, Self::Module | Self::Other)
+        !matches!(self, Self::Module | Self::Event | Self::Other)
     }
 
     /// What a kind adds to a name's score, types before members before values (`HexCodeIndex.KindScore`).
     pub const fn kind_score(self) -> i32 {
         match self {
             Self::Class | Self::Interface | Self::Trait | Self::Struct | Self::Enum => 6,
-            Self::Function | Self::Method => 4,
+            Self::Function | Self::Method | Self::Entity => 4,
             Self::Property => 3,
             Self::Module => 2,
             _ => 0,
@@ -1192,6 +1200,9 @@ pub fn extract_document_symbols<S: AsRef<str>>(
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
+    if matches!(ext.as_str(), "hor" | "hidl" | "jab") {
+        return super::script_symbols::script_symbols(path, relative, lines);
+    }
 
     let mut out = Vec::new();
     let mut container = String::new();
@@ -1205,7 +1216,6 @@ pub fn extract_document_symbols<S: AsRef<str>>(
         let parsed = match ext.as_str() {
             "rs" => parse_rust_symbol(trimmed),
             "py" | "pyi" => parse_python_symbol(trimmed),
-            "hor" | "hidl" | "jab" => parse_hidl_symbol(trimmed),
             "lua" => parse_lua_symbol(trimmed),
             "ps1" | "psm1" | "psd1" => parse_powershell_symbol(trimmed),
             _ => parse_c_family_symbol(trimmed),
@@ -1442,22 +1452,6 @@ fn parse_python_symbol(trimmed: &str) -> Option<(SymbolKind, &str, usize, bool)>
     let name = ident_prefix(rest)?;
     let off = trimmed.len() - rest.len();
     Some((kind, name, off, opens))
-}
-
-fn parse_hidl_symbol(trimmed: &str) -> Option<(SymbolKind, &str, usize, bool)> {
-    let (kind, rest) = if let Some(r) = trimmed.strip_prefix("func ") {
-        (SymbolKind::Function, r)
-    } else if let Some(r) = trimmed.strip_prefix("let ") {
-        (SymbolKind::Variable, r)
-    } else if let Some(r) = trimmed.strip_prefix("const ") {
-        (SymbolKind::Constant, r)
-    } else {
-        return None;
-    };
-    let rest = rest.trim_start();
-    let name = ident_prefix(rest)?;
-    let off = trimmed.len() - rest.len();
-    Some((kind, name, off, false))
 }
 
 fn parse_lua_symbol(trimmed: &str) -> Option<(SymbolKind, &str, usize, bool)> {

@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use horizon_input::{InputEvent, Key, Modifiers};
 
-use crate::app::shortcut_tests::{app, with_a_file};
+use horizon_ui::commands::parse_chord;
+
+use crate::app::shortcut_tests::{app, press, with_a_file};
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
 use crate::workspace::ExplorerPanel;
@@ -194,5 +196,136 @@ fn the_tree_shows_the_file_in_front() {
     window.frame();
     window.frame();
     assert_eq!(in_the_tree(&mut window).as_deref(), Some("one.rs"));
+    let _ = fs::remove_dir_all(&folder);
+}
+
+/// The line the caret is in.
+fn line(window: &mut Window) -> usize {
+    let app = app(window);
+    let line = app.with_editor(|ed| ed.active_tab().map(|tab| tab.caret().line));
+    app.mount_active_editor();
+    line.expect("a file in front")
+}
+
+#[test]
+fn the_symbols_of_a_file_open_where_the_caret_is_and_go_along() {
+    let (mut window, folder) = with_a_file("symbols");
+    let script = folder.join("project/walker.hor");
+    let source = "behaviour Walker(speed: f32 = 1) {\n    on ready {\n        let hidden = 1;\n    }\n\n    func stop() {\n        let gone = 2;\n    }\n}\n";
+    fs::write(&script, source).expect("a file");
+    app(&mut window).open_file_at(script, Some(6), Some(8));
+    window.frame();
+    window.frame();
+    let before = line(&mut window);
+    assert_eq!(before, 6);
+
+    let stroke = parse_chord("Ctrl+Shift+.").expect("a shortcut").first;
+    press(&mut window, stroke);
+    window.frame();
+    assert!(app(&mut window).nav_picker_open());
+    assert_eq!(line(&mut window), before, "opening it moves nothing");
+    let app_ = app(&mut window);
+    let roots = app_.nav_roots();
+    let (rows, hint) = app_.nav_outline_rows("", &roots);
+    let names: Vec<&str> = rows.iter().map(|row| row.text.trim()).collect();
+    assert_eq!(names, ["Walker", "speed", "on ready", "stop"]);
+    assert_eq!(hint, "4 symbols in this file");
+
+    // The light is on `stop`, so one row up is the event.
+    tap(&mut window, Key::Up);
+    assert_eq!(line(&mut window), 1, "the text goes along");
+    tap(&mut window, Key::Escape);
+    window.frame();
+    assert_eq!(line(&mut window), before, "and back");
+
+    press(&mut window, stroke);
+    window.types("spe");
+    tap(&mut window, Key::Enter);
+    window.frame();
+    assert!(!app(&mut window).nav_picker_open());
+    assert_eq!(line(&mut window), 0);
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn looking_at_symbols_and_leaving_puts_the_text_back_as_it_was() {
+    let (mut window, folder) = with_a_file("looking");
+    let long = folder.join("project/long.rs");
+    let source: String = (0..400).map(|n| format!("fn f{n}() {{}}\n")).collect();
+    fs::write(&long, source).expect("a file");
+    app(&mut window).open_file_at(long, Some(200), Some(3));
+    window.frame();
+    window.frame();
+    fn place(window: &mut Window) -> (f32, f32) {
+        let app = app(window);
+        let found = app.with_editor(|ed| {
+            let code = ed.active_widget_mut()?;
+            let height = code.effective_line_height(&horizon_graphics::Font::mono());
+            let top = code.scroll_offset().y;
+            Some((top, code.document().caret().line as f32 * height - top))
+        });
+        app.mount_active_editor();
+        found.expect("a file in front")
+    }
+    let (before, _) = place(&mut window);
+    assert!(before > 0.0);
+
+    app(&mut window).dispatch(AppAction::OpenGoToSymbol);
+    window.frame();
+    window.types("f150");
+    window.frame();
+    window.frame();
+    let card = app(&mut window).nav_picker_bounds().expect("a list");
+    let (_, caret) = place(&mut window);
+    assert!(
+        caret > card.height * 0.8,
+        "{caret} is behind the list, {card:?}"
+    );
+    tap(&mut window, Key::Escape);
+    window.frame();
+    window.frame();
+    assert_eq!(line(&mut window), 200);
+    assert_eq!(place(&mut window).0, before);
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn the_outline_is_used_with_the_keys_alone() {
+    let (mut window, folder) = with_a_file("outline");
+    let file = folder.join("project/names.rs");
+    fs::write(
+        &file,
+        "fn one() {}\nfn two() {}\nfn three() {}\nfn four() {}\n",
+    )
+    .expect("a file");
+    app(&mut window).open_file_at(file, None, None);
+    window.frame();
+    window.frame();
+    let text = window.text();
+
+    let stroke = parse_chord("Ctrl+Shift+O").expect("a shortcut").first;
+    press(&mut window, stroke);
+    window.frame();
+    window.types("t");
+    // `two`, and the one under it.
+    window.frame();
+    tap(&mut window, Key::Down);
+    tap(&mut window, Key::Enter);
+    window.frame();
+    assert_eq!(line(&mut window), 2);
+    assert_eq!(window.text(), text, "nothing was typed into the file");
+    window.types("y");
+    assert_ne!(window.text(), text, "the file has the keyboard");
+    let text = window.text();
+
+    // Opened again, Escape takes the name out and then gives the keyboard back.
+    app(&mut window).dispatch(AppAction::RunCommand("dawn.outline".to_owned()));
+    window.frame();
+    app(&mut window).dispatch(AppAction::RunCommand("dawn.outline".to_owned()));
+    window.frame();
+    tap(&mut window, Key::Escape);
+    tap(&mut window, Key::Escape);
+    window.types("x");
+    assert_ne!(window.text(), text, "the file has the keyboard again");
     let _ = fs::remove_dir_all(&folder);
 }
