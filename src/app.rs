@@ -48,6 +48,8 @@ mod shortcut_tests;
 pub mod single_instance;
 mod subwindows;
 #[cfg(test)]
+mod split_tests;
+#[cfg(test)]
 mod tab_tests;
 mod terminal;
 mod testing;

@@ -235,7 +235,7 @@ impl HexApp {
         let Some(tab) = summaries.get(index) else {
             return true;
         };
-        let can_open_to_side = active != Some(index)
+        let can_open_to_side = !(active == Some(index) && self.editor.is_twin())
             && self
                 .editor
                 .tab(index)
