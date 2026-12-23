@@ -1195,13 +1195,25 @@ pub fn extract_document_symbols<S: AsRef<str>>(
     relative: &str,
     lines: &[S],
 ) -> Vec<SymbolEntry> {
+    first_document_symbols(path, relative, lines, usize::MAX)
+}
+
+/// [`extract_document_symbols`] that stops after the first `most`.
+pub fn first_document_symbols<S: AsRef<str>>(
+    path: &Path,
+    relative: &str,
+    lines: &[S],
+    most: usize,
+) -> Vec<SymbolEntry> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
     if matches!(ext.as_str(), "hor" | "hidl" | "jab") {
-        return super::script_symbols::script_symbols(path, relative, lines);
+        let mut all = super::script_symbols::script_symbols(path, relative, lines);
+        all.truncate(most);
+        return all;
     }
 
     let mut out = Vec::new();
@@ -1210,6 +1222,9 @@ pub fn extract_document_symbols<S: AsRef<str>>(
     let mut container_depth: Option<usize> = None;
 
     for (line_idx, raw) in lines.iter().enumerate() {
+        if out.len() >= most {
+            break;
+        }
         let raw = raw.as_ref();
         let trimmed = raw.trim_start();
         let lead = raw.len() - trimmed.len();
@@ -1660,5 +1675,19 @@ mod tests {
         assert_eq!(all[0].score, 60);
         let hits = filter_indexed_files(&index, "rs", &recency, 10, None);
         assert_eq!(hits[0].file_name, "c.rs");
+    }
+
+    #[test]
+    fn the_first_declarations_are_those_of_all() {
+        let lines: Vec<String> = (0..50).map(|n| format!("fn f{n}() {{}}")).collect();
+        for name in ["a.rs", "a.hor"] {
+            let path = Path::new(name);
+            let all = extract_document_symbols(path, name, &lines);
+            assert!(all.len() == 50 || name == "a.hor", "{name}: {}", all.len());
+            assert_eq!(
+                first_document_symbols(path, name, &lines, 7),
+                all[..all.len().min(7)]
+            );
+        }
     }
 }

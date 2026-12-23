@@ -935,6 +935,11 @@ impl ActiveExtension {
         self.raise_optional(id, "on_start", Vec::new())
     }
 
+    /// Whether [`Self::raise_optional`] finds a function for `event`.
+    pub fn listens_to(&self, event: &str) -> bool {
+        matches!(self.runtime.get(event), Some(Value::Function(_)))
+    }
+
     pub fn raise_optional(
         &mut self,
         id: &str,

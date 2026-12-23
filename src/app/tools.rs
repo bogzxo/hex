@@ -117,11 +117,11 @@ impl super::HexApp {
     /// Connects a newly opened document to its language server (respecting trust/opt-in gating)
     /// and syncs breakpoint gutter marks + execution line onto the mounted editor.
     pub(super) fn tools_on_document_opened(&mut self, path: &Path) {
-        let info = self.with_editor(|ed| {
-            let tab = ed.tabs().iter().find(|t| t.path() == Some(path))?;
-            Some((tab.document().lines().to_vec(), tab.language_id()))
-        });
-        if let Some((lines, lang)) = info {
+        self.with_editor(|_| ());
+        let tab = self.editor.tabs().iter().find(|t| t.path() == Some(path));
+        if let Some(tab) = tab {
+            let lines = || tab.document().lines().to_vec();
+            let lang = tab.language_id();
             let outcome = self
                 .tools
                 .on_document_opened(path, lines, Some(&lang), true);
