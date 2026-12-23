@@ -1645,6 +1645,16 @@ impl super::HexApp {
         }
     }
 
+    /// Whether the picker does not list yet what was typed: its job runs, or it found nothing in an
+    /// index that is still being read.
+    pub(super) fn nav_list_due(&self) -> bool {
+        let state = &self.navigation_state;
+        state.picker.as_ref().is_some_and(|picker| {
+            let reading = state.files.building.is_some() || state.symbols.building.is_some();
+            picker.generation != state.answered || (picker.targets.is_empty() && reading)
+        })
+    }
+
     fn nav_apply_rows(&mut self, generation: u64, rows: Vec<NavRow>, hint: String) {
         let Some(picker) = self.navigation_state.picker.as_mut() else {
             return;
