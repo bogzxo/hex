@@ -4,11 +4,12 @@ use std::fs;
 use std::path::Path;
 
 use horizon_input::Key;
-use horizon_tooling::{LspPosition, LspRange, TextEdit};
+use horizon_tooling::{LspPosition, LspRange, Place, PositionEncodingKind, TextEdit};
 
 use crate::app::shortcut_tests::{app, with_a_file};
 use crate::app::tab_tests::tap;
 use crate::app::tools::CodeActionsSession;
+use crate::app::tools::sessions::RenameSession;
 use crate::app::typing_tests::Window;
 use crate::tools::LspCodeAction;
 
@@ -91,4 +92,68 @@ fn fixes_open_beneath_the_caret_and_take_the_keys() {
     for folder in [folder, second] {
         let _ = fs::remove_dir_all(folder);
     }
+}
+
+#[test]
+fn a_new_name_is_typed_at_the_old_one_with_its_places_beneath() {
+    let (mut window, folder) = with_a_file("rename");
+    let before = window.text();
+    let main = folder.join("project/main.rs");
+    let other = folder.join("project/other.rs");
+    fs::write(&other, "fn a() {\n    one(one(2));\n}\n").expect("a file");
+    // The side bar slides in and moves the text.
+    for _ in 0..60 {
+        window.frame();
+    }
+    let ask = |window: &mut Window| {
+        let app = app(window);
+        app.open_file_at(main.clone(), Some(1), Some(6));
+        app.focus_center();
+        let mark = app.tools_request_origin(None).expect("a caret");
+        app.tools_state.intelligence.rename = Some(RenameSession {
+            mark,
+            placeholder: "one".to_owned(),
+            range: None,
+        });
+        app.mount_active_editor();
+        for _ in 0..3 {
+            window.frame();
+        }
+    };
+    ask(&mut window);
+    let app_ = app(&mut window);
+    let name = app_.with_mounted_editor(|code| {
+        let caret = code.caret_position();
+        code.place_of(horizon_text::TextPosition::new(caret.line, 4))
+    });
+    let name = name.flatten().expect("the name is in view");
+    let input = app_.ui.focused().expect("the box has the keys");
+    let shown = app_.ui.bounds(input).expect("the box is there");
+    assert!((shown.x - name.x).abs() < 24.0, "{shown:?} {name:?}");
+    assert!((shown.y - name.bottom()).abs() < 20.0, "{shown:?} {name:?}");
+
+    let place = |path: &Path, line, from, to| Place {
+        path: path.to_string_lossy().into_owned(),
+        range: LspRange::new(LspPosition::new(line, from), LspPosition::new(line, to)),
+    };
+    let places = [
+        place(&other, 1, 8, 11),
+        place(&main, 1, 4, 7),
+        place(&other, 1, 4, 7),
+    ];
+    let mut prompt = app_.intelligence_take_prompt().expect("the prompt");
+    app_.rename_take_places(&mut prompt, &places, PositionEncodingKind::Utf16, &main);
+    app_.intelligence_put_prompt(prompt);
+    window.frame();
+    // All of the old name is selected, so the new one takes its place, in the list as well.
+    window.types("ten");
+    let list = app(&mut window).intelligence_prompt_list();
+    assert_eq!(list, "ten(1);\nten(ten(2));");
+
+    tap(&mut window, Key::Escape);
+    assert!(!app(&mut window).intelligence_prompt_open());
+    assert_eq!(window.text(), before);
+    window.types("a");
+    assert_ne!(window.text(), before, "the text has the keys again");
+    let _ = fs::remove_dir_all(&folder);
 }

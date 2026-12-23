@@ -32,6 +32,7 @@ mod outline;
 mod preferences;
 mod previews;
 mod readiness;
+mod rename;
 mod reveal;
 mod rooms;
 pub(crate) mod session;

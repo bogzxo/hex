@@ -69,11 +69,8 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use glam::Vec2;
-use horizon::layout::Style;
 use horizon::prelude::*;
 use horizon::ui::commands::{MenuItemModel, MenuModel};
-use horizon::ui::controls::TextBox;
-use horizon::ui::dialogs::{Dialog, DialogChoice};
 use horizon::ui::editor::CodeEditor;
 use horizon::ui::editor_services::{
     CompletionItem as EditorCompletion, HoverInfo, SemanticToken, SemanticTokenKind,
@@ -87,6 +84,7 @@ use horizon_tooling::{
     SemanticKind, SemanticModifiers,
 };
 
+use super::rename::RenamePrompt;
 use super::tools::{CodeActionsSession, CompletionSession, HoverSession, RequestMark};
 use crate::bridge::{AppAction, DiagnosticItem};
 use crate::editor::TabId;
@@ -121,7 +119,6 @@ const FIX_ALL_KIND: &str = "source.fixAll.hidl";
 const HOVER_REACH: f32 = 6.0;
 /// Before the number of an action in the command its entry of the menu runs.
 const RUN_ACTION: &str = "lsp.run_action:";
-const RENAME_BODY: Vec2 = Vec2::new(340.0, 30.0);
 
 /// The title of an action as a menu shows it: without the marks around code, and `&` as itself.
 fn action_title(title: &str) -> String {
@@ -164,6 +161,8 @@ pub(super) struct IntelligenceState {
     actions_pending: Option<(RequestId, u64)>,
     bulb: Bulb,
     prompt: Option<RenamePrompt>,
+    /// The places of the name being changed, until the server answers.
+    rename_places: Option<RequestId>,
     /// What the menu of fixes lists.
     offered: Option<CodeActionsSession>,
     /// Widgets taken off the screen this frame; what they still said is not for anyone.
@@ -247,14 +246,6 @@ struct SignatureRequest {
     version: u64,
     line: usize,
     at: u64,
-}
-
-struct RenamePrompt {
-    dialog: WidgetId,
-    input: WidgetId,
-    previous_focus: Option<WidgetId>,
-    /// The name as it is now.
-    original: String,
 }
 
 #[derive(Default)]
@@ -934,75 +925,69 @@ impl super::HexApp {
         }
 
         self.shell_close_command_palette();
-        let previous_focus = self.ui.focused();
-        let mut dialog = Dialog::new(
-            "Rename Symbol",
-            format!("Rename '{original}' to:"),
-            vec![DialogChoice::new("Rename"), DialogChoice::new("Cancel")],
-        )
-        .with_body_size(RENAME_BODY);
-        dialog.set_body_tab_stops(true);
-        let dialog_id = self.ui.add(dialog);
-        let mut input = TextBox::new(original.clone());
-        input.set_max_length(512);
-        input.select(0, usize::MAX);
-        let input_id = self.ui.add_child(dialog_id, input);
-        self.ui.set_style(
-            input_id,
-            Style {
-                anchor: Origin::TopLeft,
-                size: RENAME_BODY,
-                ..Default::default()
-            },
-        );
-        let z = self.popup_next_z();
-        self.ui.set_z(dialog_id, z);
-        self.ui.set_modal(dialog_id, true);
-        self.ui.set_keyboard_focus(Some(input_id));
-        self.intelligence_state.prompt = Some(RenamePrompt {
-            dialog: dialog_id,
-            input: input_id,
-            previous_focus,
-            original,
-        });
+        let name_at = self
+            .with_mounted_editor(|code| {
+                let caret = code.caret_position();
+                let line = code.document().line_at(caret.line).to_owned();
+                let of_name = |c: char| c.is_alphanumeric() || c == '_';
+                let before = line.get(..caret.column).unwrap_or_default();
+                let start = before.trim_end_matches(of_name).len();
+                code.place_of(TextPosition::new(caret.line, start))
+                    .or_else(|| code.place_of(caret))
+            })
+            .flatten()
+            .unwrap_or_else(|| {
+                // The name is not in view: in the upper part of the window.
+                let window = self.ui.viewport();
+                let left = window.x + window.width * 0.3;
+                Rect::new(left, window.y + window.height * 0.2, 1.0, 1.0)
+            });
+        let mut prompt = self.rename_open(original, name_at);
+        let mark = &session.mark;
+        let (line, character) = (mark.lsp.line, mark.lsp.character);
+        let asked = self
+            .tools
+            .request_references(&mark.path, line, character, true);
+        if asked.is_none() {
+            self.rename_take_places(&mut prompt, &[], encoding, &snap.path);
+        }
+        self.intelligence_state.rename_places = asked;
+        self.intelligence_state.prompt = Some(prompt);
     }
 
-    /// Keeps the text box where the dialog's card says the body is, and the keyboard in it.
-    fn intelligence_place_prompt(&mut self) {
-        let Some((dialog, input)) = self
-            .intelligence_state
-            .prompt
-            .as_ref()
-            .map(|p| (p.dialog, p.input))
-        else {
+    fn intelligence_take_places(&mut self, done: &LspCompleted) {
+        let Some(mut prompt) = self.intelligence_state.prompt.take() else {
             return;
         };
-        if let Some(container) = self.ui.bounds(dialog)
-            && let Some(rect) = self
-                .ui
-                .get::<Dialog>(dialog)
-                .map(|d| d.body_rect(&self.ui_font, container))
-            && !rect.is_empty()
-            && let Some(mut style) = self.ui.style(input).cloned()
-        {
-            let position = rect.min() - container.min();
-            if style.position != position || style.size != rect.size() {
-                style.anchor = Origin::TopLeft;
-                style.position = position;
-                style.size = rect.size();
-                self.ui.set_style(input, style);
-            }
+        let places = match &done.answer {
+            Answer::Places(places) => places.as_slice(),
+            _ => &[],
+        };
+        if let Some(from) = self.editor.active_path().map(Path::to_path_buf) {
+            let encoding = self.tools.lsp.position_encoding_of(&from);
+            self.rename_take_places(&mut prompt, places, encoding, &from);
         }
-        if self.ui.focused().is_none() {
-            self.ui.set_keyboard_focus(Some(input));
+        self.intelligence_state.prompt = Some(prompt);
+    }
+
+    /// Keeps the card at the name and the keyboard in its text box.
+    fn intelligence_place_prompt(&mut self) {
+        let Some(prompt) = self.intelligence_state.prompt.take() else {
+            return;
+        };
+        self.rename_place(&prompt);
+        if self.ui.focused() != Some(prompt.input) {
+            self.ui.set_keyboard_focus(Some(prompt.input));
         }
+        self.intelligence_state.prompt = Some(prompt);
     }
 
     /// Takes the prompt off the screen. `restore_focus` gives the keyboard back to what had it.
     fn intelligence_close_prompt(&mut self, restore_focus: bool) -> Option<RenamePrompt> {
         let prompt = self.intelligence_state.prompt.take()?;
-        self.ui.remove(prompt.dialog);
-        self.intelligence_state.closed.push(prompt.dialog);
+        self.intelligence_state.rename_places = None;
+        self.ui.remove(prompt.card);
+        self.intelligence_state.closed.push(prompt.card);
         self.intelligence_state.closed.push(prompt.input);
         if restore_focus {
             self.intelligence_restore_focus(prompt.previous_focus);
@@ -1048,6 +1033,23 @@ impl super::HexApp {
     /// Whether a new name is being typed.
     pub(super) fn intelligence_prompt_open(&self) -> bool {
         self.intelligence_state.prompt.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn intelligence_take_prompt(&mut self) -> Option<RenamePrompt> {
+        self.intelligence_state.prompt.take()
+    }
+
+    #[cfg(test)]
+    pub(super) fn intelligence_put_prompt(&mut self, prompt: RenamePrompt) {
+        self.intelligence_state.prompt = Some(prompt);
+    }
+
+    /// The lines beneath the new name.
+    #[cfg(test)]
+    pub(super) fn intelligence_prompt_list(&self) -> String {
+        let prompt = self.intelligence_state.prompt.as_ref();
+        self.rename_list_text(prompt.expect("the prompt"))
     }
 
     // -- code actions ------------------------------------------------------------------------
@@ -1453,6 +1455,9 @@ impl super::HexApp {
             if let Some((_, word, _)) = self.intelligence_state.hover_pending.take() {
                 self.intelligence_take_hover(done, &word);
             }
+        } else if st.rename_places == Some(id) {
+            self.intelligence_state.rename_places = None;
+            self.intelligence_take_places(done);
         } else if st.fix_all_pending == Some(id) {
             self.intelligence_state.fix_all_pending = None;
             self.intelligence_take_fix_all(done);
@@ -1666,35 +1671,35 @@ impl super::HexApp {
         if self.intelligence_state.closed.contains(&widget) {
             return true;
         }
-        if let Some((dialog, input)) = self
+        let Some((card, input)) = self
             .intelligence_state
             .prompt
             .as_ref()
-            .map(|p| (p.dialog, p.input))
-            && (widget == dialog || widget == input)
-        {
-            match action {
-                Action::Submitted(text) if widget == input => {
-                    let text = text.clone();
-                    self.intelligence_submit_rename(&text);
-                }
-                Action::Submitted(label) if label == "Rename" => {
-                    let typed = self
-                        .ui
-                        .get::<TextBox>(input)
-                        .map(|b| b.text().to_owned())
-                        .unwrap_or_default();
-                    self.intelligence_submit_rename(&typed);
-                }
-                Action::Submitted(_) => self.intelligence_cancel_rename(),
-                Action::Custom(name) if name == "dialog.cancel" || name == "dialog.closed" => {
-                    self.intelligence_cancel_rename();
-                }
-                _ => {}
-            }
-            return true;
+            .map(|p| (p.card, p.input))
+        else {
+            return false;
+        };
+        if widget != card && widget != input {
+            return false;
         }
-        false
+        match action {
+            Action::Submitted(text) if widget == input => self.intelligence_submit_rename(text),
+            Action::Changed if widget == input => {
+                if let Some(prompt) = self.intelligence_state.prompt.take() {
+                    self.rename_show_name(&prompt);
+                    self.intelligence_state.prompt = Some(prompt);
+                }
+            }
+            Action::Custom(name) if name == "dismiss" => self.intelligence_cancel_rename(),
+            Action::Custom(name) if name == "up" || name == "down" => {
+                if let Some(prompt) = self.intelligence_state.prompt.take() {
+                    self.rename_scroll(&prompt, name == "down");
+                    self.intelligence_state.prompt = Some(prompt);
+                }
+            }
+            _ => {}
+        }
+        true
     }
 
     /// Peek Definition (`Alt+F12`) / Peek References (`Shift+F12`): requests the target
