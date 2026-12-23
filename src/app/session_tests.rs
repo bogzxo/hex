@@ -79,7 +79,7 @@ fn take_along(from: &Path, to: &Path) {
 }
 
 /// A program of the same build: in this target folder or in the one of a repository beside this.
-fn built(own: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn built(own: &Path, name: &str) -> Option<PathBuf> {
     let beside = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let targets = ["hidl/rust/target", "horizon/rust/target"].map(|path| beside.join(path));
     let folders = own.ancestors().skip(1).take(6);
@@ -698,8 +698,6 @@ fn a_game_never_stands_still_for_a_debugger() {
 
             // A game that answers late runs in the meantime, and Hex says that it still waits.
             app(&mut window).dispatch(AppAction::RunCommand("debug.detach".to_owned()));
-            // The goodbye of the first debugger goes over the same line, and its answer with it.
-            wait_for_steps(&mut window);
             let app_ = app(&mut window);
             let (input, output) = app_.engine_debugger().expect("a link to the game");
             let answers = Arc::new(AtomicBool::new(false));

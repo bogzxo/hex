@@ -4,6 +4,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 mod game2d;
+#[cfg(test)]
+mod play_tests;
 pub mod samples;
 
 /// Starter project templates shown in the New HIDL Project wizard.
@@ -312,7 +314,10 @@ impl Default for HidlProjectManifest {
 /// block or trailing comments verbatim in `preserved_tail`.
 #[must_use]
 pub fn parse_project_hor(source: &str) -> HidlProjectManifest {
-    let mut m = HidlProjectManifest::default();
+    let mut m = HidlProjectManifest {
+        entry: String::new(),
+        ..HidlProjectManifest::default()
+    };
     let mut tail_lines = Vec::new();
     let mut extra_lines: Vec<&str> = Vec::new();
     let mut in_tail = false;
@@ -489,7 +494,11 @@ fn normalize_entry(raw: &str, namespace: &str) -> String {
 pub fn serialize_project_hor(m: &HidlProjectManifest) -> String {
     let namespace = normalize_namespace(&m.namespace);
     let version = normalize_version(&m.version);
-    let entry = normalize_entry(&m.entry, &namespace);
+    // A library has none.
+    let entry = match m.entry.trim() {
+        "" => String::new(),
+        entry => format!("    entry: {},\n", normalize_entry(entry, &namespace)),
+    };
     let seed = m
         .capabilities
         .deterministic_rng_seed
@@ -500,7 +509,7 @@ project {{\n\
     name: \"{name}\",\n\
     namespace: {namespace},\n\
     version: {version},\n\
-    entry: {entry},\n\
+{entry}\
     authors: \"{authors}\",\n\
     icon: \"{icon}\",\n\
     typing: {typing},\n\
@@ -605,7 +614,10 @@ pub fn scaffold_project(
 
     let manifest = HidlProjectManifest {
         name: clean_name.to_owned(),
-        entry: template.entry_file().to_owned(),
+        entry: match template {
+            ProjectTemplate::Library => String::new(),
+            _ => template.entry_file().to_owned(),
+        },
         namespace: if namespace.trim().is_empty() {
             "App".to_owned()
         } else {
@@ -686,7 +698,7 @@ func add(a: int, b: int): int => a + b;\n"
                 .map_err(|e| format!("Failed to write src/lib.hor: {e}"))?;
             fs::write(
                 root.join("tests/smoke.hor"),
-                format!("namespace {ns}.Tests;\n\nfunc test_add(): bool => add(2, 3) == 5;\n"),
+                format!("namespace {ns}.Tests;\n\nusing {ns};\n\nfunc test_add(): bool => add(2, 3) == 5;\n"),
             )
             .ok();
         }

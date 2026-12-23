@@ -37,7 +37,7 @@ mod reveal;
 mod rooms;
 pub(crate) mod session;
 #[cfg(test)]
-mod session_tests;
+pub(crate) mod session_tests;
 mod shell;
 #[cfg(test)]
 mod recovery_tests;
