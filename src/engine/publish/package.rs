@@ -215,14 +215,16 @@ pub(super) fn bundle_mac(
 /// The shader compiler that DX12 needs for mesh shaders, with its licence.
 const COMPILER: [&str; 3] = ["dxcompiler.dll", "LICENSE.rtf", "ThirdPartyNotices.rtf"];
 
+/// Whether a document is a 3D scene or prefab.
+pub(super) fn is_3d_document(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("//"));
+    line.is_some_and(|line| matches!(line.split_whitespace().collect::<Vec<_>>()[..], ["scene" | "prefab", "3d", ..]))
+}
+
 /// Whether something in the pack is a 3D scene or prefab.
 pub(super) fn is_3d(project: &Entries) -> bool {
-    let first = |bytes: &[u8]| {
-        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).into_owned();
-        let line = text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("//"));
-        line.is_some_and(|line| matches!(line.split_whitespace().collect::<Vec<_>>()[..], ["scene" | "prefab", "3d", ..]))
-    };
-    project.iter().any(|(path, bytes)| path.ends_with(".hor") && first(bytes))
+    project.iter().any(|(path, bytes)| path.ends_with(".hor") && is_3d_document(bytes))
 }
 
 /// Puts the shader compiler beside a 3D game, from beside the player. `false` when there is none: the game

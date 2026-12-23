@@ -9,6 +9,7 @@
 //! player makes it because it adds its gameplay prelude to the scripts, and only takes an image of
 //! the very program it runs.
 
+mod cook3d;
 mod dialog;
 mod package;
 mod reach;
@@ -836,24 +837,21 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
     })?
     .ok_or("No plan")?;
     baked.retain(|path, _| plan.kept.contains(path));
-    let total: u64 = plan
-        .manifest
-        .asset_bytes
-        .saturating_add(baked.values().map(|b| b.len() as u64).sum());
-    if total > MOST_BYTES {
-        return Err("The game is larger than 2 GiB".into());
-    }
 
     // 4. Cook the pack: baked documents, reachable assets, program bytecode, a manifest.
     let pack_path = work.0.join("game.hpak");
     let (entries, sha256, tier) = step(options, emit, 3, |emit| {
         let mut tier = options.tier;
         let mut entries = baked.clone();
-        for file in inventory
-            .files
-            .iter()
-            .filter(|f| f.kind == Kind::Asset && plan.kept.contains(&f.path))
-        {
+        let assets = inventory.files.iter().filter(|f| f.kind == Kind::Asset && plan.kept.contains(&f.path));
+        let paths: Vec<&str> = assets.clone().map(|f| f.path.as_str()).collect();
+        let left = cook3d::cook(root, &mut entries, &paths, options.cancel.as_deref(), emit)?;
+        let assets = assets.filter(|f| !left.contains(&f.path));
+        let total: u64 = entries.values().map(|b| b.len() as u64).chain(assets.clone().map(|f| f.size)).sum();
+        if total > MOST_BYTES {
+            return Err("The game is larger than 2 GiB".into());
+        }
+        for file in assets {
             let bytes =
                 fs::read(root.join(&file.path)).map_err(|e| format!("{}: {e}", file.path))?;
             entries.insert(file.path.clone(), bytes);
@@ -1105,6 +1103,42 @@ mod tests {
         assert!(!String::from_utf8_lossy(&pack["scenes/Main.scene.hor"]).contains("the level"));
         assert!(pack.contains_key("__hpak__/manifest.json"));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_3d_game_ships_cooked_and_without_its_models() {
+        let root = project();
+        let scene = "scene 3d\nentity Chair {\n  NaniteMesh3D mesh { asset: \"models/chair.obj\" }\n}\nentity Floor {\n  \
+                     PrototypeBlock3D block { shape: box }\n}\n";
+        let chair = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\nf 4 3 2 1\nf 5 6 7 8\n\
+                     f 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\nf 4 1 5 8\n";
+        fs::create_dir_all(root.join("models")).unwrap();
+        fs::write(root.join("scenes/Main.scene.hor"), scene).unwrap();
+        fs::write(root.join("models/chair.obj"), chair).unwrap();
+        let report = publish(&options(&root, Target::PackOnly), &mut |_| {}).unwrap();
+        let pack = package::read_pack(&fs::read(&report.output).unwrap()).unwrap();
+        let cooked = |end: &str| pack.keys().filter(|path| path.starts_with(".hex/cache/nanite/") && path.ends_with(end)).count();
+        assert_eq!((cooked("/packed.json"), cooked(".hmesh")), (1, 2), "{:?}", pack.keys());
+        assert!(!pack.contains_key("models/chair.obj"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// `PUBLISH=<project> PUBLISH_TO=<folder> cargo test --lib what_publishing_a_large_scene -- --ignored --nocapture`
+    #[test]
+    #[ignore = "reads a project that isn't in the repository"]
+    fn what_publishing_a_large_scene_costs() {
+        let from = |name: &str| PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("{name} names a folder")));
+        let mut options = options(&from("PUBLISH"), Target::PackOnly);
+        options.output = from("PUBLISH_TO");
+        options.hidl = std::env::var_os("HIDL").map(PathBuf::from);
+        let started = std::time::Instant::now();
+        let report = publish(&options, &mut |event| {
+            if let Event::Log(line) = event {
+                println!("{:7.1} s  {line}", started.elapsed().as_secs_f32());
+            }
+        });
+        let report = report.unwrap();
+        println!("{} has {} MB", report.output.display(), fs::metadata(&report.output).unwrap().len() >> 20);
     }
 
     #[test]
