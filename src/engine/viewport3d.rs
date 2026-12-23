@@ -2,13 +2,13 @@
 //! the canvas shows. Nothing of it exists until such a document is on show.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use glam::{Quat, Vec2, Vec3};
 use horizon::assets3d::CookService;
-use horizon::components3d::{BlockCsg3D, BlockKind3D, PrototypeBlock3D};
+use horizon::components3d::{BlockCsg3D, BlockKind3D, NaniteMesh3D, PrototypeBlock3D};
 use horizon::core::threading::WorkScheduler;
 use horizon::Frame;
 use horizon::render3d::{DebugView, GpuLayer, PickAnswer, PickTicket, Settings3D, Stats3D};
@@ -30,6 +30,7 @@ use super::grass3d::{self, Brush};
 use super::play::LivePoses;
 use super::scene_tree::ROW;
 use super::selection::{self, Along};
+use super::snap3d::{self, NEAR_CORNER, NEAR_SIDE, Neighbours, Span};
 use super::world3d::{DocumentWorld3D, Light};
 use super::{Button, Hit, Region, icon, icon_button, label, pill};
 
@@ -179,6 +180,12 @@ struct Dragged {
     /// The text before, which one undo brings back.
     before: String,
     says: String,
+    neighbours: Neighbours,
+    /// What it could take hold of with one of its corners.
+    corners: Vec<Vec3>,
+    /// The neighbours that it touches now, and the corner it has.
+    met: Vec<usize>,
+    corner: Option<Vec3>,
 }
 
 /// Something let go over the picture, until it is known what is under it.
@@ -222,6 +229,11 @@ fn standing(normal: Vec3, aligned: bool) -> Quat {
 const BLOCK: &str = "PrototypeBlock3D";
 /// The entry of the menu for new entities that makes a player.
 const PLAYER: &str = "Player with its own script";
+const STEPS_HINT: &str = if cfg!(target_os = "macos") {
+    "The steps things are moved in (G). They also stop at the sides of their neighbours. Hold Cmd to move freely"
+} else {
+    "The steps things are moved in (G). They also stop at the sides of their neighbours. Hold Ctrl to move freely"
+};
 
 /// What a document was seen as when another one took its place.
 struct Kept {
@@ -263,6 +275,8 @@ pub(super) struct Viewport3D {
     dropped: Option<Dropped>,
     carried: Option<Carried>,
     landing: Option<Landing>,
+    /// V is held, and what is dragged goes with one of its corners.
+    by_corner: bool,
     /// Metres.
     grid: Option<f32>,
     /// Whether handles follow the axes of the entity and not the world's.
@@ -337,6 +351,7 @@ impl Viewport3D {
             dropped: None,
             carried: None,
             landing: None,
+            by_corner: false,
             grid: Some(0.25),
             own_axes: false,
             marked: None,
@@ -531,7 +546,8 @@ impl Viewport3D {
         let turned = !landing.turn.abs_diff_eq(Quat::IDENTITY, 1e-4);
         let position = landing.at + landing.turn * Vec3::Y * lift;
         let rotation = if turned { Place3::angles(landing.turn * place.turn()) } else { place.rotation };
-        (turned || lift.abs() > 1e-3).then_some((landing.index, Place3 { position, rotation, ..place }))
+        // Less than that is what the cooked mesh is off by, and 0 is nicer to read than 0.0016.
+        (turned || lift.abs() > 3e-3).then_some((landing.index, Place3 { position, rotation, ..place }))
     }
 
     /// Where the handles of an entity stand.
@@ -623,6 +639,63 @@ impl Viewport3D {
         (place * 2.0).round() * 0.5
     }
 
+    /// The box round a block or a model, along the world's axes.
+    fn box_of(&self, id: EntityId) -> Option<Span> {
+        let world = &self.scene.world;
+        let Some(block) = world.get::<PrototypeBlock3D>(id) else { return self.extractor.bounds(id) };
+        let place = world.world_matrix(id)?;
+        let half = Vec3::from(block.spec().size) * 0.5;
+        let middle = place.transform_point3(blockout::middle_of(block.shape) * half);
+        let turned = place.matrix3;
+        let reach = turned.x_axis.abs() * half.x + turned.y_axis.abs() * half.y + turned.z_axis.abs() * half.z;
+        Some((middle - reach, middle + reach))
+    }
+
+    /// The corners of a block or a model in the world. Of one with very many the corners of its box will do.
+    fn corners(&self, id: EntityId) -> Vec<Vec3> {
+        const MOST: usize = 4096;
+        let world = &self.scene.world;
+        let Some(place) = world.world_matrix(id) else { return vec![] };
+        let positions = if let Some(block) = world.get::<PrototypeBlock3D>(id) {
+            Some(block.spec().mesh().positions.into_iter().map(Vec3::from).collect::<Vec<_>>())
+        } else {
+            let mesh = world.get::<NaniteMesh3D>(id).and_then(|mesh| self.models.mesh(mesh.asset.as_str()));
+            mesh.filter(|mesh| mesh.positions.len() <= MOST)
+                .map(|mesh| mesh.positions.iter().map(|at| Vec3::from(*at)).collect())
+        };
+        match positions {
+            Some(positions) => positions.into_iter().map(|at| place.transform_point3(at)).collect(),
+            None => self.box_of(id).map_or(vec![], |span| snap3d::corners_of(span).to_vec()),
+        }
+    }
+
+    /// Every block and model that is to be seen.
+    fn solids(&self) -> Vec<EntityId> {
+        let world = &self.scene.world;
+        let blocks = world.query::<PrototypeBlock3D>().filter(|(_, block)| block.csg == BlockCsg3D::None).map(|(id, _)| id);
+        let models = world.query::<NaniteMesh3D>().map(|(id, _)| id);
+        blocks.chain(models).filter(|id| world.hierarchy_enabled(*id)).collect()
+    }
+
+    /// Everything that is chosen, with all that is below it.
+    fn families(&self, chosen: &[usize]) -> HashSet<EntityId> {
+        chosen.iter().flat_map(|index| self.scene.family(*index)).collect()
+    }
+
+    /// What is chosen, which stands `at`, and what else is there.
+    fn neighbours(&self, chosen: &HashSet<EntityId>, copy: bool, at: Vec3) -> Neighbours {
+        let own = join(chosen.iter().filter_map(|id| self.box_of(*id))).unwrap_or((at, at));
+        // A copy may stand right beside what it was copied from.
+        let others = self.solids().into_iter().filter(|id| copy || !chosen.contains(id));
+        Neighbours { own, others: others.filter_map(|id| self.box_of(id)).collect() }
+    }
+
+    /// The corner of what is chosen that is nearest to a point of the picture.
+    fn own_corner(&self, chosen: &[usize], point: Vec2, size: Vec2) -> Option<Vec3> {
+        let corners: Vec<_> = self.families(chosen).into_iter().flat_map(|id| self.corners(id)).collect();
+        snap3d::corner_at(&self.eye, size, &corners, point, f32::MAX)
+    }
+
     /// How far a new block that would go to `low` and `high` has to be moved so that it stands beside the blocks that
     /// are there, not in them. A floor below it and a hall that has room for it are no reason to move.
     fn beside(&self, low: Vec3, high: Vec3) -> Vec3 {
@@ -631,12 +704,7 @@ impl Viewport3D {
         let there: Vec<(Vec3, Vec3)> = (self.scene.world.query::<PrototypeBlock3D>())
             .filter(|(_, block)| block.csg == BlockCsg3D::None)
             .filter_map(|(id, block)| {
-                let place = self.scene.world.world_matrix(id)?;
-                let half = Vec3::from(block.spec().size) * 0.5;
-                let middle = place.transform_point3(blockout::middle_of(block.shape) * half);
-                let turned = place.matrix3;
-                let reach = turned.x_axis.abs() * half.x + turned.y_axis.abs() * half.y + turned.z_axis.abs() * half.z;
-                let (from, to) = (middle - reach, middle + reach);
+                let (from, to) = self.box_of(id)?;
                 let hall = matches!(block.shape, BlockKind3D::HollowRoom | BlockKind3D::Corridor);
                 let holds = from.x < low.x && from.z < low.z && to.x > high.x && to.z > high.z;
                 (!(hall && holds) && to.y > low.y + FLOOR).then_some((from, to))
@@ -778,7 +846,7 @@ impl EngineWorkspaceView {
         for (tool, _, _) in Tool::ALL {
             let (name, key, hint) = match tool {
                 Tool::Hand => ("grabber", "Q", "Hand / Pan (Q)"),
-                Tool::Move => ("move", "W", "Move (W)"),
+                Tool::Move => ("move", "W", "Move (W). Hold V to take it by a corner and put that on another corner"),
                 Tool::Rotate => ("sync", "E", "Rotate (E)"),
                 Tool::Scale => ("screen-full", "R", "Scale (R)"),
                 Tool::Rect => ("symbol-ruler", "T", "Push and pull the faces of a block, or paint a field of grass (T)"),
@@ -795,7 +863,7 @@ impl EngineWorkspaceView {
         let shown = VIEWS.iter().find(|(shown, _)| *shown == view.debug).map_or("Finished", |(_, name)| name);
         x = area.x + 8.0;
         for (name, chip, on, hint) in [
-            (&*grid, Chip::Grid, view.grid.is_some(), "The steps things are moved in (G). Hold the primary modifier to invert."),
+            (&*grid, Chip::Grid, view.grid.is_some(), STEPS_HINT),
             (axes, Chip::Axes, view.own_axes, "Whose axes the handles follow (X)"),
             (light, Chip::Light, view.scene.light() != Light::Scene, "The scene's own light, a day or an evening to work in"),
             (shown, Chip::Views, view.debug != DebugView::Lit || view.frozen, "What the view shows in place of the finished picture"),
@@ -835,6 +903,22 @@ impl EngineWorkspaceView {
             };
             let eye = &view.eye;
             ctx.canvas.clipped(area, |canvas| gizmos3d::paint(canvas, ctx.theme, tool, eye, area, &stand, hot));
+            // What it has met is shown, so that one sees why it stops there.
+            for (low, high) in view.dragged.iter().flat_map(|dragged| dragged.met.iter().map(|met| dragged.neighbours.others[*met])) {
+                let place = glam::Affine3A::from_translation((low + high) * 0.5);
+                let block = (place, (high - low) * 0.5);
+                ctx.canvas.clipped(area, |canvas| gizmos3d::paint_box(canvas, ctx.theme, eye, area, block));
+            }
+            let corner = match &view.dragged {
+                Some(dragged) => dragged.corner,
+                None if view.by_corner => {
+                    self.hover.and_then(|point| view.own_corner(&self.chosen(), point - area.min(), area.size()))
+                }
+                None => None,
+            };
+            if let Some(at) = corner.and_then(|corner| eye.on_screen(corner, area.size())) {
+                ctx.canvas.clipped(area, |canvas| canvas.circle(area.min() + at, 5.0, ctx.theme.accent));
+            }
             if let (Some(dragged), Some(point)) = (&view.dragged, self.hover) {
                 let width = ctx.font.measure(&dragged.says, 13.0).x + 16.0;
                 let rect = Rect::new(point.x + 14.0, point.y + 12.0, width, 24.0);
@@ -1047,7 +1131,7 @@ impl EngineWorkspaceView {
         }
     }
 
-    /// A 3D game without a camera shows nothing, which looks like a fault.
+    /// A 3D game without a camera shows nothing and one without a light is black, which looks like a fault.
     pub(crate) fn warn_before_play(&mut self) {
         let Some(document) = self.document.as_ref().filter(|document| document.is_3d()) else { return };
         let on = |field: Option<&str>| field != Some("false");
@@ -1059,6 +1143,10 @@ impl EngineWorkspaceView {
         // A prefab in the scene may bring one along.
         if !active && !document.entities.iter().any(|node| node.base.is_some()) {
             self.push_console("The scene has no Camera3D, so the game shows nothing".into(), true);
+        }
+        if self.view3d.get_mut().as_ref().is_some_and(|view| !view.scene.has_light()) {
+            let why = "The scene has no light, so the game is black. This view only lights it to work in. Add a sun or a lamp";
+            self.push_console(why.into(), true);
         }
     }
 
@@ -1293,8 +1381,22 @@ impl EngineWorkspaceView {
         }
         let stand = view.stand(document, index);
         let tool = self.viewport.tool;
-        let Some(grip) = gizmos3d::pick(tool, &view.eye, area.size(), &stand, point - area.min()) else {
+        let grip = if view.by_corner {
+            view.own_corner(&chosen, point - area.min(), area.size()).map(Grip::Corner)
+        } else {
+            gizmos3d::pick(tool, &view.eye, area.size(), &stand, point - area.min())
+        };
+        let Some(grip) = grip else {
             return false;
+        };
+        let family = view.families(&chosen);
+        let neighbours = view.neighbours(&family, copy, stand.at);
+        let corners = match grip {
+            Grip::Corner(_) => {
+                let others = view.solids().into_iter().filter(|id| copy || !family.contains(id));
+                others.flat_map(|id| view.corners(id)).collect()
+            }
+            _ => vec![],
         };
         let parent = node.parent.map_or(glam::Affine3A::IDENTITY, |parent| document.world3(parent));
         if parent.matrix3.determinant().abs() < 1e-9 {
@@ -1304,7 +1406,7 @@ impl EngineWorkspaceView {
         let before = document.source.clone();
         if copy {
             // Only what is moved leaves something behind. The other handles let the view turn.
-            if !matches!(grip, Grip::Move(_) | Grip::Plane(_)) {
+            if !matches!(grip, Grip::Move(_) | Grip::Plane(_) | Grip::Corner(_)) {
                 return false;
             }
             // One of a group that is copied as a whole has no copy of its own that could be moved.
@@ -1336,6 +1438,10 @@ impl EngineWorkspaceView {
             },
             before,
             says: String::new(),
+            neighbours,
+            corners,
+            met: vec![],
+            corner: None,
         });
         if copy {
             self.choose(chosen);
@@ -1347,8 +1453,18 @@ impl EngineWorkspaceView {
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
         let ray = view.ray(point, area);
         let grid = if free { view.grid.is_none().then_some(0.25) } else { view.grid };
+        let (eye, size) = (&view.eye, area.size());
         let Some(dragged) = &mut view.dragged else { return };
-        let Some(pulled) = dragged.pull.to(ray, grid, both) else { return };
+        let pulled = if let Grip::Corner(from) = dragged.pull.grip {
+            // On a corner under the pointer, or else over the picture as far away as it was.
+            dragged.corner = snap3d::corner_at(eye, size, &dragged.corners, point - area.min(), NEAR_CORNER).filter(|_| !free);
+            let over = || gizmos3d::meets(ray, from, eye.ahead());
+            dragged.corner.or_else(over).map(|to| dragged.pull.carried(to - from))
+        } else {
+            let within = eye.metres_per_pixel(dragged.pull.stand.at, size) * NEAR_SIDE;
+            dragged.pull.to(ray, grid, (!free).then_some((&dragged.neighbours, within)), both)
+        };
+        let Some(pulled) = pulled else { return };
         let now = dragged.pull.parent * pulled.place.matrix();
         let mut places = vec![(dragged.index, pulled.place)];
         places.extend(dragged.along.places(dragged.pull.grip, now));
@@ -1361,6 +1477,7 @@ impl EngineWorkspaceView {
             result = result.and(document.preview_field(dragged.index, Some(block), "opening", document::quadruple(opening)));
         }
         dragged.says = pulled.says;
+        dragged.met = pulled.met;
         self.hover = Some(point);
         self.result(result);
     }
@@ -1400,7 +1517,8 @@ impl EngineWorkspaceView {
         }
     }
 
-    /// Adds an entity at a place, where the view looks, or right on its parent, and picks it.
+    /// Adds an entity at a place, or where the view looks, and picks it. Right on its parent only when that has no body
+    /// it would be lost in.
     pub(super) fn create_3d(
         &mut self,
         parent: Option<usize>,
@@ -1408,9 +1526,23 @@ impl EngineWorkspaceView {
         reference: Option<(&str, &str)>,
         at: Option<Vec3>,
     ) {
+        // A lamp on the ground lights next to nothing.
+        let lamp = matches!(kind, Some("OmniLight3D" | "SpotLight3D"));
         let free = self.view3d.get_mut().as_ref().map_or(Vec3::ZERO, |view| view.free_place());
-        let place = at.unwrap_or(if parent.is_none() { free } else { Vec3::ZERO });
+        let free = if lamp { free + Vec3::Y * 2.0 } else { free };
         let Some(document) = &mut self.document else { return };
+        let body = |index: usize| {
+            let node = document.entities.get(index)?;
+            (node.component(BLOCK).is_some() || node.component("NaniteMesh3D").is_some()).then(|| document.world3(index))
+        };
+        let place = match (at, parent) {
+            (Some(at), _) => at,
+            (None, None) => free,
+            (None, Some(parent)) => match body(parent).filter(|world| world.matrix3.determinant().abs() > 1e-9) {
+                Some(world) => ((world.inverse().transform_point3(free)) * 100.0).round() / 100.0,
+                None => Vec3::ZERO,
+            },
+        };
         let name = match (kind, reference) {
             (Some(BLOCK), _) => "Block".to_owned(),
             (_, Some((_, path))) => {
@@ -1536,7 +1668,12 @@ impl EngineWorkspaceView {
             }
             InputEvent::Key { key, down, .. } => {
                 let Some(view) = self.view3d.get_mut() else { return false };
-                if matches!(view.hold, Some((Hold::Look, _))) {
+                // V only means something while a thing is chosen, and letting go of it always counts.
+                if *key == Key::V && (!*down || (!open && !event.modifiers.primary() && selected.is_some())) {
+                    view.by_corner = *down;
+                    ctx.redraw();
+                    *down
+                } else if matches!(view.hold, Some((Hold::Look, _))) {
                     view.flight.fast = event.modifiers.shift;
                     view.press(*key, *down);
                     ctx.request_smooth();
@@ -1577,6 +1714,9 @@ impl EngineWorkspaceView {
                 }
             }
             InputEvent::Focus(false) => {
+                if let Some(view) = self.view3d.get_mut() {
+                    view.by_corner = false;
+                }
                 self.release_3d(false);
                 false
             }
@@ -1666,6 +1806,39 @@ mod tests {
         assert!(place.distance(Vec3::new(2.0, 0.0, -5.0)) < 1e-3, "{place}");
         document.undo();
         assert_eq!(document.source, before);
+    }
+
+    /// Two blocks of one metre on odd places. V takes the left one by its upper right corner and puts that on the
+    /// upper left one of the other.
+    #[test]
+    fn a_corner_goes_on_the_corner_of_another() {
+        let mut view = view();
+        let text = "scene 3d\nentity A {\n    at: (-1.3, 0.5, -5),\n    PrototypeBlock3D block { size: (1, 1, 1) },\n}\n\
+                    entity B {\n    at: (1.21, 0.87, -5.4),\n    PrototypeBlock3D block { size: (1, 1, 1) },\n}\n";
+        view.document = Some(Document::parse("Test.scene.hor".into(), text.into()).unwrap());
+        let area = view.layout(BOUNDS).view;
+        view.select(Some(0));
+        view.viewport.tool = Tool::Move;
+        let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
+        seen.scene.read(document);
+        seen.eye = Eye::towards(Vec3::new(0.0, 1.5, 2.0), Vec3::new(0.0, 0.5, -5.0));
+        let on = |at: Vec3| area.min() + seen.eye.on_screen(at, area.size()).unwrap();
+        let (from, to) = (on(Vec3::new(-0.8, 1.0, -4.5)), on(Vec3::new(0.71, 1.37, -4.9)) + Vec2::new(4.0, -3.0));
+        send(&mut view, InputEvent::key(Key::V, true), from);
+        let left = |phase, at| InputEvent::Pointer(horizon_input::Pointer::mouse(phase, at, MouseButton::Left));
+        send(&mut view, left(Phase::Down, from), from);
+        send(&mut view, left(Phase::Move, to), to);
+        send(&mut view, left(Phase::Up, to), to);
+        send(&mut view, InputEvent::key(Key::V, false), to);
+        let place = |view: &EngineWorkspaceView, index: usize| {
+            let document = view.document.as_ref().unwrap();
+            document.entities[index].place(&document.source).position
+        };
+        let there = place(&view, 0);
+        assert!(there.distance(Vec3::new(0.21, 0.87, -5.4)) < 2e-3, "{there}");
+        view.document.as_mut().unwrap().undo();
+        assert_eq!(place(&view, 0), Vec3::new(-1.3, 0.5, -5.0));
+        assert!(!view.view3d.get_mut().as_ref().unwrap().by_corner);
     }
 
     #[test]
@@ -1925,6 +2098,28 @@ mod tests {
         assert!(view.create_blocks("Block: Cut"));
         assert_eq!(view.document.as_ref().unwrap().entities[0].parent, None);
         assert!(view.dock.console.back().is_some_and(|line| line.text.contains("Drag it onto one")));
+    }
+
+    #[test]
+    fn a_lamp_added_to_a_block_is_not_inside_it() {
+        let mut view = view();
+        let source = "scene 3d\nentity Floor {\n    at: (4, -1, 0),\n    PrototypeBlock3D block { size: (30, 2, 30) },\n}\n\
+                      entity Group {\n    at: (4, 1, 0),\n}\n";
+        view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
+        let looks = view.view3d.get_mut().as_ref().unwrap().free_place();
+        let above = looks + Vec3::Y * 2.0;
+        let on_the_group = Vec3::new(4.0, 1.0, 0.0);
+        for (parent, kind, wanted) in [(Some("Floor"), "OmniLight3D", above), (None, "SpotLight3D", above), (Some("Group"), "OmniLight3D", on_the_group)] {
+            let entities = &view.document.as_ref().unwrap().entities;
+            let had = entities.len();
+            let parent = parent.and_then(|name| entities.iter().position(|node| node.name == name));
+            view.create_3d(parent, Some(kind), None, None);
+            let document = view.document.as_ref().unwrap();
+            assert_eq!(document.entities.len(), had + 1);
+            let made = view.selected.expect("the lamp is picked");
+            let at = document.world3(made).translation;
+            assert!((Vec3::from(at) - wanted).length() < 0.02, "{kind} {at} instead of {wanted}");
+        }
     }
 
     #[test]
