@@ -26,6 +26,17 @@ use crate::tools::{HidlSource, LaunchRefusal, ProjectKind};
 
 use super::super::shell::{NoticeAction, NoticeSeverity};
 
+/// A running game, as the debugger knows it.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::app) struct DebuggedGame {
+    /// Its process.
+    id: u32,
+    /// The breakpoints there were when the debugger was last in it.
+    breakpoints: usize,
+    /// It does nothing until the debugger has come.
+    waits: bool,
+}
+
 impl super::super::HexApp {
     // -----------------------------------------------------------------------------------------
     // F5 and friends
@@ -244,28 +255,55 @@ impl super::super::HexApp {
     /// Looks into the scripts of the running game as soon as one of them has a breakpoint, from the
     /// start of the game or from the moment the first one is set. Asked every frame.
     pub(super) fn tools_follow_game(&mut self) {
-        let Some(game) = self.engine_child_id() else {
+        let Some(id) = self.engine_child_id() else {
             self.tools_state.debugged_game = None;
             return;
         };
         let breakpoints = self.tools.debug.script_breakpoints();
-        let was = self.tools_state.debugged_game.filter(|(id, _)| *id == game);
-        // Whoever left the game to itself is asked for again with the next breakpoint.
-        if breakpoints == 0
-            || self.tools.debug.is_debugging()
-            || was.is_some_and(|(_, was)| breakpoints <= was)
-        {
-            if was.is_some() {
-                self.tools_state.debugged_game = Some((game, breakpoints));
+        let game = match &mut self.tools_state.debugged_game {
+            Some(game) if game.id == id => game,
+            other => other.insert(DebuggedGame {
+                id,
+                breakpoints: 0,
+                // With a breakpoint it was started to wait for the debugger, so one has to come,
+                // whatever happens to the breakpoint until then.
+                waits: breakpoints > 0,
+            }),
+        };
+        if self.tools.debug.is_debugging() {
+            game.breakpoints = breakpoints;
+            // A game that does not answer goes on without the debugger rather than stand still.
+            if self.tools.debug.game_is_silent() {
+                self.tools.debug.detach();
+                self.tools_say_game_goes_on();
             }
+            return;
+        }
+        // Whoever left the game to itself is asked for again with the next breakpoint.
+        if !game.waits && breakpoints <= game.breakpoints {
+            game.breakpoints = breakpoints;
             return;
         }
         let Some((input, output)) = self.engine_debugger() else {
             return;
         };
         self.tools.debug.attach_game(input, output);
-        self.tools_state.debugged_game = Some((game, breakpoints));
+        self.tools_state.debugged_game = Some(DebuggedGame {
+            id,
+            breakpoints,
+            waits: false,
+        });
         self.tools_state.debug_panel_dirty = true;
+    }
+
+    fn tools_say_game_goes_on(&mut self) {
+        let said = "The debugger got no answer from the game. The game goes on without it.";
+        self.tools
+            .output
+            .append_line(OutputChannelId::Debug, said, OutputStream::Stderr, true);
+        self.set_status(said, true);
+        self.tools_state.debug_panel_dirty = true;
+        self.tools_state.output_panel_dirty = true;
     }
 
     /// The longest to wait for a word from a game whose scripts are looked into. Nothing it says

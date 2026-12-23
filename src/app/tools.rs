@@ -40,8 +40,8 @@ pub(super) use sessions::{
 pub(super) struct ToolsState {
     /// Text queued for the OS clipboard via `SceneContext::commands.copy_text`.
     pub(super) pending_clipboard: Option<String>,
-    /// The game the debugger was last in, by its process, with how many breakpoints there were.
-    pub(super) debugged_game: Option<(u32, usize)>,
+    /// The game that runs, as the debugger knows it.
+    pub(super) debugged_game: Option<run::DebuggedGame>,
     /// Most recently resolved task plan (never executed here; handed to terminal/host).
     pub(super) pending_task_plan: Option<TaskPlan>,
     /// What the language servers answered, with the guarded ways to act on it (completion list,
@@ -726,6 +726,8 @@ impl super::HexApp {
     /// Single per-frame poll for Tools, LSP responses, DAP events, breakpoint/action gutters,
     /// clipboard flush, and sidebar/bottom tool panel syncing (no double-consuming actions).
     pub(super) fn tools_poll(&mut self, c: &mut SceneContext<'_>) {
+        // Before a breakpoint is taken away, for a game that was started to wait for it.
+        self.tools_follow_game();
         // 0. The pointer, for the hover that follows it (`intelligence_poll` runs right after).
         self.intelligence_note_pointer(c.input.mouse);
         self.tools_setup_frame();
@@ -758,7 +760,6 @@ impl super::HexApp {
         }
 
         // 3. Poll LSP & DAP subsystems once.
-        self.tools_follow_game();
         let update = self.tools.poll(self.now_ms());
         self.tools_queue_debug_actions(update.actions);
         if update.diagnostics_changed {
