@@ -51,6 +51,8 @@ use horizon::bridge::{BridgeControlAction, BridgeMessage, debug};
 use horizon::ui::platform::{PlatformDialogs, SaveChoice};
 
 const ENGINE_CARD_MARGIN: f32 = 8.0;
+/// How long after files were let go the pointer is asked for its place.
+const DROP_SETTLES: std::time::Duration = std::time::Duration::from_millis(120);
 /// The largest the live picture beside a scene's text gets.
 const SIDE_PREVIEW_SIZE: (f32, f32) = (360.0, 280.0);
 const MOST_ASSETS: usize = 20_000;
@@ -108,6 +110,9 @@ pub(super) struct EngineState {
     eject_camera: Option<([f32; 2], f32)>,
     /// The picture on its way between an editor tab and the viewport.
     morph: Option<morph::Morph>,
+    /// Files that were let go over the window, and when the last one was.
+    dropped: Vec<PathBuf>,
+    dropped_at: Option<Instant>,
 }
 
 /// Keeps a line of the game that may be the reason why it ends. The player's own verdict counts more than what the
@@ -1571,6 +1576,27 @@ impl super::HexApp {
         }
     }
 
+    /// A file was let go over the Engine workspace.
+    pub(super) fn engine_drop_file(&mut self, path: PathBuf) {
+        self.engine_state.dropped.push(path);
+        self.engine_state.dropped_at = Some(Instant::now());
+    }
+
+    /// Hands the files that were let go to the Engine, all of them together. While files are dragged over it, a window
+    /// doesn't hear where the pointer is, so the first movement after that is waited for.
+    pub(super) fn engine_take_dropped(&mut self, mouse: glam::Vec2) {
+        if self.engine_state.dropped_at.is_none_or(|at| at.elapsed() < DROP_SETTLES) {
+            return;
+        }
+        self.engine_state.dropped_at = None;
+        let files = std::mem::take(&mut self.engine_state.dropped);
+        if let Some(id) = self.engine_state.widget
+            && let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id)
+        {
+            view.take_files(files, mouse);
+        }
+    }
+
     /// When the next frame is owed to the running game. `None` while none runs.
     pub(super) fn engine_poll_delay(&self) -> Option<std::time::Duration> {
         if self.engine_state.play_waiting {
@@ -1585,7 +1611,9 @@ impl super::HexApp {
         let view = self.engine_state.widget.filter(|_| self.engine_state.active);
         let folder = view.and_then(|id| self.ui.get::<EngineWorkspaceView>(id)).and_then(EngineWorkspaceView::folder_delay);
         let code = self.engine_state.project_files.delay();
-        game.into_iter().chain(folder).chain(code).min()
+        let taking = view.and_then(|id| self.ui.get::<EngineWorkspaceView>(id)).is_some_and(EngineWorkspaceView::is_taking_files);
+        let files = (taking || !self.engine_state.dropped.is_empty()).then_some(DROP_SETTLES / 4);
+        game.into_iter().chain(folder).chain(code).chain(files).min()
     }
 
     /// Whether the last stopped game still has its files.
@@ -1804,6 +1832,7 @@ impl super::HexApp {
         }
         let mut open = Vec::new();
         let mut rewritten = Vec::new();
+        let bounds = self.engine_state.widget.and_then(|id| self.ui.bounds(id));
         if (self.engine_state.active || !collected.is_empty() || sample.is_some())
             && let Some(id) = self.engine_state.widget
             && let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id)
@@ -1813,6 +1842,9 @@ impl super::HexApp {
             }
             view.set_runtime(self.engine_state.child.is_some(), self.engine_state.paused);
             view.frame_ms = self.engine_state.frame_ms;
+            if let Some(bounds) = bounds {
+                wrote |= view.follow_incoming(bounds);
+            }
             wrote |= view.follow_files();
             let (listed, scripts) = view.follow_folder();
             wrote |= listed;

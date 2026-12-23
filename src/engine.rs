@@ -13,6 +13,7 @@ mod grass3d;
 mod model_picture;
 mod prefab_picture;
 mod models;
+pub(crate) mod incoming;
 mod inspector;
 pub(crate) mod listing;
 pub(crate) mod morph;
@@ -517,6 +518,8 @@ pub(crate) struct EngineWorkspaceView {
     first_scene: Option<PathBuf>,
     /// Notices what other programs do in the folder of the project.
     lister: Lister,
+    /// Files from outside the project that are being copied into it.
+    incoming: Vec<incoming::Incoming>,
     files_to_open: Vec<(PathBuf, Option<(usize, usize)>)>,
     scripts: Vec<(String, PathBuf, Vec<document::SchemaField>)>,
     behaviours: HashMap<String, (PathBuf, (usize, usize))>,
@@ -583,6 +586,7 @@ impl EngineWorkspaceView {
             play_keep: false,
             live: None,
             files_to_open: Vec::new(),
+            incoming: Vec::new(),
             scripts: Vec::new(),
             behaviours: HashMap::new(),
             prefab_target: None,

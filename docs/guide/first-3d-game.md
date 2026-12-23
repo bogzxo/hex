@@ -86,7 +86,7 @@ There is one sun and one environment for a scene, and as many lamps as you like.
 
 ## Put in a model
 
-Copy a `.glb` file into the folder `models` of the project. It appears under **Assets** after a moment, with a small picture. A file of more than 32 MB gets its picture once it is in a scene. Drag it into the view, and it stands on whatever is under the pointer.
+Drag a `.glb` file from the Explorer or the Finder into the view. Hex copies it into the folder `models` of the project and puts it into the scene. Pictures and sounds get into the project the same way, and `.gltf` and `.obj` files bring their textures along. You can also copy files into the project's folder yourself. They appear under **Assets** after a moment, with a small picture. A file of more than 32 MB gets its picture once it is in a scene. Drag it from there into the view, and it stands on whatever is under the pointer.
 
 One unit is one metre. A model made in centimetres comes out a hundred times too large. The **Console** tab says so, and a **Scale** of 0.01 puts it right.
 
