@@ -131,12 +131,13 @@ struct ChunkData {{
     heights: Buffer<int>,
 }}
 
-// Off-thread worker entry: runs on the pool without stalling the 60 TPS simulation tick.
+// Makes a piece of the world while the game goes on. A script asks for one with
+// `let chunk = await generate_chunk(ChunkSpec {{ seed: 7 }});`
 thread func generate_chunk(spec: ChunkSpec): ChunkData {{
-    var heights: Buffer<int> = Buffer<int>(spec.width);
+    let heights: Buffer<int> = Buffer<int>(spec.width);
     let start = spec.chunk_x * spec.width + spec.seed;
     let height = spec.height;
-    par for x in 0..spec.width {{
+    par for x in 0..heights.length {{
         heights[x] = (start + x) % height;
     }}
     ChunkData {{ chunk_x: spec.chunk_x, heights: heights }}
@@ -156,24 +157,20 @@ component Health {{
     current: int = 3,
 }}
 
-// Drives the player prefab. The body, sprite and the Muzzle child come from the prefab.
-behaviour PlayerController(@range(10, 600) speed: f32 = 180, jump: px = 72px) for prefabs.player {{
+// The hero walks with A and D or the arrows and jumps with Space. The scene can give every hero its own numbers.
+behaviour PlayerController(
+    @range(10, 600) speed: f32 = 180, // in pixels a second
+    @range(10, 900) jump: f32 = 420, // how fast it leaves the ground
+) for prefabs.player {{
     expects {{ body: CharacterBody2D, sprite: Sprite2D }}
-    var ticks: int = 0;
-
-    on ready {{
-        let tint = me.sprite.tint;
-        let _chunk = await generate_chunk(ChunkSpec {{ chunk_x: 0, width: 16, height: 8, seed: 1337 }});
-        await wait(1fr);
-    }}
 
     on fixed_tick(dt) {{
-        let muzzle = nodes.Muzzle.pose.at;
-        this.ticks += 1;
+        let walk = input.axis(actions.move_x) * this.speed;
+        let jumps = me.body.on_floor() && input.pressed(actions.jump);
+        me.body.velocity = (walk, jumps ? this.jump : me.body.velocity.y);
+        if (walk != 0) me.sprite.flip_x = walk < 0;
     }}
 }}
-
-func main(): int => 0
 "
     )
 }
@@ -188,7 +185,7 @@ fn project_source(name: &str, namespace: &str, typing: TypingMode) -> String {
         TypingMode::Strict => "strict",
     };
     let mut out = format!(
-        "// HIDL v1 Project Manifest (managed by Hex)\nproject {{\n    name: \"{name}\",\n    namespace: {namespace},\n    version: 0.1.0,\n    entry: {namespace}.main,\n    typing: {typing},\n"
+        "// HIDL v1 Project Manifest (managed by Hex)\nproject {{\n    name: \"{name}\",\n    namespace: {namespace},\n    version: 0.1.0,\n    typing: {typing},\n"
     );
     for line in GAME_FIELDS.lines() {
         out.push_str("    ");
@@ -333,7 +330,7 @@ mod tests {
         let script = fs::read_to_string(root.join(ENTRY_SCRIPT)).unwrap();
         assert!(script.contains("behaviour PlayerController("));
         assert!(script.contains("for prefabs.player"));
-        assert!(script.contains("nodes.Muzzle"));
+        assert!(script.contains("input.pressed(actions.jump)"));
         let world_gen = fs::read_to_string(root.join(WORLD_GEN_SCRIPT)).unwrap();
         assert!(world_gen.contains("thread func generate_chunk("));
         assert!(world_gen.contains("Buffer<int>"));
