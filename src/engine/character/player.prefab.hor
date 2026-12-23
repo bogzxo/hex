@@ -24,73 +24,12 @@ entity {{entity}} {
         jump_height: 1.2,
     },
     // Only the capsule `hull` collides: it decides where the character stands and what it bumps into, and rays for
-    // `actors` find the character by it. The parts below are only seen. To tell a hit on the head from one on the body,
-    // give the part a shape of its own on a layer of its own that the shots ask for, and nothing will bump into it:
-    //     Collider3D hit { shape: sphere, radius: 0.15, layer: hits, mask: [] },
+    // `actors` find the character by it. The figure is only seen. Its file has the clips idle, walk, run, sprint, jump,
+    // fall, crouch and crouch_walk, which the script plays. For a figure of your own, name its file here and its clips
+    // in `animate` of the script.
     entity Mannequin {
-        entity Torso {
-            at: (0, 1.1, 0),
-            PrototypeBlock3D mesh {
-                shape: capsule,
-                size: (0.44, 0.7, 0.28),
-                material: "putty",
-                collide: false,
-            },
-        },
-        entity Head {
-            at: (0, 1.62, 0),
-            PrototypeBlock3D mesh {
-                shape: sphere,
-                size: (0.26, 0.3, 0.26),
-                material: "putty",
-                collide: false,
-            },
-        },
-        entity Visor {
-            at: (0, 1.64, -0.11),
-            PrototypeBlock3D mesh {
-                shape: box,
-                size: (0.2, 0.07, 0.08),
-                material: "blue",
-                collide: false,
-            },
-        },
-        entity ArmLeft {
-            at: (-0.3, 1.12, 0),
-            PrototypeBlock3D mesh {
-                shape: capsule,
-                size: (0.13, 0.66, 0.13),
-                material: "orange",
-                collide: false,
-            },
-        },
-        entity ArmRight {
-            at: (0.3, 1.12, 0),
-            PrototypeBlock3D mesh {
-                shape: capsule,
-                size: (0.13, 0.66, 0.13),
-                material: "orange",
-                collide: false,
-            },
-        },
-        entity LegLeft {
-            at: (-0.12, 0.42, 0),
-            PrototypeBlock3D mesh {
-                shape: capsule,
-                size: (0.17, 0.84, 0.17),
-                material: "slate",
-                collide: false,
-            },
-        },
-        entity LegRight {
-            at: (0.12, 0.42, 0),
-            PrototypeBlock3D mesh {
-                shape: capsule,
-                size: (0.17, 0.84, 0.17),
-                material: "slate",
-                collide: false,
-            },
-        },
+        NaniteMesh3D mesh { asset: "models/figure.glb" },
+        Animator3D animator { clip: "idle" },
     },
     entity Pivot {
         at: (0, 1.65, 0),

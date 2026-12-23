@@ -113,7 +113,7 @@ fn the_last_coin_opens_the_gate_of_the_3d_game() {
     let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Gradual);
     let read = |file: &str| fs::read_to_string(root.join(file)).expect(file);
     let mut scene = read("scenes/Main.scene.hor");
-    for place in ["(0, 1, 2)", "(9, 1, 8)", "(-6, 3, -6)", "(4, 2, -3)", "(7, 3, -5)"] {
+    for place in ["(0, 0.6, 2)", "(9, 0.6, 8)", "(-6, 2.6, -6)", "(4, 1.6, -3)", "(7, 2.6, -5)"] {
         assert_eq!(scene.matches(place).count(), 1, "{place}");
         scene = scene.replace(place, "(0, 1, 7)");
     }
@@ -124,6 +124,69 @@ fn the_last_coin_opens_the_gate_of_the_3d_game() {
     let folder = root.display().to_string();
     let game = run("horizon-player", &["--project", &folder, "--headless-ticks", "60"]);
     assert!(said(&game).contains("it opens"), "{}", said(&game));
+}
+
+/// The body goes with what the player does: somebody holds the key to go on, and the one to run.
+#[test]
+fn the_player_of_the_3d_game_walks_with_its_legs() {
+    let made = Made::new("legs");
+    let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Gradual);
+    let mut script = fs::read_to_string(root.join("scripts/PlayerController.hor")).expect("the script");
+    for (old, new) in [
+        ("-input.axis(move_y)", "this.ticks > 40 ? -1.0 : 0.0"),
+        ("input.held(sprint)", "this.ticks > 80"),
+        ("    var pitch: f32", "    var ticks: int = 0;\n    var pitch: f32"),
+        ("        this.look();\n", "        this.ticks += 1;\n        this.look();\n"),
+        ("            animator.play(clip, 0.15);", "            animator.play(clip, 0.15);\n            print($\"plays {clip}\");"),
+    ] {
+        assert_eq!(script.matches(old).count(), 1, "{old}");
+        script = script.replace(old, new);
+    }
+    put(&root, "scripts/PlayerController.hor", &script);
+    let folder = root.display().to_string();
+    let game = run("horizon-player", &["--project", &folder, "--headless-ticks", "110"]);
+    let said = said(&game);
+    let mut from = 0;
+    for clip in ["plays walk", "plays run", "plays sprint"] {
+        from += said[from..].find(clip).unwrap_or_else(|| panic!("no {clip}\n{said}"));
+    }
+    // Standing still at the beginning is what it does anyway, and nothing here is a fall.
+    assert!(!said.contains("plays idle") && !said.contains("plays fall"), "{said}");
+}
+
+/// A prefab names the bone a thing hangs on, and a script gives it another one.
+#[test]
+fn a_thing_hangs_on_a_bone_of_the_player() {
+    let made = Made::new("bone");
+    let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Gradual);
+    let change = |file: &str, old: &str, new: &str| {
+        let text = fs::read_to_string(root.join(file)).expect(file);
+        assert_eq!(text.matches(old).count(), 1, "{old}");
+        put(&root, file, &text.replace(old, new));
+    };
+    let animator = "Animator3D animator { clip: \"idle\" },";
+    let hat = format!("{animator}\n        entity Hat {{ BoneAttachment3D grip {{ bone: \"Head\" }} }},");
+    change("prefabs/player.prefab.hor", animator, &hat);
+    let script = "scripts/PlayerController.hor";
+    change(script, "    var pitch: f32", "    var ticks: int = 0;\n    var pitch: f32");
+    let look = "        this.look();\n";
+    let height = "print($\"height {nodes.Mannequin.Hat.world_position.y - me.at.y}\");";
+    let moves = format!(
+        "        this.ticks += 1;\n        if (this.ticks == 30) {height}\n        \
+         if (this.ticks == 31) nodes.Mannequin.Hat.grip.bone = \"FootLeft\";\n        \
+         if (this.ticks == 40) {height}\n{look}"
+    );
+    change(script, look, &moves);
+    let folder = root.display().to_string();
+    let checked = run("hidl", &["check", &folder]);
+    assert!(checked.status.success(), "{}", said(&checked));
+    let said = said(&run("horizon-player", &["--project", &folder, "--headless-ticks", "50"]));
+    let heights: Vec<f32> = said
+        .split("height ")
+        .skip(1)
+        .map(|rest| rest.split_whitespace().next().unwrap().parse().expect("a number"))
+        .collect();
+    assert!(matches!(heights[..], [head, foot] if head > 1.3 && foot < 0.3), "{said}");
 }
 
 /// What the guide says to type works in the project it says to make.

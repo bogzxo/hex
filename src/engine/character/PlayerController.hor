@@ -34,10 +34,11 @@ behaviour {{script}}(
 
     var yaw: f32 = 0.0;
     var pitch: f32 = -12.0;
-    var since_floor: int = 99;
+    var since_floor: int = 0;
     var since_press: int = 99;
     var crouching: bool = false;
     var first_person: bool = false;
+    var clip: text = "idle";
 
     on ready {
         this.first_person = this.camera_mode == CameraMode.first_person;
@@ -88,6 +89,7 @@ behaviour {{script}}(
         me.body.velocity = vec3(vx, vy, vz);
 
         this.turn(wish, asked, dt);
+        this.animate();
     }
 
     func look() {
@@ -127,5 +129,36 @@ behaviour {{script}}(
         let facing = quat.look_at(vec3(0.0, 0.0, 0.0), wish);
         let now = nodes.Mannequin.transform.orientation;
         nodes.Mannequin.transform.orientation = quat.rotate_toward(now, facing, this.turn_speed * dt);
+    }
+
+    // The clip that goes with what the body does. Each was made for a speed, so the feet stay where they stand.
+    func animate() {
+        let velocity = me.body.velocity;
+        let moved = length(vec3(velocity.x, 0.0, velocity.z));
+        var clip = "idle";
+        var made_for = 0.0;
+        // A step down from a kerb is no fall yet.
+        if (this.since_floor > 4) {
+            clip = velocity.y > 0.5 ? "jump" : "fall";
+        } else if (this.crouching) {
+            clip = moved > 0.2 ? "crouch_walk" : "crouch";
+            made_for = 2.2;
+        } else if (moved > 6.0) {
+            clip = "sprint";
+            made_for = 7.5;
+        } else if (moved > 2.6) {
+            clip = "run";
+            made_for = 4.5;
+        } else if (moved > 0.2) {
+            clip = "walk";
+            made_for = 1.5;
+        }
+        let animator = nodes.Mannequin.animator;
+        if (clip != this.clip) {
+            this.clip = clip;
+            animator.loop = clip != "jump";
+            animator.play(clip, 0.15);
+        }
+        animator.speed = made_for > 0.0 && moved > 0.2 ? moved / made_for : 1.0;
     }
 }
