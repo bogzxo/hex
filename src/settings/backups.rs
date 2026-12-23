@@ -388,6 +388,9 @@ pub struct UnsavedBackups {
     waiting: usize,
     /// Tabs whose copy could not be written.
     failing: HashSet<String>,
+    /// There was no folder to be had for this Hex, and whether a text needs it.
+    homeless: bool,
+    in_need: bool,
 }
 
 impl UnsavedBackups {
@@ -413,7 +416,9 @@ impl UnsavedBackups {
         if self.home.is_none()
             && let Some(root) = &self.root
         {
+            self.homeless = true;
             self.home = Some(Home::new(root)?);
+            self.homeless = false;
         }
         Ok(())
     }
@@ -565,6 +570,12 @@ impl UnsavedBackups {
     /// Hands the changed text of every tab to the writer and drops the copies of clean ones.
     /// Returns how many copies are being written.
     pub fn sync_editor(&mut self, editor: &Editor) -> usize {
+        if self.homeless {
+            self.in_need = editor.tabs().iter().any(EditorTab::is_dirty);
+            if !self.in_need || self.start().is_err() {
+                return 0;
+            }
+        }
         if self.home.is_none() {
             return 0;
         }
@@ -612,7 +623,7 @@ impl UnsavedBackups {
 
     /// Whether copies could not be written and have to be tried again.
     pub fn has_failed(&self) -> bool {
-        !self.failing.is_empty()
+        !self.failing.is_empty() || self.homeless && self.in_need
     }
 
     /// What the writer has to say: the tabs whose copy could not be written, said once until it

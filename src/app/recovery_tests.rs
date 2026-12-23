@@ -462,3 +462,19 @@ fn a_change_typed_into_a_comparison_is_kept_as_the_text_of_the_file() {
     });
     until_copied(&mut window, &folder, 0);
 }
+
+#[test]
+fn a_disk_that_is_full_at_the_start_is_asked_again() {
+    let folder = Folder::new("full-start");
+    fs::create_dir_all(folder.0.join("data")).expect("a folder");
+    fs::write(folder.backups(), "").expect("in the way");
+    let mut window = hex(&folder.0);
+    assert!(said(&mut window).contains("no folder for copies"));
+    app(&mut window).open_file_at(folder.file(), None, None);
+    window.frame();
+    window.frame();
+    window.click(800.0, 300.0);
+    window.types("x");
+    fs::remove_file(folder.backups()).expect("out of the way");
+    until_copied(&mut window, &folder, 1);
+}
