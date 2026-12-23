@@ -1349,21 +1349,25 @@ impl EngineWorkspaceView {
         let Some(document) = &mut self.document else { return false };
         let made = document.entities.len();
         let result = if what == "Block" {
-            let Some((name, shape, size, more)) = blockout::SHAPES.iter().find(|(known, ..)| *known == name) else {
+            let Some((name, shape, size, more, tilt)) = blockout::SHAPES.iter().find(|(known, ..)| *known == name) else {
                 return false;
             };
             let [x, y, z] = size;
             let middle = blockout::middle(shape);
-            let on_the_ground = place + Vec3::new(0.0, 1.0 - middle.y, -middle.z) * Vec3::from(*size) * 0.5;
+            let stands = if *tilt == 0.0 { [*x, *y, *z] } else { [*x, *z, *y] };
+            let half = Vec3::from(stands) * 0.5;
+            let on_the_ground = place + Vec3::new(0.0, 1.0 - middle.y, -middle.z) * half;
             let fields = format!("shape: {shape}\nsize: ({x}, {y}, {z})\n{more}");
             if more.contains("csg: subtract") {
                 return self.create_cut(name, &fields, Vec3::from(*size), on_the_ground);
             }
-            let half = Vec3::from(*size) * 0.5;
             let centre = on_the_ground + middle * half;
             let beside = |view: &Box<Viewport3D>| view.beside(centre - half, centre + half);
             let at = on_the_ground + self.view3d.get_mut().as_ref().map_or(Vec3::ZERO, beside);
-            document.create_3d(None, name, Some((BLOCK, &fields)), at, None)
+            match *tilt {
+                0.0 => document.create_3d(None, name, Some((BLOCK, &fields)), at, None),
+                tilt => document.create_turned(name, (BLOCK, &fields), at, Vec3::X * tilt),
+            }
         } else {
             let Some(seed) = blockout::SEEDS.iter().find(|seed| seed.name == name) else { return false };
             document.create_group(name, place, seed.children())
@@ -2379,7 +2383,8 @@ mod tests {
                 let points = spec.mesh().positions.into_iter().map(|point| place.transform_point3(point).y - ground);
                 let low = points.fold(f32::MAX, f32::min);
                 // The top of a floor is the ground of a starting point.
-                let floats = matches!(block.shape, BlockKind3D::Pillar | BlockKind3D::LinearStairs) && low.abs() > 1e-3;
+                let floats = matches!(block.shape, BlockKind3D::Pillar | BlockKind3D::LinearStairs | BlockKind3D::WindowWall);
+                let floats = floats && low.abs() > 1e-3;
                 assert!(!floats, "{name}: {low}");
                 lowest = lowest.min(low);
             }

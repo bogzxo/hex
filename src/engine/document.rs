@@ -1179,11 +1179,11 @@ impl Document {
         parent: Option<usize>,
         name: &str,
         component: Option<(&str, &str)>,
-        at: String,
+        place: Vec<String>,
         reference: Option<(&str, &str)>,
     ) -> Result<(), String> {
         let prefab = reference.filter(|(key, _)| *key == "prefab").map(|(_, path)| path);
-        let mut entries = vec![format!("at: {at}")];
+        let mut entries = place;
         if let Some((kind, fields)) = component {
             let asset = reference.filter(|(key, _)| *key != "prefab");
             let asset = asset.map(|(key, path)| format!("{key}: {}", quoted(path)));
@@ -1205,7 +1205,7 @@ impl Document {
         if self.solid {
             return self.create_3d(parent, name, component, Vec3::ZERO, reference);
         }
-        self.create_at(parent, name, component, tuple(position), reference)
+        self.create_at(parent, name, component, vec![format!("at: {}", tuple(position))], reference)
     }
 
     pub fn create_3d(
@@ -1216,7 +1216,13 @@ impl Document {
         position: Vec3,
         reference: Option<(&str, &str)>,
     ) -> Result<(), String> {
-        self.create_at(parent, name, component, triple(position), reference)
+        self.create_at(parent, name, component, vec![format!("at: {}", triple(position))], reference)
+    }
+
+    /// A new entity with a component, at the top of the scene and turned by some degrees.
+    pub fn create_turned(&mut self, name: &str, component: (&str, &str), at: Vec3, turn: Vec3) -> Result<(), String> {
+        let place = vec![format!("at: {}", triple(at)), format!("rotation: {}", triple(turn))];
+        self.create_at(None, name, Some(component), place, None)
     }
 
     /// A new entity of a 3D document with children that are written as at the beginning of a line.

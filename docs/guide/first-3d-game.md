@@ -66,6 +66,12 @@ Blocks can be walked on and bumped into without any more work. Their colour is `
 
 The menu also has whole starting points, **Blockout: Two floors with stairs** for example.
 
+### More than one floor
+
+- **Block: Floor with hole** leaves room for the way up. With **T** the sides of the hole can be pulled like those of the floor.
+- Stairs are solid down to the ground. Tick `open_below` in the Inspector and each step is only a slab, so you can walk under them and put a second flight above the first.
+- A room can have holes in its floor and ceiling too, `opening_floor` and `opening_ceiling`. The numbers are the middle of the hole from the middle of the room, its distance from the front wall, its width and its depth.
+
 ## Light
 
 A scene without a light is black in the game. The button **Scene light** above the view changes to a day or an evening to work in, which only Hex shows. The game always has the scene's own light:

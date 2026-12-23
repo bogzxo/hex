@@ -42,8 +42,8 @@ pub(super) const SEEDS: &[Seed] = &[
             ("Ground", [0.0, -0.1, 0.0], 0.0, "box", [10.0, 0.2, 8.0], "material: \"slate\""),
             ("Upper", [-2.5, 2.9, 0.0], 0.0, "box", [5.0, 0.2, 8.0], ""),
             ("Stairs", [4.0, 0.0, 0.0], 90.0, "linear_stairs", [2.0, 3.0, 4.0], "steps: 16"),
-            ("Pillar1", [-0.3, 0.0, -3.6], 0.0, "pillar", [0.4, 2.8, 0.4], ""),
-            ("Pillar2", [-0.3, 0.0, 3.6], 0.0, "pillar", [0.4, 2.8, 0.4], ""),
+            ("Pillar1", [-0.3, 1.4, -3.6], 0.0, "pillar", [0.4, 2.8, 0.4], ""),
+            ("Pillar2", [-0.3, 1.4, 3.6], 0.0, "pillar", [0.4, 2.8, 0.4], ""),
             ("Back", [0.0, 2.9, -4.1], 0.0, "box", [10.0, 6.0, 0.2], ""),
         ],
     },
@@ -55,39 +55,42 @@ pub(super) const SEEDS: &[Seed] = &[
             ("South", [0.0, 2.0, 7.8], 0.0, "box", [16.0, 4.0, 0.4], ""),
             ("West", [-7.8, 2.0, 0.0], 90.0, "box", [15.2, 4.0, 0.4], ""),
             ("East", [7.8, 2.0, 0.0], 90.0, "box", [15.2, 4.0, 0.4], ""),
-            ("Pillar1", [-4.0, 0.0, -4.0], 0.0, "pillar", [0.7, 4.0, 0.7], ""),
-            ("Pillar2", [4.0, 0.0, -4.0], 0.0, "pillar", [0.7, 4.0, 0.7], ""),
-            ("Pillar3", [-4.0, 0.0, 4.0], 0.0, "pillar", [0.7, 4.0, 0.7], ""),
-            ("Pillar4", [4.0, 0.0, 4.0], 0.0, "pillar", [0.7, 4.0, 0.7], ""),
+            ("Pillar1", [-4.0, 2.0, -4.0], 0.0, "pillar", [0.7, 4.0, 0.7], ""),
+            ("Pillar2", [4.0, 2.0, -4.0], 0.0, "pillar", [0.7, 4.0, 0.7], ""),
+            ("Pillar3", [-4.0, 2.0, 4.0], 0.0, "pillar", [0.7, 4.0, 0.7], ""),
+            ("Pillar4", [4.0, 2.0, 4.0], 0.0, "pillar", [0.7, 4.0, 0.7], ""),
             ("Basin", [0.0, 0.3, 0.0], 0.0, "cylinder", [2.4, 0.6, 2.4], ""),
         ],
     },
 ];
 
-/// The blocks that are offered by themselves: name, shape as a scene calls it, size, and further fields.
-pub(super) const SHAPES: &[(&str, &str, [f32; 3], &str)] = &[
-    ("Box", "box", [1.0, 1.0, 1.0], ""),
-    ("Wedge", "wedge", [2.0, 1.0, 2.0], ""),
-    ("Cylinder", "cylinder", [1.0, 2.0, 1.0], ""),
-    ("Capsule", "capsule", [1.0, 2.0, 1.0], ""),
-    ("Sphere", "sphere", [1.0, 1.0, 1.0], ""),
-    ("Stairs", "linear_stairs", [2.0, 2.0, 3.0], "steps: 12"),
-    ("Curved stairs", "curved_stairs", [1.5, 3.0, 1.5], "steps: 16\nangle: 180\nradius: 0.6"),
-    ("Doorway", "doorway_wall", [4.0, 3.0, 0.2], ""),
-    ("Window", "window_wall", [4.0, 3.0, 0.2], "opening: (0, 1, 1.6, 1.2)"),
-    ("Arch", "archway", [3.0, 3.0, 0.4], ""),
-    ("Pillar", "pillar", [0.6, 3.0, 0.6], ""),
-    ("Room", "hollow_room", [6.0, 3.0, 5.0], "thickness: 0.2\nopening: (0, 0, 1.2, 2.2)"),
-    ("Corridor", "corridor", [2.4, 3.0, 6.0], "thickness: 0.2"),
+/// The blocks that are offered by themselves: name, shape as a scene calls it, size, further fields, and by how many
+/// degrees it is tipped over.
+pub(super) const SHAPES: &[(&str, &str, [f32; 3], &str, f32)] = &[
+    ("Box", "box", [1.0, 1.0, 1.0], "", 0.0),
+    ("Wedge", "wedge", [2.0, 1.0, 2.0], "", 0.0),
+    ("Cylinder", "cylinder", [1.0, 2.0, 1.0], "", 0.0),
+    ("Capsule", "capsule", [1.0, 2.0, 1.0], "", 0.0),
+    ("Sphere", "sphere", [1.0, 1.0, 1.0], "", 0.0),
+    ("Stairs", "linear_stairs", [2.0, 2.0, 3.0], "steps: 12", 0.0),
+    ("Curved stairs", "curved_stairs", [1.5, 3.0, 1.5], "steps: 16\nangle: 180\nradius: 0.6", 0.0),
+    ("Doorway", "doorway_wall", [4.0, 3.0, 0.2], "", 0.0),
+    ("Window", "window_wall", [4.0, 3.0, 0.2], "opening: (0, 1, 1.6, 1.2)", 0.0),
+    // A wall that lies on its back.
+    ("Floor with hole", "window_wall", [6.0, 6.0, 0.2], "opening: (0, 1.5, 3, 3)", 90.0),
+    ("Arch", "archway", [3.0, 3.0, 0.4], "", 0.0),
+    ("Pillar", "pillar", [0.6, 3.0, 0.6], "", 0.0),
+    ("Room", "hollow_room", [6.0, 3.0, 5.0], "thickness: 0.2\nopening: (0, 0, 1.2, 2.2)", 0.0),
+    ("Corridor", "corridor", [2.4, 3.0, 6.0], "thickness: 0.2", 0.0),
     // Takes its shape out of the blocks it stands in.
-    ("Cut", "box", [1.2, 2.2, 1.0], "csg: subtract"),
+    ("Cut", "box", [1.2, 2.2, 1.0], "csg: subtract", 0.0),
 ];
 
 /// Where the middle of a block is, seen from its origin and in halves of its size. Walls and boxes have
-/// their origin in the middle. A pillar stands on it, and stairs begin at it and go up along -Z.
+/// their origin in the middle. Stairs begin at it and go up along -Z.
 pub(super) fn middle(shape: &str) -> Vec3 {
     match shape {
-        "pillar" | "curved_stairs" => Vec3::Y,
+        "curved_stairs" => Vec3::Y,
         "linear_stairs" => Vec3::new(0.0, 1.0, -1.0),
         _ => Vec3::ZERO,
     }
@@ -96,7 +99,6 @@ pub(super) fn middle(shape: &str) -> Vec3 {
 /// The same for a block of the world.
 pub(super) fn middle_of(kind: BlockKind3D) -> Vec3 {
     middle(match kind {
-        BlockKind3D::Pillar => "pillar",
         BlockKind3D::CurvedStairs => "curved_stairs",
         BlockKind3D::LinearStairs => "linear_stairs",
         _ => "",
