@@ -2036,6 +2036,39 @@ impl EngineWorkspaceView {
         }
     }
 
+    /// Takes what was typed for one of several numbers and goes on to the next, or `back` to the one before. Behind the last
+    /// one nothing is typed any more.
+    fn next_number(&mut self, back: bool) {
+        let Some(editor) = &self.edit else { return };
+        let (Edit::Field(id, property), Some((axis, _))) = (&editor.kind, &editor.axis) else { return };
+        let (id, property) = (*id, property.clone());
+        let next = if back { axis.checked_sub(1) } else { Some(axis + 1) };
+        self.edit_text(Some(Key::Enter), None);
+        let next = next.filter(|next| property.kind.axes().is_some_and(|count| *next < count));
+        // What is no number stays in its box.
+        if self.edit.is_none()
+            && let Some(value) = next.and_then(|_| self.shown_value(id, &property))
+        {
+            self.edit_field(id, property, &value, next);
+        }
+    }
+
+    /// What a field has, or would have if nothing is written.
+    fn shown_value(&self, id: usize, property: &Property) -> Option<String> {
+        let doc = self.document.as_ref()?;
+        let plain_size = (property.component.is_none() && &*property.key == "size")
+            .then(|| self.viewport.plain_size(doc, id))
+            .flatten();
+        let value = inspector::inherited(doc, id, property, self.project.as_deref())
+            .or_else(|| plain_size.map(|size| format!("({}, {})", size.x, size.y)))
+            .unwrap_or_else(|| inspector::value(doc, id, property));
+        // Numbers that stand in quotes are none to go on from.
+        Some(match &property.plain {
+            Some(plain) if property.kind.axes().is_some() && value.starts_with('"') => plain.to_string(),
+            _ => value,
+        })
+    }
+
     /// Something else was pressed. What was typed counts, as after Enter.
     fn leave_edit(&mut self) {
         let Some(editor) = &self.edit else { return };
@@ -2591,13 +2624,8 @@ impl EngineWorkspaceView {
             return;
         }
         let arc = self.predicted_arc();
+        let Some(value) = self.shown_value(id, &property) else { return };
         let Some(doc) = &self.document else { return };
-        let plain_size = (property.component.is_none() && &*property.key == "size")
-            .then(|| self.viewport.plain_size(doc, id))
-            .flatten();
-        let value = inspector::inherited(doc, id, &property, self.project.as_deref())
-            .or_else(|| plain_size.map(|size| format!("({}, {})", size.x, size.y)))
-            .unwrap_or_else(|| inspector::value(doc, id, &property));
         // The slider of a bounded field follows the pointer itself.
         if property.kind == Kind::Bounded && property.range.is_some() && !double {
             let area = self
@@ -2620,11 +2648,6 @@ impl EngineWorkspaceView {
                 return;
             }
         }
-        // Numbers that stand in quotes are none to go on from.
-        let value = match &property.plain {
-            Some(plain) if property.kind.axes().is_some() && value.starts_with('"') => plain.to_string(),
-            _ => value,
-        };
         let options = match property.kind {
             Kind::Choice if let Some(words) = &property.words => {
                 words.iter().map(|word| (word.clone(), word.clone())).collect()
@@ -3262,6 +3285,10 @@ impl Widget for EngineWorkspaceView {
     fn accepts_text(&self) -> bool {
         self.edit.is_some()
     }
+    fn wants_tab(&self) -> bool {
+        // One of several numbers, where it goes to the next.
+        self.edit.as_ref().is_some_and(|editor| editor.axis.is_some())
+    }
     fn accepts_scroll(&self) -> bool {
         true
     }
@@ -3860,6 +3887,8 @@ impl Widget for EngineWorkspaceView {
                 if let Some(edit) = &mut self.edit {
                     if *down && event.modifiers.primary() && *key == Key::A {
                         edit.all = true;
+                    } else if *down && *key == Key::Tab && edit.axis.is_some() {
+                        self.next_number(event.modifiers.shift);
                     } else if *down {
                         self.edit_text(Some(*key), None);
                     }
@@ -4099,6 +4128,30 @@ mod script_saved_tests {
         shown.click(Vec2::new(empty.center().x, empty.bottom() - 4.0));
         assert!(shown.view().edit.is_none());
         assert!(shown.source().contains("at: (5, 6)"), "{}", shown.source());
+    }
+
+    #[test]
+    fn tab_goes_from_one_number_to_the_next() {
+        let mut shown = Shown::new("scene 3d\nentity A {\n    at: (1, 2, 3),\n}\n");
+        let position = shown.field("at");
+        shown.click(Vec2::new(position.x + position.width * 0.15, position.center().y));
+        for (axis, typed) in [(0, "4"), (1, "5"), (2, "6")] {
+            assert!(shown.ui.wants_tab_input());
+            assert_eq!(shown.view().edit.as_ref().unwrap().axis.as_ref().unwrap().0, axis);
+            shown.type_in(typed);
+            shown.send(InputEvent::key(Key::Tab, true));
+        }
+        assert!(shown.view().edit.is_none());
+        assert!(shown.source().contains("at: (4, 5, 6)"), "{}", shown.source());
+
+        // And back again. What is no number keeps its box.
+        shown.click(Vec2::new(position.x + position.width * 0.5, position.center().y));
+        shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap().next_number(true);
+        assert_eq!(shown.view().edit.as_ref().unwrap().axis.as_ref().unwrap().0, 0);
+        shown.type_in("x");
+        shown.send(InputEvent::key(Key::Tab, true));
+        let editor = shown.view().edit.as_ref().unwrap();
+        assert!(editor.axis.as_ref().unwrap().0 == 0 && editor.fault.is_some());
     }
 
     #[test]
