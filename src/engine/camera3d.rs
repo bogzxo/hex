@@ -91,11 +91,16 @@ impl Eye {
         (self.fov.to_radians() * 0.5).tan()
     }
 
+    /// Without perspective nothing in front of the picture's plane is seen, so it stands far back, and further for a scene
+    /// that is seen from further away.
+    fn back(&self) -> Vec3 {
+        self.at - self.ahead() * self.reach.max(1000.0)
+    }
+
     pub fn camera(&self) -> Camera {
-        // Without perspective nothing in front of the picture's plane is seen, so it stands far back.
         let (position, projection) = if self.flat {
             (
-                self.at - self.ahead() * 1000.0,
+                self.back(),
                 Projection3D::Orthographic {
                     height: 2.0 * self.half() * self.reach,
                 },
@@ -117,7 +122,7 @@ impl Eye {
         let turn = self.rotation();
         if self.flat {
             let from = self.at + turn * (to * self.reach).extend(0.0);
-            (from - self.ahead() * 1000.0, self.ahead())
+            (from + self.back() - self.at, self.ahead())
         } else {
             (self.at, (turn * to.extend(-1.0)).normalize())
         }
