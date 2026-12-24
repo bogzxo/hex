@@ -463,9 +463,9 @@ impl EngineWorkspaceView {
                 let schema = self
                     .scripts
                     .iter()
-                    .filter(|(name, _, _)| *name == component.kind);
-                for (_, _, fields) in schema {
-                    for field in fields {
+                    .filter(|(script, _)| script.name == component.kind);
+                for (script, _) in schema {
+                    for field in &script.fields {
                         out.take(&field.name, &field.value);
                     }
                 }

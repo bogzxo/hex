@@ -14,7 +14,9 @@ use horizon_graphics::Canvas;
 use horizon_ui::Paint;
 
 use super::color_popover::{curve_points, paint_curve};
-use super::document::{Component, Document, Entity, field_value, measure, origin_near, quoted, triple, unquote};
+use super::document::{
+    Component, Document, Entity, SchemaField, Script, field_value, measure, origin_near, quoted, triple, unquote,
+};
 use super::ground3d::GROUND;
 use super::thumbs::{self, ThumbCache};
 use super::{Hit, Region, label, pill, pipeline, prefabs, schema3d};
@@ -97,6 +99,8 @@ pub(super) struct Property {
     pub key: Rc<str>,
     pub kind: Kind,
     pub range: Option<(f32, f32)>,
+    /// What the script has for it while no document has a value.
+    pub plain: Option<Rc<str>>,
 }
 
 impl Property {
@@ -107,7 +111,18 @@ impl Property {
             key: key.into(),
             kind,
             range: (kind == Kind::Bounded).then(|| range(key)),
+            plain: None,
         }
+    }
+
+    /// The same of a field that a script declares.
+    fn of_script(component: Option<usize>, key: &str, value: &str, field: &SchemaField) -> Self {
+        let mut property = Self::new(component, key, value);
+        if let Some(range) = field.range {
+            (property.kind, property.range) = (Kind::Bounded, Some(range));
+        }
+        property.plain = Some(field.value.as_str().into());
+        property
     }
 }
 
@@ -288,6 +303,8 @@ enum Item {
         overridden: bool,
         /// The picture a texture field names.
         picture: Option<Rc<Path>>,
+        /// What stands there instead of a value that nobody has given yet.
+        missing: Option<Missing>,
     },
 }
 
@@ -300,6 +317,38 @@ impl Item {
             Self::Section { .. } => 29.0,
             Self::Note { .. } => 24.0,
         }
+    }
+}
+
+/// A parameter without a value. Where that is a mistake it is in the colour of one.
+#[derive(Clone, Copy)]
+struct Missing {
+    text: &'static str,
+    more: &'static str,
+    is_wrong: bool,
+}
+
+/// What to say where a behaviour written for `target` has no value for a parameter in `doc`.
+fn missing(doc: &Document, target: Option<&str>) -> Missing {
+    let file = doc.path.file_name().unwrap_or_default().to_string_lossy();
+    let scene = file.strip_suffix(".scene.hor");
+    let is_for = |name: &str| target.and_then(|target| target.strip_prefix("scenes.")) == Some(name);
+    match scene {
+        None => Missing {
+            text: "Given later",
+            more: "The behaviour has no value of its own for this. Write one here, or give it with `spawn` or in the scene.",
+            is_wrong: false,
+        },
+        Some(scene) if is_for(scene) => Missing {
+            text: "From change_scene",
+            more: "The behaviour has no value of its own for this. `change_scene` gives it, or write one here.",
+            is_wrong: false,
+        },
+        Some(_) => Missing {
+            text: "Needs a value",
+            more: "The behaviour has no value of its own for this, so the game stops here. Write one.",
+            is_wrong: true,
+        },
     }
 }
 
@@ -325,7 +374,8 @@ pub(super) struct Inspector {
     pub overflow: Cell<f32>,
     /// How much of the properties there was room for.
     room: Cell<f32>,
-    pub ranges: HashMap<(String, String), (f32, f32)>,
+    /// The components and behaviours of the project's scripts by their names.
+    pub scripts: HashMap<String, Rc<Script>>,
     built: RefCell<Option<Built>>,
 }
 
@@ -448,7 +498,36 @@ impl Inspector {
             overridden,
             picture,
             property,
+            missing: None,
         }
+    }
+
+    fn script_field(&self, kind: &str, name: &str) -> Option<&SchemaField> {
+        self.scripts.get(kind)?.fields.iter().find(|field| field.name == name)
+    }
+
+    /// The fields of a script that nobody has `written`, with their defaults. `property` makes the property of one.
+    fn unwritten(
+        &self,
+        (doc, id, root): (&Document, usize, Option<&Path>),
+        kind: &str,
+        written: &dyn Fn(&str) -> bool,
+        property: &dyn Fn(&SchemaField) -> Property,
+    ) -> Vec<Item> {
+        let Some(script) = self.scripts.get(kind) else { return vec![] };
+        let fields = script.fields.iter().filter(|field| field.is_given && !written(&field.name));
+        let item = |field: &SchemaField| {
+            let mut item = self.field(doc, id, root, property(field), &field.value);
+            if let Item::Field { missing, hint, .. } = &mut item
+                && field.is_needed
+            {
+                let without = self::missing(doc, script.target.as_deref());
+                *missing = Some(without);
+                *hint = format!("{}\n{hint}", without.more).into();
+            }
+            item
+        };
+        fields.map(item).collect()
     }
 
     fn build(
@@ -586,20 +665,20 @@ impl Inspector {
                 }
                 let raw =
                     field_value(&component.fields, &doc.source, &[&field.name]).unwrap_or_default();
-                let mut property = Property::new(Some(i), &field.name, raw);
-                if let Some(range) = self
-                    .ranges
-                    .get(&(component.kind.clone(), field.name.clone()))
-                {
-                    property.kind = Kind::Bounded;
-                    property.range = Some(*range);
-                }
+                let property = match self.script_field(&component.kind, &field.name) {
+                    Some(known) => Property::of_script(Some(i), &field.name, raw, known),
+                    None => Property::new(Some(i), &field.name, raw),
+                };
                 items.push(self.field(doc, id, root, property, raw));
             }
             for (key, raw) in left_out(component, &doc.source) {
                 let property = Property::new(Some(i), key, &raw);
                 items.push(self.field(doc, id, root, property, &raw));
             }
+            let written = |name: &str| field_value(&component.fields, &doc.source, &[name]).is_some();
+            items.extend(self.unwritten((doc, id, root), &component.kind, &written, &|field| {
+                Property::of_script(Some(i), &field.name, &field.value, field)
+            }));
         }
         // Inherited prefab components not defined inline on the scene entity: their fields are
         // written as dotted overrides (`<name>.<field>`) onto the instance.
@@ -622,12 +701,10 @@ impl Inspector {
                     let raw = field_value(&node.fields, &doc.source, &[&override_key])
                         .or_else(|| field_value(&pcomp.fields, &pd.source, &[&field.name]))
                         .unwrap_or_default();
-                    let mut property = Property::new(None, &override_key, raw);
-                    if let Some(range) = self.ranges.get(&(pcomp.kind.clone(), field.name.clone()))
-                    {
-                        property.kind = Kind::Bounded;
-                        property.range = Some(*range);
-                    }
+                    let property = match self.script_field(&pcomp.kind, &field.name) {
+                        Some(known) => Property::of_script(None, &override_key, raw, known),
+                        None => Property::new(None, &override_key, raw),
+                    };
                     items.push(self.field(doc, id, root, property, raw));
                 }
                 for (key, default_raw) in left_out(pcomp, &pd.source) {
@@ -636,6 +713,21 @@ impl Inspector {
                     let property = Property::new(None, &override_key, raw);
                     items.push(self.field(doc, id, root, property, raw));
                 }
+                // What the prefab leaves open, unless this copy has a value.
+                let key_of = |name: &str| format!("{prefix}.{name}");
+                let own = |name: &str| field_value(&node.fields, &doc.source, &[&key_of(name)]);
+                let script = self.scripts.get(&pcomp.kind).into_iter().flat_map(|script| &script.fields);
+                let open = |name: &str| field_value(&pcomp.fields, &pd.source, &[name]).is_none();
+                for field in script.filter(|field| field.is_given && open(&field.name)) {
+                    if let Some(raw) = own(&field.name) {
+                        let property = Property::of_script(None, &key_of(&field.name), raw, field);
+                        items.push(self.field(doc, id, root, property, raw));
+                    }
+                }
+                let written = |name: &str| !open(name) || own(name).is_some();
+                items.extend(self.unwritten((doc, id, root), &pcomp.kind, &written, &|field| {
+                    Property::of_script(None, &key_of(&field.name), &field.value, field)
+                }));
             }
         }
         items
@@ -789,6 +881,7 @@ pub(super) fn value(doc: &Document, id: usize, property: &Property) -> String {
     field_value(fields, &doc.source, &[name])
         .map(str::to_owned)
         .or_else(|| component.and_then(|component| default_value(component, &doc.source, name)))
+        .or_else(|| property.plain.as_deref().map(str::to_owned))
         .unwrap_or_else(|| {
             match name {
                 "enabled" => "true",
@@ -822,6 +915,7 @@ pub(super) fn inherited(
     field_value(&component.fields, &prefab.source, &[field])
         .map(str::to_owned)
         .or_else(|| default_value(component, &prefab.source, field))
+        .or_else(|| property.plain.as_deref().map(str::to_owned))
 }
 
 impl Inspector {
@@ -958,6 +1052,7 @@ impl Inspector {
                         hint,
                         overridden,
                         picture,
+                        missing,
                     } => {
                         let row = Rect::new(clip.x + 9.0, y, clip.width - 18.0, 27.0);
                         if !row.intersects(clip) {
@@ -981,16 +1076,23 @@ impl Inspector {
                                 t.accent,
                             );
                         }
-                        paint_value(
-                            canvas,
-                            font,
-                            t,
-                            field,
-                            property,
-                            raw,
-                            picture.as_deref(),
-                            thumbs,
-                        );
+                        if let Some(missing) = missing {
+                            let ink = if missing.is_wrong { t.warning() } else { t.readable_muted() };
+                            canvas.clipped(field, |canvas| {
+                                label(canvas, font, missing.text, field.x + 6.0, field.y + 4.0, ink)
+                            });
+                        } else {
+                            paint_value(
+                                canvas,
+                                font,
+                                t,
+                                field,
+                                property,
+                                raw,
+                                picture.as_deref(),
+                                thumbs,
+                            );
+                        }
                         if let Some(rect) = label_area.intersection(clip) {
                             hits.push(Region::new(rect, Hit::Note, Rc::clone(hint)));
                         }
