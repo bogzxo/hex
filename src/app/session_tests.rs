@@ -780,7 +780,7 @@ fn a_file_with_another_name_is_still_found_by_those_that_name_it() {
         assert!(fs::read_to_string(&closed).expect("a scene").contains("\"assets/new.png\""));
         assert!(in_tab(&mut window).contains("\"assets/new.png\""));
         assert!(fs::read_to_string(&script).expect("a script").contains("\"assets/old.png\""), "nobody has saved it");
-        assert!(app(&mut window).shell_said().contains("assets/old.png is assets/new.png now"));
+        wait(&mut window, "a word about it", |app| app.shell_said().contains("assets/old.png is assets/new.png now"));
 
         // By another program, a whole folder and the open scene with it.
         app(&mut window).engine_enter();
