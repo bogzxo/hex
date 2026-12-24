@@ -115,7 +115,7 @@ behaviour {{script}}(
         let eye = me.transform.at + nodes.Pivot.transform.at;
         let back = quat.from_euler(this.pitch * 1deg, this.yaw * 1deg, 0deg) * vec3(0.0, 0.0, 1.0);
         let seen = !this.first_person && physics3d.raycast(eye, back, 1.1, {{solid}}) == null;
-        if (nodes.Mannequin.enabled != seen) nodes.Mannequin.enabled = seen;
+        if (nodes.Figure.enabled != seen) nodes.Figure.enabled = seen;
     }
 
     func crouch(dt: f32) {
@@ -136,8 +136,8 @@ behaviour {{script}}(
     func turn(wish: vec3, asked: f32, dt: f32) {
         if (this.first_person || asked <= 0.05) return;
         let facing = quat.look_at(vec3(0.0, 0.0, 0.0), wish);
-        let now = nodes.Mannequin.transform.orientation;
-        nodes.Mannequin.transform.orientation = quat.rotate_toward(now, facing, this.turn_speed * dt);
+        let now = nodes.Figure.transform.orientation;
+        nodes.Figure.transform.orientation = quat.rotate_toward(now, facing, this.turn_speed * dt);
     }
 
     // The clip that goes with what the body does. Each was made for a speed, so the feet stay where they stand.
@@ -166,7 +166,7 @@ behaviour {{script}}(
             share = clamp((moved - 1.5) / 3.0, 0.0, 1.0);
             made_for = 1.5 + 3.0 * share;
         }
-        let animator = nodes.Mannequin.animator;
+        let animator = nodes.Figure.animator;
         if (clip != this.clip) {
             // From a walk to a run it goes on with the same foot.
             let in_step = made_for > 0.0 && (this.clip == "walk" || this.clip == "run");
