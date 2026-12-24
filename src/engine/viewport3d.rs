@@ -1210,14 +1210,6 @@ impl EngineWorkspaceView {
             hits.push(Region::new(rect, hit, hint));
             x += width + 4.0;
         }
-        if let Some(why) = &view.scene.unreadable {
-            paint_unreadable(ctx, area, &view.path, why, view.scene.is_empty());
-        } else if let [why, others @ ..] = &*view.scene.without {
-            let more = if others.is_empty() { String::new() } else { format!(" {} more can't be read either.", others.len()) };
-            // Low, so that the rest of the scene can be seen and worked in.
-            let first = "A prefab can't be read, so what uses it is missing here.";
-            paint_trouble(ctx, area, first, &format!("{why}.{more}"), area.bottom() - 90.0);
-        }
         if let Some((at, turn)) = view.carried.as_ref().and_then(|carried| carried.spot) {
             let eye = &view.eye;
             ctx.canvas.clipped(area, |canvas| gizmos3d::paint_spot(canvas, ctx.theme, eye, area, at, turn));
@@ -1262,6 +1254,15 @@ impl EngineWorkspaceView {
                 ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.floating());
                 label(ctx.canvas, ctx.font, &dragged.says, rect.x + 8.0, rect.y + 4.0, ctx.theme.text);
             }
+        }
+        // Over the handles, which stand where the picture is missing.
+        if let Some(why) = &view.scene.unreadable {
+            paint_unreadable(ctx, area, &view.path, why, view.scene.is_empty());
+        } else if let [why, others @ ..] = &*view.scene.without {
+            let more = if others.is_empty() { String::new() } else { format!(" {} more can't be read either.", others.len()) };
+            // Low, so that the rest of the scene can be seen and worked in.
+            let first = "A prefab can't be read, so what uses it is missing here.";
+            paint_trouble(ctx, area, first, &format!("{why}.{more}"), area.bottom() - 90.0);
         }
         let chosen = self.document.as_ref().zip(self.chosen_to_paint());
         let rows = chosen.map_or(vec![], |(document, index)| grass3d::rows(document, index, &view.scene));
