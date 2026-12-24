@@ -221,6 +221,8 @@ A click beside a line number sets a breakpoint. The game stops when it comes to 
 
 **Publish…** above the view makes a folder with the game. It has all it needs, so whoever gets it has to install nothing. Send the whole folder, not only the program in it.
 
+If a scene has light probes, Hex finishes their light first and puts it into the game, so that nobody who plays it sees dark rooms become light. That can take some minutes, and the log says how long it still takes. For a quick try you can switch it off with **Finish the light of the scenes first**.
+
 A fault in a script doesn't end a published game. The rest of it goes on, and the fault is written down once with its file and line. On Windows that is in `%LOCALAPPDATA%\Horizon\logs`, in a file with the game's name. The one of the start before is kept beside it. Ask for that file when somebody tells you that something doesn't work.
 
 ### In a browser

@@ -211,6 +211,8 @@ pub(crate) struct Options {
     pub player: Option<PathBuf>,
     /// An executable that answers `hidl check` and `hidl build` (the IDE itself).
     pub hidl: Option<PathBuf>,
+    /// Finishes the light of the scenes, so that no player waits for it.
+    pub light: bool,
     pub cancel: Option<Arc<AtomicBool>>,
 }
 
@@ -231,6 +233,7 @@ impl Options {
             scene: None,
             player: None,
             hidl: crate::modules::resolve_module_binary(crate::modules::ModuleId::Hidl, "hidl"),
+            light: true,
             cancel: None,
         }
     }
@@ -864,7 +867,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         let mut entries = baked.clone();
         let assets = inventory.files.iter().filter(|f| f.kind == Kind::Asset && plan.kept.contains(&f.path));
         let paths: Vec<&str> = assets.clone().map(|f| f.path.as_str()).collect();
-        let left = cook3d::cook(root, &mut entries, &paths, options.cancel.as_deref(), emit)?;
+        let left = cook3d::cook(root, &mut entries, &paths, options.light, options.cancel.as_deref(), emit)?;
         if options.target == Target::Web {
             // A page fetches of these what the picture needs, in parts.
             let all = std::mem::take(&mut entries);
@@ -1102,6 +1105,8 @@ mod tests {
     fn options(root: &Path, target: Target) -> Options {
         let mut options = Options::for_project(root);
         options.hidl = None;
+        // It needs a graphics card.
+        options.light = false;
         options.target = target;
         options.output = root.join("dist");
         options
@@ -1243,6 +1248,8 @@ mod tests {
         options.player = player;
         options.output = from("PUBLISH_TO");
         options.hidl = std::env::var_os("HIDL").map(PathBuf::from);
+        // `LIGHT=1` finishes the light of its scenes too.
+        options.light = std::env::var("LIGHT").is_ok_and(|on| on == "1");
         // Those of another program, since this one draws nothing.
         #[cfg(target_os = "windows")]
         if let Some(shaders) = std::env::var_os("SHADERS") {

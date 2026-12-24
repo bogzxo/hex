@@ -30,6 +30,7 @@ enum Hit {
     Close,
     Target(Target),
     Tier(Tier),
+    Light,
     Output,
     Reset,
     Refresh,
@@ -134,13 +135,14 @@ impl PublishDialog {
     /// Shows the dialog again for `root`; a run that is still going keeps its progress.
     pub(crate) fn reopen(&mut self, root: &Path, scene: Option<String>) {
         if self.worker.is_none() {
-            let (target, tier) = (self.options.target, self.options.tier);
+            let (target, tier, light) = (self.options.target, self.options.tier, self.options.light);
             if self.options.root != root {
                 self.options = Options::for_project(root);
                 self.output = self.options.output.display().to_string();
             }
             self.options.target = target;
             self.options.tier = tier;
+            self.options.light = light;
             self.options.scene = scene;
             self.stages = Default::default();
             self.log.clear();
@@ -646,6 +648,26 @@ impl PublishDialog {
         self.button(ctx, reset, "Reset", false, !running, Hit::Reset, &mut hits);
         y += 40.0;
 
+        // The light of 3D scenes, for a game that has light probes.
+        if let Preview::Ready(Manifest { lit: 1.., .. }) = &self.preview {
+            let on = self.options.light;
+            let square = Rect::new(x, y + 2.0, 16.0, 16.0);
+            ctx.canvas.rounded_rect(square, 4.0, if on { t.accent } else { t.field() });
+            if on {
+                self.icon(ctx, "check", Vec2::new(square.x + 2.5, square.y + 2.0), 11.0, t.on_accent);
+            } else {
+                let line = if self.hover == Some(Hit::Light) && !running { t.accent } else { t.hairline_strong() };
+                ctx.canvas.stroke_rect(square, 4.0, 1.0, line);
+            }
+            let label = "Finish the light of the scenes first. It can take minutes, and without it players see the light come";
+            let label = fit(&ui, label, PX, width - 24.0);
+            ctx.canvas.text(&ui, &label, Vec2::new(x + 24.0, y + 1.0), PX, t.text);
+            if !running {
+                hits.push((Rect::new(x, y - 3.0, 24.0 + ui.measure(&label, PX).x, 26.0), Hit::Light));
+            }
+            y += 32.0;
+        }
+
         // What goes along and what is slow, one panel with two tabs.
         let performance = match &self.readiness {
             Some(r) if r.performance > 0 => format!("Performance ({})", r.performance),
@@ -980,6 +1002,7 @@ impl Widget for PublishDialog {
                     Some(Hit::Close) => ctx.emit(Action::Custom(CLOSE.into())),
                     Some(Hit::Target(target)) if !self.running() => self.options.target = target,
                     Some(Hit::Tier(tier)) if !self.running() => self.options.tier = tier,
+                    Some(Hit::Light) if !self.running() => self.options.light = !self.options.light,
                     Some(Hit::Output) if !self.running() => self.editing = true,
                     Some(Hit::Reset) if !self.running() => {
                         self.output = self.options.root.join("dist").display().to_string();

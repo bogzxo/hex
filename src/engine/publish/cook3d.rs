@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use horizon::assets3d::CookService;
 use horizon::core::threading::WorkScheduler;
-use horizon::scene3d::cook_game;
+use horizon::scene3d::{cook_game, finish_light};
 
 use super::package::{Entries, is_3d_document};
 use super::{Event, MOST_BYTES, reach};
@@ -69,11 +69,13 @@ fn left_out(entries: &Entries, replaced: &BTreeSet<String>) -> BTreeSet<String> 
 
 /// Adds the cooked files to `entries`, which has the documents, and says which of the `assets` the pack doesn't need
 /// then. So these needn't be read, and a scene may have more of them than a pack can hold. Does nothing for a game
-/// without 3D scenes. What can't be cooked goes into the pack as it is.
+/// without 3D scenes. What can't be cooked goes into the pack as it is. With `light` the light of the scenes with light
+/// probes is finished first, which takes minutes for a large one that nobody has looked at for long.
 pub(super) fn cook(
     root: &Path,
     entries: &mut Entries,
     assets: &[&str],
+    light: bool,
     cancel: Option<&AtomicBool>,
     emit: &mut dyn FnMut(Event),
 ) -> Result<BTreeSet<String>, String> {
@@ -85,16 +87,34 @@ pub(super) fn cook(
     let workers = std::thread::available_parallelism().map_or(4, |count| (count.get() / 2).clamp(2, 6));
     let mut service = CookService::new(root, WorkScheduler::new(workers));
     let mut said = Instant::now();
+    let stopped = || cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed));
     let game = cook_game(&documents, &mut service, &mut |done, all| {
         if said.elapsed() > Duration::from_secs(2) {
             said = Instant::now();
             emit(Event::Log(format!("Cooking models and pictures: {done} of {all}")));
         }
-        !cancel.is_some_and(|cancel| cancel.load(Ordering::Relaxed))
+        !stopped()
     });
-    let game = game.ok_or("Cancelled")?;
+    let mut game = game.ok_or("Cancelled")?;
     for problem in game.problems.iter().take(20) {
         emit(Event::Log(format!("Not cooked, the game gets the file itself: {problem}")));
+    }
+    if light {
+        let mut said: Option<Instant> = None;
+        let found = finish_light(&documents, service, &mut |at| {
+            if said.is_none_or(|said| said.elapsed() > Duration::from_secs(5)) {
+                said = Some(Instant::now());
+                emit(Event::Log(format!("Light of {}, scene {} of {}: {}", at.scene, at.number + 1, at.scenes, how_far(at.share, at.left))));
+            }
+            !stopped()
+        });
+        if stopped() {
+            return Err("Cancelled".into());
+        }
+        for (scene, why) in &found.unlit {
+            emit(Event::Log(format!("The light of {scene} isn't finished, so its first players see it come: {why}")));
+        }
+        game.take_light(&found);
     }
     let size: u64 = game.files.values().filter_map(|file| std::fs::metadata(file).ok()).map(|file| file.len()).sum();
     if size > MOST_BYTES {
@@ -127,6 +147,18 @@ pub(super) fn cook(
     Ok(left)
 }
 
+/// `share` is 0 as long as the models of the scene load.
+fn how_far(share: f32, left: Option<Duration>) -> String {
+    let percent = format!("{:.0} %", (share * 100.0).floor());
+    match left.map(|left| left.as_secs()) {
+        _ if share <= 0.0 => "loading".into(),
+        None => percent,
+        Some(0..=59) => format!("{percent}, less than a minute left"),
+        Some(60..=119) => format!("{percent}, about a minute left"),
+        Some(seconds) => format!("{percent}, about {} minutes left", seconds / 60),
+    }
+}
+
 /// A browser can't cook, so a model that is still a file of its own has nobody who could show it. `left` stay at home.
 pub(super) fn can_run_in_a_browser(entries: &Entries, assets: &[&str], left: &BTreeSet<String>) -> Result<(), String> {
     if !entries.iter().any(|(path, bytes)| path.ends_with(".hor") && is_3d_document(bytes)) {
@@ -154,6 +186,15 @@ mod tests {
         assert!(named_otherwise("mesh.asset = \"models/room.gltf#Table\";", "models/room.gltf"));
         assert!(named_otherwise("Sprite2D s { my_asset: \"models/wood.png\" }", "models/wood.png"));
         assert!(named_otherwise("sprite { asset: models.wood.png }", "models/wood.png"));
+    }
+
+    #[test]
+    fn the_log_says_how_long_the_light_still_takes() {
+        assert_eq!(how_far(0.0, None), "loading");
+        assert_eq!(how_far(0.015, None), "1 %");
+        assert_eq!(how_far(0.4, Some(Duration::from_secs(20))), "40 %, less than a minute left");
+        assert_eq!(how_far(0.4, Some(Duration::from_secs(90))), "40 %, about a minute left");
+        assert_eq!(how_far(0.999, Some(Duration::from_secs(185))), "99 %, about 3 minutes left");
     }
 
     #[test]
