@@ -1979,6 +1979,11 @@ impl super::HexApp {
             let news = view.follow_folder();
             wrote |= news.redraw;
             (rewritten, renamed) = (news.scripts, news.moved);
+            if let Some(runtime) = self.engine_state.runtime.as_mut().filter(|runtime| runtime.connected()) {
+                for path in news.assets {
+                    runtime.send(&BridgeMessage::ReloadAsset { path, request_id: None });
+                }
+            }
             let refreshed = sample.as_ref().is_some_and(|sample| {
                 sample.rows.is_some()
                     || sample.metrics.is_some()

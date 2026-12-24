@@ -491,6 +491,8 @@ pub(crate) struct FolderNews {
     /// The scripts that were written.
     pub scripts: Vec<(PathBuf, String)>,
     pub moved: Vec<moved::Moved>,
+    /// Models, pictures, sounds, tile maps and prefabs that were written, came or went, as the game names them.
+    pub assets: Vec<String>,
 }
 
 pub(crate) struct EngineWorkspaceView {
@@ -751,7 +753,9 @@ impl EngineWorkspaceView {
                 Err(_) => {}
             }
         }
-        FolderNews { redraw: true, scripts, moved: changes.renamed }
+        let assets = of(&[Category::Models, Category::Sprites, Category::Audio, Category::Tilemaps, Category::Prefabs]);
+        let inside = |path: PathBuf| Some(path.strip_prefix(&root).ok()?.to_string_lossy().replace('\\', "/"));
+        FolderNews { redraw: true, scripts, assets: assets.into_iter().filter_map(inside).collect(), moved: changes.renamed }
     }
 
     /// Goes along with files that have another name now: the open documents among them, and those that name them and have
@@ -979,7 +983,8 @@ impl EngineWorkspaceView {
         {
             return Vec::new();
         }
-        let mut edits = pipeline::live_edits(live, doc);
+        let inspector = &self.inspector;
+        let mut edits = pipeline::live_edits(live, doc, &|script, field| inspector.script_default(script, field));
         live.clone_from(doc);
         for edit in &mut edits {
             // The game knows its files by their place in the project.
@@ -3955,8 +3960,9 @@ mod script_saved_tests {
         // Another program copies a model there and writes the script.
         write("models/chair.glb", "a model");
         write("scripts/Hop.hor", &hop(4500));
-        let FolderNews { redraw, scripts, .. } = look(&mut view);
+        let FolderNews { redraw, scripts, assets, .. } = look(&mut view);
         assert!(redraw);
+        assert_eq!(assets, ["models/chair.glb"], "a game that runs hears of the model");
         assert_eq!(scripts, [(root.join("scripts").join("Hop.hor"), hop(4500))]);
         assert_eq!(shown(&view), ["chair.glb", "project.hor", "Main.scene.hor", "Hop.hor"]);
         assert_eq!(view.dock.selected, Some(3), "the script is still the one that is chosen");
