@@ -591,6 +591,10 @@ pub struct DebugManager {
     game_missed: bool,
 }
 
+/// What to do instead of going back by a line where it isn't possible.
+const NOT_IN_A_GAME: &str = "A running game doesn't go back by lines. Go on with F5, pause it in Engine and press the comma key there: \
+                             that takes the whole game back by one tick.";
+
 /// After how long without an answer from the game Hex says that it waits.
 const GAME_ANSWERS: Duration = Duration::from_secs(5);
 
@@ -1570,9 +1574,11 @@ impl DebugManager {
             .is_some_and(|s| s.state() == DebugState::Stopped && s.can_step_back())
     }
 
-    /// Why going back is not possible now, when the adapter said.
+    /// Why going back is not possible now, when the adapter said or it is a running game.
     pub fn reverse_unavailable_reason(&self) -> Option<&str> {
-        if self.timeline_view.reverse_available {
+        if self.is_game() {
+            Some(NOT_IN_A_GAME)
+        } else if self.timeline_view.reverse_available {
             None
         } else {
             self.timeline_view.reverse_reason.as_deref()
@@ -2210,6 +2216,8 @@ impl DebugManager {
     fn say_cannot_go_back(&mut self) {
         let why = if !self.is_stopped() {
             "The program is not stopped.".to_owned()
+        } else if self.is_game() {
+            NOT_IN_A_GAME.to_owned()
         } else if self.session.as_ref().is_some_and(|s| !s.can_step_back()) {
             "This debugger cannot step backwards.".to_owned()
         } else {
@@ -2760,6 +2768,14 @@ pub use horizon_tooling::{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_game_says_how_it_goes_back_instead() {
+        let mut debug = DebugManager::new();
+        debug.attach_game(std::io::empty(), std::io::sink());
+        assert!(!debug.step_back());
+        assert!(debug.reverse_unavailable_reason().is_some_and(|why| why.contains("comma key")));
+    }
 
     #[cfg(unix)]
     #[test]

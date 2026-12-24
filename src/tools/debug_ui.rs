@@ -325,13 +325,21 @@ impl DebugToolbar {
         out.push(ToolbarButton {
             tool: Tool::Back,
             label: "Back",
-            tip: "Step Back (Alt+F10)",
+            tip: if stopped && !self.can_step_back {
+                "Step Back (Alt+F10): not in this session"
+            } else {
+                "Step Back (Alt+F10)"
+            },
             enabled: stopped && self.can_step_back,
         });
         out.push(ToolbarButton {
             tool: Tool::Reverse,
             label: "Rewind",
-            tip: "Reverse Continue (Alt+F5)",
+            tip: if stopped && !self.can_step_back {
+                "Reverse Continue (Alt+F5): not in this session"
+            } else {
+                "Reverse Continue (Alt+F5)"
+            },
             enabled: stopped && self.can_step_back,
         });
         out.push(ToolbarButton {
