@@ -2803,6 +2803,8 @@ mod tests {
         std::fs::write(&path, block).unwrap();
         let open = || {
             let mut view = view();
+            // That of another folder would put the paint there.
+            *view.view3d.get_mut() = None;
             view.set_workspace_data(Some(root.clone()), None);
             view.load(path.clone());
             view.viewport.tool = Tool::Rect;
