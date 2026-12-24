@@ -952,6 +952,11 @@ impl super::HexApp {
             "engine.run" if self.tools.debug.is_game() && self.tools.debug.is_stopped() => {
                 self.tools.debug.continue_execution();
             }
+            // Who plays again has no use for the last words of the game before.
+            "engine.run" if self.engine_is_ending() => {
+                self.tools_stop_debugging();
+                self.engine_run();
+            }
             "engine.run" if self.engine_state.active && self.engine_state.child.is_some() => {
                 self.engine_stop_or_let_end()
             }
