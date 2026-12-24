@@ -126,6 +126,23 @@ fn the_last_coin_opens_the_gate_of_the_3d_game() {
     assert!(said(&game).contains("it opens"), "{}", said(&game));
 }
 
+/// The hero begins beside the first coin.
+#[test]
+fn the_hero_of_the_2d_template_takes_coins() {
+    let made = Made::new("coins");
+    let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Gradual);
+    let change = |file: &str, old: &str, new: &str| {
+        let text = fs::read_to_string(root.join(file)).expect(file);
+        assert_eq!(text.matches(old).count(), 1, "{old}");
+        put(&root, file, &text.replace(old, new));
+    };
+    change("scenes/Main.scene.hor", "at: (-16, -60)", "at: (-90, -60)");
+    change("scripts/Coin.hor", ") destroy(me);", ") { print(\"one is taken\"); destroy(me); }");
+    let folder = root.display().to_string();
+    let said = said(&run("horizon-player", &["--project", &folder, "--headless-ticks", "60"]));
+    assert_eq!(said.matches("one is taken").count(), 1, "{said}");
+}
+
 /// The body goes with what the player does: somebody holds the key to go on, and the one to run.
 #[test]
 fn the_player_of_the_3d_game_walks_with_its_legs() {

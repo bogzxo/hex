@@ -24,6 +24,7 @@ pub(super) const KEPT_KEYS: [&str; 10] = [
 
 pub(super) const ENTRY_SCENE: &str = "scenes/Main.scene.hor";
 pub(super) const ENTRY_SCRIPT: &str = "scripts/PlayerController.hor";
+const COIN_FILE: &str = "scripts/Coin.hor";
 pub(super) const WORLD_GEN_SCRIPT: &str = "scripts/WorldGen.hor";
 
 /// The game keys written into `project.hor`.
@@ -70,9 +71,7 @@ entity Coin {
     Sprite2D sprite {
         asset: \"assets/sprites/coin.png\",
     },
-    Collider2D pickup {
-        size: (12, 12),
-    },
+    Coin coin {},
 }
 ";
 
@@ -89,9 +88,11 @@ entity Camera {
 }
 entity Ground {
     at: (0, -96),
+    size: (512, 32),
     layer: ground,
     Sprite2D sprite {
         asset: \"assets/sprites/tiles.png\",
+        tiled: true,
     },
     Collider2D body {
         size: (512, 32),
@@ -101,7 +102,7 @@ entity Hero: prefabs.player {
     at: (-96, -48),
 }
 entity CoinNear: prefabs.coin {
-    at: (-16, -40),
+    at: (-16, -60),
 }
 entity CoinMid: prefabs.coin {
     at: (48, -8),
@@ -157,7 +158,8 @@ component Health {{
     current: int = 3,
 }}
 
-// The hero walks with A and D or the arrows and jumps with Space. The scene can give every hero its own numbers.
+// The hero walks with A and D or the arrows and jumps with Space. Escape ends the game. The scene can give every hero
+// its own numbers.
 behaviour PlayerController(
     @range(10, 600) speed: f32 = 180, // in pixels a second
     @range(10, 900) jump: f32 = 420, // how fast it leaves the ground
@@ -169,6 +171,26 @@ behaviour PlayerController(
         let jumps = me.body.on_floor() && input.pressed(actions.jump);
         me.body.velocity = (walk, jumps ? this.jump : me.body.velocity.y);
         if (walk != 0) me.sprite.flip_x = walk < 0;
+        if (input.pressed(actions.quit)) quit();
+    }}
+}}
+"
+    )
+}
+
+fn coin_script(ns: &str) -> String {
+    format!(
+        "\
+namespace {ns};
+
+// Turns around, and is gone as soon as the hero is there.
+behaviour Coin(@range(8, 64) reach: f32 = 22) for prefabs.coin {{
+    var time: f32 = 0;
+
+    on fixed_tick(dt) {{
+        this.time += dt;
+        me.scale = vec2(cos(this.time * 4), 1);
+        if (length(scene.Hero.world_position - me.world_position) < this.reach) destroy(me);
     }}
 }}
 "
@@ -267,6 +289,7 @@ pub(super) fn scaffold(
     put(root, "prefabs/coin.prefab.hor", COIN_PREFAB)?;
     put(root, ENTRY_SCENE, MAIN_SCENE)?;
     put(root, ENTRY_SCRIPT, player_script(namespace))?;
+    put(root, COIN_FILE, coin_script(namespace))?;
     put(root, WORLD_GEN_SCRIPT, world_gen_script(namespace))?;
     put(root, "assets/sprites/player_idle.png", player_pixels())?;
     put(root, "assets/sprites/coin.png", coin_pixels())?;
@@ -305,6 +328,7 @@ mod tests {
             "prefabs/coin.prefab.hor",
             "scenes/Main.scene.hor",
             "scripts/PlayerController.hor",
+            "scripts/Coin.hor",
             "scripts/WorldGen.hor",
             "assets/sprites/player_idle.png",
             "assets/sprites/coin.png",
