@@ -38,11 +38,12 @@ use horizon::ui::{FloatingWindow, WidgetId, WindowSize};
 use horizon_ui::editor::AgentHint;
 
 use super::windows::{Mounted, mount_window};
+use crate::settings::shared::{Entries, merged};
 use crate::agentic::driver::{self, DriverEvent, Turn, TurnRequest};
 use crate::agentic::local_ai_window::{LocalAiEvent, LocalAiSnapshot, LocalAiWindow};
 use crate::agentic::mcp::{self, HttpServer, McpServer};
 use crate::agentic::model::{
-    ChatState, FileChange, Fleet, Message, PermissionMode, ProviderInfo, ProviderKind,
+    Chat, ChatState, FileChange, Fleet, Message, PermissionMode, ProviderInfo, ProviderKind,
     ProviderStatus, Role, Stage, title_from,
 };
 use crate::agentic::providers::{self, LocalCheck, LocalSetup};
@@ -130,6 +131,8 @@ pub(super) struct AgenticState {
     harness_calls: usize,
     harness_saved_tokens: u64,
     limits_loaded: bool,
+    /// The chats as this Hex last read or wrote them.
+    chats_synced: ChatEntries,
     provider_limits: HashMap<ProviderKind, (Option<u8>, Option<u8>, u64)>,
     local_ai: Option<Mounted>,
     local_ai_dirty: bool,
@@ -1999,6 +2002,27 @@ impl super::HexApp {
     }
 }
 
+type ChatEntries = Entries<serde_json::Value>;
+
+fn chat_entries(chats: &[Chat]) -> ChatEntries {
+    chats.iter().filter_map(|chat| Some((chat.id.to_string(), serde_json::to_value(chat).ok()?))).collect()
+}
+
+/// The chats in the file by their number, and the selected one. `None` without a file, an error when it is none of chats.
+fn read_chats(path: &std::path::Path) -> Result<Option<(ChatEntries, Option<u64>)>, ()> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    let mut file: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    let selected = file["selected"].as_u64();
+    let Some(serde_json::Value::Array(chats)) = file.get_mut("chats").map(serde_json::Value::take) else {
+        return Err(());
+    };
+    Ok(Some((chats.into_iter().map(|chat| (chat["id"].to_string(), chat)).collect(), selected)))
+}
+
 /// Opens a folder in the system's file manager.
 fn open_in_shell(path: &std::path::Path) -> std::io::Result<()> {
     let program = if cfg!(windows) {
@@ -2024,43 +2048,52 @@ impl super::HexApp {
         Self::agentic_data_chats_dir().map(|d| d.join("chats.json"))
     }
 
-    fn agentic_save_chats(&self) {
-        let Some(path) = Self::agentic_chats_file() else {
-            return;
-        };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let payload = serde_json::json!({
-            "selected": self.agentic_state.fleet.selected,
-            "chats": self.agentic_state.fleet.chats,
-        });
-        let Ok(bytes) = serde_json::to_vec(&payload) else {
-            return;
-        };
-        let tmp = path.with_extension("json.tmp");
-        if std::fs::write(&tmp, bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, &path);
+    /// Writes the chats that changed here. Those of another Hex in the same file stay.
+    fn agentic_save_chats(&mut self) {
+        if let Some(path) = Self::agentic_chats_file() {
+            self.agentic_save_chats_in(&path);
         }
     }
 
-    fn agentic_load_chats(&mut self) {
-        let Some(path) = Self::agentic_chats_file() else {
+    fn agentic_save_chats_in(&mut self, path: &std::path::Path) {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        // Two that save at once go one after the other. Without the lock it is still saved.
+        let lock = std::fs::File::create(path.with_extension("lock")).ok();
+        let _held = lock.as_ref().map(std::fs::File::lock);
+        let ours = chat_entries(&self.agentic_state.fleet.chats);
+        let now = match read_chats(path) {
+            Ok(now) => now.map(|(chats, _)| chats),
+            Err(()) => {
+                // Not ours to throw away.
+                let now = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_nanos());
+                let _ = std::fs::rename(path, path.with_extension(format!("broken-{now}.json")));
+                None
+            }
+        };
+        // Without a file nobody else has deleted anything.
+        let chats = now.map_or_else(|| ours.clone(), |now| merged(&ours, &self.agentic_state.chats_synced, &now));
+        let chats: Vec<_> = chats.into_iter().map(|(_, chat)| chat).collect();
+        let payload = serde_json::json!({ "selected": self.agentic_state.fleet.selected, "chats": chats });
+        let Ok(bytes) = serde_json::to_vec(&payload) else {
             return;
         };
-        let Ok(bytes) = std::fs::read(path) else {
+        match write_atomic(path, &bytes) {
+            Ok(()) => self.agentic_state.chats_synced = ours,
+            Err(error) => self.log_output(format!("[agentic] the chats are not saved: {error}")),
+        }
+    }
+
+    fn agentic_load_chats(&mut self, path: &std::path::Path) {
+        let Ok(Some((entries, selected))) = read_chats(path) else {
             return;
         };
-        let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-            return;
-        };
-        let selected = val.get("selected").and_then(serde_json::Value::as_u64);
-        if let Some(chats_val) = val.get("chats")
-            && let Ok(chats) =
-                serde_json::from_value::<Vec<crate::agentic::model::Chat>>(chats_val.clone())
-            && !chats.is_empty()
-        {
+        // One that this Hex can't read stays in the file.
+        let chats: Vec<Chat> = entries.into_iter().filter_map(|(_, chat)| serde_json::from_value(chat).ok()).collect();
+        if !chats.is_empty() {
             self.agentic_state.fleet.restore(chats, selected);
+            self.agentic_state.chats_synced = chat_entries(&self.agentic_state.fleet.chats);
             self.agentic_state.dirty = true;
         }
     }
@@ -2074,7 +2107,9 @@ impl super::HexApp {
             return;
         }
         self.agentic_state.limits_loaded = true;
-        self.agentic_load_chats();
+        if let Some(path) = Self::agentic_chats_file() {
+            self.agentic_load_chats(&path);
+        }
         let Some(path) = Self::agentic_limits_path() else {
             return;
         };
@@ -2376,6 +2411,82 @@ mod tests {
         assert_eq!(revert_edits("two two", &[edit("one", "two")]), None);
         assert_eq!(revert_edits("a\nb", &[edit("a\nb", "a")]), None);
         assert_eq!(revert_edits("whole file", &[edit("", "whole file")]), None);
+    }
+
+    /// A folder of its own for a file of chats.
+    fn chats_file(name: &str) -> (PathBuf, PathBuf) {
+        let folder = std::env::temp_dir().join(format!("hex-chats-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("chats.json");
+        (folder, file)
+    }
+
+    fn hex_with_chats(file: &std::path::Path) -> HexApp {
+        let mut app = HexApp::new(LaunchOptions::default());
+        app.agentic_load_chats(file);
+        app
+    }
+
+    fn say(app: &mut HexApp, chat: u64, text: &str) {
+        let chat = app.agentic_state.fleet.chat_mut(chat).expect("the chat");
+        chat.messages.push(Message::new(Role::User, text, 1));
+    }
+
+    fn said(app: &HexApp) -> Vec<(u64, Vec<&str>)> {
+        let mut chats: Vec<_> =
+            app.agentic_state.fleet.chats.iter().map(|chat| (chat.id, chat.messages.iter().map(|m| m.text.as_str()).collect())).collect();
+        chats.sort();
+        chats
+    }
+
+    #[test]
+    fn two_hex_keep_the_chats_of_each_other() {
+        let (folder, file) = chats_file("two");
+        let new = |app: &mut HexApp| app.agentic_state.fleet.new_chat(ProviderKind::ClaudeCode, 1);
+        let mut first = hex_with_chats(&file);
+        let (common, gone) = (new(&mut first), new(&mut first));
+        first.agentic_save_chats_in(&file);
+        let mut second = hex_with_chats(&file);
+        assert_eq!(second.agentic_state.fleet.chats.len(), 2);
+
+        say(&mut first, common, "from the first");
+        let of_first = new(&mut first);
+        say(&mut first, of_first, "one");
+        first.agentic_save_chats_in(&file);
+        second.agentic_state.fleet.chats.retain(|chat| chat.id != gone);
+        // Of another process it has another number anyway.
+        let of_second = new(&mut second).max(of_first + 1);
+        second.agentic_state.fleet.chats.last_mut().expect("the new one").id = of_second;
+        say(&mut second, of_second, "two");
+        second.agentic_save_chats_in(&file);
+        first.agentic_save_chats_in(&file);
+
+        let third = hex_with_chats(&file);
+        assert_eq!(said(&third), [(common, vec!["from the first"]), (of_first, vec!["one"]), (of_second, vec!["two"])]);
+        std::fs::remove_dir_all(folder).expect("removed");
+    }
+
+    #[test]
+    fn a_file_of_chats_that_cannot_be_read_is_put_aside() {
+        let (folder, file) = chats_file("broken");
+        let mut app = hex_with_chats(&file);
+        app.agentic_state.fleet.new_chat(ProviderKind::ClaudeCode, 1);
+        app.agentic_save_chats_in(&file);
+        for broken in ["{\"chats\": [{\"id\": 1, ", "[]"] {
+            std::fs::write(&file, broken).expect("written");
+            assert!(hex_with_chats(&file).agentic_state.fleet.chats.is_empty());
+            // What didn't change since the last save is written again too.
+            app.agentic_state.fleet.new_chat(ProviderKind::ClaudeCode, 1);
+            app.agentic_save_chats_in(&file);
+            assert_eq!(said(&hex_with_chats(&file)), said(&app));
+            let files = std::fs::read_dir(&folder).expect("the folder").filter_map(|entry| std::fs::read_to_string(entry.ok()?.path()).ok());
+            assert_eq!(files.filter(|text| text == broken).count(), 1);
+        }
+        std::fs::remove_file(&file).expect("removed");
+        app.agentic_save_chats_in(&file);
+        assert_eq!(said(&hex_with_chats(&file)), said(&app));
+        std::fs::remove_dir_all(folder).expect("removed");
     }
 
     #[test]
