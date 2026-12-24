@@ -354,6 +354,14 @@ mod tests {
             for _ in 0..40 {
                 window.frame();
             }
+            if turn == 0 {
+                // A folder that is counted from another one could be anywhere.
+                wizard(&mut window).set_parent_dir("games/new");
+                press(&mut window, Key::Enter, false);
+                let error = wizard(&mut window).error.clone().expect("it says no");
+                assert!(error.contains("from the beginning"), "{error}");
+                assert!(!Path::new("games").exists());
+            }
             wizard(&mut window).set_parent_dir(folder.to_string_lossy());
             if turn == 0 {
                 // The suggested name is selected, so it goes with the first letter.

@@ -3,7 +3,7 @@
 //! Theme picker, and `Create & Open Project` action.
 
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use glam::Vec2;
 use horizon_core::Rect;
@@ -255,6 +255,10 @@ impl NewHidlProjectWindow {
             self.error = Some("Enter a project name.".to_owned());
         } else if self.parent_dir.text().trim().is_empty() {
             self.error = Some("Choose a parent folder.".to_owned());
+        } else if !Path::new(self.parent_dir.text().trim()).is_absolute() {
+            // It would be counted from wherever Hex was started, and the language server wouldn't find the project.
+            let like = if cfg!(windows) { "D:\\Games" } else { "/home/me/games" };
+            self.error = Some(format!("Write the parent folder from the beginning, such as {like}."));
         } else {
             self.error = None;
             self.events.push(WizardEvent::Create {
