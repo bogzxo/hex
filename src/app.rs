@@ -111,6 +111,7 @@ use crate::vcs::{SourceControl, SourceControlView};
 use crate::workspace::{ExplorerPanel, Workspace};
 
 pub use args::LaunchOptions;
+pub(crate) use session::data_root_dir;
 pub(crate) use previews::open_external_url;
 
 /// As tall as the system's own bar on macOS, whose three buttons stand in its middle.

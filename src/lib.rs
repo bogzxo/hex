@@ -11,6 +11,7 @@ pub mod dusk_mode;
 pub mod editor;
 pub mod engine;
 pub mod extensions;
+pub mod finder_start;
 pub mod hex_link;
 pub mod hidl_build;
 pub mod hidl_project;

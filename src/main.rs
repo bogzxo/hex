@@ -29,6 +29,7 @@ fn run_external_hidl(args: impl IntoIterator<Item = std::ffi::OsString>) -> i32 
 }
 
 fn main() -> Result<(), horizon::RunError> {
+    hex_ide::finder_start::put_right();
     StartupTrace::begin();
     // External HIDL toolchain dispatch (decoupled from hex-ide.exe so Cranelift/Salsa stay out).
     if std::env::args_os()
