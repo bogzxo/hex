@@ -1682,6 +1682,18 @@ impl HexApp {
             }
             Ok(OpenOutcome::BinaryPrompt { path, .. }) => {
                 let req = ConfirmAlertRequest::new(
+        // Nothing of it could be read as text, so there is nothing to ask.
+        let kind = path.extension().and_then(|kind| kind.to_str()).map(str::to_ascii_lowercase);
+        let what = match kind.as_deref() {
+            Some("glb") => Some("a model. Drag it from the assets of Engine into a 3D scene to see it."),
+            Some("ogg" | "wav" | "mp3" | "flac") => Some("a sound. A scene plays it with an audio component."),
+            _ => None,
+        };
+        if let Some(what) = what {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            self.set_status(format!("{name} is {what}"), false);
+            return;
+        }
                     "Binary File",
                     format!(
                         "{} contains NUL bytes. Open as text anyway?",
