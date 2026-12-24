@@ -1806,7 +1806,7 @@ impl HexApp {
         let choice = match PlatformDialogs::ask_save_changes(title, &question) {
             // The texts of a notebook and of excerpts aren't their files, so their tabs can't save themselves.
             SaveChoice::Save
-                if !self.notebooks_save_to_close(&prompt.tab_ids) =>
+                if !(self.notebooks_save_to_close(&prompt.tab_ids) && self.multibuffer_save_to_close(&prompt.tab_ids)) =>
             {
                 ClosePromptChoice::Cancel
             }

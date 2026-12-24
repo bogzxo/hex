@@ -289,3 +289,42 @@ fn the_project_window_changes_only_its_own_fields() {
     app(&mut open.window).hidl_project_save_config();
     assert_eq!(fs::read_to_string(&file).expect("the project"), "project {");
 }
+
+#[test]
+fn excerpts_are_asked_about_and_never_put_over_newer_text() {
+    let dialogs = Arc::new(InjectableDialogs::default());
+    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
+    let mut open = Open::new("lost-excerpts");
+    let (shut, shown) = (open.write("shut.txt", "alpha\r\nbeta\ngamma\r\n"), open.write("shown.txt", "alpha\nbeta\n"));
+    open.do_it(AppAction::OpenFile(shown.clone()));
+    let matches = [(shut.clone(), 0), (shown.clone(), 0)];
+    app(&mut open.window).multibuffer_open_search("alpha", &matches);
+    open.text(Some(("alpha", "omega")));
+
+    // Another search asks first.
+    dialogs.push_save_choice(SaveChoice::Cancel);
+    app(&mut open.window).multibuffer_open_search("beta", &matches);
+    assert!(open.text(None).contains("omega"));
+
+    // Something is typed into the file itself since.
+    app(&mut open.window).with_editor(|editor| {
+        let index = editor.index_of_path(&shown).expect("its tab");
+        editor.tab_mut(index).expect("its tab").document_mut().replace("alpha\nbeta\nand more\n");
+    });
+    assert!(app(&mut open.window).multibuffer_save_all().is_none());
+    let text = |open: &mut Open| {
+        app(&mut open.window).with_editor(|editor| editor.tab(editor.index_of_path(&shown).expect("its tab")).expect("its tab").document().text())
+    };
+    assert_eq!(text(&mut open), "alpha\nbeta\nand more\n");
+    assert_eq!(fs::read_to_string(&shut).expect("the file"), "omega\r\nbeta\ngamma\r\n", "each line keeps its end");
+
+    // With the old text back it can be saved, and closing saves the file behind the tab as well.
+    app(&mut open.window).with_editor(|editor| {
+        let index = editor.index_of_path(&shown).expect("its tab");
+        editor.tab_mut(index).expect("its tab").document_mut().replace("alpha\nbeta\n");
+    });
+    dialogs.push_save_choice(SaveChoice::Save);
+    open.do_it(AppAction::CloseActiveTab);
+    assert_eq!(fs::read_to_string(&shown).expect("the file"), "omega\nbeta\n");
+    assert!(open.tabs().iter().all(|tab| !tab.1 && !tab.0.starts_with("Multibuffer")), "{:?}", open.tabs());
+}
