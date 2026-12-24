@@ -969,18 +969,9 @@ impl super::HexApp {
                                     self.engine_has_written(&path, &tab.document().text().to_string())
                                 });
                                 let now = self.now_ms();
-                                let lines = self
-                                    .editor
-                                    .tab(index)
-                                    .map(|t| {
-                                        t.document()
-                                            .text()
-                                            .lines()
-                                            .map(ToOwned::to_owned)
-                                            .collect::<Vec<String>>()
-                                    })
-                                    .unwrap_or_default();
-                                self.tools.on_document_edited(&path, lines, now);
+                                let text = self.editor.tab(index).map(|tab| tab.document().text()).unwrap_or_default();
+                                self.tools.on_document_edited(&path, text.lines().map(ToOwned::to_owned).collect(), now);
+                                self.engine_follow_script(&path, &text);
                             }
                             if !own {
                                 self.set_status(format!("Reloaded {name} (changed on disk)"), false);
@@ -1774,9 +1765,10 @@ impl super::HexApp {
                 Ok(()) => {
                     let tab = self.editor.tab(index);
                     if let Some(path) = tab.and_then(|tab| tab.path().map(std::path::Path::to_path_buf)) {
-                        let lines = tab.map(|tab| tab.document().text().lines().map(ToOwned::to_owned).collect());
+                        let text = tab.map(|tab| tab.document().text()).unwrap_or_default();
                         let now = self.now_ms();
-                        self.tools.on_document_edited(&path, lines.unwrap_or_default(), now);
+                        self.tools.on_document_edited(&path, text.lines().map(ToOwned::to_owned).collect(), now);
+                        self.engine_follow_script(&path, &text);
                     }
                     self.set_status(format!("Reloaded {name}. Ctrl+Z brings your changes back."), false);
                 }
