@@ -91,7 +91,14 @@ A scene without a light is black in the game. The button **Scene light** above t
 
 There is one sun and one environment for a scene, and as many lamps as you like.
 
-How much of the graphics card the picture may use is the **quality** of the `WorldEnvironment3D`. With `auto` the game takes what suits the card it runs on. Shadows, textures, grass, light probes and reflections have a field each for the case that one of them should be better or cheaper than the rest.
+How much of the graphics card the picture may use is the **quality** of the `WorldEnvironment3D`. With `auto` the game takes what suits the card it runs on, and that is the right choice for nearly every game. Otherwise there are four values:
+
+- `performance` is for small cards and graphics inside a processor. The picture is drawn at two thirds of its size and made larger, grass is thinner, light probes and mirrored things on the screen are off.
+- `balanced` is what most cards begin with.
+- `quality` has finer meshes from far away, sharper shadows and textures, and takes up to twice the memory for them. `auto` takes it for cards with 16 GB or more.
+- `cinematic` is for pictures and films that may take their time. `auto` never takes it.
+
+Shadows, textures, grass, light probes and reflections have a field each for the case that one of them should be better or cheaper than the rest.
 
 ## Fire, smoke and rain
 
