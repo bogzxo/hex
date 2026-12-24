@@ -2174,7 +2174,8 @@ impl DesignerView {
         let next = (zoom * factor).clamp(0.05, 16.0);
         let keep = point - (point - origin) * (next / zoom);
         self.zoom = next;
-        self.pan = keep - (surface.center() - Vec2::new(design.0, design.1) * next * 0.5);
+        let (moved, _) = self.transform(surface, design);
+        self.pan += keep - moved;
     }
 
     fn on_text_key(&mut self, key: Key, event: &Event) -> bool {
