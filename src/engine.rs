@@ -209,7 +209,8 @@ fn write_transform(
     }
     let mut transform = doc.entities[id].transform(&doc.source);
     if key == "rotation" {
-        transform.rotation = document::number(input).ok_or("Enter a rotation in degrees")?;
+        let degrees = document::measure(input).filter(|(_, unit)| matches!(*unit, "" | "deg"));
+        transform.rotation = degrees.ok_or("Enter an angle such as 90deg")?.0;
     } else if key == "origin" {
         transform.pivot = document::pivot_of(input).ok_or("There is no such origin")?;
     } else {
@@ -1944,7 +1945,7 @@ impl EngineWorkspaceView {
                     Edit::Field(id, ref property) => {
                         let value = editor.value(property.kind.axes().unwrap_or(1));
                         let numbers = editor.axis.is_some() || matches!(property.kind, Kind::Number | Kind::Bounded);
-                        let wrong = numbers && inspector::parts(&value).any(|part| document::number(part).is_none());
+                        let wrong = numbers && inspector::parts(&value).any(|part| document::measure(part).is_none());
                         editor.fault = if wrong {
                             Some(format!("{} is no number", editor.text.trim()))
                         } else {
@@ -2032,6 +2033,11 @@ impl EngineWorkspaceView {
                         name => name.to_owned(),
                     },
                     Kind::Text | Kind::Reference => quoted(&unquote(raw)),
+                    // Who types `60` for `90deg` means degrees.
+                    Kind::Number | Kind::Bounded => match (document::measure(raw), document::measure(&now)) {
+                        (Some((_, "")), Some((_, unit))) => format!("{}{unit}", raw.trim()),
+                        _ => raw.to_owned(),
+                    },
                     _ => raw.to_owned(),
                 };
                 doc.write_field(id, property.component, &property.key, raw)
@@ -2923,7 +2929,7 @@ impl EngineWorkspaceView {
                     } else {
                         let _ = doc.preview_field(*id, property.component, &property.key, value);
                     }
-                } else if let Some(value) = document::number(raw) {
+                } else if let Some((value, unit)) = document::measure(raw) {
                     let next = if let Some((minimum, maximum)) = property.range {
                         let next = value + delta * (maximum - minimum) * 0.01;
                         let steps = if inspector::whole(&property.key) {
@@ -2947,7 +2953,7 @@ impl EngineWorkspaceView {
                             *id,
                             property.component,
                             &property.key,
-                            next.to_string(),
+                            format!("{next}{unit}"),
                         );
                     }
                 }

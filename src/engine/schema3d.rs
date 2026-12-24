@@ -99,7 +99,7 @@ pub(super) fn note(component: &str) -> Option<(&'static str, &'static str)> {
 /// How the inspector edits a field.
 pub(super) fn editor(kind: PropertyKind) -> Kind {
     match kind {
-        PropertyKind::Float | PropertyKind::Int => Kind::Number,
+        PropertyKind::Float | PropertyKind::Angle | PropertyKind::Int => Kind::Number,
         PropertyKind::Bool => Kind::Toggle,
         PropertyKind::Text | PropertyKind::Array => Kind::Text,
         PropertyKind::Vec2 => Kind::Pair,
@@ -123,6 +123,7 @@ fn written(value: &Value, kind: PropertyKind) -> String {
     match value {
         Value::Bool(on) => on.to_string(),
         Value::Number(number) => number.to_string(),
+        Value::Measure(number, unit) => format!("{number}{}", unit.ending()),
         Value::String(word) if matches!(kind, PropertyKind::Choice(_)) => word.to_string(),
         Value::String(text) => quoted(text),
         Value::Vector(v) => match (kind, &v[..]) {

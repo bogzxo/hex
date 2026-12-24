@@ -35,7 +35,7 @@ entity Sun {
     at: (0, 0),
     Light2D light {
         type: directional,
-        direction: -63,
+        direction: -63deg,
         intensity: 0.9,
         height: 70,
         softness: 6,

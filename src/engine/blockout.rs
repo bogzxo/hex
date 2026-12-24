@@ -73,7 +73,7 @@ pub(super) const SHAPES: &[(&str, &str, [f32; 3], &str, f32)] = &[
     ("Capsule", "capsule", [1.0, 2.0, 1.0], "", 0.0),
     ("Sphere", "sphere", [1.0, 1.0, 1.0], "", 0.0),
     ("Stairs", "linear_stairs", [2.0, 2.0, 3.0], "steps: 12", 0.0),
-    ("Curved stairs", "curved_stairs", [1.5, 3.0, 1.5], "steps: 16\nangle: 180\nradius: 0.6", 0.0),
+    ("Curved stairs", "curved_stairs", [1.5, 3.0, 1.5], "steps: 16\nangle: 180deg\nradius: 0.6", 0.0),
     ("Doorway", "doorway_wall", [4.0, 3.0, 0.2], "", 0.0),
     ("Window", "window_wall", [4.0, 3.0, 0.2], "opening: (0, 1, 1.6, 1.2)", 0.0),
     // A wall that lies on its back.

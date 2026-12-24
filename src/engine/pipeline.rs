@@ -211,7 +211,7 @@ fn pose(doc: &Document, id: usize) -> (&'static str, Vec<(&'static str, String)>
     let t = doc.entities[id].transform(&doc.source);
     let fields = vec![
         ("at", tuple(t.position)),
-        ("rotation", t.rotation.to_string()),
+        ("rotation", format!("{}deg", t.rotation)),
         ("scale", tuple(t.scale)),
         ("size", tuple(t.size)),
         ("origin", origin_near(t.pivot).0.to_owned()),

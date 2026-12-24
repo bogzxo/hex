@@ -83,7 +83,7 @@ impl Entity {
         let value = |key: &str| field_value(&self.fields, source, &[key]);
         Transform {
             position: value("at").and_then(vector).unwrap_or(Vec2::ZERO),
-            rotation: value("rotation").and_then(number).unwrap_or(0.0),
+            rotation: value("rotation").and_then(angle).unwrap_or(0.0),
             scale: value("scale").and_then(vector).unwrap_or(Vec2::ONE),
             size: value("size")
                 .and_then(vector)
@@ -210,6 +210,20 @@ pub(super) fn field_value<'a>(fields: &[Field], source: &'a str, keys: &[&str]) 
 pub(super) fn number(value: &str) -> Option<f32> {
     let number = value.trim().parse::<f32>().ok()?;
     number.is_finite().then_some(number)
+}
+
+/// A number and the unit behind it, as in `90deg`. The unit of a plain one is empty.
+pub(super) fn measure(value: &str) -> Option<(f32, &str)> {
+    let value = value.trim();
+    let end = value.rfind(|c: char| c.is_ascii_digit() || c == '.').map_or(0, |at| at + 1);
+    let (digits, unit) = value.split_at(end);
+    let known = unit.is_empty() || horizon::hidl::Unit::of(unit).is_some();
+    number(digits).filter(|_| known).map(|number| (number, unit))
+}
+
+/// The degrees of an angle, which a document has as `90deg`.
+fn angle(value: &str) -> Option<f32> {
+    measure(value).filter(|(_, unit)| *unit == "deg").map(|(degrees, _)| degrees)
 }
 
 pub(super) fn vector(value: &str) -> Option<Vec2> {
@@ -1210,7 +1224,7 @@ impl Document {
         let origin = |pivot| origin_near(pivot).0.to_owned();
         let values = [
             ("at", tuple(old.position), tuple(value.position)),
-            ("rotation", tidy(old.rotation).to_string(), tidy(value.rotation).to_string()),
+            ("rotation", format!("{}deg", tidy(old.rotation)), format!("{}deg", tidy(value.rotation))),
             ("scale", tuple(old.scale), tuple(value.scale)),
             ("size", tuple(old.size), tuple(value.size)),
             ("origin", origin(old.pivot), origin(value.pivot)),
@@ -1927,8 +1941,17 @@ mod tests {
     }
 
     #[test]
+    fn a_number_can_have_a_unit() {
+        assert_eq!(measure("90deg"), Some((90.0, "deg")));
+        assert_eq!(measure(" -0.5 "), Some((-0.5, "")));
+        assert_eq!((measure("90dog"), measure("deg"), measure("a90")), (None, None, None));
+        // The game refuses a number alone, so the editor doesn't show it as if it was fine.
+        assert_eq!((angle("90deg"), angle("90")), (Some(90.0), None));
+    }
+
+    #[test]
     fn a_pose_in_2d_is_in_degrees_and_has_a_named_origin() {
-        let mut document = doc("scene 2d\nentity A {\n    at: (1, 2),\n    rotation: 90,\n    origin: bottom_left,\n}\n");
+        let mut document = doc("scene 2d\nentity A {\n    at: (1, 2),\n    rotation: 90deg,\n    origin: bottom_left,\n}\n");
         let mut pose = document.entities[0].transform(&document.source);
         assert_eq!((pose.rotation, pose.pivot), (90.0, Vec2::ZERO));
         let right = pose.affine().transform_vector2(Vec2::X);
@@ -1938,7 +1961,7 @@ mod tests {
         document.transform(0, pose, true).unwrap();
         assert_eq!(
             document.source,
-            "scene 2d\nentity A {\n    at: (1, 2),\n    rotation: 45,\n    origin: top,\n}\n"
+            "scene 2d\nentity A {\n    at: (1, 2),\n    rotation: 45deg,\n    origin: top,\n}\n"
         );
     }
 
@@ -2094,7 +2117,7 @@ entity Yard {
     #[test]
     fn reparent_preserves_world_position_and_undo() {
         let mut document = doc(
-            "scene 2d\nentity Child { at: (7, 5) }\nentity Parent { at: (3, 2), rotation: 30, scale: (2, 2) }\n",
+            "scene 2d\nentity Child { at: (7, 5) }\nentity Parent { at: (3, 2), rotation: 30deg, scale: (2, 2) }\n",
         );
         document.reparent(0, Some(1), None, false).unwrap();
         assert_eq!(document.entities[1].parent, Some(0));
@@ -2183,12 +2206,12 @@ entity Yard {
     #[test]
     fn unpacking_writes_what_the_prefab_has_and_the_copy_changed() {
         let prefab = doc(
-            "prefab 2d\nentity Base {\n    rotation: 10,\n    Sprite2D look {\n        size: (10, 10),\n        tiled: true,\n    },\n    entity Glow {\n        Light2D light {\n            radius: 4,\n        },\n    },\n}\n",
+            "prefab 2d\nentity Base {\n    rotation: 10deg,\n    Sprite2D look {\n        size: (10, 10),\n        tiled: true,\n    },\n    entity Glow {\n        Light2D light {\n            radius: 4,\n        },\n    },\n}\n",
         );
         let input = "scene 2d\n\nentity Room {\n    entity Copy: prefabs.sprite {\n        at: (2, 3),\n        look.size: (20, 30),\n        Glow.light.radius: 9,\n    },\n}\n";
         let mut scene = doc(input);
         scene.unpack_from(1, &prefab).unwrap();
-        let wanted = "scene 2d\n\nentity Room {\n    entity Copy {\n        rotation: 10,\n        at: (2, 3),\n        Sprite2D look {\n            size: (20, 30),\n            tiled: true,\n        },\n        entity Glow {\n            Light2D light {\n                radius: 9,\n            },\n        },\n    },\n}\n";
+        let wanted = "scene 2d\n\nentity Room {\n    entity Copy {\n        rotation: 10deg,\n        at: (2, 3),\n        Sprite2D look {\n            size: (20, 30),\n            tiled: true,\n        },\n        entity Glow {\n            Light2D light {\n                radius: 9,\n            },\n        },\n    },\n}\n";
         assert_eq!(scene.source, wanted);
         scene.undo();
         assert_eq!(scene.source, input);

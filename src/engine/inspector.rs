@@ -14,7 +14,7 @@ use horizon_graphics::Canvas;
 use horizon_ui::Paint;
 
 use super::color_popover::{curve_points, paint_curve};
-use super::document::{Component, Document, Entity, field_value, origin_near, quoted, triple, unquote};
+use super::document::{Component, Document, Entity, field_value, measure, origin_near, quoted, triple, unquote};
 use super::ground3d::GROUND;
 use super::thumbs::{self, ThumbCache};
 use super::{Hit, Region, label, pill, pipeline, prefabs, schema3d};
@@ -175,7 +175,7 @@ fn classify(key: &str, value: &str) -> Kind {
             _ => Kind::Pair,
         };
     }
-    if value.parse::<f32>().is_ok() {
+    if measure(value).is_some() {
         return if matches!(
             key,
             "opacity"
@@ -421,7 +421,11 @@ impl Inspector {
             .map_or(node.fields.as_slice(), |i| &node.components[i].fields);
         let overridden =
             node.base.is_some() && field_value(fields, &doc.source, &[&*property.key]).is_some();
-        let label = title_of(&property.key);
+        let label = match title_of(&property.key) {
+            // The value says itself what it is counted in.
+            title if raw.ends_with("deg") => title.trim_end_matches(" (\u{b0})").to_owned(),
+            title => title,
+        };
         let action = match property.kind {
             Kind::Number | Kind::Bounded | Kind::Pair | Kind::Triple | Kind::Rect => {
                 " \u{b7} drag to adjust, double-click to enter"
@@ -533,7 +537,7 @@ impl Inspector {
                 "Transform2D",
                 &[
                     ("at", "(0, 0)"),
-                    ("rotation", "0"),
+                    ("rotation", "0deg"),
                     ("scale", "(1, 1)"),
                     ("size", "(40, 40)"),
                     ("origin", "center"),
@@ -776,7 +780,7 @@ pub(super) fn value(doc: &Document, id: usize, property: &Property) -> String {
         let pair = |v: glam::Vec2| format!("({}, {})", v.x, v.y);
         match name {
             "at" => return pair(transform.position),
-            "rotation" => return transform.rotation.to_string(),
+            "rotation" => return format!("{}deg", transform.rotation),
             "scale" => return pair(transform.scale),
             "size" => return pair(transform.size),
             "origin" => return origin_near(transform.pivot).0.to_owned(),

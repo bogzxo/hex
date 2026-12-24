@@ -276,6 +276,7 @@ fn value_to_json(value: &Value) -> serde_json::Value {
         Value::Number(n) => serde_json::Number::from_f64(*n)
             .map(serde_json::Value::Number)
             .unwrap_or(serde_json::Value::Null),
+        Value::Measure(..) => serde_json::Value::String(horizon::hidl::write_value(value)),
         Value::String(s) => serde_json::Value::String(s.clone()),
         Value::Array(items) => serde_json::Value::Array(items.iter().map(value_to_json).collect()),
         Value::Object(entries) => {

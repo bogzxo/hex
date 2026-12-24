@@ -29,8 +29,8 @@ entity SunLight {
     at: (0, -5),
     Light2D light {
         type: spot,
-        direction: -90,
-        aperture: 177.6,
+        direction: -90deg,
+        aperture: 177.6deg,
         cone_softness: 0.1,
         radius: 640,
         intensity: 0.7,
