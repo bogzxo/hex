@@ -450,9 +450,8 @@ fn log_lines(emit: &mut dyn FnMut(Event), text: &str, most: usize) {
     }
 }
 
-/// The project as `hidl check` and `hidl build` read it: its manifest and script modules, and the scenes and prefabs,
-/// which say what the scripts can reach and whether it is a 3D game. `.layout.hor` UI layouts are neither and only
-/// go into the `.hpak`.
+/// The project as `hidl check` and `hidl build` read it: its manifest and script modules, and the scenes, prefabs and
+/// layouts, which say what the scripts can reach, whether it is a 3D game and which files it still misses.
 fn stage_modules(
     work: &Work,
     root: &Path,
@@ -466,7 +465,7 @@ fn stage_modules(
         .files
         .iter()
         .filter(|f| {
-            matches!(f.kind, Kind::Project | Kind::Script | Kind::Scene | Kind::Prefab)
+            matches!(f.kind, Kind::Project | Kind::Script | Kind::Scene | Kind::Prefab | Kind::Layout)
                 && !f.path.split('/').any(|seg| seg.starts_with('.'))
         })
     {
@@ -1337,7 +1336,7 @@ mod tests {
     }
 
     #[test]
-    fn stage_modules_skips_dot_hex_and_layouts() {
+    fn stage_modules_takes_the_layouts_and_skips_dot_hex() {
         let root = std::env::temp_dir().join(format!(
             "hex_publish_skip_test_{}",
             std::process::id()
@@ -1365,7 +1364,7 @@ mod tests {
         assert!(staged.join("project.hor").is_file());
         assert!(staged.join("scripts/main.hor").is_file());
         assert!(!staged.join(".hex/settings.hor").exists());
-        assert!(!staged.join("layouts/hud.layout.hor").exists());
+        assert!(staged.join("layouts/hud.layout.hor").is_file());
 
         let _ = fs::remove_dir_all(&root);
     }

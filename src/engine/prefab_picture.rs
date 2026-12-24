@@ -93,8 +93,9 @@ pub(super) fn draw(root: &Path, file: &Path, made_from: &mut Vec<PathBuf>) -> Re
                 match service.state(ticket) {
                     Some(CookState::Ready(cooked)) => {
                         let mesh = &cooked.collision;
-                        let color = color.unwrap_or_else(|| model_picture::color_of(&cooked.materials));
-                        shape.add(place, mesh.positions.iter().map(|at| Vec3::from(*at)), &mesh.indices, |_| color);
+                        let colors = model_picture::colors_of(&cooked.materials, mesh);
+                        let positions = mesh.positions.iter().map(|at| Vec3::from(*at));
+                        shape.add(place, positions, &mesh.indices, |at| color.unwrap_or_else(|| colors(at)));
                         break;
                     }
                     Some(CookState::Failed(_)) | None => break,

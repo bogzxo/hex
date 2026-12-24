@@ -2,6 +2,7 @@
 //! that physics uses, which is in memory anyway and coarse, so it needs no renderer and no window.
 
 use glam::{Vec2, Vec3};
+use horizon::render3d::nanite::CollisionMesh;
 use horizon::render3d::nanite::mesh3d::import::ImportedMaterial;
 use horizon_graphics::{Filter, Image};
 
@@ -19,19 +20,20 @@ pub(super) fn shown(color: [f32; 4]) -> [f32; 3] {
     [color[0], color[1], color[2]].map(|part| part.clamp(0.0, 1.0).powf(1.0 / 2.2))
 }
 
-/// The colour of a model as a whole, from the materials it came with. The mesh of physics doesn't say which triangle
-/// has which of them, so several are mixed.
-pub(super) fn color_of(materials: &[Option<ImportedMaterial>]) -> [f32; 3] {
+/// The colour of a triangle by its number, from the materials a model came with and the slot of each triangle.
+pub(super) fn colors_of(materials: &[Option<ImportedMaterial>], mesh: &CollisionMesh) -> impl Fn(usize) -> [f32; 3] + use<> {
     let one = |material: &Option<ImportedMaterial>| {
         material.as_ref().map_or(Vec3::from(GREY), |material| {
             // One with a map is white here, which is the grey of the others.
             Vec3::from(shown(material.base_color.to_array())) * Vec3::from(GREY)
         })
     };
-    if materials.is_empty() {
-        return GREY;
+    let colors: Vec<[f32; 3]> = materials.iter().map(|material| one(material).to_array()).collect();
+    let slots = mesh.slots.clone();
+    move |triangle| {
+        let slot = slots.get(triangle).copied().unwrap_or(0);
+        colors.get(usize::from(slot)).copied().unwrap_or(GREY)
     }
-    (materials.iter().map(one).sum::<Vec3>() / materials.len() as f32).to_array()
 }
 
 /// A model from above and from one side, as large as fits, with a colour for each triangle, by its number. Nothing
@@ -111,18 +113,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_model_has_the_colour_of_its_materials() {
+    fn a_triangle_has_the_colour_of_its_material() {
         let of = |red, green, blue| {
             let base_color = glam::Vec4::new(red, green, blue, 1.0);
             Some(ImportedMaterial { base_color, ..ImportedMaterial::default() })
         };
-        let [red, green, blue] = color_of(&[of(0.95, 0.4, 0.2)]);
+        let plain = CollisionMesh::default();
+        let [red, green, blue] = colors_of(&[of(0.95, 0.4, 0.2)], &plain)(0);
         assert!(red > green + 0.15 && green > blue + 0.1, "copper: {red} {green} {blue}");
-        let [red, green, _] = color_of(&[of(1.0, 0.0, 0.0), of(0.0, 1.0, 0.0)]);
-        assert!((red - green).abs() < 0.05, "both: {red} {green}");
-        assert_eq!(color_of(&[]), GREY);
-        assert_eq!(color_of(&[None]), GREY);
-        assert_eq!(color_of(&[of(1.0, 1.0, 1.0)]), GREY);
+        let two = CollisionMesh { slots: vec![1, 0], ..CollisionMesh::default() };
+        let color = colors_of(&[of(1.0, 0.0, 0.0), of(0.0, 1.0, 0.0)], &two);
+        assert!(color(0)[1] > 0.5 && color(0)[0] < 0.1, "{:?}", color(0));
+        assert!(color(1)[0] > 0.5 && color(1)[1] < 0.1, "{:?}", color(1));
+        for none in [&[][..], &[None], &[of(1.0, 1.0, 1.0)]] {
+            assert_eq!(colors_of(none, &plain)(0), GREY);
+        }
     }
 
     #[test]
