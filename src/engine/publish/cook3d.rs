@@ -10,8 +10,8 @@ use horizon::assets3d::CookService;
 use horizon::core::threading::WorkScheduler;
 use horizon::scene3d::{cook_game, finish_light};
 
-use super::package::{Entries, is_3d_document};
-use super::{Event, MOST_BYTES, reach};
+use super::package::{Entries, Files, is_3d_document};
+use super::{Event, reach};
 
 /// The fields of 3D components whose files are cooked. Whatever is named anywhere else is read as it is.
 const COOKED_FIELDS: [&str; 5] = ["asset", "base_color_map", "normal_map", "orm_map", "emissive_map"];
@@ -67,13 +67,13 @@ fn left_out(entries: &Entries, replaced: &BTreeSet<String>) -> BTreeSet<String> 
     out
 }
 
-/// Adds the cooked files to `entries`, which has the documents, and says which of the `assets` the pack doesn't need
-/// then. So these needn't be read, and a scene may have more of them than a pack can hold. Does nothing for a game
-/// without 3D scenes. What can't be cooked goes into the pack as it is. With `light` the light of the scenes with light
+/// Adds the cooked files to `files`, and their list to `entries`, which has the documents. Says which of the `assets`
+/// the pack doesn't need then. Does nothing for a game without 3D scenes. What can't be cooked goes into the pack as it is. With `light` the light of the scenes with light
 /// probes is finished first, which takes minutes for a large one that nobody has looked at for long.
 pub(super) fn cook(
     root: &Path,
     entries: &mut Entries,
+    files: &mut Files,
     assets: &[&str],
     light: bool,
     cancel: Option<&AtomicBool>,
@@ -117,13 +117,6 @@ pub(super) fn cook(
         game.take_light(&found);
     }
     let size: u64 = game.files.values().filter_map(|file| std::fs::metadata(file).ok()).map(|file| file.len()).sum();
-    if size > MOST_BYTES {
-        emit(Event::Log(format!(
-            "The cooked models have {}, more than a pack can hold. The game gets the models themselves and cooks them at its first start",
-            reach::bytes(size)
-        )));
-        return Ok(BTreeSet::new());
-    }
     let mut named = entries.clone();
     for path in assets {
         let names = NAMING.iter().any(|end| path.to_lowercase().ends_with(end));
@@ -132,10 +125,6 @@ pub(super) fn cook(
     }
     let left = left_out(&named, &game.replaced);
     let home = left.iter().filter_map(|path| std::fs::metadata(root.join(path)).ok()).map(|file| file.len()).sum();
-    for (path, file) in &game.files {
-        let bytes = std::fs::read(file).map_err(|error| format!("{}: {error}", file.display()))?;
-        entries.insert(path.clone(), bytes);
-    }
     let (path, index) = game.index;
     entries.insert(path, index);
     emit(Event::Log(format!(
@@ -144,6 +133,7 @@ pub(super) fn cook(
         reach::bytes(size),
         reach::bytes(home)
     )));
+    files.extend(game.files);
     Ok(left)
 }
 
