@@ -1,7 +1,7 @@
 //! The authoring tools of the workspace: the colour and curve popover, the slider of a bounded
 //! field, dropping an asset into the scene or its tree, and the clip editor's commands.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use glam::Vec2;
 use horizon_core::Rect;
@@ -187,6 +187,26 @@ impl EngineWorkspaceView {
                 _ => None,
             };
             self.spawn_asset(path, parent, Vec2::ZERO);
+        } else if layout.inspect.contains(at)
+            && let Some(Hit::Property(property)) = self.hit(at)
+            && property.kind == Kind::Reference
+        {
+            self.name_file(&property, &path);
+        }
+    }
+
+    /// Writes a file that was let go over a field of the inspector into it, if it is one the field can name.
+    pub(super) fn name_file(&mut self, property: &Property, path: &Path) {
+        let (Some(id), Some(document)) = (self.selected(), &self.document) else { return };
+        let now = inspector::value(document, id, property);
+        let file = self.reference(path);
+        match self.files_for(id, property, &now) {
+            Some((wanted, what)) if Category::path(path) != Some(wanted) => {
+                self.push_console(format!("{file} is no file for this field, which takes {what}"), true);
+            }
+            _ => {
+                self.write_property(id, property, &quoted(&file));
+            }
         }
     }
 

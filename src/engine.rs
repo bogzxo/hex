@@ -72,6 +72,9 @@ const TOOLBAR: f32 = 40.0;
 /// How often the files of the open documents are looked at.
 const LOOK_AT_FILES: Duration = Duration::from_secs(1);
 
+/// As many files as a list shows at once. Typing finds the others.
+const MOST_FILES: usize = 120;
+
 #[derive(Clone, Debug, PartialEq)]
 enum Hit {
     Toolbar(&'static str),
@@ -130,14 +133,14 @@ enum Hit {
     View3D(viewport3d::Chip),
 }
 
-/// The tooltip of a region, without copying text that is kept elsewhere.
-enum Hint {
-    Static(&'static str),
 /// A line of a menu that only says what the ones below it are.
 fn heading(text: &str) -> (String, Hit) {
     (text.to_owned(), Hit::Note)
 }
 
+/// The tooltip of a region, without copying text that is kept elsewhere.
+enum Hint {
+    Static(&'static str),
     Owned(String),
     Kept(Rc<str>),
     Reason(Arc<str>),
@@ -385,6 +388,8 @@ enum Edit {
     Tree,
     Assets,
     Component,
+    /// Which file of a list with all of them.
+    File,
     Field(usize, Property),
 }
 
@@ -920,13 +925,13 @@ impl EngineWorkspaceView {
             return false;
         }
         *looked = Some(Instant::now());
+        self.remember_choice();
+        let seen = &self.files_seen.1;
         let open = self.document.iter().map(|document| &document.path).chain(self.open_documents.keys());
         let mut changed = Vec::new();
         for path in open {
             // Until its save is through, the file has a text of Hex that the document doesn't count as its own yet.
             if self.saves.is_writing(path) {
-        self.remember_choice();
-        let seen = &self.files_seen.1;
                 continue;
             }
             let stamp = std::fs::metadata(path).map_or((None, 0), |file| (file.modified().ok(), file.len()));
@@ -1262,24 +1267,24 @@ impl EngineWorkspaceView {
     }
 
     pub(crate) fn history(&mut self, redo: bool) {
+        self.remember_choice();
         if let Some(doc) = &mut self.document {
             if redo {
                 doc.redo();
             } else {
                 doc.undo();
-        self.remember_choice();
             }
         }
         self.result(Ok(()));
+        let chosen = self.document.as_ref().map(|document| document.chosen.clone()).unwrap_or_default();
+        if chosen != self.chosen() {
+            self.choose(chosen);
+        }
     }
 
     fn forget_pictures(&mut self) {
         *self.pictures.get_mut() = None;
         self.located.get_mut().clear();
-        let chosen = self.document.as_ref().map(|document| document.chosen.clone()).unwrap_or_default();
-        if chosen != self.chosen() {
-            self.choose(chosen);
-        }
     }
 
     /// What each row of the scene tree shows: the prefab an entity instances, else its picture.
@@ -1716,10 +1721,18 @@ impl EngineWorkspaceView {
                     .map(|name| (name.clone(), Hit::Component(name)))
                     .collect()
             }
-            Popup::Options(property, choices) => choices
-                .iter()
-                .map(|(name, value)| (name.clone(), Hit::Choice(property.clone(), value.clone())))
-                .collect(),
+            Popup::Options(property, choices) => {
+                let filter = match &self.edit {
+                    Some(edit) if matches!(edit.kind, Edit::File) => edit.text.to_lowercase(),
+                    _ => String::new(),
+                };
+                choices
+                    .iter()
+                    .filter(|(name, _)| filter.is_empty() || name.to_lowercase().contains(&filter))
+                    .take(MOST_FILES)
+                    .map(|(name, value)| (name.clone(), Hit::Choice(property.clone(), value.clone())))
+                    .collect()
+            }
             Popup::Views => self.view_menu(),
             Popup::Prefabs => self
                 .scenes
@@ -1765,7 +1778,7 @@ impl EngineWorkspaceView {
             }
             Edit::Tree => find(&Hit::FilterTree),
             Edit::Assets => find(&Hit::AssetSearch),
-            Edit::Component => None,
+            Edit::Component | Edit::File => None,
             Edit::Field(_, property) => {
                 let field = find(&Hit::Property(property.clone()))?;
                 let Some((axis, count)) = editor.axis.as_ref().map(|part| part.0).zip(property.kind.axes()) else {
@@ -1841,6 +1854,7 @@ impl EngineWorkspaceView {
                 Edit::Tree => "Filter scene tree",
                 Edit::Assets => "Search assets",
                 Edit::Component => "Find component",
+                Edit::File => "Find file",
                 Edit::Field(_, property) => &*property.key,
             };
             let rect = Rect::new(left, top, width, TITLED);
@@ -1863,6 +1877,12 @@ impl EngineWorkspaceView {
                 width - 6.0,
                 24.0,
             );
+            if hit == Hit::Note {
+                let muted = ctx.theme.readable_muted();
+                ctx.canvas.clipped(row, |canvas| label(canvas, ctx.font, &text, row.x + 7.0, row.y + 4.0, muted));
+                hits.push(Region::new(row, hit, text));
+                continue;
+            }
             if self.hover.is_some_and(|p| row.contains(p)) {
                 ctx.canvas.rounded_rect(row, 4.0, ctx.theme.hover);
             }
@@ -1877,12 +1897,6 @@ impl EngineWorkspaceView {
                 let thumb = self.thumbs.of(file);
                 thumbs::paint(c, theme, ctx.font, picture, &thumb, file, false, 1.0);
                 // The file name first, so that it is never the part cut off.
-            if hit == Hit::Note {
-                let muted = ctx.theme.readable_muted();
-                ctx.canvas.clipped(row, |canvas| label(canvas, ctx.font, &text, row.x + 7.0, row.y + 4.0, muted));
-                hits.push(Region::new(row, hit, text));
-                continue;
-            }
                 let (folder, name) = text.rsplit_once('/').unwrap_or(("", &text));
                 let x = picture.right() + 8.0;
                 label(c, ctx.font, name, x, row.y + 4.0, theme.text);
@@ -1929,8 +1943,9 @@ impl EngineWorkspaceView {
         if !editor.all && matches!(editor.kind, Edit::Name(_) | Edit::Field(..)) {
             self.edit_text(Some(Key::Enter), None);
         }
-        // The reason of what wasn't taken stays in the console.
-        if self.edit.as_ref().is_some_and(|editor| editor.fault.is_some() || editor.all) {
+        // The reason of what wasn't taken stays in the console, and what was searched for has been found.
+        let done = |editor: &Editor| editor.fault.is_some() || editor.all || matches!(editor.kind, Edit::File);
+        if self.edit.as_ref().is_some_and(done) {
             self.edit = None;
         }
     }
@@ -1981,6 +1996,15 @@ impl EngineWorkspaceView {
                             .find(|kind| kind.to_lowercase().contains(&filter));
                         if let Some(kind) = kind {
                             self.add_component(&kind);
+                        }
+                    }
+                    Edit::File => {
+                        let filter = editor.text.to_lowercase();
+                        if let (Some(id), Some(Popup::Options(property, files))) = (self.selected(), self.popup.take())
+                            && !filter.is_empty()
+                            && let Some((_, file)) = files.iter().find(|(name, _)| name.to_lowercase().contains(&filter))
+                        {
+                            self.write_property(id, &property, file);
                         }
                     }
                     Edit::Tree | Edit::Assets => {}
@@ -2055,7 +2079,17 @@ impl EngineWorkspaceView {
                     },
                     _ => raw.to_owned(),
                 };
-                doc.write_field(id, property.component, &property.key, raw)
+                let part = property.component.and_then(|at| doc.entities.get(id)?.components.get(at));
+                let color = part.and_then(|part| document::field_value(&part.fields, &doc.source, &["base_color"]));
+                if &*property.key == "base_color_map"
+                    && part.is_some_and(|part| part.kind == "GroundLayer3D")
+                    && color.is_some_and(|color| document::GROUND_COLORS.contains(&color.trim()))
+                {
+                    let fields = vec![("base_color_map".into(), raw), ("base_color".into(), "0xffffff".into())];
+                    doc.write_fields(id, property.component, fields)
+                } else {
+                    doc.write_field(id, property.component, &property.key, raw)
+                }
             }
         };
         let fault = result.as_ref().err().cloned();
@@ -2308,7 +2342,7 @@ impl EngineWorkspaceView {
                 if let Some(id) = self.selected() {
                     self.write_property(id, &property, &value);
                 }
-                self.popup = None;
+                (self.popup, self.edit) = (None, None);
             }
             Hit::DockTab(tab) => {
                 self.dock.tab = tab;
@@ -2505,23 +2539,8 @@ impl EngineWorkspaceView {
                     };
                     self.files_to_open.push((full, None));
                 }
+                (self.popup, self.edit) = (None, None);
                 return;
-            }
-            Kind::Reference if inspector::is_picture(&property.key, &value) => {
-                // Only a surface map can be left empty again from the menu.
-                inspector::is_map(&property.key)
-                    .then(|| ("None".to_owned(), quoted("")))
-                    .into_iter()
-                    .chain(
-                        self.dock
-                            .files
-                            .iter()
-                            .filter(|path| Category::path(path) == Some(Category::Sprites))
-                            .map(|path| self.reference(path))
-                            .map(|path| (path.clone(), quoted(&path))),
-                    )
-                    .take(120)
-                    .collect()
             }
             Kind::Text if property.component.is_some() && &*property.key == inspector::PAINTED => {
                 // One click too many would otherwise put its text into a box to write in.
@@ -2536,21 +2555,15 @@ impl EngineWorkspaceView {
                 let names = self.names_of_model(id, &property).into_iter().map(|name| (name.clone(), quoted(&name)));
                 std::iter::once(("None".to_owned(), quoted(""))).chain(names).collect()
             }
-            Kind::Reference => self
-                .dock
-                .files
-                .iter()
-                .filter(|path| {
-                    let is_model = self.is_field_of(id, &property, "NaniteMesh3D");
-                    !is_model || Category::path(path) == Some(Category::Models)
-                })
-                .take(120)
-                .map(|path| {
-                    let path = self.reference(path);
-                    (path.clone(), quoted(&path))
-                })
-                .collect(),
-
+            Kind::Reference => {
+                let wanted = self.files_for(id, &property, &value).map(|(wanted, _)| wanted);
+                let files = self.dock.files.iter().filter(|path| wanted.is_none() || Category::path(path) == wanted);
+                // Only a surface map can be left empty again from the menu.
+                let none = inspector::is_map(&property.key).then(String::new);
+                let files = none.into_iter().chain(files.map(|path| self.reference(path)));
+                let shown = |path: String| (if path.is_empty() { "None".into() } else { path.clone() }, quoted(&path));
+                files.map(shown).collect()
+            }
             Kind::Number | Kind::Pair | Kind::Triple | Kind::Rect | Kind::Bounded if !double => {
                 let axis = self.axis_at(&property, point, bounds).unwrap_or(0);
                 self.drag = Some(Drag::Scrub {
@@ -2567,7 +2580,11 @@ impl EngineWorkspaceView {
             _ => Vec::new(),
         };
         if !options.is_empty() && !double {
+            let files = property.kind == Kind::Reference;
             self.popup = Some(Popup::Options(property, options));
+            if files {
+                self.begin_edit(Edit::File, String::new());
+            }
         } else {
             let axis = self.axis_at(&property, point, bounds);
             self.edit_field(id, property, &value, axis);
@@ -2579,6 +2596,21 @@ impl EngineWorkspaceView {
         let count = property.kind.axes()?;
         let area = self.property_area(property, bounds);
         Some((((point.x - area.x) / area.width * count as f32).floor() as usize).min(count - 1))
+    }
+
+    /// The files a field takes, and what one of them is called. `None` for one that may name any.
+    fn files_for(&self, id: usize, property: &Property, value: &str) -> Option<(Category, &'static str)> {
+        if inspector::is_picture(&property.key, value) {
+            return Some((Category::Sprites, "a picture"));
+        }
+        if self.is_field_of(id, property, "NaniteMesh3D") {
+            return Some((Category::Models, "a model"));
+        }
+        match property.key.rsplit('.').next()? {
+            "clip" | "audio" => Some((Category::Audio, "a sound")),
+            "prefab" => Some((Category::Prefabs, "a prefab")),
+            _ => None,
+        }
     }
 
     /// The words a field of a 3D component takes.
@@ -2661,6 +2693,7 @@ impl EngineWorkspaceView {
     }
 
     fn context_action(&mut self, id: &str) -> bool {
+        self.remember_choice();
         let property = self.context_property.borrow_mut().take();
         if let Some(property) = property {
             if id == "edit-curve" {
@@ -2693,10 +2726,10 @@ impl EngineWorkspaceView {
             }
         }
         if let Some(id) = self.context.take() {
-        self.remember_choice();
             // The menu of one of several is that of them all.
             if !self.also().contains(&id) {
                 self.select(Some(id).filter(|i| *i != usize::MAX));
+                self.remember_choice();
             }
         }
         match id {
@@ -2723,13 +2756,15 @@ impl EngineWorkspaceView {
                     } else {
                         doc.delete(index)
                     };
+                    if id == "delete" && result.is_ok() {
+                        self.select(None);
+                    }
                     self.result(result);
                 }
             }
             kind if self.component_kinds().iter().any(|known| known == kind) => {
                 self.create(self.selected(), Some(kind), Vec2::ZERO, None)
             }
-                self.remember_choice();
             _ => return false,
         }
         true
@@ -2756,9 +2791,6 @@ impl EngineWorkspaceView {
                     .iter()
                     .position(|c| c.kind == doc.entities[index].components[i].kind)
             });
-                    if id == "delete" && result.is_ok() {
-                        self.select(None);
-                    }
             if property.component.is_some() && component.is_none() {
                 return Err("The prefab lacks this component".into());
             }
@@ -3061,6 +3093,14 @@ impl EngineWorkspaceView {
 }
 
 impl EngineWorkspaceView {
+    /// Chooses what was moved to another place in the scene tree.
+    fn moved_in_tree(&mut self, moved: Result<usize, String>) {
+        if let Ok(at) = moved {
+            self.select(Some(at));
+        }
+        self.result(moved.map(drop));
+    }
+
     /// Lets the asset card under the pointer act out its frames.
     fn hover_card(&mut self) {
         let card = match self.hover.and_then(|point| self.hit(point)) {
@@ -3093,14 +3133,6 @@ impl Widget for EngineWorkspaceView {
         // The list of the last frame is filled again, so that a steady frame grows nothing.
         let mut hits = self.hits.take();
         hits.clear();
-    /// Chooses what was moved to another place in the scene tree.
-    fn moved_in_tree(&mut self, moved: Result<usize, String>) {
-        if let Ok(at) = moved {
-            self.select(Some(at));
-        }
-        self.result(moved.map(drop));
-    }
-
         let selected = self.selected();
         let doc = self.document.as_ref();
         let drag = self
@@ -3431,6 +3463,7 @@ impl Widget for EngineWorkspaceView {
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let area = ctx.bounds;
         let layout = self.layout(area);
+        self.remember_choice();
         if self.is_3d() && self.event_3d(ctx, event, layout.view) {
             return;
         }
@@ -3463,7 +3496,6 @@ impl Widget for EngineWorkspaceView {
                         Some(
                             Drag::Pan { .. }
                                 | Drag::Gizmo { .. }
-        self.remember_choice();
                                 | Drag::Split(_)
                                 | Drag::Scrub { .. }
                                 | Drag::Range { .. }
@@ -3910,38 +3942,6 @@ mod script_saved_tests {
     }
 
     #[test]
-    fn a_new_component_is_scrolled_to() {
-        let parts = ["OmniLight3D light", "SpotLight3D spot", "Camera3D camera", "PrototypeBlock3D block"];
-        let parts: String = parts.iter().map(|part| format!("    {part} {{\n    }},\n")).collect();
-        let mut shown = Shown::new(&format!("scene 3d\nentity Thing {{\n    at: (0, 0, 0),\n{parts}}}\n"));
-        let is_there = |shown: &Shown| {
-            let hits = shown.view().hits.borrow();
-            hits.iter().any(|region| region.hit == Hit::RemoveComponent(4) && region.area.height > 20.0)
-        };
-        shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap().add_component("RigidBody3D");
-        shown.frame();
-        assert!(is_there(&shown), "{}", shown.view().inspector.scroll);
-        let view = shown.view();
-        assert!(view.inspector.scroll > 0.0 && view.inspector.scroll <= view.inspector.overflow.get());
-    }
-
-    #[test]
-    fn a_prefab_is_saved_where_the_project_keeps_them() {
-        let root = std::env::temp_dir().join(format!("hex-save-prefab-{}", std::process::id()));
-        std::fs::create_dir_all(root.join("prefabs")).unwrap();
-        let mut view = EngineWorkspaceView::new();
-        view.root = Some(root.clone());
-        let source = "scene 3d\nentity Crate {\n    at: (1, 0, 0),\n}\n";
-        view.document = Some(Document::parse(root.join("Test.scene.hor"), source.into()).unwrap());
-        view.save_as_prefab(0).unwrap();
-        assert!(root.join("prefabs/Crate.prefab.hor").is_file());
-        let why = view.save_as_prefab(0).unwrap_err();
-        assert!(why.contains("a prefab Crate already"), "{why}");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    #[test]
     fn the_menu_for_new_entities_says_what_its_parts_are() {
         let shown = Shown::new("scene 3d\nentity Thing {\n    at: (0, 0, 0),\n}\n");
         let names: Vec<_> = shown.view().options(&Popup::Create).into_iter().map(|(name, _)| name).collect();
@@ -3994,6 +3994,38 @@ mod script_saved_tests {
         assert!(view.document.as_ref().unwrap().source.contains("base_color_map: \"maps/cobbles.png\""));
     }
 
+    #[test]
+    fn a_new_component_is_scrolled_to() {
+        let parts = ["OmniLight3D light", "SpotLight3D spot", "Camera3D camera", "PrototypeBlock3D block"];
+        let parts: String = parts.iter().map(|part| format!("    {part} {{\n    }},\n")).collect();
+        let mut shown = Shown::new(&format!("scene 3d\nentity Thing {{\n    at: (0, 0, 0),\n{parts}}}\n"));
+        let is_there = |shown: &Shown| {
+            let hits = shown.view().hits.borrow();
+            hits.iter().any(|region| region.hit == Hit::RemoveComponent(4) && region.area.height > 20.0)
+        };
+        shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap().add_component("RigidBody3D");
+        shown.frame();
+        assert!(is_there(&shown), "{}", shown.view().inspector.scroll);
+        let view = shown.view();
+        assert!(view.inspector.scroll > 0.0 && view.inspector.scroll <= view.inspector.overflow.get());
+    }
+
+    #[test]
+    fn a_prefab_is_saved_where_the_project_keeps_them() {
+        let root = std::env::temp_dir().join(format!("hex-save-prefab-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("prefabs")).unwrap();
+        let mut view = EngineWorkspaceView::new();
+        view.root = Some(root.clone());
+        let source = "scene 3d\nentity Crate {\n    at: (1, 0, 0),\n}\n";
+        view.document = Some(Document::parse(root.join("Test.scene.hor"), source.into()).unwrap());
+        view.save_as_prefab(0).unwrap();
+        assert!(root.join("prefabs/Crate.prefab.hor").is_file());
+        let why = view.save_as_prefab(0).unwrap_err();
+        assert!(why.contains("a prefab Crate already"), "{why}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_list_opens_at_its_field() {
         let mut shown = Shown::new("scene 2d\nentity A {\n  tag: hero\n}\nentity B {\n  tag: foe\n}\n");
         let field = shown.field("tag");

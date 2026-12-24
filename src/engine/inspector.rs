@@ -134,9 +134,9 @@ fn last(key: &str) -> &str {
     key.rsplit('.').next().unwrap_or(key)
 }
 
-/// Whether a field names a surface map of a sprite.
+/// Whether a field names a map of a surface.
 pub(super) fn is_map(key: &str) -> bool {
-    MAPS.contains(&last(key))
+    last(key).ends_with("_map")
 }
 
 /// Whether a reference field takes a picture, by its name or by what it holds now.
@@ -149,9 +149,6 @@ pub(super) fn is_picture(key: &str, value: &str) -> bool {
                 .any(|picture| ext.eq_ignore_ascii_case(picture))
         })
 }
-
-/// The maps of a sprite.
-const MAPS: [&str; 3] = ["normal_map", "orm_map", "emissive_map"];
 
 fn classify(key: &str, value: &str) -> Kind {
     let key = last(key);
