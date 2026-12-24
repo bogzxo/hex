@@ -24,15 +24,15 @@ pub(super) const EFFECTS: &[Effect] = &[
                 "Flames",
                 0.0,
                 "rate: 60\nlifetime: 0.8\nshape: disc\nsize: (0.5, 0, 0.5)\nspeed: 0.9\nlook: smoke\nstart_size: 0.35\n\
-                 end_size: 0.05\nstart_color: 0xffb060\nend_color: 0xc02808\nstart_emissive_strength: 12\n\
-                 end_emissive_strength: 3\nlit: 0\nblend_mode: additive",
+                 end_size: 0.05\nstart_color: 0xffb060\nend_color: 0xc02808\nstart_emissive_strength: 6000\n\
+                 end_emissive_strength: 1500\nlit: 0\nblend_mode: additive",
             ),
             (
                 "Sparks",
                 0.1,
                 "rate: 6\nlifetime: 1.6\nspread: 60deg\nspeed: 2.5\ngravity: (0, -2, 0)\ndrag: 0.6\nturbulence: 0.8\n\
                  look: spark\nstart_size: 0.02\nend_size: 0.01\nstretch: 0.04\nstart_color: 0xffc070\nend_color: 0xff5010\n\
-                 start_emissive_strength: 40\nend_emissive_strength: 4\nlit: 0\nblend_mode: additive\nlands: bounces",
+                 start_emissive_strength: 20000\nend_emissive_strength: 2000\nlit: 0\nblend_mode: additive\nlands: bounces",
             ),
             (
                 "Smoke",
@@ -61,7 +61,7 @@ pub(super) const EFFECTS: &[Effect] = &[
             0.0,
             "rate: 90\nlifetime: 1.2\nlifetime_spread: 0.5\nspread: 80deg\nspeed: 4\nspeed_spread: 0.6\ngravity: (0, -9.81, 0)\n\
              drag: 0.3\nlook: spark\nstart_size: 0.02\nend_size: 0.008\nstretch: 0.03\nstart_color: 0xffd090\nend_color: 0xff5010\n\
-             start_emissive_strength: 60\nend_emissive_strength: 4\nlit: 0\nblend_mode: additive\nlands: bounces\nbounce: 0.35",
+             start_emissive_strength: 30000\nend_emissive_strength: 2000\nlit: 0\nblend_mode: additive\nlands: bounces\nbounce: 0.35",
         )],
     },
     Effect {
