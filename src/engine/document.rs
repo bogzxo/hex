@@ -1829,7 +1829,10 @@ impl Document {
 #[derive(Debug)]
 pub(super) struct SchemaField {
     pub name: String,
-    /// Its default, or what a value of its type begins with, as a document writes it.
+    /// The type it is declared with, without what stands in `<>` or a `?` behind it.
+    pub of: String,
+    /// Its default, or what a value of its type begins with, as a document writes it. Empty for a type that has no such
+    /// beginning, as an enum.
     pub value: String,
     pub range: Option<(f32, f32)>,
     /// Whether a document can give it: the fields of a component and the parameters of a behaviour.
@@ -1849,7 +1852,7 @@ pub(super) struct Script {
 
 /// A default of a script as a document writes it: `Mood.Calm` is `Calm` there and `vec2(1, 0)` is `(1, 0)`. The files of a
 /// project, as `prefabs.bolt`, have the same name in both. They begin with a small letter, and types with a capital one.
-fn as_document(raw: &str) -> &str {
+pub(super) fn as_document(raw: &str) -> &str {
     let is_word = |word: &str| word.starts_with(char::is_alphabetic) && word.chars().all(|c| c.is_alphanumeric() || c == '_');
     if let Some((group, case)) = raw.split_once('.')
         && group.starts_with(char::is_uppercase)
@@ -1941,10 +1944,19 @@ pub(super) fn script_components(source: &str) -> Vec<Script> {
             let default = match kind {
                 "bool" => "false",
                 "vec2" => "(0, 0)",
+                "vec3" => "(0, 0, 0)",
+                "vec4" => "(0, 0, 0, 0)",
+                "quat" => "(0, 0, 0, 1)",
                 "rect" | "Rect" => "(0, 0, 32, 32)",
                 "color" | "Color" => "0xffffff",
-                "int" | "float" | "number" | "frames" => "0",
-                _ => "\"\"",
+                "int" | "i64" | "u8" | "byte" | "float" | "f32" | "f64" | "number" => "0",
+                "angle" => "0deg",
+                "duration" => "0s",
+                "frames" => "0fr",
+                "length" => "0px",
+                "list" => "[]",
+                "text" | "asset" => "\"\"",
+                _ => "",
             };
             let mut end = i + 3;
             let has_default = members.get(end).is_some_and(|&token| parser.text(token) == "=") && end + 1 < members.len();
@@ -1970,6 +1982,7 @@ pub(super) fn script_components(source: &str) -> Vec<Script> {
             };
             fields.push(SchemaField {
                 name: key.to_owned(),
+                of: kind.to_owned(),
                 value: as_document(raw).to_owned(),
                 range: range.take(),
                 is_given,
@@ -1980,6 +1993,20 @@ pub(super) fn script_components(source: &str) -> Vec<Script> {
         components.push(Script { name: name.to_owned(), target, fields });
     }
     components
+}
+
+/// The enums that a script declares, with their cases in order.
+pub(super) fn script_enums(source: &str) -> Vec<(String, Vec<String>)> {
+    let Ok(parser) = Parser::new(source) else {
+        return Vec::new();
+    };
+    let declared = |at: &usize| parser.text(*at) == "enum" && parser.text(at + 2) == "{";
+    let cases = |open: usize| {
+        let members = parser.members(open);
+        let begins = |at: usize| at == 0 || parser.text(members[at - 1]) == ",";
+        (0..members.len()).filter(|&at| begins(at)).map(|at| parser.text(members[at]).to_owned()).collect()
+    };
+    (0..parser.tokens.len()).filter(declared).map(|at| (parser.text(at + 1).to_owned(), cases(at + 2))).collect()
 }
 
 /// Every test that changes a document also proves that the change is written as `hidl fmt` has it.
@@ -2451,6 +2478,30 @@ entity Yard {
         );
         let inside = script_components("behaviour Bolt { var left: int; }");
         assert!(inside[0].fields.iter().all(|field| !field.is_given && !field.is_needed));
+    }
+
+    #[test]
+    fn a_value_begins_as_its_type_is_written() {
+        let found = script_components(
+            "behaviour Many(number: f32, place: vec3, turn: angle, wait: duration?, tick: frames, kind: Kind, says: text, all: list<int>, spin: quat)",
+        );
+        let fields: Vec<_> = found[0].fields.iter().map(|field| (&*field.of, &*field.value)).collect();
+        let wanted = [
+            ("f32", "0"),
+            ("vec3", "(0, 0, 0)"),
+            ("angle", "0deg"),
+            ("duration", "0s"),
+            ("frames", "0fr"),
+            ("Kind", ""),
+            ("text", "\"\""),
+            ("list", "[]"),
+            ("quat", "(0, 0, 0, 1)"),
+        ];
+        assert_eq!(fields, wanted);
+        assert!(found[0].fields.iter().all(|field| field.is_needed));
+        let enums = script_enums("enum Kind { small, large }\nenum Loop {\n    always,\n    held,\n}\nlet a = 1;");
+        let words = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+        assert_eq!(enums, [("Kind".to_owned(), words(&["small", "large"])), ("Loop".to_owned(), words(&["always", "held"]))]);
     }
 
     #[test]

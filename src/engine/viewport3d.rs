@@ -2810,6 +2810,7 @@ mod tests {
             kind: super::super::inspector::Kind::Text,
             range: None,
             plain: None,
+            words: None,
         };
         let (clip, bone) = (property(index, "Animator3D", "clip"), property(hat, "BoneAttachment3D", "bone"));
         *view.view3d.borrow_mut() = Some(Box::new(seen));

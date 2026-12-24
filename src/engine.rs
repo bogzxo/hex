@@ -710,6 +710,7 @@ impl EngineWorkspaceView {
         self.scripts.clear();
         self.behaviours.clear();
         self.inspector.scripts.clear();
+        self.inspector.enums.clear();
         self.inspector.invalidate();
         let scripts: Vec<PathBuf> = self
             .dock
@@ -865,6 +866,8 @@ impl EngineWorkspaceView {
             self.inspector.scripts.insert(script.name.clone(), Rc::clone(&script));
             self.scripts.push((script, path.to_path_buf()));
         }
+        let enums = document::script_enums(source).into_iter();
+        self.inspector.enums.extend(enums.map(|(name, words)| (name, words.into(), path.to_path_buf())));
     }
 
     /// A script of this project was written. What it declares is read again, so the inspector
@@ -895,6 +898,7 @@ impl EngineWorkspaceView {
             !stale
         });
         self.behaviours.retain(|_, (held, _)| real(held) != written);
+        self.inspector.enums.retain(|(_, _, held)| real(held) != written);
         self.read_script(path, source);
         self.inspector.invalidate();
         self.play.forget();
@@ -2165,17 +2169,24 @@ impl EngineWorkspaceView {
                 let now = inspector::inherited(doc, id, property, self.project.as_deref())
                     .unwrap_or_else(|| inspector::value(doc, id, property));
                 let raw = match property.kind {
-                    _ if inspector::is_name(property, &now) => match unquote(raw).trim() {
+                    // Whoever knows the script types `Mood.calm`, which is `calm` in a scene.
+                    _ if inspector::is_name(property, &now) => match document::as_document(unquote(raw).trim()) {
                         "" if &*property.key == "tag" => "untagged".to_owned(),
+                        "" if now.is_empty() => return None,
                         "" => now,
                         name => name.to_owned(),
                     },
                     Kind::Text | Kind::Reference => quoted(&unquote(raw)),
                     // Who types `60` for `90deg` means degrees.
-                    Kind::Number | Kind::Bounded => match (document::measure(raw), document::measure(&now)) {
-                        (Some((_, "")), Some((_, unit))) => format!("{}{unit}", raw.trim()),
-                        _ => raw.to_owned(),
-                    },
+                    Kind::Number | Kind::Bounded => {
+                        // A script says the unit too, where the scene has none or no number at all.
+                        let known = [Some(&*now), property.plain.as_deref()].into_iter().flatten();
+                        let unit = known.filter_map(document::measure).map(|(_, unit)| unit).find(|unit| !unit.is_empty());
+                        match (document::measure(raw), unit) {
+                            (Some((_, "")), Some(unit)) => format!("{}{unit}", raw.trim()),
+                            _ => raw.to_owned(),
+                        }
+                    }
                     _ => raw.to_owned(),
                 };
                 let part = property.component.and_then(|at| doc.entities.get(id)?.components.get(at));
@@ -2602,7 +2613,15 @@ impl EngineWorkspaceView {
                 return;
             }
         }
+        // Numbers that stand in quotes are none to go on from.
+        let value = match &property.plain {
+            Some(plain) if property.kind.axes().is_some() && value.starts_with('"') => plain.to_string(),
+            _ => value,
+        };
         let options = match property.kind {
+            Kind::Choice if let Some(words) = &property.words => {
+                words.iter().map(|word| (word.clone(), word.clone())).collect()
+            }
             Kind::Toggle => {
                 self.write_property(
                     id,
@@ -4173,6 +4192,57 @@ mod script_saved_tests {
         assert!(view.dock.console.back().is_some_and(|line| line.text.contains("takes a picture")));
         view.name_file(&second, &root.join("maps/cobbles.png"));
         assert!(view.document.as_ref().unwrap().source.contains("base_color_map: \"maps/cobbles.png\""));
+    }
+
+    #[test]
+    fn what_a_script_needs_is_saved_the_way_its_type_is_written() {
+        let script = "enum Kind { small, large }\n\
+                      behaviour Many(number: f32, place: vec3, turn: angle, kind: Kind, says: text, wait: duration = 2s, \
+                      all: list<int> = [], mood: Kind = Kind.small) {}\n";
+        let mut shown = Shown::new("scene 2d\nentity A {\n    at: (0, 0),\n    Many many {},\n}\n");
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        view.read_script(Path::new("scripts/Many.hor"), script);
+        view.inspector.invalidate();
+        view.select(Some(0));
+        shown.frame();
+        let property = |shown: &Shown, name: &str| {
+            let hits = shown.view().hits.borrow();
+            let found = hits.iter().find_map(|region| match &region.hit {
+                Hit::Property(property) if &*property.key == name => Some(property.clone()),
+                _ => None,
+            });
+            found.unwrap_or_else(|| panic!("{name} isn't on show"))
+        };
+        let typed = [
+            ("number", "2.5", "2.5"),
+            ("place", "(1, 2, 3)", "(1, 2, 3)"),
+            ("turn", "30", "30deg"),
+            ("kind", "Kind.large", "large"),
+            ("says", "well", "\"well\""),
+            ("wait", "3", "3s"),
+            ("all", "[1, 2]", "[1, 2]"),
+            ("mood", "large", "large"),
+        ];
+        for (name, text, saved) in typed {
+            let field = property(&shown, name);
+            let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+            assert_eq!(view.write_property(0, &field, text), None);
+            let source = &view.document.as_ref().unwrap().source;
+            assert!(source.contains(&format!("{name}: {saved},")), "{name}: {source}");
+            shown.frame();
+        }
+
+        // An enum has its cases to choose from, also where the scene has one in quotes.
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        view.document.as_mut().unwrap().write_field(0, Some(0), "kind", "\"5\"".into()).unwrap();
+        shown.frame();
+        let field = property(&shown, "kind");
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        view.edit_property(field.clone(), Vec2::ZERO, Shown::BOUNDS, false);
+        let offered: Vec<_> = view.options(view.popup.as_ref().unwrap()).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(offered, ["small", "large"]);
+        assert_eq!(view.write_property(0, &field, "small"), None);
+        assert!(view.document.as_ref().unwrap().source.contains("kind: small,"));
     }
 
     #[test]

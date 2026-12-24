@@ -49,6 +49,8 @@ pub(super) enum Kind {
     Reference,
     /// An easing: two control points or the name of one.
     Curve,
+    /// A value of a script that has no editor of its own, as a list. It is saved the way it is typed.
+    Typed,
 }
 
 impl Kind {
@@ -101,6 +103,8 @@ pub(super) struct Property {
     pub range: Option<(f32, f32)>,
     /// What the script has for it while no document has a value.
     pub plain: Option<Rc<str>>,
+    /// The cases of the enum it is one of.
+    pub words: Option<Rc<[String]>>,
 }
 
 impl Property {
@@ -112,17 +116,33 @@ impl Property {
             kind,
             range: (kind == Kind::Bounded).then(|| range(key)),
             plain: None,
+            words: None,
         }
     }
+}
 
-    /// The same of a field that a script declares.
-    fn of_script(component: Option<usize>, key: &str, value: &str, field: &SchemaField) -> Self {
-        let mut property = Self::new(component, key, value);
-        if let Some(range) = field.range {
-            (property.kind, property.range) = (Kind::Bounded, Some(range));
+/// How the inspector edits a field that a script declares. The type says it, since a value may be missing or wrong.
+fn editor(field: &SchemaField, key: &str, value: &str) -> Kind {
+    let guess = classify(key, value);
+    match &*field.of {
+        "int" | "i64" | "u8" | "byte" | "float" | "f32" | "f64" | "number" | "angle" | "duration" | "frames" | "length" => {
+            match classify(key, "0") {
+                Kind::Bounded => Kind::Bounded,
+                _ => Kind::Number,
+            }
         }
-        property.plain = Some(field.value.as_str().into());
-        property
+        "bool" => Kind::Toggle,
+        "vec2" => Kind::Pair,
+        "vec3" => Kind::Triple,
+        "vec4" if guess == Kind::Curve => guess,
+        "vec4" | "quat" | "rect" | "Rect" => Kind::Rect,
+        "color" | "Color" => Kind::Color,
+        "asset" => Kind::Reference,
+        "text" if matches!(guess, Kind::Reference | Kind::Curve) || is_named(key) => guess,
+        "text" => Kind::Text,
+        // The name of a file or a word in quotes stays one.
+        _ if value.starts_with('"') => guess,
+        _ => Kind::Typed,
     }
 }
 
@@ -266,10 +286,16 @@ pub(super) fn choices(component: &str, key: &str) -> Option<&'static [&'static s
     CHOICES.iter().find(|(kind, name, _)| *kind == component && *name == key).map(|(_, _, words)| *words)
 }
 
+/// Whether a field holds the name of a tag or a layer.
+fn is_named(key: &str) -> bool {
+    matches!(last(key), "tag" | "layer" | "sorting_layer" | "mask")
+}
+
 /// Whether a scene has the value of a field without quotes, as it does with the names of tags and layers and with the
 /// words the engine knows. `raw` is what the field is now: a script can have texts to choose from.
 pub(super) fn is_name(property: &Property, raw: &str) -> bool {
-    matches!(last(&property.key), "tag" | "layer" | "sorting_layer" | "mask")
+    property.words.is_some()
+        || is_named(&property.key) && (property.plain.is_none() || matches!(property.kind, Kind::Choice | Kind::Text))
         || property.kind == Kind::Choice && !raw.starts_with('"')
 }
 
@@ -376,6 +402,8 @@ pub(super) struct Inspector {
     room: Cell<f32>,
     /// The components and behaviours of the project's scripts by their names.
     pub scripts: HashMap<String, Rc<Script>>,
+    /// The enums of the project's scripts with their cases, and the files they stand in.
+    pub enums: Vec<(String, Rc<[String]>, PathBuf)>,
     built: RefCell<Option<Built>>,
 }
 
@@ -500,6 +528,19 @@ impl Inspector {
             property,
             missing: None,
         }
+    }
+
+    /// The property of a field that a script declares.
+    fn of_script(&self, component: Option<usize>, key: &str, value: &str, field: &SchemaField) -> Property {
+        let mut property = Property::new(component, key, value);
+        property.words = self.enums.iter().find(|(name, ..)| *name == field.of).map(|(_, words, _)| Rc::clone(words));
+        property.kind = if property.words.is_some() { Kind::Choice } else { editor(field, key, value) };
+        property.range = (property.kind == Kind::Bounded).then(|| range(key));
+        if let Some(range) = field.range {
+            (property.kind, property.range) = (Kind::Bounded, Some(range));
+        }
+        property.plain = Some(field.value.as_str().into());
+        property
     }
 
     fn script_field(&self, kind: &str, name: &str) -> Option<&SchemaField> {
@@ -671,7 +712,7 @@ impl Inspector {
                 let raw =
                     field_value(&component.fields, &doc.source, &[&field.name]).unwrap_or_default();
                 let property = match self.script_field(&component.kind, &field.name) {
-                    Some(known) => Property::of_script(Some(i), &field.name, raw, known),
+                    Some(known) => self.of_script(Some(i), &field.name, raw, known),
                     None => Property::new(Some(i), &field.name, raw),
                 };
                 items.push(self.field(doc, id, root, property, raw));
@@ -682,7 +723,7 @@ impl Inspector {
             }
             let written = |name: &str| field_value(&component.fields, &doc.source, &[name]).is_some();
             items.extend(self.unwritten((doc, id, root), &component.kind, &written, &|field| {
-                Property::of_script(Some(i), &field.name, &field.value, field)
+                self.of_script(Some(i), &field.name, &field.value, field)
             }));
         }
         // Inherited prefab components not defined inline on the scene entity: their fields are
@@ -707,7 +748,7 @@ impl Inspector {
                         .or_else(|| field_value(&pcomp.fields, &pd.source, &[&field.name]))
                         .unwrap_or_default();
                     let property = match self.script_field(&pcomp.kind, &field.name) {
-                        Some(known) => Property::of_script(None, &override_key, raw, known),
+                        Some(known) => self.of_script(None, &override_key, raw, known),
                         None => Property::new(None, &override_key, raw),
                     };
                     items.push(self.field(doc, id, root, property, raw));
@@ -725,13 +766,13 @@ impl Inspector {
                 let open = |name: &str| field_value(&pcomp.fields, &pd.source, &[name]).is_none();
                 for field in script.filter(|field| field.is_given && open(&field.name)) {
                     if let Some(raw) = own(&field.name) {
-                        let property = Property::of_script(None, &key_of(&field.name), raw, field);
+                        let property = self.of_script(None, &key_of(&field.name), raw, field);
                         items.push(self.field(doc, id, root, property, raw));
                     }
                 }
                 let written = |name: &str| !open(name) || own(name).is_some();
                 items.extend(self.unwritten((doc, id, root), &pcomp.kind, &written, &|field| {
-                    Property::of_script(None, &key_of(&field.name), &field.value, field)
+                    self.of_script(None, &key_of(&field.name), &field.value, field)
                 }));
             }
         }
