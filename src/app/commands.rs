@@ -1053,6 +1053,19 @@ impl CommandRouter {
     }
 }
 
+/// Whether an action works on the text of the file in front. Behind a scene nobody would see what it changes there.
+pub(super) fn changes_the_code(action: &AppAction) -> bool {
+    match action {
+        AppAction::Undo | AppAction::Redo | AppAction::FormatActive => true,
+        AppAction::RunCommand(id) => match canonical_command_id(id) {
+            "edit.find_in_files" | "edit.replace_in_files" => false,
+            "lsp.format_document" | "lsp.rename" | "lsp.code_actions" | "hidl.fix_all_performance" => true,
+            id => id.starts_with("edit."),
+        },
+        _ => false,
+    }
+}
+
 /// The commands whose keys mean something else, or nothing, outside of their mode.
 fn belongs_to_a_mode(command_id: &str) -> bool {
     matches!(
@@ -1085,20 +1098,21 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
     match canonical {
         // The Engine workspace has a scene to save.
         "file.save" | "file.save_as" => ctx.has_active_document || ctx.engine_active,
-        "file.revert"
-        | "file.close_tab"
-        | "edit.undo"
+        // The scene lies over the text of the file and has its own way back.
+        "edit.undo"
         | "edit.redo"
         | "edit.find_in_file"
         | "edit.replace_in_file"
-        | "go.line"
-        | "go.symbol"
         | "lsp.format_document"
         | "lsp.trigger_completion"
-        | "lsp.go_to_definition"
         | "lsp.code_actions"
+        | "hidl.fix_all_performance" => ctx.has_active_document && !ctx.engine_active,
+        "file.revert"
+        | "file.close_tab"
+        | "go.line"
+        | "go.symbol"
+        | "lsp.go_to_definition"
         | "lsp.find_references"
-        | "hidl.fix_all_performance"
         | "go.recent_tab"
         | "go.recent_tab_back"
         | "go.next_tab"

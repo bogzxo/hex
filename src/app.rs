@@ -2272,6 +2272,10 @@ impl HexApp {
 
     /// Execute an `AppAction` immediately.
     pub fn dispatch(&mut self, action: AppAction) {
+        if self.mode_covers_workbench() && commands::changes_the_code(&action) {
+            self.set_status("The code is not on show, so nothing was changed in it.", false);
+            return;
+        }
         if self.nav_dispatch(&action) {
             return;
         }

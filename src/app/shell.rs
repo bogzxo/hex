@@ -197,13 +197,14 @@ impl HexApp {
             .unwrap_or(false);
         let designer_active = self.designer_active();
         let notebook_active = self.notebooks_is_active();
+        let covered = self.mode_covers_workbench();
         let mut state = MenuState {
             has_active_file: probe.has_active_file,
             has_active_path: probe.has_active_path,
             has_dirty_files: probe.has_dirty_files,
             has_workspace: self.primary_root().is_some(),
-            can_undo: probe.can_undo,
-            can_redo: probe.can_redo,
+            can_undo: probe.can_undo && !covered,
+            can_redo: probe.can_redo && !covered,
             open_tab_count: probe.open_tab_count,
             sidebar_visible: self.sidebar_visible,
             sidebar_view: self.sidebar_view,
