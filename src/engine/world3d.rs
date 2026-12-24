@@ -1,7 +1,7 @@
 //! A 3D document as a world the engine can draw. The engine's own parser and registry read it, so prefabs,
 //! overrides and defaults mean here what they mean in the game. No script runs in it and nothing falls.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -70,6 +70,27 @@ struct Node {
     children: Vec<Node>,
 }
 
+/// Every node by the names from the root of the scene down, and how the document has it.
+#[derive(Default)]
+struct Paths {
+    ids: HashMap<String, EntityId>,
+    own: HashMap<EntityId, (Spatial, bool)>,
+}
+
+impl Paths {
+    fn add(&mut self, before: &str, nodes: &[Node]) {
+        for node in nodes {
+            let path = format!("{before}{}", node.name);
+            let pose = node.pose.map_or(Spatial::None, |pose| Spatial::D3(place(&pose)));
+            self.own.insert(node.id, (pose, node.enabled));
+            if !node.children.is_empty() {
+                self.add(&format!("{path}/"), &node.children);
+            }
+            self.ids.entry(path).or_insert(node.id);
+        }
+    }
+}
+
 /// How the running game has something of the scene. What it doesn't say is as in the document.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Shown {
@@ -102,12 +123,14 @@ pub(super) struct DocumentWorld3D {
     registry: Registry,
     pub world: World,
     nodes: Vec<Node>,
+    /// The same by path, once a game asks for one, until the next reading.
+    paths: Option<Paths>,
     revision: u64,
     /// The entity of each one in the document, and back.
     ids: Vec<Option<EntityId>>,
     indices: HashMap<EntityId, usize>,
     /// The entities that stand where the running game has them.
-    followed: Vec<EntityId>,
+    followed: HashSet<EntityId>,
     sun: EntityId,
     sky: EntityId,
     light: Light,
@@ -145,10 +168,11 @@ impl DocumentWorld3D {
             registry,
             world,
             nodes: vec![],
+            paths: None,
             revision: 0,
             ids: vec![],
             indices: HashMap::new(),
-            followed: vec![],
+            followed: HashSet::new(),
             sun,
             sky,
             light: Light::Scene,
@@ -189,6 +213,7 @@ impl DocumentWorld3D {
             return false;
         }
         self.revision = document.revision();
+        self.paths = None;
         let path = self.source.resolve_path(&document.path.to_string_lossy());
         let stale = {
             let mut held = self.source.text.lock().unwrap_or_else(PoisonError::into_inner);
@@ -233,13 +258,21 @@ impl DocumentWorld3D {
 
     /// Finds the entity that each one of the document became. A parent stands before its children there.
     fn link(&mut self, document: &Document) {
+        // A level may have thousands, so none of them is searched. The first of a name counts.
+        let by_name = |level: &'_ [Node]| -> HashMap<_, _> {
+            level.iter().enumerate().rev().map(|(at, node)| (node.name.clone(), at)).collect()
+        };
+        let roots = by_name(&self.nodes);
+        let mut below: HashMap<usize, HashMap<String, usize>> = HashMap::new();
         let mut nodes: Vec<Option<&Node>> = Vec::with_capacity(document.entities.len());
         for entity in &document.entities {
-            let level = match entity.parent {
-                None => Some(&self.nodes),
-                Some(parent) => nodes[parent].map(|parent| &parent.children),
-            };
-            nodes.push(level.and_then(|level| level.iter().find(|node| node.name == entity.name)));
+            nodes.push(match entity.parent {
+                None => roots.get(&entity.name).map(|at| &self.nodes[*at]),
+                Some(parent) => nodes[parent].and_then(|above| {
+                    let level = below.entry(parent).or_insert_with(|| by_name(&above.children));
+                    level.get(&entity.name).map(|at| &above.children[*at])
+                }),
+            });
         }
         self.ids.clear();
         self.ids.extend(nodes.iter().map(|node| node.map(|node| node.id)));
@@ -252,22 +285,28 @@ impl DocumentWorld3D {
     pub fn follow(&mut self, game: &BTreeMap<String, Shown>, held: Option<usize>) {
         let held = held.and_then(|index| self.id_of(index));
         let before = std::mem::take(&mut self.followed);
-        let own = |node: &Node| {
-            (node.id, node.pose.map_or(Spatial::None, |pose| Spatial::D3(place(&pose))), node.enabled)
-        };
+        if game.is_empty() && before.is_empty() {
+            return;
+        }
+        let paths = self.paths.take().unwrap_or_else(|| {
+            let mut paths = Paths::default();
+            paths.add("", &self.nodes);
+            paths
+        });
         for (path, shown) in game {
-            let node = node_at(&self.nodes, path).filter(|node| Some(node.id) != held);
-            let Some((id, pose, enabled)) = node.map(own) else { continue };
-            self.followed.push(id);
+            let Some(id) = paths.ids.get(path).copied().filter(|id| Some(*id) != held) else { continue };
+            let (pose, enabled) = paths.own[&id];
+            self.followed.insert(id);
             self.show(id, shown.pose.map_or(pose, Spatial::D3), shown.enabled.unwrap_or(enabled));
         }
         for id in before {
             if !self.followed.contains(&id)
-                && let Some((id, pose, enabled)) = node_of(&self.nodes, id).map(own)
+                && let Some((pose, enabled)) = paths.own.get(&id).copied()
             {
                 self.show(id, pose, enabled);
             }
         }
+        self.paths = Some(paths);
     }
 
     fn show(&mut self, id: EntityId, pose: Spatial, enabled: bool) {
@@ -384,21 +423,6 @@ impl DocumentWorld3D {
     }
 }
 
-/// The entity that the names in `path` lead to, from the root of the scene down.
-fn node_at<'a>(nodes: &'a [Node], path: &str) -> Option<&'a Node> {
-    let mut level = nodes;
-    let mut found = None;
-    for name in path.split('/') {
-        let node = level.iter().find(|node| node.name == name)?;
-        (found, level) = (Some(node), node.children.as_slice());
-    }
-    found
-}
-
-fn node_of(nodes: &[Node], id: EntityId) -> Option<&Node> {
-    nodes.iter().find_map(|node| if node.id == id { Some(node) } else { node_of(&node.children, id) })
-}
-
 /// One reading on its way into the world.
 struct Apply<'a> {
     world: &'a mut World,
@@ -411,16 +435,36 @@ struct Apply<'a> {
 impl Apply<'_> {
     /// Makes the entities of a level those that `wanted` has. Names are its keys, as in the document.
     fn level(&mut self, parent: Option<EntityId>, nodes: &mut Vec<Node>, wanted: &[EntitySpec]) {
-        let mut old = std::mem::take(nodes);
+        let mut old: Vec<Option<Node>> = std::mem::take(nodes).into_iter().map(Some).collect();
+        nodes.reserve(wanted.len());
+        // Mostly nothing moved, and then the next one is the one that is looked for. Where that isn't so, all of them are put
+        // down by name, the first of a name last.
+        let mut next = 0;
+        let mut names: Option<HashMap<String, Vec<usize>>> = None;
         for (at, spec) in wanted.iter().enumerate() {
-            // Mostly nothing moved, and then it is in the same place.
-            let found = if old.first().is_some_and(|node| node.name == spec.name) {
-                Some(0)
+            let is_it = |node: &Option<Node>| node.as_ref().is_some_and(|node| node.name == spec.name);
+            let found = if old.get(next).is_some_and(is_it) {
+                Some(next)
+            } else if old.is_empty() {
+                None
             } else {
-                old.iter().position(|node| node.name == spec.name)
+                let names = names.get_or_insert_with(|| {
+                    let mut names: HashMap<String, Vec<usize>> = HashMap::new();
+                    for (at, node) in old.iter().enumerate().rev() {
+                        if let Some(node) = node {
+                            names.entry(node.name.clone()).or_default().push(at);
+                        }
+                    }
+                    names
+                });
+                let places = names.get_mut(&spec.name);
+                places.and_then(|places| std::iter::from_fn(|| places.pop()).find(|at| old[*at].is_some()))
             };
-            let mut node = match found {
-                Some(found) => old.remove(found),
+            if let Some(found) = found {
+                next = found + 1;
+            }
+            let mut node = match found.and_then(|found| old[found].take()) {
+                Some(node) => node,
                 None => self.make(parent, spec),
             };
             self.entity(&mut node, spec);
@@ -428,7 +472,7 @@ impl Apply<'_> {
             debug_assert_eq!(nodes.len(), at);
             nodes.push(node);
         }
-        for gone in old {
+        for gone in old.into_iter().flatten() {
             self.touched += 1;
             self.world.destroy(gone.id);
         }
@@ -621,6 +665,31 @@ mod tests {
         assert_eq!((world.touched, world.id_of(8)), (1, before));
         assert_eq!(block(&world, 8).size, Vec3::splat(2.0));
         assert!(!world.read(&document), "the same text has nothing to do");
+    }
+
+    /// By their names, however they were moved, and with thousands beside each other too.
+    #[test]
+    fn a_level_in_another_order_has_the_same_entities() {
+        let scene = |order: &mut dyn Iterator<Item = usize>| {
+            let blocks: String = order.map(|i| format!("  entity Block{i} {{ at: ({i}, 0, 0) }},\n")).collect();
+            format!("scene 3d\nentity Hall {{\n{blocks}}}\n")
+        };
+        let (mut world, document) = open(scene(&mut (0..7200)));
+        let ids: HashMap<String, EntityId> = (document.entities.iter().enumerate())
+            .map(|(at, entity)| (entity.name.clone(), world.id_of(at).unwrap()))
+            .collect();
+        // Backwards, without one, and with one that is new.
+        let path = document.path.clone();
+        let text = scene(&mut (3..7201).rev().chain([1, 0]));
+        let document = Document::parse(path, text).unwrap();
+        assert!(world.read(&document));
+        for (at, entity) in document.entities.iter().enumerate() {
+            let now = world.id_of(at).unwrap();
+            assert_eq!(world.world.entity(now).unwrap().name, entity.name);
+            assert_eq!(ids.get(&entity.name).copied(), (entity.name != "Block7200").then_some(now));
+        }
+        assert!(world.world.entity(ids["Block2"]).is_none());
+        assert_eq!(world.touched, 2);
     }
 
     #[test]
