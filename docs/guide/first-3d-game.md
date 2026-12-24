@@ -84,6 +84,8 @@ A scene without a light is black in the game. The button **Scene light** above t
 
 There is one sun and one environment for a scene, and as many lamps as you like.
 
+How much of the graphics card the picture may use is the **quality** of the `WorldEnvironment3D`. With `auto` the game takes what suits the card it runs on. Shadows, textures, grass, light probes and reflections have a field each for the case that one of them should be better or cheaper than the rest.
+
 ## Put in a model
 
 Drag a `.glb` file from the Explorer or the Finder into the view. Hex copies it into the folder `models` of the project and puts it into the scene. Pictures and sounds get into the project the same way, and `.gltf` and `.obj` files bring their textures along. You can also copy files into the project's folder yourself. They appear under **Assets** after a moment, with a small picture. A file of more than 32 MB gets its picture once it is in a scene. Drag it from there into the view, and it stands on whatever is under the pointer.
@@ -92,7 +94,9 @@ One unit is one metre. A model made in centimetres comes out a hundred times too
 
 The model brings its own materials. Add a `Material3D` to change them: it begins with the values of the model.
 
-Plants sway in the wind, in the game and in the view while the button **Motion** above it is on. How strong the wind blows is the **Wind** of the `WorldEnvironment3D`.
+Plants sway in the wind, in the game and in the view while the button **Motion** above it is on. How strong the wind blows is the **wind_strength** of the `WorldEnvironment3D`, and **wind_direction** is where it blows to. It comes in gusts, so 0.3 is already a windy day.
+
+A model that isn't a plant from a library stands still at first. Choose grass, bush or tree as the **wind** of its `NaniteMesh3D`.
 
 ## Let grass grow
 
@@ -112,6 +116,8 @@ A yard has gravel, cobbles and grass on one floor. `Ground3D` lays up to four su
 4. Press **T** and paint. The panel at the top left of the view lets you choose the layer. **Ctrl** brings the base back, and **[** and **]** make the brush smaller and larger.
 
 Hex keeps what you paint in a picture in the folder `paint` of the project, and saves it together with the scene. You can also paint it in another program. A floor that also has a `GrassField3D` shows both in the panel, so the grass grows where you want it on the ground you paint.
+
+A script can ask which layer lies under a foot, for the sound of a step. `hit.entity.ground?.under(hit.point)` gives its `name`, which is the name you gave the layer in the Inspector.
 
 ## A figure that moves
 
@@ -147,6 +153,8 @@ behaviour Lift(@range(0, 10) height: f32 = 2.0, @range(0.1, 5) speed: f32 = 1.0)
 ```
 
 Choose a block in the scene, press **+ Add Component** in the Inspector and choose **Lift**. `height` and `speed` are there as fields, because they are parameters of the behaviour.
+
+A parameter without a default has to get a value. The Inspector marks it with **Needs a value**. In a prefab it says **Given later**, because `spawn(prefabs.bolt, at: place, way: up)` can give it to each copy.
 
 - `me` is the entity, `this` is the behaviour itself.
 - `fixed_tick` runs 60 times a second, `dt` is the time since the last one.
