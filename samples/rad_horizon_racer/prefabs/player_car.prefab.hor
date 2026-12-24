@@ -16,8 +16,8 @@ entity PlayerCar {
     },
     Light2D headlights {
         type: spot,
-        direction: 90,
-        aperture: 57.3,
+        direction: 90deg,
+        aperture: 57.3deg,
         cone_softness: 0.45,
         offset: (0, 15),
         radius: 96,
