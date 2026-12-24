@@ -426,7 +426,8 @@ mod tests {
         let provide = |world: &mut World| {
             for (asset, height) in [(&asset, 0.5), (&other, 1.5)] {
                 let positions = vec![[-1.0, height, -1.0], [1.0, height, -1.0], [-1.0, height, 1.0], [1.0, height, 1.0]];
-                provide_collision(world, asset, &CollisionMesh { positions, indices: vec![[0, 2, 1], [1, 2, 3]] });
+                let mesh = CollisionMesh { positions, indices: vec![[0, 2, 1], [1, 2, 3]], ..Default::default() };
+                provide_collision(world, asset, &mesh);
             }
         };
         let mut scene = World::new();

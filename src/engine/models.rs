@@ -220,7 +220,8 @@ impl Models {
             let percent = match state {
                 Some(CookState::Ready(cooked)) => {
                     let header = cooked.mesh.header();
-                    ready.push((file.clone(), cooked.collision.clone(), model_picture::color_of(&cooked.materials)));
+                    let colors = model_picture::colors_of(&cooked.materials, &cooked.collision);
+                    ready.push((file.clone(), cooked.collision.clone(), colors));
                     // A card has room for no more than that.
                     let count = header.source_triangles;
                     let text = format!("{} triangle{}", short(count), if count == 1 { "" } else { "s" });
@@ -253,8 +254,8 @@ impl Models {
         if !ready.is_empty() {
             let (count, send) = (ready.len(), self.pictures.0.clone());
             let draw = move || {
-                for (file, mesh, color) in ready {
-                    let picture = model_picture::draw_colored(&mesh.positions, &mesh.indices, |_| color);
+                for (file, mesh, colors) in ready {
+                    let picture = model_picture::draw_colored(&mesh.positions, &mesh.indices, colors);
                     // Nobody waits for it any more when the project was closed.
                     if send.send((file, picture)).is_err() {
                         return;
