@@ -92,9 +92,11 @@ impl Eye {
     }
 
     /// Without perspective nothing in front of the picture's plane is seen, so it stands far back, and further for a scene
-    /// that is seen from further away.
+    /// that is seen from further away. The renderer ends 10 km behind the plane, so what is looked at is never more than half of
+    /// that away from it.
     fn back(&self) -> Vec3 {
-        self.at - self.ahead() * self.reach.max(1000.0)
+        let away = (self.reach + self.reach.max(1000.0)).min(5000.0);
+        self.at + self.ahead() * (self.reach - away)
     }
 
     pub fn camera(&self) -> Camera {
@@ -299,6 +301,21 @@ mod tests {
             let far = if flat { 1007.0 } else { 7.0 };
             let seen = eye.on_screen(from + way * far, SIZE).unwrap();
             assert!(seen.distance(point) < 0.05, "{seen}");
+        }
+    }
+
+    /// The renderer draws up to 10 km behind the plane of such a picture.
+    #[test]
+    fn without_perspective_what_is_looked_at_is_drawn_from_however_far() {
+        for reach in [0.05, 7.0, 900.0, 3000.0, 8000.0, 20_000.0] {
+            let eye = Eye { flat: true, reach, ..Eye::default() };
+            let place = eye.at + eye.ahead() * reach;
+            let behind = (place - eye.camera().position).dot(eye.ahead());
+            assert!((1000.0..=5001.0).contains(&behind), "{behind} m from a reach of {reach}");
+            // And as much room before it as the scene is wide, or half of all there is.
+            assert!(behind >= reach.min(4999.0), "{behind} m from a reach of {reach}");
+            let (from, _) = eye.ray(SIZE * 0.5, SIZE);
+            assert!(from.distance(eye.camera().position) < 0.1);
         }
     }
 
