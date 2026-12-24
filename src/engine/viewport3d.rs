@@ -1157,7 +1157,7 @@ impl EngineWorkspaceView {
                 for (number, tab) in tabs.iter().enumerate() {
                     let x = panel.x + 8.0 + number as f32 * width;
                     let rect = Rect::new(x, panel.y + PANEL.y + row as f32 * TABS, width - 4.0, 24.0);
-                    pill(ctx, rect, &tab.name, active == tab.paints);
+                    pill(ctx, rect, &super::publish::dialog::fit(ctx.font, &tab.name, 13.0, rect.width - 12.0), active == tab.paints);
                     hits.push(Region::new(rect, Hit::View3D(Chip::Paints(tab.paints)), tab.says.clone()));
                 }
             }
@@ -1177,9 +1177,11 @@ impl EngineWorkspaceView {
                     let entity = view.scene.world.entity(view.scene.id_of(index)?)?;
                     matches!(paints, Paints::Layer(_)).then(|| Ground3D::fault(entity)).flatten()
                 });
+                let layers = rows.iter().flatten().filter(|tab| matches!(tab.paints, Paints::Layer(_)));
+                let only_base = layers.count() == 1;
                 let says = match fault {
                     Some(fault) => format!("{fault}."),
-                    None if paints == Paints::Layer(GroundPart3D::Base) && rows.last().is_some_and(|row| row.len() == 1) => {
+                    None if paints == Paints::Layer(GroundPart3D::Base) && only_base => {
                         "The base lies everywhere. Add another GroundLayer3D to paint it on.".into()
                     }
                     None => format!("Larger with ] and smaller with [. Ctrl {}.", Brush::undoes(paints)),
