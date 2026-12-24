@@ -7,6 +7,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::Duration;
 
 use glam::Vec2;
 use horizon::ui::controls::ButtonFace;
@@ -15,6 +16,7 @@ use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget};
 
+use crate::testing::format_duration;
 use super::reach::bytes;
 use super::{Event as Progress, Manifest, Options, Readiness, Report, STAGES, Stage, Target, Tier};
 
@@ -835,13 +837,13 @@ impl PublishDialog {
             _ if running => ("Publishing\u{2026}".to_owned(), t.readable_muted()),
             Some(Ok(report)) => (
                 format!(
-                    "Published {} \u{b7} {} \u{b7} {} ms",
+                    "Published {} \u{b7} {} \u{b7} {}",
                     report
                         .output
                         .file_name()
                         .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
                     bytes(report.bytes),
-                    report.millis
+                    format_duration(Duration::from_millis(report.millis))
                 ),
                 t.success,
             ),
@@ -879,7 +881,7 @@ impl PublishDialog {
                 },
             );
             if let Some(Stage::Passed(ms)) = &self.stages[i] {
-                let text = format!("{ms} ms");
+                let text = format_duration(Duration::from_millis(*ms));
                 let w = ui.measure(&text, SMALL).x;
                 ctx.canvas.text(
                     &ui,

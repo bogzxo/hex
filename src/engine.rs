@@ -722,7 +722,7 @@ impl EngineWorkspaceView {
         self.lister.start(listing);
         self.read_first_scene();
         self.thumbs.clear();
-        self.models_changed();
+        self.models_changed(&[]);
         self.scene_files_changed_3d(&[], true);
         self.scripts.clear();
         self.behaviours.clear();
@@ -787,8 +787,9 @@ impl EngineWorkspaceView {
             changes.written.iter().chain(&changes.gone).filter(is).cloned().collect::<Vec<_>>()
         };
         // The cooked models know their textures only by the files.
-        if !of(&[Category::Models, Category::Sprites]).is_empty() {
-            self.models_changed();
+        let models = of(&[Category::Models, Category::Sprites]);
+        if !models.is_empty() {
+            self.models_changed(&models);
         }
         self.scene_files_changed_3d(&of(&[Category::Prefabs]), changes.manifest);
         self.viewport.assets_changed();
@@ -923,6 +924,10 @@ impl EngineWorkspaceView {
 
     pub(crate) fn push_console(&mut self, text: String, stderr: bool) {
         self.dock.push(text, stderr);
+    }
+    /// Adds to the last line of the game, and ends it.
+    pub(crate) fn grow_console(&mut self, text: &str, stderr: bool, ends: bool) {
+        self.dock.grow(text, stderr, ends);
     }
     pub(crate) fn drain_open(&mut self) -> Vec<(PathBuf, Option<(usize, usize)>)> {
         std::mem::take(&mut self.files_to_open)

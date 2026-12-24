@@ -64,10 +64,16 @@ const DROP_SETTLES: std::time::Duration = std::time::Duration::from_millis(120);
 const SIDE_PREVIEW_SIZE: (f32, f32) = (360.0, 280.0);
 const MOST_ASSETS: usize = 20_000;
 
+/// A piece of a line that the game wrote.
 struct GameLine {
     text: String,
+    /// The whole line, with the piece that ends it.
+    whole: Option<String>,
     stderr: bool,
 }
+
+/// A line longer than this many bytes goes on in the next one.
+const LONGEST_LINE: usize = 4_000;
 
 #[derive(Default)]
 pub(super) struct EngineState {
@@ -257,15 +263,63 @@ pub(super) fn position(text: &str, byte: usize) -> TextPosition {
     TextPosition::new(line, column)
 }
 
-/// Reads `source` line by line into `tx` until it ends.
+/// Reads `source` into `tx` until it ends. What a script writes with `print` is seen at once, before its line has ended.
 fn pump(source: impl Read + Send + 'static, stderr: bool, tx: std::sync::mpsc::Sender<GameLine>) {
     std::thread::spawn(move || {
-        for line in BufReader::new(source).lines().map_while(Result::ok) {
-            if tx.send(GameLine { text: line, stderr }).is_err() {
-                break;
+        let mut source = BufReader::new(source);
+        let (mut held, mut line) = (Vec::new(), String::new());
+        loop {
+            let got = match source.fill_buf() {
+                Ok(bytes) => {
+                    held.extend_from_slice(bytes);
+                    bytes.len()
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => 0,
+            };
+            source.consume(got);
+            for (text, whole) in pieces(&mut held, &mut line, got == 0) {
+                if tx.send(GameLine { text, whole, stderr }).is_err() {
+                    return;
+                }
+            }
+            if got == 0 {
+                return;
             }
         }
     });
+}
+
+/// Takes from `held` what can be shown, cut at the ends of lines, and the whole line with the piece that ends one. `line` is
+/// what has been shown of the line that goes on. The rest of a letter that isn't there yet stays, unless it's the end.
+fn pieces(held: &mut Vec<u8>, line: &mut String, end: bool) -> Vec<(String, Option<String>)> {
+    let mut pieces = Vec::new();
+    let mut take = |bytes: &[u8], ends: bool| {
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        line.push_str(&text);
+        let whole = (ends || line.len() > LONGEST_LINE).then(|| std::mem::take(line));
+        pieces.push((text, whole));
+    };
+    let mut from = 0;
+    while let Some(length) = held[from..].iter().position(|byte| *byte == b'\n') {
+        let text = &held[from..from + length];
+        take(text.strip_suffix(b"\r").unwrap_or(text), true);
+        from += length + 1;
+    }
+    let rest = &held[from..];
+    let ready = match std::str::from_utf8(rest) {
+        _ if end => rest.len(),
+        Err(error) if error.error_len().is_none() => error.valid_up_to(),
+        // It may be the first half of the end of a line.
+        _ => rest.strip_suffix(b"\r").unwrap_or(rest).len(),
+    };
+    if ready > 0 {
+        take(&rest[..ready], end);
+    } else if end && !line.is_empty() {
+        pieces.push((String::new(), Some(std::mem::take(line))));
+    }
+    held.drain(..from + ready);
+    pieces
 }
 
 /// Sets the write time of every file under `dir` to now. Returns how many were touched.
@@ -2003,14 +2057,11 @@ impl super::HexApp {
                 } else {
                     OutputStream::Stdout
                 };
-                self.tools.output.append_line(
-                    OutputChannelId::Tasks,
-                    line.text.clone(),
-                    stream,
-                    false,
-                );
-                if line.stderr {
-                    note_fault(&mut self.engine_state.last_fault, &line.text);
+                if let Some(whole) = &line.whole {
+                    self.tools.output.append_line(OutputChannelId::Tasks, whole.clone(), stream, false);
+                    if line.stderr {
+                        note_fault(&mut self.engine_state.last_fault, whole);
+                    }
                 }
                 collected.push(line);
                 wrote = true;
@@ -2030,7 +2081,7 @@ impl super::HexApp {
             && let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id)
         {
             for line in collected {
-                view.push_console(line.text, line.stderr);
+                view.grow_console(&line.text, line.stderr, line.whole.is_some());
             }
             view.set_runtime(self.engine_state.child.is_some(), self.engine_state.paused);
             view.frame_ms = self.engine_state.frame_ms;
@@ -2109,12 +2160,12 @@ impl super::HexApp {
             // Its last words may have come after the look above.
             let rest: Vec<_> = self.engine_state.lines.take().map(|lines| lines.try_iter().collect()).unwrap_or_default();
             for line in rest {
-                if line.stderr {
-                    note_fault(&mut self.engine_state.last_fault, &line.text);
+                if let Some(whole) = line.whole.as_ref().filter(|_| line.stderr) {
+                    note_fault(&mut self.engine_state.last_fault, whole);
                 }
                 let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
                 if let Some(view) = view {
-                    view.push_console(line.text, line.stderr);
+                    view.grow_console(&line.text, line.stderr, line.whole.is_some());
                 }
             }
             self.engine_state.child = None;
@@ -2138,7 +2189,27 @@ impl super::HexApp {
 mod tests {
     use std::path::Path;
 
-    use super::{note_fault, script_name};
+    use super::{note_fault, pieces, script_name};
+
+    #[test]
+    fn a_line_is_shown_before_it_ends() {
+        let (mut held, mut line) = (Vec::new(), String::new());
+        let mut read = |bytes: &[u8], end: bool| {
+            held.extend_from_slice(bytes);
+            pieces(&mut held, &mut line, end)
+        };
+        let piece = |text: &str, whole: Option<&str>| (text.to_owned(), whole.map(str::to_owned));
+        assert_eq!(read(b"one", false), [piece("one", None)]);
+        assert_eq!(read(b" two\r\nthree\n", false), [piece(" two", Some("one two")), piece("three", Some("three"))]);
+        // A letter of two bytes, and the end of a line, that come in halves.
+        assert_eq!(read(b"caf\xc3", false), [piece("caf", None)]);
+        assert_eq!(read(b"\xa9\r", false), [piece("\u{e9}", None)]);
+        assert_eq!(read(b"\n", false), [piece("", Some("caf\u{e9}"))]);
+        // What is no text at all doesn't end it.
+        assert_eq!(read(b"\xff!", false), [piece("\u{fffd}!", None)]);
+        assert_eq!(read(b"", true), [piece("", Some("\u{fffd}!"))]);
+        assert!(read(b"", true).is_empty());
+    }
 
     #[test]
     fn the_reason_of_the_end_is_what_the_player_said() {

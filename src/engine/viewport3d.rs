@@ -1560,10 +1560,10 @@ impl EngineWorkspaceView {
         view.is_some_and(|view| std::mem::replace(&mut view.wind.in_front, yes) != yes)
     }
 
-    /// The files of the project were read again.
-    pub(super) fn models_changed(&mut self) {
+    /// These files of the project are others now, or any of them if there are none.
+    pub(super) fn models_changed(&mut self, files: &[PathBuf]) {
         if let Some(view) = self.view3d.get_mut() {
-            view.models.changed();
+            view.models.changed(files);
         }
     }
 

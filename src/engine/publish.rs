@@ -699,6 +699,9 @@ fn check_player(path: &Path) -> Result<(), String> {
 }
 
 fn executable_format(path: &Path) -> &'static str {
+    if path.extension().is_some_and(|end| end == "js") {
+        return "page for browsers";
+    }
     match package::executable_magic(path) {
         Ok([0xcf | 0xce | 0xca | 0xfe, 0xfa | 0xed | 0xfe | 0xba, ..]) => "Mach-O",
         Ok([0x7f, b'E', b'L', b'F']) => "ELF",

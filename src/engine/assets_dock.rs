@@ -88,6 +88,22 @@ pub(super) struct Line {
     pub severity: Severity,
 }
 
+fn severity(text: &str, stderr: bool) -> Severity {
+    let lower = text.to_ascii_lowercase();
+    if lower.contains("error") || lower.starts_with("panic") || stderr && lower.contains("failed") {
+        Severity::Error
+    } else if stderr || lower.contains("warn") {
+        Severity::Warn
+    } else {
+        Severity::Info
+    }
+}
+
+/// A line as the console shows it.
+fn clean(line: &str) -> String {
+    line.replace('\t', "    ").chars().filter(|letter| !letter.is_control()).collect()
+}
+
 pub(super) fn location(line: &str) -> Option<(PathBuf, usize, usize)> {
     for word in line.split_whitespace() {
         let word = word.trim_matches(['(', ')', ',', '"', '\'']);
@@ -239,6 +255,9 @@ pub(super) struct AssetsDock {
     pub selected: Option<usize>,
     pub severity: Option<Severity>,
     pub console: VecDeque<Line>,
+    /// How many lines have left the console at its beginning, and the numbers of the lines that go on, of stdout and stderr.
+    gone: usize,
+    unfinished: [Option<usize>; 2],
     pub metrics: Option<horizon::bridge::Metrics>,
     pub worker_count: usize,
     pub worker_tasks: Vec<WorkerTaskSpan>,
@@ -374,37 +393,41 @@ impl AssetsDock {
     }
 
     pub fn push(&mut self, text: String, stderr: bool) {
-        let lower = text.to_ascii_lowercase();
-        let severity = if lower.contains("error")
-            || lower.starts_with("panic")
-            || stderr && lower.contains("failed")
-        {
-            Severity::Error
-        } else if stderr || lower.contains("warn") {
-            Severity::Warn
-        } else {
-            Severity::Info
-        };
-        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-        for part in normalized.split('\n') {
+        let severity = severity(&text, stderr);
+        for part in text.split(['\n', '\r']).filter(|part| !part.is_empty()) {
+            self.push_line(clean(part), severity);
+        }
+    }
+
+    fn push_line(&mut self, text: String, severity: Severity) {
+        if self.console.len() >= 500 {
+            self.console.pop_front();
+            self.gone += 1;
+        }
+        self.console.push_back(Line { text, severity });
+    }
+
+    /// Adds to the line that the game writes just now, which begins with its first letter and ends with `ends`.
+    pub fn grow(&mut self, text: &str, stderr: bool, ends: bool) {
+        for (at, part) in text.split(['\n', '\r']).enumerate() {
+            let unfinished = &mut self.unfinished[usize::from(stderr)];
+            if at > 0 {
+                *unfinished = None;
+            }
             if part.is_empty() {
                 continue;
             }
-            let mut clean = String::with_capacity(part.len());
-            for ch in part.chars() {
-                match ch {
-                    '\t' => clean.push_str("    "),
-                    c if c.is_control() => {}
-                    c => clean.push(c),
-                }
+            let line = (*unfinished).and_then(|number| self.console.get_mut(number.checked_sub(self.gone)?));
+            if let Some(line) = line {
+                line.text.push_str(&clean(part));
+                line.severity = severity(&line.text, stderr);
+            } else {
+                self.push_line(clean(part), severity(part, stderr));
+                self.unfinished[usize::from(stderr)] = Some(self.gone + self.console.len() - 1);
             }
-            if self.console.len() >= 500 {
-                self.console.pop_front();
-            }
-            self.console.push_back(Line {
-                text: clean,
-                severity,
-            });
+        }
+        if ends {
+            self.unfinished[usize::from(stderr)] = None;
         }
     }
 
@@ -964,6 +987,28 @@ impl AssetsDock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_game_prints_without_an_end_grows_in_one_line() {
+        let mut dock = AssetsDock::default();
+        dock.grow("hp ", false, false);
+        dock.grow("a warning", true, true);
+        dock.grow("7", false, false);
+        dock.push("Saved".into(), false);
+        dock.grow("", false, true);
+        dock.grow("next", false, true);
+        let lines = |dock: &AssetsDock| dock.console.iter().map(|line| line.text.clone()).collect::<Vec<_>>();
+        assert_eq!(lines(&dock), ["hp 7", "a warning", "Saved", "next"]);
+        assert_eq!(dock.console[1].severity, Severity::Warn);
+
+        // A line that has left the console begins again.
+        dock.grow("old", false, false);
+        for number in 0..500 {
+            dock.push(number.to_string(), false);
+        }
+        dock.grow("er", false, true);
+        assert_eq!((dock.console.len(), dock.console[499].text.as_str()), (500, "er"));
+    }
 
     #[test]
     fn pictures_of_models_are_textures() {

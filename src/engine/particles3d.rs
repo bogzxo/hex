@@ -23,9 +23,12 @@ pub(super) const EFFECTS: &[Effect] = &[
             (
                 "Flames",
                 0.0,
-                "rate: 60\nlifetime: 0.8\nshape: disc\nsize: (0.5, 0, 0.5)\nspeed: 0.9\nlook: smoke\nstart_size: 0.35\n\
-                 end_size: 0.05\nstart_color: 0xffb060\nend_color: 0xc02808\nstart_emissive_strength: 6000\n\
-                 end_emissive_strength: 1500\nlit: 0\nblend_mode: additive",
+                // Smoke that is drawn out along its way becomes tongues. They hide what is behind them, because light that is only
+                // added gets pale before a ground in the sun.
+                "rate: 46\nlifetime: 0.6\nlifetime_spread: 0.5\nshape: disc\nsize: (0.42, 0, 0.42)\nspread: 20deg\nspeed: 0.9\n\
+                 gravity: (0, 1.3, 0)\nturbulence: 0.5\nturbulence_size: 0.8\nlook: smoke\nstart_size: 0.28\nend_size: 0.08\n\
+                 size_spread: 0.35\nstretch: 0.18\nstart_color: (1, 0.69, 0.25, 0.8)\nend_color: (0.94, 0.25, 0.03, 0.4)\n\
+                 start_emissive_strength: 30000\nend_emissive_strength: 8000\nfade_in: 0.1\nfade_out: 0.5\nlit: 0",
             ),
             (
                 "Sparks",
@@ -36,7 +39,7 @@ pub(super) const EFFECTS: &[Effect] = &[
             ),
             (
                 "Smoke",
-                0.6,
+                0.7,
                 "rate: 8\nlifetime: 6\nwarm: true\nspeed: 0.6\ngravity: (0, 0.15, 0)\ndrag: 0.4\nwind: 1\nturbulence: 0.3\n\
                  look: smoke\nstart_size: 0.3\nend_size: 1.8\nturn: 20deg\nstart_color: (0.25, 0.25, 0.25, 0.5)\nend_color: (0.44, 0.44, 0.44, 0)",
             ),
@@ -67,13 +70,23 @@ pub(super) const EFFECTS: &[Effect] = &[
     Effect {
         name: "Dust",
         above: 1.5,
-        parts: &[(
-            "Dust",
-            0.0,
-            "rate: 40\nlifetime: 10\nwarm: true\nshape: box\nsize: (6, 3, 6)\nspread: 360deg\nspeed: 0.03\ndrag: 0.5\nwind: 0.05\n\
-             turbulence: 0.06\nturbulence_size: 0.8\nstart_size: 0.006\nend_size: 0.006\nsize_spread: 0.6\nstart_color: (1, 0.96, 0.88, 0.63)\n\
-             end_color: (1, 0.96, 0.88, 0.63)\nfade_in: 0.2",
-        )],
+        parts: &[
+            // What is seen of dust by day are the clouds. Grains alone only show in a beam of light before something dark.
+            (
+                "Clouds",
+                -1.1,
+                "rate: 6\nlifetime: 8\nwarm: true\nshape: box\nsize: (5, 0.6, 5)\nspread: 180deg\nspeed: 0.15\ndrag: 0.4\nwind: 0.4\n\
+                 turbulence: 0.2\nturbulence_size: 2\nlook: smoke\nstart_size: 0.7\nend_size: 2.2\nsize_spread: 0.4\nturn: 12deg\n\
+                 start_color: (0.56, 0.46, 0.34, 0.3)\nend_color: (0.6, 0.51, 0.4, 0)\nfade_in: 0.25\nsoftness: 0.6",
+            ),
+            (
+                "Grains",
+                0.0,
+                "rate: 60\nlifetime: 10\nwarm: true\nshape: box\nsize: (6, 3, 6)\nspread: 360deg\nspeed: 0.03\ndrag: 0.5\nwind: 0.05\n\
+                 turbulence: 0.06\nturbulence_size: 0.8\nstart_size: 0.012\nend_size: 0.012\nsize_spread: 0.6\n\
+                 start_color: (1, 0.96, 0.88, 0.7)\nend_color: (1, 0.96, 0.88, 0.7)\nfade_in: 0.2",
+            ),
+        ],
     },
     Effect {
         name: "Rain",
