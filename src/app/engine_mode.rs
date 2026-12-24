@@ -253,37 +253,6 @@ pub(super) fn position(text: &str, byte: usize) -> TextPosition {
     TextPosition::new(line, column)
 }
 
-/// Resolves a writable per-user clone of a bundled sample and copies it when missing.
-fn writable_sample_dir(slug: &str, src: &Path) -> std::io::Result<PathBuf> {
-    // Beside the rest of what this Hex keeps, so a run with its own data folder stays in it.
-    let base =
-        super::session::rust_hex_data_dir().unwrap_or_else(|| std::env::temp_dir().join("HexRust"));
-    let dst = base.join("sample_workspaces").join(slug);
-    if !dst.join("project.hor").is_file() {
-        copy_dir_recursive(src, &dst)?;
-    }
-    Ok(dst)
-}
-
-fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name == ".hex" {
-            continue;
-        }
-        let from = entry.path();
-        let to = dst.join(&name);
-        if from.is_dir() {
-            copy_dir_recursive(&from, &to)?;
-        } else {
-            std::fs::copy(&from, &to)?;
-        }
-    }
-    Ok(())
-}
-
 /// Reads `source` line by line into `tx` until it ends.
 fn pump(source: impl Read + Send + 'static, stderr: bool, tx: std::sync::mpsc::Sender<GameLine>) {
     std::thread::spawn(move || {
@@ -1094,26 +1063,13 @@ impl super::HexApp {
             self.set_status(format!("Unknown bundled sample '{slug}'."), true);
             return;
         };
-        let Some(src_dir) = crate::hidl_project::samples::locate_sample_dir(slug) else {
-            self.set_status(
-                format!(
-                    "Bundled sample '{}' was not found under samples/{slug}.",
-                    sample.title
-                ),
-                true,
-            );
-            return;
-        };
-        let dir = match writable_sample_dir(slug, &src_dir) {
-            Ok(path) => path,
+        // Beside the rest of what this Hex keeps, so a run with its own data folder stays in it.
+        let base = super::session::rust_hex_data_dir().unwrap_or_else(|| std::env::temp_dir().join("HexRust"));
+        let dir = base.join("sample_workspaces").join(slug);
+        let kept = match crate::hidl_project::samples::put_copy(slug, &dir) {
+            Ok(kept) => kept,
             Err(err) => {
-                self.set_status(
-                    format!(
-                        "Could not prepare writable sample '{}': {err}",
-                        sample.title
-                    ),
-                    true,
-                );
+                self.set_status(format!("Could not prepare writable sample '{}': {err}", sample.title), true);
                 return;
             }
         };
@@ -1131,10 +1087,11 @@ impl super::HexApp {
         {
             view.focus_document(scene, 0);
         }
-        self.set_status(
-            format!("Opened sample: {} ({})", sample.title, dir.display()),
-            false,
-        );
+        let mut said = format!("Opened sample: {} ({})", sample.title, dir.display());
+        if let Some(kept) = kept {
+            said = format!("{said}. The one you changed was for an older Hex and is in {} now.", kept.display());
+        }
+        self.set_status(said, false);
         self.ui.request_redraw();
     }
 
