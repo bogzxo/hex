@@ -8,11 +8,4 @@ project {
     entry_scene: "scenes/World1_1.scene.hor",
     layers: [sky, ground, blocks, actors, projectiles, pickups],
     tags: [player, enemy, block, question_block, coin, powerup, flagpole, hazard],
-    // The keys of the engine, and a gamepad besides.
-    actions: {
-        move_x: { minus: [A, Left, Pad.LeftStickLeft, Pad.DPadLeft], plus: [D, Right, Pad.LeftStickRight, Pad.DPadRight] },
-        jump: [Space, W, Up, Z, K, Pad.A],
-        run: [ShiftLeft, ShiftRight, X, J, Pad.B],
-        fire: [J, Z, ControlLeft, Mouse.Left, Pad.X],
-    },
 }
