@@ -601,6 +601,12 @@ impl super::HexApp {
         view.map_or(0, EngineWorkspaceView::texts_state)
     }
 
+    /// Whether a scene file has its text from the Engine workspace of this window.
+    pub(super) fn engine_has_written(&self, path: &Path, text: &str) -> bool {
+        let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        view.is_some_and(|view| view.has_written(path, text))
+    }
+
     /// Gives a scene the unsaved text of a Hex before this one back.
     pub(super) fn engine_take_back(&mut self, path: &Path, text: &str) -> Result<bool, String> {
         let id = self.engine_mount();

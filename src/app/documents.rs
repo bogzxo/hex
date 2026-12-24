@@ -940,7 +940,11 @@ impl super::HexApp {
                     }
                     match self.with_editor(|ed| ed.accept_external_change(index)) {
                         Ok(()) => {
+                            let mut own = false;
                             if let Some(path) = path {
+                                own = self.editor.tab(index).is_some_and(|tab| {
+                                    self.engine_has_written(&path, &tab.document().text().to_string())
+                                });
                                 let now = self.now_ms();
                                 let lines = self
                                     .editor
@@ -955,7 +959,9 @@ impl super::HexApp {
                                     .unwrap_or_default();
                                 self.tools.on_document_edited(&path, lines, now);
                             }
-                            self.set_status(format!("Reloaded {name} (changed on disk)"), false);
+                            if !own {
+                                self.set_status(format!("Reloaded {name} (changed on disk)"), false);
+                            }
                         }
                         Err(err) => {
                             self.set_status(format!("Could not reload {name}: {err}"), true);

@@ -4,6 +4,7 @@
 //! unsaved, and the document says so until the file has its text.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -38,6 +39,8 @@ pub(super) struct Saves {
     news: Vec<SaveNews>,
     /// The pictures of grounds, which have threads of their own.
     masks: MaskFiles,
+    /// The text each file got last from here. Who has the same file open as text knows by it whose change it was.
+    written: HashMap<PathBuf, String>,
 }
 
 impl Saves {
@@ -63,6 +66,7 @@ impl Saves {
         let known = known.map(str::to_owned).collect();
         let save = Save { path: document.path.clone(), text: document.source.clone(), open, said: false };
         let bytes = document.source.clone().into_bytes();
+        self.written.insert(document.path.clone(), document.source.clone());
         self.waiting.hand_over(save, document.path.clone(), bytes, Some(known)).map_err(|error| error.to_string())
     }
 }
@@ -127,6 +131,12 @@ impl EngineWorkspaceView {
             self.saves.news.push(SaveNews::Waits(save.path.clone()));
         }
         fine
+    }
+
+    /// Whether the file has `text` from a save of this workspace and not from another program.
+    pub(crate) fn has_written(&self, path: &Path, text: &str) -> bool {
+        let same = |written: &str| written.lines().eq(text.lines());
+        self.saves.written.iter().any(|(file, written)| same(written) && super::same_file(file, path))
     }
 
     fn save_document(&mut self, wait: bool) -> bool {
@@ -342,6 +352,8 @@ mod tests {
         put(&mut next, 5);
         assert!(next.save());
         assert!(next.texts_state() > before && next.unsaved_texts().count() == 0);
+        // Its tab in the editor hears of a new text, and that it was no other program.
+        assert!(next.has_written(&path, &scene(5).replace('\n', "\r\n")) && !next.has_written(&path, &scene(6)));
     }
 
     #[test]
