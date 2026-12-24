@@ -110,6 +110,11 @@ pub enum DebugViewAction {
         path: PathBuf,
         line: u32,
     },
+    /// Stop at such exceptions or let them pass.
+    SetExceptionFilter {
+        id: String,
+        on: bool,
+    },
     RemoveWatch(usize),
     OpenLocation {
         path: PathBuf,
@@ -237,6 +242,12 @@ enum DebugRow {
     FunctionBreakpoint {
         name: String,
     },
+    /// Something besides breakpoints that the debugger can stop at.
+    ExceptionFilter {
+        id: String,
+        label: String,
+        on: bool,
+    },
     /// The fault a HIDL session is stopped on.
     Trap {
         text: String,
@@ -302,6 +313,10 @@ pub struct DebugPanel {
     watches: Vec<WatchEntry>,
     breakpoints: Vec<BreakpointSpec>,
     function_breakpoints: Vec<String>,
+    /// Id, name and whether it is on.
+    exception_filters: Vec<(String, String, bool)>,
+    /// The entity of a game whose script stands still.
+    stopped_in: Option<String>,
     workspace_roots: Vec<PathBuf>,
     is_hidl: bool,
     trap: Option<String>,
@@ -341,6 +356,8 @@ impl DebugPanel {
             watches: Vec::new(),
             breakpoints: Vec::new(),
             function_breakpoints: Vec::new(),
+            exception_filters: Vec::new(),
+            stopped_in: None,
             workspace_roots: Vec::new(),
             is_hidl: false,
             trap: None,
@@ -372,6 +389,10 @@ impl DebugPanel {
             self.breakpoints = breakpoints.into_iter().cloned().collect();
         }
         copy_if_changed(&mut self.function_breakpoints, debug.function_breakpoints());
+        let filters = debug.exception_filters();
+        self.exception_filters =
+            filters.map(|(filter, on)| (filter.id.clone(), filter.label.clone(), on)).collect();
+        self.stopped_in = debug.stopped_in().map(|entity| entity.name.clone());
         copy_if_changed(&mut self.workspace_roots, tools.workspace_roots());
         self.is_hidl = debug.is_hidl();
         self.trap = debug.trap().map(|t| {
@@ -513,7 +534,9 @@ impl DebugPanel {
         // Call Stack section with external frame collapsing (matching HexDebugging.Side.cs:84-103)
         if self.is_stopped() && !self.frames.is_empty() {
             let expanded = !self.collapsed_sections.contains(&DebugSection::CallStack);
-            let badge = if self.threads.len() > 1 {
+            let badge = if let Some(entity) = &self.stopped_in {
+                format!("{} · in {entity}", self.frames.len())
+            } else if self.threads.len() > 1 {
                 self.threads
                     .iter()
                     .find(|t| t.id == self.active_thread_id)
@@ -665,6 +688,12 @@ impl DebugPanel {
                         });
                     }
                 }
+            }
+        }
+
+        if bp_expanded {
+            for (id, label, on) in &self.exception_filters {
+                rows.push(DebugRow::ExceptionFilter { id: id.clone(), label: label.clone(), on: *on });
             }
         }
 
@@ -1283,6 +1312,17 @@ impl Widget for DebugPanel {
                             );
                         }
                     }
+                    DebugRow::ExceptionFilter { label, on, .. } => {
+                        let (dot, ink) = match on {
+                            true => (ctx.theme.danger, ctx.theme.text),
+                            false => (ctx.theme.muted.with_alpha(0.45), ctx.theme.muted),
+                        };
+                        let at = Rect::new(row_rect.x + 8.0, row_rect.y + 6.0, 9.0, 9.0);
+                        c.rounded_rect(at, 2.0, dot);
+                        let text = format!("Stop at {}", label.to_lowercase());
+                        let place = Vec2::new(row_rect.x + 22.0, row_rect.y + 3.0);
+                        c.text(ctx.font, &text, place, FONT_PX, ink);
+                    }
                     DebugRow::FunctionBreakpoint { name } => {
                         c.text(
                             ctx.font,
@@ -1545,6 +1585,12 @@ impl Widget for DebugPanel {
                             self.start_edit(EditTarget::Watch(*index), expression.clone());
                         }
                     }
+                    DebugRow::ExceptionFilter { id, on, .. } => {
+                        self.view_actions.push(DebugViewAction::SetExceptionFilter {
+                            id: id.clone(),
+                            on: !*on,
+                        });
+                    }
                     DebugRow::Breakpoint { path, line, .. } => {
                         if pos.x >= tree.x + tree.width - 20.0 {
                             self.view_actions.push(DebugViewAction::RemoveBreakpoint {
@@ -1650,6 +1696,11 @@ pub fn apply_debug_actions(
             }
             DebugViewAction::RemoveBreakpoint { path, line } => {
                 tools.debug.remove_breakpoint(&path, line);
+            }
+            DebugViewAction::SetExceptionFilter { id, on } => {
+                if let Err(err) = tools.debug.set_exception_filter(&id, on) {
+                    say(app_out, err, true);
+                }
             }
             DebugViewAction::RemoveWatch(idx) => {
                 tools.debug.remove_watch(idx);
@@ -2816,6 +2867,24 @@ mod tests {
         assert_eq!(panel.filtered_items().len(), 4);
         panel.show_perf = false;
         assert_eq!(panel.filtered_items().len(), 2);
+    }
+
+    #[test]
+    fn the_debug_panel_turns_stops_at_faults_off() {
+        let mut tools = Tools::new();
+        let mut panel = DebugPanel::new();
+        for wanted in [true, false, true] {
+            panel.sync_from_tools(&tools);
+            let rows = panel.build_rows();
+            let is_on = rows.iter().find_map(|row| match row {
+                DebugRow::ExceptionFilter { id, on, .. } if id == "faults" => Some(*on),
+                _ => None,
+            });
+            assert_eq!(is_on, Some(wanted));
+            let on = !wanted;
+            let ask = vec![DebugViewAction::SetExceptionFilter { id: "faults".into(), on }];
+            apply_debug_actions(&mut tools, ask, &mut Vec::new());
+        }
     }
 
     #[test]

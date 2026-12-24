@@ -788,6 +788,15 @@ impl super::HexApp {
         {
             self.engine_leave();
         }
+        for event in &update.debug_events {
+            let entity = match event {
+                DebugManagerEvent::SessionEvent(event) => event.entity.as_ref(),
+                _ => None,
+            };
+            if let Some(entity) = entity {
+                self.engine_show_stopped(entity.id);
+            }
+        }
         for ev in update.debug_events {
             self.tools_state.debug_panel_dirty = true;
             match &ev {

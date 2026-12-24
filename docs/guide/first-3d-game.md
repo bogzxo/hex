@@ -245,7 +245,11 @@ A game you play in Hex keeps this in `.hex/save.json` of the project. Delete the
 
 Leave the game running, change a value in the Inspector or a script, and save. The game goes on with it. It doesn't begin again, so you stay where you are.
 
-A click beside a line number sets a breakpoint. The game stops when it comes to that line, and the values are shown beside the code.
+A click beside a line number sets a breakpoint. The game stops when it comes to that line, and the values are shown beside the code. Physics, sound and animations stand still with it, and F5 goes on.
+
+Often many entities have the same script. **Debug** says beside the call stack in which one the game stopped, and the workspace selects it in the scene. To stop for one of them only, click the breakpoint in **Debug** and give it a condition like `me.name == "Guard"`.
+
+The game also stops where a script fails. **Stop at faults** below the breakpoints turns that off.
 
 ## Give it to somebody
 

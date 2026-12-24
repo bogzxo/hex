@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use horizon_tooling::{
     AttachOptions, DebugAnswer, DebugBreakpoint, DebugDataBreakpoint, DebugEvent, DebugEventKind,
-    DebugException, DebugFrame, DebugInstructionBreakpoint, DebugModule, DebugScope, DebugSession,
+    DebugEntity, DebugException, DebugFrame, DebugInstructionBreakpoint, DebugModule, DebugScope, DebugSession,
     DebugSource, DebugState, DebugThread, DebugTimeline, DebugVariable, ExceptionFilter,
     HitCondition, HitKind, LaunchOptions, PendingDebugRequest, parse_fix, parse_jump,
     parse_timeline,
@@ -544,7 +544,11 @@ pub struct DebugManager {
     sessions: u64,
     breakpoints: BTreeMap<PathBuf, Vec<BreakpointSpec>>,
     function_breakpoints: Vec<String>,
-    selected_exception_filters: Option<Vec<String>>,
+    /// The filters of the last session, to be chosen from before the next one. Before the first
+    /// one those of HIDL are known.
+    exception_filters: Vec<ExceptionFilter>,
+    /// Which of them somebody turned on or off, by id. The others are as the debugger has them.
+    exception_choice: BTreeMap<String, bool>,
     watches: Vec<WatchEntry>,
     threads: Vec<DebugThread>,
     frames: Vec<DebugFrame>,
@@ -562,6 +566,7 @@ pub struct DebugManager {
     queued_jump: Option<DebugRequestKind>,
     trap: Option<DebugException>,
     stop_reason: String,
+    stopped_in: Option<DebugEntity>,
     console: DebugConsole,
     last_fix: Option<FixReport>,
     last_fix_failure: Option<FixFailure>,
@@ -620,7 +625,13 @@ impl DebugManager {
             sessions: 0,
             breakpoints: BTreeMap::new(),
             function_breakpoints: Vec::new(),
-            selected_exception_filters: None,
+            exception_filters: vec![ExceptionFilter {
+                id: "faults".to_owned(),
+                label: "Faults".to_owned(),
+                description: "Stop where a script fails".to_owned(),
+                default: true,
+            }],
+            exception_choice: BTreeMap::new(),
             watches: Vec::new(),
             threads: Vec::new(),
             frames: Vec::new(),
@@ -638,6 +649,7 @@ impl DebugManager {
             queued_jump: None,
             trap: None,
             stop_reason: String::new(),
+            stopped_in: None,
             console: DebugConsole::new(),
             last_fix: None,
             last_fix_failure: None,
@@ -951,17 +963,22 @@ impl DebugManager {
         Ok(added)
     }
 
-    pub fn exception_filters(&self) -> Vec<ExceptionFilter> {
-        self.session
-            .as_ref()
-            .map(|s| s.exception_filters())
-            .unwrap_or_default()
+    /// What the debugger can stop at besides breakpoints, and whether it does.
+    pub fn exception_filters(&self) -> impl Iterator<Item = (&ExceptionFilter, bool)> {
+        let is_on = |filter: &ExceptionFilter| {
+            *self.exception_choice.get(&filter.id).unwrap_or(&filter.default)
+        };
+        self.exception_filters.iter().map(move |filter| (filter, is_on(filter)))
     }
 
-    pub fn set_exception_filters(&mut self, filters: Vec<String>) -> Result<(), String> {
-        self.selected_exception_filters = Some(filters.clone());
-        if let Some(ref session) = self.session {
-            session.set_exception_breakpoints(&filters)?;
+    /// Stops at such an exception from now on or doesn't, in this session and in the next ones.
+    pub fn set_exception_filter(&mut self, id: &str, on: bool) -> Result<(), String> {
+        self.exception_choice.insert(id.to_owned(), on);
+        // Before it answered it gets the choice with the rest of what it is told then.
+        if let Some(session) = self.session.as_ref().filter(|s| !s.exception_filters().is_empty()) {
+            let chosen = self.exception_filters().filter(|(_, on)| *on);
+            let chosen: Vec<String> = chosen.map(|(filter, _)| filter.id.clone()).collect();
+            session.set_exception_breakpoints(&chosen)?;
         }
         Ok(())
     }
@@ -1135,9 +1152,7 @@ impl DebugManager {
         if !self.function_breakpoints.is_empty() {
             session.set_initial_function_breakpoints(&self.function_breakpoints);
         }
-        if let Some(ref filters) = self.selected_exception_filters {
-            session.choose_exception_filters(Some(filters.clone()));
-        }
+        session.choose_exception_filters(self.exception_choice.clone());
         let initial_bps = self.enabled_dap_breakpoints();
         let mut options = config.options.clone();
         options.just_my_code = self.just_my_code;
@@ -1167,6 +1182,7 @@ impl DebugManager {
         if !self.function_breakpoints.is_empty() {
             session.set_initial_function_breakpoints(&self.function_breakpoints);
         }
+        session.choose_exception_filters(self.exception_choice.clone());
         options.just_my_code = self.just_my_code;
         session.attach(options, self.enabled_dap_breakpoints());
         self.sessions += 1;
@@ -1190,6 +1206,7 @@ impl DebugManager {
         if !self.function_breakpoints.is_empty() {
             session.set_initial_function_breakpoints(&self.function_breakpoints);
         }
+        session.choose_exception_filters(self.exception_choice.clone());
         let mut options = AttachOptions::new(0);
         options.kind = horizon_tooling::HIDL_KIND.to_owned();
         options.just_my_code = self.just_my_code;
@@ -1692,6 +1709,11 @@ impl DebugManager {
     /// adapter worded it.
     pub fn stop_reason(&self) -> &str {
         &self.stop_reason
+    }
+
+    /// The entity of a running game whose script stands still.
+    pub fn stopped_in(&self) -> Option<&DebugEntity> {
+        self.stopped_in.as_ref()
     }
 
     /// Swaps the edited module into the HIDL session stopped on a fault and runs again from the
@@ -2320,6 +2342,11 @@ impl DebugManager {
         let mut refresh_on_stop = false;
 
         if let Some(session) = self.session.clone() {
+            let filters = session.exception_filters();
+            if !filters.is_empty() && filters != self.exception_filters {
+                self.exception_filters = filters;
+                self.debug_revision += 1;
+            }
             while let Some(ev) = session.take_event() {
                 match ev.kind {
                     DebugEventKind::Stopped => {
@@ -2333,6 +2360,7 @@ impl DebugManager {
                         self.clear_frame_values();
                         self.trap = ev.exception.clone();
                         self.stop_reason = ev.text.clone();
+                        self.stopped_in = ev.entity.clone();
                         self.debug_revision += 1;
                         self.why = None;
                         self.stops += 1;
@@ -2362,6 +2390,7 @@ impl DebugManager {
                         self.frames.clear();
                         self.clear_frame_values();
                         self.trap = None;
+                        self.stopped_in = None;
                         self.why = None;
                         self.position_known = false;
                         self.debug_revision += 1;
@@ -2717,6 +2746,7 @@ impl DebugManager {
         self.active_thread_id = 0;
         self.active_frame_index = 0;
         self.trap = None;
+        self.stopped_in = None;
         self.stop_reason.clear();
         self.timeline_view = TimelineView::default();
         self.timeline_total_steps = None;

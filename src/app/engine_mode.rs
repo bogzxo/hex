@@ -1581,6 +1581,14 @@ impl super::HexApp {
         true
     }
 
+    /// A script of this entity stands still, so the workspace shows it when somebody goes there.
+    pub(super) fn engine_show_stopped(&mut self, entity: u64) {
+        let widget = self.engine_state.widget;
+        if let Some(view) = widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id)) {
+            view.stopped_in(entity);
+        }
+    }
+
     /// Whether a game that was stopped still has its last words to say.
     pub(super) fn engine_is_ending(&self) -> bool {
         self.engine_state.ends_since.is_some()

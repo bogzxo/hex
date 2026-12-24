@@ -86,6 +86,14 @@ impl LivePoses {
         self.take_solid(BTreeMap::new());
     }
 
+    /// The entity of the scene that an id of the game stands for, `None` within for one the game made itself. Nothing
+    /// as long as the game hasn't said it.
+    fn entity_of(&self, id: u64, doc: &Document) -> Option<Option<usize>> {
+        let place = self.places.get(&id)?.as_deref();
+        let entity = |place: &str| (0..doc.entities.len()).find(|&entity| pipeline::path(doc, entity).join("/") == place);
+        Some(place.and_then(entity))
+    }
+
     /// Takes the game's own list of which entity of the scene each id is.
     pub fn set_places(&mut self, places: Vec<(u64, Option<String>)>) {
         let changed = places.len() != self.places.len()
@@ -173,10 +181,8 @@ impl LivePoses {
         pose: &LivePose,
     ) -> Option<usize> {
         // The game's word comes first; the guesses below serve a game that gives none.
-        if let Some(place) = self.places.get(&id) {
-            let place = place.as_deref()?;
-            return (0..doc.entities.len())
-                .find(|&entity| pipeline::path(doc, entity).join("/") == place);
+        if let Some(known) = self.entity_of(id, doc) {
+            return known;
         }
         let free = |entity: usize| !self.ids.values().any(|taken| *taken == Some(entity));
         if let Some(name) = name
@@ -219,6 +225,8 @@ pub(super) struct PlayState {
     pub heat: Vec<(String, LineHeat)>,
     /// A tick to ask the game for, once.
     pub rewind: Option<u64>,
+    /// The entity that a debugger stopped in last, by its id in the game, and whether it has yet to be selected.
+    stopped_in: Option<(u64, bool)>,
     /// The predicted arc as it was when the drag of a movement number began.
     pub arc_before: Option<[Vec2; ARC]>,
     /// The movement numbers of the last prefab looked at, by the reference to it.
@@ -235,6 +243,7 @@ impl PlayState {
         self.history = None;
         self.samples = 0;
         self.rewind = None;
+        self.stopped_in = None;
         self.heat.clear();
     }
 
@@ -243,7 +252,23 @@ impl PlayState {
         self.live.clear();
         self.history = None;
         self.rewind = None;
+        self.stopped_in = None;
         self.heat.clear();
+    }
+
+    /// A script of the entity stopped. Steps within it don't select it again.
+    fn stop_in(&mut self, id: u64) {
+        if self.stopped_in.is_none_or(|(last, _)| last != id) {
+            self.stopped_in = Some((id, true));
+        }
+    }
+
+    /// The entity to select because a script of it stopped, once and as soon as the game said which one it is.
+    fn take_stopped(&mut self, doc: &Document) -> Option<usize> {
+        let (id, _) = self.stopped_in.filter(|(_, waits)| *waits)?;
+        let entity = self.live.entity_of(id, doc)?;
+        self.stopped_in = Some((id, false));
+        entity
     }
 
     /// Forgets what was read of prefabs.
@@ -255,6 +280,27 @@ impl PlayState {
         self.history = Some(history);
         self.tick_text.clear();
         let _ = write!(self.tick_text, "tick {} / {}", history.tick, history.newest);
+    }
+}
+
+impl EngineWorkspaceView {
+    /// A debugger stopped a script of this entity of the game. It is selected, so that the scene and the Inspector
+    /// show which one of many it is.
+    pub(crate) fn stopped_in(&mut self, id: u64) {
+        self.play.stop_in(id);
+        self.select_stopped();
+    }
+
+    pub(super) fn select_stopped(&mut self) {
+        // In another scene than the open one the places mean others.
+        if self.elsewhere.is_some() {
+            return;
+        }
+        let Some(document) = &self.document else { return };
+        if let Some(entity) = self.play.take_stopped(document) {
+            self.select(Some(entity));
+            self.reveal(entity);
+        }
     }
 }
 
@@ -878,6 +924,26 @@ entity Lamp { at: (0, 3, 0), OmniLight3D light { range: 6 } }
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn an_entity_that_a_debugger_stopped_in_is_selected_once() {
+        let document = Document::parse("Level.scene.hor".into(), SCENE.into()).unwrap();
+        let lamp = document.entities.iter().position(|node| node.name == "Lamp").unwrap();
+        let place = pipeline::path(&document, lamp).join("/");
+        let mut play = PlayState::default();
+        play.stop_in(7);
+        assert_eq!(play.take_stopped(&document), None, "the game has yet to say who that is");
+        play.live.set_places(vec![(7, Some(place)), (8, None)]);
+        assert_eq!(play.take_stopped(&document), Some(lamp));
+        // A step further is the same one, and whoever selected something else keeps it.
+        play.stop_in(7);
+        assert_eq!(play.take_stopped(&document), None);
+        // One that the game made has no place in the scene.
+        play.stop_in(8);
+        assert_eq!(play.take_stopped(&document), None);
+        play.stop_in(7);
+        assert_eq!(play.take_stopped(&document), Some(lamp));
     }
 
     #[test]

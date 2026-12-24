@@ -861,6 +861,7 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
                 app(&mut window).editor.active_path(),
                 Some(script.as_path())
             );
+            assert!(app(&mut window).tools.debug.stopped_in().is_some());
             keys(&mut window, "F10");
             stopped_at(&mut window, tick + 1);
 

@@ -1043,6 +1043,7 @@ impl EngineWorkspaceView {
         }
         if let Some(places) = sample.entities {
             self.play.live.set_places(places);
+            self.select_stopped();
         }
         if let Some(replay) = &sample.replay {
             self.show_replay(replay);
