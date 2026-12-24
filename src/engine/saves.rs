@@ -41,6 +41,8 @@ pub(crate) enum SaveNews {
     Gone(PathBuf),
     /// Why a file that was to be opened isn't, as a sentence.
     Unread(String),
+    /// What was said of a file that is written or open by now, so it isn't true any more.
+    Settled(Vec<String>),
 }
 
 /// What went wrong with the file at `path`, as a sentence.
@@ -59,6 +61,8 @@ fn why_not_saved(path: &Path, error: &EditorError) -> String {
 pub(super) struct Saves {
     waiting: OnTheirWay<Save>,
     news: Vec<SaveNews>,
+    /// What was said of each file that couldn't be written or read.
+    trouble: HashMap<PathBuf, Vec<String>>,
     /// The pictures of grounds, which have threads of their own.
     masks: MaskFiles,
     /// The text each file got last from here. Who has the same file open as text knows by it whose change it was.
@@ -76,8 +80,24 @@ impl Saves {
         self.news.push(SaveNews::Gone(path));
     }
 
-    pub fn unread(&mut self, why: String) {
+    /// The file at `path` can't be opened.
+    pub fn unread(&mut self, path: &Path, why: String) {
+        self.trouble.entry(path.to_owned()).or_default().push(why.clone());
         self.news.push(SaveNews::Unread(why));
+    }
+
+    /// The file at `path` is written or open now.
+    pub fn settled(&mut self, path: &Path) {
+        if let Some(said) = self.trouble.remove(path) {
+            self.news.push(SaveNews::Settled(said));
+        }
+    }
+
+    /// Why the document at `path` isn't saved, as a sentence.
+    fn not_saved(&mut self, path: &Path, error: &EditorError) -> String {
+        let why = why_not_saved(path, error);
+        self.trouble.entry(path.to_owned()).or_default().push(why.clone());
+        why
     }
 
     pub fn is_writing(&self, path: &Path) -> bool {
@@ -97,7 +117,7 @@ impl Saves {
         self.written.insert(path.clone(), text.clone());
         let save = Save { path: path.clone(), text: text.clone(), open: true, said: true };
         let handed_over = self.waiting.hand_over(save, path, text.into_bytes(), None);
-        handed_over.map_err(|error| why_not_saved(&document.path, &error))
+        handed_over.map_err(|error| self.not_saved(&document.path, &error))
     }
 
     /// Hands over `document` if its file won't have its text anyway.
@@ -116,7 +136,7 @@ impl Saves {
         let bytes = document.source.clone().into_bytes();
         self.written.insert(document.path.clone(), document.source.clone());
         let handed_over = self.waiting.hand_over(save, document.path.clone(), bytes, Some(known));
-        handed_over.map_err(|error| why_not_saved(&document.path, &error))
+        handed_over.map_err(|error| self.not_saved(&document.path, &error))
     }
 }
 
@@ -133,7 +153,7 @@ impl EngineWorkspaceView {
         while let Some((save, answer)) = self.saves.waiting.next(until) {
             any = true;
             if let Err(error) = answer {
-                let why = why_not_saved(&save.path, &error);
+                let why = self.saves.not_saved(&save.path, &error);
                 self.saves.news.push(match error {
                     EditorError::Changed(path) if save.open => SaveNews::Changed(path),
                     _ => SaveNews::Failed(why.clone()),
@@ -149,6 +169,7 @@ impl EngineWorkspaceView {
                         }
                     }
             }
+            self.saves.settled(&save.path);
             if save.said {
                 self.saves.news.push(SaveNews::Saved(save.path));
             }

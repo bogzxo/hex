@@ -200,6 +200,26 @@ impl HexApp {
             .push((severity, text, actions));
     }
 
+    /// What was `said` isn't true any more: its cards go, and the status line is empty if it still has it.
+    pub(in crate::app) fn shell_take_back(&mut self, said: &[String]) {
+        let toasts = &mut self.shell_state.toasts;
+        toasts.pending.retain(|(_, text, _)| !said.contains(text));
+        for card in &mut toasts.cards {
+            card.leaving |= said.contains(&card.notice.text);
+        }
+        if said.contains(&self.status.message) {
+            self.set_status(String::new(), false);
+        }
+        self.ui.request_redraw();
+    }
+
+    /// What stands on the screen as a card.
+    #[cfg(test)]
+    pub(in crate::app) fn shell_cards(&self) -> Vec<String> {
+        let cards = self.shell_state.toasts.cards.iter().filter(|card| !card.leaving);
+        cards.map(|card| card.notice.text.clone()).collect()
+    }
+
     /// Everything said as a notice so far.
     #[cfg(test)]
     pub(in crate::app) fn shell_said(&self) -> String {

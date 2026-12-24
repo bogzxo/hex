@@ -599,6 +599,7 @@ impl super::HexApp {
                 SaveNews::Waits(path) => self.set_status(super::saving_words(&path), false),
                 SaveNews::Saved(path) => self.set_status(format!("Saved {}", path.display()), false),
                 SaveNews::Failed(why) | SaveNews::Unread(why) => self.set_status(why, true),
+                SaveNews::Settled(said) => self.shell_take_back(&said),
                 SaveNews::Changed(path) => self.documents_ask_changed(Changed::Scene(path)),
                 SaveNews::Gone(path) => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();

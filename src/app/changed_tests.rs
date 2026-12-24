@@ -159,12 +159,18 @@ fn a_scene_that_cannot_be_written_says_so_and_stays_unsaved() {
     protect(true);
     press(&mut open.window, SAVE);
     open.until_said("Main.scene.hor is not saved. It is write-protected");
+    open.until("a card", |open| !app(&mut open.window).shell_cards().is_empty());
     let unsaved = open.unsaved();
     protect(false);
     assert_eq!((unsaved, open.on_disk()), (vec![(open.scene.clone(), a_scene(2))], a_scene(1)));
     press(&mut open.window, SAVE);
     open.until("written", |open| open.unsaved().is_empty());
     assert_eq!(open.on_disk(), a_scene(2));
+    // Nothing goes on saying that it isn't.
+    open.until("taken back", |open| {
+        let app = app(&mut open.window);
+        app.shell_cards().is_empty() && !app.status.message.contains("is not saved")
+    });
 }
 
 #[test]
@@ -264,7 +270,8 @@ fn a_scene_that_cannot_be_read_says_why_and_opens_once_it_is_repaired() {
         window.frame();
         let app = app(&mut window);
         let id = app.engine_mount();
-        if app.ui.get::<EngineWorkspaceView>(id).expect("the Engine workspace").shown_path() == Some(scene.clone()) {
+        let shown = app.ui.get::<EngineWorkspaceView>(id).expect("the Engine workspace").shown_path();
+        if shown == Some(scene.clone()) && !app.status.message.contains("can't be opened") {
             break;
         }
         assert!(Instant::now() < end, "{}", app.shell_said());

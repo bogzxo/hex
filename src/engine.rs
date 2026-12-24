@@ -1255,12 +1255,13 @@ impl EngineWorkspaceView {
                 self.project = prefabs::base_dir(self.root.as_deref(), &document.path);
                 self.document = Some(document);
                 self.unread = None;
+                self.saves.settled(&path);
                 self.forget_pictures();
             }
             Err(error) => {
                 self.push_console(format!("{}: {error}", path.display()), true);
                 let name = path.file_name().unwrap_or_default().to_string_lossy();
-                self.saves.unread(format!("{name} can't be opened, {error}"));
+                self.saves.unread(&path, format!("{name} can't be opened, {error}"));
                 self.unread = Some(Unread { written: modified(&path), path, why: error });
             }
         }
