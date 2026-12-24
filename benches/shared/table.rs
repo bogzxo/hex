@@ -55,6 +55,10 @@ const ROWS: &[(&str, &str, Kind)] = &[
     ),
     ("Jump to the end of 100,000 lines", "jump/long", Frame),
     ("Type in 100,000 lines", "type/long", Frame),
+    ("Type in 10,000 lines", "type/middle", Frame),
+    ("Open 100 MB, there", "open/huge · shown", Wait),
+    ("Open 100 MB, longest frame", "open/huge · longest frame", Frame),
+    ("Type in 100 MB", "type/huge", Frame),
     ("Undo in 100,000 lines", "undo/long", Frame),
     ("Scroll 100,000 lines", "scroll/long", Frame),
     (
