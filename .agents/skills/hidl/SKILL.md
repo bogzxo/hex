@@ -184,10 +184,10 @@ The binaries are in `D:\Dev\rust\bin`. `INPUT` is a `.hor` file, a `project.hor`
 | Run on the VM (the default) | `hidl run INPUT -- args` |
 | Run with native code | `hidl run --aot INPUT -- args` |
 | Run `test_*(): bool` functions | `hidl test INPUT` |
-| Self-contained native executable, no source inside | `hidl build --aot INPUT -o app.exe` |
+| Self-contained native executable, no source inside | `hidl build INPUT -o app.exe` |
 | Write a native image | `hidl build --emit-hni out.hni INPUT` |
 | Compare VM and native speed (entry `main`) | `hidl bench --compare-aot FILE.hor` |
-| Format, or check formatting | `hidl fmt FILE.hor`, `hidl fmt --check FILE.hor` |
+| Format in place, or check formatting | `hidl fmt FILE.hor`, `hidl fmt --check FILE.hor` |
 | Structural diff | `hidl diff --structural before.hor after.hor` |
 | Rust plugin | `hidl plugin new NAME`, `hidl plugin build NAME` |
 | Run a game | `horizon-player --project DIR` |

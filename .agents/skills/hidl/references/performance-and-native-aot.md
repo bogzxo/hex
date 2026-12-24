@@ -8,7 +8,7 @@ Verified against `hidl.exe` on 2026-12-22.
 |---|---|
 | `hidl run`, `hidl test` | Bytecode VM |
 | `hidl run --aot` | Native code where possible, VM for the rest |
-| `hidl build --aot -o app.exe` | The same, precompiled into an executable |
+| `hidl build -o app.exe` | The same, precompiled into an executable |
 | `horizon-player` | VM, or native when the game has a current `__hpak__/native/<arch>.hni` |
 
 A function compiles whole or not at all. One unsupported construct keeps the entire function on the VM. Native and VM results are identical by design.
