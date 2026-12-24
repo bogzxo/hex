@@ -67,13 +67,23 @@ pub(super) const EFFECTS: &[Effect] = &[
     Effect {
         name: "Dust",
         above: 1.5,
-        parts: &[(
-            "Dust",
-            0.0,
-            "rate: 40\nlifetime: 10\nwarm: true\nshape: box\nsize: (6, 3, 6)\nspread: 360deg\nspeed: 0.03\ndrag: 0.5\nwind: 0.05\n\
-             turbulence: 0.06\nturbulence_size: 0.8\nstart_size: 0.006\nend_size: 0.006\nsize_spread: 0.6\nstart_color: (1, 0.96, 0.88, 0.63)\n\
-             end_color: (1, 0.96, 0.88, 0.63)\nfade_in: 0.2",
-        )],
+        parts: &[
+            // What is seen of dust by day are the clouds. Grains alone only show in a beam of light before something dark.
+            (
+                "Clouds",
+                -1.1,
+                "rate: 6\nlifetime: 8\nwarm: true\nshape: box\nsize: (5, 0.6, 5)\nspread: 180deg\nspeed: 0.15\ndrag: 0.4\nwind: 0.4\n\
+                 turbulence: 0.2\nturbulence_size: 2\nlook: smoke\nstart_size: 0.7\nend_size: 2.2\nsize_spread: 0.4\nturn: 12deg\n\
+                 start_color: (0.56, 0.46, 0.34, 0.3)\nend_color: (0.6, 0.51, 0.4, 0)\nfade_in: 0.25\nsoftness: 0.6",
+            ),
+            (
+                "Grains",
+                0.0,
+                "rate: 60\nlifetime: 10\nwarm: true\nshape: box\nsize: (6, 3, 6)\nspread: 360deg\nspeed: 0.03\ndrag: 0.5\nwind: 0.05\n\
+                 turbulence: 0.06\nturbulence_size: 0.8\nstart_size: 0.012\nend_size: 0.012\nsize_spread: 0.6\n\
+                 start_color: (1, 0.96, 0.88, 0.7)\nend_color: (1, 0.96, 0.88, 0.7)\nfade_in: 0.2",
+            ),
+        ],
     },
     Effect {
         name: "Rain",
