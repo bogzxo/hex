@@ -814,7 +814,7 @@ fn default_fields(kind: &str) -> &'static [(&'static str, &'static str)] {
         "ParticleEmitter2D" => &[("rate", "0"), ("lifetime", "2.5"), ("emitting", "true")],
         "AudioSource2D" => &[("audio", "\"\""), ("volume", "1"), ("loop", "false")],
         "Animator2D" => &[("speed", "1"), ("playing", "true")],
-        "CanvasLayer" => &[("layout", "\"\""), ("order", "0"), ("visible", "true")],
+        "CanvasLayer" => &[("layout", "\"\""), ("order", "0"), ("visible", "true"), ("menu", "false")],
         _ => &[],
     }
 }
