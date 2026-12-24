@@ -27,6 +27,7 @@ horizon-tooling = { path = "../horizon/rust/crates/horizon-tooling" }
 horizon-ui = { path = "../horizon/rust/crates/horizon-ui", features = ["terminal-hidl"] }
 
 hidl-syntax = { path = "../hidl/rust/crates/hidl-syntax" }
+dunce = "1"
 glam = { version = "0.34.3", features = ["bytemuck"] }
 # The samples are part of the program.
 include_dir = "0.7.4"

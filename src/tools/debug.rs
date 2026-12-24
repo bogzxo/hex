@@ -28,9 +28,10 @@ use crate::tools::debug_console::{ConsoleCommand, DebugConsole, console_help, pa
 use crate::tools::ribbon::{MarkKind, Pins, TimeRibbon};
 use crate::tools::timeline::TimelineView;
 
-/// File identity for DAP paths, which can arrive under a symlink or junction alias.
+/// File identity for DAP paths, which can arrive under a symlink or junction alias. It is also what an editor opens, so it
+/// is written as people write it, without the `\\?\` of Windows that no folder of a project begins with.
 pub(crate) fn debug_source_identity(path: &Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| {
+    dunce::canonicalize(path).unwrap_or_else(|_| {
         let mut normalized = PathBuf::new();
         for part in path.components() {
             match part {
@@ -2881,6 +2882,21 @@ mod tests {
             same_debug_source(&root.join("alias/test.hor"), &root.join("source/test.hor"));
         std::fs::remove_dir_all(root).unwrap();
         assert!(matches);
+    }
+
+    #[test]
+    fn a_file_the_debugger_shows_is_named_as_the_project_names_it() {
+        let folder = std::env::temp_dir().join(format!("hex-debug-source-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("scripts")).unwrap();
+        let file = folder.join("scripts").join("Fault.hor");
+        std::fs::write(&file, "").unwrap();
+        let shown = debug_source_identity(&folder.join("scripts/../scripts/Fault.hor"));
+        assert!(!shown.to_string_lossy().starts_with(r"\\?\"), "{shown:?}");
+        assert_eq!(shown, debug_source_identity(&folder).join("scripts").join("Fault.hor"));
+        assert!(same_debug_source(&file, &shown));
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_dir(folder.join("scripts"));
+        let _ = std::fs::remove_dir(folder);
     }
 
     #[test]
