@@ -74,6 +74,8 @@ pub(super) struct EngineState {
     /// Held by the thread that waits for the last stopped game. Its files are free when the
     /// thread has let go.
     closing: Option<Arc<()>>,
+    /// Since when a game that is debugged has been ending by itself. While a script of it is stopped the time stands still.
+    ends_since: Option<Instant>,
     /// Play was asked for while the last game was still closing.
     play_waiting: bool,
     /// Whether the game was started from its own first scene last, and not in the one that was open.
@@ -517,7 +519,7 @@ impl super::HexApp {
             }
             "engine:run" => self.engine_run(),
             "engine:run_game" => self.engine_run_game(),
-            "engine:stop" => self.engine_stop(true),
+            "engine:stop" => self.engine_stop_or_let_end(),
             "engine:pause" => self.engine_pause_resume(),
             "engine:step" => self.engine_step(),
             "engine:hot_reload" => self.engine_hot_reload(),
@@ -951,14 +953,14 @@ impl super::HexApp {
                 self.tools.debug.continue_execution();
             }
             "engine.run" if self.engine_state.active && self.engine_state.child.is_some() => {
-                self.engine_stop(true)
+                self.engine_stop_or_let_end()
             }
             "engine.run" => self.engine_run(),
             "engine.run_game" => {
                 self.engine_enter();
                 self.engine_run_game();
             }
-            "engine.stop" => self.engine_stop(true),
+            "engine.stop" => self.engine_stop_or_let_end(),
             "engine.step" => self.engine_step(),
             "engine.save_document" | "engine.undo_document" | "engine.redo_document" => {
                 if let Some(view) = self
@@ -1553,7 +1555,44 @@ impl super::HexApp {
         }
     }
 
+    /// Lets a game that is debugged end by itself, so that a breakpoint in what it ends with is reached. Gives `false`
+    /// when there is nothing to wait for, also when it was asked before, and then the game has to be stopped.
+    ///
+    /// A second Stop is therefore one that doesn't wait.
+    pub(super) fn engine_let_end(&mut self) -> bool {
+        let debug = &self.tools.debug;
+        let has_debugger = debug.is_game() && !debug.is_stopped() && !debug.is_waiting();
+        if !has_debugger || self.engine_state.child.is_none() || self.engine_state.ends_since.is_some() {
+            return false;
+        }
+        let runtime = self.engine_state.runtime.as_mut();
+        if !runtime.is_some_and(|runtime| runtime.control(BridgeControlAction::Stop)) {
+            return false;
+        }
+        self.engine_state.ends_since = Some(Instant::now());
+        self.set_status("The game is ending. Stop once more to end it at once.", false);
+        true
+    }
+
+    /// Stop, as somebody asks for it.
+    fn engine_stop_or_let_end(&mut self) {
+        if !self.engine_let_end() {
+            self.engine_stop(true);
+        }
+    }
+
+    /// Stops the game after all when it takes too long to end by itself.
+    fn engine_watch_the_end(&mut self) {
+        let Some(since) = &mut self.engine_state.ends_since else { return };
+        if self.tools.debug.is_stopped() {
+            *since = Instant::now();
+        } else if since.elapsed() > LAST_WORDS {
+            self.engine_stop(true);
+        }
+    }
+
     pub(super) fn engine_stop(&mut self, say: bool) {
+        self.engine_state.ends_since = None;
         let waiting = std::mem::take(&mut self.engine_state.play_waiting);
         let Some(mut child) = self.engine_state.child.take() else {
             if say {
@@ -1916,6 +1955,7 @@ impl super::HexApp {
             self.engine_leave();
             self.queue.push(action);
         }
+        self.engine_watch_the_end();
         let ended = self
             .engine_state
             .child
@@ -1939,7 +1979,9 @@ impl super::HexApp {
             self.engine_state.paused = false;
             self.engine_clear_pause_file();
             self.engine_sync_view();
+            let was_asked = self.engine_state.ends_since.take().is_some();
             let said = match self.engine_state.last_fault.take().filter(|_| !status.success()) {
+                None if was_asked && status.success() => "Game preview stopped".to_owned(),
                 Some(fault) => format!("The game stopped: {fault}"),
                 None => format!("The game ended ({status})"),
             };

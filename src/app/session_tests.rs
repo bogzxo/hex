@@ -683,9 +683,9 @@ fn a_played_game_changes_its_scene_and_goes_on_from_its_save() {
                 "scripts/Game.hor",
                 "namespace Rooms;\n\nvar stopped: int = load(\"stopped\") ?? 0;\n\n\
                  behaviour Menu {\n    on ready {\n        println($\"the menu, stopped {stopped} times\");\n        \
-                 change_scene(scenes.cave, fade: 0s);\n    }\n}\n\n\
+                 change_scene(scenes.cave, fade: 0s);\n    }\n    on destroy {\n        println(\"left\");\n    }\n}\n\n\
                  behaviour Cave {\n    on ready { println($\"the cave, stopped {stopped} times\"); }\n    \
-                 on quit { save(\"stopped\", stopped + 1); }\n}\n",
+                 on quit {\n        save(\"stopped\", stopped + 1);\n    }\n}\n",
             );
             let scene = project.join("scenes/menu.scene.hor");
             let mut window = start(folder, &[&project.display().to_string()]);
@@ -709,6 +709,36 @@ fn a_played_game_changes_its_scene_and_goes_on_from_its_save() {
                     fs::read_to_string(&kept).is_ok_and(|kept| kept.contains(&stopped))
                 });
             }
+            // Breakpoints in what a scene and the game end with are reached, and the game isn't ended meanwhile.
+            let script = project.join("scripts/Game.hor");
+            let text = fs::read_to_string(&script).expect("the script");
+            let line_of = |part: &str| text.lines().position(|line| line.contains(part)).expect("a line") as u32;
+            let (left, save) = (line_of("println(\"left\")"), line_of("save("));
+            for line in [left, save] {
+                app(&mut window).tools.debug.toggle_breakpoint(&script, line);
+            }
+            let stops_at = |window: &mut Window, line: u32| {
+                wait(window, &format!("the stop at line {line}"), |app| {
+                    let debug = &app.tools.debug;
+                    debug.is_stopped() && debug.active_location().is_some_and(|at| at.line == line as usize)
+                });
+            };
+            keys(&mut window, "F5");
+            stops_at(&mut window, left);
+            keys(&mut window, "F5");
+            wait(&mut window, "the cave", |app| said_by_the_game(app).contains("the cave, stopped 2 times"));
+            app(&mut window).dispatch(AppAction::RunCommand("engine.stop".to_owned()));
+            stops_at(&mut window, save);
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_millis(2500) {
+                window.frame();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(app(&mut window).engine_has_child() && app(&mut window).tools.debug.is_stopped());
+            keys(&mut window, "F5");
+            wait(&mut window, "the game to end", |app| !app.engine_has_child());
+            let kept = fs::read_to_string(project.join(".hex/save.json")).expect("the save");
+            assert!(kept.contains("\"stopped\": 3"), "{kept}");
             assert_eq!(fs::read_to_string(&scene).expect("the scene"), menu, "playing changes nothing");
             end(window);
         },
