@@ -95,6 +95,10 @@ pub fn load_with_legacy(
 ) -> LoadReport {
     let mut settings = HexSettings::with_system_theme_default(follows_system_by_default);
     settings.file_path = Some(path.to_path_buf());
+    // What Hex starts with if there is nothing to read. None of it is a change that somebody made, although the look follows the
+    // system on some of them, which isn't the usual value.
+    let start = sections_of(&settings, &UnavailableCredentialStore).0;
+    settings.synced.set(path, start.iter().map(|(name, entries)| (*name, plain(entries))).collect());
 
     let all = match SettingsSections::try_read(storage, path) {
         Ok(props) => props,
@@ -478,8 +482,8 @@ pub fn save_to_with_store(
 ) -> Result<SaveReport, SettingsError> {
     let (mut sections, credential_warning) = sections_of(settings, store);
     let ours: Vec<_> = sections.iter().map(|(name, entries)| (*name, plain(entries))).collect();
-    // What somebody else has written since, in another Hex or by hand, stays. Nothing is known of a file that wasn't there when
-    // this Hex started, or had a mistake in it then, so only what differs from the usual values goes in.
+    // What somebody else has written since, in another Hex or by hand, stays. So does all of a file that wasn't there when this
+    // Hex started, or had a mistake in it then.
     if let Some(file) = SettingsSections::try_read(storage, path).ok().flatten() {
         let then = settings.synced.of(path).unwrap_or_default();
         let mut same = true;
@@ -677,22 +681,24 @@ mod tests {
             if let Some(text) = at_first {
                 std::fs::write(&file, text).expect("written");
             }
-            let mut hex = load_from(&DiskStorage, &file).settings;
+            let mut hex = load_with_legacy(&DiskStorage, &file, None, false, true).settings;
             assert_eq!(hex.load_error.is_some(), at_first.is_some());
+            let usual = hex.theme.clone();
             if let Some(text) = at_first {
                 hex.theme = "Too early".to_owned();
                 assert!(save_to(&DiskStorage, &file, &hex).is_err());
                 assert_eq!(std::fs::read_to_string(&file).expect("the file"), text);
             }
-            let mended = "// Mine.\nlet editor = { tab_size: 7 };\n";
+            let mended = "// Mine.\nlet editor = { tab_size: 7, theme_mode: \"light\" };\n";
             std::fs::write(&file, mended).expect("written");
-            hex.theme = HexSettings::default().theme;
+            hex.theme = usual.clone();
             save_to(&DiskStorage, &file, &hex).expect("saved");
             assert_eq!(std::fs::read_to_string(&file).expect("the file"), mended);
             hex.theme = "Of mine".to_owned();
             save_to(&DiskStorage, &file, &hex).expect("saved");
             let now = load_from(&DiskStorage, &file).settings;
             assert_eq!((now.tab_size, now.theme.as_str()), (7, "Of mine"));
+            assert_eq!(now.user_values.get("theme_mode"), Some(&Value::String("light".to_owned())));
 
             // The settings of a folder in the same way.
             let _ = std::fs::remove_dir_all(folder.join(".hex"));
