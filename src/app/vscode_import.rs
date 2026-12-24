@@ -93,12 +93,15 @@ fn read_jsonc(text: &str) -> Result<Value, String> {
     serde_json::from_str(&strip_jsonc(text)).map_err(|e| e.to_string())
 }
 
-/// `%APPDATA%\<product>\User\<file>` for Code, then Insiders, then VSCodium: the first that exists.
+/// Where programs keep their settings in the home folder.
+const SETTINGS_AT_HOME: &str = if cfg!(target_os = "macos") { "Library/Application Support" } else { ".config" };
+
+/// `%APPDATA%\<product>\User\<file>`, or below `~/Library/Application Support` on a Mac, for Code, then Insiders, then VSCodium: the first that exists.
 fn vscode_file(name: &str) -> Option<PathBuf> {
     let roaming = std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| {
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(SETTINGS_AT_HOME)))
     })?;
     ["Code", "Code - Insiders", "VSCodium"]
         .iter()
@@ -284,13 +287,15 @@ fn command_for(vscode: &str) -> Option<&'static str> {
     })
 }
 
-/// `ctrl+shift+p` as `Ctrl+Shift+P`; a chord of two (`ctrl+k ctrl+c`) keeps both parts.
-fn tidy_chord(written: &str) -> String {
+/// `ctrl+shift+p` as `Ctrl+Shift+P`; a chord of two (`ctrl+k ctrl+c`) keeps both parts. On a `mac` `cmd` is what
+/// Hex writes as Ctrl, and `ctrl` is Control itself.
+fn tidy_chord(written: &str, mac: bool) -> String {
     written
         .split_whitespace()
         .map(|part| {
             part.split('+')
                 .map(|key| match key.to_ascii_lowercase().as_str() {
+                    "ctrl" | "control" if mac => "RawCtrl".to_owned(),
                     "ctrl" | "control" => "Ctrl".to_owned(),
                     "shift" => "Shift".to_owned(),
                     "alt" => "Alt".to_owned(),
@@ -405,7 +410,7 @@ impl HexApp {
                     let rebound = label.is_some_and(|label| {
                         self.keybindings
                             .borrow_mut()
-                            .rebind(&label, &tidy_chord(key), true)
+                            .rebind(&label, &tidy_chord(key, cfg!(target_os = "macos")), true)
                     });
                     if rebound {
                         report.keys += 1;
@@ -522,8 +527,9 @@ mod tests {
 
     #[test]
     fn chords_are_tidied() {
-        assert_eq!(tidy_chord("ctrl+shift+p"), "Ctrl+Shift+P");
-        assert_eq!(tidy_chord("ctrl+k ctrl+c"), "Ctrl+K Ctrl+C");
+        assert_eq!(tidy_chord("ctrl+shift+p", false), "Ctrl+Shift+P");
+        assert_eq!(tidy_chord("ctrl+k ctrl+c", false), "Ctrl+K Ctrl+C");
+        assert_eq!(tidy_chord("cmd+k ctrl+shift+c", true), "Ctrl+K RawCtrl+Shift+C");
     }
 
     #[test]
