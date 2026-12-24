@@ -75,6 +75,7 @@ fn modified(file: &Path) -> Option<SystemTime> {
 pub(super) struct Masks(BTreeMap<String, Mask>);
 
 /// What a stroke has changed, to go back and forward.
+#[derive(Clone)]
 pub(super) struct Painted {
     pub path: String,
     pub rect: PixelRect,

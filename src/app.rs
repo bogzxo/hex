@@ -6,6 +6,8 @@ mod ai_edit;
 pub mod args;
 #[cfg(test)]
 mod caret_tests;
+#[cfg(test)]
+mod changed_tests;
 mod chrome;
 mod ci_checks;
 pub mod commands;
@@ -2162,22 +2164,9 @@ impl HexApp {
             Ok(SaveOutcome::NeedsPath) => {
                 self.save_active(true);
             }
-            Ok(SaveOutcome::ExternalConflict(p)) => {
-                let req = ConfirmAlertRequest::new(
-                    "File Changed on Disk",
-                    format!("{} changed on disk. Overwrite anyway?", p.display()),
-                )
-                .with_labels("Overwrite", "Cancel");
-                if PlatformDialogs::confirm_alert(&req) {
-                    match self.with_editor(|ed| ed.save_active_force()) {
-                        Ok(SaveOutcome::Saved(saved)) => {
-                            self.after_active_saved(before, &saved);
-                            self.tabs_dirty = true;
-                            self.set_status(format!("Overwrote {}", saved.display()), false);
-                        }
-                        Ok(_) => {}
-                        Err(err) => self.set_status(format!("Save failed: {err}"), true),
-                    }
+            Ok(SaveOutcome::ExternalConflict(_)) => {
+                if let Some(id) = self.editor.active_tab().map(EditorTab::id) {
+                    self.documents_ask_changed(documents::Changed::Tab(id));
                 }
             }
             Err(err) => {
@@ -2201,13 +2190,21 @@ impl HexApp {
         let mut saved = 0usize;
         let mut writing = 0usize;
         let mut failed = 0usize;
-        for (_, res) in results {
+        match self.engine_save_all() {
+            Some(scenes) => saved += scenes,
+            None => failed += 1,
+        }
+        for (id, res) in results {
             match res {
                 Ok(SaveOutcome::Saved(p)) => {
                     self.after_path_saved(&p);
                     saved += 1;
                 }
                 Ok(SaveOutcome::Writing(_)) => writing += 1,
+                Ok(SaveOutcome::ExternalConflict(_)) => {
+                    failed += 1;
+                    self.documents_ask_changed(documents::Changed::Tab(id));
+                }
                 Ok(_) => {}
                 Err(_) => failed += 1,
             }

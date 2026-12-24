@@ -1830,10 +1830,8 @@ impl Editor {
         self.save_tab_core(index, None, false, false, Wait::Aside { quiet: true })
     }
 
-    pub fn save_active_force(&mut self) -> Result<SaveOutcome, EditorError> {
-        let Some(index) = self.active else {
-            return Err(EditorError::MissingPath);
-        };
+    /// Writes a tab over whatever its file has now.
+    pub fn save_tab_force(&mut self, index: usize) -> Result<SaveOutcome, EditorError> {
         self.save_tab_inner(index, None, true)
     }
 

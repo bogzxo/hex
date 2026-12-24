@@ -990,14 +990,10 @@ impl super::HexApp {
             Some(ExternalChangeKind::Modified) => {
                 if unsaved_hint || is_dirty {
                     remember_unique_path(&mut self.workspace_state.conflicted_files, path);
-                    let name = display_name(path);
-                    (
-                        true,
-                        Some((
-                            format!("'{name}' changed on disk (unsaved edits preserved)"),
-                            true,
-                        )),
-                    )
+                    if let Some(id) = self.editor.tab(index).map(|tab| tab.id()) {
+                        self.documents_ask_changed(super::documents::Changed::Tab(id));
+                    }
+                    (true, None)
                 } else {
                     let reloaded = self.with_editor(|ed| ed.accept_external_change(index));
                     match reloaded {
