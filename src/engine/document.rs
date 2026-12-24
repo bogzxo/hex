@@ -626,6 +626,9 @@ fn component_name(word: &str) -> bool {
             && word.chars().all(|c| c.is_alphanumeric() || c == '_'))
 }
 
+/// What an entity may have more than one of: a material for each slot of its model, and the layers of its ground.
+const SEVERAL: [&str; 2] = ["Material3D", "GroundLayer3D"];
+
 /// The instance name given to a new `kind` component: its last word in lower camel case, made
 /// unique among `taken`.
 fn instance_name(kind: &str, taken: &[Component]) -> String {
@@ -1452,7 +1455,7 @@ impl Document {
         record: bool,
     ) -> Result<(), String> {
         let node = &self.entities[index];
-        if node.components.iter().any(|c| c.kind == kind) {
+        if !SEVERAL.contains(&kind) && node.components.iter().any(|c| c.kind == kind) {
             return Ok(());
         }
         let entries: Vec<_> = fields.iter().map(|(key, value)| format!("{key}: {value}")).collect();
@@ -1822,6 +1825,16 @@ mod tests {
         let prefab = doc("prefab 2d\nentity Player: prefabs.base {\n    at: (1, 2),\n}\n");
         assert_eq!((prefab.format, prefab.is_3d()), (Format::Prefab, false));
         assert_eq!(prefab.entities[0].base.as_deref(), Some("prefabs.base"));
+    }
+
+    #[test]
+    fn a_model_gets_a_material_for_each_of_its_slots() {
+        let mut document = doc("scene 3d\nentity House {\n    NaniteMesh3D mesh {},\n}\n");
+        for kind in ["Material3D", "NaniteMesh3D", "Material3D"] {
+            document.add_component(0, kind).unwrap();
+        }
+        let names: Vec<_> = document.entities[0].components.iter().map(|part| part.name.as_str()).collect();
+        assert_eq!(names, ["mesh", "material3D", "material3D2"]);
     }
 
     #[test]
