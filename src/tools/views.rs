@@ -2983,7 +2983,7 @@ mod tests {
             ui.update(&input, bounds, 0.0);
             ui.draw(&mut Canvas::new(), 1.0);
             let before = ui.needs_redraw();
-            input.push(InputEvent::MouseMotion(at));
+            input.push(InputEvent::moved(at));
             ui.update(&input, bounds, 0.0);
             let shown = ui.get::<DebugPanel>(id).unwrap().hover_row;
             (before, ui.needs_redraw(), shown)
