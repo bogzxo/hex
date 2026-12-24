@@ -12,9 +12,10 @@ use std::time::Instant;
 
 use glam::{Vec2, vec2};
 use horizon::ui::editor::CodeEditor;
+use horizon::ui::editor_services::apply_lsp_edits;
 use horizon_core::{Insets, Origin, Rect};
 use horizon_text::TextPosition;
-use horizon_tooling::FileChange;
+use horizon_tooling::{FileChange, LspPosition, LspRange, PositionEncodingKind, TextEdit};
 use horizon_ui::floating_window::WINDOW_CLOSING;
 use horizon_ui::{Action, FloatingWindow, WidgetId, WindowSize};
 
@@ -22,6 +23,7 @@ use super::shell::WorkspaceMode;
 use super::windows::{Mounted, mount_window};
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::editor::TabId;
+use crate::engine::moved::{Moved, Names};
 use crate::engine::publish::{self, PublishDialog};
 use crate::engine::runtime::Picked;
 use crate::engine::side_preview::{self, SidePreview};
@@ -1797,6 +1799,70 @@ impl super::HexApp {
             let now = self.now_ms();
             self.tools.on_files_changed(&changes, now);
         }
+        let renamed = std::mem::take(&mut self.engine_state.project_files.renamed);
+        self.engine_follow_names(&renamed);
+    }
+
+    /// Files of the project are called something else now. The scenes, prefabs and scripts that name them go along, in the
+    /// text of who has them open with unsaved changes and otherwise on the disk. Told twice it finds nothing any more.
+    pub(super) fn engine_follow_names(&mut self, moved: &[Moved]) {
+        if moved.is_empty() {
+            return;
+        }
+        let Some((root, names)) = self.engine_root().and_then(|root| Some((root.clone(), Names::new(&root, moved)?))) else {
+            return;
+        };
+        self.editor.finish_saves();
+        let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
+        let mut taken = view.map(|view| view.take_names(&names)).unwrap_or_default();
+        let unsaved: Vec<PathBuf> = (self.editor.tabs().iter().filter(|tab| tab.is_dirty()))
+            .filter_map(|tab| tab.path().filter(|path| path.starts_with(&root)).map(Path::to_path_buf))
+            .collect();
+        let named_there = self.with_editor(|editor| {
+            let mut named = Vec::new();
+            for path in &unsaved {
+                let at = (0..editor.tab_count()).find(|at| editor.tab(*at).and_then(|tab| tab.path()) == Some(path));
+                let Some(tab) = at.and_then(|at| editor.tab_mut(at)) else { continue };
+                let place = |line: usize, column: usize| LspPosition::new(line as u32, column as u32);
+                let edits: Vec<_> = (tab.document().lines().iter().enumerate())
+                    .flat_map(|(line, text)| names.edits(text).into_iter().map(move |edit| (line, edit)))
+                    .map(|(line, (at, name))| TextEdit::new(LspRange::new(place(line, at.start), place(line, at.end)), name))
+                    .collect();
+                if !edits.is_empty() && apply_lsp_edits(tab.document_mut(), &edits, PositionEncodingKind::Utf8) {
+                    named.push(path.clone());
+                }
+            }
+            named
+        });
+        if !named_there.is_empty() {
+            self.tabs_dirty = true;
+            self.mount_active_editor();
+        }
+        taken.extend(named_there);
+        let written = names.write(&root, |path| taken.iter().chain(&unsaved).any(|other| other == path));
+        let mut said = Vec::new();
+        for (path, written) in written {
+            match written {
+                Ok(()) => taken.push(path),
+                Err(error) => said.push((format!("{} still has the old name: {error}", path.display()), true)),
+            }
+        }
+        taken.sort();
+        taken.dedup();
+        let first = taken.first().and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned());
+        let what = names.said();
+        match (first, taken.len()) {
+            (Some(first), 1) => said.push((format!("{what}, and {first} says so."), false)),
+            (Some(first), count) => said.push((format!("{what}, and {first} and {} other files say so.", count - 1), false)),
+            (None, _) => {}
+        }
+        for (text, is_error) in said {
+            let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
+            if let Some(view) = view {
+                view.push_console(text.clone(), is_error);
+            }
+            self.set_status(text, is_error);
+        }
     }
 
     /// Every frame: what the game wrote goes to the Tasks output and the Engine console,
@@ -1895,7 +1961,7 @@ impl super::HexApp {
             self.tools_state.output_panel_dirty = true;
         }
         let mut open = Vec::new();
-        let mut rewritten = Vec::new();
+        let (mut rewritten, mut renamed) = (Vec::new(), Vec::new());
         let bounds = self.engine_state.widget.and_then(|id| self.ui.bounds(id));
         if (self.engine_state.active || !collected.is_empty() || sample.is_some())
             && let Some(id) = self.engine_state.widget
@@ -1910,9 +1976,9 @@ impl super::HexApp {
                 wrote |= view.follow_incoming(bounds);
             }
             wrote |= view.follow_files();
-            let (listed, scripts) = view.follow_folder();
-            wrote |= listed;
-            rewritten = scripts;
+            let news = view.follow_folder();
+            wrote |= news.redraw;
+            (rewritten, renamed) = (news.scripts, news.moved);
             let refreshed = sample.as_ref().is_some_and(|sample| {
                 sample.rows.is_some()
                     || sample.metrics.is_some()
@@ -1949,6 +2015,7 @@ impl super::HexApp {
         for (path, text) in rewritten {
             self.engine_follow_script(&path, &text);
         }
+        self.engine_follow_names(&renamed);
         // A drag of the Time Ribbon takes the running game with it.
         if self.engine_state.child.is_some()
             && let Some(tick) = self.tools.debug.ribbon_mut().take_engine_target()

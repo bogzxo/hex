@@ -147,7 +147,7 @@ impl Brush {
     }
 }
 
-/// What the brush can paint on an entity, a row for its grass and one for its ground.
+/// What the brush can paint on an entity, a row for its grass and then its ground, whose names need room, two in a row.
 pub(super) fn rows(document: &Document, index: usize, scene: &DocumentWorld3D) -> Vec<Vec<Tab>> {
     let node = &document.entities[index];
     let has = |kind: &str| node.components.iter().any(|component| component.kind == kind);
@@ -159,9 +159,11 @@ pub(super) fn rows(document: &Document, index: usize, scene: &DocumentWorld3D) -
     if has(GROUND)
         && let Some(entity) = scene.id_of(index).and_then(|id| scene.world.entity(id))
     {
-        rows.push(ground3d::tabs(entity));
+        let mut tabs = ground3d::tabs(entity).into_iter().peekable();
+        while tabs.peek().is_some() {
+            rows.push(tabs.by_ref().take(2).collect());
+        }
     }
-    rows.retain(|row| !row.is_empty());
     rows
 }
 

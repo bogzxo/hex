@@ -89,7 +89,7 @@ fn wrap(font: &Font, text: &str, px: f32, width: f32) -> Vec<String> {
 }
 
 /// `text` cut with an ellipsis so it fits `width`.
-fn fit(font: &Font, text: &str, px: f32, width: f32) -> String {
+pub(crate) fn fit(font: &Font, text: &str, px: f32, width: f32) -> String {
     if font.measure(text, px).x <= width {
         return text.to_owned();
     }

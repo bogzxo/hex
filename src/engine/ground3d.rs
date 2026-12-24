@@ -32,7 +32,7 @@ pub(super) fn tabs(entity: &Entity) -> Vec<Tab> {
     let layers = NAMES.into_iter().zip(Ground3D::layers(entity));
     let tabs = layers.filter_map(|((color, part), layer)| {
         let picture = layer?.base_color_map.as_str();
-        let picture = Path::new(picture).file_stem().map(|name| name.to_string_lossy().into_owned());
+        let picture = Path::new(picture).file_stem().map(|name| spoken(&name.to_string_lossy()));
         let says = match (&picture, part) {
             (Some(picture), GroundPart3D::Base) => format!("Paint {picture}, the base"),
             (Some(picture), _) => format!("Paint {picture}, where the mask is {}", color.to_lowercase()),
@@ -42,6 +42,19 @@ pub(super) fn tabs(entity: &Entity) -> Vec<Tab> {
         Some(Tab { paints: Paints::Layer(part), name: picture.unwrap_or_else(|| color.into()), says })
     });
     tabs.collect()
+}
+
+/// The name of a picture as one would say it, `cobblestone floor` for `cobblestone_floor_08_diffuse`.
+fn spoken(stem: &str) -> String {
+    const NOT_SAID: [&str; 12] = ["diffuse", "diff", "albedo", "basecolor", "base", "color", "col", "1k", "2k", "4k", "jpg", "png"];
+    let mut words: Vec<_> = stem.split(['_', '-', ' ']).filter(|word| !word.is_empty()).collect();
+    let says_little = |word: &str| {
+        NOT_SAID.iter().any(|not| word.eq_ignore_ascii_case(not)) || word.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    while words.len() > 1 && words.last().is_some_and(|word| says_little(word)) {
+        words.pop();
+    }
+    words.join(" ")
 }
 
 /// What is painted of a mask while the button is held.
@@ -125,5 +138,15 @@ impl Stroke {
             document.masks.step(&painted, true, next_revision());
             document.cancel_edit(before);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_layer_is_called_what_its_picture_shows() {
+        let names = ["cobblestone_floor_08_diffuse", "Grass004_1K-JPG_Color", "mud", "08", "forrest_ground_01_diff_2k"];
+        let said = ["cobblestone floor", "Grass004", "mud", "08", "forrest ground"];
+        assert_eq!(names.map(super::spoken), said);
     }
 }

@@ -10,7 +10,7 @@
 //! the very program it runs.
 
 mod cook3d;
-mod dialog;
+pub(crate) mod dialog;
 mod package;
 mod reach;
 mod readiness;

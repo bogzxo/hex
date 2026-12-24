@@ -745,6 +745,61 @@ fn a_played_game_changes_its_scene_and_goes_on_from_its_save() {
     );
 }
 
+/// A file gets another name in Hex's list of files or in another program, and what names it goes along: files nobody has
+/// open, a scene with unsaved changes in the Engine, and a script with unsaved changes in a tab.
+#[test]
+fn a_file_with_another_name_is_still_found_by_those_that_name_it() {
+    alone("a_file_with_another_name_is_still_found_by_those_that_name_it", &[], |folder| {
+        let project = folder.join("game");
+        let put = |path: &str, text: &str| {
+            let path = project.join(path);
+            fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+            fs::write(path, text).expect("a file");
+        };
+        let scene = |name: &str| format!("scene 2d\nentity {name} {{\n    at: (0, 0),\n    Sprite2D look {{ asset: \"assets/old.png\" }},\n}}\n");
+        put("project.hor", "project {\n    name: \"Names\",\n    entry_scene: \"scenes/open.scene.hor\",\n}\n");
+        put("scenes/open.scene.hor", &scene("Open"));
+        put("scenes/closed.scene.hor", &scene("Closed"));
+        put("scripts/Look.hor", "// a script\nvar look = \"assets/old.png\";\n");
+        put("assets/old.png", "not really a picture");
+        let (open, closed, script) =
+            (project.join("scenes/open.scene.hor"), project.join("scenes/closed.scene.hor"), project.join("scripts/Look.hor"));
+        let mut window = start(folder, &[&project.display().to_string()]);
+        app(&mut window).dispatch(AppAction::OpenFile(script.clone()));
+        window.frame();
+        app(&mut window).with_editor(|editor| editor.insert_text("// mine\n"));
+        let in_tab = |window: &mut Window| {
+            app(window).with_editor(|editor| editor.active_tab().map(|tab| tab.document().lines().join("\n"))).expect("a tab")
+        };
+        assert!(in_tab(&mut window).starts_with("// mine"));
+
+        // In Hex.
+        let (old, new) = (project.join("assets/old.png"), project.join("assets/new.png"));
+        fs::rename(&old, &new).expect("another name");
+        app(&mut window).engine_follow_names(&crate::engine::moved::along(&old, &new));
+        assert!(fs::read_to_string(&closed).expect("a scene").contains("\"assets/new.png\""));
+        assert!(in_tab(&mut window).contains("\"assets/new.png\""));
+        assert!(fs::read_to_string(&script).expect("a script").contains("\"assets/old.png\""), "nobody has saved it");
+        wait(&mut window, "a word about it", |app| app.shell_said().contains("assets/old.png is assets/new.png now"));
+
+        // By another program, a whole folder and the open scene with it.
+        app(&mut window).engine_enter();
+        window.frame();
+        app(&mut window).dispatch(AppAction::OpenFile(open.clone()));
+        window.frame();
+        let moved = project.join("scenes/first.scene.hor");
+        fs::rename(project.join("assets"), project.join("pictures")).expect("another name");
+        fs::rename(&open, &moved).expect("another name");
+        wait(&mut window, "the new names", |_| {
+            let has = |path: &Path, text: &str| fs::read_to_string(path).is_ok_and(|have| have.contains(text));
+            has(&closed, "\"pictures/new.png\"")
+                && has(&moved, "\"pictures/new.png\"")
+                && has(&project.join("project.hor"), "\"scenes/first.scene.hor\"")
+        });
+        end(window);
+    });
+}
+
 #[test]
 fn a_script_of_the_running_game_stops_at_a_breakpoint() {
     alone(

@@ -19,6 +19,7 @@ mod inspector;
 pub(crate) mod listing;
 mod masks;
 pub(crate) mod morph;
+pub(crate) mod moved;
 mod pipeline;
 mod play;
 pub(crate) use play::movement_override;
@@ -481,6 +482,16 @@ enum Drag {
     },
 }
 
+/// What [`EngineWorkspaceView::follow_folder`] found.
+#[derive(Default)]
+pub(crate) struct FolderNews {
+    /// Whether something is to be drawn again.
+    pub redraw: bool,
+    /// The scripts that were written.
+    pub scripts: Vec<(PathBuf, String)>,
+    pub moved: Vec<moved::Moved>,
+}
+
 pub(crate) struct EngineWorkspaceView {
     root: Option<PathBuf>,
     document: Option<Document>,
@@ -702,14 +713,14 @@ impl EngineWorkspaceView {
     }
 
     /// Takes over what other programs did in the project's folder: files that came, went or were written, and the
-    /// layers that the project names. Whether something is to be drawn again, and the scripts that were written.
-    pub(crate) fn follow_folder(&mut self) -> (bool, Vec<(PathBuf, String)>) {
+    /// layers that the project names.
+    pub(crate) fn follow_folder(&mut self) -> FolderNews {
         // The list doesn't move under a drag.
         if self.drag.is_some() {
-            return (false, Vec::new());
+            return FolderNews::default();
         }
-        let Some(root) = self.root.clone() else { return (false, Vec::new()) };
-        let Some((now, changes)) = self.lister.poll(&root) else { return (false, Vec::new()) };
+        let Some(root) = self.root.clone() else { return FolderNews::default() };
+        let Some((now, changes)) = self.lister.poll(&root) else { return FolderNews::default() };
         if changes.moved {
             self.show_files(now.paths());
         }
@@ -739,7 +750,37 @@ impl EngineWorkspaceView {
                 Err(_) => {}
             }
         }
-        (true, scripts)
+        FolderNews { redraw: true, scripts, moved: changes.renamed }
+    }
+
+    /// Goes along with files that have another name now: the open documents among them, and those that name them and have
+    /// unsaved changes. Gives the latter, whose files are left as they are.
+    pub(crate) fn take_names(&mut self, names: &moved::Names) -> Vec<PathBuf> {
+        let Some(root) = self.root.clone() else { return Vec::new() };
+        self.finish_saves();
+        let others = std::mem::take(&mut self.open_documents);
+        self.open_documents = others.into_iter().map(|(path, document)| (names.of(&root, &path).unwrap_or(path), document)).collect();
+        let shown = self.document.iter_mut().chain(&mut self.play_document).chain(&mut self.live);
+        for document in shown.chain(self.open_documents.values_mut()) {
+            if let Some(new) = names.of(&root, &document.path) {
+                document.path = new;
+            }
+            for (old, new) in names.paths() {
+                document.masks.rename(old, new, &root);
+            }
+        }
+        let mut taken = Vec::new();
+        let mut errors = Vec::new();
+        for document in self.document.iter_mut().chain(self.open_documents.values_mut()).filter(|document| document.dirty()) {
+            let Some((text, _)) = names.apply(&document.source) else { continue };
+            taken.push(document.path.clone());
+            errors.extend(document.change_text(text).err());
+        }
+        self.read_first_scene();
+        for error in errors {
+            self.push_console(error, true);
+        }
+        taken
     }
 
     fn read_first_scene(&mut self) {
@@ -3883,12 +3924,12 @@ mod script_saved_tests {
     }
 
     /// What is new in the folder, looked at now.
-    fn look(view: &mut EngineWorkspaceView) -> (bool, Vec<(PathBuf, String)>) {
+    fn look(view: &mut EngineWorkspaceView) -> FolderNews {
         view.lister.hurry();
         view.follow_folder();
         for _ in 0..2_000 {
             let news = view.follow_folder();
-            if news.0 || view.folder_delay() != Some(Duration::from_millis(30)) {
+            if news.redraw || view.folder_delay() != Some(Duration::from_millis(30)) {
                 return news;
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -3914,13 +3955,14 @@ mod script_saved_tests {
         };
         view.dock.selected = Some(2);
         assert_eq!(shown(&view), ["project.hor", "Main.scene.hor", "Hop.hor"]);
-        assert_eq!(look(&mut view), (false, Vec::new()));
+        let news = look(&mut view);
+        assert!(!news.redraw && news.scripts.is_empty() && news.moved.is_empty());
         assert!(view.folder_delay().is_some_and(|wait| wait > Duration::from_secs(1)), "the window mostly rests");
 
         // Another program copies a model there and writes the script.
         write("models/chair.glb", "a model");
         write("scripts/Hop.hor", &hop(4500));
-        let (redraw, scripts) = look(&mut view);
+        let FolderNews { redraw, scripts, .. } = look(&mut view);
         assert!(redraw);
         assert_eq!(scripts, [(root.join("scripts").join("Hop.hor"), hop(4500))]);
         assert_eq!(shown(&view), ["chair.glb", "project.hor", "Main.scene.hor", "Hop.hor"]);
@@ -3930,7 +3972,7 @@ mod script_saved_tests {
 
         std::fs::remove_file(root.join("models/chair.glb")).unwrap();
         std::fs::remove_file(root.join("scripts/Hop.hor")).unwrap();
-        assert!(look(&mut view).0);
+        assert!(look(&mut view).redraw);
         assert_eq!(shown(&view), ["project.hor", "Main.scene.hor"]);
         assert!(view.scripts.is_empty() && view.behaviours.is_empty());
         std::fs::remove_dir_all(&root).unwrap();

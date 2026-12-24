@@ -119,14 +119,16 @@ struct Row {
     base: Option<usize>,
 }
 
-/// Whether the name of a picture says what a surface takes from it, as the exporters of models write it.
-fn is_for_a_surface(name: &str) -> bool {
-    const ENDINGS: [&str; 13] = [
+/// The name of the surface if the name of a picture says what a surface takes from it, as the exporters of models write
+/// it.
+fn surface_of(path: &Path) -> Option<String> {
+    const ENDINGS: [&str; 17] = [
         "basecolor", "base_color", "albedo", "diffuse", "normal", "roughness", "metallic", "metalness",
-        "occlusion", "emissive", "displacement", "specular", "_ao",
+        "occlusion", "emissive", "displacement", "specular", "_ao", "_nor_gl", "_nor_dx", "normalgl", "normaldx",
     ];
-    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    ENDINGS.iter().any(|ending| stem.ends_with(ending))
+    let stem = path.file_stem()?.to_string_lossy().to_ascii_lowercase();
+    let surface = ENDINGS.iter().find_map(|ending| stem.strip_suffix(ending))?;
+    Some(surface.trim_end_matches('_').to_owned())
 }
 
 fn rows(root: Option<&Path>, files: &[PathBuf]) -> Vec<Row> {
@@ -138,11 +140,18 @@ fn rows(root: Option<&Path>, files: &[PathBuf]) -> Vec<Row> {
         .filter_map(|path| path.parent())
         .filter(|folder| root != Some(folder))
         .collect();
+    // The arm of a knight is a sprite, and `mud_arm` is none beside a `mud_diffuse`.
+    let surfaces: HashSet<_> = files.iter().filter_map(|path| Some((path.parent()?, surface_of(path)?))).collect();
+    let is_for_a_surface = |path: &Path| {
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+        let beside = stem.rsplit_once('_').zip(path.parent()).map(|((surface, _), folder)| (folder, surface.to_owned()));
+        surface_of(path).is_some() || beside.is_some_and(|beside| surfaces.contains(&beside))
+    };
     let category = |path: &Path| {
         let category = Category::path(path);
         let folders = path.ancestors().skip(1).take_while(|folder| Some(*folder) != root);
         let texture = category == Some(Category::Sprites)
-            && (path.file_name().is_some_and(|name| is_for_a_surface(&name.to_string_lossy().to_ascii_lowercase()))
+            && (is_for_a_surface(path)
                 || folders.into_iter().any(|folder| {
                     let name = folder.file_name().unwrap_or_default();
                     of_models.contains(folder) || name.eq_ignore_ascii_case("textures")
@@ -970,5 +979,13 @@ mod tests {
         let expected =
             ["Sprites", "Sprites", "Models", "Models", "Textures", "Sprites", "Textures", "Textures"];
         assert_eq!(kinds, expected);
+    }
+
+    #[test]
+    fn what_lies_beside_the_picture_of_a_surface_belongs_to_it() {
+        let files = ["mud_diffuse.jpg", "mud_arm.jpg", "mud_nor_gl.jpg", "knight.png", "knight_arm.png", "other/mud_arm.png"];
+        let rows = rows(Some(Path::new("game")), &files.map(|file| Path::new("game").join(file)));
+        let kinds: Vec<_> = rows.iter().map(|row| row.category.unwrap().label()).collect();
+        assert_eq!(kinds, ["Textures", "Textures", "Textures", "Sprites", "Sprites", "Sprites"]);
     }
 }

@@ -913,6 +913,7 @@ impl super::HexApp {
                     if msg.is_some() {
                         notice = msg;
                     }
+                    self.engine_follow_names(&crate::engine::moved::along(&from, &to));
                 }
                 WorkspaceEvent::ProjectFilesChanged { paths } => {
                     let now_ms = self.now_ms();
