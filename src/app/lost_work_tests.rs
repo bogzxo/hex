@@ -1,0 +1,211 @@
+//! Ways in which Hex once destroyed a file or dropped what somebody had typed.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
+use horizon_input::Key;
+use horizon_ui::commands::KeyStroke;
+
+use super::documents::SheetOutcome;
+use super::shortcut_tests::{app, press, with_a_file};
+use super::typing_tests::Window;
+use crate::bridge::AppAction;
+use crate::editor::{DiffKind, TextEncoding, encode_text};
+use crate::workspace::ExplorerPanel;
+
+const SAVE: KeyStroke = KeyStroke::new(Key::S, true, false, false);
+
+/// Hex with a project in a folder that is gone at the end.
+struct Open {
+    window: Window,
+    folder: PathBuf,
+}
+
+impl Open {
+    fn new(name: &str) -> Self {
+        let (window, folder) = with_a_file(name);
+        Self { window, folder }
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.folder.join("project").join(name)
+    }
+
+    fn write(&self, name: &str, bytes: impl AsRef<[u8]>) -> PathBuf {
+        let file = self.file(name);
+        fs::write(&file, bytes).expect("a file");
+        file
+    }
+
+    fn do_it(&mut self, action: AppAction) {
+        app(&mut self.window).dispatch(action);
+        self.window.frame();
+        self.window.frame();
+    }
+
+    fn command(&mut self, id: &str) {
+        self.do_it(AppAction::RunCommand(id.to_owned()));
+    }
+
+    /// What a click on the file in Source Control opens.
+    fn compare(&mut self, file: &Path, before: &str) {
+        let after = fs::read_to_string(file).unwrap_or_default();
+        app(&mut self.window).with_editor(|editor| {
+            editor.open_diff(file, DiffKind::Changes, "a file (Working Tree)", before, &after, None);
+        });
+        app(&mut self.window).mount_active_editor();
+        self.window.frame();
+        self.window.frame();
+    }
+
+    fn type_into_the_comparison(&mut self, text: &str) -> String {
+        let typed = app(&mut self.window).documents_with_shown_diff(|diff| {
+            diff.right_editor_mut().insert_text(text);
+            diff.right_editor().document().text()
+        });
+        typed.expect("the comparison is shown")
+    }
+
+    fn compared(&mut self) -> String {
+        app(&mut self.window).documents_with_shown_diff(|diff| diff.right_editor().document().text()).expect("the comparison is shown")
+    }
+
+    /// The names of the tabs, and which of them have unsaved changes.
+    fn tabs(&mut self) -> Vec<(String, bool)> {
+        let app = app(&mut self.window);
+        let tabs = app.with_editor(|editor| editor.tabs().iter().map(|tab| (tab.name().to_owned(), tab.is_dirty())).collect());
+        app.mount_active_editor();
+        tabs
+    }
+
+    /// The text of the tab in front, after `put` is in place of `out` if they are given.
+    fn text(&mut self, change: Option<(&str, &str)>) -> String {
+        let app = app(&mut self.window);
+        let text = app.with_editor(|editor| {
+            let tab = editor.active_tab_mut().expect("a tab");
+            if let Some((out, put)) = change {
+                let text = tab.document().text();
+                assert!(text.contains(out), "{out} is not in {text}");
+                tab.document_mut().replace(&text.replace(out, put));
+            }
+            tab.document().text()
+        });
+        app.mount_active_editor();
+        text
+    }
+
+    /// The Explorer knows the files that are there now.
+    fn look_at_the_folder(&mut self) {
+        let app = app(&mut self.window);
+        let panel = app.explorer_panel.expect("the Explorer");
+        let looked = app.with_sidebar_ui(|ui| ui.get_mut::<ExplorerPanel>(panel).map(|panel| drop(panel.check_changes_now())));
+        assert_eq!(looked.flatten(), Some(()));
+    }
+
+    fn until(&mut self, what: &str, is: impl Fn(&mut Self) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !is(self) {
+            assert!(Instant::now() < end, "{what}: {}", app(&mut self.window).shell_said());
+            self.window.frame();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+#[test]
+fn a_comparison_of_something_that_is_no_text_is_never_written() {
+    let mut open = Open::new("lost-picture");
+    let bytes = b"\x89PNG\r\n\x1a\n\x00\xff\xfe picture".to_vec();
+    for (name, bytes) in [("hero.png", bytes), ("latin.txt", b"Gr\xfc\xdfe\r\n".to_vec())] {
+        let file = open.write(name, &bytes);
+        open.compare(&file, "before\n");
+        press(&mut open.window, SAVE);
+        open.do_it(AppAction::SaveAll);
+        // Not after a key either.
+        open.type_into_the_comparison("x");
+        press(&mut open.window, SAVE);
+        assert_eq!(fs::read(&file).expect("the file"), bytes, "{name}");
+    }
+    let gone = open.file("gone.rs");
+    open.compare(&gone, "before\n");
+    press(&mut open.window, SAVE);
+    assert!(!gone.exists(), "a deleted file comes back empty");
+}
+
+#[test]
+fn a_comparison_keeps_the_encoding_and_the_ends_of_lines() {
+    let mut open = Open::new("lost-lines");
+    for (encoding, text) in [(TextEncoding::Utf8, "one\r\ntwo\r\n"), (TextEncoding::Utf16Le, "eins\r\nzwei\r\n"), (TextEncoding::Utf8Bom, "a\r\nb\nc\r\n")] {
+        let file = open.write("lines.txt", encode_text(text, encoding));
+        open.compare(&file, "before\n");
+        open.type_into_the_comparison("new ");
+        press(&mut open.window, SAVE);
+        assert_eq!(fs::read(&file).expect("the file"), encode_text(&format!("new {text}"), encoding), "{encoding:?}");
+        assert!(open.tabs().iter().all(|tab| !tab.1));
+    }
+}
+
+#[test]
+fn a_comparison_asks_before_it_writes_over_another_change() {
+    let mut open = Open::new("lost-other");
+    let file = open.write("both.rs", "one\n");
+    open.compare(&file, "before\n");
+    let mine = open.type_into_the_comparison("mine ");
+    fs::write(&file, "of another program\n").expect("written");
+    press(&mut open.window, SAVE);
+    open.until("a question", |open| app(&mut open.window).documents_question().is_some());
+    assert_eq!(fs::read_to_string(&file).expect("the file"), "of another program\n");
+    app(&mut open.window).documents_answer(SheetOutcome::DontSave);
+    open.until("answered", |open| app(&mut open.window).documents_question().is_none());
+    assert_eq!((open.compared().as_str(), open.tabs().last().expect("a tab").1), ("of another program\n", false));
+    // As the question says, a step back brings mine.
+    app(&mut open.window).documents_with_shown_diff(|diff| diff.right_editor_mut().document_mut().undo());
+    assert_eq!(open.compared(), mine);
+    press(&mut open.window, SAVE);
+    assert_eq!(fs::read_to_string(&file).expect("the file"), mine);
+}
+
+#[test]
+fn a_comparison_that_is_opened_again_keeps_what_was_typed() {
+    let mut open = Open::new("lost-again");
+    let file = open.write("again.rs", "one\n");
+    open.compare(&file, "before\n");
+    let typed = open.type_into_the_comparison("typed ");
+    open.compare(&file, "before\n");
+    assert_eq!(open.compared(), typed);
+    app(&mut open.window).with_editor(|editor| editor.close_diffs_for_path(&file));
+    assert_eq!(open.tabs().last(), Some(&("a file (Working Tree)".to_owned(), true)));
+    press(&mut open.window, SAVE);
+    // Without unsaved text it shows the file as it is now.
+    fs::write(&file, "two\n").expect("written");
+    open.compare(&file, "before\n");
+    assert_eq!(open.compared(), "two\n");
+}
+
+#[test]
+fn a_file_that_goes_takes_no_other_tab_with_it() {
+    let mut open = Open::new("lost-neighbour");
+    // Its comparison is behind the tab of the file itself, and both go.
+    let file = open.file("main.rs");
+    open.compare(&file, "before\n");
+    open.do_it(AppAction::NewFile);
+    open.text(Some(("", "nobody saved this")));
+    assert_eq!(open.tabs().len(), 3);
+    open.look_at_the_folder();
+    fs::remove_file(&file).expect("removed");
+    open.until("noticed", |open| open.tabs().len() < 3);
+    for _ in 0..30 {
+        open.window.frame();
+    }
+    let tabs = open.tabs();
+    assert!(tabs.len() == 1 && tabs[0].1, "{tabs:?}");
+}

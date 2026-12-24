@@ -976,7 +976,7 @@ impl super::HexApp {
             .editor
             .tabs()
             .iter()
-            .position(|t| t.path().is_some_and(|p| same_path(p, path)))
+            .position(|t| !t.is_diff() && t.path().is_some_and(|p| same_path(p, path)))
         else {
             return (false, None);
         };
@@ -1073,8 +1073,12 @@ impl super::HexApp {
                 changed = true;
             } else {
                 self.with_editor(|ed| {
+                    // The comparisons of the file may stand in front of the tab, or be it.
+                    let id = ed.tab(idx).map(crate::editor::EditorTab::id);
                     ed.close_diffs_for_path(&tab_path);
-                    let _ = ed.close_tab_force(idx);
+                    if let Some((idx, _)) = id.and_then(|id| ed.tab_by_id(id)) {
+                        let _ = ed.close_tab_force(idx);
+                    }
                 });
                 self.tools_on_document_closed(&tab_path);
                 remove_matching_path(&mut self.workspace_state.conflicted_files, &tab_path);

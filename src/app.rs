@@ -47,6 +47,8 @@ mod recovery_tests;
 #[cfg(test)]
 mod focus_tests;
 #[cfg(test)]
+mod lost_work_tests;
+#[cfg(test)]
 mod safety_tests;
 #[cfg(test)]
 mod pointer_tests;
