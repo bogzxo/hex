@@ -1978,7 +1978,7 @@ impl EngineWorkspaceView {
         // It comes after all the others, which is often below what there is room for.
         if let Some(doc) = &self.document
             && let Some(node) = doc.entities.get(id)
-            && let Some(added) = node.components.iter().position(|component| component.kind == kind)
+            && let Some(added) = node.components.iter().rposition(|component| component.kind == kind)
         {
             self.inspector.show_component(doc, id, added, self.project.as_deref());
         }
