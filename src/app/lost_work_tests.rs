@@ -209,3 +209,63 @@ fn a_file_that_goes_takes_no_other_tab_with_it() {
     let tabs = open.tabs();
     assert!(tabs.len() == 1 && tabs[0].1, "{tabs:?}");
 }
+
+const NOTEBOOK: &str = "{\r\n \"cells\": [\r\n  {\r\n   \"cell_type\": \"code\",\r\n   \"execution_count\": null,\r\n   \"id\": \"a\",\r\n   \"metadata\": {},\r\n   \
+    \"outputs\": [],\r\n   \"source\": [\"first = 1\"]\r\n  }\r\n ],\r\n \"metadata\": {},\r\n \"nbformat\": 4,\r\n \"nbformat_minor\": 5\r\n}\r\n";
+
+#[test]
+fn a_notebook_that_is_opened_again_or_left_keeps_its_changes() {
+    let dialogs = Arc::new(InjectableDialogs::default());
+    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
+    let mut open = Open::new("lost-notebook");
+    let (one, two) = (open.write("one.ipynb", NOTEBOOK), open.write("two.ipynb", NOTEBOOK));
+    open.do_it(AppAction::OpenFile(one.clone()));
+    assert!(open.tabs().iter().all(|tab| !tab.1), "nothing was typed yet");
+    open.text(Some(("first = 1", "first = 2")));
+    open.do_it(AppAction::OpenFile(one.clone()));
+    assert!(open.text(None).contains("first = 2"));
+    assert_eq!(dialogs.recorded_alert_requests().len(), 0);
+
+    dialogs.push_save_choice(SaveChoice::Cancel);
+    open.do_it(AppAction::OpenFile(two.clone()));
+    assert!(open.text(None).contains("first = 2"));
+    dialogs.push_save_choice(SaveChoice::Cancel);
+    open.command("notebook.new");
+    assert!(open.text(None).contains("first = 2"));
+    assert_eq!(fs::read_to_string(&one).expect("the notebook"), NOTEBOOK);
+
+    dialogs.push_save_choice(SaveChoice::Save);
+    open.do_it(AppAction::OpenFile(two));
+    assert!(open.text(None).contains("first = 1"));
+    let saved = fs::read_to_string(&one).expect("the notebook");
+    assert!(saved.contains("first = 2") && saved.matches('\n').count() == saved.matches("\r\n").count(), "{saved}");
+}
+
+#[test]
+fn a_notebook_is_saved_as_one_and_not_over_another_change() {
+    let dialogs = Arc::new(InjectableDialogs::default());
+    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
+    let mut open = Open::new("lost-notebook-as");
+    let one = open.write("one.ipynb", NOTEBOOK);
+    open.do_it(AppAction::OpenFile(one.clone()));
+    open.text(Some(("first = 1", "first = 2")));
+    let other = NOTEBOOK.replace("first = 1", "first = 7");
+    fs::write(&one, &other).expect("another program");
+    dialogs.push_confirm(false);
+    press(&mut open.window, SAVE);
+    assert_eq!(fs::read_to_string(&one).expect("the notebook"), other);
+
+    dialogs.push_save_file(Some(open.file("mine").to_string_lossy().into_owned()));
+    open.do_it(AppAction::SaveActiveAs);
+    let mine = open.file("mine.ipynb");
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(&mine).expect("a notebook")).expect("JSON");
+    assert_eq!(json["cells"].as_array().map(Vec::len), Some(1));
+    assert!(open.tabs().contains(&("mine.ipynb".to_owned(), false)), "{:?}", open.tabs());
+
+    // The question at closing saves the notebook too.
+    open.text(Some(("first = 2", "first = 3")));
+    dialogs.push_save_choice(SaveChoice::Save);
+    open.do_it(AppAction::CloseActiveTab);
+    assert!(fs::read_to_string(&mine).expect("the notebook").contains("first = 3"));
+    assert!(!open.tabs().iter().any(|tab| tab.0 == "mine.ipynb"), "{:?}", open.tabs());
+}

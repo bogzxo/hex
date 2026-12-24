@@ -21,13 +21,15 @@ use std::path::{Path, PathBuf};
 
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
+use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs, SaveChoice};
+use horizon::ui::file_browser::FileDialogRequest;
 use horizon::ui::{Ui, WidgetId};
 use horizon_text::TextPosition;
 
 use super::HexApp;
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::dock::DockWorkbenchHost;
-use crate::editor::TabId;
+use crate::editor::{TabId, paths_equal, write_atomic};
 use crate::notebooks::kernel::{
     Kernel, KernelEvent, PythonCommand, RunQueue, apply_event, event_cell,
 };
@@ -90,6 +92,8 @@ struct Open {
     notebook: Notebook,
     tab: TabId,
     path: Option<PathBuf>,
+    /// What the file held when it was last read or written here.
+    on_disk: Option<Vec<u8>>,
     /// The text the tab last had that the model took in, or put there.
     taken: String,
     rendered: percent::Rendered,
@@ -163,7 +167,7 @@ impl HexApp {
         }
         match command {
             "new" => {
-                self.notebooks_show(Notebook::empty(), None);
+                self.notebooks_show(Notebook::empty(), None, None);
                 return true;
             }
             "restart_kernel" | "interrupt_kernel" => {
@@ -178,7 +182,9 @@ impl HexApp {
         }
         self.notebooks_sync();
         match command {
-            "save" => self.notebooks_save(),
+            "save" => {
+                self.notebooks_save();
+            }
             "run_cell" => self.notebooks_run_cells(CellRange::Current, Follow::Stay),
             "run_and_next" => self.notebooks_run_cells(CellRange::Current, Follow::Next),
             "run_and_insert" => self.notebooks_run_cells(CellRange::Current, Follow::Insert),
@@ -191,22 +197,38 @@ impl HexApp {
         true
     }
 
-    /// Opens the `.ipynb` at `path` as text in a new tab.
+    /// Opens the `.ipynb` at `path` as text in a new tab, or shows the tab it has already.
     pub(super) fn notebooks_open(&mut self, path: &Path) {
-        let notebook = match std::fs::read_to_string(path)
-            .map_err(|error| error.to_string())
-            .and_then(|json| file::read(&json).map_err(|error| error.to_string()))
-        {
-            Ok(notebook) => notebook,
+        let bytes = std::fs::read(path);
+        self.notebooks_sync();
+        let shown = self.notebooks_state.open.as_ref().filter(|open| {
+            // One without changes is read again if the file has others.
+            let same = open.path.as_deref().is_some_and(|open| paths_equal(open, path));
+            same && (self.notebooks_unsaved() || bytes.as_ref().ok() == open.on_disk.as_ref())
+        });
+        if let Some(index) = shown.and_then(|open| self.editor.tab_by_id(open.tab)).map(|(index, _)| index) {
+            self.select_tab(index);
+            return;
+        }
+        let read = bytes.map_err(|error| error.to_string()).and_then(|bytes| {
+            let json = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
+            let notebook = file::read(json).map_err(|error| error.to_string())?;
+            Ok((notebook, bytes))
+        });
+        let (notebook, bytes) = match read {
+            Ok(read) => read,
             Err(error) => {
                 self.set_status(format!("Could not open {}: {error}", path.display()), true);
                 return;
             }
         };
-        self.notebooks_show(notebook, Some(path.to_path_buf()));
+        self.notebooks_show(notebook, Some(path.to_path_buf()), Some(bytes));
     }
 
-    fn notebooks_show(&mut self, notebook: Notebook, path: Option<PathBuf>) {
+    fn notebooks_show(&mut self, notebook: Notebook, path: Option<PathBuf>, on_disk: Option<Vec<u8>>) {
+        if !self.notebooks_may_leave() {
+            return;
+        }
         self.notebooks_close();
         let rendered = percent::render(&notebook, true);
         let text = rendered.text.clone();
@@ -219,6 +241,7 @@ impl HexApp {
             if let Some(tab) = ed.tab_by_id_mut(id) {
                 tab.document_mut().set_text(text.clone());
                 tab.set_display_name(tab_title.clone());
+                tab.text_is_saved();
             }
             id
         });
@@ -232,6 +255,7 @@ impl HexApp {
             notebook,
             tab,
             path,
+            on_disk,
             taken: text,
             rendered,
             dirty: false,
@@ -428,28 +452,124 @@ impl HexApp {
         }
     }
 
-    /// Writes the notebook as `.ipynb`.
-    pub(super) fn notebooks_save(&mut self) {
+    /// Whether the notebook has changes its file doesn't have.
+    fn notebooks_unsaved(&self) -> bool {
+        self.notebooks_state.open.as_ref().is_some_and(|open| {
+            open.dirty || self.editor.tab_by_id(open.tab).is_some_and(|(_, tab)| tab.is_dirty())
+        })
+    }
+
+    /// Asks about unsaved changes before another notebook takes the place of this one.
+    fn notebooks_may_leave(&mut self) -> bool {
         self.notebooks_sync();
-        let Some(open) = self.notebooks_state.open.as_mut() else {
-            return;
+        if !self.notebooks_unsaved() {
+            return true;
+        }
+        let name = self.notebooks_state.open.as_ref().and_then(|open| self.editor.tab_by_id(open.tab));
+        let name = name.map_or("the notebook", |(_, tab)| tab.name());
+        let question = format!("Only one notebook is open at a time. Save changes to {name} before it closes?");
+        match PlatformDialogs::ask_save_changes("Close Unsaved Notebook", &question) {
+            SaveChoice::Save => self.notebooks_save(),
+            SaveChoice::Discard => true,
+            SaveChoice::Cancel => false,
+        }
+    }
+
+    /// Saves and closes the notebook if its tab is among those that close. False when it couldn't be saved.
+    pub(super) fn notebooks_save_to_close(&mut self, tabs: &[TabId]) -> bool {
+        if !self.notebooks_state.open.as_ref().is_some_and(|open| tabs.contains(&open.tab)) {
+            return true;
+        }
+        let saved = self.notebooks_save();
+        if saved {
+            self.notebooks_close();
+        }
+        saved
+    }
+
+    /// For Save All: whether it could be saved, `None` when there is nothing to save or it has no file yet.
+    pub(super) fn notebooks_save_unsaved(&mut self) -> Option<bool> {
+        self.notebooks_sync();
+        let has_file = self.notebooks_state.open.as_ref().is_some_and(|open| open.path.is_some());
+        (has_file && self.notebooks_unsaved()).then(|| self.notebooks_save())
+    }
+
+    /// Writes the notebook as `.ipynb`, and asks for a name when it has none. Whether it is in its file now.
+    pub(super) fn notebooks_save(&mut self) -> bool {
+        self.notebooks_sync();
+        let Some(open) = self.notebooks_state.open.as_ref() else {
+            return false;
         };
         let Some(path) = open.path.clone() else {
-            self.set_status(
-                "This notebook has no file yet. Use Save As and name it with .ipynb.",
-                true,
-            );
-            return;
+            return self.notebooks_save_as();
         };
-        match std::fs::write(&path, file::write(&open.notebook)) {
-            Ok(()) => {
-                open.dirty = false;
-                self.set_status(format!("Saved {}.", path.display()), false);
-            }
-            Err(error) => {
-                self.set_status(format!("Could not save {}: {error}", path.display()), true);
+        let changed = match std::fs::read(&path) {
+            Ok(bytes) => open.on_disk.as_ref() != Some(&bytes),
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        };
+        if changed {
+            let question = format!("Another program changed {} since it was opened. Write over it?", path.display());
+            let request = ConfirmAlertRequest::new("File Changed on Disk", question).with_labels("Keep Mine", "Cancel").critical(true);
+            if !PlatformDialogs::confirm_alert(&request) {
+                self.set_status(format!("{} is not saved.", path.display()), true);
+                return false;
             }
         }
+        self.notebooks_write(path)
+    }
+
+    /// Asks for a file and saves the notebook there. From then on that is its file.
+    pub(super) fn notebooks_save_as(&mut self) -> bool {
+        self.notebooks_sync();
+        let Some(open) = self.notebooks_state.open.as_ref() else {
+            return false;
+        };
+        let root = self.primary_root();
+        let folder = open.path.as_deref().and_then(Path::parent).map(Path::to_path_buf).or(root).unwrap_or_default();
+        let name = open.path.as_deref().and_then(Path::file_name);
+        let name = name.map_or_else(|| "Notebook.ipynb".into(), |name| name.to_string_lossy().into_owned());
+        let request = FileDialogRequest::save("Save Notebook As", folder.to_string_lossy(), name);
+        let Some(mut path) = PlatformDialogs::save_file(&request).map(PathBuf::from) else {
+            return false;
+        };
+        if !self.notebooks_wants(&path) {
+            path.as_mut_os_string().push(".ipynb");
+            // The dialog has only asked about the name without the ending.
+            if path.exists() {
+                self.set_status(format!("{} is there already. Choose it by its whole name to write over it.", path.display()), true);
+                return false;
+            }
+        }
+        self.notebooks_write(path)
+    }
+
+    fn notebooks_write(&mut self, path: PathBuf) -> bool {
+        let Some(open) = self.notebooks_state.open.as_mut() else {
+            return false;
+        };
+        let mut text = file::write(&open.notebook);
+        if open.on_disk.as_ref().is_some_and(|bytes| bytes.windows(2).any(|pair| pair == b"\r\n")) {
+            text = text.replace('\n', "\r\n");
+        }
+        if let Err(error) = write_atomic(&path, text.as_bytes()) {
+            self.set_status(format!("Could not save {}: {error}", path.display()), true);
+            return false;
+        }
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
+        self.set_status(format!("Saved {}.", path.display()), false);
+        let Some(open) = self.notebooks_state.open.as_mut() else {
+            return false;
+        };
+        (open.path, open.on_disk, open.dirty) = (Some(path), Some(text.into_bytes()), false);
+        let tab = open.tab;
+        self.with_editor(|ed| {
+            if let Some(tab) = ed.tab_by_id_mut(tab) {
+                tab.set_display_name(name.unwrap_or_default());
+                tab.text_is_saved();
+            }
+        });
+        self.tabs_dirty = true;
+        true
     }
 
     fn notebooks_close(&mut self) {
