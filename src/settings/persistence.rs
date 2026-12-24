@@ -699,17 +699,24 @@ mod tests {
             let now = load_from(&DiskStorage, &file).settings;
             assert_eq!((now.tab_size, now.theme.as_str()), (7, "Of mine"));
             assert_eq!(now.user_values.get("theme_mode"), Some(&Value::String("light".to_owned())));
+        }
+        std::fs::remove_dir_all(folder).expect("removed");
+    }
 
-            // The settings of a folder in the same way.
-            let _ = std::fs::remove_dir_all(folder.join(".hex"));
-            let own = folder.join(".hex").join("settings.hor");
-            std::fs::create_dir_all(folder.join(".hex")).expect("a folder");
+    #[test]
+    fn the_settings_of_a_folder_that_were_mended_or_made_meanwhile_stay() {
+        let folder = std::env::temp_dir().join(format!("hex-mended-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join(".hex")).expect("a folder");
+        let own = folder.join(".hex").join("settings.hor");
+        for at_first in [Some("let editor = { tab_size: 7"), None] {
+            let _ = std::fs::remove_file(&own);
             if let Some(text) = at_first {
                 std::fs::write(&own, text).expect("written");
             }
             let mut hex = HexSettings::default();
             assert_eq!(hex.load_workspace(Some(&folder), &DiskStorage).is_some(), at_first.is_some());
-            std::fs::write(&own, mended).expect("written");
+            std::fs::write(&own, "let editor = { tab_size: 7 };\n").expect("written");
             assert_eq!(hex.set_workspace("insert_spaces", Value::Bool(!hex.insert_spaces), &DiskStorage), None);
             let text = std::fs::read_to_string(&own).expect("the file");
             assert!(text.contains("tab_size: 7") && text.contains("insert_spaces"), "{text}");
