@@ -8,5 +8,4 @@ project {
     entry_scene: "scenes/World1_1.scene.hor",
     layers: [sky, ground, blocks, actors, projectiles, pickups],
     tags: [player, enemy, block, question_block, coin, powerup, flagpole, hazard],
-    actions: [move_x, jump, run, fire, render_toggle],
 }

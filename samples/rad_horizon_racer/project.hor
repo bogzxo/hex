@@ -8,5 +8,4 @@ project {
     entry_scene: "scenes/CoastHighway.scene.hor",
     layers: [sky, scenery, road, traffic, player_car, ui],
     tags: [player, road_strip, prop, traffic, checkpoint],
-    actions: [steer, throttle, brake, turbo, sunset_toggle],
 }

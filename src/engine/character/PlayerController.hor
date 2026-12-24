@@ -25,7 +25,7 @@ behaviour {{script}}(
     @range(1, 2) crouch_height: f32 = 1.1,
     look_speed: f32 = 0.12,
     invert_y: bool = false,
-    turn_speed: f32 = 720.0,
+    turn_speed: angle = 720deg,
 ) for prefabs.{{prefab}} {
     expects {
         body: CharacterBody3D,
@@ -55,7 +55,7 @@ behaviour {{script}}(
         var wish = vec3(input.axis(move_x), 0.0, -input.axis(move_y));
         let asked = length(wish);
         if (asked > 1.0) wish = wish / asked;
-        wish = quat.from_euler(vec3(0.0, this.yaw, 0.0)) * wish;
+        wish = quat.from_euler(0deg, this.yaw * 1deg, 0deg) * wish;
 
         var speed = this.walk_speed;
         if (input.held(sprint) && !this.crouching) speed = this.sprint_speed;
@@ -113,7 +113,7 @@ behaviour {{script}}(
     // The figure is out of the way in first person, and while a wall behind it pushes the camera into its head.
     func show_body() {
         let eye = me.transform.at + nodes.Pivot.transform.at;
-        let back = quat.from_euler(vec3(this.pitch, this.yaw, 0.0)) * vec3(0.0, 0.0, 1.0);
+        let back = quat.from_euler(this.pitch * 1deg, this.yaw * 1deg, 0deg) * vec3(0.0, 0.0, 1.0);
         let seen = !this.first_person && physics3d.raycast(eye, back, 1.1, {{solid}}) == null;
         if (nodes.Mannequin.enabled != seen) nodes.Mannequin.enabled = seen;
     }

@@ -98,7 +98,7 @@ behaviour MarioController(
         // Throw fireball from Muzzle with 14fr cooldown when fire power is active.
         if (input.pressed(fire) && me.stats.fire_power && this.fire_cooldown == 0) {
             this.fire_cooldown = 14;
-            let _fb = spawn(prefabs.fireball, at: nodes.Muzzle.world_position);
+            spawn(prefabs.fireball, at: nodes.Muzzle.world_position);
         }
 
         // Collect coins on overlap.

@@ -727,7 +727,9 @@ project {
     entry_scene: "scenes/Main.scene.hor",
     layers: [ground, actors, pickups],
     tags: [player, pickup, hazard],
-    actions: [move_x, jump, fire],
+    actions: {
+        open_map: [M, Pad.Y],
+    },
     keep: true,
     uses: [fs],
     dependencies: {
@@ -764,7 +766,7 @@ project {
         assert!(saved.contains("entry_scene: \"scenes/Main.scene.hor\","));
         assert!(saved.contains("layers: [ground, actors, pickups],"));
         assert!(saved.contains("tags: [player, pickup, hazard],"));
-        assert!(saved.contains("actions: [move_x, jump, fire],"));
+        assert!(saved.contains("open_map: [M, Pad.Y],"));
         assert!(saved.contains("keep: true,"));
         for kept in [
             "uses: [fs],",
@@ -786,7 +788,7 @@ project {
         assert_eq!(reloaded.typing, TypingMode::Strict);
         assert_eq!(reloaded.profile, ExecutionProfile::DevJit);
         assert!(reloaded.capabilities.std_sys_fs_read);
-        assert_eq!(reloaded.extra_fields.lines().count(), 12);
+        assert_eq!(reloaded.extra_fields.lines().count(), 14);
     }
 
     #[test]
