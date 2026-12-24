@@ -921,6 +921,16 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         } else {
             emit(Event::Log("No scripts: the pack carries no program".into()));
         }
+        // Drawing the game here compiled its shaders. They make its first start on another computer seconds shorter.
+        #[cfg(target_os = "windows")]
+        if matches!(options.target, Target::Windows | Target::Standalone | Target::PackOnly) && package::is_3d(&entries) {
+            use horizon::graphics::shader_store;
+            let shaders = shader_store::recent();
+            if !shaders.is_empty() {
+                emit(Event::Log(format!("Shaders for DirectX, compiled already: {}", reach::bytes(shaders.len() as u64))));
+                entries.insert(shader_store::IN_A_PACK.into(), shaders);
+            }
+        }
         let mut manifest = pack_manifest(options, tier, &plan.manifest);
         // The page looks there for the meshes, and a 2D game has none.
         if !beside.is_empty() {
@@ -1233,6 +1243,11 @@ mod tests {
         options.player = player;
         options.output = from("PUBLISH_TO");
         options.hidl = std::env::var_os("HIDL").map(PathBuf::from);
+        // Those of another program, since this one draws nothing.
+        #[cfg(target_os = "windows")]
+        if let Some(shaders) = std::env::var_os("SHADERS") {
+            horizon::graphics::shader_store::keep_in(shaders.into());
+        }
         let started = std::time::Instant::now();
         let report = publish(&options, &mut |event| {
             if let Event::Log(line) = event {

@@ -67,6 +67,10 @@ harness = false
 [lints.rust]
 unsafe_code = "forbid"
 
+# As in the engine's own workspace, which says why.
+[patch.crates-io]
+wgpu-hal = { path = "../horizon/rust/vendor/wgpu-hal" }
+
 [profile.dev]
 debug = 0
 
