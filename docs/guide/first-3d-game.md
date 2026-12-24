@@ -124,7 +124,9 @@ A yard has gravel, cobbles and grass on one floor. `Ground3D` lays up to four su
 
 Hex keeps what you paint in a picture in the folder `paint` of the project, and saves it together with the scene. You can also paint it in another program. A floor that also has a `GrassField3D` shows both in the panel, so the grass grows where you want it on the ground you paint.
 
-A script can ask which layer lies under a foot, for the sound of a step. `hit.entity.ground?.under(hit.point)` gives its `name`, which is the name you gave the layer in the Inspector.
+The player's steps sound like the layer under the foot. `prefabs/player.prefab.hor` has a `Footsteps3D` with the sound of a hard floor, and a `StepSound3D` each for grass, gravel and wood, twice so that they take turns. The **ground** of one is a word that has to be in the name of the layer, which is the name you gave it in the Inspector. Where nothing is painted, it is the tag or the name of the thing the player walks on, so a block called `WoodBridge` sounds like wood. Put your own files in place of those in `audio/steps`, or add another `StepSound3D` for another ground.
+
+A script can ask for the layer too. `hit.entity.ground?.under(hit.point)` gives its `name`.
 
 ## A figure that moves
 
@@ -137,6 +139,8 @@ The player is `models/figure.glb`, a plain figure with bones and eight clips: `i
 - `animator.look_at("Head", place)` turns a head to something, and `animator.reach("RightHand", place)` puts a hand there. `animator.release("Head")` ends it.
 - A clip that walks away from where it began, as many bought ones do, stays with its entity once **root motion** is on. Its script moves the body by `animator.travel`.
 - `BoneAttachment3D` makes an entity follow a bone, a lamp in a hand for example. Put the entity inside the figure and choose the **bone** from the list.
+
+- `Footsteps3D` on the entity above plays the sound of a step whenever a foot comes down, so it fits every clip.
 
 To play as a figure of your own, open `prefabs/player.prefab.hor` and choose its file as the **asset** of `Mannequin`. If its clips have other names, change them in `animate` in `scripts/PlayerController.hor`.
 

@@ -1523,6 +1523,15 @@ impl Document {
         holds && node.components.is_empty() && node.base.is_none() && !node.locked(&self.source)
     }
 
+    /// The names that lead to an entity, if they don't lead to another one of the same name.
+    fn only_path(&self, index: usize) -> Result<Vec<String>, String> {
+        let path = super::pipeline::path(self, index);
+        if self.at_path(&path) == Some(index) {
+            return Ok(path);
+        }
+        Err(format!("There are two with the path {}. Give one of them another name first", path.join("/")))
+    }
+
     /// Puts several below a new entity at this place of the world. They stay where they are. Answers with where the new
     /// one is.
     pub fn group(&mut self, chosen: &[usize], at: Vec3) -> Result<usize, String> {
@@ -1533,7 +1542,7 @@ impl Document {
         if goes.is_empty() || above.matrix3.determinant().abs() < 1e-9 {
             return Err("There is nothing to put into a group".into());
         }
-        let paths: Vec<_> = goes.iter().map(|id| super::pipeline::path(self, *id)).collect();
+        let paths = goes.iter().map(|id| self.only_path(*id)).collect::<Result<Vec<_>, _>>()?;
         let name = self.free_name(parent, "Group");
         let mut group = parent.map_or(vec![], |parent| super::pipeline::path(self, parent));
         group.push(name.clone());
@@ -1554,7 +1563,8 @@ impl Document {
 
     /// Takes everything out of the groups among `chosen`, which are gone then. Answers with where it is now.
     pub fn ungroup(&mut self, chosen: &[usize]) -> Result<Vec<usize>, String> {
-        let mut groups: Vec<_> = chosen.iter().filter(|id| self.is_group(**id)).map(|id| super::pipeline::path(self, *id)).collect();
+        let groups = chosen.iter().filter(|id| self.is_group(**id)).map(|id| self.only_path(*id));
+        let mut groups = groups.collect::<Result<Vec<_>, _>>()?;
         groups.sort_by_key(Vec::len);
         let mut free: Vec<Vec<String>> = Vec::new();
         let lost = || "What is in the group can't be found".to_owned();
@@ -1837,10 +1847,12 @@ pub(super) struct Script {
     pub fields: Vec<SchemaField>,
 }
 
-/// A default of a script as a document writes it: `Mood.Calm` is `Calm` there and `vec2(1, 0)` is `(1, 0)`.
+/// A default of a script as a document writes it: `Mood.Calm` is `Calm` there and `vec2(1, 0)` is `(1, 0)`. The files of a
+/// project, as `prefabs.bolt`, have the same name in both. They begin with a small letter, and types with a capital one.
 fn as_document(raw: &str) -> &str {
     let is_word = |word: &str| word.starts_with(char::is_alphabetic) && word.chars().all(|c| c.is_alphanumeric() || c == '_');
     if let Some((group, case)) = raw.split_once('.')
+        && group.starts_with(char::is_uppercase)
         && is_word(group)
         && is_word(case)
     {
@@ -2366,6 +2378,15 @@ entity Yard {
     }
 
     #[test]
+    fn a_group_never_takes_another_one_of_the_same_name() {
+        let input = "scene 3d\n\nentity Lamp {\n    at: (1, 0, 0),\n}\n\nentity Lamp {\n    at: (2, 0, 0),\n}\n";
+        let mut document = doc(input);
+        assert!(document.group(&[1], Vec3::ZERO).unwrap_err().contains("another name"));
+        assert_eq!(document.source, input);
+        assert!(document.group(&[0], Vec3::ZERO).is_ok());
+    }
+
+    #[test]
     fn a_group_of_siblings_stays_below_their_parent() {
         let mut document = doc("scene 3d\n\nentity Room {\n    at: (0, 1, 0),\n    entity A {\n        at: (1, 0, 0),\n    },\n    entity B {\n        at: (3, 0, 0),\n    },\n}\n");
         let group = document.group(&[1, 2], Vec3::new(2.0, 1.0, 0.0)).unwrap();
@@ -2421,10 +2442,13 @@ entity Yard {
     #[test]
     fn a_parameter_without_a_default_is_needed() {
         let found = script_components(
-            "behaviour Bolt(way: vec2, mood: Mood = Mood.Calm, off: vec2 = vec2(1, 0)) for prefabs.bolt { var left: int; }",
+            "behaviour Bolt(way: vec2, mood: Mood = Mood.Calm, off: vec2 = vec2(1, 0), shot: prefab = prefabs.shot) for prefabs.bolt { var left: int; }",
         );
         let fields: Vec<_> = found[0].fields.iter().map(|field| (&*field.name, &*field.value, field.is_needed)).collect();
-        assert_eq!(fields, [("way", "(0, 0)", true), ("mood", "Calm", false), ("off", "(1, 0)", false)]);
+        assert_eq!(
+            fields,
+            [("way", "(0, 0)", true), ("mood", "Calm", false), ("off", "(1, 0)", false), ("shot", "prefabs.shot", false)]
+        );
         let inside = script_components("behaviour Bolt { var left: int; }");
         assert!(inside[0].fields.iter().all(|field| !field.is_given && !field.is_needed));
     }

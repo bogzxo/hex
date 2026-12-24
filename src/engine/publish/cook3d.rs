@@ -68,8 +68,9 @@ fn left_out(entries: &Entries, replaced: &BTreeSet<String>) -> BTreeSet<String> 
 }
 
 /// Adds the cooked files to `files`, and their list to `entries`, which has the documents. Says which of the `assets`
-/// the pack doesn't need then. Does nothing for a game without 3D scenes. What can't be cooked goes into the pack as it is. With `light` the light of the scenes with light
-/// probes is finished first, which takes minutes for a large one that nobody has looked at for long.
+/// the pack doesn't need then. Does nothing for a game without 3D scenes. What can't be cooked goes into the pack as it
+/// is. With `light` the light of the scenes with light probes is finished first, which takes minutes for a large one that
+/// nobody has looked at for long.
 pub(super) fn cook(
     root: &Path,
     entries: &mut Entries,

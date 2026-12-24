@@ -2157,6 +2157,8 @@ impl EngineWorkspaceView {
                         Some('-') if dragged.typed.starts_with('-') => drop(dragged.typed.remove(0)),
                         Some('-') => dragged.typed.insert(0, '-'),
                         Some('.') if dragged.typed.contains('.') => {}
+                        // More digits than that are no place in a scene.
+                        Some(_) if dragged.typed.len() > 9 => {}
                         Some(figure) => dragged.typed.push(figure),
                         None => _ = dragged.typed.pop(),
                     }

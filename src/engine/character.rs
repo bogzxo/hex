@@ -10,6 +10,17 @@ const SCRIPT: &str = include_str!("character/PlayerController.hor");
 pub(crate) const FIGURE: &[u8] = include_bytes!("character/figure.glb");
 /// Where the prefab looks for it.
 pub(crate) const FIGURE_PLACE: &str = "models/figure.glb";
+/// The sounds of its steps with their places, made by `character/make_steps.py`.
+pub(crate) const STEPS: [(&str, &[u8]); 8] = [
+    ("audio/steps/step1.wav", include_bytes!("character/steps/step1.wav")),
+    ("audio/steps/step2.wav", include_bytes!("character/steps/step2.wav")),
+    ("audio/steps/grass1.wav", include_bytes!("character/steps/grass1.wav")),
+    ("audio/steps/grass2.wav", include_bytes!("character/steps/grass2.wav")),
+    ("audio/steps/gravel1.wav", include_bytes!("character/steps/gravel1.wav")),
+    ("audio/steps/gravel2.wav", include_bytes!("character/steps/gravel2.wav")),
+    ("audio/steps/wood1.wav", include_bytes!("character/steps/wood1.wav")),
+    ("audio/steps/wood2.wav", include_bytes!("character/steps/wood2.wav")),
+];
 /// What the script asks a project for.
 const NEEDS: [(&str, &[&str]); 3] = [
     ("layers", &["world", "actors", "camera_blockers"]),
@@ -111,10 +122,12 @@ pub(super) fn duplicate(root: &Path) -> Result<Character, String> {
         path.parent().map_or(Ok(()), fs::create_dir_all).map_err(|e| e.to_string())?;
         fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
     };
-    // Several players can share it, and one that somebody changed stays theirs.
-    let figure = root.join(FIGURE_PLACE);
-    if !figure.exists() {
-        write(&figure, FIGURE)?;
+    // Several players can share them, and one that somebody changed stays theirs.
+    for (place, file) in std::iter::once((FIGURE_PLACE, FIGURE)).chain(STEPS) {
+        let place = root.join(place);
+        if !place.exists() {
+            write(&place, file)?;
+        }
     }
     write(&made.prefab, prefab.as_bytes())?;
     write(&made.script, script.as_bytes())?;
@@ -148,6 +161,9 @@ mod tests {
         assert!(after.contains("tags: [player]") && after.contains("toggle_view]"), "{after}");
 
         assert!(copied.contains(FIGURE_PLACE) && fs::read(root.join(FIGURE_PLACE)).unwrap() == FIGURE);
+        for (place, file) in STEPS {
+            assert!(copied.contains(&format!("audio: \"{place}\"")) && fs::read(root.join(place)).unwrap() == file, "{place}");
+        }
         fs::write(root.join(FIGURE_PLACE), "my own").unwrap();
         fs::write(&first.script, "mine now").unwrap();
         let second = duplicate(&root).unwrap();
