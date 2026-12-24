@@ -30,10 +30,13 @@ struct Job {
 impl Job {
     fn write(&self) -> Answer {
         let failed = |source| EditorError::Io { path: self.target.clone(), source };
-        if let Some(known) = &self.known
-            && !known.contains(&std::fs::read_to_string(&self.target).map_err(failed)?)
-        {
-            return Err(failed(std::io::Error::other("The document changed on disk. Reopen it before saving.")));
+        if let Some(known) = &self.known {
+            match std::fs::read_to_string(&self.target) {
+                Ok(text) if known.contains(&text) => {}
+                Err(source) if source.kind() != std::io::ErrorKind::NotFound => return Err(failed(source)),
+                // Another text, or somebody deleted it.
+                _ => return Err(EditorError::Changed(self.target.clone())),
+            }
         }
         write_atomic(&self.target, &self.bytes).map(|()| FileStamp::from_path(&self.target))
     }

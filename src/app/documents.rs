@@ -22,6 +22,7 @@
 //! - First line of `tools_handle_lsp_response`: `if self.documents_format_answered(&done) { return; }`.
 //! - The autosave (`preferences_autosave`) saves with `ed.save_active_quietly()`, which does not tidy.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -90,6 +91,8 @@ pub(super) struct DocumentsState {
     format_dropped: Vec<RequestId>,
     /// Active in-compositor top-anchored confirmation sheet (`ShowSheet`).
     sheet: Option<DocumentsSheet>,
+    /// What else another program changed, to be asked about when the sheet is gone.
+    changed: VecDeque<Changed>,
 }
 
 impl DocumentsState {
@@ -107,12 +110,19 @@ struct DocumentsSheet {
     kind: SheetKind,
 }
 
+/// Something with unsaved changes whose file another program wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Changed {
+    Tab(TabId),
+    /// A scene or a prefab of the Engine workspace.
+    Scene(PathBuf),
+}
+
 #[derive(Debug, Clone)]
 enum SheetKind {
-    ReloadExternal {
-        index: usize,
+    ChangedOutside {
+        changed: Changed,
         name: String,
-        path: Option<PathBuf>,
     },
     DirtyClose {
         title: String,
@@ -123,6 +133,7 @@ enum SheetKind {
 pub(super) enum SheetOutcome {
     Save,
     DontSave,
+    SaveAs,
     Cancel,
 }
 
@@ -136,6 +147,8 @@ struct DirtyCloseSheetWidget {
     primary_label: String,
     danger_label: String,
     cancel_label: String,
+    /// What the button in the middle means.
+    middle: SheetOutcome,
     progress: f32,
     closing: bool,
     outcome: Option<SheetOutcome>,
@@ -156,6 +169,7 @@ impl DirtyCloseSheetWidget {
             primary_label: primary_label.into(),
             danger_label: danger_label.into(),
             cancel_label: cancel_label.into(),
+            middle: SheetOutcome::Cancel,
             progress: 0.0,
             closing: false,
             outcome: None,
@@ -175,13 +189,18 @@ impl DirtyCloseSheetWidget {
     }
 
     fn button_rects(
+        &self,
         card: horizon_core::Rect,
     ) -> (horizon_core::Rect, horizon_core::Rect, horizon_core::Rect) {
         let bh = 30.0;
         let by = card.bottom() - bh - 16.0;
-        let save = horizon_core::Rect::new(card.right() - 16.0 - 88.0, by, 88.0, bh);
-        let cancel = horizon_core::Rect::new(save.x - 8.0 - 84.0, by, 84.0, bh);
-        let danger = horizon_core::Rect::new(card.x + 16.0, by, 108.0, bh);
+        // A letter of 12 pixels is hardly ever wider than 6.8.
+        let wide = |label: &str, least: f32| (label.chars().count() as f32 * 6.8 + 20.0).max(least);
+        let (save, cancel, danger) =
+            (wide(&self.primary_label, 88.0), wide(&self.cancel_label, 84.0), wide(&self.danger_label, 108.0));
+        let save = horizon_core::Rect::new(card.right() - 16.0 - save, by, save, bh);
+        let cancel = horizon_core::Rect::new(save.x - 8.0 - cancel, by, cancel, bh);
+        let danger = horizon_core::Rect::new(card.x + 16.0, by, danger, bh);
         (danger, cancel, save)
     }
 }
@@ -225,15 +244,16 @@ impl horizon_ui::Widget for DirtyCloseSheetWidget {
             t.text.with_alpha(a),
         );
         let mut by = card.y + 46.0;
-        c.text(
-            ctx.font,
-            &self.body,
-            glam::Vec2::new(card.x + 18.0, by),
-            12.0,
-            t.muted.with_alpha(a),
-        );
-        by += ctx.font.line_height(12.0) + 2.0;
-        let _ = by;
+        for line in self.body.lines() {
+            c.text(
+                ctx.font,
+                line,
+                glam::Vec2::new(card.x + 18.0, by),
+                12.0,
+                t.muted.with_alpha(a),
+            );
+            by += ctx.font.line_height(12.0) + 2.0;
+        }
         let draw_btn = |c: &mut horizon_graphics::Canvas,
                         rect: horizon_core::Rect,
                         label: &str,
@@ -259,7 +279,7 @@ impl horizon_ui::Widget for DirtyCloseSheetWidget {
             );
         };
 
-        let (danger, cancel, save) = Self::button_rects(card);
+        let (danger, cancel, save) = self.button_rects(card);
         draw_btn(
             c,
             danger,
@@ -284,11 +304,14 @@ impl horizon_ui::Widget for DirtyCloseSheetWidget {
             {
                 let position = p.position;
                 let card = self.card_rect(ctx.bounds);
-                let (danger, cancel, save) = Self::button_rects(card);
+                let (danger, cancel, save) = self.button_rects(card);
                 if danger.contains(position) {
                     self.outcome = Some(SheetOutcome::DontSave);
                     self.closing = true;
-                } else if cancel.contains(position) || !card.contains(position) {
+                } else if cancel.contains(position) {
+                    self.outcome = Some(self.middle);
+                    self.closing = true;
+                } else if !card.contains(position) {
                     self.outcome = Some(SheetOutcome::Cancel);
                     self.closing = true;
                 } else if save.contains(position) {
@@ -935,12 +958,16 @@ impl super::HexApp {
             match kind {
                 ExternalChangeKind::Modified => {
                     if dirty {
-                        self.documents_show_reload_sheet(index, name, path);
+                        self.documents_ask_changed(Changed::Tab(id));
                         continue;
                     }
                     match self.with_editor(|ed| ed.accept_external_change(index)) {
                         Ok(()) => {
+                            let mut own = false;
                             if let Some(path) = path {
+                                own = self.editor.tab(index).is_some_and(|tab| {
+                                    self.engine_has_written(&path, &tab.document().text().to_string())
+                                });
                                 let now = self.now_ms();
                                 let lines = self
                                     .editor
@@ -955,7 +982,9 @@ impl super::HexApp {
                                     .unwrap_or_default();
                                 self.tools.on_document_edited(&path, lines, now);
                             }
-                            self.set_status(format!("Reloaded {name} (changed on disk)"), false);
+                            if !own {
+                                self.set_status(format!("Reloaded {name} (changed on disk)"), false);
+                            }
                         }
                         Err(err) => {
                             self.set_status(format!("Could not reload {name}: {err}"), true);
@@ -1611,10 +1640,7 @@ impl super::HexApp {
             }
             Some(Ok(SaveOutcome::ReadOnly)) => self.set_status("Buffer is read-only", true),
             Some(Ok(SaveOutcome::NeedsPath)) => {}
-            Some(Ok(SaveOutcome::ExternalConflict(path))) => self.set_status(
-                format!("{} changed on disk. Save again to choose.", path.display()),
-                true,
-            ),
+            Some(Ok(SaveOutcome::ExternalConflict(_))) => self.documents_ask_changed(Changed::Tab(tab)),
             Some(Err(err)) => self.set_status(format!("Save failed: {err}"), true),
             None => {}
         }
@@ -1625,27 +1651,77 @@ impl super::HexApp {
     // In-compositor top-anchored confirmation sheet (`ShowSheet`)
     // ------------------------------------------------------------------
 
-    /// Shows an in-compositor `460px` sheet beneath the titlebar for a dirty external change
-    /// without blocking the window thread via `PlatformDialogs::confirm_alert`.
-    pub(super) fn documents_show_reload_sheet(
-        &mut self,
-        index: usize,
-        name: String,
-        path: Option<PathBuf>,
-    ) {
+    /// Asks which text of a file counts that another program wrote while it has unsaved changes here. Until somebody
+    /// answers nothing is written and nothing thrown away.
+    pub(super) fn documents_ask_changed(&mut self, changed: Changed) {
+        let asked = self.documents_state.sheet.as_ref().is_some_and(
+            |sheet| matches!(&sheet.kind, SheetKind::ChangedOutside { changed: asked, .. } if *asked == changed),
+        );
+        if !asked && !self.documents_state.changed.contains(&changed) {
+            self.documents_state.changed.push_back(changed);
+        }
+        self.documents_next_changed();
+    }
+
+    /// What the sheet asks, if one is open.
+    #[cfg(test)]
+    pub(super) fn documents_question(&self) -> Option<String> {
+        let sheet = self.documents_state.sheet.as_ref()?;
+        self.ui.get::<DirtyCloseSheetWidget>(sheet.widget).map(|sheet| sheet.body.clone())
+    }
+
+    /// Presses a button of the sheet.
+    #[cfg(test)]
+    pub(super) fn documents_answer(&mut self, outcome: SheetOutcome) {
+        let Some(widget) = self.documents_state.sheet.as_ref().map(|sheet| sheet.widget) else { return };
+        if let Some(sheet) = self.ui.get_mut::<DirtyCloseSheetWidget>(widget) {
+            (sheet.outcome, sheet.closing) = (Some(outcome), true);
+        }
+    }
+
+    /// Shows the next question if no sheet is open.
+    fn documents_next_changed(&mut self) {
         if self.documents_state.sheet.is_some() {
             return;
         }
-        let body = format!(
-            "{name} changed on disk and has unsaved changes here. Reload it and discard your changes?"
-        );
-        let sheet = DirtyCloseSheetWidget::new(
-            "File Changed on Disk",
-            body,
-            "Reload",
-            "Keep Mine",
-            "Cancel",
-        );
+        while let Some(changed) = self.documents_state.changed.pop_front() {
+            let name = match &changed {
+                Changed::Tab(id) => (self.editor.tab_by_id(*id).filter(|(_, tab)| tab.is_dirty())).map(|(_, tab)| tab.name().to_owned()),
+                Changed::Scene(path) if self.engine_is_unsaved(path) => {
+                    path.file_name().map(|name| name.to_string_lossy().into_owned())
+                }
+                Changed::Scene(_) => None,
+            };
+            if let Some(name) = name {
+                self.documents_show_changed(changed, name);
+                return;
+            }
+        }
+    }
+
+    fn documents_show_changed(&mut self, changed: Changed, name: String) {
+        let gone = matches!(&changed, Changed::Scene(path) if !path.exists());
+        let mut sheet = if gone {
+            DirtyCloseSheetWidget::new(
+                "File Deleted",
+                format!("{name} was deleted,\nand it has unsaved changes here. Nothing is written yet."),
+                "Write It Again",
+                "Not Now",
+                "Save Under Another Name",
+            )
+        } else {
+            DirtyCloseSheetWidget::new(
+                "File Changed on Disk",
+                format!(
+                    "Another program changed {name},\nand it has unsaved changes here. Nothing is written yet.\n\
+                     Ctrl+Z brings your changes back if you take the other."
+                ),
+                "Keep Mine",
+                "Take the Other",
+                "Save Under Another Name",
+            )
+        };
+        sheet.middle = SheetOutcome::SaveAs;
         let previous_focus = self.ui.focused();
         let widget = self.ui.add(sheet);
         self.ui.set_z(widget, SHEET_Z);
@@ -1663,9 +1739,52 @@ impl super::HexApp {
         self.documents_state.sheet = Some(DocumentsSheet {
             widget,
             previous_focus,
-            kind: SheetKind::ReloadExternal { index, name, path },
+            kind: SheetKind::ChangedOutside { changed, name },
         });
         self.ui.request_redraw();
+    }
+
+    /// Does what was answered to [`Self::documents_ask_changed`].
+    fn documents_answer_changed(&mut self, changed: Changed, name: String, outcome: SheetOutcome) {
+        // Of a file that was deleted there is no other text to take.
+        let gone = matches!(&changed, Changed::Scene(path) if !path.exists());
+        if outcome == SheetOutcome::Cancel || gone && outcome == SheetOutcome::DontSave {
+            self.set_status(format!("{name} is not saved. Saving it asks again."), true);
+            return;
+        }
+        let id = match changed {
+            Changed::Tab(id) => id,
+            Changed::Scene(path) => return self.engine_answer_changed(&path, outcome),
+        };
+        let Some(index) = self.editor.tab_by_id(id).map(|(index, _)| index) else { return };
+        match outcome {
+            SheetOutcome::SaveAs => {
+                self.select_tab(index);
+                self.save_active(true);
+            }
+            SheetOutcome::Save => match self.with_editor(|ed| ed.save_tab_force(index)) {
+                Ok(SaveOutcome::Saved(path)) => {
+                    self.after_path_saved(&path);
+                    self.set_status(format!("Saved {}", path.display()), false);
+                }
+                Ok(_) => {}
+                Err(err) => self.set_status(format!("Save failed: {err}"), true),
+            },
+            _ => match self.with_editor(|ed| ed.accept_external_change(index)) {
+                Ok(()) => {
+                    let tab = self.editor.tab(index);
+                    if let Some(path) = tab.and_then(|tab| tab.path().map(std::path::Path::to_path_buf)) {
+                        let lines = tab.map(|tab| tab.document().text().lines().map(ToOwned::to_owned).collect());
+                        let now = self.now_ms();
+                        self.tools.on_document_edited(&path, lines.unwrap_or_default(), now);
+                    }
+                    self.set_status(format!("Reloaded {name}. Ctrl+Z brings your changes back."), false);
+                }
+                Err(err) => self.set_status(format!("Could not reload {name}: {err}"), true),
+            },
+        }
+        self.mount_active_editor();
+        self.tabs_dirty = true;
     }
 
     /// Shows the in-compositor dirty-close sheet (`Don't Save` / `Cancel` / `Save`).
@@ -1741,33 +1860,9 @@ impl super::HexApp {
         self.ui.remove(sheet.widget);
         self.ui.set_keyboard_focus(sheet.previous_focus);
         match (sheet.kind, outcome.unwrap_or(SheetOutcome::Cancel)) {
-            (SheetKind::ReloadExternal { index, name, path }, SheetOutcome::Save) => {
-                if self
-                    .with_editor(|ed| ed.accept_external_change(index))
-                    .is_ok()
-                {
-                    if let Some(path) = path {
-                        let now = self.now_ms();
-                        let lines = self
-                            .editor
-                            .tab(index)
-                            .map(|t| {
-                                t.document()
-                                    .text()
-                                    .lines()
-                                    .map(ToOwned::to_owned)
-                                    .collect::<Vec<String>>()
-                            })
-                            .unwrap_or_default();
-                        self.tools.on_document_edited(&path, lines, now);
-                    }
-                    self.set_status(format!("Reloaded {name} (changed on disk)"), false);
-                    self.mount_active_editor();
-                    self.tabs_dirty = true;
-                }
-            }
-            (SheetKind::ReloadExternal { name, .. }, _) => {
-                self.set_status(format!("Kept local edits for {name}."), false);
+            (SheetKind::ChangedOutside { changed, name }, outcome) => {
+                self.documents_answer_changed(changed, name, outcome);
+                self.documents_next_changed();
             }
             (SheetKind::DirtyClose { title }, SheetOutcome::Save) => {
                 self.set_status(format!("Saving {title}..."), false);
@@ -1777,7 +1872,7 @@ impl super::HexApp {
             (SheetKind::DirtyClose { title }, SheetOutcome::DontSave) => {
                 self.set_status(format!("Closed {title} without saving."), false);
             }
-            (SheetKind::DirtyClose { .. }, SheetOutcome::Cancel) => {
+            (SheetKind::DirtyClose { .. }, _) => {
                 self.focus_editor_slot();
             }
         }

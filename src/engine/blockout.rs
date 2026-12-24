@@ -16,7 +16,7 @@ pub(super) struct Seed {
 
 pub(super) const SEEDS: &[Seed] = &[
     Seed {
-        name: "Room",
+        name: "Room of single walls",
         blocks: &[
             ("Floor", [0.0, -0.1, 0.0], 0.0, "box", [8.0, 0.2, 6.0], "material: \"slate\""),
             ("Back", [0.0, 1.5, -2.9], 0.0, "window_wall", [8.0, 3.0, 0.2], "opening: (0, 1, 2.5, 1.2)"),

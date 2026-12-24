@@ -126,6 +126,23 @@ fn the_last_coin_opens_the_gate_of_the_3d_game() {
     assert!(said(&game).contains("it opens"), "{}", said(&game));
 }
 
+/// The hero begins beside the first coin.
+#[test]
+fn the_hero_of_the_2d_template_takes_coins() {
+    let made = Made::new("coins");
+    let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Gradual);
+    let change = |file: &str, old: &str, new: &str| {
+        let text = fs::read_to_string(root.join(file)).expect(file);
+        assert_eq!(text.matches(old).count(), 1, "{old}");
+        put(&root, file, &text.replace(old, new));
+    };
+    change("scenes/Main.scene.hor", "at: (-16, -60)", "at: (-90, -60)");
+    change("scripts/Coin.hor", ") destroy(me);", ") { print(\"one is taken\"); destroy(me); }");
+    let folder = root.display().to_string();
+    let said = said(&run("horizon-player", &["--project", &folder, "--headless-ticks", "60"]));
+    assert_eq!(said.matches("one is taken").count(), 1, "{said}");
+}
+
 /// The body goes with what the player does: somebody holds the key to go on, and the one to run.
 #[test]
 fn the_player_of_the_3d_game_walks_with_its_legs() {
@@ -137,7 +154,8 @@ fn the_player_of_the_3d_game_walks_with_its_legs() {
         ("input.held(sprint)", "this.ticks > 80"),
         ("    var pitch: f32", "    var ticks: int = 0;\n    var pitch: f32"),
         ("        this.look();\n", "        this.ticks += 1;\n        this.look();\n"),
-        ("            animator.play(clip, 0.15);", "            animator.play(clip, 0.15);\n            print($\"plays {clip}\");"),
+        ("animator.play(clip, 0.15, in_step);", "animator.play(clip, 0.15, in_step); print($\"plays {clip}\");"),
+        ("animator.blend_share = share;", "animator.blend_share = share; if (share > 0.9) print($\"as {blend}\");"),
     ] {
         assert_eq!(script.matches(old).count(), 1, "{old}");
         script = script.replace(old, new);
@@ -147,7 +165,7 @@ fn the_player_of_the_3d_game_walks_with_its_legs() {
     let game = run("horizon-player", &["--project", &folder, "--headless-ticks", "110"]);
     let said = said(&game);
     let mut from = 0;
-    for clip in ["plays walk", "plays run", "plays sprint"] {
+    for clip in ["plays walk", "as run", "plays run", "as sprint"] {
         from += said[from..].find(clip).unwrap_or_else(|| panic!("no {clip}\n{said}"));
     }
     // Standing still at the beginning is what it does anyway, and nothing here is a fall.
@@ -352,6 +370,11 @@ impl Drop for Game {
 fn the_hero_of_the_2d_template_walks_and_jumps() {
     let made = Made::new("hero");
     let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Gradual);
+    // The coins turn, and here only the hero may move.
+    let coin = fs::read_to_string(root.join("scripts/Coin.hor")).expect("the script of the coins");
+    let turns = "me.scale = vec2(cos(this.time * 4), 1);";
+    assert_eq!(coin.matches(turns).count(), 1);
+    put(&root, "scripts/Coin.hor", &coin.replace(turns, ""));
     let mut game = Game::start(&root);
     // It falls from where the scene has it, onto the ground.
     game.wait("the ground", |game| game.hero.y < -63.9);

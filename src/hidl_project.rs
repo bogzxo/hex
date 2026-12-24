@@ -1,4 +1,4 @@
-//! Visual HIDL project configuration (`project.hor`) and New HIDL Project wizard UI.
+//! Visual HIDL project configuration (`project.hor`) and New Project wizard UI.
 //!
 //! Pure UI + model modules (`hidl_project::{model, wizard_ui, config_ui}`).
 //! Host glue lives in `crate::app::hidl_project`.

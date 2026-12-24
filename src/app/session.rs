@@ -398,6 +398,11 @@ impl super::HexApp {
             });
         }
 
+        // Whoever makes a game goes on in the Engine workspace.
+        if report.engine_open && !fresh && self.options.face.is_none() && self.primary_root().is_some() {
+            self.queue.push(AppAction::RunCommand("shell.mode.engine".to_owned()));
+        }
+
         let mut backups = report.backups;
         self.session_restore_scenes(&mut backups);
         // Surface concise non-secret startup notices.
@@ -478,7 +483,7 @@ impl super::HexApp {
 
     /// Shows `tab` in the bottom panel's tab strip and view without opening or hiding the panel
     /// (what `ShowBottomTab` does, which also forces the panel open).
-    fn session_select_bottom_tab(&mut self, tab: BottomTab) {
+    pub(super) fn session_select_bottom_tab(&mut self, tab: BottomTab) {
         self.bottom_tab = tab;
         let strip = self.bottom_tabs;
         self.with_bottom_ui(|pane_ui| {

@@ -4,6 +4,7 @@
 //! unsaved, and the document says so until the file has its text.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -11,9 +12,10 @@ use glam::Vec2;
 use horizon::components3d::GroundPaint;
 
 use super::EngineWorkspaceView;
+use super::assets_dock::Category;
 use super::document::{Document, next_revision};
 use super::masks::{MaskFiles, without_notes};
-use crate::editor::{Disk, NOT_NOTICED, OnTheirWay};
+use crate::editor::{Disk, EditorError, NOT_NOTICED, OnTheirWay};
 
 /// The text of a document on its way to its file.
 pub(super) struct Save {
@@ -25,11 +27,32 @@ pub(super) struct Save {
     said: bool,
 }
 
-/// What a busy disk makes worth saying.
+/// What the person has to hear of a save.
+#[derive(Debug, PartialEq)]
 pub(crate) enum SaveNews {
     Waits(PathBuf),
     Saved(PathBuf),
+    /// Why the changes are still unsaved, as a sentence.
     Failed(String),
+    /// Another program wrote or deleted the file, and here are changes that it doesn't have. Until somebody decides,
+    /// neither is thrown away.
+    Changed(PathBuf),
+    /// Somebody deleted the file, and what is open here has nothing that it didn't have.
+    Gone(PathBuf),
+    /// Why a file that was to be opened isn't, as a sentence.
+    Unread(String),
+}
+
+/// What went wrong with the file at `path`, as a sentence.
+fn why_not_saved(path: &Path, error: &EditorError) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    match error {
+        EditorError::Io { source, .. } if source.kind() == std::io::ErrorKind::PermissionDenied => {
+            format!("{name} is not saved. It is write-protected, or another program holds it: {source}")
+        }
+        EditorError::Io { source, .. } => format!("{name} is not saved: {source}"),
+        other => format!("{name} is not saved: {other}"),
+    }
 }
 
 #[derive(Default)]
@@ -38,15 +61,43 @@ pub(super) struct Saves {
     news: Vec<SaveNews>,
     /// The pictures of grounds, which have threads of their own.
     masks: MaskFiles,
+    /// The text each file got last from here. Who has the same file open as text knows by it whose change it was.
+    written: HashMap<PathBuf, String>,
 }
 
 impl Saves {
+    /// The file at `path` has a text of another program, and its document has unsaved changes.
+    pub fn changed(&mut self, path: PathBuf) {
+        self.news.push(SaveNews::Changed(path));
+    }
+
+    /// The file at `path` was deleted, and its document has no unsaved changes.
+    pub fn gone(&mut self, path: PathBuf) {
+        self.news.push(SaveNews::Gone(path));
+    }
+
+    pub fn unread(&mut self, why: String) {
+        self.news.push(SaveNews::Unread(why));
+    }
+
     pub fn is_writing(&self, path: &Path) -> bool {
         self.waiting.iter().any(|save| save.path == path)
     }
 
     fn is_busy(&self) -> bool {
         !self.waiting.is_empty() || self.masks.is_writing()
+    }
+
+    /// Writes a file that is gone once more, with what is open here.
+    fn write_again(&mut self, document: &Document) -> Result<(), String> {
+        for (_, mask) in document.unsaved_masks() {
+            self.masks.save(mask);
+        }
+        let (path, text) = (document.path.clone(), document.source.clone());
+        self.written.insert(path.clone(), text.clone());
+        let save = Save { path: path.clone(), text: text.clone(), open: true, said: true };
+        let handed_over = self.waiting.hand_over(save, path, text.into_bytes(), None);
+        handed_over.map_err(|error| why_not_saved(&document.path, &error))
     }
 
     /// Hands over `document` if its file won't have its text anyway.
@@ -63,7 +114,9 @@ impl Saves {
         let known = known.map(str::to_owned).collect();
         let save = Save { path: document.path.clone(), text: document.source.clone(), open, said: false };
         let bytes = document.source.clone().into_bytes();
-        self.waiting.hand_over(save, document.path.clone(), bytes, Some(known)).map_err(|error| error.to_string())
+        self.written.insert(document.path.clone(), document.source.clone());
+        let handed_over = self.waiting.hand_over(save, document.path.clone(), bytes, Some(known));
+        handed_over.map_err(|error| why_not_saved(&document.path, &error))
     }
 }
 
@@ -80,10 +133,12 @@ impl EngineWorkspaceView {
         while let Some((save, answer)) = self.saves.waiting.next(until) {
             any = true;
             if let Err(error) = answer {
-                errors.push(error.to_string());
-                if save.said {
-                    self.saves.news.push(SaveNews::Failed(error.to_string()));
-                }
+                let why = why_not_saved(&save.path, &error);
+                self.saves.news.push(match error {
+                    EditorError::Changed(path) if save.open => SaveNews::Changed(path),
+                    _ => SaveNews::Failed(why.clone()),
+                });
+                errors.push(why);
                 continue;
             }
             if save.open {
@@ -101,6 +156,7 @@ impl EngineWorkspaceView {
         for written in self.saves.masks.ended(until.is_none()) {
             any = true;
             if let Err(error) = written.result {
+                self.saves.news.push(SaveNews::Failed(error.clone()));
                 errors.push(error);
                 continue;
             }
@@ -116,7 +172,10 @@ impl EngineWorkspaceView {
     /// file, until it is there. Whether nothing failed so far.
     fn end_save(&mut self, handed_over: Result<(), String>, wait: bool) -> bool {
         let (_, mut errors) = self.collect_saves((!wait).then(|| Instant::now() + NOT_NOTICED));
-        errors.extend(handed_over.err());
+        if let Err(error) = handed_over {
+            self.saves.news.push(SaveNews::Failed(error.clone()));
+            errors.push(error);
+        }
         let fine = errors.is_empty();
         self.result(Ok(()));
         for error in errors {
@@ -129,12 +188,25 @@ impl EngineWorkspaceView {
         fine
     }
 
+    /// Whether the file has `text` from a save of this workspace and not from another program.
+    pub(crate) fn has_written(&self, path: &Path, text: &str) -> bool {
+        let same = |written: &str| written.lines().eq(text.lines());
+        self.saves.written.iter().any(|(file, written)| same(written) && super::same_file(file, path))
+    }
+
     fn save_document(&mut self, wait: bool) -> bool {
-        if self.running && !self.play_keep {
-            self.push_console("Keep Changes or stop the preview before saving.".into(), true);
+        if self.previews_only() {
             return false;
         }
-        let handed_over = self.document.as_ref().map_or(Ok(()), |document| self.saves.hand_over(document, true));
+        let handed_over = self.document.as_ref().map_or(Ok(()), |document| {
+            // Who saves a scene without changes wants its file. With changes it is asked first.
+            let again = !document.dirty() && !self.saves.is_writing(&document.path);
+            if again && matches!(document.path.try_exists(), Ok(false)) {
+                self.saves.write_again(document)
+            } else {
+                self.saves.hand_over(document, true)
+            }
+        });
         self.end_save(handed_over, wait)
     }
 
@@ -146,6 +218,143 @@ impl EngineWorkspaceView {
     /// Saves the shown document without holding up the window. `false` when it failed right away.
     pub(crate) fn save_aside(&mut self) -> bool {
         self.save_document(false)
+    }
+
+    /// Whether what is shown belongs to a preview that isn't kept, which is no scene to save. Says so.
+    fn previews_only(&mut self) -> bool {
+        let previews = self.running && !self.play_keep;
+        if previews {
+            self.end_save(Err("Keep Changes or stop the preview before saving.".into()), false);
+        }
+        previews
+    }
+
+    /// The document at `path` that its file belongs to, which isn't the shown one while a preview runs that isn't kept.
+    fn kept(&mut self, path: &Path) -> (&mut Saves, Option<&mut Document>) {
+        let shown = if self.running && !self.play_keep { &mut self.play_document } else { &mut self.document };
+        let mut all = shown.iter_mut().chain(self.open_documents.values_mut());
+        (&mut self.saves, all.find(|document| document.path == path))
+    }
+
+    /// Writes what is open here over the text another program gave the file. A third text that comes in between stays,
+    /// and is asked about again.
+    pub(crate) fn keep_mine(&mut self, path: &Path) -> bool {
+        self.finish_saves();
+        let (saves, document) = self.kept(path);
+        let Some(document) = document else { return false };
+        let handed_over = match std::fs::read_to_string(path) {
+            Ok(text) => {
+                document.now_on_disk(&text);
+                saves.hand_over(document, true)
+            }
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => saves.write_again(document),
+            Err(source) => Err(why_not_saved(path, &EditorError::Io { path: path.to_owned(), source })),
+        };
+        self.end_save(handed_over, false)
+    }
+
+    /// Shows what another program wrote into the file. One step back brings the changes made here again.
+    pub(crate) fn take_other(&mut self, path: &Path) -> bool {
+        let read = std::fs::read_to_string(path);
+        let read = read.map_err(|source| why_not_saved(path, &EditorError::Io { path: path.to_owned(), source }));
+        let taken = read.and_then(|text| {
+            if let Some(document) = self.kept(path).1 {
+                document.take_file(text.clone())?;
+            }
+            // The preview goes along with the scene it was started from.
+            match self.document.as_mut().filter(|document| document.path == path && document.source != text) {
+                Some(document) => document.take_file(text),
+                None => Ok(()),
+            }
+        });
+        self.forget_pictures();
+        self.end_save(taken, false)
+    }
+
+    /// Writes the document at `path` into another file and goes on with it there. The old file keeps what it has.
+    pub(crate) fn save_as(&mut self, path: &Path, target: &Path) -> bool {
+        if self.previews_only() {
+            return false;
+        }
+        self.finish_saves();
+        let named = with_ending(target, path);
+        if super::same_file(&named, path) {
+            return self.keep_mine(path);
+        }
+        let result = self.write_as(path, named, target);
+        self.end_save(result, false)
+    }
+
+    fn write_as(&mut self, path: &Path, target: PathBuf, chosen: &Path) -> Result<(), String> {
+        let name = target.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        // Whether to write over it was asked for the name that was chosen, not for the one it got here.
+        if target != chosen && target.exists() {
+            return Err(format!("{name} is there already. Choose another name."));
+        }
+        let shown = self.document.as_ref().is_some_and(|document| document.path == path);
+        let is_target = |document: &&Document| super::same_file(&document.path, &target);
+        if self.document.iter().filter(|_| !shown).chain(self.open_documents.values().filter(|open| open.dirty())).any(|open| is_target(&open)) {
+            return Err(format!("{name} is open. Choose another name."));
+        }
+        let mut document = self.kept(path).1.ok_or("Nothing is open to save")?.clone();
+        let root = self.project.clone().or(self.root.clone()).unwrap_or_default();
+        document.go_to_path(target.clone(), &root);
+        let text = document.source.clone();
+        let save = Save { path: target.clone(), text: text.clone(), open: false, said: false };
+        let handed_over = self.saves.waiting.hand_over(save, target.clone(), text.clone().into_bytes(), None);
+        handed_over.map_err(|error| why_not_saved(&target, &error))?;
+        for (_, mask) in document.unsaved_masks() {
+            self.saves.masks.save(mask);
+        }
+        for written in self.saves.masks.ended(true) {
+            written.result.as_ref().map_err(String::clone)?;
+            document.masks.now_on_disk(&written);
+        }
+        while let Some((_, answer)) = self.saves.waiting.next(None) {
+            answer.map_err(|error| why_not_saved(&target, &error))?;
+        }
+        document.now_on_disk(&text);
+        self.saves.written.insert(target.clone(), text);
+        self.open_documents.retain(|open, _| open != path && !super::same_file(open, &target));
+        if shown {
+            self.project = super::prefabs::base_dir(self.root.as_deref(), &target);
+            self.document = Some(document);
+        } else {
+            self.open_documents.insert(target.clone(), document);
+        }
+        self.forget_pictures();
+        self.refresh_files();
+        self.saves.news.push(SaveNews::Saved(target));
+        Ok(())
+    }
+
+    /// Whether the shown document was found on the disk as it is now, after which its end is noticed.
+    #[cfg(test)]
+    pub(crate) fn knows_the_file(&mut self) -> bool {
+        let Some(document) = &self.document else { return false };
+        self.files_seen.1.get(&document.path).is_some_and(|seen| seen.0.is_some() && seen.0 == super::modified(&document.path))
+    }
+
+    /// The file of the shown document, for who asks for another name.
+    pub(crate) fn shown_path(&self) -> Option<PathBuf> {
+        self.document.as_ref().map(|document| document.path.clone())
+    }
+
+    /// Whether the document at `path` has changes that aren't in its file.
+    pub(crate) fn is_unsaved(&self, path: &Path) -> bool {
+        self.unsaved_open_documents().any(|document| document.path == path)
+    }
+
+    /// Hands every document that isn't saved to the disk without holding up the window. How many they are, or `None` if
+    /// one failed right away.
+    pub(crate) fn save_all_aside(&mut self) -> Option<usize> {
+        let shown = if self.running && !self.play_keep { &self.play_document } else { &self.document };
+        let (mut count, mut result) = (0, Ok(()));
+        for document in shown.iter().chain(self.open_documents.values()).filter(|document| document.dirty()) {
+            count += 1;
+            result = result.and(self.saves.hand_over(document, true));
+        }
+        (count == 0 || self.end_save(result, false)).then_some(count)
     }
 
     /// Changes the file of a prefab that a command loaded. What was on its way to it has to be there before.
@@ -172,6 +381,8 @@ impl EngineWorkspaceView {
             result = result.and(self.saves.hand_over(document, true));
         }
         let (_, errors) = self.collect_saves(None);
+        // Who asked for it says what failed. A question stays one.
+        self.saves.news.retain(|news| !matches!(news, SaveNews::Failed(_)));
         result.and(errors.into_iter().next().map_or(Ok(()), Err))
     }
 
@@ -262,6 +473,18 @@ impl EngineWorkspaceView {
     }
 }
 
+/// `target` with the ending of a scene or a prefab, as `like` has it.
+fn with_ending(target: &Path, like: &Path) -> PathBuf {
+    if Category::path(target) == Category::path(like) {
+        return target.to_owned();
+    }
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let stem = name.strip_suffix(".hor").unwrap_or(&name);
+    let stem = stem.strip_suffix(".scene").or(stem.strip_suffix(".prefab")).unwrap_or(stem);
+    let ending = if Category::path(like) == Some(Category::Prefabs) { "prefab.hor" } else { "scene.hor" };
+    target.with_file_name(format!("{stem}.{ending}"))
+}
+
 #[cfg(test)]
 impl EngineWorkspaceView {
     /// Moves the first thing of `scene`, which is shown from then on.
@@ -342,6 +565,8 @@ mod tests {
         put(&mut next, 5);
         assert!(next.save());
         assert!(next.texts_state() > before && next.unsaved_texts().count() == 0);
+        // Its tab in the editor hears of a new text, and that it was no other program.
+        assert!(next.has_written(&path, &scene(5).replace('\n', "\r\n")) && !next.has_written(&path, &scene(6)));
     }
 
     #[test]

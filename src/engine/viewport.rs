@@ -14,7 +14,7 @@ use super::gizmos::{self, Tool};
 use super::prefabs::{self, Look, find_image};
 use super::thumbs;
 use super::trails::{ARC, KEYFRAME, Trails};
-use super::{Hit, Region, label};
+use super::{Hit, Region, Unread, label};
 
 /// The most pictures kept, the least recently drawn leaving first.
 const MAX_IMAGES: usize = 160;
@@ -793,6 +793,7 @@ impl Viewport {
         area: Rect,
         doc: Option<&Document>,
         root: Option<&Path>,
+        unread: Option<&Unread>,
         selected: Option<usize>,
         eject: bool,
         overlay: &Overlay<'_>,
@@ -885,7 +886,23 @@ impl Viewport {
                 canvas.rounded_rect(card, 10.0, t.surface.with_alpha(0.94));
                 canvas.stroke_rect(card, 10.0, 1.0, t.hairline());
 
-                let heading = if root.is_some() { "No scene open" } else { "No game open" };
+                let fit = |text: &str, size: f32| {
+                    let mut text = text.to_owned();
+                    while text.chars().count() > 4 && ctx.font.measure(&text, size).x > card.width - 24.0 {
+                        text.truncate(text.trim_end_matches('…').char_indices().next_back().map_or(0, |(at, _)| at));
+                        text.push('…');
+                    }
+                    text
+                };
+                let heading = match unread {
+                    Some(unread) => {
+                        let name = unread.path.file_name().unwrap_or_default().to_string_lossy();
+                        fit(&format!("{name} can't be opened"), 14.0)
+                    }
+                    None if root.is_some() => "No scene open".to_owned(),
+                    None => "No game open".to_owned(),
+                };
+                let heading = heading.as_str();
                 let heading_w = ctx.font.semibold().measure(heading, 14.0).x;
                 canvas.text(
                     &ctx.font.semibold(),
@@ -897,9 +914,11 @@ impl Viewport {
                     14.0,
                     t.text,
                 );
-                let hint = match root {
-                    Some(_) => "Create a scene or launch a bundled sample:",
-                    None => "Create a game or launch a bundled sample:",
+                let why = unread.map(|unread| fit(&unread.why, 12.0));
+                let hint = match (&why, root) {
+                    (Some(why), _) => why.as_str(),
+                    (None, Some(_)) => "Create a scene or launch a bundled sample:",
+                    (None, None) => "Create a game or launch a bundled sample:",
                 };
                 let hint_w = ctx.font.measure(hint, 12.0).x;
                 canvas.text(
@@ -915,6 +934,10 @@ impl Viewport {
                 // A scene needs a folder to be in, so without one a whole game is what can be made.
                 let new_scene = |solid| Hit::NewFile { prefab: false, solid };
                 let buttons = match root {
+                    _ if let Some(unread) = unread => {
+                        let open = Hit::OpenAsText(unread.path.clone());
+                        vec![("Open as Text", open, "Shows the file as it is, to repair it")]
+                    }
                     Some(_) => vec![
                         ("+ New 3D Scene", new_scene(true), "Create a new 3D scene"),
                         ("+ New 2D Scene", new_scene(false), "Create a new 2D scene"),

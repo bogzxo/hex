@@ -68,7 +68,8 @@ pub(crate) struct PublishDialog {
     spin: f32,
 }
 
-fn wrap(font: &Font, text: &str, px: f32, width: f32) -> Vec<String> {
+/// `text` in lines that fit `width`.
+pub(crate) fn wrap(font: &Font, text: &str, px: f32, width: f32) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in text.split_whitespace() {
@@ -380,7 +381,7 @@ impl PublishDialog {
         y + 20.0
     }
 
-    /// NativeAOT coverage, the performance diagnostics, then the hottest sites and fallbacks.
+    /// How much runs as machine code, what is slow, and first of all where it is asked for most.
     fn paint_readiness(&self, ctx: &mut Paint<'_>, panel: Rect) {
         let t = ctx.theme;
         let ui = Font::ui();
@@ -391,7 +392,7 @@ impl PublishDialog {
                 lines.push(("Checking the modules\u{2026}".into(), muted));
             }
             None => lines.push((
-                "No analysis: it needs the hidl module and a project.hor".into(),
+                "Nothing to say: this needs the hidl module and a project.hor".into(),
                 muted,
             )),
             Some(r) => {
@@ -529,20 +530,20 @@ impl PublishDialog {
         );
         y += 24.0;
 
-        // Code tier.
-        y = self.section(ctx, x, y, "Code tier");
+        // How the scripts go along.
+        y = self.section(ctx, x, y, "Scripts");
         let card_w = (width - 12.0) * 0.5;
         let tiers = [
             (
                 Tier::Bytecode,
-                "Bytecode VM \u{2014} lean horizon-player + script pack (Recommended)",
-                "Runs on every target".to_owned(),
+                "As they are \u{2014} the game starts and runs well with them (recommended)",
+                "Runs on every computer and in a browser".to_owned(),
                 t.success,
             ),
             (
                 Tier::AotImage,
-                "NativeAOT \u{2014} adds a .hni machine-code image to the pack",
-                "No cargo or linker \u{b7} this computer's OS and CPU only".to_owned(),
+                "Also as machine code \u{2014} faster where scripts calculate a lot",
+                "Only for computers like this one".to_owned(),
                 t.warning(),
             ),
         ];
@@ -667,13 +668,13 @@ impl PublishDialog {
             y += 32.0;
         }
 
-        // Pre-flight manifest and performance readiness, one panel with two tabs.
+        // What goes along and what is slow, one panel with two tabs.
         let performance = match &self.readiness {
             Some(r) if r.performance > 0 => format!("Performance ({})", r.performance),
             _ => "Performance".to_owned(),
         };
         let mut tab_x = x;
-        for (label, pane) in [("Pre-flight manifest", false), (performance.as_str(), true)] {
+        for (label, pane) in [("What goes along", false), (performance.as_str(), true)] {
             let selected = self.performance_pane == pane;
             let width = semi.measure(label, SMALL).x;
             ctx.canvas.text(
@@ -741,12 +742,12 @@ impl PublishDialog {
                     (m.scripts.to_string(), "Scripts".to_owned(), t.text),
                     (
                         m.assets.to_string(),
-                        format!("Reachable assets \u{b7} {}", bytes(m.asset_bytes)),
+                        format!("Files in use \u{b7} {}", bytes(m.asset_bytes)),
                         t.text,
                     ),
                     (
                         m.stripped.to_string(),
-                        format!("Stripped \u{b7} {} saved", bytes(m.stripped_bytes)),
+                        format!("Left out \u{b7} {} saved", bytes(m.stripped_bytes)),
                         t.accent_text(),
                     ),
                 ];
@@ -774,12 +775,12 @@ impl PublishDialog {
                 let more = m.stripped.saturating_sub(stripped.len());
                 let note = if m.stripped == 0 {
                     format!(
-                        "Entry scene {} \u{b7} nothing is unreferenced",
+                        "Starts with {} \u{b7} every file is used",
                         m.entry_scene
                     )
                 } else {
                     format!(
-                        "Entry scene {} \u{b7} out: {}{}",
+                        "Starts with {} \u{b7} left out: {}{}",
                         m.entry_scene,
                         stripped.join(", "),
                         if more > 0 {
@@ -846,7 +847,7 @@ impl PublishDialog {
             ),
             Some(Err(error)) => (error.clone(), t.danger),
             None => (
-                "Cooks the reachable project into game.hpak and packages the lean player"
+                "Puts all that the game needs into one folder"
                     .to_owned(),
                 t.readable_muted(),
             ),

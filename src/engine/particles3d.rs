@@ -38,7 +38,7 @@ pub(super) const EFFECTS: &[Effect] = &[
                 "Smoke",
                 0.6,
                 "rate: 8\nlifetime: 6\nwarm: true\nspeed: 0.6\ngravity: (0, 0.15, 0)\ndrag: 0.4\nwind: 1\nturbulence: 0.3\n\
-                 look: smoke\nstart_size: 0.3\nend_size: 1.8\nturn: 20deg\nstart_color: 0x40404080\nend_color: 0x70707000",
+                 look: smoke\nstart_size: 0.3\nend_size: 1.8\nturn: 20deg\nstart_color: (0.25, 0.25, 0.25, 0.5)\nend_color: (0.44, 0.44, 0.44, 0)",
             ),
         ],
     },
@@ -50,7 +50,7 @@ pub(super) const EFFECTS: &[Effect] = &[
             0.0,
             "rate: 14\nlifetime: 7\nwarm: true\nshape: disc\nsize: (0.4, 0, 0.4)\nspeed: 0.8\ngravity: (0, 0.12, 0)\ndrag: 0.35\n\
              wind: 1\nturbulence: 0.35\nturbulence_size: 1.5\nlook: smoke\nstart_size: 0.4\nend_size: 2.6\nturn: 25deg\n\
-             start_color: 0x606060a0\nend_color: 0x90909000\nfade_in: 0.1\nsoftness: 0.5",
+             start_color: (0.38, 0.38, 0.38, 0.63)\nend_color: (0.56, 0.56, 0.56, 0)\nfade_in: 0.1\nsoftness: 0.5",
         )],
     },
     Effect {
@@ -71,8 +71,8 @@ pub(super) const EFFECTS: &[Effect] = &[
             "Dust",
             0.0,
             "rate: 40\nlifetime: 10\nwarm: true\nshape: box\nsize: (6, 3, 6)\nspread: 360deg\nspeed: 0.03\ndrag: 0.5\nwind: 0.05\n\
-             turbulence: 0.06\nturbulence_size: 0.8\nstart_size: 0.006\nend_size: 0.006\nsize_spread: 0.6\nstart_color: 0xfff4e0a0\n\
-             end_color: 0xfff4e0a0\nfade_in: 0.2",
+             turbulence: 0.06\nturbulence_size: 0.8\nstart_size: 0.006\nend_size: 0.006\nsize_spread: 0.6\nstart_color: (1, 0.96, 0.88, 0.63)\n\
+             end_color: (1, 0.96, 0.88, 0.63)\nfade_in: 0.2",
         )],
     },
     Effect {
@@ -83,7 +83,7 @@ pub(super) const EFFECTS: &[Effect] = &[
             0.0,
             "rate: 3000\nlifetime: 1.6\nlifetime_spread: 0\nwarm: true\nshape: box\nsize: (30, 2, 30)\ndirection: (0, -1, 0)\n\
              spread: 2deg\nspeed: 9\nspeed_spread: 0.1\nlook: drop\nstart_size: 0.012\nend_size: 0.012\nstretch: 0.03\n\
-             start_color: 0xc0d0e080\nend_color: 0xc0d0e080\nfade_out: 0.05\nlands: splashes\nfollows_camera: true\nmaximum: 6000",
+             start_color: (0.75, 0.82, 0.88, 0.5)\nend_color: (0.75, 0.82, 0.88, 0.5)\nfade_out: 0.05\nlands: splashes\nfollows_camera: true\nmaximum: 6000",
         )],
     },
     Effect {
@@ -94,7 +94,7 @@ pub(super) const EFFECTS: &[Effect] = &[
             0.0,
             "rate: 500\nlifetime: 9\nlifetime_spread: 0\nwarm: true\nshape: box\nsize: (24, 2, 24)\ndirection: (0, -1, 0)\n\
              spread: 20deg\nspeed: 1\nspeed_spread: 0.3\ndrag: 0.01\nwind: 0.6\nturbulence: 0.35\nturbulence_size: 2\nstart_size: 0.025\n\
-             end_size: 0.025\nsize_spread: 0.5\nstart_color: 0xf4f8ffe0\nend_color: 0xf4f8ffe0\nlands: stays\nfollows_camera: true\n\
+             end_size: 0.025\nsize_spread: 0.5\nstart_color: (0.96, 0.97, 1, 0.88)\nend_color: (0.96, 0.97, 1, 0.88)\nlands: stays\nfollows_camera: true\n\
              maximum: 6000",
         )],
     },

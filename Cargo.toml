@@ -28,6 +28,8 @@ horizon-ui = { path = "../horizon/rust/crates/horizon-ui", features = ["terminal
 
 hidl-syntax = { path = "../hidl/rust/crates/hidl-syntax" }
 glam = { version = "0.34.3", features = ["bytemuck"] }
+# The samples are part of the program.
+include_dir = "0.7.4"
 regex = "1.13.2"
 # Plays a game that was published for the browser.
 http-range-header = "0.4"

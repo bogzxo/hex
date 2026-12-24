@@ -314,6 +314,22 @@ fn a_binary_file_on_the_command_line_is_asked_about() {
     assert_eq!(fs::read(&blob).expect("the file"), bytes);
 }
 
+#[test]
+fn a_model_in_the_explorer_opens_no_box() {
+    let folder = Folder::new("model-click");
+    let model = folder.path().join("chair.glb");
+    fs::write(&model, [0x67, 0x6c, 0x54, 0x46, 0x02, 0x00, 0x00, 0x00, 0xff]).expect("a model");
+    let dialogs = Arc::new(InjectableDialogs::default());
+    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
+    dialogs.push_confirm(true);
+    let mut app = HexApp::new(LaunchOptions::default());
+    app.test_data_dir = Some(folder.path().join("data"));
+    app.build_ui();
+    app.dispatch(AppAction::OpenFile(model));
+    assert!(app.editor.active_path().is_none(), "it is no text");
+    assert!(app.status.message.starts_with("chair.glb is a model"), "{}", app.status.message);
+}
+
 /// The names of the tabs, and of the one in front its path, text and whether it counts as changed.
 fn front_tab(app: &mut HexApp) -> (Vec<String>, Option<PathBuf>, String, bool) {
     app.with_editor(|editor| {

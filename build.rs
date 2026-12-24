@@ -3,6 +3,8 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // They are part of the program, see `hidl_project::samples`, and nothing else tells cargo that one has changed.
+    println!("cargo:rerun-if-changed=samples");
     let target = |name: &str| std::env::var(name).unwrap_or_default();
     if target("CARGO_CFG_TARGET_OS") == "windows" && target("CARGO_CFG_TARGET_ENV") == "msvc" {
         // Every executable of this package needs it, tests included, or it will not start.

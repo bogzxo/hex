@@ -374,6 +374,11 @@ struct Parser<'a> {
     entities: Vec<Entity>,
 }
 
+/// `why` with the line of `source` it is about, so that who reads it knows where to look.
+fn on_line(source: &str, at: usize, why: &str) -> String {
+    format!("line {}: {why}", source.as_bytes()[..at].iter().filter(|byte| **byte == b'\n').count() + 1)
+}
+
 impl<'a> Parser<'a> {
     fn new(source: &'a str) -> Result<Self, String> {
         if source.len() > MAX_BYTES {
@@ -398,7 +403,7 @@ impl<'a> Parser<'a> {
                     i = source[i + 2..]
                         .find("*/")
                         .map(|n| i + n + 4)
-                        .ok_or("Unclosed comment")?;
+                        .ok_or_else(|| on_line(source, start, "the comment that begins here has no end"))?;
                     continue;
                 }
                 b'"' => {
@@ -411,23 +416,23 @@ impl<'a> Parser<'a> {
                                 break;
                             }
                             Some(_) => i += 1,
-                            None => return Err("Unclosed string".into()),
+                            None => return Err(on_line(source, start, "the text that begins here has no closing quote")),
                         }
                     }
                 }
                 b @ (b'{' | b'[' | b'(') => {
                     if stack.len() >= 128 {
-                        return Err("Scene document nests too deeply".into());
+                        return Err(on_line(source, start, "too many brackets inside of each other"));
                     }
                     stack.push((tokens.len(), b));
                     i += 1;
                 }
                 b @ (b'}' | b']' | b')') => {
                     let Some((open, left)) = stack.pop() else {
-                        return Err("Unexpected closing delimiter".into());
+                        return Err(on_line(source, start, &format!("nothing was opened that this '{}' closes", b as char)));
                     };
                     if !matches!((left, b), (b'{', b'}') | (b'[', b']') | (b'(', b')')) {
-                        return Err("Mismatched delimiters".into());
+                        return Err(on_line(source, start, &format!("a '{}' is closed by this '{}'", left as char, b as char)));
                     }
                     tokens[open].close = Some(tokens.len());
                     i += 1;
@@ -448,8 +453,9 @@ impl<'a> Parser<'a> {
                 close: None,
             });
         }
-        if !stack.is_empty() {
-            return Err("Unclosed scene block".into());
+        if let Some((open, bracket)) = stack.pop() {
+            let why = format!("the '{}' here is never closed", bracket as char);
+            return Err(on_line(source, tokens[open].range.start, &why));
         }
         Ok(Self {
             source,
@@ -553,7 +559,8 @@ impl<'a> Parser<'a> {
                 body += 2;
             }
             if self.text(body) != "{" {
-                return Err(format!("Missing body for {}", self.text(name_at)));
+                let why = format!("{} has no block in braces", self.text(name_at));
+                return Err(on_line(self.source, self.tokens[start].range.start, &why));
             }
             let mut components = Vec::new();
             for member in self.members(body) {
@@ -589,6 +596,9 @@ impl<'a> Parser<'a> {
 
     /// The format, whether it is of a 3D scene, and the entities.
     fn parse(mut self) -> Result<(Format, bool, Vec<Entity>), String> {
+        if self.tokens.is_empty() {
+            return Err("the file is empty".into());
+        }
         let format = match self.text(0) {
             "scene" => Format::Scene,
             "prefab" => Format::Prefab,
@@ -642,6 +652,10 @@ fn component_name(word: &str) -> bool {
         || (word.starts_with(|c: char| c.is_alphabetic() || c == '_')
             && word.chars().all(|c| c.is_alphanumeric() || c == '_'))
 }
+
+/// The colours of the two layers a new ground has, earth and grass, so that one sees where the second is painted. The
+/// picture a layer gets later is not to be tinted by them.
+pub(super) const GROUND_COLORS: [&str; 2] = ["0x8a7660", "0x5f8046"];
 
 /// What an entity may have more than one of: a material for each slot of its model, and the layers of its ground.
 const SEVERAL: [&str; 2] = ["Material3D", "GroundLayer3D"];
@@ -707,6 +721,9 @@ pub(super) struct Document {
     saved: String,
     /// The pictures of its grounds that were painted.
     pub masks: Masks,
+    /// The entities that are chosen in this text, as the view said last. Each step of undo keeps them, since their
+    /// numbers mean something else in another text.
+    pub(super) chosen: Vec<usize>,
     undo: Vec<Step>,
     redo: Vec<Step>,
 }
@@ -715,14 +732,10 @@ pub(super) struct Document {
 #[derive(Clone)]
 struct Step {
     source: String,
+    /// What was chosen in `source`.
+    chosen: Vec<usize>,
     /// The stroke on a mask that lies between here and there.
     painted: Option<Arc<Painted>>,
-}
-
-impl From<String> for Step {
-    fn from(source: String) -> Self {
-        Self { source, painted: None }
-    }
 }
 
 /// How much of what was painted the steps of undo keep, in bytes.
@@ -785,6 +798,7 @@ impl Document {
             kept: 0,
             solid,
             masks: Masks::default(),
+            chosen: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
         })
@@ -870,7 +884,8 @@ impl Document {
     pub(super) fn take_back(&mut self, text: &str) -> Result<(), String> {
         let before = self.source.clone();
         self.replace_source(text.to_owned())?;
-        self.undo.push(before.into());
+        let step = self.step(before, None);
+        self.undo.push(step);
         Ok(())
     }
 
@@ -926,8 +941,14 @@ impl Document {
         if before != self.source {
             #[cfg(test)]
             assert_still_formatted(&before, &self.source);
-            self.add_step(before.into());
+            let step = self.step(before, None);
+            self.add_step(step);
         }
+    }
+
+    /// The way back to a text in which was chosen what the view said last.
+    fn step(&self, source: String, painted: Option<Arc<Painted>>) -> Step {
+        Step { source, chosen: self.chosen.clone(), painted }
     }
 
     fn add_step(&mut self, step: Step) {
@@ -945,7 +966,8 @@ impl Document {
 
     /// A stroke on a mask is one step, together with what it changed in the text.
     pub(super) fn finish_painting(&mut self, before: String, painted: Painted) {
-        self.add_step(Step { source: before, painted: Some(Arc::new(painted)) });
+        let step = self.step(before, Some(Arc::new(painted)));
+        self.add_step(step);
     }
 
     pub fn cancel_edit(&mut self, before: String) {
@@ -963,16 +985,44 @@ impl Document {
             return Ok(false);
         }
         if self.dirty() {
-            return Err("It was changed by another program and has unsaved changes here. Undo them or save under \
-                        another name."
-                .into());
+            return Err("It was changed by another program and has unsaved changes here.".into());
         }
+        self.take_file(text)?;
+        Ok(true)
+    }
+
+    /// Takes the text of its file in place of what was edited here. One step back brings that again.
+    pub(super) fn take_file(&mut self, text: String) -> Result<(), String> {
         let before = self.source.clone();
         self.replace_source(text)?;
         self.saved.clone_from(&self.source);
-        self.undo.push(before.into());
-        self.redo.clear();
-        Ok(true)
+        let step = self.step(before, None);
+        self.add_step(step);
+        Ok(())
+    }
+
+    /// Goes on under another name. A picture that is painted and not saved gets a file of its own beside it, since the
+    /// one it has belongs to the document of the old name.
+    pub(super) fn go_to_path(&mut self, path: PathBuf, root: &Path) {
+        let painted: Vec<String> = self.unsaved_masks().map(|(mask, _)| mask.to_owned()).collect();
+        self.path = path;
+        for old in painted {
+            let ground = old.rsplit('/').next().unwrap_or_default().trim_end_matches(".png");
+            let ground = ground.split_once('_').map_or(ground, |(_, ground)| ground);
+            let new = super::ground3d::free_path(self, ground, root);
+            let named = |text: &str| text.replace(&quoted(&old), &quoted(&new));
+            self.source = named(&self.source);
+            for step in self.undo.iter_mut().chain(&mut self.redo) {
+                step.source = named(&step.source);
+                if let Some(painted) = step.painted.as_mut().filter(|painted| painted.path == old) {
+                    Arc::make_mut(painted).path.clone_from(&new);
+                }
+            }
+            self.masks.rename(&old, &new, root);
+        }
+        // The entities know their places in the text.
+        let source = self.source.clone();
+        _ = self.replace_source(source);
     }
 
     pub fn undo(&mut self) {
@@ -990,7 +1040,7 @@ impl Document {
     }
 
     /// Answers with the way back.
-    fn go_to(&mut self, Step { source, painted }: Step, back: bool) -> Step {
+    fn go_to(&mut self, Step { source, chosen, painted }: Step, back: bool) -> Step {
         if let Some(painted) = &painted {
             self.masks.step(painted, back, next_revision());
         }
@@ -998,7 +1048,7 @@ impl Document {
         if source != here {
             let _ = self.replace_source(source);
         }
-        Step { source: here, painted }
+        Step { source: here, chosen: std::mem::replace(&mut self.chosen, chosen), painted }
     }
 
     pub fn world(&self, index: usize) -> Affine2 {
@@ -1450,14 +1500,20 @@ impl Document {
         outdented(&text, self.indentation(from))
     }
 
+    /// Puts an entity below another one or beside it. Answers with where it is then.
     pub fn reparent(
         &mut self,
         index: usize,
         parent: Option<usize>,
         before: Option<usize>,
         keep_local: bool,
-    ) -> Result<(), String> {
-        self.as_one_edit(|document| document.put_below(index, parent, before, keep_local))
+    ) -> Result<usize, String> {
+        let mut now = index;
+        self.as_one_edit(|document| {
+            now = document.put_below(index, parent, before, keep_local)?;
+            Ok(())
+        })?;
+        Ok(now)
     }
 
     /// Whether an entity is there only to hold others together.
@@ -1557,7 +1613,7 @@ impl Document {
         parent: Option<usize>,
         before: Option<usize>,
         keep_local: bool,
-    ) -> Result<(), String> {
+    ) -> Result<usize, String> {
         let node = &self.entities[index];
         let mut ancestor = parent;
         while let Some(id) = ancestor {
@@ -1567,7 +1623,7 @@ impl Document {
             ancestor = self.entities[id].parent;
         }
         if before == Some(index) {
-            return Ok(());
+            return Ok(index);
         }
         let name = if node.parent == parent { node.name.clone() } else { self.free_name(parent, &node.name) };
         let mut text = self.renamed(index, &name);
@@ -1602,7 +1658,10 @@ impl Document {
             Some(sibling) => self.insertion_before(sibling, &text),
             None => self.insertion(parent, &text),
         };
-        self.patch(insertion, false)
+        self.patch(insertion, false)?;
+        // Without one that it stands before, it is the last below its parent.
+        let last = || self.entities.iter().rposition(|node| node.parent == parent);
+        before.or_else(last).ok_or_else(|| "What was moved can't be found".into())
     }
 
     pub fn add_component(&mut self, index: usize, kind: &str) -> Result<(), String> {
@@ -1642,8 +1701,9 @@ impl Document {
             let texts: Vec<_> = lies.map(|(size, middle)| [("size", tuple(size)), ("center", tuple(middle))]).into_iter().flatten().collect();
             let fields: Vec<_> = texts.iter().map(|(name, value)| (*name, &**value)).collect();
             document.bring_component(index, "Ground3D", &fields, false)?;
-            document.bring_component(index, "GroundLayer3D", &[], false)?;
-            document.bring_component(index, "GroundLayer3D", &[("paint", "red")], false)
+            let [earth, grass] = GROUND_COLORS;
+            document.bring_component(index, "GroundLayer3D", &[("base_color", earth)], false)?;
+            document.bring_component(index, "GroundLayer3D", &[("paint", "red"), ("base_color", grass)], false)
         })
     }
 

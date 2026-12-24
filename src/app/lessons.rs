@@ -207,6 +207,27 @@ mod tests {
         assert_eq!(&lines[1][found.start..found.end], "420");
     }
 
+    /// A prefab or a scene with a value of its own would win over the number in the script, and the lesson had no effect.
+    #[test]
+    fn only_the_script_of_the_sample_says_how_high_the_hero_jumps() {
+        let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+        let mut folders = vec![sample.clone()];
+        let mut says = vec![];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else if path.extension().is_some_and(|kind| kind == "hor")
+                    && std::fs::read_to_string(&path).unwrap().contains(&format!("{LESSON_FIELD}:"))
+                {
+                    says.push(path.strip_prefix(&sample).unwrap().to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+        assert_eq!(says, [LESSON_SCRIPT]);
+    }
+
     #[test]
     fn steps_tick_from_what_is_seen() {
         let mut lesson = JumpLesson::new();

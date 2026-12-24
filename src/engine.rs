@@ -73,6 +73,21 @@ const TOOLBAR: f32 = 40.0;
 /// How often the files of the open documents are looked at.
 const LOOK_AT_FILES: Duration = Duration::from_secs(1);
 
+/// As many files as a list shows at once. Typing finds the others.
+const MOST_FILES: usize = 120;
+
+/// A document that was to be shown and can't be read.
+struct Unread {
+    path: PathBuf,
+    why: String,
+    /// When its file was written, so that it is tried again once somebody repaired it.
+    written: Option<SystemTime>,
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|file| file.modified()).ok()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Hit {
     Toolbar(&'static str),
@@ -86,6 +101,8 @@ enum Hit {
     /// The render preset with this word.
     Preset(&'static str),
     NewFile { prefab: bool, solid: bool },
+    /// The file of a document that can't be read, in the text editor.
+    OpenAsText(PathBuf),
     AddEntity,
     /// Only says something at the pointer.
     Note,
@@ -131,6 +148,11 @@ enum Hit {
     View3D(viewport3d::Chip),
     /// An entry of the menu "Arrange" of the 3D view.
     Arrange(viewport3d::Arrange),
+}
+
+/// A line of a menu that only says what the ones below it are.
+fn heading(text: &str) -> (String, Hit) {
+    (text.to_owned(), Hit::Note)
 }
 
 /// The tooltip of a region, without copying text that is kept elsewhere.
@@ -383,6 +405,8 @@ enum Edit {
     Tree,
     Assets,
     Component,
+    /// Which file of a list with all of them.
+    File,
     Field(usize, Property),
 }
 
@@ -537,6 +561,8 @@ pub(crate) struct EngineWorkspaceView {
     saves: saves::Saves,
     /// When the files of the open documents were looked at last, and as what.
     files_seen: (Option<Instant>, HashMap<PathBuf, (Option<SystemTime>, u64)>),
+    /// The last document that was chosen, if it can't be read.
+    unread: Option<Unread>,
     /// The scene the project says the game starts with.
     first_scene: Option<PathBuf>,
     /// Notices what other programs do in the folder of the project.
@@ -604,6 +630,7 @@ impl EngineWorkspaceView {
             play_document: None,
             saves: saves::Saves::default(),
             files_seen: Default::default(),
+            unread: None,
             first_scene: None,
             lister: Lister::default(),
             play_keep: false,
@@ -914,11 +941,17 @@ impl EngineWorkspaceView {
     /// Takes over what other programs, agents and the text editor wrote into the files of the open documents. A
     /// running game hears of it like of any edit. Whether something is to be drawn again.
     pub(crate) fn follow_files(&mut self) -> bool {
-        let (looked, seen) = &mut self.files_seen;
+        let looked = &mut self.files_seen.0;
         if self.drag.is_some() || self.edit.is_some() || looked.is_some_and(|at| at.elapsed() < LOOK_AT_FILES) {
             return false;
         }
         *looked = Some(Instant::now());
+        self.remember_choice();
+        if let Some(unread) = self.unread.take_if(|unread| self.document.is_none() && modified(&unread.path) != unread.written)
+        {
+            self.load(unread.path);
+        }
+        let seen = &self.files_seen.1;
         let open = self.document.iter().map(|document| &document.path).chain(self.open_documents.keys());
         let mut changed = Vec::new();
         for path in open {
@@ -927,13 +960,28 @@ impl EngineWorkspaceView {
                 continue;
             }
             let stamp = std::fs::metadata(path).map_or((None, 0), |file| (file.modified().ok(), file.len()));
-            // A file that is gone stays open as it was. Saving says so.
-            if stamp.0.is_some() && seen.get(path) != Some(&stamp) {
+            let before = seen.get(path);
+            // Many programs delete a file and write it anew, so only one that is still missing at the next look is
+            // gone. A length says which look it is.
+            let stamp = match before {
+                Some((None, looks)) if stamp.0.is_none() => (None, 2.max(*looks)),
+                Some(_) if stamp.0.is_none() => (None, 1),
+                _ => stamp,
+            };
+            if before != Some(&stamp) && (before.is_some() || stamp.0.is_some()) {
                 changed.push((path.clone(), stamp));
             }
         }
         let mut redraw = false;
         for (path, stamp) in changed {
+            if stamp.0.is_none() {
+                self.files_seen.1.insert(path.clone(), stamp);
+                if stamp.1 == 2 {
+                    if self.is_unsaved(&path) { self.saves.changed(path) } else { self.saves.gone(path) }
+                    redraw = true;
+                }
+                continue;
+            }
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             self.files_seen.1.insert(path.clone(), stamp);
             let shown = self.document.as_ref().is_some_and(|document| document.path == path);
@@ -947,9 +995,8 @@ impl EngineWorkspaceView {
                 _ => Vec::new(),
             };
             // What a stopped game leaves behind is the scene as its file has it.
-            if let Some(kept) = self.play_document.as_mut().filter(|document| document.path == path) {
-                _ = kept.follow_file(text.clone());
-            }
+            let kept = self.play_document.as_mut().filter(|document| document.path == path);
+            let waits = kept.map(|kept| kept.follow_file(text.clone()).is_err() && kept.dirty());
             let document = if shown { self.document.as_mut() } else { self.open_documents.get_mut(&path) };
             let Some(document) = document else { continue };
             match document.follow_file(text) {
@@ -966,6 +1013,10 @@ impl EngineWorkspaceView {
                     redraw = true;
                 }
                 Ok(true) => redraw = true,
+                Err(_) if waits.unwrap_or_else(|| document.dirty()) => {
+                    self.saves.changed(path);
+                    redraw = true;
+                }
                 Err(why) => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     self.push_console(format!("{name}: {why}"), true);
@@ -1203,9 +1254,15 @@ impl EngineWorkspaceView {
                 self.inspector.collapsed.clear();
                 self.project = prefabs::base_dir(self.root.as_deref(), &document.path);
                 self.document = Some(document);
+                self.unread = None;
                 self.forget_pictures();
             }
-            Err(error) => self.push_console(format!("{}: {error}", path.display()), true),
+            Err(error) => {
+                self.push_console(format!("{}: {error}", path.display()), true);
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                self.saves.unread(format!("{name} can't be opened, {error}"));
+                self.unread = Some(Unread { written: modified(&path), path, why: error });
+            }
         }
     }
 
@@ -1261,6 +1318,7 @@ impl EngineWorkspaceView {
     }
 
     pub(crate) fn history(&mut self, redo: bool) {
+        self.remember_choice();
         if let Some(doc) = &mut self.document {
             if redo {
                 doc.redo();
@@ -1269,6 +1327,10 @@ impl EngineWorkspaceView {
             }
         }
         self.result(Ok(()));
+        let chosen = self.document.as_ref().map(|document| document.chosen.clone()).unwrap_or_default();
+        if chosen != self.chosen() {
+            self.choose(chosen);
+        }
     }
 
     fn forget_pictures(&mut self) {
@@ -1692,13 +1754,10 @@ impl EngineWorkspaceView {
                 .iter()
                 .map(|(name, word)| ((*name).to_owned(), Hit::Preset(word)))
                 .collect(),
-            Popup::Create => std::iter::once(("Create Empty Entity".into(), Hit::Create(None)))
+            Popup::Create => std::iter::once(("Empty entity".into(), Hit::Create(None)))
                 .chain(self.block_menu())
-                .chain(
-                    self.component_kinds()
-                        .into_iter()
-                        .map(|kind| (format!("Create {kind}"), Hit::Create(Some(kind)))),
-                )
+                .chain([heading("With a component")])
+                .chain(self.component_kinds().into_iter().map(|kind| (kind.clone(), Hit::Create(Some(kind)))))
                 .collect(),
             Popup::Components => {
                 let filter = self
@@ -1713,10 +1772,18 @@ impl EngineWorkspaceView {
                     .map(|name| (name.clone(), Hit::Component(name)))
                     .collect()
             }
-            Popup::Options(property, choices) => choices
-                .iter()
-                .map(|(name, value)| (name.clone(), Hit::Choice(property.clone(), value.clone())))
-                .collect(),
+            Popup::Options(property, choices) => {
+                let filter = match &self.edit {
+                    Some(edit) if matches!(edit.kind, Edit::File) => edit.text.to_lowercase(),
+                    _ => String::new(),
+                };
+                choices
+                    .iter()
+                    .filter(|(name, _)| filter.is_empty() || name.to_lowercase().contains(&filter))
+                    .take(MOST_FILES)
+                    .map(|(name, value)| (name.clone(), Hit::Choice(property.clone(), value.clone())))
+                    .collect()
+            }
             Popup::Views => self.view_menu(),
             Popup::Arrange => self.arrange_menu(),
             Popup::Prefabs => self
@@ -1763,7 +1830,7 @@ impl EngineWorkspaceView {
             }
             Edit::Tree => find(&Hit::FilterTree),
             Edit::Assets => find(&Hit::AssetSearch),
-            Edit::Component => None,
+            Edit::Component | Edit::File => None,
             Edit::Field(_, property) => {
                 let field = find(&Hit::Property(property.clone()))?;
                 let Some((axis, count)) = editor.axis.as_ref().map(|part| part.0).zip(property.kind.axes()) else {
@@ -1840,6 +1907,7 @@ impl EngineWorkspaceView {
                 Edit::Tree => "Filter scene tree",
                 Edit::Assets => "Search assets",
                 Edit::Component => "Find component",
+                Edit::File => "Find file",
                 Edit::Field(_, property) => &*property.key,
             };
             let rect = Rect::new(left, top, width, TITLED);
@@ -1862,6 +1930,12 @@ impl EngineWorkspaceView {
                 width - 6.0,
                 24.0,
             );
+            if hit == Hit::Note {
+                let muted = ctx.theme.readable_muted();
+                ctx.canvas.clipped(row, |canvas| label(canvas, ctx.font, &text, row.x + 7.0, row.y + 4.0, muted));
+                hits.push(Region::new(row, hit, text));
+                continue;
+            }
             if self.hover.is_some_and(|p| row.contains(p)) {
                 ctx.canvas.rounded_rect(row, 4.0, ctx.theme.hover);
             }
@@ -1922,8 +1996,9 @@ impl EngineWorkspaceView {
         if !editor.all && matches!(editor.kind, Edit::Name(_) | Edit::Field(..)) {
             self.edit_text(Some(Key::Enter), None);
         }
-        // The reason of what wasn't taken stays in the console.
-        if self.edit.as_ref().is_some_and(|editor| editor.fault.is_some() || editor.all) {
+        // The reason of what wasn't taken stays in the console, and what was searched for has been found.
+        let done = |editor: &Editor| editor.fault.is_some() || editor.all || matches!(editor.kind, Edit::File);
+        if self.edit.as_ref().is_some_and(done) {
             self.edit = None;
         }
     }
@@ -1974,6 +2049,15 @@ impl EngineWorkspaceView {
                             .find(|kind| kind.to_lowercase().contains(&filter));
                         if let Some(kind) = kind {
                             self.add_component(&kind);
+                        }
+                    }
+                    Edit::File => {
+                        let filter = editor.text.to_lowercase();
+                        if let (Some(id), Some(Popup::Options(property, files))) = (self.selected(), self.popup.take())
+                            && !filter.is_empty()
+                            && let Some((_, file)) = files.iter().find(|(name, _)| name.to_lowercase().contains(&filter))
+                        {
+                            self.write_property(id, &property, file);
                         }
                     }
                     Edit::Tree | Edit::Assets => {}
@@ -2048,7 +2132,17 @@ impl EngineWorkspaceView {
                     },
                     _ => raw.to_owned(),
                 };
-                doc.write_field(id, property.component, &property.key, raw)
+                let part = property.component.and_then(|at| doc.entities.get(id)?.components.get(at));
+                let color = part.and_then(|part| document::field_value(&part.fields, &doc.source, &["base_color"]));
+                if &*property.key == "base_color_map"
+                    && part.is_some_and(|part| part.kind == "GroundLayer3D")
+                    && color.is_some_and(|color| document::GROUND_COLORS.contains(&color.trim()))
+                {
+                    let fields = vec![("base_color_map".into(), raw), ("base_color".into(), "0xffffff".into())];
+                    doc.write_fields(id, property.component, fields)
+                } else {
+                    doc.write_field(id, property.component, &property.key, raw)
+                }
             }
         };
         let fault = result.as_ref().err().cloned();
@@ -2094,6 +2188,22 @@ impl EngineWorkspaceView {
         // The inspector shows what a script declares, so the document holds only what somebody changes.
         let result = doc.add_component_with_fields(id, kind, &[]);
         self.result(result);
+    }
+
+    /// What the plus button and the menu of an entity add. It goes under the chosen entity, but not under a sun, which is chosen in a new scene and
+    /// would turn all of it. A layer goes to the chosen ground itself, as it paints no other.
+    fn create_beside(&mut self, kind: Option<&str>) {
+        if kind.is_some_and(|kind| self.create_blocks(kind)) {
+            return;
+        }
+        let chosen = self.selected().and_then(|id| Some((id, self.document.as_ref()?.entities.get(id)?)));
+        let has = |kind: &str| chosen.is_some_and(|(_, node)| node.component(kind).is_some());
+        let sun = chosen.is_some_and(|(_, node)| node.parent.is_none()) && has("DirectionalLight3D");
+        let is_prefab = self.document.as_ref().is_some_and(|document| document.format.prefab());
+        match kind {
+            Some(layer @ "GroundLayer3D") if has("Ground3D") => self.add_component(layer),
+            _ => self.create(self.selected().filter(|_| !sun || is_prefab), kind, Vec2::ZERO, None),
+        }
     }
 
     fn create(
@@ -2209,6 +2319,7 @@ impl EngineWorkspaceView {
                 }
                 self.popup = None;
             }
+            Hit::OpenAsText(path) => self.files_to_open.push((path, None)),
             Hit::NewFile { prefab, solid } => {
                 self.create_document(prefab, solid);
                 self.popup = None;
@@ -2216,9 +2327,7 @@ impl EngineWorkspaceView {
             Hit::AddEntity => self.popup = Some(Popup::Create),
             Hit::Note => {}
             Hit::Create(kind) => {
-                if !kind.as_deref().is_some_and(|kind| self.create_blocks(kind)) {
-                    self.create(self.selected(), kind.as_deref(), Vec2::ZERO, None);
-                }
+                self.create_beside(kind.as_deref());
                 self.popup = None;
             }
             Hit::Entity(id) if self.is_3d() && (self.shift || self.primary) => {
@@ -2293,7 +2402,7 @@ impl EngineWorkspaceView {
                 if let Some(id) = self.selected() {
                     self.write_property(id, &property, &value);
                 }
-                self.popup = None;
+                (self.popup, self.edit) = (None, None);
             }
             Hit::DockTab(tab) => {
                 self.dock.tab = tab;
@@ -2490,23 +2599,8 @@ impl EngineWorkspaceView {
                     };
                     self.files_to_open.push((full, None));
                 }
+                (self.popup, self.edit) = (None, None);
                 return;
-            }
-            Kind::Reference if inspector::is_picture(&property.key, &value) => {
-                // Only a surface map can be left empty again from the menu.
-                inspector::is_map(&property.key)
-                    .then(|| ("None".to_owned(), quoted("")))
-                    .into_iter()
-                    .chain(
-                        self.dock
-                            .files
-                            .iter()
-                            .filter(|path| Category::path(path) == Some(Category::Sprites))
-                            .map(|path| self.reference(path))
-                            .map(|path| (path.clone(), quoted(&path))),
-                    )
-                    .take(120)
-                    .collect()
             }
             Kind::Text if property.component.is_some() && &*property.key == inspector::PAINTED => {
                 // One click too many would otherwise put its text into a box to write in.
@@ -2521,21 +2615,15 @@ impl EngineWorkspaceView {
                 let names = self.names_of_model(id, &property).into_iter().map(|name| (name.clone(), quoted(&name)));
                 std::iter::once(("None".to_owned(), quoted(""))).chain(names).collect()
             }
-            Kind::Reference => self
-                .dock
-                .files
-                .iter()
-                .filter(|path| {
-                    let is_model = self.is_field_of(id, &property, "NaniteMesh3D");
-                    !is_model || Category::path(path) == Some(Category::Models)
-                })
-                .take(120)
-                .map(|path| {
-                    let path = self.reference(path);
-                    (path.clone(), quoted(&path))
-                })
-                .collect(),
-
+            Kind::Reference => {
+                let wanted = self.files_for(id, &property, &value).map(|(wanted, _)| wanted);
+                let files = self.dock.files.iter().filter(|path| wanted.is_none() || Category::path(path) == wanted);
+                // Only a surface map can be left empty again from the menu.
+                let none = inspector::is_map(&property.key).then(String::new);
+                let files = none.into_iter().chain(files.map(|path| self.reference(path)));
+                let shown = |path: String| (if path.is_empty() { "None".into() } else { path.clone() }, quoted(&path));
+                files.map(shown).collect()
+            }
             Kind::Number | Kind::Pair | Kind::Triple | Kind::Rect | Kind::Bounded if !double => {
                 let axis = self.axis_at(&property, point, bounds).unwrap_or(0);
                 self.drag = Some(Drag::Scrub {
@@ -2552,7 +2640,11 @@ impl EngineWorkspaceView {
             _ => Vec::new(),
         };
         if !options.is_empty() && !double {
+            let files = property.kind == Kind::Reference;
             self.popup = Some(Popup::Options(property, options));
+            if files {
+                self.begin_edit(Edit::File, String::new());
+            }
         } else {
             let axis = self.axis_at(&property, point, bounds);
             self.edit_field(id, property, &value, axis);
@@ -2564,6 +2656,21 @@ impl EngineWorkspaceView {
         let count = property.kind.axes()?;
         let area = self.property_area(property, bounds);
         Some((((point.x - area.x) / area.width * count as f32).floor() as usize).min(count - 1))
+    }
+
+    /// The files a field takes, and what one of them is called. `None` for one that may name any.
+    fn files_for(&self, id: usize, property: &Property, value: &str) -> Option<(Category, &'static str)> {
+        if inspector::is_picture(&property.key, value) {
+            return Some((Category::Sprites, "a picture"));
+        }
+        if self.is_field_of(id, property, "NaniteMesh3D") {
+            return Some((Category::Models, "a model"));
+        }
+        match property.key.rsplit('.').next()? {
+            "clip" | "audio" => Some((Category::Audio, "a sound")),
+            "prefab" => Some((Category::Prefabs, "a prefab")),
+            _ => None,
+        }
     }
 
     /// The words a field of a 3D component takes.
@@ -2646,6 +2753,7 @@ impl EngineWorkspaceView {
     }
 
     fn context_action(&mut self, id: &str) -> bool {
+        self.remember_choice();
         let property = self.context_property.borrow_mut().take();
         if let Some(property) = property {
             if id == "edit-curve" {
@@ -2682,10 +2790,11 @@ impl EngineWorkspaceView {
             // The menu of one of several is that of them all.
             if !self.also().contains(&id) {
                 self.select(Some(id).filter(|i| *i != usize::MAX));
+                self.remember_choice();
             }
         }
         match id {
-            "empty" => self.create(self.selected(), None, Vec2::ZERO, None),
+            "empty" => self.create_beside(None),
             "instantiate" => {
                 self.prefab_target = Some(self.selected());
                 self.popup = Some(Popup::Prefabs);
@@ -2712,11 +2821,14 @@ impl EngineWorkspaceView {
                     } else {
                         doc.delete(index)
                     };
+                    if id == "delete" && result.is_ok() {
+                        self.select(None);
+                    }
                     self.result(result);
                 }
             }
             kind if self.component_kinds().iter().any(|known| known == kind) => {
-                self.create(self.selected(), Some(kind), Vec2::ZERO, None)
+                self.create_beside(Some(kind));
             }
             _ => return false,
         }
@@ -3015,7 +3127,6 @@ impl EngineWorkspaceView {
                 let at_empty_tree = self.layout(bounds).tree.contains(at) && self.hit(at).is_none();
                 if let Some(doc) = &mut self.document {
                     if let Some((target, row)) = target {
-                        let name = doc.entities[id].name.clone();
                         let sibling = at.y < row.y + 5.0 || at.y > row.bottom() - 5.0;
                         let parent = if sibling {
                             doc.entities[target].parent
@@ -3031,11 +3142,10 @@ impl EngineWorkspaceView {
                             None
                         };
                         let result = doc.reparent(id, parent, before, event.modifiers.alt);
-                        self.selected = doc.entities.iter().position(|node| node.name == name);
-                        self.result(result);
+                        self.moved_in_tree(result);
                     } else if at_empty_tree {
                         let result = doc.reparent(id, None, None, event.modifiers.alt);
-                        self.result(result);
+                        self.moved_in_tree(result);
                     }
                 }
             }
@@ -3048,6 +3158,14 @@ impl EngineWorkspaceView {
 }
 
 impl EngineWorkspaceView {
+    /// Chooses what was moved to another place in the scene tree.
+    fn moved_in_tree(&mut self, moved: Result<usize, String>) {
+        if let Ok(at) = moved {
+            self.select(Some(at));
+        }
+        self.result(moved.map(drop));
+    }
+
     /// Lets the asset card under the pointer act out its frames.
     fn hover_card(&mut self) {
         let card = match self.hover.and_then(|point| self.hit(point)) {
@@ -3115,7 +3233,9 @@ impl Widget for EngineWorkspaceView {
                     let world = self.viewport.to_world(layout.view, point);
                     (ghost, self.viewport.snapped(world))
                 }),
-            trails: Some(&self.play.trails),
+            // The way of the last run is there to be compared with this one. Beside a game that has ended it would look
+            // like something of the scene.
+            trails: self.running.then_some(&self.play.trails),
             followed: self.followed(),
             arc: arc.as_ref(),
             arc_before: self.play.arc_before.as_ref().filter(|_| tuning),
@@ -3128,6 +3248,7 @@ impl Widget for EngineWorkspaceView {
                 layout.view,
                 doc,
                 self.project.as_deref(),
+                self.unread.as_ref(),
                 selected,
                 self.eject,
                 &overlay,
@@ -3418,6 +3539,7 @@ impl Widget for EngineWorkspaceView {
     fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
         let area = ctx.bounds;
         let layout = self.layout(area);
+        self.remember_choice();
         if self.is_3d() && self.event_3d(ctx, event, layout.view) {
             return;
         }
@@ -3896,6 +4018,59 @@ mod script_saved_tests {
     }
 
     #[test]
+    fn the_menu_for_new_entities_says_what_its_parts_are() {
+        let shown = Shown::new("scene 3d\nentity Thing {\n    at: (0, 0, 0),\n}\n");
+        let names: Vec<_> = shown.view().options(&Popup::Create).into_iter().map(|(name, _)| name).collect();
+        let at = |name: &str| names.iter().position(|other| other == name).unwrap_or_else(|| panic!("{name} in {names:?}"));
+        assert!(at("One block") < at("Room") && at("Room") < at("Several blocks to start with"));
+        assert!(at("Several blocks to start with") < at("Room of single walls") && at("Room of single walls") < at("With a component"));
+        let count = names.len();
+        let mut once = names.clone();
+        once.sort();
+        once.dedup();
+        assert_eq!(once.len(), count, "no name twice: {names:?}");
+    }
+
+    #[test]
+    fn a_picture_of_the_ground_is_searched_by_typing_or_dropped_on_its_field() {
+        let mut shown = Shown::new("scene 3d\nentity Floor {\n    at: (0, 0, 0),\n}\n");
+        let root = std::env::temp_dir().join(format!("hex-ground-pictures-{}", std::process::id()));
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        view.document.as_mut().unwrap().add_ground(0, None).unwrap();
+        (view.root, view.project) = (Some(root.clone()), Some(root.clone()));
+        let files = ["maps/cobbles.png", "maps/moss.png", "models/chair.glb", "scripts/Coin.hor"];
+        view.dock.files = files.iter().map(|file| root.join(file)).collect();
+        let layer = |view: &EngineWorkspaceView, nth: usize| {
+            let parts = &view.document.as_ref().unwrap().entities[0].components;
+            parts.iter().enumerate().filter(|(_, part)| part.kind == "GroundLayer3D").nth(nth).unwrap().0
+        };
+        let map = |part: usize| Property::new(Some(part), "base_color_map", "\"\"");
+        let first = map(layer(view, 0));
+        assert!(first.kind == Kind::Reference);
+        view.edit_property(first, Vec2::ZERO, Shown::BOUNDS, false);
+        let offered = |view: &EngineWorkspaceView| -> Vec<String> {
+            view.options(view.popup.as_ref().unwrap()).into_iter().map(|(name, _)| name).collect()
+        };
+        assert_eq!(offered(shown.view()), ["None", "maps/cobbles.png", "maps/moss.png"]);
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        assert!(view.edit_text(None, Some("MOS")));
+        assert_eq!(offered(view), ["maps/moss.png"]);
+        assert!(view.edit_text(Some(Key::Enter), None));
+        assert!(view.popup.is_none() && view.edit.is_none());
+        let source = &view.document.as_ref().unwrap().source;
+        // The colour that told the layer apart would tint the picture.
+        assert!(source.contains("base_color_map: \"maps/moss.png\"") && source.contains("base_color: 0xffffff"), "{source}");
+        assert!(source.contains(document::GROUND_COLORS[1]), "{source}");
+
+        let second = map(layer(view, 1));
+        view.name_file(&second, &root.join("models/chair.glb"));
+        assert!(!view.document.as_ref().unwrap().source.contains("chair"));
+        assert!(view.dock.console.back().is_some_and(|line| line.text.contains("takes a picture")));
+        view.name_file(&second, &root.join("maps/cobbles.png"));
+        assert!(view.document.as_ref().unwrap().source.contains("base_color_map: \"maps/cobbles.png\""));
+    }
+
+    #[test]
     fn a_new_component_is_scrolled_to() {
         let parts = ["OmniLight3D light", "SpotLight3D spot", "Camera3D camera", "PrototypeBlock3D block"];
         let parts: String = parts.iter().map(|part| format!("    {part} {{\n    }},\n")).collect();
@@ -3909,6 +4084,31 @@ mod script_saved_tests {
         assert!(is_there(&shown), "{}", shown.view().inspector.scroll);
         let view = shown.view();
         assert!(view.inspector.scroll > 0.0 && view.inspector.scroll <= view.inspector.overflow.get());
+    }
+
+    #[test]
+    fn nothing_new_goes_under_the_sun() {
+        let source = "scene 3d\nentity Sun {\n    rotation: (-0.8, 0, 0),\n    DirectionalLight3D light {},\n}\n\
+                      entity Hall {\n    at: (0, 0, 0),\n}\nentity Ground {\n    Ground3D ground {},\n}\n";
+        let mut shown = Shown::new(source);
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        let named = |view: &EngineWorkspaceView, name: &str| {
+            view.document.as_ref().unwrap().entities.iter().position(|node| node.name == name)
+        };
+        view.select(named(view, "Sun"));
+        view.create_beside(Some("Camera3D"));
+        let camera = named(view, "Camera").unwrap();
+        assert_eq!(view.document.as_ref().unwrap().entities[camera].parent, None);
+        // A group is there to put things into.
+        view.select(named(view, "Hall"));
+        view.create_beside(Some("OmniLight3D"));
+        let lamp = named(view, "OmniLight").unwrap();
+        assert_eq!(view.document.as_ref().unwrap().entities[lamp].parent, named(view, "Hall"));
+        view.select(named(view, "Ground"));
+        view.create_beside(Some("GroundLayer3D"));
+        let document = view.document.as_ref().unwrap();
+        assert!(document.entities[named(view, "Ground").unwrap()].component("GroundLayer3D").is_some());
+        assert_eq!(document.entities.len(), 5);
     }
 
     #[test]

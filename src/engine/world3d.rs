@@ -141,6 +141,10 @@ pub(super) struct DocumentWorld3D {
     pub touched: usize,
     /// What could not be read, for the console.
     pub problems: Vec<String>,
+    /// Why the whole document can't be read, as long as that is so. The world is what it was before.
+    pub unreadable: Option<String>,
+    /// Why some prefabs can't be read, as long as that is so. What uses them stands there without them.
+    pub without: Vec<String>,
 }
 
 impl DocumentWorld3D {
@@ -182,6 +186,8 @@ impl DocumentWorld3D {
             #[cfg(test)]
             touched: 0,
             problems: vec![],
+            unreadable: None,
+            without: vec![],
         };
         it.shine();
         it
@@ -227,19 +233,26 @@ impl DocumentWorld3D {
             self.assets.invalidate(&stale);
         }
         self.assets.invalidate(&path);
-        let entities = if document.format.prefab() {
-            self.assets.prefab_spec(&path, None).map(|prefab| vec![prefab.root.clone()])
-        } else {
-            self.assets.scene_spec(&path, None).map(|scene| scene.entities.clone())
-        };
-        let entities = match entities {
-            Ok(entities) => entities,
-            // Half of an edit, or a prefab that is missing. What was read last stays on show.
+        let entities = match self.assets.entities_there_are(&path) {
+            Ok((entities, mut without)) => {
+                // Inside of the project everybody knows where that is.
+                let root = format!("{}/", self.root.to_string_lossy().replace('\\', "/"));
+                without.iter_mut().for_each(|why| *why = why.replace('\\', "/").replace(&root, ""));
+                // Said once, not after each edit of the scene.
+                let news = without.iter().filter(|why| !self.without.contains(why));
+                self.problems.extend(news.cloned());
+                self.without = without;
+                entities
+            }
+            // Half of an edit. What was read last stays on show.
             Err(error) => {
-                self.problems.push(error.to_string());
+                let why = error.to_string();
+                self.unreadable = Some(why.clone());
+                self.problems.push(why);
                 return false;
             }
         };
+        self.unreadable = None;
         let mut edit = Apply {
             world: &mut self.world,
             registry: &self.registry,
@@ -385,6 +398,11 @@ impl DocumentWorld3D {
     /// Whether an entity is one of the scene, and not the editor's own light, and not switched off.
     fn is_there(&self, id: EntityId) -> bool {
         ![self.sun, self.sky].contains(&id) && self.world.hierarchy_enabled(id)
+    }
+
+    /// Whether nothing of the document stands in the world.
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
     }
 
     /// Whether the scene, prefabs included, has any light of its own. Without one a game is black.
@@ -760,9 +778,44 @@ mod tests {
     #[test]
     fn a_broken_text_leaves_the_last_picture() {
         let (mut world, document) = open(room(3));
-        let broken = Document::parse(document.path.clone(), "scene 3d\nentity A : prefabs.nowhere {\n}\n".into()).unwrap();
+        let broken = Document::parse(document.path.clone(), "scene 3d\nentity A { size: (1, 2, 3) }\n".into()).unwrap();
         assert!(!world.read(&broken));
         assert_eq!(world.problems.len(), 1);
         assert_eq!(world.world.query::<PrototypeBlock3D>().count(), 3);
+
+        // The view says so for as long as it is broken, and no longer.
+        assert!(!world.read(&broken));
+        assert_eq!(world.unreadable.as_ref(), world.problems.first());
+        assert!(world.read(&document));
+        assert_eq!(world.unreadable, None);
+    }
+
+    #[test]
+    fn a_broken_prefab_only_takes_away_what_uses_it() {
+        let root = std::env::temp_dir().join(format!("hex-3d-prefab-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("prefabs")).unwrap();
+        let file = root.join("prefabs/lamp.prefab.hor");
+        std::fs::write(&file, "prefab 3d\nentity Lamp {\n  OmniLight3D light { range: }\n}\n").unwrap();
+        let text = room(3) + "entity Light : prefabs.lamp {\n  at: (0, 2, 0),\n}\n";
+        let document = Document::parse(root.join("room.scene.hor"), text).unwrap();
+        let mut world = DocumentWorld3D::new(&root);
+        assert!(world.read(&document));
+        assert_eq!(world.world.query::<PrototypeBlock3D>().count(), 3);
+        assert_eq!((world.unreadable.as_ref(), world.without.len()), (None, 1));
+        let why = &world.without[0];
+        assert!(why.contains("'prefabs/lamp.prefab.hor'") && why.contains("3:"), "{why}");
+
+        // It is told once, and stands in the view until the prefab is right again.
+        assert_eq!(world.problems, world.without);
+        world.problems.clear();
+        world.revision = 0;
+        assert!(world.read(&document));
+        assert!(world.problems.is_empty() && world.without.len() == 1, "{:?}", world.problems);
+        std::fs::write(&file, "prefab 3d\nentity Lamp {\n  OmniLight3D light { range: 4 }\n}\n").unwrap();
+        world.files_changed(&[file], false);
+        assert!(world.read(&document));
+        assert!(world.without.is_empty() && world.problems.is_empty(), "{:?}", world.problems);
+        assert_eq!(world.world.query::<OmniLight3D>().count(), 1);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

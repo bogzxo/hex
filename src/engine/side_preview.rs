@@ -359,6 +359,7 @@ impl Widget for SidePreview {
             view,
             self.document.as_ref(),
             self.project.as_deref(),
+            None,
             self.selected,
             true,
             &Overlay::default(),

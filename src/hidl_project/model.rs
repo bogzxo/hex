@@ -9,11 +9,11 @@ mod game3d;
 mod play_tests;
 pub mod samples;
 
-/// Starter project templates shown in the New HIDL Project wizard.
+/// Starter project templates shown in the New Project wizard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ProjectTemplate {
-    #[default]
     DesktopApp,
+    #[default]
     Scene2d,
     Scene3d,
     CliScript,
@@ -26,9 +26,9 @@ pub enum ProjectTemplate {
 impl ProjectTemplate {
     /// The starter templates, three in the first row of cards and two below.
     pub const ALL: [Self; 5] = [
-        Self::DesktopApp,
         Self::Scene2d,
         Self::Scene3d,
+        Self::DesktopApp,
         Self::CliScript,
         Self::Library,
     ];
@@ -53,11 +53,11 @@ impl ProjectTemplate {
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
-            Self::DesktopApp => "Horizon.UI Desktop App",
+            Self::DesktopApp => "Desktop App",
             Self::Scene2d => "2D Game",
             Self::Scene3d => "3D Game",
-            Self::CliScript => "CLI / Automation Script",
-            Self::Library => "HIDL Library / Package",
+            Self::CliScript => "Terminal Program",
+            Self::Library => "Library",
             Self::SampleSuperSolstice => "Super Solstice",
             Self::SampleRadHorizonRacer => "Rad Horizon Racer",
             Self::SampleSolsticeDungeon => "Solstice Dungeon",
@@ -67,11 +67,11 @@ impl ProjectTemplate {
     #[must_use]
     pub const fn badge(self) -> &'static str {
         match self {
-            Self::DesktopApp => "GUI · .exe",
+            Self::DesktopApp => "Window",
             Self::Scene2d => "Ready to play",
             Self::Scene3d => "Ready to play",
-            Self::CliScript => "std/sys",
-            Self::Library => "Package",
+            Self::CliScript => "Text",
+            Self::Library => "Code",
             Self::SampleSuperSolstice => "Platformer",
             Self::SampleRadHorizonRacer => "Pseudo-3D",
             Self::SampleSolsticeDungeon => "Action RPG",
@@ -96,25 +96,25 @@ impl ProjectTemplate {
     pub const fn summary(self) -> &'static str {
         match self {
             Self::DesktopApp => {
-                "Pure-Rust Horizon.UI widgets with live state.\nBuilds into a standalone native .exe."
+                "A window with buttons and text.\nBuilds into a program of its own."
             }
             Self::Scene2d => {
-                "Player prefab, scene, coins and a HIDL script.\nPress Play or open it in the Engine."
+                "A hero who walks and jumps, ground and coins.\nPress Play and build on."
             }
             Self::Scene3d => {
                 "A yard of blocks, a player who walks and jumps,\ncoins and a gate. Press Play and build on."
             }
             Self::CliScript => {
-                "Entry point func main(args: list<text>): int.\nUses capability-gated std/sys modules."
+                "A program without a window that runs in the\nterminal. Reads files and writes text."
             }
             Self::Library => {
-                "Reusable HIDL module with smoke tests.\nShare shapes, helpers, and macros cleanly."
+                "Code that other projects use, with tests.\nNothing to run by itself."
             }
             Self::SampleSuperSolstice => "Coyote-time jumping, stomps,\n? coin blocks & fireballs.",
             Self::SampleRadHorizonRacer => {
                 "OutRun perspective road, hills,\npalms, traffic & turbo."
             }
-            Self::SampleSolsticeDungeon => "Dash combat, torches & off-thread\nthread func A* AI.",
+            Self::SampleSolsticeDungeon => "Dash combat, torches, and enemies\nthat find their way to you.",
         }
     }
 

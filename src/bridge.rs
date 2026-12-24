@@ -284,6 +284,8 @@ pub struct AppSnapshot {
     pub sidebar_visible: bool,
     pub bottom_tab: BottomTab,
     pub bottom_visible: bool,
+    /// The Engine workspace is in front and not Dawn.
+    pub engine_open: bool,
     pub code_zoom: f32,
 }
 
@@ -297,6 +299,7 @@ impl Default for AppSnapshot {
             sidebar_visible: true,
             bottom_tab: BottomTab::Terminal,
             bottom_visible: false,
+            engine_open: false,
             code_zoom: 1.0,
         }
     }

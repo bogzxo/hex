@@ -19,6 +19,7 @@ use horizon_tooling::{FileChange, LspPosition, LspRange, PositionEncodingKind, T
 use horizon_ui::floating_window::WINDOW_CLOSING;
 use horizon_ui::{Action, FloatingWindow, WidgetId, WindowSize};
 
+use super::documents::{Changed, SheetOutcome};
 use super::shell::WorkspaceMode;
 use super::windows::{Mounted, mount_window};
 use crate::bridge::{AppAction, CommandDescriptor};
@@ -53,6 +54,7 @@ use crate::engine::runtime::Ribbon;
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::ribbon::MarkKind;
 use horizon::bridge::{BridgeControlAction, BridgeMessage, debug};
+use horizon::ui::file_browser::FileDialogRequest;
 use horizon::ui::platform::{PlatformDialogs, SaveChoice};
 
 const ENGINE_CARD_MARGIN: f32 = 8.0;
@@ -249,37 +251,6 @@ pub(super) fn position(text: &str, byte: usize) -> TextPosition {
     let line = before.matches('\n').count();
     let column = byte - before.rfind('\n').map_or(0, |at| at + 1);
     TextPosition::new(line, column)
-}
-
-/// Resolves a writable per-user clone of a bundled sample and copies it when missing.
-fn writable_sample_dir(slug: &str, src: &Path) -> std::io::Result<PathBuf> {
-    // Beside the rest of what this Hex keeps, so a run with its own data folder stays in it.
-    let base =
-        super::session::rust_hex_data_dir().unwrap_or_else(|| std::env::temp_dir().join("HexRust"));
-    let dst = base.join("sample_workspaces").join(slug);
-    if !dst.join("project.hor").is_file() {
-        copy_dir_recursive(src, &dst)?;
-    }
-    Ok(dst)
-}
-
-fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name == ".hex" {
-            continue;
-        }
-        let from = entry.path();
-        let to = dst.join(&name);
-        if from.is_dir() {
-            copy_dir_recursive(&from, &to)?;
-        } else {
-            std::fs::copy(&from, &to)?;
-        }
-    }
-    Ok(())
 }
 
 /// Reads `source` line by line into `tx` until it ends.
@@ -601,6 +572,12 @@ impl super::HexApp {
         view.map_or(0, EngineWorkspaceView::texts_state)
     }
 
+    /// Whether a scene file has its text from the Engine workspace of this window.
+    pub(super) fn engine_has_written(&self, path: &Path, text: &str) -> bool {
+        let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        view.is_some_and(|view| view.has_written(path, text))
+    }
+
     /// Gives a scene the unsaved text of a Hex before this one back.
     pub(super) fn engine_take_back(&mut self, path: &Path, text: &str) -> Result<bool, String> {
         let id = self.engine_mount();
@@ -621,11 +598,62 @@ impl super::HexApp {
             match news {
                 SaveNews::Waits(path) => self.set_status(super::saving_words(&path), false),
                 SaveNews::Saved(path) => self.set_status(format!("Saved {}", path.display()), false),
-                SaveNews::Failed(error) => self.set_status(format!("Save failed: {error}"), true),
+                SaveNews::Failed(why) | SaveNews::Unread(why) => self.set_status(why, true),
+                SaveNews::Changed(path) => self.documents_ask_changed(Changed::Scene(path)),
+                SaveNews::Gone(path) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    self.set_status(format!("{name} was deleted. It stays open here, and Ctrl+S writes it again."), true);
+                }
             }
             self.ui.request_redraw();
         }
         busy
+    }
+
+    /// Whether a scene or prefab has changes that aren't in its file.
+    pub(super) fn engine_is_unsaved(&self, path: &Path) -> bool {
+        let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        view.is_some_and(|view| view.is_unsaved(path))
+    }
+
+    /// Hands all unsaved scenes and prefabs to the disk. How many they are, or `None` if one failed.
+    pub(super) fn engine_save_all(&mut self) -> Option<usize> {
+        let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
+        view.map_or(Some(0), EngineWorkspaceView::save_all_aside)
+    }
+
+    /// Does with a scene that another program changed as well what was answered.
+    pub(super) fn engine_answer_changed(&mut self, path: &Path, outcome: SheetOutcome) {
+        if outcome == SheetOutcome::SaveAs {
+            return self.engine_save_as(path);
+        }
+        let Some(view) = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id)) else {
+            return;
+        };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if outcome == SheetOutcome::Save {
+            if view.keep_mine(path) {
+                self.set_status(format!("Saved {}", path.display()), false);
+            }
+        } else if view.take_other(path) {
+            self.set_status(format!("Reloaded {name}. Ctrl+Z brings your changes back."), false);
+        }
+        self.ui.request_redraw();
+    }
+
+    /// Asks for a name and goes on with a scene or prefab in that file.
+    fn engine_save_as(&mut self, path: &Path) {
+        let folder = path.parent().unwrap_or(Path::new("")).to_string_lossy().into_owned();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let (stem, ending) = name.split_once('.').unwrap_or((&name, "hor"));
+        let free = (2..).map(|number| format!("{stem} {number}.{ending}"));
+        let free = free.into_iter().find(|name| !path.with_file_name(name).exists()).unwrap_or_default();
+        let request = FileDialogRequest::save("Save File As", folder, free);
+        let Some(target) = PlatformDialogs::save_file(&request) else { return };
+        if let Some(view) = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id)) {
+            view.save_as(path, Path::new(&target));
+        }
+        self.ui.request_redraw();
     }
 
     /// The running game's `(oldest, newest, current)` tick, when it records its history.
@@ -983,6 +1011,12 @@ impl super::HexApp {
                     self.ui.request_redraw();
                 }
             }
+            "engine.save_document_as" => {
+                let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+                if let Some(path) = view.and_then(EngineWorkspaceView::shown_path) {
+                    self.engine_save_as(&path);
+                }
+            }
             "engine.duplicate_character" => {
                 self.engine_enter();
                 if let Some(view) = self
@@ -1029,26 +1063,13 @@ impl super::HexApp {
             self.set_status(format!("Unknown bundled sample '{slug}'."), true);
             return;
         };
-        let Some(src_dir) = crate::hidl_project::samples::locate_sample_dir(slug) else {
-            self.set_status(
-                format!(
-                    "Bundled sample '{}' was not found under samples/{slug}.",
-                    sample.title
-                ),
-                true,
-            );
-            return;
-        };
-        let dir = match writable_sample_dir(slug, &src_dir) {
-            Ok(path) => path,
+        // Beside the rest of what this Hex keeps, so a run with its own data folder stays in it.
+        let base = super::session::rust_hex_data_dir().unwrap_or_else(|| std::env::temp_dir().join("HexRust"));
+        let dir = base.join("sample_workspaces").join(slug);
+        let kept = match crate::hidl_project::samples::put_copy(slug, &dir) {
+            Ok(kept) => kept,
             Err(err) => {
-                self.set_status(
-                    format!(
-                        "Could not prepare writable sample '{}': {err}",
-                        sample.title
-                    ),
-                    true,
-                );
+                self.set_status(format!("Could not prepare writable sample '{}': {err}", sample.title), true);
                 return;
             }
         };
@@ -1066,10 +1087,11 @@ impl super::HexApp {
         {
             view.focus_document(scene, 0);
         }
-        self.set_status(
-            format!("Opened sample: {} ({})", sample.title, dir.display()),
-            false,
-        );
+        let mut said = format!("Opened sample: {} ({})", sample.title, dir.display());
+        if let Some(kept) = kept {
+            said = format!("{said}. The one you changed was for an older Hex and is in {} now.", kept.display());
+        }
+        self.set_status(said, false);
         self.ui.request_redraw();
     }
 
@@ -1895,6 +1917,7 @@ impl super::HexApp {
             for action in actions {
                 let command = match action {
                     AppAction::SaveActive => Some("engine.save_document"),
+                    AppAction::SaveActiveAs => Some("engine.save_document_as"),
                     AppAction::Undo => Some("engine.undo_document"),
                     AppAction::Redo => Some("engine.redo_document"),
                     _ => None,

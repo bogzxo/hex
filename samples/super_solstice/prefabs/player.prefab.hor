@@ -33,7 +33,6 @@ entity Player {
     MarioController controller {
         walk_speed: 290,
         run_speed: 460,
-        jump_velocity: 420,
     },
     entity Muzzle {
         at: (14, 10),

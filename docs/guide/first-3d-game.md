@@ -4,7 +4,7 @@ From an empty folder to a game you can send to somebody. Nothing has to be model
 
 ## Make the project
 
-1. Choose **New HIDL Project...** in the menu **File**.
+1. Choose **New Project...** in the menu **File**.
 2. Type a name. This guide uses `Yard`.
 3. Click the card **3D Game** and press Enter.
 
@@ -52,6 +52,7 @@ Drag the coloured handles. Red is x, green is y, which is up, and blue is z.
 - Hold **V** to take a thing by one of its corners, and drag it onto the corner of another one.
 - **End** sets what is chosen down on whatever is below it. Of several things each one goes down by itself.
 - Hold **Ctrl** while you drag to move freely.
+- Hold **Alt** and **Shift** while you drag a handle of **W** and a copy goes along, the original stays.
 - **X** changes whose axes the handles follow, the world's or the thing's own.
 - Type a number while you drag, and it goes exactly that far, turns by so many degrees, or gets so wide. **Enter** or letting go of the button ends it.
 - Hold **Alt** while you drag to take a copy along. **Ctrl+Shift+D** makes one more, as far away again, which is quick for a row of pillars.
@@ -64,18 +65,18 @@ Every number can also be typed into the Inspector on the right. Ctrl+Z takes bac
 
 ## Build a room
 
-1. Open the menu for new entities above the scene tree and choose **Block: Room**. It appears where the view looks.
+1. Open the menu for new entities above the scene tree and choose **Room** under **One block**. It appears where the view looks.
 2. Press **T** and pull its sides until it has the size you want.
-3. Keep the room chosen and choose **Block: Cut** in the same menu. A cut takes its shape out of the block it belongs to, here it makes a door in the front wall.
+3. Keep the room chosen and choose **Cut** in the same menu. A cut takes its shape out of the block it belongs to, here it makes a door in the front wall.
 4. Move the cut along the wall, or duplicate it with Ctrl+D for a window.
 
 Blocks can be walked on and bumped into without any more work. Their colour is `material` in the Inspector.
 
-The menu also has whole starting points, **Blockout: Two floors with stairs** for example.
+Under **Several blocks to start with** the menu has whole starting points, **Two floors with stairs** for example. Each wall and floor of them is a block of its own.
 
 ### More than one floor
 
-- **Block: Floor with hole** leaves room for the way up. With **T** the sides of the hole can be pulled like those of the floor.
+- **Floor with hole** leaves room for the way up. With **T** the sides of the hole can be pulled like those of the floor.
 - Stairs are solid down to the ground. Tick `open_below` in the Inspector and each step is only a slab, so you can walk under them and put a second flight above the first.
 - A room can have holes in its floor and ceiling too, `opening_floor` and `opening_ceiling`. The numbers are the middle of the hole from the middle of the room, its distance from the front wall, its width and its depth.
 
@@ -263,7 +264,7 @@ A fault in a script doesn't end a published game. The rest of it goes on, and th
 
 ### In a browser
 
-Choose **Web Browser** as the platform in **Publish…** and the game becomes a folder of files for a web page. **Play in Browser** then opens it on your computer. A double click on `index.html` isn't enough, because a browser doesn't let such a page load the rest of its files.
+Choose **Browser** as the platform in **Publish…** and the game becomes a folder of files for a web page. **Play in Browser** then opens it on your computer. A double click on `index.html` isn't enough, because a browser doesn't let such a page load the rest of its files.
 
 To show the game to others, put the whole folder on a web server. Two things have to be right there. The address has to begin with `https://`, and the server has to answer requests for a part of a file, which web servers usually do by themselves. Whoever plays needs a browser with WebGPU.
 

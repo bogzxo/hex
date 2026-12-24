@@ -15,7 +15,6 @@ pub(crate) struct Readiness {
     pub functions: usize,
     pub hot: usize,
     pub native: usize,
-    pub simd: usize,
     /// Operations whose type is only known at run time.
     pub dynamic_ops: usize,
     pub errors: usize,
@@ -24,7 +23,7 @@ pub(crate) struct Readiness {
     pub performance: usize,
     pub codes: BTreeMap<String, usize>,
     pub sites: Vec<String>,
-    /// `path::function stays on VM interpreter (reason)`.
+    /// `path::function has no machine code (reason)`.
     pub fallbacks: Vec<String>,
     /// Why the modules do not check.
     pub failure: Option<String>,
@@ -77,12 +76,10 @@ pub(super) fn diagnostics(output: &str, stage: &Path) -> Vec<HidlDiagnostic> {
     found
 }
 
-/// `warning[P005] scripts/go.hor:3:9: message`.
+/// `scripts/go.hor:3:9: message`.
 pub(super) fn describe(d: &HidlDiagnostic) -> String {
     format!(
-        "{}[{}] {}:{}:{}: {}",
-        d.severity.label(),
-        d.code,
+        "{}:{}:{}: {}",
         d.file,
         d.line + 1,
         d.column + 1,
@@ -113,7 +110,7 @@ impl Readiness {
         let counted_fallbacks = out.codes.contains_key("P016");
         for line in report.lines().map(str::trim) {
             if let Some(note) = line.strip_prefix("info[P016]: ") {
-                out.fallbacks.push(project_line(note, stage));
+                out.fallbacks.push(project_line(note, stage).replace("stays on VM interpreter", "has no machine code"));
                 continue;
             }
             // `path::name [hot] [AOT+SIMD]: 3/5 static ops (60%), 2 dynamic`
@@ -129,12 +126,7 @@ impl Readiness {
             }
             out.functions += 1;
             out.hot += usize::from(hot);
-            if rest.starts_with("[AOT+SIMD]") {
-                out.native += 1;
-                out.simd += 1;
-            } else if rest.starts_with("[AOT]") {
-                out.native += 1;
-            }
+            out.native += usize::from(rest.starts_with("[AOT+SIMD]") || rest.starts_with("[AOT]"));
             out.dynamic_ops += rest
                 .rsplit_once(", ")
                 .and_then(|(_, tail)| tail.strip_suffix(" dynamic"))
@@ -150,27 +142,18 @@ impl Readiness {
 
     pub(crate) fn coverage(&self) -> String {
         format!(
-            "{}/{} functions native ({} SIMD) \u{b7} {} hot \u{b7} {} dynamic op(s)",
-            self.native, self.functions, self.simd, self.hot, self.dynamic_ops
+            "{} of {} functions can be machine code \u{b7} {} of them run in every frame \u{b7} {} steps have to look up a type",
+            self.native, self.functions, self.hot, self.dynamic_ops
         )
     }
 
     pub(crate) fn summary(&self) -> String {
         if self.performance == 0 {
             return format!(
-                "No performance warnings \u{b7} {} error(s), {} warning(s)",
+                "Nothing slow was found \u{b7} {} errors, {} warnings",
                 self.errors, self.warnings
             );
         }
-        let codes: Vec<String> = self
-            .codes
-            .iter()
-            .map(|(code, count)| format!("{code} \u{d7}{count}"))
-            .collect();
-        format!(
-            "{} performance diagnostic(s): {}",
-            self.performance,
-            codes.join(", ")
-        )
+        format!("{} places could be faster. The first of them:", self.performance)
     }
 }

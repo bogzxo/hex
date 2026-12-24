@@ -752,7 +752,7 @@ impl MainMenuController {
         );
         self.add(
             "File/new",
-            "New HIDL Project...",
+            "New Project...",
             "",
             "new-folder",
             run("hidl.new_project"),

@@ -45,7 +45,7 @@ impl HexApp {
         vec![
             CommandDescriptor {
                 id: "hidl.new_project",
-                label: "HIDL: New Project...",
+                label: "New Project...",
                 category: "HIDL",
                 shortcut: "",
                 action: AppAction::RunCommand("hidl.new_project".to_owned()),
@@ -116,7 +116,7 @@ impl HexApp {
         let window = match self.hidl_project_state.wizard {
             Some(window) => window,
             None => {
-                let frame = FloatingWindow::new("New HIDL Project")
+                let frame = FloatingWindow::new("New Project")
                     .with_icon("new_folder")
                     .with_size(WindowSize::Large)
                     .with_fixed_height(crate::hidl_project::wizard_ui::WIZARD_HEIGHT)
@@ -353,6 +353,14 @@ mod tests {
             assert!(app(&mut window).hidl_project_run_command("hidl.new_project"));
             for _ in 0..40 {
                 window.frame();
+            }
+            if turn == 0 {
+                // A folder that is counted from another one could be anywhere.
+                wizard(&mut window).set_parent_dir("games/new");
+                press(&mut window, Key::Enter, false);
+                let error = wizard(&mut window).error.clone().expect("it says no");
+                assert!(error.contains("from the beginning"), "{error}");
+                assert!(!Path::new("games").exists());
             }
             wizard(&mut window).set_parent_dir(folder.to_string_lossy());
             if turn == 0 {

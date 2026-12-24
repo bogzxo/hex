@@ -42,12 +42,12 @@ const HNI_MAGIC: &[u8; 8] = b"HZNI0001";
 const MOST_DIAGNOSTICS: usize = 40;
 
 pub(crate) const STAGES: [&str; 6] = [
-    "Strict check",
-    "Bake",
-    "Reachability strip",
-    "Cook .hpak",
-    "Bundle player",
-    "Platform package",
+    "Check the scripts",
+    "Read the scenes",
+    "Leave out what is not used",
+    "Prepare models and pictures",
+    "Add the program",
+    "Put it together",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,11 +82,11 @@ impl Target {
     pub fn label(self) -> &'static str {
         match self {
             Self::MacApp => "macOS Application (.app)",
-            Self::Standalone => "Standalone Executable (Current OS)",
-            Self::PackOnly => "Cooked .hpak Content Pack Only",
+            Self::Standalone => "This computer",
+            Self::PackOnly => "Only the content (.hpak)",
             Self::Windows => "Windows (.exe)",
             Self::Linux => "Linux",
-            Self::Web => "Web Browser",
+            Self::Web => "Browser",
         }
     }
 
@@ -1497,8 +1497,8 @@ mod tests {
         assert!(diagnostics.iter().all(|d| d.file == "scripts/go.hor"));
         let found = Readiness::of(&diagnostics, &report, &stage);
         assert_eq!(
-            (found.functions, found.hot, found.native, found.simd),
-            (2, 1, 1, 1)
+            (found.functions, found.hot, found.native),
+            (2, 1, 1)
         );
         assert_eq!(found.dynamic_ops, 2);
         assert_eq!((found.errors, found.warnings, found.performance), (0, 2, 3));
@@ -1506,10 +1506,14 @@ mod tests {
             found.codes.keys().collect::<Vec<_>>(),
             ["P001", "P005", "P016"]
         );
-        assert_eq!(found.sites[0], "warning[P005] scripts/go.hor:3:9: said");
+        assert_eq!(found.sites[0], "scripts/go.hor:3:9: said");
+        // Codes and the names of parts of the compiler tell nobody anything.
+        for said in [found.coverage(), found.summary()].iter().chain(&found.fallbacks) {
+            assert!(!["P0", "VM", "SIMD", "AOT"].iter().any(|word| said.contains(word)), "{said}");
+        }
         assert_eq!(
             found.fallbacks,
-            ["scripts/go.hor::draw stays on VM interpreter (closure)"]
+            ["scripts/go.hor::draw has no machine code (closure)"]
         );
         fs::remove_dir_all(root).unwrap();
     }

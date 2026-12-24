@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use horizon::GameEngine;
+use horizon::ui::lists::TabStripView;
 use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
 use horizon_input::{InputEvent, Key};
 use horizon_text::TextPosition;
@@ -24,7 +25,7 @@ use crate::HexApp;
 use crate::app::args::parse_args;
 use crate::app::shortcut_tests::{app, press};
 use crate::app::typing_tests::Window;
-use crate::bridge::AppAction;
+use crate::bridge::{AppAction, BottomTab};
 use crate::tools::output::OutputChannelId;
 
 const SANDBOX: &str = "HEX_TEST_SESSION";
@@ -249,6 +250,51 @@ fn work_goes_on_where_it_was_left() {
             TEXT,
             "the file that nobody touched"
         );
+    });
+}
+
+#[test]
+fn a_game_comes_back_in_the_engine_and_another_takes_its_place() {
+    alone("a_game_comes_back_in_the_engine_and_another_takes_its_place", &[], |folder| {
+        let first = project(folder);
+        let second = folder.join("second");
+        fs::create_dir_all(&second).expect("a folder");
+        fs::write(second.join("main.rs"), TEXT).expect("a file");
+        let mut window = start(folder, &[&first.display().to_string()]);
+        app(&mut window).dispatch(AppAction::OpenFile(first.join("main.rs")));
+        app(&mut window).dispatch(AppAction::ShowBottomTab(BottomTab::Problems));
+        app(&mut window).dispatch(AppAction::RunCommand("shell.mode.engine".to_owned()));
+        wait(&mut window, "the Engine", |app| app.engine_active());
+        end(window);
+
+        let mut window = start(folder, &[]);
+        wait(&mut window, "the Engine as it was left", |app| app.engine_active());
+        app(&mut window).engine_leave();
+        window.frame();
+        // The strip marks the tab whose content is shown.
+        let marked = |app: &mut HexApp| {
+            let strip = app.bottom_tabs.expect("mounted");
+            app.with_bottom_ui(|ui| ui.get::<TabStripView>(strip).and_then(|view| view.strip.active())).flatten()
+        };
+        assert_eq!(app(&mut window).bottom_tab, BottomTab::Problems);
+        let problems = BottomTab::ALL.iter().position(|tab| *tab == BottomTab::Problems);
+        assert_eq!(marked(app(&mut window)), problems);
+
+        // The files of a project go with it, and what isn't saved stays.
+        app(&mut window).dispatch(AppAction::OpenFile(first.join("other.rs")));
+        window.frame();
+        window.types("x");
+        app(&mut window).dispatch(AppAction::OpenFolder(second.clone()));
+        window.frame();
+        app(&mut window).dispatch(AppAction::OpenFile(second.join("main.rs")));
+        window.frame();
+        let open = app(&mut window).with_editor(|editor| {
+            editor.tabs().iter().filter_map(|tab| tab.path().map(Path::to_path_buf)).collect::<Vec<_>>()
+        });
+        assert_eq!(open, [first.join("other.rs"), second.join("main.rs")]);
+        app(&mut window).dispatch(AppAction::SaveAll);
+        wait(&mut window, "the save", |app| !app.editor.is_writing());
+        end(window);
     });
 }
 

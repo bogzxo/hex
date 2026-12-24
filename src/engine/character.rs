@@ -202,8 +202,8 @@ mod tests {
         };
         let rig = cooked.mesh.rig().expect("it has bones");
         let has: Vec<&str> = rig.clips.iter().map(|clip| &*clip.name).collect();
-        // The words of the script that name a clip are its only text.
-        let words: std::collections::BTreeSet<&str> = SCRIPT.split('"').skip(1).step_by(2).collect();
+        // The words of the script that name a clip are its only text, beside the one that says there is no second clip.
+        let words: std::collections::BTreeSet<&str> = SCRIPT.split('"').skip(1).step_by(2).filter(|word| !word.is_empty()).collect();
         assert!(words.len() == 8 && words.iter().all(|word| has.contains(word)), "{words:?} {has:?}");
         let _ = fs::remove_dir_all(&root);
     }

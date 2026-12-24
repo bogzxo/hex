@@ -18,7 +18,8 @@ use glam::Vec2;
 use horizon::ui::controls::{ButtonFace, ListRow};
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Font, TextOptions};
-use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, PointerKind, ScrollUnit};
+use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, PointerKind, ScrollUnit};
+use horizon_ui::settings::LineEdit;
 use horizon_ui::theme::TextRole;
 use horizon_ui::{Cursor, EventCtx, Paint, SidebarHeader, Theme, Widget};
 
@@ -114,43 +115,38 @@ struct InlineEdit {
     folder: PathBuf,
     target: Option<PathBuf>,
     default_extension: String,
-    text: String,
-    cursor: usize,
+    line: LineEdit,
     problem: Option<String>,
 }
 
 impl InlineEdit {
     fn new_file(folder: PathBuf, extension: String) -> Self {
-        let text = format!("new{extension}");
-        let cursor = text.chars().count();
+        let line = named(format!("new{extension}"));
         Self {
             kind: InlineEditKind::NewFile,
             folder,
             target: None,
             default_extension: extension,
-            text,
-            cursor,
+            line,
             problem: None,
         }
     }
 
     fn new_folder(folder: PathBuf) -> Self {
-        let text = "new folder".to_string();
-        let cursor = text.chars().count();
+        let mut line = LineEdit::new("new folder");
+        line.select_all();
         Self {
             kind: InlineEditKind::NewFolder,
             folder,
             target: None,
             default_extension: String::new(),
-            text,
-            cursor,
+            line,
             problem: None,
         }
     }
 
     fn rename(target: PathBuf) -> Self {
-        let text = file_name_str(&target);
-        let cursor = text.chars().count();
+        let line = named(file_name_str(&target));
         let folder = target
             .parent()
             .map(Path::to_path_buf)
@@ -160,48 +156,21 @@ impl InlineEdit {
             folder,
             target: Some(target),
             default_extension: String::new(),
-            text,
-            cursor,
+            line,
             problem: None,
         }
     }
+}
 
-    fn char_to_byte(text: &str, char_idx: usize) -> usize {
-        text.char_indices()
-            .nth(char_idx)
-            .map(|(idx, _)| idx)
-            .unwrap_or(text.len())
-    }
-
-    fn insert(&mut self, s: &str) {
-        let filtered: String = s.chars().filter(|c| !c.is_control()).collect();
-        if filtered.is_empty() {
-            return;
-        }
-        let byte = Self::char_to_byte(&self.text, self.cursor);
-        self.text.insert_str(byte, &filtered);
-        self.cursor += filtered.chars().count();
-    }
-
-    fn backspace(&mut self) {
-        if self.cursor == 0 {
-            return;
-        }
-        let end = Self::char_to_byte(&self.text, self.cursor);
-        let start = Self::char_to_byte(&self.text, self.cursor - 1);
-        self.text.replace_range(start..end, "");
-        self.cursor -= 1;
-    }
-
-    fn delete_forward(&mut self) {
-        let len = self.text.chars().count();
-        if self.cursor >= len {
-            return;
-        }
-        let start = Self::char_to_byte(&self.text, self.cursor);
-        let end = Self::char_to_byte(&self.text, self.cursor + 1);
-        self.text.replace_range(start..end, "");
-    }
+/// A file name to type over: all of it is chosen but its kind, such as `.scene.hor`.
+fn named(name: String) -> LineEdit {
+    let stem = name.char_indices().skip(1).find(|(_, letter)| *letter == '.');
+    let stem = stem.map_or(name.len(), |(at, _)| at);
+    let stem = name[..stem].chars().count();
+    let mut line = LineEdit::new(name);
+    line.move_to(0, false);
+    line.move_to(stem, true);
+    line
 }
 
 #[derive(Debug, Clone)]
@@ -704,7 +673,7 @@ impl ExplorerPanel {
             let mut edit = InlineEdit::new_file(folder, ext);
             edit.problem = self.workspace.validate_name(
                 &edit.folder,
-                &edit.text,
+                edit.line.text(),
                 None,
                 &edit.default_extension,
             );
@@ -723,7 +692,7 @@ impl ExplorerPanel {
             let mut edit = InlineEdit::new_folder(folder);
             edit.problem = self
                 .workspace
-                .validate_name(&edit.folder, &edit.text, None, "");
+                .validate_name(&edit.folder, edit.line.text(), None, "");
             self.edit = Some(edit);
             self.filter_focused = false;
             self.menu = None;
@@ -1085,7 +1054,7 @@ impl ExplorerPanel {
         let Some(edit) = self.edit.take() else {
             return;
         };
-        let typed = edit.text.trim().to_string();
+        let typed = edit.line.text().trim().to_string();
         if typed.is_empty() {
             return;
         }
@@ -1129,7 +1098,7 @@ impl ExplorerPanel {
         let current = edit.target.as_deref();
         edit.problem = self.workspace.validate_name(
             &edit.folder,
-            &edit.text,
+            edit.line.text(),
             current,
             &edit.default_extension,
         );
@@ -1620,7 +1589,7 @@ impl ExplorerPanel {
                 let mut edit = InlineEdit::new_file(folder, ext);
                 edit.problem = self.workspace.validate_name(
                     &edit.folder,
-                    &edit.text,
+                    edit.line.text(),
                     None,
                     &edit.default_extension,
                 );
@@ -1632,7 +1601,7 @@ impl ExplorerPanel {
                 let mut edit = InlineEdit::new_folder(folder);
                 edit.problem = self
                     .workspace
-                    .validate_name(&edit.folder, &edit.text, None, "");
+                    .validate_name(&edit.folder, edit.line.text(), None, "");
                 self.edit = Some(edit);
                 self.filter_focused = false;
             }
@@ -1775,7 +1744,7 @@ impl ExplorerPanel {
         }
     }
 
-    fn handle_edit_key(&mut self, ctx: &mut EventCtx, key: Key) -> bool {
+    fn handle_edit_key(&mut self, ctx: &mut EventCtx, key: Key, modifiers: Modifiers) -> bool {
         if self.edit.is_none() {
             return false;
         }
@@ -1794,53 +1763,8 @@ impl ExplorerPanel {
                 ctx.redraw();
                 true
             }
-            Key::Backspace => {
-                if let Some(edit) = self.edit.as_mut() {
-                    edit.backspace();
-                }
+            _ if self.edit.as_mut().is_some_and(|edit| edit.line.key(key, modifiers)) => {
                 self.update_edit_problem();
-                ctx.consume();
-                ctx.redraw();
-                true
-            }
-            Key::Delete => {
-                if let Some(edit) = self.edit.as_mut() {
-                    edit.delete_forward();
-                }
-                self.update_edit_problem();
-                ctx.consume();
-                ctx.redraw();
-                true
-            }
-            Key::Left => {
-                if let Some(edit) = self.edit.as_mut() {
-                    edit.cursor = edit.cursor.saturating_sub(1);
-                }
-                ctx.consume();
-                ctx.redraw();
-                true
-            }
-            Key::Right => {
-                if let Some(edit) = self.edit.as_mut() {
-                    let len = edit.text.chars().count();
-                    edit.cursor = (edit.cursor + 1).min(len);
-                }
-                ctx.consume();
-                ctx.redraw();
-                true
-            }
-            Key::Home => {
-                if let Some(edit) = self.edit.as_mut() {
-                    edit.cursor = 0;
-                }
-                ctx.consume();
-                ctx.redraw();
-                true
-            }
-            Key::End => {
-                if let Some(edit) = self.edit.as_mut() {
-                    edit.cursor = edit.text.chars().count();
-                }
                 ctx.consume();
                 ctx.redraw();
                 true
@@ -2665,17 +2589,22 @@ impl ExplorerPanel {
                 box_rect.height,
             ),
             |c| {
+                // What doesn't fit is scrolled away, so that the caret is always there.
+                let caret = edit.line.caret_x(font, px);
+                let left = box_rect.x + 4.0 - (caret + 10.0 - box_rect.width).max(0.0);
+                if let Some((from, to)) = edit.line.selection_span(font, px) {
+                    let chosen = Rect::new(left + from, box_rect.y + 2.0, to - from, box_rect.height - 4.0);
+                    c.fill_rect(chosen, theme.accent.with_alpha(0.35));
+                }
                 c.text(
                     font,
-                    &edit.text,
-                    Vec2::new(box_rect.x + 4.0, ly),
+                    edit.line.text(),
+                    Vec2::new(left, ly),
                     px,
                     theme.text,
                 );
-                let before_byte = InlineEdit::char_to_byte(&edit.text, edit.cursor);
-                let cx = box_rect.x + 4.0 + font.measure(&edit.text[..before_byte], px).x;
                 c.fill_rect(
-                    Rect::new(cx, box_rect.y + 3.0, 1.0, box_rect.height - 6.0),
+                    Rect::new(left + caret, box_rect.y + 3.0, 1.0, box_rect.height - 6.0),
                     theme.accent,
                 );
             },
@@ -2905,7 +2834,7 @@ impl Widget for ExplorerPanel {
             InputEvent::Text(text) => {
                 if self.edit.is_some() {
                     if let Some(edit) = self.edit.as_mut() {
-                        edit.insert(text);
+                        edit.line.insert(text);
                     }
                     self.update_edit_problem();
                     ctx.consume();
@@ -2924,7 +2853,7 @@ impl Widget for ExplorerPanel {
             InputEvent::Paste(text) => {
                 if self.edit.is_some() {
                     if let Some(edit) = self.edit.as_mut() {
-                        edit.insert(text);
+                        edit.line.insert(text);
                     }
                     self.update_edit_problem();
                     ctx.consume();
@@ -2947,7 +2876,7 @@ impl Widget for ExplorerPanel {
                     ctx.consume();
                     ctx.redraw();
                 } else if self.edit.is_some() {
-                    self.handle_edit_key(ctx, *key);
+                    self.handle_edit_key(ctx, *key, event.modifiers);
                 } else if self.filter_focused {
                     match key {
                         Key::Escape => {
@@ -3452,6 +3381,30 @@ pub(crate) fn file_icon_name(path: &Path) -> &'static str {
         ".sln" | ".slnx" | ".csproj" | ".fsproj" | ".vbproj" => "project",
         ".png" | ".jpg" | ".jpeg" | ".gif" | ".bmp" | ".webp" | ".ico" | ".svg" => "file-media",
         _ => icon_names::FILE,
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+
+    #[test]
+    fn a_new_name_replaces_the_old_one_and_leaves_its_kind() {
+        for (old, new) in [
+            ("figure.glb", "hero.glb"),
+            ("Main.scene.hor", "hero.scene.hor"),
+            ("models", "hero"),
+            (".gitignore", "hero"),
+        ] {
+            let mut edit = InlineEdit::rename(Path::new("game").join(old));
+            edit.line.insert("hero");
+            assert_eq!(edit.line.text(), new, "{old}");
+        }
+        let mut edit = InlineEdit::rename(Path::new("game").join("figure.glb"));
+        let all = Modifiers { control: true, super_key: true, ..Modifiers::default() };
+        assert!(edit.line.key(Key::A, all));
+        edit.line.insert("hero.glb");
+        assert_eq!(edit.line.text(), "hero.glb");
     }
 }
 

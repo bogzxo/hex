@@ -515,6 +515,8 @@ pub struct SessionState {
     pub dock_layout_json: Option<String>,
     pub active_sidebar_view: SidebarView,
     pub active_bottom_tab: BottomTab,
+    /// Hex was closed in the Engine workspace.
+    pub engine_open: bool,
     pub saved_at_utc: String,
 }
 
@@ -535,6 +537,7 @@ impl Default for SessionState {
             dock_layout_json: None,
             active_sidebar_view: SidebarView::Explorer,
             active_bottom_tab: BottomTab::Terminal,
+            engine_open: false,
             saved_at_utc: String::new(),
         }
     }
@@ -598,6 +601,7 @@ impl SessionState {
             dock_layout_json: None,
             active_sidebar_view: snapshot.sidebar_view,
             active_bottom_tab: snapshot.bottom_tab,
+            engine_open: snapshot.engine_open,
             saved_at_utc: String::new(),
         }
     }
@@ -636,6 +640,7 @@ impl SessionState {
             sidebar_visible: self.dock.sidebar_visible,
             bottom_tab: self.active_bottom_tab,
             bottom_visible: self.dock.bottom_visible,
+            engine_open: self.engine_open,
             code_zoom: 1.0,
         }
     }
@@ -728,6 +733,7 @@ impl SessionState {
             .add("dock", dock)
             .add("active_sidebar_view", sidebar_view_key(self.active_sidebar_view))
             .add("active_bottom_tab", bottom_tab_key(self.active_bottom_tab))
+            .add("engine_open", self.engine_open)
             .add("saved_at_utc", self.saved_at_utc.as_str());
 
         if let Some(scale) = self.ui_scale.filter(|s| s.is_finite() && *s > 0.0) {
@@ -1013,6 +1019,7 @@ impl SessionState {
             .and_then(|v| v.as_str())
             .map(parse_bottom_tab)
             .unwrap_or(BottomTab::Terminal);
+        let engine_open = get("engine_open").and_then(|v| v.as_bool()).unwrap_or(false);
 
         Ok(Self {
             version,
@@ -1029,6 +1036,7 @@ impl SessionState {
             dock_layout_json,
             active_sidebar_view,
             active_bottom_tab,
+            engine_open,
             saved_at_utc,
         })
     }
@@ -1176,6 +1184,8 @@ pub struct StartupReport {
     /// The side bar view and bottom panel tab of the last run (`None` without a session).
     pub sidebar_view: Option<SidebarView>,
     pub bottom_tab: Option<BottomTab>,
+    /// The last run ended in the Engine workspace.
+    pub engine_open: bool,
     /// Files a preview shows (pictures) that were open: the host opens them as picture tabs, in
     /// this order, then puts the active tab back with [`Self::active_path`].
     pub placeholders: Vec<PathBuf>,
@@ -1416,6 +1426,7 @@ impl SessionController {
             dock_layout_json,
             active_sidebar_view: snapshot.sidebar_view,
             active_bottom_tab: snapshot.bottom_tab,
+            engine_open: snapshot.engine_open,
             saved_at_utc: String::new(),
         }
     }
@@ -1525,6 +1536,7 @@ impl SessionController {
             report.auxiliary_windows = session.auxiliary_windows.clone();
             report.sidebar_view = Some(session.active_sidebar_view);
             report.bottom_tab = Some(session.active_bottom_tab);
+            report.engine_open = session.engine_open;
             self.auxiliary_windows = session.auxiliary_windows.clone();
             if let Some(scale) = session.ui_scale {
                 report.ui_scale = scale.clamp(LEAST_INTERFACE_SIZE, MOST_INTERFACE_SIZE);
