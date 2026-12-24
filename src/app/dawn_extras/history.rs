@@ -24,6 +24,7 @@ use horizon_ui::panels::Panel;
 use super::super::HexApp;
 use super::{DawnPick, ago, data_folder, key_of, now_unix_ms, stamp};
 use crate::dock::DockWorkbenchHost;
+use crate::settings::TIME_MACHINE;
 use crate::vcs::diff::{DiffHunk, diff_lines, split_diff_lines};
 
 /// The most a snapshot is large (C# `TIME_MACHINE_MAX_SNAPSHOT_BYTES`).
@@ -378,7 +379,7 @@ impl HexApp {
     pub(super) fn dawn_time_machine_restore_last(&mut self) {
         match self.dawn_state.history.last.clone() {
             Some((_, snapshot)) => self.dawn_history_restore(&snapshot),
-            None => self.set_status("Compare a snapshot first (Ctrl+Alt+H)", false),
+            None => self.set_status(format!("Compare a snapshot first ({TIME_MACHINE})"), false),
         }
     }
 
@@ -388,7 +389,8 @@ impl HexApp {
         if !history.asked && !history.armed && history.scrub.is_none() {
             return;
         }
-        let ctrl = input.modifiers.primary();
+        // With Control itself on a Mac, see `TIME_MACHINE`.
+        let ctrl = input.modifiers.primary() || input.modifiers.control;
         let alt = input.down(Key::AltLeft) || input.down(Key::AltRight);
         let held = ctrl && alt && input.down(Key::H);
 

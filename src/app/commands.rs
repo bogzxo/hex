@@ -126,7 +126,7 @@ pub fn dawn_catalog() -> Vec<CommandDescriptor> {
             "dawn.time_machine",
             "File: Time Machine (Local History)",
             "File",
-            "Ctrl+Alt+H",
+            crate::settings::TIME_MACHINE,
         ),
         (
             "dawn.time_machine_restore",
@@ -301,7 +301,7 @@ pub fn catalog() -> Vec<CommandDescriptor> {
             id: "edit.replace_in_file",
             label: "Edit: Replace in File",
             category: "Edit",
-            shortcut: "Ctrl+H",
+            shortcut: crate::settings::REPLACE,
             action: AppAction::ReplaceInFile,
         },
         CommandDescriptor {
@@ -497,7 +497,7 @@ pub fn catalog() -> Vec<CommandDescriptor> {
             id: "app.quit",
             label: "File: Exit Hex",
             category: "File",
-            shortcut: "Alt+F4",
+            shortcut: crate::settings::QUIT,
             action: AppAction::Quit,
         },
     ]
@@ -519,14 +519,14 @@ pub fn build_menu_bar() -> MenuBar {
     bar.add_separator(file);
     bar.add_item_action(file, "Close Tab", cmd_id::CLOSE_TAB, "Ctrl+W");
     bar.add_separator(file);
-    bar.add_item_action(file, "Exit", cmd_id::QUIT, "Alt+F4");
+    bar.add_item_action(file, "Exit", cmd_id::QUIT, crate::settings::QUIT);
 
     let edit = bar.add_menu_title("Edit");
     bar.add_item_action(edit, "Undo", cmd_id::UNDO, "Ctrl+Z");
     bar.add_item_action(edit, "Redo", cmd_id::REDO, crate::settings::REDO);
     bar.add_separator(edit);
     bar.add_item_action(edit, "Find in File", cmd_id::FIND_IN_FILE, "Ctrl+F");
-    bar.add_item_action(edit, "Replace in File", cmd_id::REPLACE_IN_FILE, "Ctrl+H");
+    bar.add_item_action(edit, "Replace in File", cmd_id::REPLACE_IN_FILE, crate::settings::REPLACE);
     bar.add_item_action(edit, "Find in Files", cmd_id::FIND_IN_FILES, "Ctrl+Shift+F");
     bar.add_item_action(
         edit,

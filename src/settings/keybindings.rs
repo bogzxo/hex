@@ -239,6 +239,26 @@ pub const GO_FORWARD: &str = if cfg!(target_os = "macos") {
     "Alt+Right"
 };
 
+/// macOS hides a program with Command and H, so the key every editor there has for it.
+pub const REPLACE: &str = if cfg!(target_os = "macos") {
+    "Ctrl+Alt+F"
+} else {
+    "Ctrl+H"
+};
+
+/// macOS hides all other programs with Option, Command and H.
+pub const TIME_MACHINE: &str = if cfg!(target_os = "macos") {
+    "RawCtrl+Alt+H"
+} else {
+    "Ctrl+Alt+H"
+};
+
+pub const QUIT: &str = if cfg!(target_os = "macos") {
+    "Ctrl+Q"
+} else {
+    "Alt+F4"
+};
+
 /// The key that is shown for Redo. The other one of the two works as well.
 pub const REDO: &str = if cfg!(target_os = "macos") {
     "Ctrl+Shift+Z"
@@ -285,6 +305,7 @@ pub const VISUAL_STUDIO_EXTRAS: &[(&str, &str)] = &[
     ("documents.close", "Ctrl+W"),
     ("find_menu.go_to_file", "Ctrl+P"),
     ("find_menu.go_to_file", "Ctrl+;"),
+    #[cfg(not(target_os = "macos"))]
     ("menus.command_palette", "Ctrl+Q"),
     ("code_server.format_document", "Ctrl+E Ctrl+D"),
     ("code.toggle_comment", "Ctrl+K Ctrl+/"),
@@ -370,7 +391,7 @@ pub fn default_hex_commands() -> Vec<CommandDescriptor> {
             id: "file.exit",
             label: "Exit",
             category: "File",
-            shortcut: "Alt+F4",
+            shortcut: QUIT,
             action: AppAction::Quit,
         },
         CommandDescriptor {

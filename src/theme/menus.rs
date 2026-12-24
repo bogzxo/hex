@@ -964,7 +964,7 @@ impl MainMenuController {
         self.add(
             "File/exit",
             "Exit",
-            "Alt+F4",
+            crate::settings::QUIT,
             "close",
             AppAction::Quit,
             Rule::Always,
@@ -1000,7 +1000,7 @@ impl MainMenuController {
         self.add(
             "Edit/find",
             "Replace...",
-            "Ctrl+H",
+            crate::settings::REPLACE,
             "replace",
             AppAction::ReplaceInFile,
             Rule::ActiveFile,

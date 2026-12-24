@@ -77,8 +77,9 @@ let keys = {
 };
 "#;
 
-/// Over the default keys on macOS, where Ctrl is written for Command and the shell has Control.
-pub(super) const MAC_KEYS_HOR: &str = "#define dusk\n\nlet keys = {\n    clear: \"Ctrl+K\"\n};\n";
+/// Over the default keys on macOS, where Ctrl is written for Command and the shell has Control. Command, Shift and Q
+/// logs the user out there.
+pub(super) const MAC_KEYS_HOR: &str = "#define dusk\n\nlet keys = {\n    clear: \"Ctrl+K\",\n    close_pane: \"Ctrl+W\"\n};\n";
 
 /// Every command of the terminal's own: `(name, title)` as Horizon's host names them, plus the
 /// aliases Hex's `run_command` also answers (`rename_tab` for `ask_rename`).

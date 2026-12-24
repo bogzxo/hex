@@ -523,7 +523,7 @@ impl SettingsPanel {
         let (label, current) = {
             let keys = self.keybindings.borrow();
             let entry = &keys.entries()[entry_idx];
-            (entry.label.clone(), entry.shortcut.clone())
+            (entry.label.clone(), super::keys_shown(&entry.shortcut))
         };
         self.keys_ui.capturing = true;
         self.keys_ui.capture_first = None;
@@ -533,7 +533,11 @@ impl SettingsPanel {
             tone: StatusTone::Info,
             message: said(
                 "keys.press_text",
-                "Press the new key, with Ctrl, Shift or Alt as required. Currently {key}. Esc cancels.",
+                if cfg!(target_os = "macos") {
+                    "Press the new key, with Command, Shift, Option or Control as required. Currently {key}. Esc cancels."
+                } else {
+                    "Press the new key, with Ctrl, Shift or Alt as required. Currently {key}. Esc cancels."
+                },
                 &[
                     ("command", label.as_str()),
                     (
