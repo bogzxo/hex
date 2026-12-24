@@ -23,9 +23,12 @@ pub(super) const EFFECTS: &[Effect] = &[
             (
                 "Flames",
                 0.0,
-                "rate: 60\nlifetime: 0.8\nshape: disc\nsize: (0.5, 0, 0.5)\nspeed: 0.9\nlook: smoke\nstart_size: 0.35\n\
-                 end_size: 0.05\nstart_color: 0xffb060\nend_color: 0xc02808\nstart_emissive_strength: 6000\n\
-                 end_emissive_strength: 1500\nlit: 0\nblend_mode: additive",
+                // Smoke that is drawn out along its way becomes tongues. They hide what is behind them, because light that is only
+                // added gets pale before a ground in the sun.
+                "rate: 46\nlifetime: 0.6\nlifetime_spread: 0.5\nshape: disc\nsize: (0.42, 0, 0.42)\nspread: 20deg\nspeed: 0.9\n\
+                 gravity: (0, 1.3, 0)\nturbulence: 0.5\nturbulence_size: 0.8\nlook: smoke\nstart_size: 0.28\nend_size: 0.08\n\
+                 size_spread: 0.35\nstretch: 0.18\nstart_color: (1, 0.69, 0.25, 0.8)\nend_color: (0.94, 0.25, 0.03, 0.4)\n\
+                 start_emissive_strength: 30000\nend_emissive_strength: 8000\nfade_in: 0.1\nfade_out: 0.5\nlit: 0",
             ),
             (
                 "Sparks",
@@ -36,7 +39,7 @@ pub(super) const EFFECTS: &[Effect] = &[
             ),
             (
                 "Smoke",
-                0.6,
+                0.7,
                 "rate: 8\nlifetime: 6\nwarm: true\nspeed: 0.6\ngravity: (0, 0.15, 0)\ndrag: 0.4\nwind: 1\nturbulence: 0.3\n\
                  look: smoke\nstart_size: 0.3\nend_size: 1.8\nturn: 20deg\nstart_color: (0.25, 0.25, 0.25, 0.5)\nend_color: (0.44, 0.44, 0.44, 0)",
             ),
