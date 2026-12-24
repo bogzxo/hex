@@ -1083,9 +1083,9 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
         return false;
     }
     match canonical {
-        "file.save"
-        | "file.save_as"
-        | "file.revert"
+        // The Engine workspace has a scene to save.
+        "file.save" | "file.save_as" => ctx.has_active_document || ctx.engine_active,
+        "file.revert"
         | "file.close_tab"
         | "edit.undo"
         | "edit.redo"

@@ -2306,10 +2306,12 @@ mod tests {
         view.viewport.tool = Tool::Move;
         let source = view.document.as_ref().unwrap().source.clone();
         let eye = |view: &mut EngineWorkspaceView| view.view3d.get_mut().as_ref().unwrap().eye.at;
-        let from = area.min() + view.view3d.get_mut().as_ref().unwrap().eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size()).unwrap();
         let left = |phase, at| InputEvent::Pointer(horizon_input::Pointer::mouse(phase, at, MouseButton::Left));
         let mut drag = |shift: bool| {
             let before = eye(&mut view);
+            // Where the handle is now, because the drag before this one may have turned the view.
+            let handle = view.view3d.get_mut().as_ref().unwrap().eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size());
+            let from = area.min() + handle.unwrap();
             let to = from + Vec2::X * 60.0;
             for (phase, mouse) in [(Phase::Down, from), (Phase::Move, to), (Phase::Up, to)] {
                 let modifiers = Modifiers { alt: true, shift, ..Modifiers::default() };

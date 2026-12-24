@@ -121,6 +121,8 @@ pub enum EditorError {
         path: PathBuf,
         encoding: TextEncoding,
     },
+    #[error("'{0}' was changed by another program")]
+    Changed(PathBuf),
     #[error("document '{0}' is read-only")]
     ReadOnly(String),
     #[error("no file path specified for save")]

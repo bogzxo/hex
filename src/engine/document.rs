@@ -374,6 +374,11 @@ struct Parser<'a> {
     entities: Vec<Entity>,
 }
 
+/// `why` with the line of `source` it is about, so that who reads it knows where to look.
+fn on_line(source: &str, at: usize, why: &str) -> String {
+    format!("line {}: {why}", source.as_bytes()[..at].iter().filter(|byte| **byte == b'\n').count() + 1)
+}
+
 impl<'a> Parser<'a> {
     fn new(source: &'a str) -> Result<Self, String> {
         if source.len() > MAX_BYTES {
@@ -398,7 +403,7 @@ impl<'a> Parser<'a> {
                     i = source[i + 2..]
                         .find("*/")
                         .map(|n| i + n + 4)
-                        .ok_or("Unclosed comment")?;
+                        .ok_or_else(|| on_line(source, start, "the comment that begins here has no end"))?;
                     continue;
                 }
                 b'"' => {
@@ -411,23 +416,23 @@ impl<'a> Parser<'a> {
                                 break;
                             }
                             Some(_) => i += 1,
-                            None => return Err("Unclosed string".into()),
+                            None => return Err(on_line(source, start, "the text that begins here has no closing quote")),
                         }
                     }
                 }
                 b @ (b'{' | b'[' | b'(') => {
                     if stack.len() >= 128 {
-                        return Err("Scene document nests too deeply".into());
+                        return Err(on_line(source, start, "too many brackets inside of each other"));
                     }
                     stack.push((tokens.len(), b));
                     i += 1;
                 }
                 b @ (b'}' | b']' | b')') => {
                     let Some((open, left)) = stack.pop() else {
-                        return Err("Unexpected closing delimiter".into());
+                        return Err(on_line(source, start, &format!("nothing was opened that this '{}' closes", b as char)));
                     };
                     if !matches!((left, b), (b'{', b'}') | (b'[', b']') | (b'(', b')')) {
-                        return Err("Mismatched delimiters".into());
+                        return Err(on_line(source, start, &format!("a '{}' is closed by this '{}'", left as char, b as char)));
                     }
                     tokens[open].close = Some(tokens.len());
                     i += 1;
@@ -448,8 +453,9 @@ impl<'a> Parser<'a> {
                 close: None,
             });
         }
-        if !stack.is_empty() {
-            return Err("Unclosed scene block".into());
+        if let Some((open, bracket)) = stack.pop() {
+            let why = format!("the '{}' here is never closed", bracket as char);
+            return Err(on_line(source, tokens[open].range.start, &why));
         }
         Ok(Self {
             source,
@@ -553,7 +559,8 @@ impl<'a> Parser<'a> {
                 body += 2;
             }
             if self.text(body) != "{" {
-                return Err(format!("Missing body for {}", self.text(name_at)));
+                let why = format!("{} has no block in braces", self.text(name_at));
+                return Err(on_line(self.source, self.tokens[start].range.start, &why));
             }
             let mut components = Vec::new();
             for member in self.members(body) {
@@ -589,6 +596,9 @@ impl<'a> Parser<'a> {
 
     /// The format, whether it is of a 3D scene, and the entities.
     fn parse(mut self) -> Result<(Format, bool, Vec<Entity>), String> {
+        if self.tokens.is_empty() {
+            return Err("the file is empty".into());
+        }
         let format = match self.text(0) {
             "scene" => Format::Scene,
             "prefab" => Format::Prefab,
@@ -975,17 +985,44 @@ impl Document {
             return Ok(false);
         }
         if self.dirty() {
-            return Err("It was changed by another program and has unsaved changes here. Undo them or save under \
-                        another name."
-                .into());
+            return Err("It was changed by another program and has unsaved changes here.".into());
         }
+        self.take_file(text)?;
+        Ok(true)
+    }
+
+    /// Takes the text of its file in place of what was edited here. One step back brings that again.
+    pub(super) fn take_file(&mut self, text: String) -> Result<(), String> {
         let before = self.source.clone();
         self.replace_source(text)?;
         self.saved.clone_from(&self.source);
         let step = self.step(before, None);
-        self.undo.push(step);
-        self.redo.clear();
-        Ok(true)
+        self.add_step(step);
+        Ok(())
+    }
+
+    /// Goes on under another name. A picture that is painted and not saved gets a file of its own beside it, since the
+    /// one it has belongs to the document of the old name.
+    pub(super) fn go_to_path(&mut self, path: PathBuf, root: &Path) {
+        let painted: Vec<String> = self.unsaved_masks().map(|(mask, _)| mask.to_owned()).collect();
+        self.path = path;
+        for old in painted {
+            let ground = old.rsplit('/').next().unwrap_or_default().trim_end_matches(".png");
+            let ground = ground.split_once('_').map_or(ground, |(_, ground)| ground);
+            let new = super::ground3d::free_path(self, ground, root);
+            let named = |text: &str| text.replace(&quoted(&old), &quoted(&new));
+            self.source = named(&self.source);
+            for step in self.undo.iter_mut().chain(&mut self.redo) {
+                step.source = named(&step.source);
+                if let Some(painted) = step.painted.as_mut().filter(|painted| painted.path == old) {
+                    Arc::make_mut(painted).path.clone_from(&new);
+                }
+            }
+            self.masks.rename(&old, &new, root);
+        }
+        // The entities know their places in the text.
+        let source = self.source.clone();
+        _ = self.replace_source(source);
     }
 
     pub fn undo(&mut self) {

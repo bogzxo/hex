@@ -19,6 +19,7 @@ use horizon_tooling::{FileChange, LspPosition, LspRange, PositionEncodingKind, T
 use horizon_ui::floating_window::WINDOW_CLOSING;
 use horizon_ui::{Action, FloatingWindow, WidgetId, WindowSize};
 
+use super::documents::{Changed, SheetOutcome};
 use super::shell::WorkspaceMode;
 use super::windows::{Mounted, mount_window};
 use crate::bridge::{AppAction, CommandDescriptor};
@@ -53,6 +54,7 @@ use crate::engine::runtime::Ribbon;
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::ribbon::MarkKind;
 use horizon::bridge::{BridgeControlAction, BridgeMessage, debug};
+use horizon::ui::file_browser::FileDialogRequest;
 use horizon::ui::platform::{PlatformDialogs, SaveChoice};
 
 const ENGINE_CARD_MARGIN: f32 = 8.0;
@@ -627,11 +629,62 @@ impl super::HexApp {
             match news {
                 SaveNews::Waits(path) => self.set_status(super::saving_words(&path), false),
                 SaveNews::Saved(path) => self.set_status(format!("Saved {}", path.display()), false),
-                SaveNews::Failed(error) => self.set_status(format!("Save failed: {error}"), true),
+                SaveNews::Failed(why) | SaveNews::Unread(why) => self.set_status(why, true),
+                SaveNews::Changed(path) => self.documents_ask_changed(Changed::Scene(path)),
+                SaveNews::Gone(path) => {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    self.set_status(format!("{name} was deleted. It stays open here, and Ctrl+S writes it again."), true);
+                }
             }
             self.ui.request_redraw();
         }
         busy
+    }
+
+    /// Whether a scene or prefab has changes that aren't in its file.
+    pub(super) fn engine_is_unsaved(&self, path: &Path) -> bool {
+        let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        view.is_some_and(|view| view.is_unsaved(path))
+    }
+
+    /// Hands all unsaved scenes and prefabs to the disk. How many they are, or `None` if one failed.
+    pub(super) fn engine_save_all(&mut self) -> Option<usize> {
+        let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
+        view.map_or(Some(0), EngineWorkspaceView::save_all_aside)
+    }
+
+    /// Does with a scene that another program changed as well what was answered.
+    pub(super) fn engine_answer_changed(&mut self, path: &Path, outcome: SheetOutcome) {
+        if outcome == SheetOutcome::SaveAs {
+            return self.engine_save_as(path);
+        }
+        let Some(view) = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id)) else {
+            return;
+        };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if outcome == SheetOutcome::Save {
+            if view.keep_mine(path) {
+                self.set_status(format!("Saved {}", path.display()), false);
+            }
+        } else if view.take_other(path) {
+            self.set_status(format!("Reloaded {name}. Ctrl+Z brings your changes back."), false);
+        }
+        self.ui.request_redraw();
+    }
+
+    /// Asks for a name and goes on with a scene or prefab in that file.
+    fn engine_save_as(&mut self, path: &Path) {
+        let folder = path.parent().unwrap_or(Path::new("")).to_string_lossy().into_owned();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let (stem, ending) = name.split_once('.').unwrap_or((&name, "hor"));
+        let free = (2..).map(|number| format!("{stem} {number}.{ending}"));
+        let free = free.into_iter().find(|name| !path.with_file_name(name).exists()).unwrap_or_default();
+        let request = FileDialogRequest::save("Save File As", folder, free);
+        let Some(target) = PlatformDialogs::save_file(&request) else { return };
+        if let Some(view) = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id)) {
+            view.save_as(path, Path::new(&target));
+        }
+        self.ui.request_redraw();
     }
 
     /// The running game's `(oldest, newest, current)` tick, when it records its history.
@@ -987,6 +1040,12 @@ impl super::HexApp {
                         view.history(id == "engine.redo_document");
                     }
                     self.ui.request_redraw();
+                }
+            }
+            "engine.save_document_as" => {
+                let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+                if let Some(path) = view.and_then(EngineWorkspaceView::shown_path) {
+                    self.engine_save_as(&path);
                 }
             }
             "engine.duplicate_character" => {
@@ -1893,6 +1952,7 @@ impl super::HexApp {
             for action in actions {
                 let command = match action {
                     AppAction::SaveActive => Some("engine.save_document"),
+                    AppAction::SaveActiveAs => Some("engine.save_document_as"),
                     AppAction::Undo => Some("engine.undo_document"),
                     AppAction::Redo => Some("engine.redo_document"),
                     _ => None,

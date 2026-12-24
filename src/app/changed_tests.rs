@@ -1,0 +1,274 @@
+//! A file that another program changed while it has unsaved changes here: what is asked, and what each answer does.
+
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use horizon::ui::platform::{InjectableDialogs, PlatformDialogs};
+use horizon_input::Key;
+use horizon_ui::commands::KeyStroke;
+
+use super::documents::SheetOutcome;
+use super::shortcut_tests::{app, press, with_a_file};
+use super::typing_tests::Window;
+use crate::bridge::AppAction;
+use crate::engine::EngineWorkspaceView;
+
+const SAVE: KeyStroke = KeyStroke::new(Key::S, true, false, false);
+
+fn a_scene(x: u32) -> String {
+    format!("scene 3d\nentity A {{\n    at: ({x}, 0, 0),\n}}\n")
+}
+
+/// Hex with a scene on show that was moved from 1 to 2 and isn't saved.
+struct Open {
+    window: Window,
+    folder: PathBuf,
+    scene: PathBuf,
+}
+
+impl Open {
+    fn new(name: &str) -> Self {
+        let (mut window, folder) = with_a_file(name);
+        let scene = folder.join("project/Main.scene.hor");
+        fs::write(&scene, a_scene(1)).expect("a scene");
+        app(&mut window).dispatch(AppAction::RunCommand("engine.enter".into()));
+        window.frame();
+        let mut open = Self { window, folder, scene };
+        open.put(2);
+        open
+    }
+
+    fn put(&mut self, x: u32) {
+        let scene = self.scene.clone();
+        self.view(|view| view.move_first(&scene, &format!("({x}, 0, 0)")));
+    }
+
+    fn view<T>(&mut self, of: impl FnOnce(&mut EngineWorkspaceView) -> T) -> T {
+        let app = app(&mut self.window);
+        let id = app.engine_mount();
+        of(app.ui.get_mut::<EngineWorkspaceView>(id).expect("the Engine workspace"))
+    }
+
+    fn on_disk(&self) -> String {
+        fs::read_to_string(&self.scene).expect("the scene")
+    }
+
+    /// The unsaved texts of all scenes.
+    fn unsaved(&mut self) -> Vec<(PathBuf, String)> {
+        self.view(|view| view.unsaved_texts().map(|(path, _, text)| (path.to_owned(), text.into_owned())).collect())
+    }
+
+    fn until(&mut self, what: &str, is: impl Fn(&mut Self) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !is(self) {
+            assert!(Instant::now() < end, "{what}: {}", app(&mut self.window).shell_said());
+            self.window.frame();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn until_said(&mut self, words: &str) {
+        self.until(words, |open| app(&mut open.window).shell_said().contains(words));
+    }
+
+    fn is_asked(&mut self) -> bool {
+        app(&mut self.window).documents_question().is_some()
+    }
+
+    fn answer(&mut self, outcome: SheetOutcome) {
+        self.until("a question", Self::is_asked);
+        app(&mut self.window).documents_answer(outcome);
+        self.until("the question is gone", |open| !open.is_asked());
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+#[test]
+fn a_scene_changed_outside_is_asked_about_and_mine_can_be_kept() {
+    let mut open = Open::new("changed-mine");
+    fs::write(&open.scene, a_scene(7)).expect("another program");
+    open.until("noticed without saving", Open::is_asked);
+    let question = app(&mut open.window).documents_question().expect("a question");
+    assert!(question.contains("Main.scene.hor"), "{question}");
+    // Nothing happens before the answer, nor when there is none.
+    assert_eq!((open.on_disk(), open.unsaved()), (a_scene(7), vec![(open.scene.clone(), a_scene(2))]));
+    open.answer(SheetOutcome::Cancel);
+    assert_eq!((open.on_disk(), open.unsaved()), (a_scene(7), vec![(open.scene.clone(), a_scene(2))]));
+    press(&mut open.window, SAVE);
+    open.answer(SheetOutcome::Save);
+    open.until("written", |open| open.unsaved().is_empty());
+    assert_eq!(open.on_disk(), a_scene(2));
+}
+
+#[test]
+fn the_other_scene_can_be_taken_and_one_step_back_brings_mine() {
+    let mut open = Open::new("changed-other");
+    fs::write(&open.scene, a_scene(7)).expect("another program");
+    open.answer(SheetOutcome::DontSave);
+    assert_eq!((open.on_disk(), open.unsaved()), (a_scene(7), vec![]));
+    open.view(|view| view.history(false));
+    assert_eq!(open.unsaved(), [(open.scene.clone(), a_scene(2))]);
+    // That it differs from the file is known by now.
+    press(&mut open.window, SAVE);
+    open.until("written", |open| open.unsaved().is_empty());
+    assert_eq!(open.on_disk(), a_scene(2));
+}
+
+#[test]
+fn a_scene_goes_on_under_another_name() {
+    let dialogs = Arc::new(InjectableDialogs::default());
+    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
+    let mut open = Open::new("changed-name");
+    fs::write(&open.scene, a_scene(7)).expect("another program");
+    // Nobody has to know what a scene file ends in.
+    let mine = open.scene.with_file_name("Mine.scene.hor");
+    dialogs.push_save_file(Some(open.scene.with_file_name("Mine").to_string_lossy().into_owned()));
+    open.answer(SheetOutcome::SaveAs);
+    assert_eq!((open.on_disk(), fs::read_to_string(&mine).expect("a new file")), (a_scene(7), a_scene(2)));
+    assert_eq!((open.view(|view| view.shown_path()), open.unsaved()), (Some(mine.clone()), vec![]));
+
+    // The command of the File menu, without another program.
+    let again = open.scene.with_file_name("Again.scene.hor");
+    dialogs.push_save_file(Some(again.to_string_lossy().into_owned()));
+    app(&mut open.window).dispatch(AppAction::RunCommand("engine.save_document_as".into()));
+    assert_eq!(fs::read_to_string(&again).expect("a new file"), a_scene(2));
+    // A file that is there and wasn't chosen by its whole name stays.
+    dialogs.push_save_file(Some(open.scene.with_file_name("Mine").to_string_lossy().into_owned()));
+    app(&mut open.window).dispatch(AppAction::RunCommand("engine.save_document_as".into()));
+    open.until_said("Mine.scene.hor is there already");
+    assert_eq!(open.view(|view| view.shown_path()), Some(again));
+}
+
+#[test]
+fn a_scene_that_cannot_be_written_says_so_and_stays_unsaved() {
+    let mut open = Open::new("changed-protected");
+    let scene = open.scene.clone();
+    let protect = |on: bool| {
+        let mut rights = fs::metadata(&scene).expect("the scene").permissions();
+        #[allow(clippy::permissions_set_readonly_false)]
+        rights.set_readonly(on);
+        fs::set_permissions(&scene, rights).expect("rights");
+    };
+    protect(true);
+    press(&mut open.window, SAVE);
+    open.until_said("Main.scene.hor is not saved. It is write-protected");
+    let unsaved = open.unsaved();
+    protect(false);
+    assert_eq!((unsaved, open.on_disk()), (vec![(open.scene.clone(), a_scene(2))], a_scene(1)));
+    press(&mut open.window, SAVE);
+    open.until("written", |open| open.unsaved().is_empty());
+    assert_eq!(open.on_disk(), a_scene(2));
+}
+
+#[test]
+fn a_script_gets_the_same_question() {
+    let dialogs = Arc::new(InjectableDialogs::default());
+    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
+    for (at, outcome) in [SheetOutcome::Save, SheetOutcome::DontSave, SheetOutcome::SaveAs].into_iter().enumerate() {
+        let (mut window, folder) = with_a_file(&format!("changed-script-{at}"));
+        let file = folder.join("project/main.rs");
+        window.types("x");
+        let text = |window: &mut Window| {
+            app(window).with_editor(|editor| {
+                let tab = editor.active_tab().expect("a tab");
+                (tab.document().text().to_string(), tab.is_dirty())
+            })
+        };
+        let mine = text(&mut window);
+        assert!(mine.1);
+        fs::write(&file, "of another program\n").expect("written");
+        press(&mut window, SAVE);
+        let end = Instant::now() + Duration::from_secs(20);
+        while app(&mut window).documents_question().is_none() {
+            assert!(Instant::now() < end, "{}", app(&mut window).shell_said());
+            window.frame();
+        }
+        let on_disk = || fs::read_to_string(&file).expect("the file");
+        assert_eq!((on_disk().as_str(), text(&mut window)), ("of another program\n", mine.clone()));
+        let other = folder.join("project/other.rs");
+        if outcome == SheetOutcome::SaveAs {
+            dialogs.push_save_file(Some(other.to_string_lossy().into_owned()));
+        }
+        app(&mut window).documents_answer(outcome);
+        while app(&mut window).documents_question().is_some() {
+            window.frame();
+        }
+        match outcome {
+            SheetOutcome::Save => assert_eq!((on_disk(), text(&mut window)), (mine.0.clone(), (mine.0, false))),
+            SheetOutcome::SaveAs => {
+                assert_eq!(fs::read_to_string(&other).expect("a new file"), mine.0);
+                assert_eq!((on_disk().as_str(), text(&mut window).1), ("of another program\n", false));
+            }
+            _ => {
+                assert_eq!(text(&mut window), ("of another program\n".to_owned(), false));
+                app(&mut window).with_editor(|editor| editor.active_tab_mut().expect("a tab").document_mut().undo());
+                assert_eq!(text(&mut window), mine);
+            }
+        }
+        let _ = fs::remove_dir_all(&folder);
+    }
+}
+
+#[test]
+fn a_deleted_scene_is_asked_about_and_written_again() {
+    let mut open = Open::new("changed-deleted");
+    fs::remove_file(&open.scene).expect("another program");
+    open.until("noticed without saving", Open::is_asked);
+    let question = app(&mut open.window).documents_question().expect("a question");
+    assert!(question.contains("Main.scene.hor was deleted"), "{question}");
+    // Without an answer everything stays as it is.
+    open.answer(SheetOutcome::DontSave);
+    assert!(!open.scene.exists());
+    assert_eq!(open.unsaved(), [(open.scene.clone(), a_scene(2))]);
+    press(&mut open.window, SAVE);
+    open.answer(SheetOutcome::Save);
+    open.until("written", |open| open.unsaved().is_empty());
+    assert_eq!(open.on_disk(), a_scene(2));
+
+    // Without unsaved changes it only says so, and saving writes the file.
+    open.until("the file is known", |open| open.view(EngineWorkspaceView::knows_the_file));
+    fs::remove_file(&open.scene).expect("another program");
+    open.until_said("Main.scene.hor was deleted");
+    assert!(!open.is_asked());
+    press(&mut open.window, SAVE);
+    let scene = open.scene.clone();
+    open.until("written once more", |_| scene.exists());
+    assert_eq!(open.on_disk(), a_scene(2));
+}
+
+#[test]
+fn a_scene_that_cannot_be_read_says_why_and_opens_once_it_is_repaired() {
+    let (mut window, folder) = with_a_file("changed-cut");
+    let scene = folder.join("project/Main.scene.hor");
+    for (cut, why) in [("scene 3d\nentity A {\n    at: (1, 0", "line 3: the '(' here is never closed"), ("", "the file is empty")] {
+        fs::write(&scene, cut).expect("a scene that is cut off");
+        app(&mut window).dispatch(AppAction::RunCommand("engine.enter".into()));
+        let end = Instant::now() + Duration::from_secs(20);
+        while !app(&mut window).shell_said().contains(&format!("Main.scene.hor can't be opened, {why}")) {
+            assert!(Instant::now() < end, "{}", app(&mut window).shell_said());
+            window.frame();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(fs::read_to_string(&scene).expect("the scene"), cut, "the file stays as it is");
+    }
+    fs::write(&scene, a_scene(5)).expect("repaired");
+    let end = Instant::now() + Duration::from_secs(20);
+    loop {
+        window.frame();
+        let app = app(&mut window);
+        let id = app.engine_mount();
+        if app.ui.get::<EngineWorkspaceView>(id).expect("the Engine workspace").shown_path() == Some(scene.clone()) {
+            break;
+        }
+        assert!(Instant::now() < end, "{}", app.shell_said());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = fs::remove_dir_all(&folder);
+}

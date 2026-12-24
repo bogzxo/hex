@@ -75,6 +75,18 @@ const LOOK_AT_FILES: Duration = Duration::from_secs(1);
 /// As many files as a list shows at once. Typing finds the others.
 const MOST_FILES: usize = 120;
 
+/// A document that was to be shown and can't be read.
+struct Unread {
+    path: PathBuf,
+    why: String,
+    /// When its file was written, so that it is tried again once somebody repaired it.
+    written: Option<SystemTime>,
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|file| file.modified()).ok()
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Hit {
     Toolbar(&'static str),
@@ -88,6 +100,8 @@ enum Hit {
     /// The render preset with this word.
     Preset(&'static str),
     NewFile { prefab: bool, solid: bool },
+    /// The file of a document that can't be read, in the text editor.
+    OpenAsText(PathBuf),
     AddEntity,
     /// Only says something at the pointer.
     Note,
@@ -540,6 +554,8 @@ pub(crate) struct EngineWorkspaceView {
     saves: saves::Saves,
     /// When the files of the open documents were looked at last, and as what.
     files_seen: (Option<Instant>, HashMap<PathBuf, (Option<SystemTime>, u64)>),
+    /// The last document that was chosen, if it can't be read.
+    unread: Option<Unread>,
     /// The scene the project says the game starts with.
     first_scene: Option<PathBuf>,
     /// Notices what other programs do in the folder of the project.
@@ -607,6 +623,7 @@ impl EngineWorkspaceView {
             play_document: None,
             saves: saves::Saves::default(),
             files_seen: Default::default(),
+            unread: None,
             first_scene: None,
             lister: Lister::default(),
             play_keep: false,
@@ -921,6 +938,10 @@ impl EngineWorkspaceView {
         }
         *looked = Some(Instant::now());
         self.remember_choice();
+        if let Some(unread) = self.unread.take_if(|unread| self.document.is_none() && modified(&unread.path) != unread.written)
+        {
+            self.load(unread.path);
+        }
         let seen = &self.files_seen.1;
         let open = self.document.iter().map(|document| &document.path).chain(self.open_documents.keys());
         let mut changed = Vec::new();
@@ -930,13 +951,28 @@ impl EngineWorkspaceView {
                 continue;
             }
             let stamp = std::fs::metadata(path).map_or((None, 0), |file| (file.modified().ok(), file.len()));
-            // A file that is gone stays open as it was. Saving says so.
-            if stamp.0.is_some() && seen.get(path) != Some(&stamp) {
+            let before = seen.get(path);
+            // Many programs delete a file and write it anew, so only one that is still missing at the next look is
+            // gone. A length says which look it is.
+            let stamp = match before {
+                Some((None, looks)) if stamp.0.is_none() => (None, 2.max(*looks)),
+                Some(_) if stamp.0.is_none() => (None, 1),
+                _ => stamp,
+            };
+            if before != Some(&stamp) && (before.is_some() || stamp.0.is_some()) {
                 changed.push((path.clone(), stamp));
             }
         }
         let mut redraw = false;
         for (path, stamp) in changed {
+            if stamp.0.is_none() {
+                self.files_seen.1.insert(path.clone(), stamp);
+                if stamp.1 == 2 {
+                    if self.is_unsaved(&path) { self.saves.changed(path) } else { self.saves.gone(path) }
+                    redraw = true;
+                }
+                continue;
+            }
             let Ok(text) = std::fs::read_to_string(&path) else { continue };
             self.files_seen.1.insert(path.clone(), stamp);
             let shown = self.document.as_ref().is_some_and(|document| document.path == path);
@@ -950,9 +986,8 @@ impl EngineWorkspaceView {
                 _ => Vec::new(),
             };
             // What a stopped game leaves behind is the scene as its file has it.
-            if let Some(kept) = self.play_document.as_mut().filter(|document| document.path == path) {
-                _ = kept.follow_file(text.clone());
-            }
+            let kept = self.play_document.as_mut().filter(|document| document.path == path);
+            let waits = kept.map(|kept| kept.follow_file(text.clone()).is_err() && kept.dirty());
             let document = if shown { self.document.as_mut() } else { self.open_documents.get_mut(&path) };
             let Some(document) = document else { continue };
             match document.follow_file(text) {
@@ -969,6 +1004,10 @@ impl EngineWorkspaceView {
                     redraw = true;
                 }
                 Ok(true) => redraw = true,
+                Err(_) if waits.unwrap_or_else(|| document.dirty()) => {
+                    self.saves.changed(path);
+                    redraw = true;
+                }
                 Err(why) => {
                     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                     self.push_console(format!("{name}: {why}"), true);
@@ -1204,9 +1243,15 @@ impl EngineWorkspaceView {
                 self.inspector.collapsed.clear();
                 self.project = prefabs::base_dir(self.root.as_deref(), &document.path);
                 self.document = Some(document);
+                self.unread = None;
                 self.forget_pictures();
             }
-            Err(error) => self.push_console(format!("{}: {error}", path.display()), true),
+            Err(error) => {
+                self.push_console(format!("{}: {error}", path.display()), true);
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                self.saves.unread(format!("{name} can't be opened, {error}"));
+                self.unread = Some(Unread { written: modified(&path), path, why: error });
+            }
         }
     }
 
@@ -2244,6 +2289,7 @@ impl EngineWorkspaceView {
                 }
                 self.popup = None;
             }
+            Hit::OpenAsText(path) => self.files_to_open.push((path, None)),
             Hit::NewFile { prefab, solid } => {
                 self.create_document(prefab, solid);
                 self.popup = None;
@@ -3168,6 +3214,7 @@ impl Widget for EngineWorkspaceView {
                 layout.view,
                 doc,
                 self.project.as_deref(),
+                self.unread.as_ref(),
                 selected,
                 self.eject,
                 &overlay,

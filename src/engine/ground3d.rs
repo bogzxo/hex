@@ -93,7 +93,7 @@ pub(super) fn begin(
         // What is written is a PNG.
         let own = named.to_ascii_lowercase().ends_with(".png");
         if !own {
-            path = free_path(document, index, root);
+            path = free_path(document, &document.entities[index].name, root);
         }
         document.masks.open(&path, root.join(&path), paint, next_revision(), !(there && own));
     }
@@ -106,9 +106,9 @@ pub(super) fn begin(
 }
 
 /// `paint/Main_Yard.png`, or with a number where that is taken.
-fn free_path(document: &Document, index: usize, root: &Path) -> String {
+pub(super) fn free_path(document: &Document, ground: &str, root: &Path) -> String {
     let scene = document.path.file_name().unwrap_or_default().to_string_lossy();
-    let name = format!("{}_{}", scene.split('.').next().unwrap_or_default(), document.entities[index].name);
+    let name = format!("{}_{}", scene.split('.').next().unwrap_or_default(), ground);
     let name: String = name.chars().map(|letter| if letter.is_alphanumeric() { letter } else { '_' }).collect();
     let paths = (1..).map(|number| if number == 1 { format!("paint/{name}.png") } else { format!("paint/{name}_{number}.png") });
     let is_free = |path: &String| !document.source.contains(&**path) && !root.join(path).exists();
