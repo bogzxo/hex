@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use glam::{Quat, Vec2, Vec3};
 use horizon::assets3d::CookService;
 use horizon::components3d::{Animator3D, BoneAttachment3D, Collider3D, Grass3D, Ground3D, GroundPart3D, attach_to_bone};
-use horizon::components3d::{BlockCsg3D, BlockKind3D, NaniteMesh3D, PrototypeBlock3D, block_tree};
+use horizon::components3d::{BlockCsg3D, BlockKind3D, NaniteMesh3D, PrototypeBlock3D, Quality3D, block_tree};
+use horizon::graphics::Card;
 use horizon::core::threading::WorkScheduler;
 use horizon::Frame;
 use horizon::render3d::{DebugView, GpuLayer, PickAnswer, PickTicket, Settings3D, Stats3D};
@@ -419,6 +420,9 @@ pub(super) struct Viewport3D {
     /// game shows the same.
     detail: Detail,
     own_detail: bool,
+    /// What a scene without a quality gets on this graphics card, and what its meshes may take there.
+    for_card: Quality3D,
+    mesh_room: u64,
     /// Whether the sliders are open, and whether the counts are shown.
     sliders: bool,
     counts: bool,
@@ -523,6 +527,8 @@ impl Viewport3D {
             frozen: false,
             detail: Detail::default(),
             own_detail: false,
+            for_card: Quality3D::Auto,
+            mesh_room: 0,
             sliders: false,
             counts: false,
             stats: Stats3D::default(),
@@ -635,6 +641,8 @@ impl Viewport3D {
             layer: LAYER,
             extent,
             camera: Some(self.eye.camera()),
+            for_card: self.for_card,
+            mesh_room: self.mesh_room,
             detail: self.own_detail.then(|| self.detail.chosen()),
             debug: self.debug,
             freeze_culling: self.frozen,
@@ -1404,8 +1412,9 @@ impl EngineWorkspaceView {
         }
     }
 
-    /// Puts the open document's world into the frame, for the renderer. Does nothing for a 2D one.
-    pub(crate) fn draw_3d(&self, frame: &mut Frame) {
+    /// Puts the open document's world into the frame, for the renderer. Does nothing for a 2D one. A scene that names no
+    /// quality is drawn as the game draws it on this `card`.
+    pub(crate) fn draw_3d(&self, card: Option<&Card>, frame: &mut Frame) {
         let Some(document) = self.document.as_ref().filter(|document| document.is_3d()) else { return };
         let area = self.view_area.get();
         if area.width < 1.0 || area.height < 1.0 {
@@ -1418,6 +1427,8 @@ impl EngineWorkspaceView {
             other => other.insert(Box::new(Viewport3D::new(root, &document.path))),
         };
         view.turn_to(&document.path);
+        view.for_card = card.map_or(Quality3D::Auto, Quality3D::for_card);
+        view.mesh_room = card.map_or(0, Quality3D::mesh_room);
         // Another scene than the one that is played may have the same names in it.
         let plays = self.running && self.live.as_ref().is_some_and(|live| live.path == document.path);
         let painting = self.chosen_to_paint().is_some();
