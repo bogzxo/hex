@@ -20,6 +20,7 @@ pub(crate) mod listing;
 mod masks;
 pub(crate) mod morph;
 pub(crate) mod moved;
+mod particles3d;
 mod pipeline;
 mod play;
 pub(crate) use play::movement_override;

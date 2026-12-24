@@ -68,6 +68,7 @@ const SIGNS: &[(&str, &str, &str)] = &[
     ("CharacterBody3D", "person", "◎"),
     ("CharacterBody2D", "symbol-class", "◎"),
     ("GrassField3D", "graph", "≋"),
+    ("ParticleEmitter3D", "sparkle", "⁂"),
     ("NaniteMesh3D", "ruby", "◆"),
     ("PrototypeBlock3D", "symbol-method", "■"),
     ("Sprite2D", "file-media", "▣"),

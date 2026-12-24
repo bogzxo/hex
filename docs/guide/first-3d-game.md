@@ -88,6 +88,15 @@ A scene without a light is black in the game. The button **Scene light** above t
 - `WorldEnvironment3D` is the sky and the look of the whole picture: exposure, fog and wind.
 - `LightProbeVolume3D` is a box in which walls and floors light each other. The yard has one. Make it a little larger than your room.
 
+## Fire, smoke and rain
+
+The menu for new entities has **Particles: Fire**, and smoke, sparks, dust, rain and snow. The view shows them as long as **Motion** is on. Each is a `ParticleEmitter3D` that you change in the Inspector:
+
+- `rate` is how many are born in a second and `lifetime` how long each lives. `maximum` has to be at least as much as both multiplied, or there is no room for all of them.
+- `lands` says what becomes of them on the ground. They land on whatever has a collider and stands still.
+- `lit: 1` takes the light around them, for smoke and dust. Fire and sparks have `lit: 0` and glow by `start_emissive_strength`.
+- Rain and snow have `follows_camera`, so they fall wherever the player goes. Their height is counted from the camera.
+
 There is one sun and one environment for a scene, and as many lamps as you like.
 
 How much of the graphics card the picture may use is the **quality** of the `WorldEnvironment3D`. With `auto` the game takes what suits the card it runs on. Shadows, textures, grass, light probes and reflections have a field each for the case that one of them should be better or cheaper than the rest.

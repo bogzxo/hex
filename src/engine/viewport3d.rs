@@ -26,7 +26,7 @@ use horizon_ui::{EventCtx, Paint};
 use super::EngineWorkspaceView;
 use super::assets_dock::Category;
 use super::camera3d::{Eye, Flight};
-use super::blockout;
+use super::{blockout, particles3d};
 use super::document::{self, Document, Place3};
 use super::gizmos::Tool;
 use super::models::{Models, News};
@@ -320,7 +320,7 @@ fn standing(normal: Vec3, aligned: bool) -> Quat {
 const BLOCK: &str = "PrototypeBlock3D";
 /// The entry of the menu for new entities that makes a player.
 const PLAYER: &str = "Player with its own script";
-const WIND_HINT: &str = "Whether the chosen figure plays its clip and plants sway. Plants take a Wind strength above 0 in the scene's WorldEnvironment3D";
+const WIND_HINT: &str = "Whether the chosen figure plays its clip, particles fly and plants sway. Plants take a Wind strength above 0 in the scene's WorldEnvironment3D";
 const STEPS_HINT: &str = if cfg!(target_os = "macos") {
     "The steps things are moved in (G). They also stop at the sides of their neighbours. Hold Cmd to move freely"
 } else {
@@ -623,7 +623,9 @@ impl Viewport3D {
                 library.provide_collisions(world);
             }
         };
-        let grows = !self.extractor.grass().is_empty() || self.scene.world.resources.contains::<Grass3D>();
+        let grows = !self.extractor.grass().is_empty()
+            || self.extractor.needs_ground()
+            || self.scene.world.resources.contains::<Grass3D>();
         if grows || painting {
             let changed = !self.ground_known;
             if painting {
@@ -1535,7 +1537,8 @@ impl EngineWorkspaceView {
         }
         let shapes = blockout::SHAPES.iter().map(|(name, ..)| format!("Block: {name}"));
         let seeds = blockout::SEEDS.iter().map(|seed| format!("Blockout: {}", seed.name));
-        let all = shapes.chain(seeds).chain([PLAYER.to_owned()]);
+        let effects = particles3d::EFFECTS.iter().map(|effect| format!("Particles: {}", effect.name));
+        let all = shapes.chain(seeds).chain(effects).chain([PLAYER.to_owned()]);
         all.map(|name| (name.clone(), Hit::Create(Some(name)))).collect()
     }
 
@@ -1568,6 +1571,14 @@ impl EngineWorkspaceView {
             match *tilt {
                 0.0 => document.create_3d(None, name, Some((BLOCK, &fields)), at, None),
                 tilt => document.create_turned(name, (BLOCK, &fields), at, Vec3::X * tilt),
+            }
+        } else if what == "Particles" {
+            let Some(effect) = particles3d::EFFECTS.iter().find(|effect| effect.name == name) else { return false };
+            // Rain and snow lie above whoever looks, wherever they stand.
+            let at = if effect.above > 2.0 { Vec3::Y * effect.above } else { place + Vec3::Y * effect.above };
+            match effect.alone() {
+                Some(emitter) => document.create_3d(None, name, Some(emitter), at, None),
+                None => document.create_group(name, at, effect.children()),
             }
         } else {
             let Some(seed) = blockout::SEEDS.iter().find(|seed| seed.name == name) else { return false };
@@ -2650,7 +2661,7 @@ mod tests {
         let mut world = DocumentWorld3D::new(Path::new("."));
         world.read(document);
         assert!(world.problems.is_empty(), "{:?}", world.problems);
-        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 19);
+        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 25);
     }
 
     #[test]

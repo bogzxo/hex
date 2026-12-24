@@ -1,0 +1,141 @@
+//! Fire, smoke, sparks, dust, rain and snow to begin with. Each is some lines of a scene, so that what it makes is edited
+//! like everything else.
+
+use super::document::block_text;
+
+const EMITTER: &str = "ParticleEmitter3D";
+
+/// An emitter: its name, how far above the place it stands, and its fields.
+type Part = (&'static str, f32, &'static str);
+
+pub(super) struct Effect {
+    pub name: &'static str,
+    /// How far above the place it stands, as rain does, or how far a cloud reaches down.
+    pub above: f32,
+    parts: &'static [Part],
+}
+
+pub(super) const EFFECTS: &[Effect] = &[
+    Effect {
+        name: "Fire",
+        above: 0.05,
+        parts: &[
+            (
+                "Flames",
+                0.0,
+                "rate: 60\nlifetime: 0.8\nshape: disc\nsize: (0.5, 0, 0.5)\nspeed: 0.9\nlook: smoke\nstart_size: 0.35\n\
+                 end_size: 0.05\nstart_color: 0xffb060\nend_color: 0xc02808\nstart_emissive_strength: 12\n\
+                 end_emissive_strength: 3\nlit: 0\nblend_mode: additive",
+            ),
+            (
+                "Sparks",
+                0.1,
+                "rate: 6\nlifetime: 1.6\nspread: 60deg\nspeed: 2.5\ngravity: (0, -2, 0)\ndrag: 0.6\nturbulence: 0.8\n\
+                 look: spark\nstart_size: 0.02\nend_size: 0.01\nstretch: 0.04\nstart_color: 0xffc070\nend_color: 0xff5010\n\
+                 start_emissive_strength: 40\nend_emissive_strength: 4\nlit: 0\nblend_mode: additive\nlands: bounces",
+            ),
+            (
+                "Smoke",
+                0.6,
+                "rate: 8\nlifetime: 6\nwarm: true\nspeed: 0.6\ngravity: (0, 0.15, 0)\ndrag: 0.4\nwind: 1\nturbulence: 0.3\n\
+                 look: smoke\nstart_size: 0.3\nend_size: 1.8\nturn: 20deg\nstart_color: 0x40404080\nend_color: 0x70707000",
+            ),
+        ],
+    },
+    Effect {
+        name: "Smoke",
+        above: 0.1,
+        parts: &[(
+            "Smoke",
+            0.0,
+            "rate: 14\nlifetime: 7\nwarm: true\nshape: disc\nsize: (0.4, 0, 0.4)\nspeed: 0.8\ngravity: (0, 0.12, 0)\ndrag: 0.35\n\
+             wind: 1\nturbulence: 0.35\nturbulence_size: 1.5\nlook: smoke\nstart_size: 0.4\nend_size: 2.6\nturn: 25deg\n\
+             start_color: 0x606060a0\nend_color: 0x90909000\nfade_in: 0.1\nsoftness: 0.5",
+        )],
+    },
+    Effect {
+        name: "Sparks",
+        above: 0.5,
+        parts: &[(
+            "Sparks",
+            0.0,
+            "rate: 90\nlifetime: 1.2\nlifetime_spread: 0.5\nspread: 80deg\nspeed: 4\nspeed_spread: 0.6\ngravity: (0, -9.81, 0)\n\
+             drag: 0.3\nlook: spark\nstart_size: 0.02\nend_size: 0.008\nstretch: 0.03\nstart_color: 0xffd090\nend_color: 0xff5010\n\
+             start_emissive_strength: 60\nend_emissive_strength: 4\nlit: 0\nblend_mode: additive\nlands: bounces\nbounce: 0.35",
+        )],
+    },
+    Effect {
+        name: "Dust",
+        above: 1.5,
+        parts: &[(
+            "Dust",
+            0.0,
+            "rate: 40\nlifetime: 10\nwarm: true\nshape: box\nsize: (6, 3, 6)\nspread: 360deg\nspeed: 0.03\ndrag: 0.5\nwind: 0.05\n\
+             turbulence: 0.06\nturbulence_size: 0.8\nstart_size: 0.006\nend_size: 0.006\nsize_spread: 0.6\nstart_color: 0xfff4e0a0\n\
+             end_color: 0xfff4e0a0\nfade_in: 0.2",
+        )],
+    },
+    Effect {
+        name: "Rain",
+        above: 9.0,
+        parts: &[(
+            "Rain",
+            0.0,
+            "rate: 3000\nlifetime: 1.6\nlifetime_spread: 0\nwarm: true\nshape: box\nsize: (30, 2, 30)\ndirection: (0, -1, 0)\n\
+             spread: 2deg\nspeed: 9\nspeed_spread: 0.1\nlook: drop\nstart_size: 0.012\nend_size: 0.012\nstretch: 0.03\n\
+             start_color: 0xc0d0e080\nend_color: 0xc0d0e080\nfade_out: 0.05\nlands: splashes\nfollows_camera: true\nmaximum: 6000",
+        )],
+    },
+    Effect {
+        name: "Snow",
+        above: 5.0,
+        parts: &[(
+            "Snow",
+            0.0,
+            "rate: 500\nlifetime: 9\nlifetime_spread: 0\nwarm: true\nshape: box\nsize: (24, 2, 24)\ndirection: (0, -1, 0)\n\
+             spread: 20deg\nspeed: 1\nspeed_spread: 0.3\ndrag: 0.01\nwind: 0.6\nturbulence: 0.35\nturbulence_size: 2\nstart_size: 0.025\n\
+             end_size: 0.025\nsize_spread: 0.5\nstart_color: 0xf4f8ffe0\nend_color: 0xf4f8ffe0\nlands: stays\nfollows_camera: true\n\
+             maximum: 6000",
+        )],
+    },
+];
+
+impl Effect {
+    /// The fields of its emitter, when it is one alone.
+    pub fn alone(&self) -> Option<(&'static str, &'static str)> {
+        match self.parts {
+            [(_, _, fields)] => Some((EMITTER, fields)),
+            _ => None,
+        }
+    }
+
+    /// The children of the entity it makes, as a scene has them.
+    pub fn children(&self) -> Vec<String> {
+        let child = |(name, up, fields): &Part| {
+            let fields: Vec<_> = fields.lines().map(str::to_owned).collect();
+            let emitter = block_text(&format!("{EMITTER} {}", name.to_lowercase()), &fields);
+            block_text(&format!("entity {name}"), &[format!("at: (0, {up}, 0)"), emitter])
+        };
+        self.parts.iter().map(child).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What an emitter makes in the life of a particle has room in it, or the oldest would vanish in the air.
+    #[test]
+    fn every_effect_has_room_for_its_particles() {
+        for effect in EFFECTS {
+            for (name, _, fields) in effect.parts {
+                let field = |key: &str, default: f32| {
+                    let mut lines = fields.lines().filter_map(|line| line.split_once(": "));
+                    lines.find(|(known, _)| *known == key).map_or(default, |(_, value)| value.parse().unwrap())
+                };
+                let alive = field("rate", 20.0) * field("lifetime", 2.0) * (1.0 + field("lifetime_spread", 0.2));
+                assert!(alive <= field("maximum", 1024.0), "{} {name} has {alive} at once", effect.name);
+            }
+        }
+    }
+}
