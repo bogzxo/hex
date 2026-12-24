@@ -30,6 +30,7 @@ use super::models::{Models, News};
 use super::gizmos3d::{self, Grip, Pull, Stand};
 use super::grass3d::{self, Brush, Paints};
 use super::play::LivePoses;
+use super::publish::dialog::wrap;
 use super::scene_tree::ROW;
 use super::selection::{self, Along};
 use super::snap3d::{self, NEAR_CORNER, NEAR_SIDE, Neighbours, Span};
@@ -172,6 +173,29 @@ fn track(panel: Rect, which: usize) -> Rect {
 /// Where on a track a point of the window is, from 0 to 1.
 fn share_at(track: Rect, x: f32) -> f32 {
     ((x - track.x) / track.width).clamp(0.0, 1.0)
+}
+
+/// Says in the middle of the view why it doesn't show the document at `path`.
+fn paint_unreadable(ctx: &mut Paint<'_>, area: Rect, path: &Path, why: &str, empty: bool) {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    // The name is enough, the folders before it would fill the line.
+    let whole = path.to_string_lossy();
+    let why = if whole.is_empty() { why.to_owned() } else { why.replace(&*whole, &name) };
+    let shown = if empty { "nothing of it is shown here" } else { "what is shown here is from before" };
+    let first = format!("{name} can't be read, so {shown}.");
+    let width = (area.width - 40.0).clamp(80.0, 560.0);
+    let mut lines = wrap(ctx.font, &first, 14.0, width - 32.0);
+    let title = lines.len();
+    lines.extend(wrap(ctx.font, &why, 13.0, width - 32.0));
+    let height = lines.len() as f32 * 21.0 + 24.0;
+    let center = area.center();
+    let rect = Rect::new(center.x - width * 0.5, center.y - height * 0.5, width, height);
+    ctx.canvas.rounded_rect(rect, 6.0, ctx.theme.floating());
+    ctx.canvas.fill_rect(Rect::new(rect.x, rect.y + 6.0, 3.0, height - 12.0), ctx.theme.danger);
+    for (row, line) in lines.iter().enumerate() {
+        let (size, ink) = if row < title { (14.0, ctx.theme.text) } else { (13.0, ctx.theme.text_dim()) };
+        ctx.canvas.text(ctx.font, line, Vec2::new(rect.x + 16.0, rect.y + 12.0 + row as f32 * 21.0), size, ink);
+    }
 }
 
 /// The ground of a panel over the picture, where a click is not meant for the scene.
@@ -849,6 +873,21 @@ impl Viewport3D {
         blocks.chain(models).filter(|id| world.hierarchy_enabled(*id)).collect()
     }
 
+    /// Whether something can stand on it. The colliders of its entity or of the nearest one above say so, and without
+    /// any a block does. What only notices who comes, like a coin, is no ground.
+    fn carries(&self, id: EntityId) -> bool {
+        let world = &self.scene.world;
+        let block = world.get::<PrototypeBlock3D>(id);
+        if block.is_some_and(|block| block.collide) {
+            return true;
+        }
+        let mut above = std::iter::successors(Some(id), |id| world.parent_of(*id).flatten());
+        match above.find_map(|id| world.get::<Collider3D>(id)) {
+            Some(collider) => !collider.sensor,
+            None => block.is_none(),
+        }
+    }
+
     /// Everything that is chosen, with all that is below it.
     fn families(&self, chosen: &[usize]) -> HashSet<EntityId> {
         chosen.iter().flat_map(|index| self.scene.family(*index)).collect()
@@ -873,21 +912,6 @@ impl Viewport3D {
                 return Err(format!("The model of {} isn't ready yet", document.entities[*index].name));
             }
             // A lamp or a mark has no size.
-    /// Whether something can stand on it. The colliders of its entity or of the nearest one above say so, and without
-    /// any a block does. What only notices who comes, like a coin, is no ground.
-    fn carries(&self, id: EntityId) -> bool {
-        let world = &self.scene.world;
-        let block = world.get::<PrototypeBlock3D>(id);
-        if block.is_some_and(|block| block.collide) {
-            return true;
-        }
-        let mut above = std::iter::successors(Some(id), |id| world.parent_of(*id).flatten());
-        match above.find_map(|id| world.get::<Collider3D>(id)) {
-            Some(collider) => !collider.sensor,
-            None => block.is_none(),
-        }
-    }
-
             let at = Vec3::from(document.world3(*index).translation);
             own.push((*index, family, span.unwrap_or((at, at))));
         }
@@ -1124,6 +1148,9 @@ impl EngineWorkspaceView {
             icon_button(ctx, rect, on.then_some(("check", "\u{2713}")), name, look, over);
             hits.push(Region::new(rect, Hit::View3D(chip), hint));
             x += width + 4.0;
+        }
+        if let Some(why) = &view.scene.unreadable {
+            paint_unreadable(ctx, area, &view.path, why, view.scene.is_empty());
         }
         if let Some((at, turn)) = view.carried.as_ref().and_then(|carried| carried.spot) {
             let eye = &view.eye;
@@ -1488,6 +1515,11 @@ impl EngineWorkspaceView {
         views.chain([(freeze.to_owned(), Hit::View3D(Chip::Freeze))]).collect()
     }
 
+    /// Whether a handle is held, or a brush is painting.
+    pub(super) fn drags_3d(&self) -> bool {
+        self.view3d.borrow().as_ref().is_some_and(|view| view.dragged.is_some() || view.brush.is_painting())
+    }
+
     /// What the menu for new entities offers in a 3D document: blocks, and starting points made of them.
     pub(super) fn block_menu(&self) -> Vec<(String, Hit)> {
         if !self.is_3d() {
@@ -1517,11 +1549,6 @@ impl EngineWorkspaceView {
             };
             let [x, y, z] = size;
             let middle = blockout::middle(shape);
-    /// Whether a handle is held, or a brush is painting.
-    pub(super) fn drags_3d(&self) -> bool {
-        self.view3d.borrow().as_ref().is_some_and(|view| view.dragged.is_some() || view.brush.is_painting())
-    }
-
             let stands = if *tilt == 0.0 { [*x, *y, *z] } else { [*x, *z, *y] };
             let half = Vec3::from(stands) * 0.5;
             let on_the_ground = place + Vec3::new(0.0, 1.0 - middle.y, -middle.z) * half;
@@ -1903,8 +1930,12 @@ impl EngineWorkspaceView {
             InputEvent::Pointer(p) if p.phase == Phase::Down => {
                 let (bare, hit) = (bare(self, p.position), self.hit(p.position));
                 let free = self.view3d.get_mut().as_ref().is_some_and(|view| view.hold.is_none());
+                // Alt goes round what is chosen, whatever is under the pointer. After F that is a handle more often
+                // than not.
+                let Modifiers { alt, shift, .. } = event.modifiers;
                 let grabbed = bare
                     && free
+                    && (!alt || shift)
                     && p.button == MouseButton::Left
                     && !self.space
                     && self.grab_3d(p.position, area, alt && shift);
@@ -1930,12 +1961,8 @@ impl EngineWorkspaceView {
                         view.slide_brush(paints, *which, p.position.x, area);
                         Hold::SlideBrush(*which, paints)
                     }
-                // Alt goes round what is chosen, whatever is under the pointer. After F that is a handle more often
-                // than not.
-                let Modifiers { alt, shift, .. } = event.modifiers;
                     _ if !bare => return false,
                     _ if grabbed => Hold::Grip,
-                    && (!alt || shift)
                     _ if painting => Hold::Brush,
                     MouseButton::Right => Hold::Look,
                     MouseButton::Middle => Hold::Pan,
@@ -2226,6 +2253,28 @@ mod tests {
         assert_eq!(view.document.as_ref().unwrap().source, text, "there is nothing below it");
     }
 
+    /// A coin over a floor: a sensor with a disc that nothing bumps into. The shelf has no colliding block either, but a
+    /// collider of its own.
+    #[test]
+    fn end_goes_through_what_nothing_bumps_into() {
+        let mut view = view();
+        let text = "scene 3d\nentity Floor { PrototypeBlock3D block { size: (20, 1, 20) } }\n\
+                    entity Coin {\n    at: (0, 1.5, 0),\n    Collider3D zone { shape: sphere, radius: 0.6, sensor: true },\n    \
+                    entity Disc { PrototypeBlock3D block { size: (0.6, 0.6, 0.1), collide: false } },\n}\n\
+                    entity Shelf {\n    at: (5, 1.5, 0),\n    Collider3D body { size: (1, 1, 1) },\n    \
+                    PrototypeBlock3D block { size: (1, 1, 1), collide: false },\n}\n\
+                    entity Low { at: (0, 4, 0), PrototypeBlock3D block { size: (1, 1, 1) } }\n\
+                    entity High { at: (5, 4, 0), PrototypeBlock3D block { size: (1, 1, 1) } }\n";
+        view.document = Some(Document::parse("Test.scene.hor".into(), text.into()).unwrap());
+        for (name, height) in [("Low", 1.0), ("High", 2.5)] {
+            let index = view.document.as_ref().unwrap().entities.iter().position(|node| node.name == name).unwrap();
+            view.select(Some(index));
+            assert!(view.context_action("set-down"));
+            let at = view.document.as_ref().unwrap().world3(index).translation;
+            assert!((at.y - height).abs() < 2e-3, "{name} is at {at}");
+        }
+    }
+
     #[test]
     fn a_window_is_made_wider_in_the_view() {
         let mut view = view();
@@ -2250,55 +2299,6 @@ mod tests {
     }
 
     #[test]
-    fn a_drag_with_alt_leaves_the_original() {
-        let mut view = view();
-        let area = view.layout(BOUNDS).view;
-    /// A coin over a floor: a sensor with a disc that nothing bumps into. The shelf has no colliding block either, but a
-    /// collider of its own.
-    #[test]
-    fn end_goes_through_what_nothing_bumps_into() {
-        let mut view = view();
-        let text = "scene 3d\nentity Floor { PrototypeBlock3D block { size: (20, 1, 20) } }\n\
-                    entity Coin {\n    at: (0, 1.5, 0),\n    Collider3D zone { shape: sphere, radius: 0.6, sensor: true },\n    \
-                    entity Disc { PrototypeBlock3D block { size: (0.6, 0.6, 0.1), collide: false } },\n}\n\
-                    entity Shelf {\n    at: (5, 1.5, 0),\n    Collider3D body { size: (1, 1, 1) },\n    \
-                    PrototypeBlock3D block { size: (1, 1, 1), collide: false },\n}\n\
-                    entity Low { at: (0, 4, 0), PrototypeBlock3D block { size: (1, 1, 1) } }\n\
-                    entity High { at: (5, 4, 0), PrototypeBlock3D block { size: (1, 1, 1) } }\n";
-        view.document = Some(Document::parse("Test.scene.hor".into(), text.into()).unwrap());
-        for (name, height) in [("Low", 1.0), ("High", 2.5)] {
-            let index = view.document.as_ref().unwrap().entities.iter().position(|node| node.name == name).unwrap();
-            view.select(Some(index));
-            assert!(view.context_action("set-down"));
-            let at = view.document.as_ref().unwrap().world3(index).translation;
-            assert!((at.y - height).abs() < 2e-3, "{name} is at {at}");
-        }
-    }
-
-        view.select(Some(0));
-        view.viewport.tool = Tool::Move;
-        let (before, count) = (view.document.as_ref().unwrap().source.clone(), view.document.as_ref().unwrap().entities.len());
-        let handle = {
-            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
-            area.min() + eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size()).unwrap()
-        };
-        let to = {
-            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
-            area.min() + eye.on_screen(Vec3::new(2.8, 0.0, -5.0), area.size()).unwrap()
-        };
-        assert!(view.grab_3d(handle, area, true));
-        view.pull_3d(to, area, false, false);
-        view.release_3d(true);
-        let copy = view.selected().unwrap();
-        let document = view.document.as_mut().unwrap();
-        assert_eq!(document.entities.len(), count + 1);
-        assert_ne!(copy, 0);
-        let place = |index: usize| document.entities[index].place(&document.source).position;
-        assert!(place(0).distance(Vec3::new(0.0, 0.0, -5.0)) < 1e-3, "{}", place(0));
-        assert!(place(copy).distance(Vec3::new(2.0, 0.0, -5.0)) < 1e-3, "{}", place(copy));
-        document.undo();
-        assert_eq!(document.source, before);
-    #[test]
     fn alt_turns_the_view_also_from_a_handle() {
         let mut view = view();
         let area = view.layout(BOUNDS).view;
@@ -2322,6 +2322,33 @@ mod tests {
         assert_eq!(drag(true), (false, true), "with Shift a copy goes along");
     }
 
+    #[test]
+    fn a_drag_with_alt_leaves_the_original() {
+        let mut view = view();
+        let area = view.layout(BOUNDS).view;
+        view.select(Some(0));
+        view.viewport.tool = Tool::Move;
+        let (before, count) = (view.document.as_ref().unwrap().source.clone(), view.document.as_ref().unwrap().entities.len());
+        let handle = {
+            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
+            area.min() + eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size()).unwrap()
+        };
+        let to = {
+            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
+            area.min() + eye.on_screen(Vec3::new(2.8, 0.0, -5.0), area.size()).unwrap()
+        };
+        assert!(view.grab_3d(handle, area, true));
+        view.pull_3d(to, area, false, false);
+        view.release_3d(true);
+        let copy = view.selected().unwrap();
+        let document = view.document.as_mut().unwrap();
+        assert_eq!(document.entities.len(), count + 1);
+        assert_ne!(copy, 0);
+        let place = |index: usize| document.entities[index].place(&document.source).position;
+        assert!(place(0).distance(Vec3::new(0.0, 0.0, -5.0)) < 1e-3, "{}", place(0));
+        assert!(place(copy).distance(Vec3::new(2.0, 0.0, -5.0)) < 1e-3, "{}", place(copy));
+        document.undo();
+        assert_eq!(document.source, before);
     }
 
     #[test]
@@ -2566,6 +2593,16 @@ mod tests {
     }
 
     #[test]
+    fn a_new_room_stands_on_the_ground_when_the_view_looks_straight_on() {
+        let mut view = view();
+        view.document = Some(Document::parse("Test.scene.hor".into(), "scene 3d\n".into()).unwrap());
+        view.view3d.get_mut().as_mut().unwrap().eye = Eye::towards(Vec3::new(0.0, 1.7, 8.0), Vec3::new(0.0, 1.7, 0.0));
+        assert!(view.create_blocks("Block: Room"));
+        let document = view.document.as_ref().unwrap();
+        assert_eq!(document.world3(view.selected.unwrap()).translation.y, 1.5, "half of its height");
+    }
+
+    #[test]
     fn a_new_block_stands_beside_the_one_before() {
         // The floor is thick enough to reach into them all, and moves none of them.
         let source = "scene 3d\nentity Floor {\n  PrototypeBlock3D block {\n    size: (80, 0.2, 80)\n  }\n}\n";
@@ -2592,16 +2629,6 @@ mod tests {
             .collect();
         assert_eq!(boxes.len(), 4);
         for (index, one) in boxes.iter().enumerate() {
-    #[test]
-    fn a_new_room_stands_on_the_ground_when_the_view_looks_straight_on() {
-        let mut view = view();
-        view.document = Some(Document::parse("Test.scene.hor".into(), "scene 3d\n".into()).unwrap());
-        view.view3d.get_mut().as_mut().unwrap().eye = Eye::towards(Vec3::new(0.0, 1.7, 8.0), Vec3::new(0.0, 1.7, 0.0));
-        assert!(view.create_blocks("Block: Room"));
-        let document = view.document.as_ref().unwrap();
-        assert_eq!(document.world3(view.selected.unwrap()).translation.y, 1.5, "half of its height");
-    }
-
             for other in &boxes[..index] {
                 let meets = (one.0 + 1e-3).cmplt(other.1).all() && (one.1 - 1e-3).cmpgt(other.0).all();
                 assert!(!meets, "{one:?} {other:?}");

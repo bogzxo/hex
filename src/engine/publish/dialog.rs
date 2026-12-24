@@ -67,7 +67,8 @@ pub(crate) struct PublishDialog {
     spin: f32,
 }
 
-fn wrap(font: &Font, text: &str, px: f32, width: f32) -> Vec<String> {
+/// `text` in lines that fit `width`.
+pub(crate) fn wrap(font: &Font, text: &str, px: f32, width: f32) -> Vec<String> {
     let mut lines = Vec::new();
     let mut line = String::new();
     for word in text.split_whitespace() {

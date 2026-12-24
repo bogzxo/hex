@@ -116,6 +116,8 @@ pub(super) struct DocumentWorld3D {
     pub touched: usize,
     /// What could not be read, for the console.
     pub problems: Vec<String>,
+    /// Why the whole document can't be read, as long as that is so. The world is what it was before.
+    pub unreadable: Option<String>,
 }
 
 impl DocumentWorld3D {
@@ -155,6 +157,7 @@ impl DocumentWorld3D {
             #[cfg(test)]
             touched: 0,
             problems: vec![],
+            unreadable: None,
         };
         it.shine();
         it
@@ -208,10 +211,13 @@ impl DocumentWorld3D {
             Ok(entities) => entities,
             // Half of an edit, or a prefab that is missing. What was read last stays on show.
             Err(error) => {
-                self.problems.push(error.to_string());
+                let why = error.to_string();
+                self.unreadable = Some(why.clone());
+                self.problems.push(why);
                 return false;
             }
         };
+        self.unreadable = None;
         let mut edit = Apply {
             world: &mut self.world,
             registry: &self.registry,
@@ -326,6 +332,11 @@ impl DocumentWorld3D {
     /// Whether an entity is one of the scene, and not the editor's own light, and not switched off.
     fn is_there(&self, id: EntityId) -> bool {
         ![self.sun, self.sky].contains(&id) && self.world.hierarchy_enabled(id)
+    }
+
+    /// Whether nothing of the document stands in the world.
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
     }
 
     /// Whether the scene, prefabs included, has any light of its own. Without one a game is black.
@@ -674,5 +685,11 @@ mod tests {
         assert!(!world.read(&broken));
         assert_eq!(world.problems.len(), 1);
         assert_eq!(world.world.query::<PrototypeBlock3D>().count(), 3);
+
+        // The view says so for as long as it is broken, and no longer.
+        assert!(!world.read(&broken));
+        assert_eq!(world.unreadable.as_ref(), world.problems.first());
+        assert!(world.read(&document));
+        assert_eq!(world.unreadable, None);
     }
 }
