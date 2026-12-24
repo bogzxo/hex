@@ -808,6 +808,7 @@ mod tests {
         // It is told once, and stands in the view until the prefab is right again.
         assert_eq!(world.problems, world.without);
         world.problems.clear();
+        world.revision = 0;
         assert!(world.read(&document));
         assert!(world.problems.is_empty() && world.without.len() == 1, "{:?}", world.problems);
         std::fs::write(&file, "prefab 3d\nentity Lamp {\n  OmniLight3D light { range: 4 }\n}\n").unwrap();
