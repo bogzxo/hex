@@ -108,7 +108,9 @@ impl Readiness {
         sites.sort_by_key(|d| (!d.hot, d.severity));
         out.sites = sites.into_iter().take(MOST_SITES).map(describe).collect();
         let counted_fallbacks = out.codes.contains_key("P016");
-        for line in report.lines().map(str::trim) {
+        // What a file does once when it is loaded never has machine code and never needs any.
+        let lines = report.lines().map(str::trim).filter(|line| !line.contains("::<init> "));
+        for line in lines {
             if let Some(note) = line.strip_prefix("info[P016]: ") {
                 out.fallbacks.push(project_line(note, stage).replace("stays on VM interpreter", "has no machine code"));
                 continue;

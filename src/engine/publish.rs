@@ -1488,7 +1488,9 @@ mod tests {
             "  Dash/scripts/go.hor::step [hot] [AOT+SIMD]: 4/4 static ops (100%), 0 dynamic".into(),
             "  scripts/go.hor::draw [cold] [VM-Fallback: closure]: 1/3 static ops (33%), 2 dynamic"
                 .into(),
+            "  scripts/go.hor::<init> [cold] [VM-Fallback: module initialiser]: 2/3 static ops (67%), 1 dynamic".into(),
             "  info[P016]: Dash/scripts/go.hor::draw stays on VM interpreter (closure)".into(),
+            "  info[P016]: Dash/scripts/go.hor::<init> stays on VM interpreter (module initialiser)".into(),
             "Summary: 2 functions (1 hot), 1/2 AOT (1 SIMD)".into(),
         ]
         .join("\n");
