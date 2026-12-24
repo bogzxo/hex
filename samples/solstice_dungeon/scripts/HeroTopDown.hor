@@ -84,7 +84,7 @@ behaviour HeroTopDown(
             me.slash_box.offset = (this.facing_x * 16.0, this.facing_y * 16.0);
             me.slash_box.enabled = true;
             me.sprite.asset = "assets/sprites/sword_slash.png";
-            let _bolt = spawn(prefabs.magic_bolt, at: nodes.AimOrigin.world_position);
+            spawn(prefabs.magic_bolt, at: nodes.AimOrigin.world_position);
             // Hit nearby enemies in the slash arc immediately.
             let enemies = world.query(enemy);
             for enemy in enemies {

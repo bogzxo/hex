@@ -83,7 +83,7 @@ behaviour QuestionBlock(
             if (hero != null) hero.controller.grant_fire_power();
             me.sprite.asset = "assets/sprites/star_flower.png";
         } else {
-            let _coin = spawn(prefabs.coin, at: (me.pose.at.x, this.rest_y + 32.0));
+            spawn(prefabs.coin, at: (me.pose.at.x, this.rest_y + 32.0));
             let hero = scene.Hero;
             if (hero != null) hero.controller.collect_coin();
         }
@@ -150,7 +150,7 @@ behaviour LevelGenerator(seed: int = 1985) {
     on ready {
         let positions = try await build_bonus_sky_coins(this.seed) within 30fr else [];
         for pos in positions {
-            let _coin = spawn(prefabs.coin, at: pos);
+            spawn(prefabs.coin, at: pos);
         }
     }
 }
