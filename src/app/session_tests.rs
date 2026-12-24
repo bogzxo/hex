@@ -842,6 +842,9 @@ fn a_file_with_another_name_is_still_found_by_those_that_name_it() {
                 && has(&moved, "\"pictures/new.png\"")
                 && has(&project.join("project.hor"), "\"scenes/first.scene.hor\"")
         });
+        // Hex would ask about the script before it closes.
+        app(&mut window).dispatch(AppAction::SaveAll);
+        wait(&mut window, "the saved script", |_| fs::read_to_string(&script).is_ok_and(|text| text.starts_with("// mine")));
         end(window);
     });
 }
