@@ -1429,6 +1429,7 @@ dependencies = [
 name = "horizon-graphics"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "bytemuck",
  "futures-channel",
  "glam 0.34.3",

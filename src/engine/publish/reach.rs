@@ -458,6 +458,8 @@ pub(crate) struct Manifest {
     pub prefabs: usize,
     pub scripts: usize,
     pub layouts: usize,
+    /// Scenes and prefabs with light probes, whose light can be finished before anybody plays.
+    pub lit: usize,
     pub assets: usize,
     pub asset_bytes: u64,
     pub stripped: usize,
@@ -559,6 +561,8 @@ pub(crate) fn plan(
     };
     for file in files {
         if kept.contains(&file.path) {
+            let is_document = matches!(file.kind, Kind::Scene | Kind::Prefab);
+            manifest.lit += usize::from(is_document && read(file).is_some_and(|text| text.contains("LightProbeVolume3D")));
             match file.kind {
                 Kind::Scene => manifest.scenes += 1,
                 Kind::Prefab => manifest.prefabs += 1,
