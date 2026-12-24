@@ -154,7 +154,8 @@ fn the_player_of_the_3d_game_walks_with_its_legs() {
         ("input.held(sprint)", "this.ticks > 80"),
         ("    var pitch: f32", "    var ticks: int = 0;\n    var pitch: f32"),
         ("        this.look();\n", "        this.ticks += 1;\n        this.look();\n"),
-        ("            animator.play(clip, 0.15);", "            animator.play(clip, 0.15);\n            print($\"plays {clip}\");"),
+        ("animator.play(clip, 0.15, in_step);", "animator.play(clip, 0.15, in_step); print($\"plays {clip}\");"),
+        ("animator.blend_share = share;", "animator.blend_share = share; if (share > 0.9) print($\"as {blend}\");"),
     ] {
         assert_eq!(script.matches(old).count(), 1, "{old}");
         script = script.replace(old, new);
@@ -164,7 +165,7 @@ fn the_player_of_the_3d_game_walks_with_its_legs() {
     let game = run("horizon-player", &["--project", &folder, "--headless-ticks", "110"]);
     let said = said(&game);
     let mut from = 0;
-    for clip in ["plays walk", "plays run", "plays sprint"] {
+    for clip in ["plays walk", "as run", "plays run", "as sprint"] {
         from += said[from..].find(clip).unwrap_or_else(|| panic!("no {clip}\n{said}"));
     }
     // Standing still at the beginning is what it does anyway, and nothing here is a fall.
