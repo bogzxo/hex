@@ -63,6 +63,10 @@ impl super::super::HexApp {
             self.set_status("The game is already running (Shift+F5 stops it).", false);
             return;
         }
+        // The game before was stopped, and its debugger only hasn't heard of it yet.
+        if self.tools.debug.is_game() {
+            self.tools.debug.stop();
+        }
         if self.tools.debug.is_running() {
             self.set_status(
                 "A debug session is already running (Shift+F5 stops it).",

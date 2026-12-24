@@ -259,7 +259,7 @@ Often many entities have the same script. **Debug** says beside the call stack i
 
 Something moves or loses health and you don't know why? While the game stands still, open the value in **Debug**, for example `at` within `me`, and click **stop at changes** at the end of its row. The game then stops wherever that one entity changes, whichever script does it.
 
-The game also stops where a script fails. **Stop at faults** below the breakpoints turns that off. Ctrl+F5 starts the game without all of this, and its scripts run as fast as in a published one.
+The game also stops where a script fails. Without a breakpoint the scripts run at full speed until then, so Debug shows the line and how the game got there, but no variables. With a breakpoint in the function they're there the next time. **Stop at faults** below the breakpoints turns that off. Ctrl+F5 starts the game without all of this, and its scripts run as fast as in a published one.
 
 ## Give it to somebody
 
