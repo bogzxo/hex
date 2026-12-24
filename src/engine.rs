@@ -145,6 +145,8 @@ enum Hit {
     Timeline,
     /// A button over the 3D view.
     View3D(viewport3d::Chip),
+    /// An entry of the menu "Arrange" of the 3D view.
+    Arrange(viewport3d::Arrange),
 }
 
 /// A line of a menu that only says what the ones below it are.
@@ -459,6 +461,8 @@ enum Popup {
     Prefabs,
     /// What the 3D view can show in place of the finished picture.
     Views,
+    /// What can be done with all that is chosen in the 3D view.
+    Arrange,
 }
 
 enum Drag {
@@ -1779,6 +1783,7 @@ impl EngineWorkspaceView {
                     .collect()
             }
             Popup::Views => self.view_menu(),
+            Popup::Arrange => self.arrange_menu(),
             Popup::Prefabs => self
                 .scenes
                 .iter()
@@ -1875,6 +1880,7 @@ impl EngineWorkspaceView {
             Some(Popup::Samples) => Some(Hit::SamplesMenu),
             Some(Popup::Pipeline) => Some(Hit::PipelineMenu),
             Some(Popup::Views) => Some(Hit::View3D(viewport3d::Chip::Views)),
+            Some(Popup::Arrange) => Some(Hit::Arrange(viewport3d::Arrange::Menu)),
             Some(Popup::Create) => Some(Hit::AddEntity),
             Some(Popup::Components) => Some(Hit::AddComponent),
             Some(Popup::Options(property, _)) => Some(Hit::Property(property.clone())),
@@ -2277,6 +2283,7 @@ impl EngineWorkspaceView {
             },
             Hit::Tool(tool) => self.viewport.tool = tool,
             Hit::View3D(chip) => self.press_3d(chip),
+            Hit::Arrange(entry) => self.arrange(entry),
             Hit::Split(which) => self.drag = Some(Drag::Split(which)),
             Hit::SceneMenu => self.popup = Some(Popup::Scenes),
             Hit::SamplesMenu => {
@@ -2799,6 +2806,10 @@ impl EngineWorkspaceView {
             "rename" => self.rename(),
             "open" | "apply" | "revert" | "unpack" => self.prefab_command(id),
             "set-down" => self.set_down_3d(),
+            "group" => self.arrange(viewport3d::Arrange::Group),
+            "ungroup" => self.arrange(viewport3d::Arrange::Ungroup),
+            "to-view" => self.arrange(viewport3d::Arrange::ToView),
+            "from-view" => self.arrange(viewport3d::Arrange::FromView),
             "duplicate" if self.is_3d() => self.duplicate_chosen(),
             "delete" if self.is_3d() => self.delete_chosen(),
             "duplicate" | "delete" => {
@@ -3500,7 +3511,15 @@ impl Widget for EngineWorkspaceView {
         ]);
         if self.is_3d() {
             let set_down = ContextMenuEntry::new("set-down", "Set Down").with_shortcut("End").with_enabled(id.is_some());
-            entries.insert(entries.len() - 2, set_down);
+            let is_group = id.is_some_and(|id| self.document.as_ref().is_some_and(|document| document.is_group(id)));
+            let at = entries.len() - 2;
+            entries.splice(at..at, [
+                set_down,
+                ContextMenuEntry::new("group", "Put into a Group").with_enabled(id.is_some()),
+                ContextMenuEntry::new("ungroup", "Take Out of the Group").with_enabled(is_group),
+                ContextMenuEntry::new("to-view", "Place Where the View Is").with_enabled(id.is_some()),
+                ContextMenuEntry::new("from-view", "Look From There").with_enabled(id.is_some()),
+            ]);
         }
         entries
     }

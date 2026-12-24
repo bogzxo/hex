@@ -54,6 +54,12 @@ Drag the coloured handles. Red is x, green is y, which is up, and blue is z.
 - Hold **Ctrl** while you drag to move freely.
 - Hold **Alt** and **Shift** while you drag a handle of **W** and a copy goes along, the original stays.
 - **X** changes whose axes the handles follow, the world's or the thing's own.
+- Type a number while you drag, and it goes exactly that far, turns by so many degrees, or gets so wide. **Enter** or letting go of the button ends it.
+- Hold **Alt** while you drag to take a copy along. **Ctrl+Shift+D** makes one more, as far away again, which is quick for a row of pillars.
+
+**Arrange** over the picture has what is done to several things at once. They can be lined up with the one you chose last, spread out with the same gap between them, or put into a group that moves as one.
+
+To give something a surface, drag a picture from the assets onto it. The pictures that belong to it come along if they lie beside it and are named alike, such as `brick_basecolor.png`, `brick_normal.png` and `brick_orm.png`.
 
 Every number can also be typed into the Inspector on the right. Ctrl+Z takes back whatever you did.
 
