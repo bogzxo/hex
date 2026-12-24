@@ -284,7 +284,9 @@ pub fn load_with_legacy(
     settings.user_values = editor_map.clone();
     settings.apply_map(&editor_map);
     settings.migrate_local_ai();
-    if let Some(file) = all.as_ref().filter(|_| !used_legacy) {
+    // From an old place there may be a file here now that was only just written.
+    let here = if used_legacy { SettingsSections::try_read(storage, path).ok().flatten() } else { all };
+    if let Some(file) = &here {
         let sections = sections_of(&settings, &UnavailableCredentialStore).0;
         let taken = sections.into_iter().map(|(name, entries)| {
             let in_file = SettingsSections::section(file, name);
@@ -476,9 +478,10 @@ pub fn save_to_with_store(
 ) -> Result<SaveReport, SettingsError> {
     let (mut sections, credential_warning) = sections_of(settings, store);
     let ours: Vec<_> = sections.iter().map(|(name, entries)| (*name, plain(entries))).collect();
-    // What somebody else has written since, in another Hex or by hand, stays.
-    let file = SettingsSections::try_read(storage, path).ok().flatten();
-    if let (Some(then), Some(file)) = (settings.synced.of(path), file) {
+    // What somebody else has written since, in another Hex or by hand, stays. Nothing is known of a file that wasn't there when
+    // this Hex started, or had a mistake in it then, so only what differs from the usual values goes in.
+    if let Some(file) = SettingsSections::try_read(storage, path).ok().flatten() {
+        let then = settings.synced.of(path).unwrap_or_default();
         let mut same = true;
         for (name, entries) in &mut sections {
             let then = then.iter().find(|(of, _)| of == name).map_or(&[][..], |(_, then)| then);
@@ -660,6 +663,51 @@ mod tests {
         keyed.clear_edit_predictions_api_key();
         save_to(&DiskStorage, &file, &keyed).expect("saved");
         assert!(!std::fs::read_to_string(&file).expect("the file").contains("secret"));
+        std::fs::remove_dir_all(folder).expect("removed");
+    }
+
+    #[test]
+    fn a_file_that_was_mended_or_made_while_hex_runs_keeps_its_settings() {
+        let folder = std::env::temp_dir().join(format!("hex-mended-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("settings.hor");
+        for at_first in [Some("let editor = { tab_size: 7"), None] {
+            let _ = std::fs::remove_file(&file);
+            if let Some(text) = at_first {
+                std::fs::write(&file, text).expect("written");
+            }
+            let mut hex = load_from(&DiskStorage, &file).settings;
+            assert_eq!(hex.load_error.is_some(), at_first.is_some());
+            if let Some(text) = at_first {
+                hex.theme = "Too early".to_owned();
+                assert!(save_to(&DiskStorage, &file, &hex).is_err());
+                assert_eq!(std::fs::read_to_string(&file).expect("the file"), text);
+            }
+            let mended = "// Mine.\nlet editor = { tab_size: 7 };\n";
+            std::fs::write(&file, mended).expect("written");
+            hex.theme = HexSettings::default().theme;
+            save_to(&DiskStorage, &file, &hex).expect("saved");
+            assert_eq!(std::fs::read_to_string(&file).expect("the file"), mended);
+            hex.theme = "Of mine".to_owned();
+            save_to(&DiskStorage, &file, &hex).expect("saved");
+            let now = load_from(&DiskStorage, &file).settings;
+            assert_eq!((now.tab_size, now.theme.as_str()), (7, "Of mine"));
+
+            // The settings of a folder in the same way.
+            let _ = std::fs::remove_dir_all(folder.join(".hex"));
+            let own = folder.join(".hex").join("settings.hor");
+            std::fs::create_dir_all(folder.join(".hex")).expect("a folder");
+            if let Some(text) = at_first {
+                std::fs::write(&own, text).expect("written");
+            }
+            let mut hex = HexSettings::default();
+            assert_eq!(hex.load_workspace(Some(&folder), &DiskStorage).is_some(), at_first.is_some());
+            std::fs::write(&own, mended).expect("written");
+            assert_eq!(hex.set_workspace("insert_spaces", Value::Bool(!hex.insert_spaces), &DiskStorage), None);
+            let text = std::fs::read_to_string(&own).expect("the file");
+            assert!(text.contains("tab_size: 7") && text.contains("insert_spaces"), "{text}");
+        }
         std::fs::remove_dir_all(folder).expect("removed");
     }
 }

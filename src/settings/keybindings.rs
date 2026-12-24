@@ -976,6 +976,9 @@ impl Keybindings {
         let keys = match (self.synced.of(path), &file) {
             (Some(then), _) if then == hand => return Ok(false),
             (Some(then), Some(file)) => merged(&hand, &then, &trimmed(file.clone())),
+            // It wasn't there when this Hex started, or had a mistake in it then.
+            (None, Some(_)) if hand.is_empty() => return Ok(false),
+            (None, Some(file)) => merged(&hand, &[], &trimmed(file.clone())),
             // Without any keys the file is still written if there is one, or the old keys would be back at the next start.
             _ if hand.is_empty() && file.is_none() && self.synced.last().is_none_or(|then| then.is_empty()) => return Ok(false),
             _ => hand.clone(),
@@ -1088,6 +1091,17 @@ mod tests {
         std::fs::write(&file, "let keys = {").expect("written");
         assert!(first.save_to(&DiskStorage, &file).is_err());
         assert_eq!(std::fs::read_to_string(&file).expect("the file"), "let keys = {");
+
+        // One that began with this file, or with none, leaves what was mended or written since.
+        let mut late = Keybindings::default();
+        assert!(late.load_from(&DiskStorage, &file, None).is_err());
+        let mended = write_keys_hor(&[(usual.entries()[1].label.clone(), "Ctrl+Shift+Alt+F12".to_owned())]).expect("text");
+        std::fs::write(&file, &mended).expect("written");
+        assert!(!late.save_to(&DiskStorage, &file).expect("saved"));
+        assert_eq!(std::fs::read_to_string(&file).expect("the file"), mended);
+        assert!(late.rebind(&usual.entries()[0].label, "Ctrl+Shift+Alt+F11", true));
+        late.save_to(&DiskStorage, &file).expect("saved");
+        assert_eq!(started(&file).hand_keys().len(), 2);
         std::fs::remove_dir_all(folder).expect("removed");
     }
 

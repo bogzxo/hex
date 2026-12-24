@@ -445,9 +445,9 @@ impl HexSettings {
         let file = SettingsSections::try_read(storage, &target).ok().flatten();
         let mut same = false;
         let entries = match (self.workspace_synced.of(&target), file) {
-            (Some(then), Some(file)) => {
+            (then, Some(file)) => {
                 let now = SettingsSections::section(&file, SettingsSections::EDITOR);
-                let entries = merged(&entries, &then, &now);
+                let entries = merged(&entries, &then.unwrap_or_default(), &now);
                 same = entries.len() == now.len() && entries.iter().all(|entry| now.contains(entry));
                 entries
             }
