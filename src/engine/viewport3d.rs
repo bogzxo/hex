@@ -182,14 +182,17 @@ fn paint_unreadable(ctx: &mut Paint<'_>, area: Rect, path: &Path, why: &str, emp
     let whole = path.to_string_lossy();
     let why = if whole.is_empty() { why.to_owned() } else { why.replace(&*whole, &name) };
     let shown = if empty { "nothing of it is shown here" } else { "what is shown here is from before" };
-    let first = format!("{name} can't be read, so {shown}.");
+    paint_trouble(ctx, area, &format!("{name} can't be read, so {shown}."), &why, area.center().y);
+}
+
+/// A box over the view around the height `middle`, with what is wrong and why.
+fn paint_trouble(ctx: &mut Paint<'_>, area: Rect, first: &str, why: &str, middle: f32) {
     let width = (area.width - 40.0).clamp(80.0, 560.0);
-    let mut lines = wrap(ctx.font, &first, 14.0, width - 32.0);
+    let mut lines = wrap(ctx.font, first, 14.0, width - 32.0);
     let title = lines.len();
-    lines.extend(wrap(ctx.font, &why, 13.0, width - 32.0));
+    lines.extend(wrap(ctx.font, why, 13.0, width - 32.0));
     let height = lines.len() as f32 * 21.0 + 24.0;
-    let center = area.center();
-    let rect = Rect::new(center.x - width * 0.5, center.y - height * 0.5, width, height);
+    let rect = Rect::new(area.center().x - width * 0.5, middle - height * 0.5, width, height);
     ctx.canvas.rounded_rect(rect, 6.0, ctx.theme.floating());
     ctx.canvas.fill_rect(Rect::new(rect.x, rect.y + 6.0, 3.0, height - 12.0), ctx.theme.danger);
     for (row, line) in lines.iter().enumerate() {
@@ -1151,6 +1154,11 @@ impl EngineWorkspaceView {
         }
         if let Some(why) = &view.scene.unreadable {
             paint_unreadable(ctx, area, &view.path, why, view.scene.is_empty());
+        } else if let [why, others @ ..] = &*view.scene.without {
+            let more = if others.is_empty() { String::new() } else { format!(" {} more can't be read either.", others.len()) };
+            // Low, so that the rest of the scene can be seen and worked in.
+            let first = "A prefab can't be read, so what uses it is missing here.";
+            paint_trouble(ctx, area, first, &format!("{why}.{more}"), area.bottom() - 90.0);
         }
         if let Some((at, turn)) = view.carried.as_ref().and_then(|carried| carried.spot) {
             let eye = &view.eye;
@@ -1453,7 +1461,9 @@ impl EngineWorkspaceView {
         if !active && !document.entities.iter().any(|node| node.base.is_some()) {
             self.push_console("The scene has no Camera3D, so the game shows nothing".into(), true);
         }
-        if self.view3d.get_mut().as_ref().is_some_and(|view| !view.scene.has_light()) {
+        // Of a scene that can't be read, or not all of it, nobody knows.
+        let knows = |scene: &DocumentWorld3D| scene.unreadable.is_none() && scene.without.is_empty();
+        if self.view3d.get_mut().as_ref().is_some_and(|view| knows(&view.scene) && !view.scene.has_light()) {
             let why = "The scene has no light, so the game is black. This view only lights it to work in. Add a sun or a lamp";
             self.push_console(why.into(), true);
         }
