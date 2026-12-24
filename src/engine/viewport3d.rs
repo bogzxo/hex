@@ -28,7 +28,7 @@ use super::document::{self, Document, Place3};
 use super::gizmos::Tool;
 use super::models::{Models, News};
 use super::gizmos3d::{self, Grip, Pull, Stand};
-use super::grass3d::{self, Brush};
+use super::grass3d::{self, Brush, Paints};
 use super::play::LivePoses;
 use super::scene_tree::ROW;
 use super::selection::{self, Along};
@@ -51,6 +51,8 @@ const OUTLINE: [f32; 3] = [1.0, 0.6, 0.12];
 /// The panel with the sliders, and each of its rows.
 const PANEL: Vec2 = Vec2::new(236.0, 126.0);
 const SLIDE: f32 = 38.0;
+/// The row of the brush's panel where one chooses what it paints.
+const TABS: f32 = 32.0;
 
 /// What the view can show, as its menu has it.
 const VIEWS: &[(DebugView, &str)] = &[
@@ -83,6 +85,9 @@ pub(super) enum Chip {
     Slide(usize),
     /// Gives the detail back to the scene.
     AsTheScene,
+    /// One of the three sliders of the brush, and what it paints.
+    Brush(usize),
+    Paints(Paints),
     /// Between the sliders, where a click is not meant for the scene.
     Panel,
 }
@@ -153,10 +158,46 @@ fn panel(area: Rect) -> Rect {
     Rect::new(area.right() - PANEL.x - 8.0, area.y + 68.0, PANEL.x, PANEL.y)
 }
 
-/// The track of a slider.
-fn track(area: Rect, which: usize) -> Rect {
-    let panel = panel(area);
+/// The panel of the brush, under the buttons.
+fn brush_panel(area: Rect) -> Rect {
+    Rect::new(area.x + 8.0, area.y + 68.0, PANEL.x, TABS + PANEL.y)
+}
+
+/// The part of it that has the sliders, below the choice of what it paints.
+fn brush_sliders(area: Rect) -> Rect {
+    let panel = brush_panel(area);
+    Rect::new(panel.x, panel.y + TABS, panel.width, panel.height - TABS)
+}
+
+/// The track of a slider in a panel.
+fn track(panel: Rect, which: usize) -> Rect {
     Rect::new(panel.x + 12.0, panel.y + 28.0 + which as f32 * SLIDE, panel.width - 24.0, 4.0)
+}
+
+/// Where on a track a point of the window is, from 0 to 1.
+fn share_at(track: Rect, x: f32) -> f32 {
+    ((x - track.x) / track.width).clamp(0.0, 1.0)
+}
+
+/// The ground of a panel over the picture, where a click is not meant for the scene.
+fn paint_panel(ctx: &mut Paint<'_>, panel: Rect, hits: &mut Vec<Region>) {
+    ctx.canvas.rounded_rect(panel, 6.0, ctx.theme.floating());
+    ctx.canvas.stroke_rect(panel, 6.0, 1.0, ctx.theme.hairline());
+    hits.push(Region::new(panel, Hit::View3D(Chip::Panel), ""));
+}
+
+/// Three sliders in a panel, which stand at these places from 0 to 1.
+fn paint_sliders(ctx: &mut Paint<'_>, panel: Rect, sliders: &[(f32, String); 3], hits: &mut Vec<Region>, chip: fn(usize) -> Chip) {
+    for (which, (share, says)) in sliders.iter().enumerate() {
+        let track = track(panel, which);
+        label(ctx.canvas, ctx.font, says, track.x, track.y - 20.0, ctx.theme.text);
+        ctx.canvas.rounded_rect(track, 2.0, ctx.theme.raised());
+        let filled = Rect::new(track.x, track.y, track.width * share, track.height);
+        ctx.canvas.rounded_rect(filled, 2.0, ctx.theme.accent);
+        ctx.canvas.circle(Vec2::new(filled.right(), track.center().y), 6.0, ctx.theme.accent);
+        let grip = Rect::new(track.x - 8.0, track.y - 9.0, track.width + 16.0, 22.0);
+        hits.push(Region::new(grip, Hit::View3D(chip(which)), "Drag to adjust"));
+    }
 }
 
 /// What the pointer does while a button is held in the view.
@@ -171,8 +212,10 @@ enum Hold {
     Grip,
     /// Draws a frame round what is to be chosen, from this point of the window.
     Frame(Vec2),
-    /// Moves a slider.
+    /// Moves a slider of the detail.
     Slide(usize),
+    /// Moves a slider of the brush.
+    SlideBrush(usize),
     /// Paints grass.
     Brush,
 }
@@ -941,9 +984,12 @@ impl Viewport3D {
     }
 
     fn slide(&mut self, which: usize, x: f32, area: Rect) {
-        let track = track(area, which);
-        self.detail.0[which] = ((x - track.x) / track.width).clamp(0.0, 1.0);
+        self.detail.0[which] = share_at(track(panel(area), which), x);
         self.own_detail = true;
+    }
+
+    fn slide_brush(&mut self, which: usize, x: f32, area: Rect) {
+        self.brush.slide(which, share_at(track(brush_sliders(area), which), x));
     }
 
     fn let_go(&mut self) {
@@ -1087,8 +1133,20 @@ impl EngineWorkspaceView {
                 label(ctx.canvas, ctx.font, &dragged.says, rect.x + 8.0, rect.y + 4.0, ctx.theme.text);
             }
         }
+        let paints = self.chosen_grass().is_some();
+        if paints && brush_panel(area).right() < area.right() {
+            let panel = brush_panel(area);
+            paint_panel(ctx, panel, hits);
+            for (number, (paints, name)) in [(Paints::Density, "Density"), (Paints::Height, "Height")].into_iter().enumerate() {
+                let width = (panel.width - 20.0) * 0.5;
+                let rect = Rect::new(panel.x + 8.0 + number as f32 * (width + 4.0), panel.y + 8.0, width, 24.0);
+                pill(ctx, rect, name, view.brush.paints == paints);
+                hits.push(Region::new(rect, Hit::View3D(Chip::Paints(paints)), "What the brush paints"));
+            }
+            paint_sliders(ctx, brush_sliders(area), &view.brush.sliders(), hits, Chip::Brush);
+        }
         if let Some(point) = self.hover
-            && self.chosen_grass().is_some()
+            && paints
             && area.contains(point)
             && !hits.iter().any(|region| region.area.contains(point))
         {
@@ -1097,7 +1155,7 @@ impl EngineWorkspaceView {
                 grass3d::paint_ring(canvas, ctx.theme, eye, area, &view.scene, &view.brush, point);
             });
             if !view.brush.is_painting() {
-                let says = format!("{:.1} m, larger with ] and smaller with [. Ctrl takes grass away.", view.brush.radius);
+                let says = format!("Larger with ] and smaller with [. Ctrl {}.", view.brush.undoes());
                 let rect = Rect::new(area.x + 8.0, area.bottom() - 66.0, ctx.font.measure(&says, 13.0).x + 20.0, 26.0);
                 ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.floating());
                 label(ctx.canvas, ctx.font, &says, rect.x + 10.0, rect.y + 5.0, ctx.theme.text);
@@ -1112,20 +1170,9 @@ impl EngineWorkspaceView {
         }
         if view.sliders && panel(area).x > area.x {
             let panel = panel(area);
-            ctx.canvas.rounded_rect(panel, 6.0, ctx.theme.floating());
-            ctx.canvas.stroke_rect(panel, 6.0, 1.0, ctx.theme.hairline());
-            hits.push(Region::new(panel, Hit::View3D(Chip::Panel), ""));
-            for which in 0..3 {
-                let track = track(area, which);
-                let share = view.detail.0[which];
-                label(ctx.canvas, ctx.font, &view.detail.says(which), track.x, track.y - 20.0, ctx.theme.text);
-                ctx.canvas.rounded_rect(track, 2.0, ctx.theme.raised());
-                let filled = Rect::new(track.x, track.y, track.width * share, track.height);
-                ctx.canvas.rounded_rect(filled, 2.0, ctx.theme.accent);
-                ctx.canvas.circle(Vec2::new(filled.right(), track.center().y), 6.0, ctx.theme.accent);
-                let grip = Rect::new(track.x - 8.0, track.y - 9.0, track.width + 16.0, 22.0);
-                hits.push(Region::new(grip, Hit::View3D(Chip::Slide(which)), "Drag to adjust"));
-            }
+            let sliders = std::array::from_fn(|which| (view.detail.0[which], view.detail.says(which)));
+            paint_panel(ctx, panel, hits);
+            paint_sliders(ctx, panel, &sliders, hits, Chip::Slide);
             if view.own_detail {
                 let back = Rect::new(panel.x, panel.bottom() + 6.0, panel.width, 26.0);
                 pill(ctx, back, "Only in this view  ·  as the scene has it", false);
@@ -1187,7 +1234,8 @@ impl EngineWorkspaceView {
                 }
             }
             Chip::Axes => view.own_axes = !view.own_axes,
-            Chip::Slide(_) | Chip::Panel => {}
+            Chip::Paints(paints) => view.brush.paints = paints,
+            Chip::Slide(_) | Chip::Brush(_) | Chip::Panel => {}
         }
     }
 
@@ -1808,6 +1856,10 @@ impl EngineWorkspaceView {
                         view.slide(*which, p.position.x, area);
                         Hold::Slide(*which)
                     }
+                    MouseButton::Left if let (false, Some(Hit::View3D(Chip::Brush(which)))) = (open, &hit) => {
+                        view.slide_brush(*which, p.position.x, area);
+                        Hold::SlideBrush(*which)
+                    }
                     _ if !bare => return false,
                     _ if grabbed => Hold::Grip,
                     _ if painting => Hold::Brush,
@@ -1844,6 +1896,7 @@ impl EngineWorkspaceView {
                     Hold::Orbit(about) => view.eye.orbit(by, about),
                     Hold::Pan => view.eye.pan(by, area.height),
                     Hold::Slide(which) => view.slide(which, p.position.x, area),
+                    Hold::SlideBrush(which) => view.slide_brush(which, p.position.x, area),
                     Hold::Frame(_) => {}
                     Hold::Brush => self.stroke(p.position, area),
                     Hold::Grip => self.pull_3d(p.position, area, event.modifiers.primary(), event.modifiers.shift),
@@ -2658,6 +2711,54 @@ mod tests {
         view.document.as_mut().unwrap().undo();
         assert_eq!(view.document.as_ref().unwrap().source, source);
         assert_eq!(full(&show(&mut view)), before);
+    }
+
+    /// The sliders over the view change what the next stroke paints, and a click on them paints nothing.
+    #[test]
+    fn the_brush_has_sliders() {
+        let source = "scene 3d\nentity Ground {\n  at: (0, -0.5, 0),\n  PrototypeBlock3D block { size: (20, 1, 20) },\n}\nentity Meadow {\n  GrassField3D grass { size: (16, 4, 16) },\n}\n";
+        let mut view = view();
+        view.document = Some(Document::parse("Test.scene.hor".into(), source.into()).unwrap());
+        view.viewport.tool = Tool::Rect;
+        view.select(Some(1));
+        let area = view.layout(BOUNDS).view;
+        {
+            let document = view.document.as_ref().unwrap();
+            let held = view.view3d.get_mut().as_mut().unwrap();
+            held.scene.read(document);
+            let look = ViewRequest3D { camera: Some(held.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            held.extractor.extract(&held.scene.world, 1.0, std::slice::from_ref(&look));
+            grass3d::grow(&mut held.scene, held.extractor.grass(), true, |_| {});
+            held.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
+        }
+        let dab = |view: &mut EngineWorkspaceView, at: Vec2| {
+            send(view, InputEvent::mouse(MouseButton::Left, true, at), at);
+            send(view, InputEvent::mouse(MouseButton::Left, false, at), at);
+        };
+        // Full strength, and half as dense.
+        for (which, share) in [(1, 1.0), (2, 0.5)] {
+            let track = track(brush_sliders(area), which);
+            let hit = Region::new(track.expand(4.0), Hit::View3D(Chip::Brush(which)), "");
+            view.hits.borrow_mut().push(hit);
+            dab(&mut view, Vec2::new(track.x + track.width * share, track.center().y));
+        }
+        assert_eq!(view.document.as_ref().unwrap().source, source, "nothing is painted yet");
+        dab(&mut view, area.center());
+        let paint = |view: &EngineWorkspaceView| {
+            let document = view.document.as_ref().unwrap();
+            let fields = &document.entities[1].component("GrassField3D").unwrap().fields;
+            let text = document::unquote(document::field_value(fields, &document.source, &["painted"]).unwrap());
+            horizon::components3d::GrassPaint::read(&text).unwrap()
+        };
+        let middle = paint(&view).at(Vec2::ZERO).unwrap();
+        assert!((0.45..0.56).contains(&middle), "{middle}");
+        assert_eq!(paint(&view).height(Vec2::ZERO), 1.0);
+
+        // Mowed to a third of its height, and as dense as before.
+        view.press_3d(Chip::Paints(Paints::Height));
+        dab(&mut view, area.center());
+        assert!((0.2..0.45).contains(&paint(&view).height(Vec2::ZERO)), "{}", paint(&view).height(Vec2::ZERO));
+        assert_eq!(paint(&view).at(Vec2::ZERO), Some(middle));
     }
 
     #[test]

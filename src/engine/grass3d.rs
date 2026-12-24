@@ -10,7 +10,7 @@ use horizon_input::{InputEvent, Key};
 use horizon_ui::Theme;
 
 use super::camera3d::Eye;
-use super::document::Document;
+use super::document::{self, Document};
 use super::gizmos::Tool;
 use super::world3d::DocumentWorld3D;
 use super::EngineWorkspaceView;
@@ -19,18 +19,34 @@ pub(super) const GRASS: &str = "GrassField3D";
 
 /// How far away the ground may be that is painted on, in metres.
 const FAR: f32 = 1_000.0;
-/// How much of the way to its density a soft brush goes at each place of the pointer.
-const FLOW: f32 = 0.35;
+/// The smallest and the largest brush, in metres.
+const RADIUS: (f32, f32) = (0.5, 50.0);
+
+/// What the brush changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Paints {
+    /// How much grass there is.
+    Density,
+    /// How tall it is.
+    Height,
+}
 
 pub(super) struct Brush {
+    pub paints: Paints,
     /// Metres.
     pub radius: f32,
+    /// How much of the way to its density it goes at each place of the pointer.
+    strength: f32,
+    /// How dense the grass gets that it paints, from 0 to 1.
+    density: f32,
+    /// How tall it gets, from 0 to 1, where 1 is as tall as the field lets it grow.
+    height: f32,
     stroke: Option<Stroke>,
 }
 
 impl Default for Brush {
     fn default() -> Self {
-        Self { radius: 2.0, stroke: None }
+        Self { paints: Paints::Density, radius: 2.0, strength: 0.35, density: 1.0, height: 0.3, stroke: None }
     }
 }
 
@@ -41,7 +57,11 @@ struct Stroke {
     field: GrassField3D,
     paint: GrassPaint,
     middle: Vec3,
+    paints: Paints,
     erase: bool,
+    strength: f32,
+    /// The density or the height it goes to.
+    wanted: f32,
     last: Option<Vec3>,
     before: String,
 }
@@ -53,7 +73,40 @@ impl Brush {
 
     fn resize(&mut self, larger: bool) {
         let radius = self.radius * if larger { 1.25 } else { 0.8 };
-        self.radius = radius.clamp(0.5, 50.0);
+        self.radius = radius.clamp(RADIUS.0, RADIUS.1);
+    }
+
+    /// Where its three sliders stand, from 0 to 1, and what they say.
+    pub fn sliders(&self) -> [(f32, String); 3] {
+        let size = (self.radius / RADIUS.0).ln() / (RADIUS.1 / RADIUS.0).ln();
+        [
+            (size, format!("Size  {:.1} m", self.radius)),
+            (self.strength, format!("Strength  {:.0} %", self.strength * 100.0)),
+            match self.paints {
+                Paints::Density => (self.density, format!("Density  {:.0} %", self.density * 100.0)),
+                Paints::Height => (self.height, format!("Height  {:.0} %", self.height * 100.0)),
+            },
+        ]
+    }
+
+    /// Moves one of the sliders.
+    pub fn slide(&mut self, which: usize, share: f32) {
+        let share = share.clamp(0.0, 1.0);
+        match which {
+            0 => self.radius = RADIUS.0 * (RADIUS.1 / RADIUS.0).powf(share),
+            // One without any strength would seem broken.
+            1 => self.strength = share.max(0.05),
+            _ if self.paints == Paints::Height => self.height = share,
+            _ => self.density = share,
+        }
+    }
+
+    /// What Ctrl does with it.
+    pub fn undoes(&self) -> &'static str {
+        match self.paints {
+            Paints::Density => "takes grass away",
+            Paints::Height => "lets it grow again",
+        }
     }
 }
 
@@ -113,7 +166,7 @@ impl EngineWorkspaceView {
         (!node.locked(&document.source)).then_some((index, component))
     }
 
-    /// Begins a stroke at a point of the window. With `erase` it takes grass away.
+    /// Begins a stroke at a point of the window. With `erase` it takes grass away, or lets it grow again.
     pub(super) fn begin_stroke(&mut self, point: Vec2, area: Rect, erase: bool) -> bool {
         let Some((index, component)) = self.chosen_grass() else { return false };
         let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return false };
@@ -121,9 +174,19 @@ impl EngineWorkspaceView {
         let world = &view.scene.world;
         let (Some(field), Some(place)) = (world.get::<GrassField3D>(id), world.world_matrix(id)) else { return false };
         let field = field.clone();
-        let Some(paint) = GrassPaint::read(&field.painted) else {
+        // The view's own copy of the scene can be a picture behind, and what was just painted would be lost.
+        let fields = &document.entities[index].components[component].fields;
+        let painted = document::field_value(fields, &document.source, &["painted"]).map(document::unquote);
+        let Some(paint) = GrassPaint::read(&painted.unwrap_or_default()) else {
             self.push_console("What was painted in this field can't be read, so it isn't painted over".into(), true);
             return true;
+        };
+        let Brush { paints, strength, density, height, .. } = view.brush;
+        let wanted = match paints {
+            Paints::Density if erase => 0.0,
+            Paints::Density => density,
+            Paints::Height if erase => 1.0,
+            Paints::Height => height,
         };
         view.brush.stroke = Some(Stroke {
             index,
@@ -131,7 +194,10 @@ impl EngineWorkspaceView {
             field,
             paint,
             middle: place.translation.into(),
+            paints,
             erase,
+            strength,
+            wanted,
             last: None,
             before: document.source.clone(),
         });
@@ -191,7 +257,6 @@ impl Stroke {
             return false;
         }
         self.last = Some(at);
-        let wanted = if self.erase { 0.0 } else { 1.0 };
         // A pointer that jumps over a hill doesn't paint for seconds.
         let count = count.clamp(1, 200);
         let mut changed = false;
@@ -199,7 +264,11 @@ impl Stroke {
             let part = number as f32 / count as f32;
             let place = from.lerp(at, part) - self.middle;
             let place = Vec2::new(place.x, place.z);
-            changed |= self.paint.dab(self.field.size, self.field.density, place, radius, wanted, FLOW);
+            let (field, wanted, strength) = (self.field.size, self.wanted, self.strength);
+            changed |= match self.paints {
+                Paints::Density => self.paint.dab(field, self.field.density, place, radius, wanted, strength),
+                Paints::Height => self.paint.trim(field, place, radius, wanted, strength),
+            };
         }
         changed
     }

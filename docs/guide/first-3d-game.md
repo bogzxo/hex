@@ -94,6 +94,14 @@ The model brings its own materials. Add a `Material3D` to change them: it begins
 
 Plants sway in the wind, in the game and in the view while the button **Motion** above it is on. How strong the wind blows is the **Wind** of the `WorldEnvironment3D`.
 
+## Let grass grow
+
+1. Create a `GrassField3D` in the menu for new entities and put it on the ground. Grass grows inside its box, whose size is the **size** in the Inspector, on everything that stands still and has a collider. Where it is too steep nothing grows.
+2. Press **T**. While the field is chosen this tool is a brush, and its panel is at the top left of the view.
+3. Paint with the left button. **Density** is how much grass there is, **Height** how tall it is. **Ctrl** takes grass away or lets it grow again. **[** and **]** make the brush smaller and larger.
+
+A stroke is one step of undo. **painted** in the Inspector says how much is painted, and a click on it can clear it all.
+
 ## A figure that moves
 
 The player is `models/figure.glb`, a plain figure with bones and eight clips: `idle`, `walk`, `run`, `sprint`, `jump`, `fall`, `crouch` and `crouch_walk`. Every model with bones works the same way:

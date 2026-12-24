@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::Vec2;
-use horizon::components3d::field_help;
+use horizon::components3d::{GrassPaint, field_help};
 use horizon::ui::EmptyState;
 use horizon_core::Rect;
 use horizon_graphics::Canvas;
@@ -28,6 +28,9 @@ static NOTHING_SELECTED: LazyLock<EmptyState> = LazyLock::new(|| {
         "Select an entity in the view or the scene tree.",
     )
 });
+
+/// The field of a component that holds what was painted, packed. Nobody can read or write it by hand.
+pub(super) const PAINTED: &str = "painted";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -1132,9 +1135,22 @@ fn paint_value(
             }
             // The clips and bones of a model come as a list too.
             let of_a_model = property.component.is_some() && matches!(&*property.key, "clip" | "bone");
-            let chevron = matches!(property.kind, Kind::Choice | Kind::Reference) || of_a_model;
+            let painted = property.component.is_some() && &*property.key == PAINTED;
+            let chevron = matches!(property.kind, Kind::Choice | Kind::Reference) || of_a_model || painted;
             let end = field.right() - if chevron { 20.0 } else { 2.0 };
-            let text = raw.trim_matches('"');
+            let said;
+            let text = match raw.trim_matches('"') {
+                "" if painted => "Nothing painted yet",
+                text if painted => {
+                    said = match GrassPaint::read(text).map(|paint| paint.touched()) {
+                        Some(1) => "1 cell painted".to_owned(),
+                        Some(count) => format!("{count} cells painted"),
+                        None => "Can't be read".to_owned(),
+                    };
+                    &said
+                }
+                text => text,
+            };
             let room = Rect::new(x, field.y, (end - x).max(0.0), field.height);
             // A path too long for its box loses its start, never its file name.
             let over = font.measure(text, 13.0).x - room.width;

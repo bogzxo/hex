@@ -2423,6 +2423,15 @@ impl EngineWorkspaceView {
                     .take(120)
                     .collect()
             }
+            Kind::Text if property.component.is_some() && &*property.key == inspector::PAINTED => {
+                // One click too many would otherwise put its text into a box to write in.
+                if value.trim_matches('"').is_empty() {
+                    return;
+                }
+                let options = vec![("Clear what was painted".to_owned(), quoted(""))];
+                self.popup = Some(Popup::Options(property, options));
+                return;
+            }
             Kind::Text if !self.names_of_model(id, &property).is_empty() => {
                 let names = self.names_of_model(id, &property).into_iter().map(|name| (name.clone(), quoted(&name)));
                 std::iter::once(("None".to_owned(), quoted(""))).chain(names).collect()
