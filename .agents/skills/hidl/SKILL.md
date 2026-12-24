@@ -23,11 +23,10 @@ Game scripts and command-line programs run on **different function sets**.
 
 | | `hidl run` / built executables | Horizon games (`horizon-player`) |
 |---|---|---|
-| Math | `math.sqrt(x)` | `sqrt(x)` (engine function) |
+| Math | `sqrt(x)`, `clamp(x, 0, 1)`, `pi`, `math.pow(x, y)` | the same |
 | Printing, `json`, `fs`, `random` | available | not available, faults with `V002` |
 | Delays | `await 250ms`, `await 30fr` | `await wait(250ms)`, `await wait(30fr)` only |
 | `await` on a `thread func` | works | never resumes |
-| Bare `sqrt`, `abs`, `clamp`, `vec2` math | `abs`, `clamp`, `sqrt` and others are denied at run time | available |
 
 `hidl check` accepts all of these in both places. Only running the code finds the mistake.
 
@@ -129,7 +128,7 @@ func main(args: list<text>): int {
 1. **A bare `if`/`else` cannot be a function's last expression** (`T010 missing result`). Use early `return`, or `func f(x: int): int => if (x < 0) { 0 } else { x };`, or bind it with `let` first.
 2. **Lists have only `push`, `pop`, `len`, `filter`, `map`, indexing and `[^1]`.** There is no `remove`, `insert`, `contains` or `sort`; calling one faults with `V004`. Use `core.list.slice`, `concat` and `reverse`, or move the last item into the hole and `pop`.
 3. **Text has only `.length`.** Call `core.text.split`, `contains`, `trim`, `upper`, `lower`, `slice` and `join`.
-4. **There is no `math.clamp`, `math.min` or `math.max`.** Write small functions.
+4. **`abs min max clamp lerp move_toward floor ceil round sqrt sin cos tan atan2` and `pi` stand alone.** There is no `math.clamp` or `math.sin`. They give the type that goes in, take radians or `sin(90deg)`, and `atan2` gives radians.
 5. **`println` cannot print vectors, buffers or unit values.** Print their lanes or convert them first.
 6. **A frozen list supports only `len` and indexing.** `for x in` over it faults with `V002`; loop with `for i in 0..xs.len`.
 7. **`try ... else` hides faults.** While debugging, remove the `else` and read the error.

@@ -48,7 +48,7 @@ func main(args: list<text>): int {
     println("a" in m);
     println(m["zz"] ?? 0);
     println(core.format.render("a={} b={}", [1, 2]));
-    println(math.sqrt(2.0));
+    println(sqrt(2.0));
     println(random.unit(42, 0));
     log.info("done");
     0

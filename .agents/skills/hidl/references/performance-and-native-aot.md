@@ -28,10 +28,8 @@ On a numeric loop over a `Buffer<f64>` plus integer arithmetic, `hidl bench --co
 - Vector addition, subtraction and scaling, lanes and swizzles.
 - Numeric casts, `if`, `while`, `for`, `break`, `continue`, early `return`.
 - Module-level `var` and `let` of typed scalars.
-- `math.sqrt floor ceil trunc abs sin cos tan asin acos atan atan2 exp exp2 log log2 log10 cbrt round pow hypot`, on `f32` or `float`. `atan2`, `pow` and `hypot` need both arguments the same width.
+- `abs min max clamp lerp move_toward floor ceil round sqrt sin cos tan atan2` of typed numbers, and `math.trunc asin acos atan exp exp2 log log2 log10 cbrt pow hypot`.
 - `random.unit(seed, index)` and `random.bits(seed, index)`.
-
-`math.*` compiles natively but does not work inside a Horizon game. See [Horizon games](horizon-games-and-scenes.md).
 
 ### Stays on the VM
 
@@ -50,8 +48,6 @@ On a numeric loop over a `Buffer<f64>` plus integer arithmetic, `hidl bench --co
 | `try ... else` | `` `TryEnter` needs the interpreter `` |
 | `await`, and any caller of an awaiting function | `may await` |
 | `println` and other library calls | `core.println` |
-| `math.clamp` and other names not listed above | `core.math.clamp` |
-| Bare engine functions: `sin`, `sqrt`, `abs`, `min`, `max`, `clamp`, `move_toward`, `vec2`, ... | `` `Effect` needs the interpreter `` |
 | Untyped, `dynamic` or nullable parameter | `parameter 1 has no type` |
 | `behaviour` hooks and methods | `parameter 1 has no type`, `a captured variable has no type` |
 | A closure capturing a mutable variable | `captures a variable that changes` |
@@ -141,18 +137,6 @@ func integrate(pos: Buffer<f32>, vel: Buffer<f32>, dt: f32) {
     for i in 0..pos.len {
         pos[i] = pos[i] + vel[i] * dt;
     }
-}
-```
-
-### Missing math helpers
-
-`math.clamp` forces the VM. This does not:
-
-```hor
-func clamp_f(x: float, lo: float, hi: float): float {
-    if (x < lo) return lo;
-    if (x > hi) return hi;
-    x
 }
 ```
 
