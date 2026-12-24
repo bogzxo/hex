@@ -31,6 +31,9 @@ use crate::extensions::{
     is_missing_capability_note,
 };
 
+/// How many messages of the extensions the manager lists, the newest ones.
+const MOST_NOTICES: usize = 200;
+
 /// App-owned UI and effect state for extensions on [`super::HexApp`].
 ///
 /// Cheap and side-effect-free on [`Default`]; holds no global state.
@@ -628,6 +631,10 @@ impl super::HexApp {
                 }
             }
         }
+
+        // One that says something at each edit would fill the memory.
+        let notices = &mut self.extensions_state.notices;
+        notices.drain(..notices.len().saturating_sub(MOST_NOTICES));
 
         let diag_updates = self.extensions.drain_diagnostics();
         if !diag_updates.is_empty() {
