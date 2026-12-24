@@ -942,18 +942,9 @@ impl super::HexApp {
                         Ok(()) => {
                             if let Some(path) = path {
                                 let now = self.now_ms();
-                                let lines = self
-                                    .editor
-                                    .tab(index)
-                                    .map(|t| {
-                                        t.document()
-                                            .text()
-                                            .lines()
-                                            .map(ToOwned::to_owned)
-                                            .collect::<Vec<String>>()
-                                    })
-                                    .unwrap_or_default();
-                                self.tools.on_document_edited(&path, lines, now);
+                                let text = self.editor.tab(index).map(|tab| tab.document().text()).unwrap_or_default();
+                                self.tools.on_document_edited(&path, text.lines().map(ToOwned::to_owned).collect(), now);
+                                self.engine_follow_script(&path, &text);
                             }
                             self.set_status(format!("Reloaded {name} (changed on disk)"), false);
                         }
@@ -1748,18 +1739,9 @@ impl super::HexApp {
                 {
                     if let Some(path) = path {
                         let now = self.now_ms();
-                        let lines = self
-                            .editor
-                            .tab(index)
-                            .map(|t| {
-                                t.document()
-                                    .text()
-                                    .lines()
-                                    .map(ToOwned::to_owned)
-                                    .collect::<Vec<String>>()
-                            })
-                            .unwrap_or_default();
-                        self.tools.on_document_edited(&path, lines, now);
+                        let text = self.editor.tab(index).map(|tab| tab.document().text()).unwrap_or_default();
+                        self.tools.on_document_edited(&path, text.lines().map(ToOwned::to_owned).collect(), now);
+                        self.engine_follow_script(&path, &text);
                     }
                     self.set_status(format!("Reloaded {name} (changed on disk)"), false);
                     self.mount_active_editor();

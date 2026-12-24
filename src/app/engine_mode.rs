@@ -1307,7 +1307,7 @@ impl super::HexApp {
 
     /// A script was written, perhaps by another program. The running game goes on with it, unless the editor has one
     /// that isn't saved yet: the game has that already.
-    fn engine_follow_script(&mut self, path: &Path, text: &str) {
+    pub(super) fn engine_follow_script(&mut self, path: &Path, text: &str) {
         let Some(name) = self.engine_script_name(path) else {
             return;
         };
@@ -1316,6 +1316,7 @@ impl super::HexApp {
             .any(|tab| tab.is_dirty() && tab.path().and_then(|open| self.engine_script_name(open)).as_ref() == Some(&name));
         if !held && self.engine_state.sent_scripts.get(&name).is_none_or(|sent| sent != text) {
             self.engine_reload_script(&name, text, false);
+            self.tools_state.extras.game_heat.reloaded(path, text);
         }
     }
 
@@ -1793,10 +1794,11 @@ impl super::HexApp {
     }
 
     /// Tells the language server what other programs did to the scripts, scenes and prefabs of the project, or its
-    /// errors would stay after they were repaired.
+    /// errors would stay after they were repaired. A running game hears of the scripts, also when nobody has looked at the
+    /// Engine workspace yet, which hears of them by itself.
     fn engine_follow_project(&mut self) {
         let is_hidl = |path: &Path| path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("hor"));
-        if !self.editor.active_path().is_some_and(is_hidl) {
+        if self.engine_state.child.is_none() && !self.editor.active_path().is_some_and(is_hidl) {
             return;
         }
         let Some(root) = self.engine_root() else { return };
@@ -1806,6 +1808,13 @@ impl super::HexApp {
         if !changes.is_empty() {
             let now = self.now_ms();
             self.tools.on_files_changed(&changes, now);
+            for (path, _) in changes.iter().filter(|(_, change)| matches!(change, FileChange::Changed)) {
+                if self.engine_script_name(path).is_some()
+                    && let Ok(text) = std::fs::read_to_string(path)
+                {
+                    self.engine_follow_script(path, &text);
+                }
+            }
         }
         let renamed = std::mem::take(&mut self.engine_state.project_files.renamed);
         self.engine_follow_names(&renamed);
