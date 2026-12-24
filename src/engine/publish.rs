@@ -648,12 +648,6 @@ pub(crate) fn locate_player(target: Target) -> Result<PathBuf, String> {
             candidates.push(base.join("release").join("horizon-player.exe"));
             candidates.push(base.join("fast").join("horizon-player.exe"));
         }
-        candidates.push(PathBuf::from(
-            r"C:\Users\bogdan\AppData\Local\HorizonNativePhase1\release\horizon-player.exe",
-        ));
-        candidates.push(PathBuf::from(
-            r"C:\Users\bogdan\AppData\Local\HorizonNativePhase1\fast\horizon-player.exe",
-        ));
     }
     candidates
         .iter()
