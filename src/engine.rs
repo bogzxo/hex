@@ -924,6 +924,10 @@ impl EngineWorkspaceView {
     pub(crate) fn push_console(&mut self, text: String, stderr: bool) {
         self.dock.push(text, stderr);
     }
+    /// Adds to the last line of the game, and ends it.
+    pub(crate) fn grow_console(&mut self, text: &str, stderr: bool, ends: bool) {
+        self.dock.grow(text, stderr, ends);
+    }
     pub(crate) fn drain_open(&mut self) -> Vec<(PathBuf, Option<(usize, usize)>)> {
         std::mem::take(&mut self.files_to_open)
     }
