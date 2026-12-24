@@ -196,12 +196,9 @@ fn a_file_that_goes_takes_no_other_tab_with_it() {
     for comparison_first in [false, true] {
         let mut open = Open::new("lost-neighbour");
         let file = open.file("main.rs");
-        if comparison_first {
-            open.do_it(AppAction::CloseActiveTab);
-        }
         open.compare(&file, "before\n");
         if comparison_first {
-            open.do_it(AppAction::OpenFile(file.clone()));
+            open.do_it(AppAction::MoveTab(1, 0));
         }
         open.do_it(AppAction::NewFile);
         open.text(Some(("", "nobody saved this")));
