@@ -147,6 +147,16 @@ pub(crate) fn breakpoints_file(hash: &str) -> Option<PathBuf> {
     )
 }
 
+/// The project a scene is part of, if none of the open `folders` has the scene in it.
+fn project_elsewhere(folders: &[PathBuf], scene: &Path) -> Option<PathBuf> {
+    let project = scene.ancestors().skip(1).find(|folder| folder.join("project.hor").is_file())?;
+    // The same folder can be written in two ways.
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let place = real(project).join(scene.strip_prefix(project).unwrap_or(scene));
+    let is_open = folders.iter().any(|folder| place.starts_with(real(folder)));
+    (!is_open).then(|| project.to_owned())
+}
+
 impl super::HexApp {
     /// Initializes session persistence once using the dedicated Rust data directory
     /// and optional read-only C# legacy folder, restores state & backups, and applies
@@ -405,6 +415,7 @@ impl super::HexApp {
 
         let mut backups = report.backups;
         self.session_restore_scenes(&mut backups);
+        self.session_bring_waiting_scenes();
         // Surface concise non-secret startup notices.
         if !self.session_say_recovered(&backups) && !report.skipped_documents.is_empty() {
             self.set_status(
@@ -421,14 +432,24 @@ impl super::HexApp {
     }
 
     /// Gives the Engine workspace its unsaved scenes back. One that can't have its text any more, because the file is
-    /// another one by now or gone, gets a tab beside it like any other text.
+    /// another one by now or gone, gets a tab beside it like any other text. One of a project that isn't open waits for
+    /// it: here it would be shown with the prefabs of the wrong game, and Run would play and save it.
     fn session_restore_scenes(&mut self, report: &mut BackupRestoreReport) {
+        let folders = self.workspace_folders();
         for entry in std::mem::take(&mut report.scenes) {
+            if let Some(project) = entry.path.as_deref().and_then(|path| project_elsewhere(&folders, path)) {
+                let project = project.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                report.waiting.push(format!("{} of {project}", entry.name));
+                self.session_state.controller.backups_mut().set_aside(&entry);
+                continue;
+            }
             let modified = |path: &Path| std::fs::metadata(path).and_then(|about| about.modified()).ok();
             let path = entry.path.clone().unwrap_or_default();
             let written = modified(&path);
             let as_copied = written.is_some() && written <= modified(&entry.backup_file);
-            let back = if as_copied { self.engine_take_back(&path, &entry.text) } else { Err(String::new()) };
+            // Two copies of one scene: the newest is in the workspace by now.
+            let is_free = !self.engine_is_unsaved(&path);
+            let back = if as_copied && is_free { self.engine_take_back(&path, &entry.text) } else { Err(String::new()) };
             let backups = self.session_state.controller.backups_mut();
             match back {
                 Ok(true) => {
@@ -448,6 +469,21 @@ impl super::HexApp {
         }
     }
 
+    /// Another folder is open: the scenes that waited for it come back.
+    pub(super) fn session_bring_waiting_scenes(&mut self) {
+        if self.options.fresh {
+            return;
+        }
+        let folders = self.workspace_folders();
+        let is_here = |path: &Path| project_elsewhere(&folders, path).is_none();
+        let scenes = self.session_state.controller.backups_mut().take_waiting(&is_here);
+        if !scenes.is_empty() {
+            let mut report = BackupRestoreReport { scenes, ..Default::default() };
+            self.session_restore_scenes(&mut report);
+            self.session_say_recovered(&report);
+        }
+    }
+
     /// Says what became of the unsaved text of the last run. `false` when there was none.
     fn session_say_recovered(&mut self, report: &BackupRestoreReport) -> bool {
         let mut said = Vec::new();
@@ -461,6 +497,12 @@ impl super::HexApp {
             said.push(format!(
                 "Changed on disk since, unsaved text is in a tab of its own: {}",
                 report.beside.join(", ")
+            ));
+        }
+        if !report.waiting.is_empty() {
+            said.push(format!(
+                "Not saved, and back once you open its project: {}",
+                report.waiting.join(", ")
             ));
         }
         for file in &report.unreadable {

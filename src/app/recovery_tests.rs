@@ -57,7 +57,12 @@ impl Drop for Folder {
 }
 
 fn hex(folder: &Path) -> Window {
-    let mut app = HexApp::new(LaunchOptions::default());
+    hex_with(folder, None)
+}
+
+/// Opens a project of its own with it.
+fn hex_with(folder: &Path, project: Option<PathBuf>) -> Window {
+    let mut app = HexApp::new(LaunchOptions { folder: project, ..LaunchOptions::default() });
     app.test_data_dir = Some(folder.join("data"));
     let mut window = Window(GameEngine::new(Default::default()));
     window.0.set_scene(app);
@@ -391,6 +396,52 @@ fn text_without_a_file_survives_and_comes_back_once() {
     assert_eq!(copies(&folder.backups()).len(), 1);
 }
 
+fn unsaved(window: &mut Window) -> Vec<(PathBuf, String)> {
+    let id = app(window).engine_mount();
+    let view = app(window).ui.get_mut::<EngineWorkspaceView>(id).expect("the Engine workspace");
+    view.unsaved_texts().map(|(path, _, text)| (path.to_owned(), text.into_owned())).collect()
+}
+
+/// In another game it would be shown with the wrong prefabs, and Run would play it there and save it.
+#[test]
+fn an_unsaved_scene_waits_until_its_own_project_is_opened() {
+    let folder = Folder::new("waits");
+    let [one, two] = ["project", "other"].map(|name| folder.0.join(name));
+    fs::create_dir_all(&two).expect("a folder");
+    for project in [&one, &two] {
+        fs::write(project.join("project.hor"), "project {\n    name: \"Game\",\n}\n").expect("a project");
+        fs::write(project.join("Main.scene.hor"), a_scene(0)).expect("a scene");
+    }
+    let scene = two.join("Main.scene.hor");
+    fs::create_dir_all(folder.backups()).expect("a folder");
+    let copy = format!("// hex backup of {}\tscene\n{}", scene.display(), a_scene(7));
+    fs::write(folder.backups().join("copy.hor"), copy).expect("a copy");
+
+    // Neither the first nor the next that opens another project has it, and it isn't lost.
+    for said_so in [true, false] {
+        let mut window = hex_with(&folder.0, Some(one.clone()));
+        assert!(unsaved(&mut window).is_empty());
+        assert!(tabs(&mut window).iter().all(|(_, _, dirty)| !dirty));
+        assert_eq!(said(&mut window).contains("Main.scene.hor of other"), said_so, "{}", said(&mut window));
+        assert_eq!(copies(&folder.backups()).len(), 1);
+        app(&mut window).session_shutdown();
+    }
+    // It comes back in a window that opens its project, while another one runs.
+    let _first = hex_with(&folder.0, Some(one.clone()));
+    let mut window = hex_with(&folder.0, Some(one.clone()));
+    app(&mut window).workspace_open_path(two.clone());
+    window.frame();
+    let back = unsaved(&mut window);
+    assert_eq!(back.len(), 1, "{back:?}");
+    assert!(back[0].0.ends_with("other/Main.scene.hor"), "{back:?}");
+    assert_eq!(back[0].1, a_scene(7));
+    assert!(said(&mut window).contains("Main.scene.hor in the Engine workspace"), "{}", said(&mut window));
+    app(&mut window).session_shutdown();
+    drop(window);
+    let mut window = hex_with(&folder.0, Some(two));
+    assert_eq!(unsaved(&mut window).len(), 1);
+}
+
 /// A level is placed by hand, so its last second is all that a kill may cost.
 #[test]
 fn an_unsaved_scene_survives_a_kill() {
@@ -401,11 +452,6 @@ fn an_unsaved_scene_survives_a_kill() {
     running.has_typed(1);
     let Killed { safe, all, story } = running.kill_after(Duration::from_millis(3500));
     assert_eq!(fs::read_to_string(&scene).expect("the scene"), a_scene(0));
-    let unsaved = |window: &mut Window| {
-        let id = app(window).engine_mount();
-        let view = app(window).ui.get_mut::<EngineWorkspaceView>(id).expect("the Engine workspace");
-        view.unsaved_texts().map(|(path, _, text)| (path.to_owned(), text.into_owned())).collect::<Vec<_>>()
-    };
     // Whoever closes it without an answer still has it the next time.
     for _ in 0..3 {
         let mut next = hex(&folder.0);

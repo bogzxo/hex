@@ -769,6 +769,7 @@ impl super::HexApp {
         if let Some(label) = display_label {
             self.set_status(format!("Opened {label}"), false);
         }
+        self.session_bring_waiting_scenes();
     }
 
     fn workspace_roots_and_solution(&self) -> (Vec<PathBuf>, Option<PathBuf>) {

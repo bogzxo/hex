@@ -35,6 +35,8 @@ pub const BACKUP_AFTER: Duration = Duration::from_secs(1);
 pub const BACKUP_AGAIN: Duration = Duration::from_secs(5);
 /// Where copies go that can't be read, for a person to look at.
 const UNREADABLE: &str = "unreadable";
+/// Where scenes wait whose project isn't open. Any Hex may take one from there.
+const WAITING: &str = "waiting";
 const RUN: &str = "run-";
 
 /// One recovered backup entry read from a backup `.hor` file.
@@ -64,6 +66,8 @@ pub struct BackupRestoreReport {
     pub skipped_clean: usize,
     /// Scenes and prefabs of the Engine workspace, which it still has to get back.
     pub scenes: Vec<BackupEntry>,
+    /// Scenes and prefabs of another project, which come back when that one is opened.
+    pub waiting: Vec<String>,
     /// Copies that could not be read and where they are now.
     pub unreadable: Vec<PathBuf>,
 }
@@ -562,6 +566,39 @@ impl UnsavedBackups {
             let _ = lock.unlock();
         }
         (entries, unreadable)
+    }
+
+    /// Puts the copy of a scene where every Hex looks that opens a project. Its time stays.
+    pub fn set_aside(&self, entry: &BackupEntry) {
+        let Some(waiting) = self.root.as_ref().map(|root| root.join(WAITING)) else { return };
+        let named = |n: usize| waiting.join(format!("{}-{}-{n}.hor", entry.key, std::process::id()));
+        // Where that fails it stays in the folder of this Hex, and the next one finds it there.
+        if fs::create_dir_all(&waiting).is_ok()
+            && let Some(place) = (0..).map(named).find(|file| !file.exists())
+        {
+            let _ = fs::rename(&entry.backup_file, place);
+        }
+    }
+
+    /// Takes the waiting scenes that are in an open project, as `is_here` says of a file, the newest first.
+    pub fn take_waiting(&self, is_here: &dyn Fn(&Path) -> bool) -> Vec<BackupEntry> {
+        let (Some(root), Some(folder)) = (&self.root, self.folder()) else { return Vec::new() };
+        let mut found = Vec::new();
+        for file in copies_in(&root.join(WAITING)) {
+            let read = fs::read_to_string(&file).ok().and_then(|raw| parse_backup_text(&raw, file.clone()));
+            let Some(mut entry) = read.filter(|entry| entry.path.as_deref().is_some_and(is_here)) else { continue };
+            let named = |n: usize| folder.join(format!("waited-{n}.hor"));
+            let Some(mine) = (0..).map(named).find(|file| !file.exists()) else { continue };
+            // Another Hex may have been faster.
+            if fs::rename(&file, &mine).is_ok() {
+                entry.backup_file = mine;
+                found.push(entry);
+            }
+        }
+        found.sort_by_key(|entry| {
+            std::cmp::Reverse(fs::metadata(&entry.backup_file).and_then(|about| about.modified()).ok())
+        });
+        found
     }
 
     fn file_of(&self, key: &str) -> Option<PathBuf> {
