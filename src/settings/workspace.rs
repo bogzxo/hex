@@ -4,6 +4,7 @@
 //! into the user's `settings.hor`. Security-sensitive keys (`mcp_server`, `link*`, `no_ai`,
 //! `agent_data_folder`, `discord_presence`) cannot be overridden by a workspace.
 
+use super::shared::{merged, taken_from};
 use super::model::*;
 use super::table::usual_values;
 use horizon_hidl::Value;
@@ -291,6 +292,7 @@ impl HexSettings {
     ) -> Option<String> {
         let at = folder.map(workspace_path_of);
         let mut read: Option<BTreeMap<String, Value>> = None;
+        let mut in_file = Vec::new();
         let mut error: Option<String> = None;
 
         if let Some(target) = &at {
@@ -304,6 +306,7 @@ impl HexSettings {
                 match SettingsSections::try_read(storage, target) {
                     Ok(Some(props)) => {
                         let editor = SettingsSections::section(&props, SettingsSections::EDITOR);
+                        in_file.clone_from(&editor);
                         read = Some(editor.into_iter().collect());
                     }
                     Ok(None) => {}
@@ -356,6 +359,9 @@ impl HexSettings {
 
         let overlay = self.workspace_values.clone();
         self.apply_map(&overlay);
+        if let Some(path) = self.workspace_path.as_deref().filter(|_| !in_file.is_empty()) {
+            self.workspace_synced.set(path, taken_from(overlay.into_iter().collect(), &in_file));
+        }
         None
     }
 
@@ -434,9 +440,23 @@ impl HexSettings {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+        let ours = entries.clone();
+        // What somebody else has written since stays.
+        let file = SettingsSections::try_read(storage, &target).ok().flatten();
+        let mut same = false;
+        let entries = match (self.workspace_synced.of(&target), file) {
+            (Some(then), Some(file)) => {
+                let now = SettingsSections::section(&file, SettingsSections::EDITOR);
+                let entries = merged(&entries, &then, &now);
+                same = entries.len() == now.len() && entries.iter().all(|entry| now.contains(entry));
+                entries
+            }
+            _ => entries,
+        };
 
-        match write_workspace_file(storage, &target, &entries) {
+        match if same { Ok(()) } else { write_workspace_file(storage, &target, &entries) } {
             Ok(()) => {
+                self.workspace_synced.set(&target, ours);
                 self.forget_workspace_write(&target);
                 None
             }

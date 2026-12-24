@@ -4,6 +4,7 @@
 //! All filesystem access goes strictly through caller-supplied paths and [`SettingsStorage`].
 //! Constructing [`HexSettings::default`] performs no I/O.
 
+use super::shared::{Entries, merged, taken_from};
 use super::model::*;
 use super::table::{is_known, is_usual, usual_values};
 use horizon_hidl::Value;
@@ -283,6 +284,11 @@ pub fn load_with_legacy(
     settings.user_values = editor_map.clone();
     settings.apply_map(&editor_map);
     settings.migrate_local_ai();
+    if let Some(file) = all.as_ref().filter(|_| !used_legacy) {
+        let sections = sections_of(&settings, &UnavailableCredentialStore).0;
+        let taken = sections.into_iter().map(|(name, entries)| (name, taken_from(plain(&entries), &SettingsSections::section(file, name))));
+        settings.synced.set(path, taken.collect());
+    }
 
     LoadReport {
         settings,
@@ -434,6 +440,22 @@ pub fn save_to_with_policy(
     Ok(report.text)
 }
 
+type Section = (&'static str, Vec<(String, Value, Option<String>)>);
+
+/// Everything that goes into the file, and why the key of the predictions doesn't.
+fn sections_of(settings: &HexSettings, store: &dyn CredentialStore) -> (Vec<Section>, Option<CredentialError>) {
+    let (editor, extensions, warning) = sections_for_write_with_store(settings, store);
+    let mut sections = vec![(SettingsSections::EDITOR, editor), (SettingsSections::EXTENSIONS, extensions)];
+    if let Some(entries) = super::terminal::terminal_entries_for_write(settings) {
+        sections.push((SettingsSections::TERMINAL, entries));
+    }
+    (sections, warning)
+}
+
+fn plain(entries: &[(String, Value, Option<String>)]) -> Entries<Value> {
+    entries.iter().map(|(name, value, _)| (name.clone(), value.clone())).collect()
+}
+
 /// Saves `settings` using an explicit platform [`CredentialStore`].
 /// Returns [`SaveReport::credential_warning`] when an unprotected key was omitted because
 /// the credential store was unavailable (non-secret settings are still safely persisted).
@@ -444,14 +466,35 @@ pub fn save_to_with_store(
     on_malformed: OnMalformed,
     store: &dyn CredentialStore,
 ) -> Result<SaveReport, SettingsError> {
-    let (editor_entries, ext_entries, credential_warning) =
-        sections_for_write_with_store(settings, store);
-    let mut sections = vec![
-        (SettingsSections::EDITOR, editor_entries),
-        (SettingsSections::EXTENSIONS, ext_entries),
-    ];
-    if let Some(entries) = super::terminal::terminal_entries_for_write(settings) {
-        sections.push((SettingsSections::TERMINAL, entries));
+    let (mut sections, credential_warning) = sections_of(settings, store);
+    let ours: Vec<_> = sections.iter().map(|(name, entries)| (*name, plain(entries))).collect();
+    // What somebody else has written since, in another Hex or by hand, stays.
+    let file = SettingsSections::try_read(storage, path).ok().flatten();
+    if let (Some(then), Some(file)) = (settings.synced.of(path), file) {
+        let mut same = true;
+        for (name, entries) in &mut sections {
+            let then = then.iter().find(|(of, _)| of == name).map_or(&[][..], |(_, then)| then);
+            let in_file = SettingsSections::section(&file, name);
+            let mut now = in_file.clone();
+            // A key that stands there for all to read was taken or cleared here, and must not stay.
+            let open = |value: &Value| !matches!(value, Value::String(key) if key.starts_with(PROTECTED_PREFIX));
+            now.retain(|(key, value)| key != PREDICTION_API_KEY || !open(value));
+            let merged = merged(&plain(entries), then, &now);
+            same &= merged.len() == in_file.len() && merged.iter().all(|entry| in_file.contains(entry));
+            let help = |name: &str| entries.iter().find(|(key, ..)| key == name).and_then(|(.., help)| help.clone());
+            *entries = merged
+                .into_iter()
+                .map(|(name, value)| {
+                    let help = help(&name);
+                    (name, value, help)
+                })
+                .collect();
+        }
+        if same {
+            settings.synced.set(path, ours);
+            let text = storage.read(path)?;
+            return Ok(SaveReport { text, credential_warning });
+        }
     }
     let text = SettingsSections::try_write_with(
         storage,
@@ -464,6 +507,7 @@ pub fn save_to_with_store(
     storage
         .write(path, &text)
         .map_err(|e| SettingsError::Write(e.to_string()))?;
+    settings.synced.set(path, ours);
     Ok(SaveReport {
         text,
         credential_warning,
@@ -562,5 +606,53 @@ impl HexSettings {
     /// Returns the default value of a setting key, if it exists in the table.
     pub fn default_value(key: &str) -> Option<Value> {
         usual_values().get(key).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use horizon_ui::settings::DiskStorage;
+
+    #[test]
+    fn a_save_keeps_what_was_written_into_the_file_since() {
+        let folder = std::env::temp_dir().join(format!("hex-kept-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("settings.hor");
+        let started = || load_from(&DiskStorage, &file).settings;
+        let mut first = started();
+        first.tab_size = 3;
+        first.format_on_save = !first.format_on_save;
+        save_to(&DiskStorage, &file, &first).expect("saved");
+
+        // By hand while this Hex runs: one changed, one new, one gone.
+        let formats = HexSettings::default().format_on_save;
+        let mut second = started();
+        second.tab_size = 5;
+        second.insert_spaces = !second.insert_spaces;
+        second.format_on_save = formats;
+        let spaces = second.insert_spaces;
+        save_to(&DiskStorage, &file, &second).expect("saved");
+        let by_hand = std::fs::read_to_string(&file).expect("the file").replacen("let editor", "// Mine.\nlet editor", 1);
+        std::fs::write(&file, &by_hand).expect("written");
+
+        // What it writes when it ends, without a change of its own.
+        save_to(&DiskStorage, &file, &first).expect("saved");
+        assert_eq!(std::fs::read_to_string(&file).expect("the file"), by_hand);
+        // And with one.
+        first.theme = "Of mine".to_owned();
+        save_to(&DiskStorage, &file, &first).expect("saved");
+        let now = started();
+        assert_eq!((now.tab_size, now.insert_spaces, now.format_on_save, now.theme.as_str()), (5, spaces, formats, "Of mine"));
+        // A key in plain text goes when it is cleared, although it was never in anything that was saved.
+        let text = std::fs::read_to_string(&file).expect("the file");
+        std::fs::write(&file, text.replacen("tab_size:", &format!("{PREDICTION_API_KEY}: \"secret\", tab_size:"), 1)).expect("written");
+        let mut keyed = started();
+        assert!(keyed.has_edit_predictions_api_key());
+        keyed.clear_edit_predictions_api_key();
+        save_to(&DiskStorage, &file, &keyed).expect("saved");
+        assert!(!std::fs::read_to_string(&file).expect("the file").contains("secret"));
+        std::fs::remove_dir_all(folder).expect("removed");
     }
 }

@@ -16,6 +16,7 @@ mod panel;
 mod persistence;
 mod profiles;
 mod session;
+pub(crate) mod shared;
 mod table;
 mod text;
 mod terminal;
