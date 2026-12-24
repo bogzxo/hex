@@ -8,5 +8,11 @@ project {
     entry_scene: "scenes/CoastHighway.scene.hor",
     layers: [sky, scenery, road, traffic, player_car, ui],
     tags: [player, road_strip, prop, traffic, checkpoint],
-    actions: [steer, throttle, brake, turbo, sunset_toggle],
+    // The keys of the engine, and a gamepad besides.
+    actions: {
+        steer: { minus: [A, Left, Pad.LeftStickLeft, Pad.DPadLeft], plus: [D, Right, Pad.LeftStickRight, Pad.DPadRight] },
+        throttle: [W, Up, Pad.RightTrigger],
+        brake: [S, Down, Pad.LeftTrigger],
+        turbo: [Space, ShiftLeft, ShiftRight, Z, X, Pad.A],
+    },
 }

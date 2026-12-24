@@ -15,7 +15,6 @@ const GAME_FIELDS: &str = "\
     entry_scene: \"scenes/Main.scene.hor\",
     layers: [world, actors, camera_blockers, pickups],
     tags: [player, pickup],
-    actions: [move_x, move_y, look_x, look_y, sprint, jump, crouch, toggle_view],
 ";
 
 const COIN_PREFAB: &str = "\

@@ -39,7 +39,6 @@ project {
     entry_scene: "scenes/Main.scene.hor",
     layers: [floor, actors],
     tags: [player, coin],
-    actions: [move_x, move_y, render_toggle],
 }
 ```
 
@@ -233,13 +232,24 @@ Cross-module values from `me`, `scene` and `world` are dynamic. Convert them to 
 
 ## Input actions
 
-The engine binds keys by **action name**. A name it does not know is never pressed.
+The engine has keys for these actions. `project.hor` changes them or adds others:
+
+```hor
+actions: {
+    open_map: [M, Mouse.Middle, Pad.Y],
+    zoom: { minus: [Q], plus: [E] },
+},
+```
+
+Any key of a list does it. `Mouse.` and `Pad.` stand in front of the buttons of mouse and gamepad. A project's list replaces the engine's keys. An action nobody declared is an error of `hidl check` (T019), a wrong key name too (R001).
 
 | Action | Keys |
 |---|---|
 | `move_x`, `steer` | A/D, Left/Right |
-| `move_y` | W/S, Up/Down |
-| `jump` | Space, W, Up, Z, K |
+| `move_y` | S/W, Down/Up |
+| `jump` | Space, W, Up, Z, K. In 3D only Space |
+| `look_x`, `look_y` | The mouse and the right stick, in 3D |
+| `sprint`, `crouch`, `toggle_view` | Shift; left Ctrl, C; V. In 3D |
 | `run` | Shift, X, J |
 | `fire`, `shoot` | J, Z, left Ctrl, left mouse |
 | `attack` | J, Z, K, X, left mouse |
@@ -249,7 +259,8 @@ The engine binds keys by **action name**. A name it does not know is never press
 | `brake` | S, Down |
 | `turbo` | Space, Shift, Z, X |
 | `sunset_toggle` | Tab, T |
-| `render_toggle`, `pipeline_toggle` | P |
+| `render_toggle` | P |
+| `quit` | Escape |
 
 ## Prefabs and scenes
 

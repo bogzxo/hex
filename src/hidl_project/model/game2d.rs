@@ -30,8 +30,7 @@ pub(super) const WORLD_GEN_SCRIPT: &str = "scripts/WorldGen.hor";
 const GAME_FIELDS: &str = "\
 entry_scene: \"scenes/Main.scene.hor\",
 layers: [ground, actors, pickups],
-tags: [player, pickup, hazard],
-actions: [move_x, jump, fire],";
+tags: [player, pickup, hazard],";
 
 const PLAYER_PREFAB: &str = "\
 prefab 2d
@@ -316,16 +315,14 @@ mod tests {
         let project = fs::read_to_string(root.join("project.hor")).unwrap();
         assert!(project.contains("entry_scene: \"scenes/Main.scene.hor\""));
         assert!(project.contains("layers: [ground, actors, pickups]"));
-        assert!(project.contains("actions: [move_x, jump, fire]"));
         let manifest = super::super::parse_project_hor(&project);
         assert_eq!(manifest.name, "Starter");
         assert_eq!(
             manifest.extra_fields.lines().count(),
-            4,
+            3,
             "game keys survive a round trip"
         );
         assert!(super::super::serialize_project_hor(&manifest).contains("entry_scene"));
-        assert!(super::super::serialize_project_hor(&manifest).contains("actions: [move_x, jump, fire]"));
         let script = fs::read_to_string(root.join(ENTRY_SCRIPT)).unwrap();
         assert!(script.contains("behaviour PlayerController("));
         assert!(script.contains("for prefabs.player"));
