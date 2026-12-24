@@ -697,6 +697,30 @@ entity Chair { NaniteMesh3D mesh { asset: "models/room.gltf#Chair" } }
     }
 
     #[test]
+    fn scenes_that_scripts_name_ship_with_what_is_in_them() {
+        let root = std::env::temp_dir().join(format!("hex-reach-scenes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("scenes")).unwrap();
+        fs::create_dir_all(root.join("models")).unwrap();
+        let write = |path: &str, text: &str| fs::write(root.join(path), text).unwrap();
+        write("project.hor", "project { entry_scene: \"scenes/menu.scene.hor\" }");
+        for name in ["menu", "level1", "level_2", "secret", "draft"] {
+            write(&format!("scenes/{name}.scene.hor"), &format!("scene 3d\nentity Room {{ NaniteMesh3D mesh {{ asset: \"models/{name}.glb\" }} }}\n"));
+            write(&format!("models/{name}.glb"), "");
+        }
+        // A scene is a value, so it need not stand in the call.
+        write(
+            "Game.hor",
+            "let levels = [scenes.level1, scenes.level_2];\nbehaviour Door { on enter(o) { change_scene(scenes.secret, fade: 0s); } }",
+        );
+        let inventory = Inventory::scan(&root, &[]).unwrap();
+        let plan = plan(&root, &inventory, None).unwrap();
+        assert_eq!(plan.manifest.scenes, 4);
+        assert_eq!(plan.manifest.stripped_paths, ["models/draft.glb", "scenes/draft.scene.hor"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn surface_maps_ship_with_what_they_are_for() {
         let root = std::env::temp_dir().join(format!("hex-reach-maps-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);

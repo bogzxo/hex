@@ -30,6 +30,9 @@ use crate::engine::{EngineWorkspaceView, SaveNews, movement_override, runtime::R
 /// The most often a dragged number is replayed.
 const OVERRIDE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// How long a stopped game has to end by itself. Its scripts have a second of it.
+const LAST_WORDS: std::time::Duration = std::time::Duration::from_millis(2000);
+
 /// How soon a running game is asked again while the Engine view shows it.
 const POLL_SHOWN: std::time::Duration = std::time::Duration::from_millis(33);
 /// The same while it is paused or out of sight, for its output and for noticing that it left.
@@ -76,6 +79,8 @@ pub(super) struct EngineState {
     /// Whether the game was started from its own first scene last, and not in the one that was open.
     from_first: bool,
     lines: Option<Receiver<GameLine>>,
+    /// The same of a game that was stopped, until it is gone.
+    last_lines: Option<Receiver<GameLine>>,
     paused: bool,
     /// What the game wrote last about a fault. If it ends, that is why.
     last_fault: Option<String>,
@@ -1557,17 +1562,23 @@ impl super::HexApp {
             }
             return;
         };
-        let _ = child.kill();
+        let mut runtime = self.engine_state.runtime.take();
+        // It ends by itself then, so that its scripts can save.
+        let asked = runtime.as_mut().is_some_and(|runtime| runtime.control(BridgeControlAction::Stop));
         // Waiting for it takes some hundred milliseconds, which is not for the window's thread.
         let held = Arc::new(());
         self.engine_state.closing = Some(held.clone());
-        let runtime = self.engine_state.runtime.take();
         self.farewell.run("hex-close-game", move || {
+            let since = Instant::now();
+            while asked && since.elapsed() < LAST_WORDS && matches!(child.try_wait(), Ok(None)) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let _ = child.kill();
             let _ = child.wait();
             drop(runtime);
             drop(held);
         });
-        self.engine_state.lines = None;
+        self.engine_state.last_lines = self.engine_state.lines.take();
         self.engine_state.paused = false;
         self.engine_clear_pause_file();
         self.engine_sync_view();
@@ -1599,7 +1610,7 @@ impl super::HexApp {
 
     /// When the next frame is owed to the running game. `None` while none runs.
     pub(super) fn engine_poll_delay(&self) -> Option<std::time::Duration> {
-        if self.engine_state.play_waiting {
+        if self.engine_state.play_waiting || self.engine_state.last_lines.is_some() {
             return Some(POLL_SHOWN);
         }
         let game = poll_delay(
@@ -1807,7 +1818,8 @@ impl super::HexApp {
 
         let mut wrote = false;
         let mut collected = Vec::new();
-        if let Some(rx) = self.engine_state.lines.as_ref() {
+        let closed = !self.engine_closing();
+        for rx in [&self.engine_state.last_lines, &self.engine_state.lines].into_iter().flatten() {
             for line in rx.try_iter().take(500) {
                 let stream = if line.stderr {
                     OutputStream::Stderr
@@ -1826,6 +1838,9 @@ impl super::HexApp {
                 collected.push(line);
                 wrote = true;
             }
+        }
+        if closed && !wrote {
+            self.engine_state.last_lines = None;
         }
         if wrote {
             self.tools_state.output_panel_dirty = true;
