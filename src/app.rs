@@ -678,6 +678,7 @@ impl HexApp {
             sidebar_visible: self.sidebar_visible,
             bottom_tab: self.bottom_tab,
             bottom_visible: self.bottom_visible,
+            engine_open: self.engine_active(),
             code_zoom: self.editor.zoom(),
         }
     }
@@ -1243,6 +1244,8 @@ impl HexApp {
         };
         self.bottom_mounted = true;
         self.bottom_tabs = Some(btabs);
+        // The last run may have chosen a tab before there was a strip to mark it on.
+        self.session_select_bottom_tab(self.bottom_tab);
         // Problems that arrived before the panel existed have not reached it.
         self.diagnostics_dirty = true;
         self.bottom_collapse = Some(bcollapse);
@@ -1513,8 +1516,28 @@ impl HexApp {
         // Prompting about unsaved merge choices, the switch itself and everything that follows it
         // (merge teardown, navigation index, welcome recents, terminal root) happen in the
         // workspace host, once. Nothing project-supplied runs: a task only starts on command.
+        let before = self.workspace_folders();
         if self.workspace_open_path(folder) {
+            self.leave_files_of(&before);
             self.reveal_explorer_sidebar();
+        }
+    }
+
+    /// Another folder is open now. The files of those `before` go with them, or two files called Main.scene.hor would stand
+    /// side by side and the errors of a game that is closed would count for the new one. What isn't saved stays.
+    fn leave_files_of(&mut self, before: &[PathBuf]) {
+        let now = self.workspace_folders();
+        let is_in = |folders: &[PathBuf], path: &Path| folders.iter().any(|folder| path.starts_with(folder));
+        let left: Vec<_> = self.with_editor(|editor| {
+            let left = editor.tabs().iter().filter(|tab| {
+                !tab.is_dirty() && tab.path().is_some_and(|path| is_in(before, path) && !is_in(&now, path))
+            });
+            left.map(|tab| tab.id()).collect()
+        });
+        for id in left {
+            if let Some(at) = self.editor.tabs().iter().position(|tab| tab.id() == id) {
+                self.close_tab(at);
+            }
         }
     }
 
@@ -1659,6 +1682,18 @@ impl HexApp {
             self.notebooks_open(&path);
             return;
         }
+        // Nothing of it could be read as text, so there is nothing to ask.
+        let kind = path.extension().and_then(|kind| kind.to_str()).map(str::to_ascii_lowercase);
+        let what = match kind.as_deref() {
+            Some("glb") => Some("a model. Drag it from the assets of Engine into a 3D scene to see it."),
+            Some("ogg" | "wav" | "mp3" | "flac") => Some("a sound. A scene plays it with an audio component."),
+            _ => None,
+        };
+        if let Some(what) = what {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            self.set_status(format!("{name} is {what}"), false);
+            return;
+        }
         let outcome = self.with_editor(|ed| ed.open_checked(&path));
         match outcome {
             Ok(opened @ (OpenOutcome::Opened(_) | OpenOutcome::AlreadyOpen(_))) => {
@@ -1682,18 +1717,6 @@ impl HexApp {
             }
             Ok(OpenOutcome::BinaryPrompt { path, .. }) => {
                 let req = ConfirmAlertRequest::new(
-        // Nothing of it could be read as text, so there is nothing to ask.
-        let kind = path.extension().and_then(|kind| kind.to_str()).map(str::to_ascii_lowercase);
-        let what = match kind.as_deref() {
-            Some("glb") => Some("a model. Drag it from the assets of Engine into a 3D scene to see it."),
-            Some("ogg" | "wav" | "mp3" | "flac") => Some("a sound. A scene plays it with an audio component."),
-            _ => None,
-        };
-        if let Some(what) = what {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            self.set_status(format!("{name} is {what}"), false);
-            return;
-        }
                     "Binary File",
                     format!(
                         "{} contains NUL bytes. Open as text anyway?",
