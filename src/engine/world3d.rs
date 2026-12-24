@@ -822,7 +822,7 @@ mod tests {
         assert_eq!(world.unreadable.as_ref(), world.problems.first());
         // The list of problems has it at its line, which is counted from 0 there.
         let [fault] = &*world.faults(&document.path) else { panic!("{:?}", world.unreadable) };
-        assert!(fault.path.ends_with("room.scene.hor") && fault.line == 1, "{fault:?}");
+        assert_eq!((&fault.path, fault.line), (&document.path, 1), "{fault:?}");
         assert!(!fault.message.contains(".hor"), "{fault:?}");
         assert!(world.read(&document));
         assert_eq!(world.unreadable, None);
