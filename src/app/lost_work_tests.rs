@@ -328,3 +328,11 @@ fn excerpts_are_asked_about_and_never_put_over_newer_text() {
     assert_eq!(fs::read_to_string(&shown).expect("the file"), "omega\nbeta\n");
     assert!(open.tabs().iter().all(|tab| !tab.1 && !tab.0.starts_with("Multibuffer")), "{:?}", open.tabs());
 }
+
+#[test]
+fn the_settings_open_as_text() {
+    let mut open = Open::new("lost-settings");
+    open.command("settings.open_file");
+    let tabs = open.tabs();
+    assert!(tabs.iter().any(|tab| tab.0 == "settings.hor"), "{tabs:?}: {}", app(&mut open.window).shell_said());
+}

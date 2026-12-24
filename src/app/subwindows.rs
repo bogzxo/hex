@@ -2,7 +2,7 @@
 //! What's Changed and the HIDL Reference. Each is a [`FloatingWindow`] frame holding one of the
 //! widgets below, mounted on first use and ordered by the window stack (`windows.rs`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use glam::{Vec2, vec2};
@@ -16,7 +16,7 @@ use super::HexApp;
 use super::shell::{RELEASE_NAME, RELEASE_VERSION};
 use super::windows::{Mounted, mount_window};
 use crate::bridge::AppAction;
-use crate::settings::{SettingsPanel, SettingsPanelTab};
+use crate::settings::{SettingsPanel, SettingsPanelTab, save_to};
 use crate::theme::AppIconVariant;
 
 const SETTINGS_MIN_W: f32 = 640.0;
@@ -1010,12 +1010,28 @@ impl HexApp {
         }
     }
 
+    /// Opens the user's settings as text. Without a file there is nothing in it yet that differs from the usual.
+    fn subwindows_open_settings_file(&mut self) {
+        let Some(path) = self.settings.borrow().file_path().map(Path::to_path_buf) else {
+            return;
+        };
+        if !path.exists() {
+            let saved = self.session_state.storage.clone().map(|storage| save_to(storage.as_ref(), &path, &self.settings.borrow()));
+            if let Some(Err(error)) = saved {
+                self.set_status(format!("The settings can't be opened: {error}"), true);
+                return;
+            }
+        }
+        self.queue.push(AppAction::OpenFile(path));
+    }
+
     /// Handles subwindow commands from menus, palette, or Welcome footer links.
     pub(in crate::app) fn subwindows_run_command(&mut self, id: &str) -> bool {
         match id {
             "settings.open" | "workbench.action.openSettings" => {
                 self.subwindows_open_settings();
             }
+            "settings.open_file" => self.subwindows_open_settings_file(),
             "keybindings.open" | "workbench.action.openGlobalKeybindings" => {
                 self.subwindows_open_keybindings();
             }
