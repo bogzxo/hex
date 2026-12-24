@@ -199,7 +199,8 @@ fn a_thing_hangs_on_a_bone_of_the_player() {
     let folder = root.display().to_string();
     let checked = run("hidl", &["check", &folder]);
     assert!(checked.status.success(), "{}", said(&checked));
-    // The hat waits for the bones, and those for the cook of the figure, which can take a second the first time.
+    // The hat waits for the bones, and those for the cook of the figure. The player holds the first tick back until the cook is
+    // done, for up to 15 minutes, however slow an unoptimised build is.
     let mut heights: Vec<f32> = vec![];
     for ticks in ["100", "20000", "100000"] {
         let said = said(&run("horizon-player", &["--project", &folder, "--headless-ticks", ticks]));
