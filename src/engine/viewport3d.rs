@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use glam::{Quat, Vec2, Vec3};
 use horizon::assets3d::CookService;
-use horizon::components3d::{Animator3D, BoneAttachment3D, Grass3D, Ground3D, GroundPart3D, attach_to_bone};
+use horizon::components3d::{Animator3D, BoneAttachment3D, Collider3D, Grass3D, Ground3D, GroundPart3D, attach_to_bone};
 use horizon::components3d::{BlockCsg3D, BlockKind3D, NaniteMesh3D, PrototypeBlock3D, block_tree};
 use horizon::core::threading::WorkScheduler;
 use horizon::Frame;
@@ -873,7 +873,23 @@ impl Viewport3D {
             own.push((*index, family, span.unwrap_or((at, at))));
         }
         own.sort_by(|a, b| a.2.0.y.total_cmp(&b.2.0.y));
-        let solids = self.solids();
+    /// Whether something can stand on it. The colliders of its entity or of the nearest one above say so, and without
+    /// any a block does. What only notices who comes, like a coin, is no ground.
+    fn carries(&self, id: EntityId) -> bool {
+        let world = &self.scene.world;
+        let block = world.get::<PrototypeBlock3D>(id);
+        if block.is_some_and(|block| block.collide) {
+            return true;
+        }
+        let mut above = std::iter::successors(Some(id), |id| world.parent_of(*id).flatten());
+        match above.find_map(|id| world.get::<Collider3D>(id)) {
+            Some(collider) => !collider.sensor,
+            None => block.is_none(),
+        }
+    }
+
+        let mut solids = self.solids();
+        solids.retain(|id| self.carries(*id));
         let mut moved: Vec<(usize, f32)> = vec![];
         for (number, (index, family, span)) in own.iter().enumerate() {
             let below = solids.iter().filter(|id| !family.contains(id)).filter_map(|id| {
@@ -2237,6 +2253,28 @@ mod tests {
         view.pull_3d(to, area, false, false);
         view.release_3d(true);
         let copy = view.selected().unwrap();
+    /// A coin over a floor: a sensor with a disc that nothing bumps into. The shelf has no colliding block either, but a
+    /// collider of its own.
+    #[test]
+    fn end_goes_through_what_nothing_bumps_into() {
+        let mut view = view();
+        let text = "scene 3d\nentity Floor { PrototypeBlock3D block { size: (20, 1, 20) } }\n\
+                    entity Coin {\n    at: (0, 1.5, 0),\n    Collider3D zone { shape: sphere, radius: 0.6, sensor: true },\n    \
+                    entity Disc { PrototypeBlock3D block { size: (0.6, 0.6, 0.1), collide: false } },\n}\n\
+                    entity Shelf {\n    at: (5, 1.5, 0),\n    Collider3D body { size: (1, 1, 1) },\n    \
+                    PrototypeBlock3D block { size: (1, 1, 1), collide: false },\n}\n\
+                    entity Low { at: (0, 4, 0), PrototypeBlock3D block { size: (1, 1, 1) } }\n\
+                    entity High { at: (5, 4, 0), PrototypeBlock3D block { size: (1, 1, 1) } }\n";
+        view.document = Some(Document::parse("Test.scene.hor".into(), text.into()).unwrap());
+        for (name, height) in [("Low", 1.0), ("High", 2.5)] {
+            let index = view.document.as_ref().unwrap().entities.iter().position(|node| node.name == name).unwrap();
+            view.select(Some(index));
+            assert!(view.context_action("set-down"));
+            let at = view.document.as_ref().unwrap().world3(index).translation;
+            assert!((at.y - height).abs() < 2e-3, "{name} is at {at}");
+        }
+    }
+
         let document = view.document.as_mut().unwrap();
         assert_eq!(document.entities.len(), count + 1);
         assert_ne!(copy, 0);
