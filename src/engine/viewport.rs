@@ -267,6 +267,8 @@ impl Viewport {
         let pixels = scroll.pixels(area.size());
         match scroll.unit {
             ScrollUnit::Lines => self.zoom_by(point, scroll.delta.y),
+            // The fingers are up, and the zoom is where they left it.
+            _ if zooms && scroll.glides() => {}
             _ if zooms => self.zoom_by(point, pixels.y / (super::scene_tree::ROW * 3.0)),
             _ => {
                 // A zoom that still glides would pull the scene back to where it began.

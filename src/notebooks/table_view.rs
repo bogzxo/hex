@@ -609,8 +609,9 @@ impl Widget for TableView {
                 let max_x = (widths + GUTTER_W - grid.width).max(0.0);
                 let body = self.rows().saturating_sub(self.first_body()) as f32 * ROW_H;
                 let max_y = (body - (grid.height - HEADER_H)).max(0.0);
+                // A Mac has turned the wheel sideways itself when Shift is held.
                 let delta = if event.modifiers.shift {
-                    Vec2::new(pixels.y, 0.0)
+                    Vec2::new(if pixels.x == 0.0 { pixels.y } else { pixels.x }, 0.0)
                 } else {
                     pixels
                 };

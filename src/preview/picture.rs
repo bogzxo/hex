@@ -1093,7 +1093,7 @@ impl Widget for PictureView {
         match &event.event {
             InputEvent::Scroll(scroll) if bounds.contains(event.mouse) => {
                 let notches = scroll.pixels(bounds.size()).y / NOTCH_POINTS;
-                if notches.abs() <= f32::EPSILON {
+                if notches.abs() <= f32::EPSILON || scroll.glides() {
                     return;
                 }
                 // A trackpad's fractions of a notch zoom by that fraction of a step

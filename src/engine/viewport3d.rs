@@ -2176,7 +2176,9 @@ impl EngineWorkspaceView {
                 // Two fingers move the scene along with them, and turn it with Alt held. A wheel counts in lines.
                 let fingers = scroll.unit != ScrollUnit::Lines
                     && !(event.modifiers.control || event.modifiers.primary());
-                if looking {
+                if (looking || !fingers) && scroll.glides() {
+                    // The fingers are up. Only moving goes on by itself, no zoom and no speed.
+                } else if looking {
                     view.clicked = None;
                     view.eye.change_speed(steps);
                 } else if fingers && event.modifiers.alt {

@@ -2155,6 +2155,9 @@ impl DesignerView {
         }
         if frame.surface.contains(point) {
             if event.modifiers.control || event.modifiers.super_key {
+                if matches!(&event.event, InputEvent::Scroll(scroll) if scroll.glides()) {
+                    return true;
+                }
                 self.zoom_at(frame.surface, point, (delta.y * 0.0025).exp());
             } else if event.modifiers.shift {
                 self.pan.x += delta.y + delta.x;
