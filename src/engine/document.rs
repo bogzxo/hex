@@ -711,6 +711,9 @@ pub(super) struct Document {
     redo: Vec<Step>,
 }
 
+    /// The entities that are chosen in this text, as the view said last. Each step of undo keeps them, since their
+    /// numbers mean something else in another text.
+    pub(super) chosen: Vec<usize>,
 /// Where undo and redo go to.
 #[derive(Clone)]
 struct Step {
@@ -719,12 +722,8 @@ struct Step {
     painted: Option<Arc<Painted>>,
 }
 
-impl From<String> for Step {
-    fn from(source: String) -> Self {
-        Self { source, painted: None }
-    }
-}
-
+    /// What was chosen in `source`.
+    chosen: Vec<usize>,
 /// How much of what was painted the steps of undo keep, in bytes.
 const PAINTED_LIMIT: usize = 256 << 20;
 
@@ -789,6 +788,7 @@ impl Document {
             redo: Vec::new(),
         })
     }
+            chosen: Vec::new(),
 
     pub fn load(path: &Path) -> Result<Self, String> {
         let source = fs::read_to_string(path).map_err(|e| e.to_string())?;
@@ -870,7 +870,8 @@ impl Document {
     pub(super) fn take_back(&mut self, text: &str) -> Result<(), String> {
         let before = self.source.clone();
         self.replace_source(text.to_owned())?;
-        self.undo.push(before.into());
+        let step = self.step(before, None);
+        self.undo.push(step);
         Ok(())
     }
 
@@ -926,7 +927,8 @@ impl Document {
         if before != self.source {
             #[cfg(test)]
             assert_still_formatted(&before, &self.source);
-            self.add_step(before.into());
+            let step = self.step(before, None);
+            self.add_step(step);
         }
     }
 
@@ -934,6 +936,11 @@ impl Document {
         if self.undo.len() >= UNDO_LIMIT {
             self.undo.remove(0);
         }
+    /// The way back to a text in which was chosen what the view said last.
+    fn step(&self, source: String, painted: Option<Arc<Painted>>) -> Step {
+        Step { source, chosen: self.chosen.clone(), painted }
+    }
+
         self.undo.push(step);
         self.redo.clear();
         let painted = |step: &Step| step.painted.as_ref().map_or(0, |painted| painted.bytes());
@@ -945,7 +952,8 @@ impl Document {
 
     /// A stroke on a mask is one step, together with what it changed in the text.
     pub(super) fn finish_painting(&mut self, before: String, painted: Painted) {
-        self.add_step(Step { source: before, painted: Some(Arc::new(painted)) });
+        let step = self.step(before, Some(Arc::new(painted)));
+        self.add_step(step);
     }
 
     pub fn cancel_edit(&mut self, before: String) {
@@ -970,7 +978,8 @@ impl Document {
         let before = self.source.clone();
         self.replace_source(text)?;
         self.saved.clone_from(&self.source);
-        self.undo.push(before.into());
+        let step = self.step(before, None);
+        self.undo.push(step);
         self.redo.clear();
         Ok(true)
     }
@@ -990,7 +999,7 @@ impl Document {
     }
 
     /// Answers with the way back.
-    fn go_to(&mut self, Step { source, painted }: Step, back: bool) -> Step {
+    fn go_to(&mut self, Step { source, chosen, painted }: Step, back: bool) -> Step {
         if let Some(painted) = &painted {
             self.masks.step(painted, back, next_revision());
         }
@@ -998,7 +1007,7 @@ impl Document {
         if source != here {
             let _ = self.replace_source(source);
         }
-        Step { source: here, painted }
+        Step { source: here, chosen: std::mem::replace(&mut self.chosen, chosen), painted }
     }
 
     pub fn world(&self, index: usize) -> Affine2 {
@@ -1454,9 +1463,10 @@ impl Document {
         &mut self,
         index: usize,
         parent: Option<usize>,
+    /// Puts an entity below another one or beside it. Answers with where it is then.
         before: Option<usize>,
         keep_local: bool,
-    ) -> Result<(), String> {
+    ) -> Result<usize, String> {
         let node = &self.entities[index];
         let mut ancestor = parent;
         while let Some(id) = ancestor {
@@ -1466,7 +1476,7 @@ impl Document {
             ancestor = self.entities[id].parent;
         }
         if before == Some(index) {
-            return Ok(());
+            return Ok(index);
         }
         let name = if node.parent == parent { node.name.clone() } else { self.free_name(parent, &node.name) };
         let mut text = self.renamed(index, &name);
@@ -1503,7 +1513,10 @@ impl Document {
                 None => document.insertion(parent, &text),
             };
             document.patch(insertion, false)
-        })
+        })?;
+        // Without one that it stands before, it is the last below its parent.
+        let last = || self.entities.iter().rposition(|node| node.parent == parent);
+        before.or_else(last).ok_or_else(|| "What was moved can't be found".into())
     }
 
     pub fn add_component(&mut self, index: usize, kind: &str) -> Result<(), String> {

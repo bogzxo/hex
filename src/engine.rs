@@ -910,7 +910,7 @@ impl EngineWorkspaceView {
     /// Takes over what other programs, agents and the text editor wrote into the files of the open documents. A
     /// running game hears of it like of any edit. Whether something is to be drawn again.
     pub(crate) fn follow_files(&mut self) -> bool {
-        let (looked, seen) = &mut self.files_seen;
+        let looked = &mut self.files_seen.0;
         if self.drag.is_some() || self.edit.is_some() || looked.is_some_and(|at| at.elapsed() < LOOK_AT_FILES) {
             return false;
         }
@@ -925,6 +925,8 @@ impl EngineWorkspaceView {
             let stamp = std::fs::metadata(path).map_or((None, 0), |file| (file.modified().ok(), file.len()));
             // A file that is gone stays open as it was. Saving says so.
             if stamp.0.is_some() && seen.get(path) != Some(&stamp) {
+        self.remember_choice();
+        let seen = &self.files_seen.1;
                 changed.push((path.clone(), stamp));
             }
         }
@@ -1265,6 +1267,7 @@ impl EngineWorkspaceView {
         self.result(Ok(()));
     }
 
+        self.remember_choice();
     fn forget_pictures(&mut self) {
         *self.pictures.get_mut() = None;
         self.located.get_mut().clear();
@@ -1273,6 +1276,10 @@ impl EngineWorkspaceView {
     /// What each row of the scene tree shows: the prefab an entity instances, else its picture.
     fn tree_pictures(&self) -> Rc<[Option<Rc<Path>>]> {
         let Some(doc) = &self.document else {
+        let chosen = self.document.as_ref().map(|document| document.chosen.clone()).unwrap_or_default();
+        if chosen != self.chosen() {
+            self.choose(chosen);
+        }
             return Rc::from([]);
         };
         let mut kept = self.pictures.borrow_mut();
@@ -2686,6 +2693,7 @@ impl EngineWorkspaceView {
         match id {
             "empty" => self.create(self.selected(), None, Vec2::ZERO, None),
             "instantiate" => {
+        self.remember_choice();
                 self.prefab_target = Some(self.selected());
                 self.popup = Some(Popup::Prefabs);
             }
@@ -2721,6 +2729,7 @@ impl EngineWorkspaceView {
     fn copy_prefab_property(
         &mut self,
         index: usize,
+                self.remember_choice();
         property: &Property,
         apply: bool,
     ) -> Result<(), String> {
@@ -2747,6 +2756,9 @@ impl EngineWorkspaceView {
                 prefab.write_field(0, component, &property.key, value)
             } else {
                 let mut target = property.clone();
+                    if id == "delete" && result.is_ok() {
+                        self.select(None);
+                    }
                 target.component = component;
                 let value = inspector::value(prefab, 0, &target);
                 doc.write_field(index, property.component, &property.key, value)
@@ -3010,7 +3022,6 @@ impl EngineWorkspaceView {
                 let at_empty_tree = self.layout(bounds).tree.contains(at) && self.hit(at).is_none();
                 if let Some(doc) = &mut self.document {
                     if let Some((target, row)) = target {
-                        let name = doc.entities[id].name.clone();
                         let sibling = at.y < row.y + 5.0 || at.y > row.bottom() - 5.0;
                         let parent = if sibling {
                             doc.entities[target].parent
@@ -3026,11 +3037,10 @@ impl EngineWorkspaceView {
                             None
                         };
                         let result = doc.reparent(id, parent, before, event.modifiers.alt);
-                        self.selected = doc.entities.iter().position(|node| node.name == name);
-                        self.result(result);
+                        self.moved_in_tree(result);
                     } else if at_empty_tree {
                         let result = doc.reparent(id, None, None, event.modifiers.alt);
-                        self.result(result);
+                        self.moved_in_tree(result);
                     }
                 }
             }
@@ -3083,6 +3093,14 @@ impl Widget for EngineWorkspaceView {
         let dragged = self.hover.filter(|_| self.ghost.is_some());
         self.view_area.set(layout.view);
         self.tree_area.set(layout.tree);
+    /// Chooses what was moved to another place in the scene tree.
+    fn moved_in_tree(&mut self, moved: Result<usize, String>) {
+        if let Ok(at) = moved {
+            self.select(Some(at));
+        }
+        self.result(moved.map(drop));
+    }
+
         self.paint_toolbar(ctx, area, &mut hits);
         let pictures = self.tree_pictures();
         self.tree.paint(
@@ -3445,6 +3463,7 @@ impl Widget for EngineWorkspaceView {
                         )
                     )
                 {
+        self.remember_choice();
                     self.move_drag(p.position, area, event.modifiers);
                     self.ask_rewind(ctx);
                 }

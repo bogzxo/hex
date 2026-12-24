@@ -134,11 +134,32 @@ impl EngineWorkspaceView {
         self.choose(chosen);
     }
 
-    /// One step of undo, however many there are.
+    /// Tells the document what is chosen, so that undo can choose it again. While something is dragged the text is
+    /// changed already, and what counts is what was chosen when that began.
+    pub(super) fn remember_choice(&mut self) {
+        use super::Drag;
+        let changing = matches!(
+            self.drag,
+            Some(Drag::Gizmo { .. } | Drag::Scrub { .. } | Drag::Range { .. } | Drag::Popover { .. })
+        );
+        if changing || self.drags_3d() {
+            return;
+        }
+        let chosen = self.chosen();
+        if let Some(document) = &mut self.document {
+            document.chosen = chosen;
+        }
+    }
+
+    /// One step of undo, however many there are. Nothing is chosen after it, since the number of what is gone belongs
+    /// to another entity now.
     pub(super) fn delete_chosen(&mut self) {
         let chosen = self.chosen();
         if let Some(document) = &mut self.document {
             let result = document.delete_all(&chosen);
+            if result.is_ok() {
+                self.select(None);
+            }
             self.result(result);
         }
     }
@@ -214,6 +235,29 @@ entity Fixed { locked: true }
         assert_eq!(names(&view), ["A", "B", "Group"]);
         view.select(Some(b));
         assert_eq!(names(&view), ["B"]);
+    }
+
+    #[test]
+    fn undo_chooses_what_was_chosen_in_that_text() {
+        let mut view = view();
+        // The copy stands behind B, so its number was one of another entity before.
+        let leaf = at(&view, "Leaf");
+        view.select(Some(leaf));
+        assert!(view.context_action("duplicate"));
+        assert_eq!(names(&view), ["Leaf2"]);
+        view.history(false);
+        assert_eq!(names(&view), ["Leaf"]);
+        view.history(true);
+        assert_eq!(names(&view), ["Leaf2"]);
+        view.history(false);
+
+        view.choose(vec![at(&view, "B"), at(&view, "A")]);
+        assert!(view.context_action("delete"));
+        assert_eq!(names(&view), [""; 0]);
+        view.history(false);
+        assert_eq!(names(&view), ["B", "A"]);
+        view.history(true);
+        assert_eq!(names(&view), [""; 0]);
     }
 
     #[test]
