@@ -55,6 +55,10 @@ impl super::super::HexApp {
             self.tools_state.debug_panel_dirty = true;
             return;
         }
+        // Who plays again has no use for the last words of the game before.
+        if self.engine_is_ending() {
+            self.tools_stop_debugging();
+        }
         if self.engine_has_child() {
             self.set_status("The game is already running (Shift+F5 stops it).", false);
             return;
