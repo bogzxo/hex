@@ -1,9 +1,12 @@
 //! Paints grass on the ground in the 3D view, and lets it grow there. The tool that pulls the faces of blocks is a
 //! brush where a field of grass or a [ground of layers](super::ground3d) is chosen.
 
-use glam::{Vec2, Vec3};
-use horizon::components3d::{Grass3D, GrassField3D, GrassPaint, Ground3D, GroundPart3D};
+use glam::{Affine3, Vec2, Vec3};
+use horizon::components3d::{
+    AssetPath, Collider3D, ColliderShape3D, Grass3D, GrassField3D, GrassPaint, Ground3D, GroundPart3D, NaniteMesh3D,
+};
 use horizon::physics3d::{Filter, Physics3D};
+use horizon::scene::{EntityId, Spatial, Transform3D, World};
 use horizon_core::Rect;
 use horizon_graphics::Canvas;
 use horizon_input::{InputEvent, Key};
@@ -54,11 +57,21 @@ pub(super) struct Brush {
     /// How much of the layer there is in the end where it paints one, from 0 to 1.
     amount: f32,
     stroke: Option<Stroke>,
+    pub canvas: Canvas3D,
 }
 
 impl Default for Brush {
     fn default() -> Self {
-        Self { paints: Paints::Density, radius: 2.0, strength: 0.35, density: 1.0, height: 0.3, amount: 1.0, stroke: None }
+        Self {
+            paints: Paints::Density,
+            radius: 2.0,
+            strength: 0.35,
+            density: 1.0,
+            height: 0.3,
+            amount: 1.0,
+            stroke: None,
+            canvas: Canvas3D::default(),
+        }
     }
 }
 
@@ -168,21 +181,85 @@ pub(super) fn grow(
     Grass3D::grow(world, fields) || world.resources.get::<Grass3D>().is_some_and(Grass3D::is_growing)
 }
 
-/// The ground that a ray meets first.
-fn ground(scene: &DocumentWorld3D, ray: (Vec3, Vec3)) -> Option<Vec3> {
+/// The model whose ground is painted, alone in a world where it can be touched. In the scene it may have no collider, or
+/// something may stand on it.
+#[derive(Default)]
+pub(super) struct Canvas3D {
+    world: World,
+    is: Option<(AssetPath, EntityId)>,
+    /// Where the model stands in the scene.
+    place: Affine3,
+}
+
+impl Canvas3D {
+    /// Takes the model of the chosen entity. An entity without one is touched where the scene collides.
+    pub fn take(&mut self, scene: &World, chosen: Option<EntityId>, provide: impl FnOnce(&mut World)) {
+        let model = chosen.and_then(|id| {
+            scene.get::<Ground3D>(id)?;
+            Some((scene.get::<NaniteMesh3D>(id)?.asset.clone(), scene.world_matrix(id)?))
+        });
+        let Some((asset, place)) = model else {
+            if self.is.is_some() {
+                *self = Self::default();
+            }
+            return;
+        };
+        self.place = place;
+        if self.is.as_ref().is_none_or(|(known, _)| *known != asset) {
+            self.world = World::new();
+            let id = self.world.spawn("Ground");
+            self.world.set_spatial(id, Spatial::D3(Transform3D::default()));
+            self.world.add(id, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+            self.world.add(id, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
+            self.is = Some((asset, id));
+        }
+        provide(&mut self.world);
+        Grass3D::find_ground(&mut self.world);
+    }
+
+    /// Whether another entity has been chosen since, or its model is another one.
+    pub fn is_of_another(&self, scene: &World, chosen: Option<EntityId>) -> bool {
+        let model = chosen.filter(|id| scene.get::<Ground3D>(*id).is_some()).and_then(|id| scene.get::<NaniteMesh3D>(id));
+        model.map(|model| &model.asset) != self.is.as_ref().map(|(asset, _)| asset)
+    }
+
+    fn touch(&self, (from, along): (Vec3, Vec3)) -> Option<Vec3> {
+        let physics = self.world.resources.get::<Physics3D>()?;
+        let back = self.place.inverse();
+        let along = back.transform_vector3(along.normalize_or_zero());
+        let hit = physics.raycast(back.transform_point3(from), along, FAR * along.length(), Filter::default())?;
+        Some(self.place.transform_point3(hit.point))
+    }
+}
+
+/// The ground that a ray meets first. Grass grows only where the scene collides, so its brush paints nowhere else.
+fn ground(scene: &DocumentWorld3D, own: &Canvas3D, layer: bool, ray: (Vec3, Vec3)) -> Option<Vec3> {
+    if layer && own.is.is_some() {
+        return own.touch(ray);
+    }
     let physics = scene.world.resources.get::<Physics3D>()?;
     physics.raycast(ray.0, ray.1, FAR, Filter::default()).map(|hit| hit.point)
 }
 
-/// The ring that the brush would paint in, a little above the ground, so that it is seen on it.
-pub(super) fn paint_ring(canvas: &mut Canvas, theme: &Theme, eye: &Eye, area: Rect, scene: &DocumentWorld3D, brush: &Brush, at: Vec2) {
-    let Some(middle) = ground(scene, eye.ray(at - area.min(), area.size())) else { return };
+/// The ring that the brush would paint in, a little above the ground, so that it is seen on it. Whether there is any
+/// ground.
+pub(super) fn paint_ring(
+    canvas: &mut Canvas,
+    theme: &Theme,
+    eye: &Eye,
+    area: Rect,
+    scene: &DocumentWorld3D,
+    brush: &Brush,
+    layer: bool,
+    at: Vec2,
+) -> bool {
+    let Some(middle) = ground(scene, &brush.canvas, layer, eye.ray(at - area.min(), area.size())) else { return false };
     let ring: Option<Vec<_>> = (0..48)
         .map(|step| {
             let (sin, cos) = (step as f32 * std::f32::consts::TAU / 48.0).sin_cos();
             let from = middle + Vec3::new(cos, 0.0, sin) * brush.radius;
             // It goes up and down with the land.
-            let on = ground(scene, (from + Vec3::Y * brush.radius, Vec3::NEG_Y));
+            let on = ground(scene, &brush.canvas, layer, (from + Vec3::Y * brush.radius, Vec3::NEG_Y));
             let on = on.filter(|on| (on.y - middle.y).abs() < brush.radius).unwrap_or(from);
             eye.on_screen(on + Vec3::Y * 0.02, area.size()).map(|at| area.min() + at)
         })
@@ -191,6 +268,7 @@ pub(super) fn paint_ring(canvas: &mut Canvas, theme: &Theme, eye: &Eye, area: Re
     if let Some(ring) = ring {
         canvas.stroke_polyline(&ring, 2.0, if erase { theme.danger } else { theme.accent }, true);
     }
+    true
 }
 
 impl EngineWorkspaceView {
@@ -261,7 +339,9 @@ impl EngineWorkspaceView {
     pub(super) fn stroke(&mut self, point: Vec2, area: Rect) {
         self.hover = Some(point);
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
-        let Some(at) = ground(&view.scene, view.eye.ray(point - area.min(), area.size())) else { return };
+        let layer = view.brush.stroke.as_ref().is_some_and(|stroke| matches!(stroke.on, On::Ground(_)));
+        let ray = view.eye.ray(point - area.min(), area.size());
+        let Some(at) = ground(&view.scene, &view.brush.canvas, layer, ray) else { return };
         let radius = view.brush.radius;
         let Some(stroke) = &mut view.brush.stroke else { return };
         let places = stroke.along(at, radius);
@@ -328,5 +408,46 @@ impl Stroke {
         // A pointer that jumps over a hill doesn't paint for seconds.
         let count = count.clamp(1, 200);
         (1..=count).map(|number| from.lerp(at, number as f32 / count as f32)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use horizon::components3d::provide_collision;
+    use horizon::render3d::nanite::CollisionMesh;
+
+    use super::*;
+
+    #[test]
+    fn a_ground_without_a_collider_can_be_painted() {
+        let (asset, other) = (AssetPath::new("ground.glb"), AssetPath::new("other.glb"));
+        let provide = |world: &mut World| {
+            for (asset, height) in [(&asset, 0.5), (&other, 1.5)] {
+                let positions = vec![[-1.0, height, -1.0], [1.0, height, -1.0], [-1.0, height, 1.0], [1.0, height, 1.0]];
+                provide_collision(world, asset, &CollisionMesh { positions, indices: vec![[0, 2, 1], [1, 2, 3]] });
+            }
+        };
+        let mut scene = World::new();
+        let id = scene.spawn("Ground");
+        scene.set_spatial(id, Spatial::D3(Transform3D { scale: Vec3::splat(4.0), ..Transform3D::at(Vec3::new(10.0, 1.0, 0.0)) }));
+        scene.add(id, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+        let mut canvas = Canvas3D::default();
+        let down = |x: f32| (Vec3::new(x, 50.0, 0.5), Vec3::NEG_Y);
+
+        canvas.take(&scene, Some(id), provide);
+        assert!(canvas.touch(down(12.0)).is_none() && !canvas.is_of_another(&scene, Some(id)), "it is no ground yet");
+        scene.add(id, Ground3D::default());
+        assert!(canvas.is_of_another(&scene, Some(id)));
+        canvas.take(&scene, Some(id), provide);
+        let at = canvas.touch(down(12.0)).expect("the ground");
+        assert!(at.abs_diff_eq(Vec3::new(12.0, 3.0, 0.5), 1e-3), "{at}");
+        assert_eq!(canvas.touch(down(15.0)), None, "beside it");
+
+        scene.get_mut::<NaniteMesh3D>(id).expect("the model").asset = other.clone();
+        assert!(canvas.is_of_another(&scene, Some(id)));
+        canvas.take(&scene, Some(id), provide);
+        assert!((canvas.touch(down(12.0)).expect("the other one").y - 7.0).abs() < 1e-3);
+        canvas.take(&scene, None, provide);
+        assert!(canvas.is.is_none() && canvas.touch(down(12.0)).is_none());
     }
 }

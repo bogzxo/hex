@@ -588,6 +588,12 @@ impl Viewport3D {
         let grows = !self.extractor.grass().is_empty() || self.scene.world.resources.contains::<Grass3D>();
         if grows || painting {
             let changed = !self.ground_known;
+            if painting {
+                let one = chosen.first().filter(|_| chosen.len() == 1).and_then(|index| self.scene.id_of(*index));
+                if changed || self.brush.canvas.is_of_another(&self.scene.world, one) {
+                    self.brush.canvas.take(&self.scene.world, one, provide);
+                }
+            }
             // The shape of a model is there with its mesh.
             self.ground_known = !self.extractor.is_loading();
             if grass3d::grow(&mut self.scene, self.extractor.grass(), changed, provide) {
@@ -1169,18 +1175,22 @@ impl EngineWorkspaceView {
             && !hits.iter().any(|region| region.area.contains(point))
         {
             let eye = &view.eye;
+            let (mut on_ground, layer) = (false, matches!(paints, Paints::Layer(_)));
             ctx.canvas.clipped(area, |canvas| {
-                grass3d::paint_ring(canvas, ctx.theme, eye, area, &view.scene, &view.brush, point);
+                on_ground = grass3d::paint_ring(canvas, ctx.theme, eye, area, &view.scene, &view.brush, layer, point);
             });
             if !view.brush.is_painting() {
                 let fault = chosen.and_then(|(_, index)| {
                     let entity = view.scene.world.entity(view.scene.id_of(index)?)?;
-                    matches!(paints, Paints::Layer(_)).then(|| Ground3D::fault(entity)).flatten()
+                    layer.then(|| Ground3D::fault(entity)).flatten()
                 });
                 let says = match fault {
                     Some(fault) => format!("{fault}."),
                     None if paints == Paints::Layer(GroundPart3D::Base) && rows.last().is_some_and(|row| row.len() == 1) => {
                         "The base lies everywhere. Add another GroundLayer3D to paint it on.".into()
+                    }
+                    None if !on_ground && !layer => {
+                        "Grass grows on what has a collider, and there is nothing like that here.".into()
                     }
                     None => format!("Larger with ] and smaller with [. Ctrl {}.", Brush::undoes(paints)),
                 };
@@ -2742,6 +2752,79 @@ mod tests {
         view.document.as_mut().unwrap().undo();
         assert_eq!(view.document.as_ref().unwrap().source, source);
         assert_eq!(full(&show(&mut view)), before);
+    }
+
+    /// A landscape has no collider until somebody gives it one. Things stand on it and snap to it all the same. Grass
+    /// doesn't grow there in the game, so nothing is painted either.
+    #[test]
+    fn things_stand_on_a_model_without_a_collider_and_grass_waits_for_one() {
+        let root = std::env::temp_dir().join(format!("hex-hill-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        let bytes: Vec<u8> =
+            [-4.0_f32, 1.0, -4.0, -4.0, 1.0, 4.0, 4.0, 1.0, -4.0].iter().flat_map(|x| x.to_le_bytes()).collect();
+        std::fs::write(root.join("models/hill.bin"), bytes).unwrap();
+        let text = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"buffers":[{"byteLength":36,"uri":"hill.bin"}],
+            "bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-4,1,-4],"max":[4,1,4]}]}"#;
+        std::fs::write(root.join("models/hill.gltf"), text).unwrap();
+        let hill = "scene 3d\nentity Hill {\n    NaniteMesh3D mesh { asset: \"models/hill.gltf\" },\n    Ground3D ground {},\n    \
+                    GrassField3D grass { size: (8, 8, 8) },\n";
+        let rest = "}\nentity Crate { at: (-2, 5, -2), PrototypeBlock3D block { size: (1, 1, 1) } }\n";
+        let mut view = view();
+        *view.view3d.get_mut() = Some(Box::new(Viewport3D::new(&root, Path::new("Test.scene.hor"))));
+        let area = view.layout(BOUNDS).view;
+        // What the view does with each picture, until the model is there.
+        let show = |view: &mut EngineWorkspaceView, text: String| {
+            view.document = Some(Document::parse("Test.scene.hor".into(), text).unwrap());
+            view.select(Some(0));
+            let (document, seen) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
+            seen.scene.read(document);
+            assert!(seen.scene.problems.is_empty(), "{:?}", seen.scene.problems);
+            seen.models.read(document);
+            seen.eye = Eye::towards(Vec3::new(-2.0, 9.0, 4.0), Vec3::new(-2.0, 1.0, -2.0));
+            let look = ViewRequest3D { camera: Some(seen.eye.camera()), extent: [64, 64], ..ViewRequest3D::default() };
+            let started = Instant::now();
+            loop {
+                seen.extractor.extract(&seen.scene.world, 1.0, std::slice::from_ref(&look));
+                if !seen.models.poll(&mut vec![]) && !seen.extractor.is_loading() {
+                    break;
+                }
+                assert!(started.elapsed().as_secs() < 20, "the model never came");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let library = seen.library.clone();
+            let provide = |world: &mut World| library.lock().unwrap().provide_collisions(world);
+            seen.brush.canvas.take(&seen.scene.world, seen.scene.id_of(0), provide);
+            for first in [true, false, false] {
+                grass3d::grow(&mut seen.scene, seen.extractor.grass(), first, provide);
+            }
+        };
+        show(&mut view, format!("{hill}{rest}"));
+        let (bare, seen) = (view.document.as_ref().unwrap().source.clone(), view.view3d.get_mut().as_mut().unwrap());
+        let (hill_id, crate_id) = (seen.scene.id_of(0).unwrap(), seen.scene.id_of(1).unwrap());
+        assert!(seen.corners(hill_id).iter().any(|at| at.distance(Vec3::new(-4.0, 1.0, 4.0)) < 1e-2));
+        let beside = seen.neighbours(&HashSet::from([crate_id]), false, Vec3::ZERO).others;
+        assert!(beside.iter().any(|(low, high)| low.distance(Vec3::new(-4.0, 1.0, -4.0)) < 1e-2 && high.x > 3.9), "{beside:?}");
+
+        view.viewport.tool = Tool::Rect;
+        let dab = |view: &mut EngineWorkspaceView| {
+            view.view3d.get_mut().as_mut().unwrap().brush.paints = Paints::Density;
+            assert_eq!(view.paints(), Some(Paints::Density));
+            assert!(view.begin_stroke(area.center(), area, true));
+            view.end_stroke(true);
+            view.document.as_ref().unwrap().source.contains("painted")
+        };
+        assert!(!dab(&mut view) && view.document.as_ref().unwrap().source == bare, "grass where none would grow");
+
+        view.select(Some(1));
+        send(&mut view, InputEvent::key(Key::End, true), area.center());
+        let at = Vec3::from(view.document.as_ref().unwrap().world3(1).translation);
+        assert!(at.distance(Vec3::new(-2.0, 1.5, -2.0)) < 1e-2, "{at}");
+
+        show(&mut view, format!("{hill}    Collider3D shape {{ shape: mesh }},\n{rest}"));
+        assert!(dab(&mut view), "it has a collider now");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The sliders over the view change what the next stroke paints, and a click on them paints nothing.
