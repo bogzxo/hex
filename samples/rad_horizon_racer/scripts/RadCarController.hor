@@ -16,7 +16,7 @@ component RacerTelemetry {
 // shoulder rumble, turbo boost, near-miss scoring, checkpoint extensions, and sunset/night toggle.
 behaviour RadCarController(
     @range(180, 300) max_speed: f32 = 260,
-    @range(280, 380) turbo_speed: f32 = 600,
+    @range(280, 380) turbo_speed: f32 = 320,
 ) for prefabs.player_car {
     expects {
         sprite: Sprite2D,

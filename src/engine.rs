@@ -2384,7 +2384,12 @@ impl EngineWorkspaceView {
             Hit::View3D(chip) => self.press_3d(chip),
             Hit::Arrange(entry) => self.arrange(entry),
             Hit::Split(which) => self.drag = Some(Drag::Split(which)),
-            Hit::SceneMenu => self.popup = Some(Popup::Scenes),
+            Hit::SceneMenu => {
+                self.popup = match self.popup {
+                    Some(Popup::Scenes) => None,
+                    _ => Some(Popup::Scenes),
+                };
+            }
             Hit::SamplesMenu => {
                 self.popup = if matches!(self.popup, Some(Popup::Samples)) {
                     None
@@ -2421,6 +2426,7 @@ impl EngineWorkspaceView {
                 self.create_document(prefab, solid);
                 self.popup = None;
             }
+            Hit::AddEntity if matches!(self.popup, Some(Popup::Create)) => (self.popup, self.edit) = (None, None),
             Hit::AddEntity => {
                 self.popup = Some(Popup::Create);
                 self.begin_edit(Edit::New, String::new());
@@ -2471,6 +2477,7 @@ impl EngineWorkspaceView {
             Hit::OpenPrefab => self.prefab_command("open"),
             Hit::ApplyPrefab => self.prefab_command("apply"),
             Hit::RevertPrefab => self.prefab_command("revert"),
+            Hit::AddComponent if matches!(self.popup, Some(Popup::Components)) => (self.popup, self.edit) = (None, None),
             Hit::AddComponent => {
                 self.popup = Some(Popup::Components);
                 self.begin_edit(Edit::Component, String::new());
