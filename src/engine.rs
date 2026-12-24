@@ -1134,6 +1134,14 @@ impl EngineWorkspaceView {
         }
     }
 
+    /// What is chosen, how far the scene is moved and zoomed, the view it is drawn in, and where a thing stands there.
+    #[cfg(test)]
+    pub(crate) fn seen(&self, id: usize) -> (Option<usize>, Vec2, f32, Rect, Vec2) {
+        let (view, scene) = (&self.viewport, self.view_area.get());
+        let at = self.document.as_ref().map_or(Vec2::ZERO, |doc| doc.world(id).translation);
+        (self.selected(), view.pan, view.zoom_goal, scene, view.to_screen(scene, at))
+    }
+
     /// The scene or prefab on show.
     pub(crate) fn document_path(&self) -> Option<&Path> {
         self.document
@@ -1439,6 +1447,21 @@ impl EngineWorkspaceView {
             .rev()
             .find(|region| region.area.contains(point))
             .map(|region| region.hit.clone())
+    }
+
+    /// Whether a point is on the scene itself, with nothing over it.
+    fn is_bare(&self, view: Rect, point: Vec2) -> bool {
+        view.contains(point) && self.hit(point).is_none() && self.popup.is_none() && self.edit.is_none()
+    }
+
+    /// Chooses what a right click has found. A thing that is chosen with others leaves them chosen as well.
+    fn choose_for_menu(&mut self, found: Option<usize>) {
+        if found.is_none_or(|id| !self.chosen().contains(&id)) {
+            self.select(found);
+            if let Some(id) = found {
+                self.reveal(id);
+            }
+        }
     }
 
     fn select(&mut self, id: Option<usize>) {
@@ -3466,14 +3489,22 @@ impl Widget for EngineWorkspaceView {
             *self.context_property.borrow_mut() = Some(property);
             return entries;
         }
-        if !layout.tree.contains(point) || self.document.is_none() || self.tree.remote {
+        if self.document.is_none() {
             return Vec::new();
         }
-        let id = match self.hit(point) {
-            Some(Hit::Entity(id) | Hit::Visibility(id) | Hit::Lock(id) | Hit::Fold(id)) => Some(id),
-            _ => None,
+        let id = if self.is_bare(layout.view, point) {
+            // The click has chosen what it is about.
+            self.selected()
+        } else if layout.tree.contains(point) && !self.tree.remote {
+            let id = match self.hit(point) {
+                Some(Hit::Entity(id) | Hit::Visibility(id) | Hit::Lock(id) | Hit::Fold(id)) => Some(id),
+                _ => None,
+            };
+            self.context.set(Some(id.unwrap_or(usize::MAX)));
+            id
+        } else {
+            return Vec::new();
         };
-        self.context.set(Some(id.unwrap_or(usize::MAX)));
         let prefab = id.is_some_and(|i| self.document.as_ref().unwrap().entities[i].base.is_some());
         let mut entries =
             vec![ContextMenuEntry::new("empty", "Create Empty Entity").with_icon("add")];
@@ -3595,15 +3626,22 @@ impl Widget for EngineWorkspaceView {
             }
             InputEvent::Pointer(p) if p.phase == Phase::Down => {
                 if p.button == MouseButton::Right {
+                    // The menu that opens is about what is under the pointer, or about all that is chosen with it.
+                    if self.is_bare(layout.view, p.position)
+                        && let Some(doc) = &self.document
+                    {
+                        let live = self.live_transforms();
+                        let found = self.viewport.pick_live(layout.view, doc, p.position, live);
+                        self.choose_for_menu(found);
+                        ctx.focus();
+                        ctx.redraw();
+                    }
                     return;
                 }
                 self.shift = event.modifiers.shift;
                 self.primary = event.modifiers.primary();
                 // A press on the bare scene, with nothing open over it.
-                let bare = layout.view.contains(p.position)
-                    && self.hit(p.position).is_none()
-                    && self.popup.is_none()
-                    && self.edit.is_none();
+                let bare = self.is_bare(layout.view, p.position);
                 if bare && p.button == MouseButton::Left && event.modifiers.alt {
                     ctx.focus();
                     self.popover = None;
@@ -3730,7 +3768,8 @@ impl Widget for EngineWorkspaceView {
                     ctx.consume();
                     return;
                 } else if layout.view.contains(event.mouse) {
-                    self.viewport.zoom_by(event.mouse, delta / (ROW * 3.0));
+                    let zooms = event.modifiers.control || event.modifiers.primary();
+                    self.viewport.scroll(layout.view, event.mouse, scroll, zooms);
                 } else if layout.inspect.contains(event.mouse) {
                     let max = self.inspector.overflow.get();
                     self.inspector.scroll = (self.inspector.scroll - delta).clamp(0.0, max);
@@ -3746,6 +3785,14 @@ impl Widget for EngineWorkspaceView {
                 }
                 ctx.consume();
                 ctx.request_smooth();
+                ctx.redraw();
+            }
+            InputEvent::Magnify(amount) if layout.view.contains(event.mouse) => {
+                if self.popup.is_none() {
+                    self.popover = None;
+                    self.viewport.pinch(layout.view, event.mouse, *amount);
+                }
+                ctx.consume();
                 ctx.redraw();
             }
             InputEvent::Text(text) | InputEvent::Paste(text)

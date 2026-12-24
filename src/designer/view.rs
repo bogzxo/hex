@@ -2155,21 +2155,7 @@ impl DesignerView {
         }
         if frame.surface.contains(point) {
             if event.modifiers.control || event.modifiers.super_key {
-                let design = self.cache.borrow().design;
-                let design = if design.0 >= 1.0 {
-                    design
-                } else {
-                    USUAL_DESIGN
-                };
-                let (origin, zoom) = self.transform(frame.surface, design);
-                let next = (zoom * (delta.y * 0.0025).exp()).clamp(0.05, 16.0);
-                let keep = point - (point - origin) * (next / zoom);
-                let center = Vec2::new(
-                    frame.surface.x + frame.surface.width * 0.5,
-                    frame.surface.y + frame.surface.height * 0.5,
-                );
-                self.zoom = next;
-                self.pan = keep - (center - Vec2::new(design.0, design.1) * next * 0.5);
+                self.zoom_at(frame.surface, point, (delta.y * 0.0025).exp());
             } else if event.modifiers.shift {
                 self.pan.x += delta.y + delta.x;
             } else {
@@ -2178,6 +2164,17 @@ impl DesignerView {
             return true;
         }
         false
+    }
+
+    /// Makes the layout larger by a factor. What is under the point stays there.
+    fn zoom_at(&mut self, surface: Rect, point: Vec2, factor: f32) {
+        let design = self.cache.borrow().design;
+        let design = if design.0 >= 1.0 { design } else { USUAL_DESIGN };
+        let (origin, zoom) = self.transform(surface, design);
+        let next = (zoom * factor).clamp(0.05, 16.0);
+        let keep = point - (point - origin) * (next / zoom);
+        self.zoom = next;
+        self.pan = keep - (surface.center() - Vec2::new(design.0, design.1) * next * 0.5);
     }
 
     fn on_text_key(&mut self, key: Key, event: &Event) -> bool {
@@ -3693,6 +3690,13 @@ impl Widget for DesignerView {
                 let delta = scroll.pixels(Vec2::new(ctx.bounds.width, ctx.bounds.height));
                 let immediate = scroll.unit != horizon_input::ScrollUnit::Lines;
                 self.on_scroll(ctx, &frame, event, delta, immediate)
+            }
+            InputEvent::Magnify(amount) if frame.surface.contains(event.mouse) => {
+                // An open menu or list covers the layout.
+                if self.menu.is_none() && self.picker.is_none() {
+                    self.zoom_at(frame.surface, event.mouse, amount.exp());
+                }
+                true
             }
             InputEvent::Key {
                 key, down: true, ..
