@@ -1934,7 +1934,7 @@ pub(super) fn script_components(source: &str) -> Vec<Script> {
                 i += 2;
                 continue;
             }
-            let kind = parser.text(members[i + 2]);
+            let kind = parser.text(members[i + 2]).split(['<', '?']).next().unwrap_or_default();
             if parser.text(members[i + 1]) != ":"
                 || !key.chars().all(|c| c.is_alphanumeric() || c == '_')
             {
