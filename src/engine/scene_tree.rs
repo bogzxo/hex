@@ -84,6 +84,7 @@ const SIGNS: &[(&str, &str, &str)] = &[
     ("RigidBody2D", "symbol-class", "◎"),
     ("SpringArm3D", "link", "◇"),
     ("Joint3D", "link", "◇"),
+    ("Ragdoll3D", "person", "◎"),
     ("BoneAttachment3D", "plug", "◇"),
     ("Collider3D", "shield", "▢"),
 ];

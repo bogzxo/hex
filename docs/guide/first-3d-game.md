@@ -148,6 +148,7 @@ The player is `models/figure.glb`, a plain figure with bones and eight clips: `i
 - A clip that walks away from where it began, as many bought ones do, stays with its entity once **root motion** is on. Its script moves the body by `animator.travel`.
 - `BoneAttachment3D` makes an entity follow a bone, a lamp in a hand for example. Put the entity inside the figure and choose the **bone** from the list.
 
+- `Ragdoll3D` beside the animator lets the figure fall. The player has one already: `nodes.Mannequin.ragdoll.limp = true` in its script lets it go limp, and with `false` it gets up from where it lies.
 - `Footsteps3D` on the entity above plays the sound of a step whenever a foot comes down, so it fits every clip.
 
 To play as a figure of your own, open `prefabs/player.prefab.hor` and choose its file as the **asset** of `Mannequin`. If its clips have other names, change them in `animate` in `scripts/PlayerController.hor`.
