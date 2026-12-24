@@ -1484,12 +1484,16 @@ impl Widget for DebugPanel {
         match &event.event {
             InputEvent::MouseMotion(pos) => {
                 self.hover_pos = *pos;
+                let before = self.hover_row;
                 if tree.contains(*pos) {
                     let idx = ((pos.y - tree.y + self.scroll_y) / ROW_H).floor() as isize;
                     self.hover_row =
                         (idx >= 0 && (idx as usize) < rows.len()).then_some(idx as usize);
                 } else {
                     self.hover_row = None;
+                }
+                if self.hover_row != before {
+                    ctx.redraw();
                 }
             }
             InputEvent::Scroll(scroll) if tree.contains(event.mouse) => {
@@ -2408,6 +2412,7 @@ impl Widget for ProblemsPanel {
 
         match &event.event {
             InputEvent::MouseMotion(pos) => {
+                let before = (self.hover_btn, self.hover_row);
                 self.hover_btn = btns.iter().position(|r| r.contains(*pos));
                 if list.contains(*pos) {
                     let idx = ((pos.y - list.y + self.scroll_y) / ROW_H).floor() as isize;
@@ -2417,6 +2422,9 @@ impl Widget for ProblemsPanel {
                     });
                 } else {
                     self.hover_row = None;
+                }
+                if (self.hover_btn, self.hover_row) != before {
+                    ctx.redraw();
                 }
             }
             InputEvent::Scroll(scroll) if list.contains(event.mouse) => {
@@ -2817,6 +2825,7 @@ impl Widget for OutputPanel {
 
         match &event.event {
             InputEvent::MouseMotion(pos) => {
+                let before = (self.hover_btn, self.hover_row);
                 self.hover_btn = tabs.iter().position(|(r, _)| r.contains(*pos)).or_else(|| {
                     right
                         .iter()
@@ -2830,6 +2839,9 @@ impl Widget for OutputPanel {
                         (idx >= 0 && (idx as usize) < self.lines.len()).then_some(idx as usize);
                 } else {
                     self.hover_row = None;
+                }
+                if (self.hover_btn, self.hover_row) != before {
+                    ctx.redraw();
                 }
             }
             InputEvent::Scroll(scroll) if list.contains(event.mouse) => {
@@ -2954,6 +2966,29 @@ mod tests {
             let ask = vec![DebugViewAction::SetExceptionFilter { id: "faults".into(), on }];
             apply_debug_actions(&mut tools, ask, &mut Vec::new());
         }
+    }
+
+    /// While a game stands still nothing else asks for a picture, and what a row offers would never be seen.
+    #[test]
+    fn the_row_under_the_pointer_is_drawn_again() {
+        let mut panel = DebugPanel::new();
+        panel.sync_from_tools(&Tools::new());
+        let bounds = Rect::new(0.0, 0.0, 400.0, 600.0);
+        let row = panel.tree_rect(bounds).min() + Vec2::new(20.0, ROW_H * 0.5);
+        let asks = |panel: DebugPanel, at: Vec2| {
+            let mut ui = horizon_ui::Ui::new();
+            let id = ui.add(panel);
+            ui.style_mut(id).unwrap().size = bounds.size();
+            let mut input = horizon_input::InputState::default();
+            ui.update(&input, bounds, 0.0);
+            ui.draw(&mut Canvas::new(), 1.0);
+            let before = ui.needs_redraw();
+            input.push(InputEvent::MouseMotion(at));
+            ui.update(&input, bounds, 0.0);
+            let shown = ui.get::<DebugPanel>(id).unwrap().hover_row;
+            (before, ui.needs_redraw(), shown)
+        };
+        assert_eq!(asks(panel, row), (false, true, Some(0)));
     }
 
     #[test]
