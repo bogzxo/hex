@@ -55,7 +55,7 @@ Drag the coloured handles. Red is x, green is y, which is up, and blue is z.
 - Hold **Alt** and **Shift** while you drag a handle of **W** and a copy goes along, the original stays.
 - **X** changes whose axes the handles follow, the world's or the thing's own.
 - Type a number while you drag, and it goes exactly that far, turns by so many degrees, or gets so wide. **Enter** or letting go of the button ends it.
-- Hold **Alt** while you drag to take a copy along. **Ctrl+Shift+D** makes one more, as far away again, which is quick for a row of pillars.
+- **Ctrl+Shift+D** makes one more copy, as far away again as the last one, which is quick for a row of pillars.
 
 **Arrange** over the picture has what is done to several things at once. They can be lined up with the one you chose last, spread out with the same gap between them, or put into a group that moves as one.
 
@@ -65,7 +65,7 @@ Every number can also be typed into the Inspector on the right. Ctrl+Z takes bac
 
 ## Build a room
 
-1. Open the menu for new entities above the scene tree and choose **Room** under **One block**. It appears where the view looks.
+1. Open the menu for new entities above the scene tree and choose **Room** under **One block**, or type `room`. It appears where the view looks.
 2. Press **T** and pull its sides until it has the size you want.
 3. Keep the room chosen and choose **Cut** in the same menu. A cut takes its shape out of the block it belongs to, here it makes a door in the front wall.
 4. Move the cut along the wall, or duplicate it with Ctrl+D for a window.
@@ -89,18 +89,18 @@ A scene without a light is black in the game. The button **Scene light** above t
 - `WorldEnvironment3D` is the sky and the look of the whole picture: exposure, fog and wind.
 - `LightProbeVolume3D` is a box in which walls and floors light each other. The yard has one. Make it a little larger than your room.
 
+There is one sun and one environment for a scene, and as many lamps as you like.
+
+How much of the graphics card the picture may use is the **quality** of the `WorldEnvironment3D`. With `auto` the game takes what suits the card it runs on. Shadows, textures, grass, light probes and reflections have a field each for the case that one of them should be better or cheaper than the rest.
+
 ## Fire, smoke and rain
 
-The menu for new entities has **Particles: Fire**, and smoke, sparks, dust, rain and snow. The view shows them as long as **Motion** is on. Each is a `ParticleEmitter3D` that you change in the Inspector:
+The menu for new entities has fire, smoke, sparks, dust, rain and snow under **Fire, smoke and weather**. The view shows them as long as **Motion** is on. Each is a `ParticleEmitter3D` that you change in the Inspector:
 
 - `rate` is how many are born in a second and `lifetime` how long each lives. `maximum` has to be at least as much as both multiplied, or there is no room for all of them.
 - `lands` says what becomes of them on the ground. They land on whatever has a collider and stands still.
 - `lit: 1` takes the light around them, for smoke and dust. Fire and sparks have `lit: 0` and glow by `start_emissive_strength`.
 - Rain and snow have `follows_camera`, so they fall wherever the player goes. Their height is counted from the camera.
-
-There is one sun and one environment for a scene, and as many lamps as you like.
-
-How much of the graphics card the picture may use is the **quality** of the `WorldEnvironment3D`. With `auto` the game takes what suits the card it runs on. Shadows, textures, grass, light probes and reflections have a field each for the case that one of them should be better or cheaper than the rest.
 
 ## Put in a model
 
@@ -126,7 +126,7 @@ A stroke is one step of undo. **painted** in the Inspector says how much is pain
 
 A yard has gravel, cobbles and grass on one floor. `Ground3D` lays up to four such layers over one mesh.
 
-1. Choose the floor and add `Ground3D` with **+ Add Component**. It comes with two layers, a base that lies everywhere and a red one to paint. Red, green and blue are only names, for the colours that the layers have in the mask.
+1. Choose the floor and add `Ground3D` with **+ Add Component**. It comes with two layers, an earth that lies everywhere and a grass to paint, whose **paint** is `red`. Red, green and blue are only names, for the colours that the layers have in the mask.
 2. Give each `GroundLayer3D` its pictures: **base_color_map**, **normal_map**, **orm_map** and **height_map**. With heights the grass fills the joints between the cobbles first. **metres** says how large the pictures lie on the floor.
 3. Add another `GroundLayer3D` for a third material and choose `green` as its **paint**.
 4. Press **T** and paint. The panel at the top left of the view lets you choose the layer. **Ctrl** brings the base back, and **[** and **]** make the brush smaller and larger.
