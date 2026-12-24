@@ -286,7 +286,15 @@ pub fn load_with_legacy(
     settings.migrate_local_ai();
     if let Some(file) = all.as_ref().filter(|_| !used_legacy) {
         let sections = sections_of(&settings, &UnavailableCredentialStore).0;
-        let taken = sections.into_iter().map(|(name, entries)| (name, taken_from(plain(&entries), &SettingsSections::section(file, name))));
+        let taken = sections.into_iter().map(|(name, entries)| {
+            let in_file = SettingsSections::section(file, name);
+            let mut taken = taken_from(plain(&entries), &in_file);
+            // A key that stands there for all to read is never written like that, so it isn't among the entries. It was taken
+            // all the same, and goes from the file when it is protected or cleared here.
+            let known = taken.iter().any(|(key, _)| key == PREDICTION_API_KEY);
+            taken.extend(in_file.into_iter().filter(|(key, _)| !known && key == PREDICTION_API_KEY));
+            (name, taken)
+        });
         settings.synced.set(path, taken.collect());
     }
 
@@ -475,11 +483,7 @@ pub fn save_to_with_store(
         for (name, entries) in &mut sections {
             let then = then.iter().find(|(of, _)| of == name).map_or(&[][..], |(_, then)| then);
             let in_file = SettingsSections::section(&file, name);
-            let mut now = in_file.clone();
-            // A key that stands there for all to read was taken or cleared here, and must not stay.
-            let open = |value: &Value| !matches!(value, Value::String(key) if key.starts_with(PROTECTED_PREFIX));
-            now.retain(|(key, value)| key != PREDICTION_API_KEY || !open(value));
-            let merged = merged(&plain(entries), then, &now);
+            let merged = merged(&plain(entries), then, &in_file);
             same &= merged.len() == in_file.len() && merged.iter().all(|entry| in_file.contains(entry));
             let help = |name: &str| entries.iter().find(|(key, ..)| key == name).and_then(|(.., help)| help.clone());
             *entries = merged
@@ -645,9 +649,12 @@ mod tests {
         save_to(&DiskStorage, &file, &first).expect("saved");
         let now = started();
         assert_eq!((now.tab_size, now.insert_spaces, now.format_on_save, now.theme.as_str()), (5, spaces, formats, "Of mine"));
-        // A key in plain text goes when it is cleared, although it was never in anything that was saved.
+        // A key in plain text goes when it is cleared, although it was never in anything that was saved. One that somebody types
+        // while Hex runs stays.
         let text = std::fs::read_to_string(&file).expect("the file");
         std::fs::write(&file, text.replacen("tab_size:", &format!("{PREDICTION_API_KEY}: \"secret\", tab_size:"), 1)).expect("written");
+        first.theme = "Another".to_owned();
+        save_to(&DiskStorage, &file, &first).expect("saved");
         let mut keyed = started();
         assert!(keyed.has_edit_predictions_api_key());
         keyed.clear_edit_predictions_api_key();
