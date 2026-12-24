@@ -1,0 +1,74 @@
+# Finding your way around Hex
+
+Everything Hex can do has a name. **Ctrl+Shift+P** opens the list of all of it: type a part of the name and press Enter. The list also shows the key of a command, and `Preferences: Open Settings` (**Ctrl+,**) is where keys and everything else can be changed.
+
+On a Mac, Cmd takes the place of Ctrl.
+
+## Four workspaces
+
+The switch is at the top of the window.
+
+| Workspace | What it is for |
+|---|---|
+| **Dawn** | Code and layouts |
+| **Engine** | Scenes and prefabs, and playing the game |
+| **Agentic** | Work with agents |
+| **Dusk** | The terminal |
+
+All of them show the same project, so a script you save in Dawn is in the game you play in Engine. A scene opened in Dawn is shown as text with its picture beside it.
+
+## Go somewhere
+
+| Key | Where to |
+|---|---|
+| Ctrl+P | A file, by a part of its name |
+| Ctrl+T | Anything with a name, files and symbols in one list |
+| Ctrl+G | A line |
+| Ctrl+Shift+. | A symbol in this file |
+| F12 | Where the name under the caret comes from |
+| Shift+F12 | Everywhere it is used |
+| Ctrl+Tab | The tab you used last |
+| Ctrl+Shift+E | The tree of files |
+
+## Find and replace
+
+**Ctrl+F** finds in the open file, **Ctrl+H** replaces there. With Shift, **Ctrl+Shift+F** and **Ctrl+Shift+H**, the same goes for the whole project.
+
+## Write
+
+| Key | What it does |
+|---|---|
+| Ctrl+Space | Suggests what can be written here |
+| Ctrl+. | Offers repairs for what is underlined |
+| F2 | Renames a symbol everywhere |
+| Shift+Alt+F | Formats the file |
+| Alt+Up, Alt+Down | Moves the line |
+| Ctrl+Alt+Up, Ctrl+Alt+Down | Adds a caret above or below |
+| Ctrl+Shift+[ and Ctrl+Shift+] | Folds and unfolds |
+| Ctrl+\ | Two files side by side |
+
+What is wrong is underlined, and **Ctrl+Shift+M** lists all of it. A click on a line in the list goes there.
+
+## Run and look inside
+
+| Key | What it does |
+|---|---|
+| F5 | Starts the game or the program, and goes on after a stop |
+| Shift+F5 | Ends it |
+| F9 | Sets or takes away a breakpoint, like a click beside the line number |
+| F10 | One line further |
+| F11 | Into the function that is called |
+
+While the program stands still, the values are beside the lines of the code.
+
+**Ctrl+`** opens a terminal in the project's folder.
+
+## Your text is safe
+
+Hex keeps a copy of what isn't saved yet, about a second after you typed it. That goes for scenes and prefabs too. After a crash or a power cut it is all back when Hex starts, and one undo shows the file as it was on the disk.
+
+When another program changes a file that is open, Hex shows the new text. If you had changed it as well, Hex asks and overwrites nothing by itself.
+
+## Next
+
+**Your First 3D Game** in the Help menu goes from an empty folder to a game you can give to somebody.

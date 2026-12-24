@@ -671,6 +671,8 @@ pub(super) struct Document {
     pub format: Format,
     /// Changes whenever `source` does, so what was worked out from the text can be kept.
     revision: u64,
+    /// Counts on with `revision` when the file gets its text.
+    kept: u64,
     /// A place has three numbers.
     solid: bool,
     saved: String,
@@ -732,6 +734,7 @@ impl Document {
             entities,
             format,
             revision: next_revision(),
+            kept: 0,
             solid,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -743,6 +746,12 @@ impl Document {
         Self::parse(path.to_owned(), source)
     }
 
+    /// Where a project keeps its scenes or prefabs, if it has a place for them.
+    pub fn folder(root: &Path, prefab: bool) -> PathBuf {
+        let folder = root.join(if prefab { "prefabs" } else { "scenes" });
+        if folder.is_dir() { folder } else { root.to_path_buf() }
+    }
+
     pub fn new_file(root: &Path, prefab: bool, solid: bool) -> Result<Self, String> {
         let (stem, suffix, source) = match (prefab, solid) {
             (true, false) => ("New Prefab", "prefab.hor", "prefab 2d\nentity Root {\n    at: (0, 0),\n}\n"),
@@ -750,9 +759,7 @@ impl Document {
             (false, false) => ("New Scene", "scene.hor", "scene 2d\n"),
             (false, true) => ("New Scene", "scene.hor", NEW_3D),
         };
-        // Where a project keeps its scenes and prefabs, if it has a place for them.
-        let folder = root.join(if prefab { "prefabs" } else { "scenes" });
-        let folder = if folder.is_dir() { folder } else { root.to_path_buf() };
+        let folder = Self::folder(root, prefab);
         for index in 1..=1000 {
             let name = if index == 1 {
                 format!("{stem}.{suffix}")
@@ -789,33 +796,27 @@ impl Document {
         self.source != self.saved
     }
 
-    pub fn save(&mut self) -> Result<(), String> {
-        if !self.dirty() {
-            return Ok(());
-        }
-        if fs::read_to_string(&self.path).map_err(|e| e.to_string())? != self.saved {
-            return Err("The document changed on disk. Reopen it before saving.".into());
-        }
-        static NEXT: AtomicU64 = AtomicU64::new(0);
-        let temporary = self.path.with_extension(format!(
-            "hor.{}.{}.tmp",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&temporary)
-            .map_err(|e| e.to_string())?;
-        let result = file
-            .write_all(self.source.as_bytes())
-            .and_then(|()| file.sync_all());
-        drop(file);
-        if let Err(error) = result.and_then(|()| fs::rename(&temporary, &self.path)) {
-            let _ = fs::remove_file(temporary);
-            return Err(error.to_string());
-        }
-        self.saved.clone_from(&self.source);
+    /// The text its file has, as far as Hex knows.
+    pub(super) fn saved(&self) -> &str {
+        &self.saved
+    }
+
+    /// A save of `text` is through. The document may have gone on since.
+    pub(super) fn now_on_disk(&mut self, text: &str) {
+        text.clone_into(&mut self.saved);
+        self.kept = next_revision();
+    }
+
+    /// Another number after each change and after each save.
+    pub(super) fn state(&self) -> u64 {
+        self.revision.max(self.kept)
+    }
+
+    /// Gets the text again that it had when Hex ended without asking. One step back shows what the file has.
+    pub(super) fn take_back(&mut self, text: &str) -> Result<(), String> {
+        let before = self.source.clone();
+        self.replace_source(text.to_owned())?;
+        self.undo.push(before);
         Ok(())
     }
 
@@ -1424,13 +1425,24 @@ impl Document {
         kind: &str,
         fields: &[(&str, &str)],
     ) -> Result<(), String> {
+        self.bring_component(index, kind, fields, true)
+    }
+
+    /// The same, and without `record` it belongs to the step before.
+    pub fn bring_component(
+        &mut self,
+        index: usize,
+        kind: &str,
+        fields: &[(&str, &str)],
+        record: bool,
+    ) -> Result<(), String> {
         let node = &self.entities[index];
         if node.components.iter().any(|c| c.kind == kind) {
             return Ok(());
         }
         let entries: Vec<_> = fields.iter().map(|(key, value)| format!("{key}: {value}")).collect();
         let text = block_text(&format!("{kind} {}", instance_name(kind, &node.components)), &entries);
-        self.patch(self.append(&node.block, &[text]), true)
+        self.patch(self.append(&node.block, &[text]), record)
     }
 
     pub fn remove_component(&mut self, index: usize, component: usize) -> Result<(), String> {
@@ -2085,32 +2097,5 @@ entity Yard {
         scene.apply_to_prefab(1, &mut changed).unwrap();
         let look = &changed.entities[0].components[0];
         assert_eq!(field_value(&look.fields, &changed.source, &["size"]), Some("(20, 30)"));
-    }
-
-    #[test]
-    fn a_document_is_saved_as_it_is() {
-        static ID: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "hex-engine-{}-{}",
-            std::process::id(),
-            ID.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&root).unwrap();
-        let path = root.join("Main.scene.hor");
-        let source = "scene 2d\n\nentity Hero {\n    at: (1, 5),\n    entity Light {},\n}\n";
-        fs::write(&path, source).unwrap();
-        let mut document = Document::load(&path).unwrap();
-        assert_eq!(document.entities[1].parent, Some(0));
-        assert_eq!(
-            document.entities[0].transform(&document.source).position,
-            Vec2::new(1.0, 5.0)
-        );
-        document.rename(1, "Glow").unwrap();
-        document.save().unwrap();
-        assert_eq!(
-            fs::read_to_string(&path).unwrap(),
-            source.replace("Light", "Glow")
-        );
-        fs::remove_dir_all(root).unwrap();
     }
 }

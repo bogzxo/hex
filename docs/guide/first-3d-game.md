@@ -1,0 +1,149 @@
+# Your first 3D game
+
+From an empty folder to a game you can send to somebody. Nothing has to be modelled first: the walls are made of blocks, and the player comes with the engine.
+
+## Make the project
+
+1. Choose **New HIDL Project...** in the menu **File**.
+2. Type a name. This guide uses `Yard`.
+3. Click the card **3D Game** and press Enter.
+
+Hex opens the scene `scenes/Main.scene.hor`: a yard with walls, steps, five coins and a gate.
+
+Press **F5**, or **Play**. Click into the game so that it gets the mouse.
+
+| Key | What it does |
+|---|---|
+| W A S D | Walk |
+| Mouse | Look |
+| Space | Jump |
+| Shift | Sprint |
+| Ctrl or C | Crouch |
+| V | See through the character's eyes, or from behind |
+
+Collect all five coins and the gate sinks into the ground. F5 in Hex stops the game.
+
+## Look around in the scene
+
+| What you do | What the view does |
+|---|---|
+| Hold the right mouse button and move | Looks around |
+| Hold the right button and press W A S D | Flies, E goes up, Q goes down, Shift is faster |
+| Drag with the middle button | Moves sideways |
+| Alt and drag with the left button | Goes round what is chosen |
+| F | Goes to what is chosen |
+| 1, 3 and 7 on the number pad | From the front, from the side, from above |
+
+A click chooses something. With Ctrl held it is added to what is chosen, and Shift with a drag draws a frame around several things.
+
+## Move, turn and scale
+
+| Key | Tool |
+|---|---|
+| W | Move |
+| E | Turn |
+| R | Scale |
+| T | Pull the sides of a block |
+
+Drag the coloured handles. Red is x, green is y, which is up, and blue is z.
+
+- Things move in steps, 0.25 m at first. **G** changes the steps.
+- They also stop where they meet a neighbour. A box around the neighbour shows what they have met.
+- Hold **V** to take a thing by one of its corners, and drag it onto the corner of another one.
+- Hold **Ctrl** while you drag to move freely.
+- **X** changes whose axes the handles follow, the world's or the thing's own.
+
+Every number can also be typed into the Inspector on the right. Ctrl+Z takes back whatever you did.
+
+## Build a room
+
+1. Open the menu for new entities above the scene tree and choose **Block: Room**. It appears where the view looks.
+2. Press **T** and pull its sides until it has the size you want.
+3. Keep the room chosen and choose **Block: Cut** in the same menu. A cut takes its shape out of the block it belongs to, here it makes a door in the front wall.
+4. Move the cut along the wall, or duplicate it with Ctrl+D for a window.
+
+Blocks can be walked on and bumped into without any more work. Their colour is `material` in the Inspector.
+
+The menu also has whole starting points, **Blockout: Two floors with stairs** for example.
+
+## Light
+
+A scene without a light is black in the game. The button **Scene light** above the view changes to a day or an evening to work in, which only Hex shows. The game always has the scene's own light:
+
+- `DirectionalLight3D` is the sun. Where it stands doesn't matter, only how it is turned.
+- `OmniLight3D` is a lamp that shines to all sides, `SpotLight3D` a cone.
+- `WorldEnvironment3D` is the sky and the look of the whole picture: exposure, fog and wind.
+- `LightProbeVolume3D` is a box in which walls and floors light each other. The yard has one. Make it a little larger than your room.
+
+There is one sun and one environment for a scene, and as many lamps as you like.
+
+## Put in a model
+
+Copy a `.glb` file into the folder `models` of the project. It appears under **Assets** after a moment, with a small picture. A file of more than 32 MB gets its picture once it is in a scene. Drag it into the view, and it stands on whatever is under the pointer.
+
+One unit is one metre. A model made in centimetres comes out a hundred times too large. The **Console** tab says so, and a **Scale** of 0.01 puts it right.
+
+The model brings its own materials. Add a `Material3D` to change them: it begins with the values of the model.
+
+Plants sway in the wind, in the game and in the view while the button **Motion** above it is on. How strong the wind blows is the **Wind** of the `WorldEnvironment3D`.
+
+## A figure that moves
+
+The player is `models/figure.glb`, a plain figure with bones and eight clips: `idle`, `walk`, `run`, `sprint`, `jump`, `fall`, `crouch` and `crouch_walk`. Every model with bones works the same way:
+
+- `Animator3D` plays a clip. Drag a model with bones into the scene and it has one already, if one of its clips is called idle. In the Inspector **clip** is a list of what the model has.
+- While **Motion** above the view is on, the figure you choose plays its clip there.
+- In a script, `animator.play("run", 0.15)` goes over to another clip within 0.15 seconds.
+- `BoneAttachment3D` makes an entity follow a bone, a lamp in a hand for example. Put the entity inside the figure and choose the **bone** from the list.
+
+To play as a figure of your own, open `prefabs/player.prefab.hor` and choose its file as the **asset** of `Mannequin`. If its clips have other names, change them in `animate` in `scripts/PlayerController.hor`.
+
+## Write a script
+
+A script is a behaviour that belongs to an entity. This one makes a thing go up and down. Save it as `scripts/Lift.hor`:
+
+```hidl
+namespace Yard;
+
+/// Goes up and down.
+behaviour Lift(@range(0, 10) height: f32 = 2.0, @range(0.1, 5) speed: f32 = 1.0) {
+    var gone: f32 = 0.0;
+    var way: f32 = 1.0;
+
+    on fixed_tick(dt) {
+        let step = this.speed * dt * this.way;
+        me.at = me.at + vec3(0.0, step, 0.0);
+        this.gone += step;
+        if (this.gone > this.height) this.way = -1.0;
+        if (this.gone < 0.0) this.way = 1.0;
+    }
+}
+```
+
+Choose a block in the scene, press **+ Add Component** in the Inspector and choose **Lift**. `height` and `speed` are there as fields, because they are parameters of the behaviour.
+
+- `me` is the entity, `this` is the behaviour itself.
+- `fixed_tick` runs 60 times a second, `dt` is the time since the last one.
+- `@range` gives a field its limits in the Inspector.
+
+`scripts/Coin.hor` and `scripts/Gate.hor` show two more things: how to notice that something is touched, and how to count what is left.
+
+## Change it while it runs
+
+Leave the game running, change a value in the Inspector or a script, and save. The game goes on with it. It doesn't begin again, so you stay where you are.
+
+A click beside a line number sets a breakpoint. The game stops when it comes to that line, and the values are shown beside the code.
+
+## Give it to somebody
+
+**Publish…** above the view makes a folder with the game. It has all it needs, so whoever gets it has to install nothing. Send the whole folder, not only the program in it.
+
+## When something isn't as it should be
+
+| What you see | What it is |
+|---|---|
+| The game is black | The scene has no light, or its lamps are far away |
+| Play starts another scene | **Play** starts the open scene, **Play Main** the one in `entry_scene` of `project.hor` |
+| A script does nothing | It isn't added to an entity yet |
+| A cut cuts nothing | It has to be inside a block in the scene tree |
+| The player falls through a model | A model needs a `Collider3D` with the shape `mesh`, blocks have theirs already |

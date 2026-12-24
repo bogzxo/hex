@@ -239,6 +239,8 @@ pub(super) struct AssetsDock {
     performer: Option<Performer>,
     /// What there is to say about a file beside its kind.
     notes: HashMap<PathBuf, Rc<str>>,
+    /// The models whose cards were on show without a picture.
+    pub bare: RefCell<Vec<PathBuf>>,
 }
 
 impl AssetsDock {
@@ -511,6 +513,7 @@ impl AssetsDock {
                 let shown = self.shown();
                 let (columns, pitch, height) = cells(self.list, body.width);
                 let width = body.width / columns as f32;
+                let mut again = false;
                 ctx.canvas.clipped(body, |canvas| {
                     let first = (offset / pitch) as usize * columns;
                     for (n, &index) in shown.iter().enumerate().skip(first) {
@@ -546,6 +549,13 @@ impl AssetsDock {
                             Rect::new(card.x + 8.0, card.y + 8.0, 40.0, 40.0)
                         };
                         let thumb = thumbs.of(path);
+                        if matches!(thumb, Thumb::Icon) && row.category == Some(Category::Models) {
+                            let mut bare = self.bare.borrow_mut();
+                            if !bare.contains(path) {
+                                bare.push(path.clone());
+                                again = true;
+                            }
+                        }
                         match self
                             .performer
                             .as_ref()
@@ -600,6 +610,9 @@ impl AssetsDock {
                         hits.push(Region::new(visible, Hit::Asset(index), hint));
                     }
                 });
+                if again {
+                    ctx.redraw_after(0.05);
+                }
                 // Frames are asked for only while a card acts.
                 if let Some(acting) = &self.performer {
                     ctx.redraw_after(acting.wait());

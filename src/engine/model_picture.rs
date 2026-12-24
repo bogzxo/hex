@@ -2,6 +2,7 @@
 //! that physics uses, which is in memory anyway and coarse, so it needs no renderer and no window.
 
 use glam::{Vec2, Vec3};
+use horizon::render3d::nanite::mesh3d::import::ImportedMaterial;
 use horizon_graphics::{Filter, Image};
 
 /// The side of the picture, and how many samples a pixel has along each axis.
@@ -13,12 +14,28 @@ const RIM: f32 = 3.0;
 /// What a model without a colour gets.
 pub(super) const GREY: [f32; 3] = [0.86, 0.87, 0.9];
 
-/// A model from above and from one side, as large as fits. Nothing when it has no surface.
-pub(super) fn draw(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Option<Image> {
-    draw_colored(positions, triangles, |_| GREY)
+/// From the light that a material sends back to what a screen shows.
+pub(super) fn shown(color: [f32; 4]) -> [f32; 3] {
+    [color[0], color[1], color[2]].map(|part| part.clamp(0.0, 1.0).powf(1.0 / 2.2))
 }
 
-/// The same with a colour for each triangle, by its number.
+/// The colour of a model as a whole, from the materials it came with. The mesh of physics doesn't say which triangle
+/// has which of them, so several are mixed.
+pub(super) fn color_of(materials: &[Option<ImportedMaterial>]) -> [f32; 3] {
+    let one = |material: &Option<ImportedMaterial>| {
+        material.as_ref().map_or(Vec3::from(GREY), |material| {
+            // One with a map is white here, which is the grey of the others.
+            Vec3::from(shown(material.base_color.to_array())) * Vec3::from(GREY)
+        })
+    };
+    if materials.is_empty() {
+        return GREY;
+    }
+    (materials.iter().map(one).sum::<Vec3>() / materials.len() as f32).to_array()
+}
+
+/// A model from above and from one side, as large as fits, with a colour for each triangle, by its number. Nothing
+/// when it has no surface.
 pub(super) fn draw_colored(
     positions: &[[f32; 3]],
     triangles: &[[u32; 3]],
@@ -94,11 +111,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_model_has_the_colour_of_its_materials() {
+        let of = |red, green, blue| {
+            let base_color = glam::Vec4::new(red, green, blue, 1.0);
+            Some(ImportedMaterial { base_color, ..ImportedMaterial::default() })
+        };
+        let [red, green, blue] = color_of(&[of(0.95, 0.4, 0.2)]);
+        assert!(red > green + 0.15 && green > blue + 0.1, "copper: {red} {green} {blue}");
+        let [red, green, _] = color_of(&[of(1.0, 0.0, 0.0), of(0.0, 1.0, 0.0)]);
+        assert!((red - green).abs() < 0.05, "both: {red} {green}");
+        assert_eq!(color_of(&[]), GREY);
+        assert_eq!(color_of(&[None]), GREY);
+        assert_eq!(color_of(&[of(1.0, 1.0, 1.0)]), GREY);
+    }
+
+    #[test]
     fn a_box_fills_its_picture_and_has_three_shades() {
         let corners: Vec<[f32; 3]> = (0..8).map(|i| [i & 1, i >> 1 & 1, i >> 2 & 1].map(|x| x as f32 * 2.0)).collect();
         let sides = [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5]];
         let triangles: Vec<[u32; 3]> = sides.iter().flat_map(|[a, b, c, d]| [[*a, *b, *c], [*a, *c, *d]]).collect();
-        let picture = draw(&corners, &triangles).unwrap();
+        let draw = |triangles: &[[u32; 3]]| draw_colored(&corners, triangles, |_| GREY);
+        let picture = draw(&triangles).unwrap();
         let pixels: Vec<[u8; 4]> = picture.rgba().as_chunks::<4>().0.to_vec();
         assert_eq!(pixels.len(), SIDE * SIDE);
         assert_eq!(pixels[0][3], 0);
@@ -108,8 +141,8 @@ mod tests {
         shades.sort_unstable();
         shades.dedup();
         assert!(shades.len() >= 3, "{shades:?}");
-        assert!(draw(&corners, &[]).is_none());
+        assert!(draw(&[]).is_none());
         // Numbers of vertices that don't exist are left out.
-        assert!(draw(&corners, &[[0, 1, 99]]).is_none());
+        assert!(draw(&[[0, 1, 99]]).is_none());
     }
 }

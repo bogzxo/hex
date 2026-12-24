@@ -9,8 +9,10 @@
 mod breadcrumbs;
 mod diagnostics;
 mod diff;
+mod disk;
 mod file_io;
 mod nav;
+mod saving;
 mod split;
 mod watch;
 
@@ -43,6 +45,8 @@ pub use self::file_io::{
     write_atomic,
 };
 pub use self::nav::{NavLocation, NavigationHistory};
+pub(crate) use self::disk::{Disk, NOT_NOTICED, OnTheirWay};
+pub use self::saving::Written;
 pub use self::split::{SPLIT_GAP, SplitDrag, SplitHandle};
 pub use self::watch::{ExternalChangeKind, ExternalChangeState};
 
@@ -74,10 +78,22 @@ pub enum OpenOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveOutcome {
     Saved(PathBuf),
+    /// On its way to a disk that takes its time, [`Editor::take_written`] says when it is there.
+    /// Only the saves called `aside` give this.
+    Writing(PathBuf),
     Unchanged(PathBuf),
     NeedsPath,
     ReadOnly,
     ExternalConflict(PathBuf),
+}
+
+/// Who waits for a save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wait {
+    /// The caller, until the file is on the disk.
+    Here,
+    /// Nobody when it takes longer, `quiet` when the person did not ask for the save.
+    Aside { quiet: bool },
 }
 
 /// Result of closing a tab with dirty-state checking.
@@ -554,6 +570,7 @@ pub struct Editor {
     twin: Option<Twin>,
     pending_close: Option<PendingClosePrompt>,
     last_external_poll: Option<Instant>,
+    saves: saving::Saves,
     actions: ActionQueue,
 }
 
@@ -584,6 +601,7 @@ impl Default for Editor {
             twin: None,
             pending_close: None,
             last_external_poll: None,
+            saves: saving::Saves::default(),
             actions: ActionQueue::new(),
         }
     }
@@ -1219,7 +1237,7 @@ impl Editor {
                         continue;
                     };
                     match self.save_tab_inner(idx, None, false)? {
-                        SaveOutcome::Saved(_) | SaveOutcome::Unchanged(_) => {
+                        SaveOutcome::Saved(_) | SaveOutcome::Writing(_) | SaveOutcome::Unchanged(_) => {
                             if let Some((still, _)) = self.tab_by_id(id) {
                                 self.close_tab_force(still);
                             }
@@ -1778,6 +1796,20 @@ impl Editor {
         self.save_tab_inner(index, None, false)
     }
 
+    /// Saves the active tab without holding up the window when the disk is busy. The file gets the text as it is
+    /// now, whatever is typed before it is written.
+    pub fn save_active_aside(&mut self, tidy: bool) -> Result<SaveOutcome, EditorError> {
+        let Some(index) = self.active else {
+            return Err(EditorError::MissingPath);
+        };
+        self.save_tab_aside(index, tidy)
+    }
+
+    /// Like [`Self::save_active_aside`] for any tab.
+    pub fn save_tab_aside(&mut self, index: usize, tidy: bool) -> Result<SaveOutcome, EditorError> {
+        self.save_tab_core(index, None, false, tidy, Wait::Aside { quiet: false })
+    }
+
     /// The save settings the next saves tidy files with.
     pub fn save_transforms(&self) -> SaveTransforms {
         self.save_transforms
@@ -1789,13 +1821,13 @@ impl Editor {
         self.save_transforms = transforms;
     }
 
-    /// Saves the active tab as it is, without tidying it. The autosave goes through here, a file
+    /// Saves the active tab as it is, without tidying it and without holding up the window. The autosave goes through here, a file
     /// being typed into is never rewritten behind the caret (`savingQuietly` in the C# save).
     pub fn save_active_quietly(&mut self) -> Result<SaveOutcome, EditorError> {
         let Some(index) = self.active else {
             return Err(EditorError::MissingPath);
         };
-        self.save_tab_core(index, None, false, false)
+        self.save_tab_core(index, None, false, false, Wait::Aside { quiet: true })
     }
 
     pub fn save_active_force(&mut self) -> Result<SaveOutcome, EditorError> {
@@ -1821,6 +1853,15 @@ impl Editor {
     }
 
     pub fn save_all(&mut self) -> Vec<(TabId, Result<SaveOutcome, EditorError>)> {
+        self.save_all_core(Wait::Here)
+    }
+
+    /// Like [`Self::save_all`] without holding up the window when the disk is busy.
+    pub fn save_all_aside(&mut self) -> Vec<(TabId, Result<SaveOutcome, EditorError>)> {
+        self.save_all_core(Wait::Aside { quiet: false })
+    }
+
+    fn save_all_core(&mut self, wait: Wait) -> Vec<(TabId, Result<SaveOutcome, EditorError>)> {
         let mut results = Vec::new();
         for index in 0..self.tabs.len() {
             let tab = &self.tabs[index];
@@ -1828,7 +1869,7 @@ impl Editor {
                 continue;
             }
             let id = tab.id;
-            let outcome = self.save_tab_inner(index, None, false);
+            let outcome = self.save_tab_core(index, None, false, true, wait);
             results.push((id, outcome));
         }
         results
@@ -1853,6 +1894,8 @@ impl Editor {
             // Nothing of the file is held as text; the preview reloads its own picture.
             return Ok(());
         }
+        // What Hex is still writing belongs to the file that is read.
+        self.finish_saves();
         let mut loaded = read_document_file(&path)?;
         let lossy = loaded.contains_nul;
         if lossy {
@@ -2429,6 +2472,10 @@ impl Editor {
             // baseline to go stale (the preview watches its own file).
             return None;
         }
+        if self.saves.of(tab.id).is_some() {
+            // The change on the disk may be Hex's own.
+            return None;
+        }
         let path = tab.path.as_deref()?;
         let state =
             watch::check_disk_change(path, tab.disk_text.as_deref(), tab.encoding, tab.disk_stamp)?;
@@ -2883,7 +2930,7 @@ impl Editor {
         save_as_path: Option<&Path>,
         force: bool,
     ) -> Result<SaveOutcome, EditorError> {
-        self.save_tab_core(index, save_as_path, force, true)
+        self.save_tab_core(index, save_as_path, force, true, Wait::Here)
     }
 
     /// The one guarded write path. `tidy` applies the save transforms first, as one undo step.
@@ -2893,7 +2940,12 @@ impl Editor {
         save_as_path: Option<&Path>,
         force: bool,
         tidy: bool,
+        wait: Wait,
     ) -> Result<SaveOutcome, EditorError> {
+        // Whoever waits for this save waits for the ones before it, or an older text would come after it.
+        if wait == Wait::Here {
+            self.finish_saves();
+        }
         let transforms = self.save_transforms;
         let Some(tab) = self.tabs.get_mut(index) else {
             return Err(EditorError::InvalidTab(index));
@@ -2943,8 +2995,11 @@ impl Editor {
             return Ok(SaveOutcome::ReadOnly);
         }
 
+        // While a save of this file is on its way, the disk has the old text or the one Hex wrote.
+        let on_its_way = self.saves.of(tab.id);
         if !force
             && same_path
+            && on_its_way.is_none()
             && watch::has_external_conflict(
                 &target,
                 tab.disk_text.as_deref(),
@@ -2965,7 +3020,15 @@ impl Editor {
         }
 
         let current_text = tab.widget.document().text();
+        if let Some(saving) = on_its_way
+            && saving.text == *current_text
+            && saving.encoding == tab.encoding
+            && saving.line_ending == tab.line_ending
+        {
+            return Ok(SaveOutcome::Writing(target));
+        }
         let unchanged = same_path
+            && on_its_way.is_none()
             && *current_text == *tab.saved_text
             && tab.encoding == tab.saved_encoding
             && tab.line_ending == tab.saved_line_ending
@@ -2983,6 +3046,24 @@ impl Editor {
             tab.saved_line_ending,
         );
         let bytes = encode_text(&on_disk, tab.encoding);
+        if let Wait::Aside { quiet } = wait
+            && same_path
+        {
+            let saving = saving::Saving {
+                tab: tab.id,
+                target: target.clone(),
+                text: current_text.to_string(),
+                on_disk,
+                encoding: tab.encoding,
+                line_ending: tab.line_ending,
+                quiet,
+            };
+            return Ok(if self.write_aside(saving, bytes)? {
+                SaveOutcome::Saved(target)
+            } else {
+                SaveOutcome::Writing(target)
+            });
+        }
         write_atomic(&target, &bytes)?;
 
         let stamp = FileStamp::from_path(&target);

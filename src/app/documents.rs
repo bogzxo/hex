@@ -34,6 +34,7 @@ use horizon_text::TextPosition;
 use horizon_tooling::{Answer, RequestId};
 use web_time::Instant;
 
+use super::saving_words;
 use super::windows::SHEET_Z;
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::dock::DockWorkbenchHost;
@@ -1596,7 +1597,7 @@ impl super::HexApp {
     fn documents_finish_format_save(&mut self, tab: TabId) {
         let outcome = self.with_editor(|ed| {
             let index = ed.tab_by_id(tab).map(|(index, _)| index)?;
-            Some(ed.save_tab(index))
+            Some(ed.save_tab_aside(index, true))
         });
         match outcome {
             Some(Ok(SaveOutcome::Saved(path))) => {
@@ -1604,6 +1605,7 @@ impl super::HexApp {
                 self.tabs_dirty = true;
                 self.set_status(format!("Saved {}", path.display()), false);
             }
+            Some(Ok(SaveOutcome::Writing(path))) => self.set_status(saving_words(&path), false),
             Some(Ok(SaveOutcome::Unchanged(path))) => {
                 self.set_status(format!("No changes in {}", path.display()), false);
             }

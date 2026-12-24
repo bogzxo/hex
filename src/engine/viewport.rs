@@ -885,7 +885,7 @@ impl Viewport {
                 canvas.rounded_rect(card, 10.0, t.surface.with_alpha(0.94));
                 canvas.stroke_rect(card, 10.0, 1.0, t.hairline());
 
-                let heading = "No 2D scene open";
+                let heading = if root.is_some() { "No scene open" } else { "No game open" };
                 let heading_w = ctx.font.semibold().measure(heading, 14.0).x;
                 canvas.text(
                     &ctx.font.semibold(),
@@ -897,7 +897,10 @@ impl Viewport {
                     14.0,
                     t.text,
                 );
-                let hint = "Create a scene or launch a bundled sample:";
+                let hint = match root {
+                    Some(_) => "Create a scene or launch a bundled sample:",
+                    None => "Create a game or launch a bundled sample:",
+                };
                 let hint_w = ctx.font.measure(hint, 12.0).x;
                 canvas.text(
                     ctx.font,
@@ -909,34 +912,34 @@ impl Viewport {
                     12.0,
                     t.readable_muted(),
                 );
-                let btn_label = "+ New 2D Scene";
-                let btn_w = (ctx.font.measure(btn_label, 12.5).x + 28.0).min(card.width - 32.0);
-                let btn = Rect::new(
-                    (card.x + (card.width - btn_w) * 0.5).round(),
-                    (card.y + 70.0).round(),
-                    btn_w.round(),
-                    28.0,
-                );
-                let fill = t.accent.with_alpha(if t.is_dark() { 0.22 } else { 0.15 });
-                canvas.rounded_rect(btn, 6.0, fill);
-                canvas.stroke_rect(btn, 6.0, 1.0, t.accent.with_alpha(0.45));
-                let lw = ctx.font.measure(btn_label, 12.5).x;
-                canvas.text(
-                    ctx.font,
-                    btn_label,
-                    Vec2::new(
-                        (btn.x + (btn.width - lw) * 0.5).round(),
-                        (btn.y + (btn.height - ctx.font.line_height(12.5)) * 0.5).round(),
-                    ),
-                    12.5,
-                    t.text,
-                );
-                if let Some(visible) = btn.intersection(area) {
-                    hits.push(Region::new(
-                        visible,
-                        Hit::NewFile { prefab: false, solid: false },
-                        "Create a new 2D scene",
-                    ));
+                // A scene needs a folder to be in, so without one a whole game is what can be made.
+                let new_scene = |solid| Hit::NewFile { prefab: false, solid };
+                let buttons = match root {
+                    Some(_) => vec![
+                        ("+ New 3D Scene", new_scene(true), "Create a new 3D scene"),
+                        ("+ New 2D Scene", new_scene(false), "Create a new 2D scene"),
+                    ],
+                    None => vec![("+ New Game...", Hit::Toolbar("engine:new_game"), "Create a 2D or 3D game")],
+                };
+                let width_of = |label: &str| ctx.font.measure(label, 12.5).x + 28.0;
+                let wanted = buttons.iter().map(|(label, ..)| width_of(label) + 8.0).sum::<f32>() - 8.0;
+                let fits = ((card.width - 32.0) / wanted).min(1.0);
+                let mut x = card.x + (card.width - wanted * fits) * 0.5;
+                for (label, hit, tip) in buttons {
+                    let btn_w = width_of(label) * fits;
+                    let btn = Rect::new(x.round(), (card.y + 70.0).round(), btn_w.round(), 28.0);
+                    x += btn_w + 8.0 * fits;
+                    canvas.rounded_rect(btn, 6.0, t.accent.with_alpha(if t.is_dark() { 0.22 } else { 0.15 }));
+                    canvas.stroke_rect(btn, 6.0, 1.0, t.accent.with_alpha(0.45));
+                    let lw = ctx.font.measure(label, 12.5).x;
+                    canvas.clipped(btn, |c| {
+                        let y = btn.y + (btn.height - ctx.font.line_height(12.5)) * 0.5;
+                        let at = Vec2::new((btn.x + (btn.width - lw) * 0.5).round(), y.round());
+                        c.text(ctx.font, label, at, 12.5, t.text);
+                    });
+                    if let Some(visible) = btn.intersection(area) {
+                        hits.push(Region::new(visible, hit, tip));
+                    }
                 }
 
                 let gap = 6.0;

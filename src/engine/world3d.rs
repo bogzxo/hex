@@ -323,15 +323,25 @@ impl DocumentWorld3D {
         self.shine();
     }
 
-    /// Switches the editor's own light on where it is wanted, or where the scene has none.
-    fn shine(&mut self) {
-        let own = [self.sun, self.sky];
-        let there = |id: EntityId| !own.contains(&id) && self.world.hierarchy_enabled(id);
-        let sky = self.has::<WorldEnvironment3D>(&there);
-        let lit = sky
+    /// Whether an entity is one of the scene, and not the editor's own light, and not switched off.
+    fn is_there(&self, id: EntityId) -> bool {
+        ![self.sun, self.sky].contains(&id) && self.world.hierarchy_enabled(id)
+    }
+
+    /// Whether the scene, prefabs included, has any light of its own. Without one a game is black.
+    pub fn has_light(&self) -> bool {
+        let there = |id: EntityId| self.is_there(id);
+        self.has::<WorldEnvironment3D>(&there)
             || self.has::<DirectionalLight3D>(&there)
             || self.has::<OmniLight3D>(&there)
-            || self.has::<SpotLight3D>(&there);
+            || self.has::<SpotLight3D>(&there)
+    }
+
+    /// Switches the editor's own light on where it is wanted, or where the scene has none.
+    fn shine(&mut self) {
+        let there = |id: EntityId| self.is_there(id);
+        let sky = self.has::<WorldEnvironment3D>(&there);
+        let lit = self.has_light();
         // How the scene is drawn stays its own under any light.
         let own = self.world.query::<WorldEnvironment3D>().find(|(id, _)| there(*id)).map(|(_, own)| own.clone());
         let own = own.unwrap_or_default();
@@ -637,8 +647,10 @@ mod tests {
         };
         let (mut world, mut document) = open(room(1));
         assert_eq!(suns(&world), 1);
+        assert!(!world.has_light(), "the editor's own doesn't count");
         document.add_component(0, "DirectionalLight3D").unwrap();
         world.read(&document);
+        assert!(world.has_light());
         assert_eq!(world.world.entity(world.sun).map(|sun| sun.enabled), Some(false));
         assert_eq!(suns(&world), 1);
         world.set_light(Light::Evening);

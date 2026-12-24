@@ -6,6 +6,10 @@ use std::path::{Path, PathBuf};
 
 const PREFAB: &str = include_str!("character/player.prefab.hor");
 const SCRIPT: &str = include_str!("character/PlayerController.hor");
+/// The body with its clips, made by `character/make_figure.py`.
+pub(crate) const FIGURE: &[u8] = include_bytes!("character/figure.glb");
+/// Where the prefab looks for it.
+pub(crate) const FIGURE_PLACE: &str = "models/figure.glb";
 /// What the script asks a project for.
 const NEEDS: [(&str, &[&str]); 3] = [
     ("layers", &["world", "actors", "camera_blockers"]),
@@ -67,6 +71,18 @@ fn completed(project: &str) -> Option<String> {
     Some(text)
 }
 
+/// The prefab and the script of a character, for a project whose blocks stand on the layer `solid`.
+pub(crate) fn texts(namespace: &str, prefab: &str, script: &str, entity: &str, solid: &str) -> (String, String) {
+    let fill = |text: &str| {
+        text.replace("{{namespace}}", namespace)
+            .replace("{{prefab}}", prefab)
+            .replace("{{solid}}", solid)
+            .replace("{{script}}", script)
+            .replace("{{entity}}", entity)
+    };
+    (fill(PREFAB), fill(SCRIPT))
+}
+
 /// Copies the character into the project in `root`.
 pub(super) fn duplicate(root: &Path) -> Result<Character, String> {
     let manifest = root.join("project.hor");
@@ -86,25 +102,24 @@ pub(super) fn duplicate(root: &Path) -> Result<Character, String> {
                 && !root.join(format!("scripts/{script}.hor")).exists()
         })
         .ok_or("There are too many players")?;
-    let fill = |text: &str| {
-        text.replace("{{namespace}}", namespace(&project))
-            .replace("{{prefab}}", &prefab_name)
-            .replace("{{solid}}", &solid)
-            .replace("{{script}}", &script_name)
-            .replace("{{entity}}", &entity)
-    };
+    let (prefab, script) = texts(namespace(&project), &prefab_name, &script_name, &entity, &solid);
     let made = Character {
         prefab: root.join(format!("prefabs/{prefab_name}.prefab.hor")),
         script: root.join(format!("scripts/{script_name}.hor")),
     };
-    let write = |path: &Path, text: &str| {
+    let write = |path: &Path, text: &[u8]| {
         path.parent().map_or(Ok(()), fs::create_dir_all).map_err(|e| e.to_string())?;
         fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
     };
-    write(&made.prefab, &fill(PREFAB))?;
-    write(&made.script, &fill(SCRIPT))?;
+    // Several players can share it, and one that somebody changed stays theirs.
+    let figure = root.join(FIGURE_PLACE);
+    if !figure.exists() {
+        write(&figure, FIGURE)?;
+    }
+    write(&made.prefab, prefab.as_bytes())?;
+    write(&made.script, script.as_bytes())?;
     if project_after != project {
-        write(&manifest, &project_after)?;
+        write(&manifest, project_after.as_bytes())?;
     }
     Ok(made)
 }
@@ -126,17 +141,20 @@ mod tests {
         let copied = fs::read_to_string(&first.prefab).unwrap();
         for name in NEEDS.iter().flat_map(|(_, names)| names.iter()) {
             let quoted = format!("\"{name}\"");
-            assert!(!text.contains(&quoted) && !copied.contains(&quoted), "HIDL refuses {quoted}, a known name, in quotes");
+            assert!(!text.contains(&format!("({quoted}")) && !copied.contains(&quoted), "HIDL refuses {quoted}, a known name, in quotes");
         }
         let after = fs::read_to_string(root.join("project.hor")).unwrap();
         assert!(after.contains("layers: [world, props, actors, camera_blockers]"), "{after}");
         assert!(after.contains("tags: [player]") && after.contains("toggle_view]"), "{after}");
 
+        assert!(copied.contains(FIGURE_PLACE) && fs::read(root.join(FIGURE_PLACE)).unwrap() == FIGURE);
+        fs::write(root.join(FIGURE_PLACE), "my own").unwrap();
         fs::write(&first.script, "mine now").unwrap();
         let second = duplicate(&root).unwrap();
         assert!(second.prefab.ends_with("player_2.prefab.hor"));
         assert!(second.script.ends_with("PlayerController2.hor"));
         assert_eq!(fs::read_to_string(&first.script).unwrap(), "mine now");
+        assert_eq!(fs::read_to_string(root.join(FIGURE_PLACE)).unwrap(), "my own");
         assert_eq!(fs::read_to_string(root.join("project.hor")).unwrap(), after);
         let prefab = super::super::document::Document::load(&second.prefab).unwrap();
         assert!(prefab.is_3d() && prefab.entities[0].name == "Player2");
@@ -146,6 +164,31 @@ mod tests {
         scene.read(&prefab);
         let arms: Vec<_> = scene.world.query::<horizon::components3d::SpringArm3D>().map(|(_, arm)| arm.layer).collect();
         assert_eq!(arms, [0b1001], "{:?}", scene.problems);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_figure_has_every_clip_the_script_plays() {
+        use horizon::assets3d::{AssetPath, CookService, CookState, MeshSource};
+        let root = std::env::temp_dir().join(format!("hex-character-figure-{}", std::process::id()));
+        fs::create_dir_all(root.join("models")).unwrap();
+        fs::write(root.join(FIGURE_PLACE), FIGURE).unwrap();
+        let mut library = CookService::new(&root, horizon::core::threading::WorkScheduler::new(2));
+        let ticket = library.request(MeshSource::File(AssetPath::new(FIGURE_PLACE)), Default::default());
+        let started = std::time::Instant::now();
+        let cooked = loop {
+            match library.state(ticket) {
+                Some(CookState::Ready(cooked)) => break cooked,
+                Some(CookState::Failed(why)) => panic!("{why}"),
+                _ => assert!(started.elapsed().as_secs() < 30, "it never came"),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        let rig = cooked.mesh.rig().expect("it has bones");
+        let has: Vec<&str> = rig.clips.iter().map(|clip| &*clip.name).collect();
+        // The words of the script that name a clip are its only text.
+        let words: std::collections::BTreeSet<&str> = SCRIPT.split('"').skip(1).step_by(2).collect();
+        assert!(words.len() == 8 && words.iter().all(|word| has.contains(word)), "{words:?} {has:?}");
         let _ = fs::remove_dir_all(&root);
     }
 

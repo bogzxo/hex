@@ -101,6 +101,33 @@ fn a_file_that_is_opened_by_a_key_has_the_keyboard() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+#[test]
+fn what_is_typed_after_opening_the_search_is_looked_for() {
+    for action in [AppAction::FindInFile, AppAction::ReplaceInFile] {
+        for from in ["text", "sidebar"] {
+            let (mut window, folder) = with_a_file("search-typed");
+            begin_again(&mut window);
+            if from == "sidebar" {
+                app(&mut window).dispatch(AppAction::ShowSidebarView(SidebarView::Explorer));
+                window.frame();
+                window.frame();
+            }
+            assert_eq!(keyboard(&mut window), from);
+            app(&mut window).dispatch(action.clone());
+            // The first letters come before the search was ever painted.
+            window.0.push_input(InputEvent::Text("tw".to_owned()));
+            window.frame();
+            window.0.push_input(InputEvent::Text("o".to_owned()));
+            window.frame();
+            let query = app(&mut window).with_mounted_editor(|code| code.find_texts().0.to_owned());
+            assert_eq!(query.as_deref(), Some("two"), "{action:?} from {from}");
+            assert_eq!(text(&mut window).as_deref(), Some(TEXT));
+            drop(window);
+            let _ = fs::remove_dir_all(&folder);
+        }
+    }
+}
+
 /// Which panel has the keyboard, `text` when the text has it and `none` for a window or a box.
 fn keyboard(window: &mut Window) -> String {
     let app = app(window);

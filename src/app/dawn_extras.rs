@@ -30,7 +30,7 @@ mod live;
 mod live_scratch;
 mod macros;
 mod note;
-mod onboarding;
+pub(in crate::app) mod onboarding;
 mod picker;
 mod scratch;
 

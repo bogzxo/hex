@@ -115,7 +115,7 @@ impl super::super::HexApp {
     /// `horizon-player.exe` instead of CLI `hidl dap`.
     pub(in crate::app) fn tools_start_debugging(&mut self) {
         if self.game_2d_root().is_some() {
-            self.save_all();
+            self.save_all_now();
             self.engine_enter();
             self.engine_run();
             return;
@@ -166,7 +166,7 @@ impl super::super::HexApp {
             return;
         }
         if self.editor.active_path().is_some() {
-            self.save_all();
+            self.save_all_now();
         }
         let name = plan.configuration.name.clone();
         let adapter = plan.launch.adapter.display_name.clone();
@@ -342,7 +342,7 @@ impl super::super::HexApp {
         if self.tools.debug.is_game() {
             self.tools.debug.stop();
             self.engine_stop(false);
-            self.save_all();
+            self.save_all_now();
             self.engine_enter();
             self.engine_run_again();
             return;
@@ -363,7 +363,7 @@ impl super::super::HexApp {
     /// `horizon-player.exe` for 2D Engine game projects). Returns whether it was handed over.
     pub(super) fn tools_run_without_debugging(&mut self) -> bool {
         if self.game_2d_root().is_some() {
-            self.save_all();
+            self.save_all_now();
             self.engine_enter();
             self.engine_run();
             return true;
@@ -384,7 +384,7 @@ impl super::super::HexApp {
             }
         };
         if self.editor.active_path().is_some() {
-            self.save_all();
+            self.save_all_now();
         }
         self.tools.note_run_plan(&plan);
         self.tools_state.output_panel_dirty = true;

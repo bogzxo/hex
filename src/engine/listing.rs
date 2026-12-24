@@ -147,6 +147,38 @@ impl Lister {
     }
 }
 
+/// The files of a project while its code is in front. The tree of files only watches the folders that are open in it,
+/// but a script can be wrong because of any file in the project.
+#[derive(Default)]
+pub(crate) struct ProjectFiles {
+    root: PathBuf,
+    lister: Lister,
+    /// The first look only says what is there.
+    begun: bool,
+}
+
+impl ProjectFiles {
+    /// The HIDL files below `root` that are new, written or gone since the last time, and whether they are there.
+    pub fn poll(&mut self, root: &Path) -> Vec<(PathBuf, bool)> {
+        if self.root != root {
+            *self = Self { root: root.to_path_buf(), ..Self::default() };
+        }
+        let Some((_, changes)) = self.lister.poll(root) else { return Vec::new() };
+        if !std::mem::replace(&mut self.begun, true) {
+            return Vec::new();
+        }
+        let manifest = changes.manifest.then(|| root.join("project.hor"));
+        let written = changes.written.into_iter().chain(manifest).map(|path| (path, true));
+        let all = written.chain(changes.gone.into_iter().map(|path| (path, false)));
+        all.filter(|(path, _)| path.extension().is_some_and(|kind| kind.eq_ignore_ascii_case("hor"))).collect()
+    }
+
+    /// When the answer of a look is to be fetched. Nothing else wakes the window for this.
+    pub fn delay(&self) -> Option<Duration> {
+        self.lister.looking.is_some().then_some(SOON)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +201,33 @@ mod tests {
         let changes = before.changes(&at(&[("a.png", 1), ("c.hor", 1), ("d.glb", 1)], 2));
         let wanted = Changes { written: vec!["d.glb".into()], gone: vec!["b.glb".into()], moved: true, manifest: true };
         assert_eq!(changes, wanted);
+    }
+
+    #[test]
+    fn a_script_in_any_folder_is_noticed_and_the_first_look_says_nothing() {
+        let folder = std::env::temp_dir().join(format!("hex-project-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("prefabs/deep")).unwrap();
+        let (one, two) = (folder.join("prefabs/deep/one.prefab.hor"), folder.join("two.hor"));
+        std::fs::write(&one, "1").unwrap();
+        std::fs::write(&two, "2").unwrap();
+        let mut files = ProjectFiles::default();
+        let mut look = || {
+            files.lister.hurry();
+            let mut found = files.poll(&folder);
+            while files.delay().is_some() {
+                std::thread::sleep(Duration::from_millis(2));
+                found.extend(files.poll(&folder));
+            }
+            found
+        };
+        assert!(look().is_empty());
+        std::fs::write(&one, "longer").unwrap();
+        std::fs::write(folder.join("picture.png"), "no script").unwrap();
+        std::fs::remove_file(&two).unwrap();
+        assert_eq!(look(), [(one, true), (two, false)]);
+        assert!(look().is_empty());
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
