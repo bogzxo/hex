@@ -2839,7 +2839,12 @@ mod tests {
         };
         stroke(&mut view);
         let mask = "paint/Yard_Floor.png";
-        let red = |view: &EngineWorkspaceView| view.document.as_ref().unwrap().masks.get(mask).unwrap().paint.at(Vec2::ZERO)[1];
+        #[track_caller]
+        fn red(view: &EngineWorkspaceView) -> f32 {
+            let masks = &view.document.as_ref().unwrap().masks;
+            let mask = masks.get("paint/Yard_Floor.png");
+            mask.unwrap_or_else(|| panic!("{:?}", masks.iter().map(|(path, _)| path).collect::<Vec<_>>())).paint.at(Vec2::ZERO)[1]
+        }
         let shown = |view: &mut EngineWorkspaceView| {
             let world = &view.view3d.get_mut().as_ref().unwrap().scene.world;
             let masks = world.resources.get::<horizon::components3d::GroundMasks3D>();
