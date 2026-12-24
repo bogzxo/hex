@@ -370,6 +370,11 @@ impl Drop for Game {
 fn the_hero_of_the_2d_template_walks_and_jumps() {
     let made = Made::new("hero");
     let root = made.project(ProjectTemplate::Scene2d, "Starter", TypingMode::Gradual);
+    // The coins turn, and here only the hero may move.
+    let coin = fs::read_to_string(root.join("scripts/Coin.hor")).expect("the script of the coins");
+    let turns = "me.scale = vec2(cos(this.time * 4), 1);";
+    assert_eq!(coin.matches(turns).count(), 1);
+    put(&root, "scripts/Coin.hor", &coin.replace(turns, ""));
     let mut game = Game::start(&root);
     // It falls from where the scene has it, onto the ground.
     game.wait("the ground", |game| game.hero.y < -63.9);
