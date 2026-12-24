@@ -628,6 +628,9 @@ impl std::fmt::Debug for DebugManager {
     }
 }
 
+/// What the debugger of HIDL calls stopping where a script fails. It does so unless told otherwise.
+const FAULTS: &str = "faults";
+
 impl DebugManager {
     pub fn new() -> Self {
         Self {
@@ -637,7 +640,7 @@ impl DebugManager {
             breakpoints: BTreeMap::new(),
             function_breakpoints: Vec::new(),
             exception_filters: vec![ExceptionFilter {
-                id: "faults".to_owned(),
+                id: FAULTS.to_owned(),
                 label: "Faults".to_owned(),
                 description: "Stop where a script fails".to_owned(),
                 default: true,
@@ -1313,6 +1316,12 @@ impl DebugManager {
             .map(|(_, list)| list.iter().filter(|spec| spec.enabled).count())
             .sum();
         of_files + self.function_breakpoints.len()
+    }
+
+    /// How many reasons a running script has to stop: its breakpoints, and faults if they are one.
+    pub fn script_stops(&self) -> usize {
+        let faults = *self.exception_choice.get(FAULTS).unwrap_or(&true);
+        self.script_breakpoints() + usize::from(faults)
     }
 
     pub fn restart(&mut self) -> Result<(), String> {

@@ -1731,12 +1731,9 @@ pub fn apply_debug_actions(
             DebugViewAction::StepOver => tools.debug.step_over(),
             DebugViewAction::StepIn => tools.debug.step_in(),
             DebugViewAction::StepOut => tools.debug.step_out(),
-            DebugViewAction::Restart => {
-                if let Err(err) = tools.debug.restart() {
-                    say(app_out, err, true);
-                }
-            }
-            DebugViewAction::Stop => tools.debug.stop(),
+            // As with their keys: only the app can stop and start a game that is debugged.
+            DebugViewAction::Restart => app_out.push(AppAction::RunCommand("debug.restart".to_owned())),
+            DebugViewAction::Stop => app_out.push(AppAction::RunCommand("debug.stop".to_owned())),
             DebugViewAction::ToggleHexLocals => {
                 let next = !tools.debug.hex_locals();
                 tools.debug.set_hex_locals(next);
@@ -2968,6 +2965,15 @@ mod tests {
         }
     }
 
+    /// A game was started by the app, so the debugger alone can't start it again.
+    #[test]
+    fn restart_and_stop_are_left_to_the_app() {
+        let mut out = vec![];
+        apply_debug_actions(&mut Tools::new(), vec![DebugViewAction::Restart, DebugViewAction::Stop], &mut out);
+        let asked = ["debug.restart", "debug.stop"].map(|id| AppAction::RunCommand(id.to_owned()));
+        assert_eq!(out, asked);
+    }
+
     /// While a game stands still nothing else asks for a picture, and what a row offers would never be seen.
     #[test]
     fn the_row_under_the_pointer_is_drawn_again() {
@@ -2983,7 +2989,7 @@ mod tests {
             ui.update(&input, bounds, 0.0);
             ui.draw(&mut Canvas::new(), 1.0);
             let before = ui.needs_redraw();
-            input.push(InputEvent::MouseMotion(at));
+            input.push(InputEvent::moved(at));
             ui.update(&input, bounds, 0.0);
             let shown = ui.get::<DebugPanel>(id).unwrap().hover_row;
             (before, ui.needs_redraw(), shown)
