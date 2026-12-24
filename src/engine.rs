@@ -405,6 +405,8 @@ enum Edit {
     Tree,
     Assets,
     Component,
+    /// What to make, in the menu of new things.
+    New,
     /// Which file of a list with all of them.
     File,
     Field(usize, Property),
@@ -1778,11 +1780,19 @@ impl EngineWorkspaceView {
                 .iter()
                 .map(|(name, word)| ((*name).to_owned(), Hit::Preset(word)))
                 .collect(),
-            Popup::Create => std::iter::once(("Empty entity".into(), Hit::Create(None)))
-                .chain(self.block_menu())
-                .chain([heading("With a component")])
-                .chain(self.component_kinds().into_iter().map(|kind| (kind.clone(), Hit::Create(Some(kind)))))
-                .collect(),
+            Popup::Create => {
+                let filter = match &self.edit {
+                    Some(edit) if matches!(edit.kind, Edit::New) => edit.text.to_lowercase(),
+                    _ => String::new(),
+                };
+                std::iter::once(("Empty entity".into(), Hit::Create(None)))
+                    .chain(self.block_menu())
+                    .chain([heading("With a component")])
+                    .chain(self.component_kinds().into_iter().map(|kind| (kind.clone(), Hit::Create(Some(kind)))))
+                    // The headings say nothing over the few that are left.
+                    .filter(|(name, hit)| filter.is_empty() || *hit != Hit::Note && name.to_lowercase().contains(&filter))
+                    .collect()
+            }
             Popup::Components => {
                 let filter = self
                     .edit
@@ -1854,7 +1864,7 @@ impl EngineWorkspaceView {
             }
             Edit::Tree => find(&Hit::FilterTree),
             Edit::Assets => find(&Hit::AssetSearch),
-            Edit::Component | Edit::File => None,
+            Edit::Component | Edit::New | Edit::File => None,
             Edit::Field(_, property) => {
                 let field = find(&Hit::Property(property.clone()))?;
                 let Some((axis, count)) = editor.axis.as_ref().map(|part| part.0).zip(property.kind.axes()) else {
@@ -1931,6 +1941,7 @@ impl EngineWorkspaceView {
                 Edit::Tree => "Filter scene tree",
                 Edit::Assets => "Search assets",
                 Edit::Component => "Find component",
+                Edit::New => "Find what to make",
                 Edit::File => "Find file",
                 Edit::Field(_, property) => &*property.key,
             };
@@ -2021,7 +2032,8 @@ impl EngineWorkspaceView {
             self.edit_text(Some(Key::Enter), None);
         }
         // The reason of what wasn't taken stays in the console, and what was searched for has been found.
-        let done = |editor: &Editor| editor.fault.is_some() || editor.all || matches!(editor.kind, Edit::File);
+        let searched = |editor: &Editor| matches!(editor.kind, Edit::File | Edit::Component | Edit::New);
+        let done = |editor: &Editor| editor.fault.is_some() || editor.all || searched(editor);
         if self.edit.as_ref().is_some_and(done) {
             self.edit = None;
         }
@@ -2073,6 +2085,16 @@ impl EngineWorkspaceView {
                             .find(|kind| kind.to_lowercase().contains(&filter));
                         if let Some(kind) = kind {
                             self.add_component(&kind);
+                        }
+                    }
+                    Edit::New => {
+                        // The list is what the typed text leaves of it, so the text has to be there.
+                        let typed = !editor.text.is_empty();
+                        self.edit = Some(editor);
+                        let first = self.options(&Popup::Create).into_iter().next();
+                        self.edit = None;
+                        if let Some((_, Hit::Create(kind))) = first.filter(|_| typed) {
+                            self.create_beside(kind.as_deref());
                         }
                     }
                     Edit::File => {
@@ -2348,11 +2370,15 @@ impl EngineWorkspaceView {
                 self.create_document(prefab, solid);
                 self.popup = None;
             }
-            Hit::AddEntity => self.popup = Some(Popup::Create),
+            Hit::AddEntity => {
+                self.popup = Some(Popup::Create);
+                self.begin_edit(Edit::New, String::new());
+            }
             Hit::Note => {}
             Hit::Create(kind) => {
                 self.create_beside(kind.as_deref());
                 self.popup = None;
+                self.edit = None;
             }
             Hit::Entity(id) if self.is_3d() && (self.shift || self.primary) => {
                 if self.shift {
@@ -4077,6 +4103,37 @@ mod script_saved_tests {
         once.sort();
         once.dedup();
         assert_eq!(once.len(), count, "no name twice: {names:?}");
+    }
+
+    #[test]
+    fn typing_searches_the_menu_for_new_entities() {
+        let mut shown = Shown::new("scene 3d\nentity Thing {\n    at: (0, 0, 0),\n}\n");
+        let button = shown.area(|hit| *hit == Hit::AddEntity);
+        shown.click(button.center());
+        let names = |view: &EngineWorkspaceView| -> Vec<String> {
+            view.options(&Popup::Create).into_iter().map(|(name, _)| name).collect()
+        };
+        let all = names(shown.view()).len();
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        assert!(view.edit_text(None, Some("omnil")));
+        let left = names(view);
+        assert!(left.len() < all && left.contains(&"OmniLight3D".to_owned()) && !left.contains(&"One block".to_owned()), "{left:?}");
+        assert!(view.edit_text(Some(Key::Enter), None));
+        assert!(view.popup.is_none() && view.edit.is_none());
+        let document = view.document.as_ref().unwrap();
+        assert!(document.entities.len() == 2 && document.source.contains("OmniLight3D"), "{}", document.source);
+
+        // Enter without a word makes nothing, and what was typed doesn't stay behind after a press beside the menu.
+        shown.click(button.center());
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        assert!(view.edit_text(Some(Key::Enter), None));
+        assert_eq!(view.document.as_ref().unwrap().entities.len(), 2);
+        assert!(view.edit.is_none());
+        shown.click(button.center());
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        assert!(view.edit_text(None, Some("smo")));
+        view.leave_edit();
+        assert!(view.edit.is_none());
     }
 
     #[test]
