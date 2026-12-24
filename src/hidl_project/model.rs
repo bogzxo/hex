@@ -110,9 +110,9 @@ impl ProjectTemplate {
             Self::Library => {
                 "Code that other projects use, with tests.\nNothing to run by itself."
             }
-            Self::SampleSuperSolstice => "Coyote-time jumping, stomps,\n? coin blocks & fireballs.",
+            Self::SampleSuperSolstice => "Run, jump on enemies, hit blocks\nfor coins and throw fireballs.",
             Self::SampleRadHorizonRacer => {
-                "OutRun perspective road, hills,\npalms, traffic & turbo."
+                "Race along the coast, over hills\nand past traffic, with turbo."
             }
             Self::SampleSolsticeDungeon => "Dash combat, torches, and enemies\nthat find their way to you.",
         }
