@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use super::assets_dock::AssetsDock;
+use super::moved::Moved;
 
 /// When a file was written and how long it is.
 pub(super) type Stamp = (Option<SystemTime>, u64);
@@ -44,17 +45,20 @@ impl Listing {
     pub fn changes(&self, now: &Self) -> Changes {
         let mut before: HashMap<&Path, &Stamp> = self.files.iter().map(|(path, stamp)| (&**path, stamp)).collect();
         let mut changes = Changes { manifest: self.manifest != now.manifest, ..Changes::default() };
+        let mut came = Vec::new();
         for (path, stamp) in &now.files {
             match before.remove(&**path) {
                 Some(known) if known == stamp => {}
                 Some(_) => changes.written.push(path.clone()),
                 None => {
+                    came.push((&**path, stamp));
                     changes.moved = true;
                     changes.written.push(path.clone());
                 }
             }
         }
-        changes.gone = before.into_keys().map(Path::to_path_buf).collect();
+        changes.gone = before.keys().map(|path| path.to_path_buf()).collect();
+        changes.renamed = super::moved::moved(before.into_iter().collect(), &came);
         changes.moved |= !changes.gone.is_empty();
         changes
     }
@@ -65,6 +69,8 @@ pub(super) struct Changes {
     /// New files, and those with another content.
     pub written: Vec<PathBuf>,
     pub gone: Vec<PathBuf>,
+    /// Those of both that are the same file under another name.
+    pub renamed: Vec<Moved>,
     /// Whether other files are there than before.
     pub moved: bool,
     pub manifest: bool,
@@ -155,6 +161,8 @@ pub(crate) struct ProjectFiles {
     lister: Lister,
     /// The first look only says what is there.
     begun: bool,
+    /// What got another name, for who asks.
+    pub renamed: Vec<Moved>,
 }
 
 impl ProjectFiles {
@@ -167,6 +175,7 @@ impl ProjectFiles {
         if !std::mem::replace(&mut self.begun, true) {
             return Vec::new();
         }
+        self.renamed.extend(changes.renamed);
         let manifest = changes.manifest.then(|| root.join("project.hor"));
         let written = changes.written.into_iter().chain(manifest).map(|path| (path, true));
         let all = written.chain(changes.gone.into_iter().map(|path| (path, false)));

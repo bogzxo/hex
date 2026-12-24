@@ -19,6 +19,7 @@ mod inspector;
 pub(crate) mod listing;
 mod masks;
 pub(crate) mod morph;
+pub(crate) mod moved;
 mod pipeline;
 mod play;
 pub(crate) use play::movement_override;
@@ -481,6 +482,16 @@ enum Drag {
     },
 }
 
+/// What [`EngineWorkspaceView::follow_folder`] found.
+#[derive(Default)]
+pub(crate) struct FolderNews {
+    /// Whether something is to be drawn again.
+    pub redraw: bool,
+    /// The scripts that were written.
+    pub scripts: Vec<(PathBuf, String)>,
+    pub moved: Vec<moved::Moved>,
+}
+
 pub(crate) struct EngineWorkspaceView {
     root: Option<PathBuf>,
     document: Option<Document>,
@@ -702,14 +713,14 @@ impl EngineWorkspaceView {
     }
 
     /// Takes over what other programs did in the project's folder: files that came, went or were written, and the
-    /// layers that the project names. Whether something is to be drawn again, and the scripts that were written.
-    pub(crate) fn follow_folder(&mut self) -> (bool, Vec<(PathBuf, String)>) {
+    /// layers that the project names.
+    pub(crate) fn follow_folder(&mut self) -> FolderNews {
         // The list doesn't move under a drag.
         if self.drag.is_some() {
-            return (false, Vec::new());
+            return FolderNews::default();
         }
-        let Some(root) = self.root.clone() else { return (false, Vec::new()) };
-        let Some((now, changes)) = self.lister.poll(&root) else { return (false, Vec::new()) };
+        let Some(root) = self.root.clone() else { return FolderNews::default() };
+        let Some((now, changes)) = self.lister.poll(&root) else { return FolderNews::default() };
         if changes.moved {
             self.show_files(now.paths());
         }
@@ -739,7 +750,37 @@ impl EngineWorkspaceView {
                 Err(_) => {}
             }
         }
-        (true, scripts)
+        FolderNews { redraw: true, scripts, moved: changes.renamed }
+    }
+
+    /// Goes along with files that have another name now: the open documents among them, and those that name them and have
+    /// unsaved changes. Gives the latter, whose files are left as they are.
+    pub(crate) fn take_names(&mut self, names: &moved::Names) -> Vec<PathBuf> {
+        let Some(root) = self.root.clone() else { return Vec::new() };
+        self.finish_saves();
+        let others = std::mem::take(&mut self.open_documents);
+        self.open_documents = others.into_iter().map(|(path, document)| (names.of(&root, &path).unwrap_or(path), document)).collect();
+        let shown = self.document.iter_mut().chain(&mut self.play_document).chain(&mut self.live);
+        for document in shown.chain(self.open_documents.values_mut()) {
+            if let Some(new) = names.of(&root, &document.path) {
+                document.path = new;
+            }
+            for (old, new) in names.paths() {
+                document.masks.rename(old, new, &root);
+            }
+        }
+        let mut taken = Vec::new();
+        let mut errors = Vec::new();
+        for document in self.document.iter_mut().chain(self.open_documents.values_mut()).filter(|document| document.dirty()) {
+            let Some((text, _)) = names.apply(&document.source) else { continue };
+            taken.push(document.path.clone());
+            errors.extend(document.change_text(text).err());
+        }
+        self.read_first_scene();
+        for error in errors {
+            self.push_console(error, true);
+        }
+        taken
     }
 
     fn read_first_scene(&mut self) {

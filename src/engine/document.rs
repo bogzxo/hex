@@ -860,6 +860,11 @@ impl Document {
         Ok(())
     }
 
+    /// Takes another text as one step back.
+    pub(super) fn change_text(&mut self, text: String) -> Result<(), String> {
+        self.as_one_edit(|document| document.replace_source(text))
+    }
+
     fn replace_source(&mut self, source: String) -> Result<(), String> {
         let (format, solid, entities) = Parser::new(&source)?.parse()?;
         self.solid = solid;

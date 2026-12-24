@@ -121,6 +121,14 @@ impl Masks {
         }
     }
 
+    /// Its file is called something else now.
+    pub fn rename(&mut self, old: &str, new: &str, root: &Path) {
+        if let Some(mut mask) = self.0.remove(old) {
+            mask.file = root.join(new);
+            self.0.insert(new.to_owned(), mask);
+        }
+    }
+
     /// Goes over a stroke again, or back over it.
     pub fn step(&mut self, painted: &Painted, back: bool, state: u64) {
         self.change(&painted.path, state, |paint| {
