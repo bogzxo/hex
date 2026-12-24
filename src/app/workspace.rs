@@ -1037,19 +1037,19 @@ impl super::HexApp {
         target: &Path,
         is_dir: bool,
     ) -> (bool, Option<(String, bool)>) {
-        let mut matches: Vec<(usize, PathBuf, bool)> = self
+        // By their numbers, because the places change when a comparison closes with its file.
+        let matches: Vec<(crate::editor::TabId, PathBuf, bool)> = self
             .editor
             .tabs()
             .iter()
-            .enumerate()
-            .filter_map(|(idx, tab)| {
+            .filter_map(|tab| {
                 let p = tab.path()?;
                 let hit = if is_dir {
                     path_is_under(p, target)
                 } else {
                     same_path(p, target)
                 };
-                hit.then(|| (idx, p.to_path_buf(), tab.is_dirty()))
+                hit.then(|| (tab.id(), p.to_path_buf(), tab.is_dirty()))
             })
             .collect();
 
@@ -1057,26 +1057,23 @@ impl super::HexApp {
             return (false, None);
         }
 
-        // Process descending so closing clean tabs never shifts remaining indices.
-        matches.sort_by(|a, b| b.0.cmp(&a.0));
-
         let mut changed = false;
         let mut kept_dirty = 0usize;
-        for (idx, tab_path, is_dirty) in matches {
+        for (id, tab_path, is_dirty) in matches {
             if is_dirty {
                 // Guard unsaved content: never close a dirty tab when its file disappears.
                 self.with_editor(|ed| {
-                    let _ = ed.check_tab_external_change(idx);
+                    if let Some((idx, _)) = ed.tab_by_id(id) {
+                        let _ = ed.check_tab_external_change(idx);
+                    }
                 });
                 remember_unique_path(&mut self.workspace_state.conflicted_files, &tab_path);
                 kept_dirty += 1;
                 changed = true;
             } else {
                 self.with_editor(|ed| {
-                    // The comparisons of the file may stand in front of the tab, or be it.
-                    let id = ed.tab(idx).map(crate::editor::EditorTab::id);
                     ed.close_diffs_for_path(&tab_path);
-                    if let Some((idx, _)) = id.and_then(|id| ed.tab_by_id(id)) {
+                    if let Some((idx, _)) = ed.tab_by_id(id) {
                         let _ = ed.close_tab_force(idx);
                     }
                 });

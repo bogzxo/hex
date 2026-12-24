@@ -193,21 +193,29 @@ fn a_comparison_that_is_opened_again_keeps_what_was_typed() {
 
 #[test]
 fn a_file_that_goes_takes_no_other_tab_with_it() {
-    let mut open = Open::new("lost-neighbour");
-    // Its comparison is behind the tab of the file itself, and both go.
-    let file = open.file("main.rs");
-    open.compare(&file, "before\n");
-    open.do_it(AppAction::NewFile);
-    open.text(Some(("", "nobody saved this")));
-    assert_eq!(open.tabs().len(), 3);
-    open.look_at_the_folder();
-    fs::remove_file(&file).expect("removed");
-    open.until("noticed", |open| open.tabs().len() < 3);
-    for _ in 0..30 {
-        open.window.frame();
+    for comparison_first in [false, true] {
+        let mut open = Open::new("lost-neighbour");
+        let file = open.file("main.rs");
+        if comparison_first {
+            open.do_it(AppAction::CloseActiveTab);
+        }
+        open.compare(&file, "before\n");
+        if comparison_first {
+            open.do_it(AppAction::OpenFile(file.clone()));
+        }
+        open.do_it(AppAction::NewFile);
+        open.text(Some(("", "nobody saved this")));
+        let tabs = open.tabs();
+        assert!(tabs.len() == 3 && tabs[usize::from(comparison_first)].0 == "main.rs", "{tabs:?}");
+        open.look_at_the_folder();
+        fs::remove_file(&file).expect("removed");
+        open.until("noticed", |open| open.tabs().len() < 3);
+        for _ in 0..30 {
+            open.window.frame();
+        }
+        let tabs = open.tabs();
+        assert!(tabs.len() == 1 && tabs[0].1, "{tabs:?}");
     }
-    let tabs = open.tabs();
-    assert!(tabs.len() == 1 && tabs[0].1, "{tabs:?}");
 }
 
 const NOTEBOOK: &str = "{\r\n \"cells\": [\r\n  {\r\n   \"cell_type\": \"code\",\r\n   \"execution_count\": null,\r\n   \"id\": \"a\",\r\n   \"metadata\": {},\r\n   \
