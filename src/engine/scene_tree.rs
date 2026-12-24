@@ -77,6 +77,8 @@ const SIGNS: &[(&str, &str, &str)] = &[
     ("AudioSource3D", "unmute", "♫"),
     ("AudioSource2D", "unmute", "♫"),
     ("AudioListener3D", "mic", "♫"),
+    ("Footsteps3D", "unmute", "♫"),
+    ("StepSound3D", "unmute", "♫"),
     ("RigidBody3D", "symbol-class", "◎"),
     ("RigidBody2D", "symbol-class", "◎"),
     ("SpringArm3D", "link", "◇"),
