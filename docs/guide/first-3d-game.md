@@ -225,7 +225,7 @@ A fault in a script doesn't end a published game. The rest of it goes on, and th
 
 ### In a browser
 
-Choose **Web Browser** as the platform in **Publish…** and the game becomes a folder of files for a web page. **Play in Browser** then opens it on your computer. A double click on `index.html` isn't enough, because a browser doesn't let such a page load the rest of its files.
+Choose **Browser** as the platform in **Publish…** and the game becomes a folder of files for a web page. **Play in Browser** then opens it on your computer. A double click on `index.html` isn't enough, because a browser doesn't let such a page load the rest of its files.
 
 To show the game to others, put the whole folder on a web server. Two things have to be right there. The address has to begin with `https://`, and the server has to answer requests for a part of a file, which web servers usually do by themselves. Whoever plays needs a browser with WebGPU.
 
