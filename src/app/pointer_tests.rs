@@ -184,3 +184,32 @@ fn a_right_click_on_code_opens_the_menu_of_the_code() {
     assert_eq!(chosen(&mut window).1.line, 104);
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+/// Behind a scene nobody sees the code, so nothing may change it there, whichever way the command came.
+#[test]
+fn nothing_changes_code_behind_a_scene() {
+    use crate::bridge::AppAction;
+    use horizon_input::Key;
+
+    let (mut window, folder) = code("hidden", &nested(), 1.0, 100);
+    window.key(Key::X, Some("x"));
+    app(&mut window).with_mounted_editor(|code| {
+        code.document_mut().move_to(TextPosition::new(100, 0), false);
+        code.document_mut().move_to(TextPosition::new(103, 0), true);
+    });
+    app(&mut window).engine_enter();
+    window.frame();
+    let text = |window: &mut Window| app(window).with_mounted_editor(|code| code.document().text().to_string());
+    let before = text(&mut window).expect("code");
+    assert_ne!(before, nested(), "there is something to undo");
+    let commands = ["edit.cut", "edit.toggle_comment", "edit.undo", "edit.copy_line_down", "lsp.format_document"];
+    let commands = commands.map(|id| AppAction::RunCommand(id.to_owned()));
+    for action in [AppAction::Undo, AppAction::Redo, AppAction::FormatActive].into_iter().chain(commands) {
+        let what = format!("{action:?}");
+        app(&mut window).dispatch(action);
+        window.frame();
+        window.frame();
+        assert_eq!(text(&mut window).as_ref(), Some(&before), "{what}");
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}

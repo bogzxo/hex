@@ -25,7 +25,7 @@ impl Window {
     }
 
     /// A key that types `text`, down and up again.
-    fn key(&mut self, key: Key, text: Option<&str>) {
+    pub(super) fn key(&mut self, key: Key, text: Option<&str>) {
         for down in [true, false] {
             let text = text.filter(|_| down);
             self.0.push_typed(Typed::Key {
