@@ -77,6 +77,8 @@ mod tests {
             // Hide the window themselves, after everything else is set.
             ("app/engine_mode.rs", 1),
             ("engine/publish.rs", 2),
+            // Only on a Mac, where no program opens a window for that.
+            ("finder_start.rs", 1),
         ];
         let mut found = BTreeMap::new();
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
