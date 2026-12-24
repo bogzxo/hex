@@ -192,7 +192,7 @@ fn a_thing_hangs_on_a_bone_of_the_player() {
     let moves = format!(
         "        if (this.ticks > 0 || nodes.Hat.world_position.y - me.at.y > 1.0) this.ticks += 1;\n        \
          if (this.ticks == 30) {height}\n        \
-         if (this.ticks == 31) nodes.Hat.grip.bone = \"FootLeft\";\n        \
+         if (this.ticks == 31) nodes.Hat.grip.bone = \"LeftFoot\";\n        \
          if (this.ticks == 40) {height}\n{look}"
     );
     change(script, look, &moves);

@@ -328,6 +328,9 @@ pub(super) struct Pull {
     pub stand: Stand,
     /// From where the pointer looked, and to where.
     pub ray: (Vec3, Vec3),
+    /// How the eye was turned, and how many metres an arrow was long.
+    pub view: Quat,
+    pub arrow: f32,
     pub place: Place3,
     pub parent: Affine3A,
     /// The size of the block, for its faces.
@@ -345,6 +348,11 @@ pub(super) struct Pulled {
     pub says: String,
     /// The neighbours that it has met, by their numbers.
     pub met: Vec<usize>,
+}
+
+/// How many metres an arrow is long that stands at a place.
+pub(super) fn arrow(eye: &Eye, size: Vec2, at: Vec3) -> f32 {
+    ARROW * eye.metres_per_pixel(at, size)
 }
 
 /// How far along a line the place is that is nearest to a ray. `None` when they run side by side.
@@ -398,7 +406,7 @@ impl Pull {
             }
             Grip::ScaleAll if amount > 0.0 => {
                 let (from, to) = self.ray;
-                ((from, to + Vec3::Y * 0.15 * amount.log2()), format!("× {amount}"))
+                ((from + self.view * Vec3::Y * self.arrow * amount.log2(), to), format!("× {amount}"))
             }
             Grip::Face(axis, side) if amount > 0.0 => {
                 let (world, half) = self.stand.block?;
@@ -487,11 +495,10 @@ impl Pull {
                 pulled.says = format!("× {factor:.2}");
             }
             Grip::ScaleAll => {
-                // Up and to the right makes it bigger. A hand's breadth of arrow doubles it.
-                let away = at.distance(ray.0).max(1e-3);
-                let by = (ray.1 - self.ray.1) * away;
-                let right = self.ray.1.cross(Vec3::Y).normalize_or_zero();
-                let factor = snapped(((by.dot(right) + by.y) / (away * 0.15)).exp2(), grid.map(|_| 0.1)).max(0.01);
+                // Up and to the right in the picture makes it bigger, from wherever it is seen. The length of an arrow doubles it.
+                let ahead = self.view * Vec3::NEG_Z;
+                let by = self.view.inverse() * (meets(ray, at, ahead)? - meets(self.ray, at, ahead)?);
+                let factor = snapped(((by.x + by.y) / self.arrow).exp2(), grid.map(|_| 0.1)).max(0.01);
                 pulled.place.scale = self.place.scale * factor;
                 pulled.says = format!("× {factor:.2}");
             }
@@ -565,7 +572,8 @@ mod tests {
         let block = Some((place.matrix(), size * 0.5));
         let stand = Stand { at: place.position, own, axes: Quat::IDENTITY, block, middle: Vec3::ZERO, hole: None };
         let ray = eye.ray(eye.on_screen(from, SIZE).unwrap(), SIZE);
-        (eye, Pull { grip, stand, ray, place, parent: Affine3A::IDENTITY, size })
+        let (view, arrow) = (eye.rotation(), arrow(&eye, SIZE, place.position));
+        (eye, Pull { grip, stand, ray, view, arrow, place, parent: Affine3A::IDENTITY, size })
     }
 
     fn drag(eye: &Eye, pull: &Pull, to: Vec3, grid: Option<f32>, both: bool) -> Pulled {
@@ -663,6 +671,22 @@ mod tests {
         let (eye, pull) = self::pull(Grip::Scale(0), Place3::default(), Vec3::ONE, Vec3::X * 0.5);
         let scaled = drag(&eye, &pull, Vec3::X, None, false).place.scale;
         assert!(scaled.distance(Vec3::new(2.0, 1.0, 1.0)) < 0.01, "{scaled}");
+    }
+
+    #[test]
+    fn scaling_as_a_whole_follows_the_picture_from_everywhere() {
+        let at = Vec3::new(1.5, 0.0, -0.5);
+        let place = Place3 { position: at, ..Place3::default() };
+        for (from, flat) in [Vec3::new(6.0, 5.0, 8.0), Vec3::new(0.0, 9.0, 0.2)].into_iter().flat_map(|from| [(from, false), (from, true)]) {
+            let mut eye = Eye::towards(from, Vec3::ZERO);
+            eye.flat = flat;
+            let middle = eye.on_screen(at, SIZE).unwrap();
+            let pull = Pull { ray: eye.ray(middle, SIZE), view: eye.rotation(), arrow: arrow(&eye, SIZE, at), ..pull(Grip::ScaleAll, place, Vec3::ONE, at).1 };
+            for (by, factor) in [(Vec2::X, 2.0), (-Vec2::Y, 2.0), (-Vec2::X, 0.5), (Vec2::Y, 0.5), (Vec2::new(1.0, 1.0), 1.0)] {
+                let scale = pull.to(eye.ray(middle + by * ARROW, SIZE), None, None, false).unwrap().place.scale;
+                assert!(scale.abs_diff_eq(Vec3::splat(factor), 0.01), "{by} from {from}, flat {flat}, gives {scale}");
+            }
+        }
     }
 
     #[test]

@@ -693,7 +693,7 @@ impl Inspector {
                 continue;
             }
             let wrong = (component.kind == GROUND).then(|| wrong_layers(node, &doc.source)).flatten();
-            if let Some((text, more)) = wrong.or_else(|| schema3d::note(&component.kind)) {
+            if let Some((text, more)) = wrong {
                 items.push(Item::Note { text, more });
             }
             // A field keeps its place when it gets a value: those of a known component stand as the component has them.
