@@ -233,7 +233,7 @@ impl super::super::HexApp {
 
     /// Shift+F5: unconditionally stops any active/starting/errored DAP session or running game.
     /// A game whose scripts are debugged may reach a breakpoint in what it ends with first.
-    pub(super) fn tools_stop_debugging(&mut self) {
+    pub(in crate::app) fn tools_stop_debugging(&mut self) {
         if self.engine_let_end() {
             return;
         }
