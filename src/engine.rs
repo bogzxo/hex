@@ -3220,7 +3220,9 @@ impl Widget for EngineWorkspaceView {
                     let world = self.viewport.to_world(layout.view, point);
                     (ghost, self.viewport.snapped(world))
                 }),
-            trails: Some(&self.play.trails),
+            // The way of the last run is there to be compared with this one. Beside a game that has ended it would look
+            // like something of the scene.
+            trails: self.running.then_some(&self.play.trails),
             followed: self.followed(),
             arc: arc.as_ref(),
             arc_before: self.play.arc_before.as_ref().filter(|_| tuning),
