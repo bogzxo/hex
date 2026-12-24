@@ -1482,7 +1482,8 @@ pub(crate) fn open_external_url(target: &str) -> Result<(), String> {
 
     let url = validate_external(target).map_err(str::to_owned)?;
     let mut command = if let Some(program) = std::env::var_os("BROWSER").filter(|name| !name.is_empty()) {
-        let mut c = Command::new(program);
+        // It may be a script, whose console would flash up.
+        let mut c = horizon_tooling::process::hidden(program);
         c.arg(url);
         c
     } else if cfg!(windows) {
