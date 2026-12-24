@@ -37,7 +37,7 @@ func main(args: list<text>): int {
     println(core.text.split("a,b", ","));
     println(core.text.join(["a", "b"], "/"));
     println(core.text.upper(core.text.trim(" hi ")));
-    println(core.text.contains("hello", "ell"));
+    println("ell" in "hello");
     println(core.text.slice("hello", 0, 4));
     println(core.list.concat([1], [2]));
     println(core.list.slice([1, 2, 3], 0, 2));
@@ -45,7 +45,7 @@ func main(args: list<text>): int {
     let m: map<text, int> = { "a": 1 };
     m["b"] = 2;
     println(core.map.keys(m));
-    println(core.map.contains(m, "a"));
+    println("a" in m);
     println(m["zz"] ?? 0);
     println(core.format.render("a={} b={}", [1, 2]));
     println(math.sqrt(2.0));
