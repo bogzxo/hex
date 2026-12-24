@@ -468,6 +468,23 @@ enum Popup {
     Arrange,
 }
 
+impl Popup {
+    /// What opens it when it is pressed, and what it then stands beside.
+    fn opened_by(&self) -> Option<Hit> {
+        match self {
+            Self::Scenes => Some(Hit::SceneMenu),
+            Self::Samples => Some(Hit::SamplesMenu),
+            Self::Pipeline => Some(Hit::PipelineMenu),
+            Self::Views => Some(Hit::View3D(viewport3d::Chip::Views)),
+            Self::Arrange => Some(Hit::Arrange(viewport3d::Arrange::Menu)),
+            Self::Create => Some(Hit::AddEntity),
+            Self::Components => Some(Hit::AddComponent),
+            Self::Options(property, _) => Some(Hit::Property(property.clone())),
+            Self::Prefabs => None,
+        }
+    }
+}
+
 enum Drag {
     Split(usize),
     Pan {
@@ -1915,17 +1932,7 @@ impl EngineWorkspaceView {
         }
         let options = self.popup.as_ref().map(|popup| self.options(popup)).unwrap_or_default();
         // A list opens at what was pressed.
-        let button = match &self.popup {
-            Some(Popup::Scenes) => Some(Hit::SceneMenu),
-            Some(Popup::Samples) => Some(Hit::SamplesMenu),
-            Some(Popup::Pipeline) => Some(Hit::PipelineMenu),
-            Some(Popup::Views) => Some(Hit::View3D(viewport3d::Chip::Views)),
-            Some(Popup::Arrange) => Some(Hit::Arrange(viewport3d::Arrange::Menu)),
-            Some(Popup::Create) => Some(Hit::AddEntity),
-            Some(Popup::Components) => Some(Hit::AddComponent),
-            Some(Popup::Options(property, _)) => Some(Hit::Property(property.clone())),
-            Some(Popup::Prefabs) | None => None,
-        };
+        let button = self.popup.as_ref().and_then(Popup::opened_by);
         let button = button.and_then(|hit| hits.iter().rfind(|region| region.hit == hit)).map(|region| region.area);
         let anchor = button.unwrap_or(Rect::new(area.x + 8.0, area.y, 0.0, 36.0));
         let head = if self.edit.is_some() { TITLED + 4.0 } else { 0.0 };
@@ -3462,12 +3469,13 @@ impl Widget for EngineWorkspaceView {
         if self.drag.is_some() || !bounds.contains(point) {
             return None;
         }
-        self.hits.borrow().iter().rev().find_map(|region| {
-            region
-                .area
-                .contains(point)
-                .then(|| region.hint.as_str().to_string())
-        })
+        let hits = self.hits.borrow();
+        let region = hits.iter().rfind(|region| region.area.contains(point))?;
+        // The help of what opened a list or a picker would lie over it.
+        let popover = self.popover.as_ref().map(|popover| Hit::Property(popover.property.clone()));
+        let list = self.popup.as_ref().and_then(Popup::opened_by);
+        let is_open = [popover, list].into_iter().flatten().any(|hit| hit == region.hit);
+        (!is_open).then(|| region.hint.as_str().to_string())
     }
 
     fn can_autoscroll_at(&self, bounds: Rect, point: Vec2) -> (bool, bool) {
@@ -4243,6 +4251,19 @@ mod script_saved_tests {
         assert_eq!(offered, ["small", "large"]);
         assert_eq!(view.write_property(0, &field, "small"), None);
         assert!(view.document.as_ref().unwrap().source.contains("kind: small,"));
+    }
+
+    #[test]
+    fn the_help_of_a_button_does_not_cover_the_list_it_opened() {
+        let mut shown = Shown::new("scene 2d\nentity A {\n    at: (0, 0),\n}\n");
+        let at = shown.area(|hit| *hit == Hit::AddEntity).center();
+        let help = |shown: &Shown| shown.view().tooltip_at(Shown::BOUNDS, at).filter(|text| !text.is_empty());
+        assert!(help(&shown).is_some());
+        shown.click(at);
+        assert!(shown.view().popup.is_some());
+        assert_eq!(help(&shown), None);
+        shown.click(at);
+        assert!(shown.view().popup.is_none() && help(&shown).is_some());
     }
 
     #[test]
