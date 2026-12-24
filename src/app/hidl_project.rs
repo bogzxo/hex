@@ -19,9 +19,10 @@ use super::HexApp;
 use super::shell::WorkspaceMode;
 use super::windows::{Mounted, mount_window};
 use crate::bridge::{AppAction, CommandDescriptor};
+use crate::editor::write_atomic;
 use crate::hidl_project::{
     ConfigEvent, HidlProjectConfigWindow, HidlProjectManifest, NewHidlProjectWindow, ProjectTemplate, WizardEvent,
-    parse_project_hor, scaffold_project, serialize_project_hor,
+    parse_project_hor, scaffold_project,
 };
 
 pub(crate) const GUIDE_3D: &str = include_str!("../../docs/guide/first-3d-game.md");
@@ -142,22 +143,34 @@ impl HexApp {
     pub(in crate::app) fn hidl_project_open_config(&mut self) {
         let root = self.primary_root().unwrap_or_else(|| PathBuf::from("."));
         let path = root.join("project.hor");
-        let manifest = fs::read_to_string(&path)
-            .map(|src| parse_project_hor(&src))
-            .unwrap_or_else(|_| {
+        let source = match fs::read_to_string(&path) {
+            Ok(source) => Some(source),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => {
+                self.set_status(format!("{} can't be read: {error}", path.display()), true);
+                return;
+            }
+        };
+        let manifest = source.as_deref().map_or_else(
+            || {
                 let mut m = HidlProjectManifest::default();
                 if let Some(name) = root.file_name().and_then(|n| n.to_str()) {
                     m.name = name.to_owned();
                     m.window.title = name.to_owned();
                 }
                 m
-            });
-        self.hidl_project_state.manifest_path = Some(path);
+            },
+            parse_project_hor,
+        );
+        // Closed without saving it still has what was changed.
+        let same = self.hidl_project_state.manifest_path.replace(path.clone()) == Some(path);
         let title = format!("HIDL Project Configuration — {}", manifest.name);
         let window = match self.hidl_project_state.config {
             Some(window) => {
-                if let Some(config) = self.ui.get_mut::<HidlProjectConfigWindow>(window.body) {
-                    config.set_manifest(manifest);
+                if let Some(config) = self.ui.get_mut::<HidlProjectConfigWindow>(window.body)
+                    && !(same && config.dirty)
+                {
+                    config.set_manifest(source, manifest);
                 }
                 window
             }
@@ -167,7 +180,7 @@ impl HexApp {
                     .with_size(WindowSize::Large)
                     .with_fixed_height(crate::hidl_project::config_ui::CONFIG_HEIGHT)
                     .with_body_padding(0.0);
-                let config = HidlProjectConfigWindow::new(manifest);
+                let config = HidlProjectConfigWindow::new(source, manifest);
                 let window = mount_window(&mut self.ui, frame, config);
                 self.hidl_project_state.config = Some(window);
                 window
@@ -189,6 +202,39 @@ impl HexApp {
         if let Some(window) = self.hidl_project_state.config {
             self.window_hide(window);
         }
+    }
+
+    /// Puts what was changed in the window into the text that the file has now.
+    pub(super) fn hidl_project_save_config(&mut self) {
+        let (Some(path), Some(window)) = (self.hidl_project_state.manifest_path.clone(), self.hidl_project_state.config) else {
+            return;
+        };
+        let Some(config) = self.ui.get_mut::<HidlProjectConfigWindow>(window.body) else {
+            return;
+        };
+        let source = match fs::read_to_string(&path) {
+            Ok(source) => Ok(Some(source)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.to_string()),
+        };
+        let saved = source.and_then(|source| config.text_from(source.as_deref())).and_then(|text| {
+            write_atomic(&path, text.as_bytes()).map_err(|error| error.to_string())?;
+            Ok(text)
+        });
+        match saved {
+            Ok(text) => {
+                let manifest = parse_project_hor(&text);
+                config.set_manifest(Some(text), manifest);
+                self.set_status(format!("Saved {}", path.display()), false);
+            }
+            Err(error) => self.set_status(format!("{} is not saved: {error}", path.display()), true),
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn hidl_project_config_test(&mut self, change: impl FnOnce(&mut HidlProjectConfigWindow)) {
+        let window = self.hidl_project_state.config.expect("the window");
+        change(self.ui.get_mut(window.body).expect("its body"));
     }
 
     /// Per-frame event pump for both HIDL project windows.
@@ -264,17 +310,7 @@ impl HexApp {
                             self.queue.push(AppAction::OpenFile(path));
                         }
                     }
-                    ConfigEvent::Save(manifest) => {
-                        if let Some(path) = self.hidl_project_state.manifest_path.clone() {
-                            match fs::write(&path, serialize_project_hor(&manifest)) {
-                                Ok(()) => {
-                                    self.set_status(format!("Saved {}", path.display()), false)
-                                }
-                                Err(err) => self
-                                    .set_status(format!("Failed to save project.hor: {err}"), true),
-                            }
-                        }
-                    }
+                    ConfigEvent::Save => self.hidl_project_save_config(),
                 }
             }
         }

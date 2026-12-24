@@ -4,6 +4,7 @@
 //! All filesystem access goes strictly through caller-supplied paths and [`SettingsStorage`].
 //! Constructing [`HexSettings::default`] performs no I/O.
 
+use super::shared::{Entries, merged, taken_from};
 use super::model::*;
 use super::table::{is_known, is_usual, usual_values};
 use horizon_hidl::Value;
@@ -94,6 +95,10 @@ pub fn load_with_legacy(
 ) -> LoadReport {
     let mut settings = HexSettings::with_system_theme_default(follows_system_by_default);
     settings.file_path = Some(path.to_path_buf());
+    // What Hex starts with if there is nothing to read. None of it is a change that somebody made, although the look follows the
+    // system on some of them, which isn't the usual value.
+    let start = sections_of(&settings, &UnavailableCredentialStore).0;
+    settings.synced.set(path, start.iter().map(|(name, entries)| (*name, plain(entries))).collect());
 
     let all = match SettingsSections::try_read(storage, path) {
         Ok(props) => props,
@@ -283,6 +288,21 @@ pub fn load_with_legacy(
     settings.user_values = editor_map.clone();
     settings.apply_map(&editor_map);
     settings.migrate_local_ai();
+    // From an old place there may be a file here now that was only just written.
+    let here = if used_legacy { SettingsSections::try_read(storage, path).ok().flatten() } else { all };
+    if let Some(file) = &here {
+        let sections = sections_of(&settings, &UnavailableCredentialStore).0;
+        let taken = sections.into_iter().map(|(name, entries)| {
+            let in_file = SettingsSections::section(file, name);
+            let mut taken = taken_from(plain(&entries), &in_file);
+            // A key that stands there for all to read is never written like that, so it isn't among the entries. It was taken
+            // all the same, and goes from the file when it is protected or cleared here.
+            let known = taken.iter().any(|(key, _)| key == PREDICTION_API_KEY);
+            taken.extend(in_file.into_iter().filter(|(key, _)| !known && key == PREDICTION_API_KEY));
+            (name, taken)
+        });
+        settings.synced.set(path, taken.collect());
+    }
 
     LoadReport {
         settings,
@@ -434,6 +454,22 @@ pub fn save_to_with_policy(
     Ok(report.text)
 }
 
+type Section = (&'static str, Vec<(String, Value, Option<String>)>);
+
+/// Everything that goes into the file, and why the key of the predictions doesn't.
+fn sections_of(settings: &HexSettings, store: &dyn CredentialStore) -> (Vec<Section>, Option<CredentialError>) {
+    let (editor, extensions, warning) = sections_for_write_with_store(settings, store);
+    let mut sections = vec![(SettingsSections::EDITOR, editor), (SettingsSections::EXTENSIONS, extensions)];
+    if let Some(entries) = super::terminal::terminal_entries_for_write(settings) {
+        sections.push((SettingsSections::TERMINAL, entries));
+    }
+    (sections, warning)
+}
+
+fn plain(entries: &[(String, Value, Option<String>)]) -> Entries<Value> {
+    entries.iter().map(|(name, value, _)| (name.clone(), value.clone())).collect()
+}
+
 /// Saves `settings` using an explicit platform [`CredentialStore`].
 /// Returns [`SaveReport::credential_warning`] when an unprotected key was omitted because
 /// the credential store was unavailable (non-secret settings are still safely persisted).
@@ -444,14 +480,32 @@ pub fn save_to_with_store(
     on_malformed: OnMalformed,
     store: &dyn CredentialStore,
 ) -> Result<SaveReport, SettingsError> {
-    let (editor_entries, ext_entries, credential_warning) =
-        sections_for_write_with_store(settings, store);
-    let mut sections = vec![
-        (SettingsSections::EDITOR, editor_entries),
-        (SettingsSections::EXTENSIONS, ext_entries),
-    ];
-    if let Some(entries) = super::terminal::terminal_entries_for_write(settings) {
-        sections.push((SettingsSections::TERMINAL, entries));
+    let (mut sections, credential_warning) = sections_of(settings, store);
+    let ours: Vec<_> = sections.iter().map(|(name, entries)| (*name, plain(entries))).collect();
+    // What somebody else has written since, in another Hex or by hand, stays. So does all of a file that wasn't there when this
+    // Hex started, or had a mistake in it then.
+    if let Some(file) = SettingsSections::try_read(storage, path).ok().flatten() {
+        let then = settings.synced.of(path).unwrap_or_default();
+        let mut same = true;
+        for (name, entries) in &mut sections {
+            let then = then.iter().find(|(of, _)| of == name).map_or(&[][..], |(_, then)| then);
+            let in_file = SettingsSections::section(&file, name);
+            let merged = merged(&plain(entries), then, &in_file);
+            same &= merged.len() == in_file.len() && merged.iter().all(|entry| in_file.contains(entry));
+            let help = |name: &str| entries.iter().find(|(key, ..)| key == name).and_then(|(.., help)| help.clone());
+            *entries = merged
+                .into_iter()
+                .map(|(name, value)| {
+                    let help = help(&name);
+                    (name, value, help)
+                })
+                .collect();
+        }
+        if same {
+            settings.synced.set(path, ours);
+            let text = storage.read(path)?;
+            return Ok(SaveReport { text, credential_warning });
+        }
     }
     let text = SettingsSections::try_write_with(
         storage,
@@ -464,6 +518,7 @@ pub fn save_to_with_store(
     storage
         .write(path, &text)
         .map_err(|e| SettingsError::Write(e.to_string()))?;
+    settings.synced.set(path, ours);
     Ok(SaveReport {
         text,
         credential_warning,
@@ -562,5 +617,110 @@ impl HexSettings {
     /// Returns the default value of a setting key, if it exists in the table.
     pub fn default_value(key: &str) -> Option<Value> {
         usual_values().get(key).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use horizon_ui::settings::DiskStorage;
+
+    #[test]
+    fn a_save_keeps_what_was_written_into_the_file_since() {
+        let folder = std::env::temp_dir().join(format!("hex-kept-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("settings.hor");
+        let started = || load_from(&DiskStorage, &file).settings;
+        let mut first = started();
+        first.tab_size = 3;
+        first.format_on_save = !first.format_on_save;
+        save_to(&DiskStorage, &file, &first).expect("saved");
+
+        // By hand while this Hex runs: one changed, one new, one gone.
+        let formats = HexSettings::default().format_on_save;
+        let mut second = started();
+        second.tab_size = 5;
+        second.insert_spaces = !second.insert_spaces;
+        second.format_on_save = formats;
+        let spaces = second.insert_spaces;
+        save_to(&DiskStorage, &file, &second).expect("saved");
+        let by_hand = std::fs::read_to_string(&file).expect("the file").replacen("let editor", "// Mine.\nlet editor", 1);
+        std::fs::write(&file, &by_hand).expect("written");
+
+        // What it writes when it ends, without a change of its own.
+        save_to(&DiskStorage, &file, &first).expect("saved");
+        assert_eq!(std::fs::read_to_string(&file).expect("the file"), by_hand);
+        // And with one.
+        first.theme = "Of mine".to_owned();
+        save_to(&DiskStorage, &file, &first).expect("saved");
+        let now = started();
+        assert_eq!((now.tab_size, now.insert_spaces, now.format_on_save, now.theme.as_str()), (5, spaces, formats, "Of mine"));
+        // A key in plain text goes when it is cleared, although it was never in anything that was saved. One that somebody types
+        // while Hex runs stays.
+        let text = std::fs::read_to_string(&file).expect("the file");
+        std::fs::write(&file, text.replacen("tab_size:", &format!("{PREDICTION_API_KEY}: \"secret\", tab_size:"), 1)).expect("written");
+        first.theme = "Another".to_owned();
+        save_to(&DiskStorage, &file, &first).expect("saved");
+        let mut keyed = started();
+        assert!(keyed.has_edit_predictions_api_key());
+        keyed.clear_edit_predictions_api_key();
+        save_to(&DiskStorage, &file, &keyed).expect("saved");
+        assert!(!std::fs::read_to_string(&file).expect("the file").contains("secret"));
+        std::fs::remove_dir_all(folder).expect("removed");
+    }
+
+    #[test]
+    fn a_file_that_was_mended_or_made_while_hex_runs_keeps_its_settings() {
+        let folder = std::env::temp_dir().join(format!("hex-mended-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("settings.hor");
+        for at_first in [Some("let editor = { tab_size: 7"), None] {
+            let _ = std::fs::remove_file(&file);
+            if let Some(text) = at_first {
+                std::fs::write(&file, text).expect("written");
+            }
+            let mut hex = load_with_legacy(&DiskStorage, &file, None, false, true).settings;
+            assert_eq!(hex.load_error.is_some(), at_first.is_some());
+            let usual = hex.theme.clone();
+            if let Some(text) = at_first {
+                hex.theme = "Too early".to_owned();
+                assert!(save_to(&DiskStorage, &file, &hex).is_err());
+                assert_eq!(std::fs::read_to_string(&file).expect("the file"), text);
+            }
+            let mended = "// Mine.\nlet editor = { tab_size: 7, theme_mode: \"light\" };\n";
+            std::fs::write(&file, mended).expect("written");
+            hex.theme = usual.clone();
+            save_to(&DiskStorage, &file, &hex).expect("saved");
+            assert_eq!(std::fs::read_to_string(&file).expect("the file"), mended);
+            hex.theme = "Of mine".to_owned();
+            save_to(&DiskStorage, &file, &hex).expect("saved");
+            let now = load_from(&DiskStorage, &file).settings;
+            assert_eq!((now.tab_size, now.theme.as_str()), (7, "Of mine"));
+            assert_eq!(now.user_values.get("theme_mode"), Some(&Value::String("light".to_owned())));
+        }
+        std::fs::remove_dir_all(folder).expect("removed");
+    }
+
+    #[test]
+    fn the_settings_of_a_folder_that_were_mended_or_made_meanwhile_stay() {
+        let folder = std::env::temp_dir().join(format!("hex-mended-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join(".hex")).expect("a folder");
+        let own = folder.join(".hex").join("settings.hor");
+        for at_first in [Some("let editor = { tab_size: 7"), None] {
+            let _ = std::fs::remove_file(&own);
+            if let Some(text) = at_first {
+                std::fs::write(&own, text).expect("written");
+            }
+            let mut hex = HexSettings::default();
+            assert_eq!(hex.load_workspace(Some(&folder), &DiskStorage).is_some(), at_first.is_some());
+            std::fs::write(&own, "let editor = { tab_size: 7 };\n").expect("written");
+            assert_eq!(hex.set_workspace("insert_spaces", Value::Bool(!hex.insert_spaces), &DiskStorage), None);
+            let text = std::fs::read_to_string(&own).expect("the file");
+            assert!(text.contains("tab_size: 7") && text.contains("insert_spaces"), "{text}");
+        }
+        std::fs::remove_dir_all(folder).expect("removed");
     }
 }

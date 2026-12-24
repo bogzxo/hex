@@ -228,6 +228,8 @@ pub struct SideBySideDiff {
     meaning_rows: Vec<MeaningRow>,
     meaning_scroll: f32,
     actions: Vec<DiffViewAction>,
+    /// What the right side shows can't be written back.
+    not_text: bool,
 }
 
 impl SideBySideDiff {
@@ -296,7 +298,14 @@ impl SideBySideDiff {
             right_editor,
             unified_editor,
             actions: Vec::new(),
+            not_text: false,
         }
+    }
+
+    /// The file isn't text that Hex can write back, so the right side is only shown.
+    pub(super) fn lock_right(&mut self) {
+        self.not_text = true;
+        self.right_editor.read_only = true;
     }
 
     pub fn mode(&self) -> DiffMode {
@@ -359,11 +368,11 @@ impl SideBySideDiff {
     }
 
     pub fn is_editable(&self) -> bool {
-        self.kind.is_editable()
+        self.kind.is_editable() && !self.not_text
     }
 
     pub fn is_right_dirty(&self) -> bool {
-        self.kind.is_editable() && !self.right_editor.document().text_equals(&self.after_text)
+        self.is_editable() && !self.right_editor.document().text_equals(&self.after_text)
     }
 
     pub fn diff_text(&self) -> &DiffText {
@@ -453,6 +462,17 @@ impl SideBySideDiff {
         let after = std::mem::take(&mut self.after_text);
         self.refresh_meaning(&after);
         self.after_text = after;
+    }
+
+    /// The file was read again. What was typed on the right goes, and one step of undo brings it back.
+    pub(super) fn take_file(&mut self, text: &str) {
+        if self.kind == DiffKind::Saved {
+            self.before_text = text.to_owned();
+            self.left_editor.set_text(text);
+        }
+        self.right_editor.document_mut().replace(text);
+        self.sync_from_right_editor();
+        self.mark_saved();
     }
 
     /// Marks the current right-side text as the saved baseline (`after_text`).
@@ -794,7 +814,7 @@ impl Widget for SideBySideDiff {
         !self.showing_meaning()
             && self.mode == DiffMode::SideBySide
             && self.focus_right
-            && self.kind.is_editable()
+            && self.is_editable()
     }
 
     fn wants_tab(&self) -> bool {

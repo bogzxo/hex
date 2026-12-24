@@ -12,7 +12,7 @@ use horizon_input::{Event, InputEvent, MouseButton, Phase};
 use horizon_ui::motion::ScrollEase;
 use horizon_ui::{Cursor, EventCtx, Paint, Widget};
 
-use super::model::{ExecutionProfile, HidlProjectManifest, TypingMode, serialize_project_hor};
+use super::model::{ExecutionProfile, HidlProjectManifest, TypingMode, edit_project_hor, serialize_project_hor};
 
 pub const CONFIG_WIDTH: f32 = 900.0;
 pub const CONFIG_HEIGHT: f32 = 640.0;
@@ -32,7 +32,7 @@ const SECTIONS: &[&str] = &[
 pub enum ConfigEvent {
     Close,
     OpenSource,
-    Save(HidlProjectManifest),
+    Save,
 }
 
 /// Visual `project.hor` editor window.
@@ -40,6 +40,9 @@ pub struct HidlProjectConfigWindow {
     pub manifest: HidlProjectManifest,
     pub section: usize,
     pub dirty: bool,
+    /// The text of the file, if there is one, and what stood in it.
+    source: Option<String>,
+    opened: HidlProjectManifest,
     hover: Option<Vec2>,
     last_bounds: Cell<Rect>,
     preview_scroll: f32,
@@ -49,14 +52,16 @@ pub struct HidlProjectConfigWindow {
 
 impl Default for HidlProjectConfigWindow {
     fn default() -> Self {
-        Self::new(HidlProjectManifest::default())
+        Self::new(None, HidlProjectManifest::default())
     }
 }
 
 impl HidlProjectConfigWindow {
     #[must_use]
-    pub fn new(manifest: HidlProjectManifest) -> Self {
+    pub fn new(source: Option<String>, manifest: HidlProjectManifest) -> Self {
         Self {
+            source,
+            opened: manifest.clone(),
             manifest,
             section: 0,
             dirty: false,
@@ -68,9 +73,23 @@ impl HidlProjectConfigWindow {
         }
     }
 
-    pub fn set_manifest(&mut self, manifest: HidlProjectManifest) {
+    pub fn set_manifest(&mut self, source: Option<String>, manifest: HidlProjectManifest) {
+        self.source = source;
+        self.opened = manifest.clone();
         self.manifest = manifest;
         self.dirty = false;
+    }
+
+    /// `source` with what was changed here, or a new file if there is none.
+    pub fn text_from(&self, source: Option<&str>) -> Result<String, String> {
+        match source {
+            Some(source) => edit_project_hor(source, &self.opened, &self.manifest),
+            None => Ok(serialize_project_hor(&self.manifest)),
+        }
+    }
+
+    fn preview(&self) -> String {
+        self.text_from(self.source.as_deref()).unwrap_or_else(|error| format!("// This file can't be changed here, {error}."))
     }
 
     pub fn take_events(&mut self) -> Vec<ConfigEvent> {
@@ -331,7 +350,7 @@ impl HidlProjectConfigWindow {
                 c.text(&f, &m.locale_globs, Vec2::new(cx + 140.0, y), 12.5, t.text);
             }
             _ => {
-                let preview = serialize_project_hor(m);
+                let preview = self.preview();
                 let box_r = Rect::new(cx, y, cw, (b.bottom() - y - 68.0).max(120.0));
                 c.rounded_rect(box_r, 8.0, t.background);
                 c.stroke_rect(box_r, 8.0, 1.0, hairline);
@@ -482,8 +501,7 @@ impl Widget for HidlProjectConfigWindow {
                     if Self::source_rect(b).contains(position) {
                         self.events.push(ConfigEvent::OpenSource);
                     } else if Self::save_rect(b).contains(position) {
-                        self.dirty = false;
-                        self.events.push(ConfigEvent::Save(self.manifest.clone()));
+                        self.events.push(ConfigEvent::Save);
                     } else {
                         for i in 0..SECTIONS.len() {
                             if Self::rail_item_rect(b, i).contains(position) {
@@ -537,7 +555,7 @@ impl Widget for HidlProjectConfigWindow {
             InputEvent::Scroll(scroll) if b.contains(event.mouse) => {
                 if self.section == 5 {
                     let delta = scroll.pixels(Vec2::new(b.width, b.height));
-                    let preview = serialize_project_hor(&self.manifest);
+                    let preview = self.preview();
                     let line_h = Font::mono().line_height(11.0) + 1.0;
                     let content_h = preview.lines().count() as f32 * line_h + 24.0;
                     let view_h = (b.bottom() - (b.y + 50.0) - 68.0).max(120.0);

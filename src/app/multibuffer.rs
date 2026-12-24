@@ -21,6 +21,8 @@
 
 use std::path::{Path, PathBuf};
 
+use horizon::ui::platform::{PlatformDialogs, SaveChoice};
+
 use super::HexApp;
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::editor::TabId;
@@ -89,9 +91,15 @@ impl HexApp {
                     crate::search::OPEN_MULTIBUFFER_COMMAND.to_owned(),
                 ));
             }
-            "multibuffer.save_all" => self.multibuffer_save_all(),
+            "multibuffer.save_all" => {
+                self.multibuffer_save_all();
+            }
             "multibuffer.open_source" => self.multibuffer_open_source(),
-            "multibuffer.close" => self.multibuffer_close(),
+            "multibuffer.close" => {
+                if self.multibuffer_may_leave() {
+                    self.multibuffer_close();
+                }
+            }
             _ => return false,
         }
         true
@@ -110,11 +118,15 @@ impl HexApp {
     /// Opens `matches` (a file and a 0-based line each), titled `title`, as one editable
     /// document; the text of a file open in the editor is the buffer's and not the disk's.
     pub(super) fn multibuffer_open_search(&mut self, title: &str, matches: &[(PathBuf, usize)]) {
+        if !self.multibuffer_may_leave() {
+            return;
+        }
         self.multibuffer_close();
         let root = self.primary_root();
         let buffers: Vec<(PathBuf, String)> = self.with_editor(|ed| {
             ed.tabs()
                 .iter()
+                .filter(|tab| !tab.is_diff())
                 .filter_map(|tab| tab.path().map(|p| (p.to_path_buf(), tab.document().text())))
                 .collect()
         });
@@ -143,6 +155,7 @@ impl HexApp {
             if let Some(tab) = ed.tab_by_id_mut(id) {
                 tab.document_mut().set_text(text.clone());
                 tab.set_display_name(format!("Multibuffer: {title}"));
+                tab.text_is_saved();
             }
             id
         });
@@ -207,67 +220,123 @@ impl HexApp {
         }
     }
 
+    /// Asks about edits that aren't saved before the excerpts close.
+    fn multibuffer_may_leave(&mut self) -> bool {
+        self.multibuffer_sync();
+        let Some(open) = &self.multibuffer_state.open else {
+            return true;
+        };
+        if !open.buffer.is_dirty() && open.complaint.is_none() {
+            return true;
+        }
+        match PlatformDialogs::ask_save_changes("Close Unsaved Excerpts", "Save the changes to the excerpts before they close?") {
+            SaveChoice::Save => self.multibuffer_save_all().is_some(),
+            SaveChoice::Discard => true,
+            SaveChoice::Cancel => false,
+        }
+    }
+
+    /// Saves and closes the excerpts if their tab is among those that close, with the open files that they changed. False when
+    /// something couldn't be saved.
+    pub(super) fn multibuffer_save_to_close(&mut self, tabs: &[TabId]) -> bool {
+        if !self.multibuffer_state.open.as_ref().is_some_and(|open| tabs.contains(&open.tab)) {
+            return true;
+        }
+        let Some(changed) = self.multibuffer_save_all() else {
+            return false;
+        };
+        for id in changed {
+            let saved = self.with_editor(|ed| {
+                let index = ed.tab_by_id(id).map(|(index, _)| index)?;
+                Some(ed.save_tab(index))
+            });
+            if !matches!(saved, Some(Ok(crate::editor::SaveOutcome::Saved(_) | crate::editor::SaveOutcome::Unchanged(_)))) {
+                self.set_status("Not everything is saved. The changes of the excerpts are in the tabs of their files.", true);
+                return false;
+            }
+        }
+        self.multibuffer_close();
+        true
+    }
+
     /// Saves every edited file: files on the disk are written unless somebody else changed them
     /// since (those are named and left alone), and the files open in the editor have the edit put
-    /// in their buffers, for the editor to save.
-    pub(super) fn multibuffer_save_all(&mut self) {
+    /// in their buffers, for the editor to save. The tabs of those, or `None` when an edit is still
+    /// only in the excerpts.
+    pub(super) fn multibuffer_save_all(&mut self) -> Option<Vec<TabId>> {
         self.multibuffer_sync();
-        let Some(open) = self.multibuffer_state.open.as_mut() else {
-            return;
-        };
+        let open = self.multibuffer_state.open.as_mut()?;
+        if let Some(words) = open.complaint.clone() {
+            self.set_status(format!("Not saved. {words}"), true);
+            return None;
+        }
         let reports = open.buffer.save_all(&mut Disk);
-        let mut saved = 0;
+        let mut saved_files = 0;
         let mut into_buffers = Vec::new();
         let mut external = Vec::new();
         let mut failed = Vec::new();
-        for (index, report) in reports.iter().enumerate() {
-            match &report.outcome {
-                SaveOutcome::Saved => saved += 1,
+        for report in reports {
+            match report.outcome {
+                SaveOutcome::Saved => saved_files += 1,
                 SaveOutcome::OpenInEditor => {
-                    let position = open
-                        .buffer
-                        .files()
-                        .iter()
-                        .position(|file| file.path == report.path)
-                        .unwrap_or(index);
-                    if let Some(text) = open.buffer.file_text(position) {
-                        into_buffers.push((report.path.clone(), text));
+                    let position = open.buffer.files().iter().position(|file| file.path == report.path);
+                    if let Some(position) = position
+                        && let (Some(base), Some(text)) = (open.buffer.base_text(position), open.buffer.file_text(position))
+                    {
+                        into_buffers.push((report.path, position, base.to_owned(), text));
                     }
                 }
-                SaveOutcome::ExternallyModified => external.push(report.path.clone()),
+                SaveOutcome::ExternallyModified => external.push(report.path),
                 SaveOutcome::Failed(words) => {
-                    failed.push(format!("{}: {words}", report.path.display()))
+                    failed.push(format!("{}: {words}", report.path.display()));
                 }
                 SaveOutcome::Unchanged => {}
             }
         }
-        let (buffers, saved_files) = (into_buffers.len(), saved);
-        if !into_buffers.is_empty() {
-            self.with_editor(|ed| {
-                for (path, text) in &into_buffers {
-                    let index = ed
-                        .tabs()
-                        .iter()
-                        .position(|tab| tab.path().is_some_and(|p| same_path(p, path)));
-                    if let Some(tab) = index.and_then(|index| ed.tab_mut(index)) {
-                        tab.document_mut().set_text(text.clone());
-                    }
+        let mut changed = Vec::new();
+        for (path, position, base, text) in into_buffers {
+            let put = self.with_editor(|ed| {
+                let tab = ed.tabs().iter().find(|tab| !tab.is_diff() && tab.path().is_some_and(|p| same_path(p, &path)));
+                // Its tab may be closed by now.
+                let id = tab.map(|tab| tab.id()).or_else(|| ed.open_background(&path))?;
+                let tab = ed.tab_by_id_mut(id)?;
+                // Something else may have been typed there since the excerpts were made.
+                if tab.is_diff() || tab.document().text() != base {
+                    return None;
                 }
+                tab.document_mut().replace(&text);
+                Some(id)
             });
+            match (put, self.multibuffer_state.open.as_mut()) {
+                (Some(id), Some(open)) => {
+                    open.buffer.mark_saved_by_editor(position, text);
+                    changed.push(id);
+                }
+                _ => external.push(path),
+            }
         }
+        let buffers = changed.len();
         if !failed.is_empty() {
             self.set_status(format!("Could not save {}", failed.join("; ")), true);
-        } else if !external.is_empty() {
+            return None;
+        }
+        if !external.is_empty() {
             let names: Vec<String> = external.iter().map(|p| p.display().to_string()).collect();
             self.set_status(
                 format!(
-                    "Not saved, changed on the disk since the excerpts were made: {}. \
+                    "Not saved, changed since the excerpts were made: {}. \
                      Close the multibuffer and search again to see the new contents.",
                     names.join(", ")
                 ),
                 true,
             );
-        } else if saved_files + buffers == 0 {
+            return None;
+        }
+        if let Some(tab) = self.multibuffer_state.open.as_ref().map(|open| open.tab) {
+            self.with_editor(|ed| ed.tab_by_id_mut(tab).map(crate::editor::EditorTab::text_is_saved));
+            self.tabs_dirty = true;
+        }
+        if saved_files + buffers == 0 {
             self.set_status("The multibuffer has no changes to save.", false);
         } else {
             self.set_status(
@@ -280,6 +349,7 @@ impl HexApp {
                 false,
             );
         }
+        Some(changed)
     }
 
     /// Opens the file and line of the caret's line in the multibuffer (C# `OnOpenSource`).

@@ -5,6 +5,7 @@
 //! `HexSettings.LocalAi.cs`, `HexSettings.Prediction.cs`, `HexSettings.Modules.cs`,
 //! `HexAeroColors.cs`, `HexAddedServer.cs`, and `AppearanceMigration.cs`.
 
+use super::shared::{Entries, LastSynced};
 use horizon_hidl::Value;
 use horizon_terminal::settings::TerminalSettings;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -984,6 +985,8 @@ pub struct HexSettings {
     pub(crate) user_values: BTreeMap<String, Value>,
     pub(crate) workspace_values: BTreeMap<String, Value>,
     pub(crate) workspace_path: Option<std::path::PathBuf>,
+    pub(crate) synced: LastSynced<Vec<(&'static str, Entries<Value>)>>,
+    pub(crate) workspace_synced: LastSynced<Entries<Value>>,
     pub(crate) file_path: Option<std::path::PathBuf>,
     pub(crate) load_error: Option<String>,
     pub(crate) pending_workspace_writes: Vec<PendingWorkspaceWrite>,
@@ -1263,6 +1266,8 @@ impl Default for HexSettings {
             user_values: BTreeMap::new(),
             workspace_values: BTreeMap::new(),
             workspace_path: None,
+            synced: LastSynced::default(),
+            workspace_synced: LastSynced::default(),
             file_path: None,
             load_error: None,
             pending_workspace_writes: Vec::new(),

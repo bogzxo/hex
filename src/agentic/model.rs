@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The agent systems Hex can talk to, in the order the sidebar lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -326,7 +327,9 @@ pub struct Fleet {
 
 impl Fleet {
     pub fn new_chat(&mut self, provider: ProviderKind, now_ms: u64) -> u64 {
-        self.next_id += 1;
+        // Another Hex makes chats for the same file, so counting on isn't enough. `now_ms` begins with this one.
+        let clock = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64);
+        self.next_id = (self.next_id + 1).max(clock * 1024 + u64::from(std::process::id() % 1024));
         let id = self.next_id;
         self.chats.push(Chat {
             id,

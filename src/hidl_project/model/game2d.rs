@@ -8,20 +8,6 @@ use std::path::{Path, PathBuf};
 
 use super::TypingMode;
 
-/// Keys of `project.hor` that Hex has no field for and writes back as they are.
-pub(super) const KEPT_KEYS: [&str; 10] = [
-    "entry_scene",
-    "layers",
-    "tags",
-    "actions",
-    "keep",
-    "uses",
-    "dependencies",
-    "options",
-    "allow_loose",
-    "rust_plugins",
-];
-
 pub(super) const ENTRY_SCENE: &str = "scenes/Main.scene.hor";
 pub(super) const ENTRY_SCRIPT: &str = "scripts/PlayerController.hor";
 const COIN_FILE: &str = "scripts/Coin.hor";
@@ -341,12 +327,6 @@ mod tests {
         assert!(project.contains("layers: [ground, actors, pickups]"));
         let manifest = super::super::parse_project_hor(&project);
         assert_eq!(manifest.name, "Starter");
-        assert_eq!(
-            manifest.extra_fields.lines().count(),
-            3,
-            "game keys survive a round trip"
-        );
-        assert!(super::super::serialize_project_hor(&manifest).contains("entry_scene"));
         let script = fs::read_to_string(root.join(ENTRY_SCRIPT)).unwrap();
         assert!(script.contains("behaviour PlayerController("));
         assert!(script.contains("for prefabs.player"));

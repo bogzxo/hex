@@ -623,8 +623,14 @@ pub fn replace_in_file(
     if count == 0 {
         return Ok(0);
     }
-    let encoded = encode_text_bytes(&bytes[..bom_len], encoding, &swapped);
-    fs::write(path, encoded)?;
+    // Bytes that no text has were replaced when it was read, and would stay so in the file.
+    let whole = encode_text_bytes(&bytes[..bom_len], encoding, &text).is_ok_and(|same| same == bytes);
+    if !whole {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "not all of it can be read as text, so nothing was replaced"));
+    }
+    let encoded = encode_text_bytes(&bytes[..bom_len], encoding, &swapped)?;
+    // A full disk must not leave half of the file.
+    crate::editor::write_atomic(path, &encoded).map_err(io::Error::other)?;
     Ok(count)
 }
 
@@ -1729,7 +1735,8 @@ fn decode_text_bytes(bytes: &[u8]) -> (TextEncoding, usize, String) {
     }
 }
 
-fn encode_text_bytes(bom: &[u8], encoding: TextEncoding, text: &str) -> Vec<u8> {
+/// An error for a character that the encoding doesn't have.
+fn encode_text_bytes(bom: &[u8], encoding: TextEncoding, text: &str) -> io::Result<Vec<u8>> {
     let mut out = Vec::with_capacity(bom.len() + text.len());
     out.extend_from_slice(bom);
     match encoding {
@@ -1746,11 +1753,13 @@ fn encode_text_bytes(bom: &[u8], encoding: TextEncoding, text: &str) -> Vec<u8> 
         }
         TextEncoding::Latin1 => {
             for ch in text.chars() {
-                out.push(if (ch as u32) <= 0xFF { ch as u8 } else { b'?' });
+                out.push(u8::try_from(ch).map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidData, format!("it is in Latin-1, which has no {ch}. Save it as UTF-8 first"))
+                })?);
             }
         }
     }
-    out
+    Ok(out)
 }
 
 /// Conservative text-file extension/name predicate matching Hex's `UIFileKinds.IsText`.
@@ -1946,6 +1955,30 @@ mod tests {
             .collect();
         fs::remove_dir_all(&top).unwrap();
         found
+    }
+
+    #[test]
+    fn a_replacement_that_the_file_cannot_hold_changes_nothing() {
+        let folder = std::env::temp_dir().join(format!("hex-replace-{}", std::process::id()));
+        fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("file.txt");
+        // The place of "dash", as a search finds it.
+        let wanted = HashSet::from([(0, 5)]);
+        // UTF-16 with half of a pair at the end, which is no character.
+        let mut torn = vec![0xFF, 0xFE];
+        torn.extend("Tuer dash\r\n".encode_utf16().flat_map(u16::to_le_bytes).chain([0x00, 0xD8]));
+        for (bytes, with, replaced) in [
+            (b"T\xfcr dash\r\n".to_vec(), "\u{2014}", None),
+            (b"T\xfcr dash\r\n".to_vec(), "\u{e4}", Some(b"T\xfcr \xe4\r\n".to_vec())),
+            (torn, "-", None),
+            (b"Tuer dash\r\n".to_vec(), "\u{2014}", Some("Tuer \u{2014}\r\n".as_bytes().to_vec())),
+        ] {
+            fs::write(&file, &bytes).expect("written");
+            let done = replace_in_file(&file, &wanted, "dash", with, FindOptions::default(), None);
+            assert_eq!(done.ok(), replaced.as_ref().map(|_| 1), "{bytes:?}");
+            assert_eq!(fs::read(&file).expect("the file"), replaced.unwrap_or(bytes));
+        }
+        fs::remove_dir_all(folder).expect("removed");
     }
 
     #[test]

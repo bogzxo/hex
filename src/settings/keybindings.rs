@@ -4,6 +4,7 @@
 //! Port of `DawnScene.Keys.cs`, `DawnScene.Keys.VisualStudio.cs`, and
 //! `DawnScene.KeysWindow.Conflicts.cs`.
 
+use super::shared::{Entries, LastSynced, merged, taken_from};
 use crate::app::commands::canonical_command_id;
 use crate::bridge::{AppAction, CommandDescriptor};
 use horizon_hidl::{HidlDocument, HidlObject, Value, run_with_host};
@@ -577,6 +578,7 @@ pub struct Keybindings {
     visual_studio_layer_on: bool,
     /// Keys removed from defaults during layer/rebind updates.
     keys_taken: HashSet<String>,
+    synced: LastSynced<Entries<String>>,
 }
 
 impl Default for Keybindings {
@@ -596,6 +598,7 @@ impl Keybindings {
             extension_keys: Vec::new(),
             visual_studio_layer_on: false,
             keys_taken: HashSet::new(),
+            synced: LastSynced::default(),
         }
     }
 
@@ -629,6 +632,7 @@ impl Keybindings {
             extension_keys: Vec::new(),
             visual_studio_layer_on: false,
             keys_taken: HashSet::new(),
+            synced: LastSynced::default(),
         }
     }
 
@@ -950,27 +954,38 @@ impl Keybindings {
         let text = storage.read(file)?;
         let pairs = parse_keys_hor(&text)?;
         let mut applied = 0usize;
-        for (label, key) in pairs {
-            if self.rebind(&label, &key, true) {
+        for (label, key) in &pairs {
+            if self.rebind(label, key, true) {
                 applied += 1;
             }
         }
+        self.synced.set(file, taken_from(self.hand_keys(), &trimmed(pairs)));
         Ok(applied)
     }
 
     /// Writes only user hand overrides to `path` in `let keys = { ... };` `.hor` format.
-    /// Returns `Ok(false)` when there are no hand overrides to save (caller may delete the file).
+    /// What was changed in the file since this Hex read it, and not here, stays. `Ok(false)` when there is nothing to write.
     pub fn save_to(
         &self,
         storage: &dyn SettingsStorage,
         path: &Path,
     ) -> Result<bool, KeybindingsError> {
         let hand = self.hand_keys();
-        if hand.is_empty() {
-            return Ok(false);
-        }
-        let text = write_keys_hor(&hand)?;
+        // One that can't be read is somebody's work too, and an error here.
+        let file = storage.exists(path).then(|| parse_keys_hor(&storage.read(path)?)).transpose()?;
+        let keys = match (self.synced.of(path), &file) {
+            (Some(then), _) if then == hand => return Ok(false),
+            (Some(then), Some(file)) => merged(&hand, &then, &trimmed(file.clone())),
+            // It wasn't there when this Hex started, or had a mistake in it then.
+            (None, Some(_)) if hand.is_empty() => return Ok(false),
+            (None, Some(file)) => merged(&hand, &[], &trimmed(file.clone())),
+            // Without any keys the file is still written if there is one, or the old keys would be back at the next start.
+            _ if hand.is_empty() && file.is_none() && self.synced.last().is_none_or(|then| then.is_empty()) => return Ok(false),
+            _ => hand.clone(),
+        };
+        let text = write_keys_hor(&keys)?;
         storage.write(path, &text)?;
+        self.synced.set(path, hand);
         Ok(true)
     }
 }
@@ -1014,10 +1029,15 @@ pub fn write_keys_hor(hand_keys: &[(String, String)]) -> Result<String, Keybindi
     }
     HidlDocument::new()
         .comment("Keyboard shortcuts changed from the defaults, a command by its menu label and the key it is on, \"\" for none.")
-        .comment("File, Keyboard Shortcuts writes this, and it can be edited by hand. Reset All deletes it.")
+        .comment("File, Keyboard Shortcuts writes this, and it can be edited by hand.")
         .declare("keys", keys, None)
         .write()
         .map_err(|e| KeybindingsError::Parse(e.to_string()))
+}
+
+/// The pairs with the labels as Hex has them.
+fn trimmed(pairs: Vec<(String, String)>) -> Vec<(String, String)> {
+    pairs.into_iter().map(|(label, key)| (trim_label(&label).to_owned(), key)).collect()
 }
 
 fn trim_label(label: &str) -> &str {
@@ -1026,6 +1046,65 @@ fn trim_label(label: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use super::{Keybindings, SettingsStorage, write_keys_hor};
+    use horizon_ui::settings::DiskStorage;
+
+    /// The keys that a Hex started now would have changed.
+    fn started(file: &std::path::Path) -> Keybindings {
+        let mut keys = Keybindings::default();
+        if DiskStorage.exists(file) {
+            keys.load_from(&DiskStorage, file, None).expect("the keys");
+        }
+        keys
+    }
+
+    #[test]
+    fn keys_that_were_taken_back_stay_so_and_those_of_another_hex_stay_too() {
+        let folder = std::env::temp_dir().join(format!("hex-kept-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).expect("a folder");
+        let file = folder.join("keys.hor");
+        let usual = Keybindings::default();
+        assert!(!usual.save_to(&DiskStorage, &file).expect("saved") && !file.exists());
+        let label = |n: usize| usual.entries()[n].label.clone();
+        let (one, two) = (label(0), label(1));
+
+        let mut first = started(&file);
+        assert!(first.rebind(&one, "Ctrl+Shift+Alt+F11", true));
+        first.save_to(&DiskStorage, &file).expect("saved");
+        // Another one is changed by hand while this Hex runs.
+        let mut by_hand = first.hand_keys();
+        by_hand.push((two.clone(), "Ctrl+Shift+Alt+F12".to_owned()));
+        std::fs::write(&file, write_keys_hor(&by_hand).expect("text")).expect("written");
+        first.save_to(&DiskStorage, &file).expect("saved");
+        assert_eq!(started(&file).hand_keys().len(), 2);
+        assert!(first.rebind(&one, "Ctrl+Shift+Alt+F10", true));
+        first.save_to(&DiskStorage, &file).expect("saved");
+        let now = started(&file).hand_keys();
+        assert!(now.contains(&(one, "Ctrl+Shift+Alt+F10".to_owned())) && now.contains(&(two, "Ctrl+Shift+Alt+F12".to_owned())), "{now:?}");
+
+        let mut reset = started(&file);
+        reset.reset_all();
+        reset.save_to(&DiskStorage, &file).expect("saved");
+        assert_eq!(started(&file).hand_keys(), []);
+
+        std::fs::write(&file, "let keys = {").expect("written");
+        assert!(first.save_to(&DiskStorage, &file).is_err());
+        assert_eq!(std::fs::read_to_string(&file).expect("the file"), "let keys = {");
+
+        // One that began with this file, or with none, leaves what was mended or written since.
+        let mut late = Keybindings::default();
+        assert!(late.load_from(&DiskStorage, &file, None).is_err());
+        let mended = write_keys_hor(&[(usual.entries()[1].label.clone(), "Ctrl+Shift+Alt+F12".to_owned())]).expect("text");
+        std::fs::write(&file, &mended).expect("written");
+        assert!(!late.save_to(&DiskStorage, &file).expect("saved"));
+        assert_eq!(std::fs::read_to_string(&file).expect("the file"), mended);
+        assert!(late.rebind(&usual.entries()[0].label, "Ctrl+Shift+Alt+F11", true));
+        late.save_to(&DiskStorage, &file).expect("saved");
+        assert_eq!(started(&file).hand_keys().len(), 2);
+        std::fs::remove_dir_all(folder).expect("removed");
+    }
+
     #[test]
     fn shortcuts_in_a_text_are_written_as_the_system_does() {
         let on = |text: &str| super::keys_shown_on(true, text);

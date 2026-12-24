@@ -47,6 +47,8 @@ mod recovery_tests;
 #[cfg(test)]
 mod focus_tests;
 #[cfg(test)]
+mod lost_work_tests;
+#[cfg(test)]
 mod safety_tests;
 #[cfg(test)]
 mod pointer_tests;
@@ -1802,6 +1804,12 @@ impl HexApp {
         let list = prompt.names.join(", ");
         let question = format!("Save changes to {list} before closing?");
         let choice = match PlatformDialogs::ask_save_changes(title, &question) {
+            // The texts of a notebook and of excerpts aren't their files, so their tabs can't save themselves.
+            SaveChoice::Save
+                if !(self.notebooks_save_to_close(&prompt.tab_ids) && self.multibuffer_save_to_close(&prompt.tab_ids)) =>
+            {
+                ClosePromptChoice::Cancel
+            }
             SaveChoice::Save => ClosePromptChoice::Save,
             SaveChoice::Discard => ClosePromptChoice::DontSave,
             SaveChoice::Cancel => ClosePromptChoice::Cancel,
@@ -2203,6 +2211,11 @@ impl HexApp {
             Some(scenes) => saved += scenes,
             None => failed += 1,
         }
+        match self.notebooks_save_unsaved() {
+            Some(true) => saved += 1,
+            Some(false) => failed += 1,
+            None => {}
+        }
         for (id, res) in results {
             match res {
                 Ok(SaveOutcome::Saved(p)) => {
@@ -2323,7 +2336,13 @@ impl HexApp {
                     self.save_active(false);
                 }
             }
-            AppAction::SaveActiveAs => self.save_active(true),
+            AppAction::SaveActiveAs => {
+                if self.notebooks_is_active() {
+                    self.notebooks_save_as();
+                } else {
+                    self.save_active(true);
+                }
+            }
             AppAction::SaveAll => self.save_all(),
             AppAction::RevertActive => self.revert_active(),
             AppAction::CloseActiveTab => self.close_active_tab(),

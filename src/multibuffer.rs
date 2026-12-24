@@ -21,6 +21,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use horizon_text::LineEnding;
+
 /// Lines of context before and after a matched line (C# `MULTIBUFFER_CONTEXT`).
 pub const CONTEXT: usize = 3;
 /// What every header line of the rendered document starts with. It is the one thing in the
@@ -48,7 +50,7 @@ impl Files for Disk {
     }
 
     fn write(&mut self, path: &Path, text: &str) -> Result<(), String> {
-        std::fs::write(path, text).map_err(|error| error.to_string())
+        crate::editor::write_atomic(path, text.as_bytes()).map_err(|error| error.to_string())
     }
 }
 
@@ -63,7 +65,7 @@ pub struct SourceFile {
     base_text: String,
     /// Whether `base_text` is the editor's buffer and not the disk's (the editor saves it).
     from_open_buffer: bool,
-    ending: &'static str,
+    ending: LineEnding,
     trailing_newline: bool,
     lines: Vec<String>,
     dirty: bool,
@@ -71,7 +73,7 @@ pub struct SourceFile {
 
 impl SourceFile {
     fn new(path: PathBuf, display: String, text: String, from_open_buffer: bool) -> Self {
-        let ending = if text.contains("\r\n") { "\r\n" } else { "\n" };
+        let ending = if text.contains("\r\n") { LineEnding::CrLf } else { LineEnding::Lf };
         let trailing_newline = text.ends_with('\n');
         let mut lines: Vec<String> = text
             .split('\n')
@@ -92,14 +94,14 @@ impl SourceFile {
         }
     }
 
-    /// The text of the file with the excerpts' edits in it, in its own line endings.
+    /// The text of the file with the excerpts' edits in it, in its own line endings, also where it has both kinds.
     #[must_use]
     pub fn text(&self) -> String {
-        let mut text = self.lines.join(self.ending);
+        let mut text = self.lines.join("\n");
         if self.trailing_newline && !self.lines.is_empty() {
-            text.push_str(self.ending);
+            text.push('\n');
         }
-        text
+        crate::editor::with_line_endings(&text, Some(&self.base_text), self.ending, self.ending)
     }
 
     /// Whether an excerpt of it was edited and not saved.
@@ -523,7 +525,19 @@ impl Multibuffer {
         self.files.get(index).map(SourceFile::text)
     }
 
-    /// Marks file `index` as saved by the host (the editor wrote its buffer), and takes `text`
+    /// The text that the excerpts of file `index` were made from.
+    #[must_use]
+    pub fn base_text(&self, index: usize) -> Option<&str> {
+        self.files.get(index).map(|file| file.base_text.as_str())
+    }
+
+    /// Whether an excerpt was edited and not saved.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.files.iter().any(SourceFile::is_dirty)
+    }
+
+    /// Marks file `index` as taken over by the host (the editor has it in its buffer), and takes `text`
     /// as what the file is now.
     pub fn mark_saved_by_editor(&mut self, index: usize, text: String) {
         if let Some(file) = self.files.get_mut(index) {

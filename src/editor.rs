@@ -277,6 +277,11 @@ impl EditorTab {
         &self.name
     }
 
+    /// What it shows is in its file, which somebody else writes, as Hex does for a notebook.
+    pub(crate) fn text_is_saved(&mut self) {
+        self.saved_text = self.widget.document().text().as_str().into();
+    }
+
     /// Gives a tab with no file a name of its own (a multibuffer, a notebook) in place of `Untitled N`.
     pub fn set_display_name(&mut self, name: impl Into<String>) {
         self.name = name.into();
@@ -1287,6 +1292,29 @@ impl Editor {
                 .as_deref()
                 .is_some_and(|d| d.kind == kind && paths_equal(d.path(), path))
         });
+        if let Some(index) = existing.filter(|&index| self.tabs[index].is_dirty()) {
+            // Another view would drop what was typed into this one.
+            self.actions.push(AppAction::StatusMessage {
+                text: format!("'{}' has unsaved changes, so it still shows them", self.tabs[index].name),
+                is_error: false,
+            });
+            self.select_tab(index);
+            return self.tabs[index].id;
+        }
+
+        // A right side that can be saved needs all that the tab of a file knows about it. `after` may be older
+        // than the file, and it has neither its encoding nor its ends of lines.
+        let file = kind.is_editable().then(|| read_document_file(path));
+        let locked = match &file {
+            Some(Ok(file)) => file.contains_nul,
+            Some(Err(EditorError::NotFound(_))) | None => false,
+            Some(Err(_)) => true,
+        };
+        let file = file.and_then(Result::ok).filter(|_| !locked);
+        let after = match &file {
+            Some(file) if kind == DiffKind::Changes => &file.text,
+            _ => after,
+        };
 
         let tab_idx = if let Some(idx) = existing {
             let mut diff_view = SideBySideDiff::new(path, title.clone(), kind, before, after);
@@ -1297,6 +1325,7 @@ impl Editor {
             }
             let tab = &mut self.tabs[idx];
             tab.name = title;
+            tab.saved_text = after.into();
             tab.diff = Some(Box::new(diff_view));
             idx
         } else {
@@ -1334,6 +1363,17 @@ impl Editor {
             });
             self.tabs.len() - 1
         };
+
+        let tab = &mut self.tabs[tab_idx];
+        if locked && let Some(diff) = tab.diff.as_deref_mut() {
+            diff.lock_right();
+        }
+        tab.disk_text = file.as_ref().map(|file| file.disk_text.as_str().into());
+        tab.encoding = file.as_ref().map_or(TextEncoding::Utf8, |file| file.encoding);
+        tab.saved_encoding = tab.encoding;
+        tab.line_ending = file.as_ref().map_or(LineEnding::Lf, |file| file.line_ending);
+        tab.saved_line_ending = tab.line_ending;
+        tab.disk_stamp = file.and_then(|file| file.stamp);
 
         let id = self.tabs[tab_idx].id;
         self.select_tab(tab_idx);
@@ -1416,14 +1456,14 @@ impl Editor {
         self.active_diff_mut()?.prev_hunk()
     }
 
-    /// Closes any unstaged `Changes` diff tabs referencing `path` (matches `CloseChangesOf`).
+    /// Closes any unstaged `Changes` diff tabs referencing `path` (matches `CloseChangesOf`). One with unsaved
+    /// changes stays, nobody was asked about them.
     pub fn close_diffs_for_path(&mut self, path: &Path) {
         let mut i = 0;
         while i < self.tabs.len() {
-            let matches = self.tabs[i]
-                .diff
-                .as_deref()
-                .is_some_and(|d| d.kind == DiffKind::Changes && paths_equal(d.path(), path));
+            let matches = self.tabs[i].diff.as_deref().is_some_and(|d| {
+                d.kind == DiffKind::Changes && !d.is_right_dirty() && paths_equal(d.path(), path)
+            });
             if matches {
                 self.close_tab_force(i);
             } else {
@@ -1894,6 +1934,10 @@ impl Editor {
         }
         // What Hex is still writing belongs to the file that is read.
         self.finish_saves();
+        if self.tabs[index].diff.as_deref().is_some_and(|diff| !diff.is_editable()) {
+            // It compares two texts that aren't the file.
+            return Ok(());
+        }
         let mut loaded = read_document_file(&path)?;
         let lossy = loaded.contains_nul;
         if lossy {
@@ -1910,6 +1954,13 @@ impl Editor {
         tab.bytes_lost |= lossy;
         tab.external_change = ExternalChangeState::Clean;
         // Preserve undo when reverting so an accidental reload can be undone.
+        if let Some(diff) = tab.diff.as_deref_mut() {
+            diff.take_file(&loaded.text);
+            if lossy {
+                diff.lock_right();
+            }
+            return Ok(());
+        }
         tab.widget.document_mut().replace(&loaded.text);
         tab.widget
             .document_mut()
@@ -2940,8 +2991,9 @@ impl Editor {
         tidy: bool,
         wait: Wait,
     ) -> Result<SaveOutcome, EditorError> {
-        // Whoever waits for this save waits for the ones before it, or an older text would come after it.
-        if wait == Wait::Here {
+        // Whoever waits for this save waits for the ones before it, or an older text would come after it. So does a
+        // comparison, whose file may be saved from its own tab just now.
+        if wait == Wait::Here || self.tabs.get(index).is_some_and(|tab| tab.diff.is_some()) {
             self.finish_saves();
         }
         let transforms = self.save_transforms;
@@ -2958,6 +3010,21 @@ impl Editor {
             let target = save_as_path
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| diff.path().to_path_buf());
+            let same_path = paths_equal(diff.path(), &target);
+            if same_path && !diff.is_right_dirty() {
+                return Ok(SaveOutcome::Unchanged(target));
+            }
+            if !force
+                && same_path
+                && watch::has_external_conflict(
+                    &target,
+                    tab.disk_text.as_deref(),
+                    tab.encoding,
+                    tab.disk_stamp,
+                )
+            {
+                return Ok(SaveOutcome::ExternalConflict(target));
+            }
             let working_text = diff.right_editor().document().text();
             let on_disk = with_line_endings(
                 &working_text,
@@ -2967,9 +3034,13 @@ impl Editor {
             );
             let bytes = encode_text(&on_disk, tab.encoding);
             write_atomic(&target, &bytes)?;
-            diff.mark_saved();
-            tab.set_texts(&working_text, &on_disk);
-            tab.disk_stamp = FileStamp::from_path(&target);
+            if same_path {
+                diff.mark_saved();
+                tab.set_texts(&working_text, &on_disk);
+                tab.saved_encoding = tab.encoding;
+                tab.saved_line_ending = tab.line_ending;
+                tab.disk_stamp = FileStamp::from_path(&target);
+            }
             self.actions.push(AppAction::StatusMessage {
                 text: format!("Saved '{}'", target.display()),
                 is_error: false,

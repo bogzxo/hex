@@ -461,6 +461,23 @@ fn match_line_indices(before: &[&str], after: &[&str]) -> Vec<Option<usize>> {
             out[prefix + offset] = Some(prefix + offset);
         }
     }
+
+    // As many lines as were there before are the same ones with other words in them.
+    let mut line = 0;
+    while line < after.len() {
+        let from = line;
+        while line < after.len() && out[line].is_none() {
+            line += 1;
+        }
+        let first = from.checked_sub(1).and_then(|i| out[i]).map_or(0, |i| i + 1);
+        let end = out.get(line).copied().flatten().unwrap_or(before.len());
+        if line > from && end - first == line - from {
+            for i in from..line {
+                out[i] = Some(first + i - from);
+            }
+        }
+        line += 1;
+    }
     out
 }
 

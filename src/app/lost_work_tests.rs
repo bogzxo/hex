@@ -1,0 +1,363 @@
+//! Ways in which Hex once destroyed a file or dropped what somebody had typed.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
+use horizon_input::Key;
+use horizon_ui::commands::KeyStroke;
+
+use super::documents::SheetOutcome;
+use super::shortcut_tests::{app, press, with_a_file};
+use super::typing_tests::Window;
+use crate::bridge::AppAction;
+use crate::editor::{DiffKind, TextEncoding, encode_text};
+use crate::workspace::ExplorerPanel;
+
+const SAVE: KeyStroke = KeyStroke::new(Key::S, true, false, false);
+
+/// Hex with a project in a folder that is gone at the end.
+struct Open {
+    window: Window,
+    folder: PathBuf,
+}
+
+impl Open {
+    fn new(name: &str) -> Self {
+        let (window, folder) = with_a_file(name);
+        Self { window, folder }
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.folder.join("project").join(name)
+    }
+
+    fn write(&self, name: &str, bytes: impl AsRef<[u8]>) -> PathBuf {
+        let file = self.file(name);
+        fs::write(&file, bytes).expect("a file");
+        file
+    }
+
+    fn do_it(&mut self, action: AppAction) {
+        app(&mut self.window).dispatch(action);
+        self.window.frame();
+        self.window.frame();
+    }
+
+    fn command(&mut self, id: &str) {
+        self.do_it(AppAction::RunCommand(id.to_owned()));
+    }
+
+    /// What a click on the file in Source Control opens.
+    fn compare(&mut self, file: &Path, before: &str) {
+        let after = fs::read_to_string(file).unwrap_or_default();
+        app(&mut self.window).with_editor(|editor| {
+            editor.open_diff(file, DiffKind::Changes, "a file (Working Tree)", before, &after, None);
+        });
+        app(&mut self.window).mount_active_editor();
+        self.window.frame();
+        self.window.frame();
+    }
+
+    fn type_into_the_comparison(&mut self, text: &str) -> String {
+        let typed = app(&mut self.window).documents_with_shown_diff(|diff| {
+            diff.right_editor_mut().insert_text(text);
+            diff.right_editor().document().text()
+        });
+        typed.expect("the comparison is shown")
+    }
+
+    fn compared(&mut self) -> String {
+        app(&mut self.window).documents_with_shown_diff(|diff| diff.right_editor().document().text()).expect("the comparison is shown")
+    }
+
+    /// The names of the tabs, and which of them have unsaved changes.
+    fn tabs(&mut self) -> Vec<(String, bool)> {
+        let app = app(&mut self.window);
+        let tabs = app.with_editor(|editor| editor.tabs().iter().map(|tab| (tab.name().to_owned(), tab.is_dirty())).collect());
+        app.mount_active_editor();
+        tabs
+    }
+
+    /// The text of the tab in front, after `put` is in place of `out` if they are given.
+    fn text(&mut self, change: Option<(&str, &str)>) -> String {
+        let app = app(&mut self.window);
+        let text = app.with_editor(|editor| {
+            let tab = editor.active_tab_mut().expect("a tab");
+            if let Some((out, put)) = change {
+                let text = tab.document().text();
+                assert!(text.contains(out), "{out} is not in {text}");
+                tab.document_mut().replace(&text.replace(out, put));
+            }
+            tab.document().text()
+        });
+        app.mount_active_editor();
+        text
+    }
+
+    /// The Explorer knows the files that are there now.
+    fn look_at_the_folder(&mut self) {
+        let app = app(&mut self.window);
+        let panel = app.explorer_panel.expect("the Explorer");
+        let looked = app.with_sidebar_ui(|ui| ui.get_mut::<ExplorerPanel>(panel).map(|panel| drop(panel.check_changes_now())));
+        assert_eq!(looked.flatten(), Some(()));
+    }
+
+    fn until(&mut self, what: &str, is: impl Fn(&mut Self) -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !is(self) {
+            assert!(Instant::now() < end, "{what}: {}", app(&mut self.window).shell_said());
+            self.window.frame();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+#[test]
+fn a_comparison_of_something_that_is_no_text_is_never_written() {
+    let mut open = Open::new("lost-picture");
+    let bytes = b"\x89PNG\r\n\x1a\n\x00\xff\xfe picture".to_vec();
+    for (name, bytes) in [("hero.png", bytes), ("latin.txt", b"Gr\xfc\xdfe\r\n".to_vec())] {
+        let file = open.write(name, &bytes);
+        open.compare(&file, "before\n");
+        press(&mut open.window, SAVE);
+        open.do_it(AppAction::SaveAll);
+        // Not after a key either.
+        open.type_into_the_comparison("x");
+        press(&mut open.window, SAVE);
+        assert_eq!(fs::read(&file).expect("the file"), bytes, "{name}");
+    }
+    let gone = open.file("gone.rs");
+    open.compare(&gone, "before\n");
+    press(&mut open.window, SAVE);
+    assert!(!gone.exists(), "a deleted file comes back empty");
+}
+
+#[test]
+fn a_comparison_keeps_the_encoding_and_the_ends_of_lines() {
+    let mut open = Open::new("lost-lines");
+    for (encoding, text) in [(TextEncoding::Utf8, "one\r\ntwo\r\n"), (TextEncoding::Utf16Le, "eins\r\nzwei\r\n"), (TextEncoding::Utf8Bom, "a\r\nb\nc\r\n")] {
+        let file = open.write("lines.txt", encode_text(text, encoding));
+        open.compare(&file, "before\n");
+        open.type_into_the_comparison("new ");
+        press(&mut open.window, SAVE);
+        assert_eq!(fs::read(&file).expect("the file"), encode_text(&format!("new {text}"), encoding), "{encoding:?}");
+        assert!(open.tabs().iter().all(|tab| !tab.1));
+    }
+}
+
+#[test]
+fn a_comparison_asks_before_it_writes_over_another_change() {
+    let mut open = Open::new("lost-other");
+    let file = open.write("both.rs", "one\n");
+    open.compare(&file, "before\n");
+    let mine = open.type_into_the_comparison("mine ");
+    fs::write(&file, "of another program\n").expect("written");
+    press(&mut open.window, SAVE);
+    open.until("a question", |open| app(&mut open.window).documents_question().is_some());
+    assert_eq!(fs::read_to_string(&file).expect("the file"), "of another program\n");
+    app(&mut open.window).documents_answer(SheetOutcome::DontSave);
+    open.until("answered", |open| app(&mut open.window).documents_question().is_none());
+    assert_eq!((open.compared().as_str(), open.tabs().last().expect("a tab").1), ("of another program\n", false));
+    // As the question says, a step back brings mine.
+    app(&mut open.window).documents_with_shown_diff(|diff| diff.right_editor_mut().document_mut().undo());
+    assert_eq!(open.compared(), mine);
+    press(&mut open.window, SAVE);
+    assert_eq!(fs::read_to_string(&file).expect("the file"), mine);
+}
+
+#[test]
+fn a_comparison_that_is_opened_again_keeps_what_was_typed() {
+    let mut open = Open::new("lost-again");
+    let file = open.write("again.rs", "one\n");
+    open.compare(&file, "before\n");
+    let typed = open.type_into_the_comparison("typed ");
+    open.compare(&file, "before\n");
+    assert_eq!(open.compared(), typed);
+    app(&mut open.window).with_editor(|editor| editor.close_diffs_for_path(&file));
+    assert_eq!(open.tabs().last(), Some(&("a file (Working Tree)".to_owned(), true)));
+    press(&mut open.window, SAVE);
+    // Without unsaved text it shows the file as it is now.
+    fs::write(&file, "two\n").expect("written");
+    open.compare(&file, "before\n");
+    assert_eq!(open.compared(), "two\n");
+}
+
+#[test]
+fn a_file_that_goes_takes_no_other_tab_with_it() {
+    for comparison_first in [false, true] {
+        let mut open = Open::new("lost-neighbour");
+        let file = open.file("main.rs");
+        if comparison_first {
+            open.do_it(AppAction::CloseActiveTab);
+        }
+        open.compare(&file, "before\n");
+        if comparison_first {
+            open.do_it(AppAction::OpenFile(file.clone()));
+        }
+        open.do_it(AppAction::NewFile);
+        open.text(Some(("", "nobody saved this")));
+        let tabs = open.tabs();
+        assert!(tabs.len() == 3 && tabs[usize::from(comparison_first)].0 == "main.rs", "{tabs:?}");
+        open.look_at_the_folder();
+        fs::remove_file(&file).expect("removed");
+        open.until("noticed", |open| open.tabs().len() < 3);
+        for _ in 0..30 {
+            open.window.frame();
+        }
+        let tabs = open.tabs();
+        assert!(tabs.len() == 1 && tabs[0].1, "{tabs:?}");
+    }
+}
+
+#[test]
+fn a_comparison_of_a_file_that_is_no_text_any_more_is_not_written() {
+    let mut open = Open::new("lost-later-bytes");
+    let file = open.write("later.txt", "one\n");
+    open.compare(&file, "before\n");
+    open.type_into_the_comparison("mine ");
+    let bytes = b"one\0two\n";
+    fs::write(&file, bytes).expect("another program");
+    press(&mut open.window, SAVE);
+    open.until("a question", |open| app(&mut open.window).documents_question().is_some());
+    app(&mut open.window).documents_answer(SheetOutcome::DontSave);
+    open.until("answered", |open| app(&mut open.window).documents_question().is_none());
+    open.type_into_the_comparison("x");
+    press(&mut open.window, SAVE);
+    assert_eq!(fs::read(&file).expect("the file"), bytes);
+}
+
+const NOTEBOOK: &str = "{\r\n \"cells\": [\r\n  {\r\n   \"cell_type\": \"code\",\r\n   \"execution_count\": null,\r\n   \"id\": \"a\",\r\n   \"metadata\": {},\r\n   \
+    \"outputs\": [],\r\n   \"source\": [\"first = 1\"]\r\n  }\r\n ],\r\n \"metadata\": {},\r\n \"nbformat\": 4,\r\n \"nbformat_minor\": 5\r\n}\r\n";
+
+#[test]
+fn a_notebook_that_is_opened_again_or_left_keeps_its_changes() {
+    let dialogs = Arc::new(InjectableDialogs::default());
+    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
+    let mut open = Open::new("lost-notebook");
+    let (one, two) = (open.write("one.ipynb", NOTEBOOK), open.write("two.ipynb", NOTEBOOK));
+    open.do_it(AppAction::OpenFile(one.clone()));
+    assert!(open.tabs().iter().all(|tab| !tab.1), "nothing was typed yet");
+    open.text(Some(("first = 1", "first = 2")));
+    open.do_it(AppAction::OpenFile(one.clone()));
+    assert!(open.text(None).contains("first = 2"));
+    assert_eq!(dialogs.recorded_alert_requests().len(), 0);
+
+    dialogs.push_save_choice(SaveChoice::Cancel);
+    open.do_it(AppAction::OpenFile(two.clone()));
+    assert!(open.text(None).contains("first = 2"));
+    dialogs.push_save_choice(SaveChoice::Cancel);
+    open.command("notebook.new");
+    assert!(open.text(None).contains("first = 2"));
+    assert_eq!(fs::read_to_string(&one).expect("the notebook"), NOTEBOOK);
+
+    dialogs.push_save_choice(SaveChoice::Save);
+    open.do_it(AppAction::OpenFile(two));
+    assert!(open.text(None).contains("first = 1"));
+    let saved = fs::read_to_string(&one).expect("the notebook");
+    assert!(saved.contains("first = 2") && saved.matches('\n').count() == saved.matches("\r\n").count(), "{saved}");
+}
+
+#[test]
+fn a_notebook_is_saved_as_one_and_not_over_another_change() {
+    let dialogs = Arc::new(InjectableDialogs::default());
+    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
+    let mut open = Open::new("lost-notebook-as");
+    let one = open.write("one.ipynb", NOTEBOOK);
+    open.do_it(AppAction::OpenFile(one.clone()));
+    open.text(Some(("first = 1", "first = 2")));
+    let other = NOTEBOOK.replace("first = 1", "first = 7");
+    fs::write(&one, &other).expect("another program");
+    dialogs.push_confirm(false);
+    press(&mut open.window, SAVE);
+    assert_eq!(fs::read_to_string(&one).expect("the notebook"), other);
+
+    dialogs.push_save_file(Some(open.file("mine").to_string_lossy().into_owned()));
+    open.do_it(AppAction::SaveActiveAs);
+    let mine = open.file("mine.ipynb");
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(&mine).expect("a notebook")).expect("JSON");
+    assert_eq!(json["cells"].as_array().map(Vec::len), Some(1));
+    assert!(open.tabs().contains(&("mine.ipynb".to_owned(), false)), "{:?}", open.tabs());
+
+    // The question at closing saves the notebook too.
+    open.text(Some(("first = 2", "first = 3")));
+    dialogs.push_save_choice(SaveChoice::Save);
+    open.do_it(AppAction::CloseActiveTab);
+    assert!(fs::read_to_string(&mine).expect("the notebook").contains("first = 3"));
+    assert!(!open.tabs().iter().any(|tab| tab.0 == "mine.ipynb"), "{:?}", open.tabs());
+}
+
+#[test]
+fn the_project_window_changes_only_its_own_fields() {
+    let mut open = Open::new("lost-project");
+    let text = "// Mine.\nproject {\n    name: \"Yard\",\n    namespace: Yard,\n    version: 0.1.0,\n    typing: checked, // for now\n    \
+        lints: { unused: deny },\n    save_folder: \"yard\",\n}\n\nfunc build() {}\n";
+    let file = open.write("project.hor", text);
+    open.command("hidl.project_settings");
+    app(&mut open.window).hidl_project_config_test(|config| {
+        config.manifest.typing = crate::hidl_project::TypingMode::Strict;
+    });
+    // Somebody adds a field while the window is open.
+    let since = text.replace("    save_folder", "    tags: [player],\n    save_folder");
+    fs::write(&file, &since).expect("written");
+    app(&mut open.window).hidl_project_save_config();
+    assert_eq!(fs::read_to_string(&file).expect("the project"), since.replace("typing: checked", "typing: strict"));
+    fs::write(&file, "project {").expect("written");
+    app(&mut open.window).hidl_project_save_config();
+    assert_eq!(fs::read_to_string(&file).expect("the project"), "project {");
+}
+
+#[test]
+fn excerpts_are_asked_about_and_never_put_over_newer_text() {
+    let dialogs = Arc::new(InjectableDialogs::default());
+    let _scope = PlatformDialogs::use_on_this_thread(dialogs.clone());
+    let mut open = Open::new("lost-excerpts");
+    let (shut, shown) = (open.write("shut.txt", "alpha\r\nbeta\ngamma\r\n"), open.write("shown.txt", "alpha\nbeta\n"));
+    open.do_it(AppAction::OpenFile(shown.clone()));
+    let matches = [(shut.clone(), 0), (shown.clone(), 0)];
+    app(&mut open.window).multibuffer_open_search("alpha", &matches);
+    open.text(Some(("alpha", "omega")));
+
+    // Another search asks first.
+    dialogs.push_save_choice(SaveChoice::Cancel);
+    app(&mut open.window).multibuffer_open_search("beta", &matches);
+    assert!(open.text(None).contains("omega"));
+
+    // Something is typed into the file itself since.
+    app(&mut open.window).with_editor(|editor| {
+        let index = editor.index_of_path(&shown).expect("its tab");
+        editor.tab_mut(index).expect("its tab").document_mut().replace("alpha\nbeta\nand more\n");
+    });
+    assert!(app(&mut open.window).multibuffer_save_all().is_none());
+    let text = |open: &mut Open| {
+        app(&mut open.window).with_editor(|editor| editor.tab(editor.index_of_path(&shown).expect("its tab")).expect("its tab").document().text())
+    };
+    assert_eq!(text(&mut open), "alpha\nbeta\nand more\n");
+    assert_eq!(fs::read_to_string(&shut).expect("the file"), "omega\r\nbeta\ngamma\r\n", "each line keeps its end");
+
+    // With the old text back it can be saved, and closing saves the file behind the tab as well.
+    app(&mut open.window).with_editor(|editor| {
+        let index = editor.index_of_path(&shown).expect("its tab");
+        editor.tab_mut(index).expect("its tab").document_mut().replace("alpha\nbeta\n");
+    });
+    dialogs.push_save_choice(SaveChoice::Save);
+    open.do_it(AppAction::CloseActiveTab);
+    assert_eq!(fs::read_to_string(&shown).expect("the file"), "omega\nbeta\n");
+    assert!(open.tabs().iter().all(|tab| !tab.1 && !tab.0.starts_with("Multibuffer")), "{:?}", open.tabs());
+}
+
+#[test]
+fn the_settings_open_as_text() {
+    let mut open = Open::new("lost-settings");
+    open.command("settings.open_file");
+    let tabs = open.tabs();
+    assert!(tabs.iter().any(|tab| tab.0 == "settings.hor"), "{tabs:?}: {}", app(&mut open.window).shell_said());
+}

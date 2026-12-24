@@ -464,7 +464,14 @@ impl GitRepository {
             (before, after)
         } else {
             let before = self.staged_content(path).unwrap_or_default();
-            let after = std::fs::read_to_string(path).unwrap_or_default();
+            // Only to look at. Who saves the right side reads the file itself.
+            let after = std::fs::read(path).map_or_else(
+                |_| String::new(),
+                |bytes| match crate::editor::decode_bytes(&bytes, path) {
+                    Ok((text, _)) => text,
+                    Err(_) => String::from_utf8_lossy(&bytes).into_owned(),
+                },
+            );
             (before, after)
         }
     }
