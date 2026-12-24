@@ -15,6 +15,7 @@
 use crate::editor::{Editor, EditorError, EditorTab, NUL_DISPLAY_CHAR, TabId};
 use horizon_text::TextPosition;
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     fs::{self, File, TryLockError},
     io::{self, Write},
@@ -627,7 +628,7 @@ impl UnsavedBackups {
 
     /// Hands every scene of the Engine workspace that isn't saved to the writer, with a number that is another one
     /// after each change. The copies of all others go.
-    pub fn sync_scenes<'a>(&mut self, unsaved: impl Iterator<Item = (&'a Path, u64, &'a str)>) {
+    pub fn sync_scenes<'a>(&mut self, unsaved: impl Iterator<Item = (&'a Path, u64, Cow<'a, str>)>) {
         let unsaved: Vec<_> = unsaved.collect();
         if self.homeless && (unsaved.is_empty() || self.start().is_err()) {
             return;

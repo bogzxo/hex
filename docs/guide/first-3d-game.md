@@ -102,6 +102,17 @@ Plants sway in the wind, in the game and in the view while the button **Motion**
 
 A stroke is one step of undo. **painted** in the Inspector says how much is painted, and a click on it can clear it all.
 
+## Paint the ground
+
+A yard has gravel, cobbles and grass on one floor. `Ground3D` lays up to four such layers over one mesh.
+
+1. Choose the floor and add `Ground3D` with **+ Add Component**. It comes with two layers, a base that lies everywhere and a red one to paint. Red, green and blue are only names, for the colours that the layers have in the mask.
+2. Give each `GroundLayer3D` its pictures: **base_color_map**, **normal_map**, **orm_map** and **height_map**. With heights the grass fills the joints between the cobbles first. **metres** says how large the pictures lie on the floor.
+3. Add another `GroundLayer3D` for a third material and choose `green` as its **paint**.
+4. Press **T** and paint. The panel at the top left of the view lets you choose the layer. **Ctrl** brings the base back, and **[** and **]** make the brush smaller and larger.
+
+Hex keeps what you paint in a picture in the folder `paint` of the project, and saves it together with the scene. You can also paint it in another program. A floor that also has a `GrassField3D` shows both in the panel, so the grass grows where you want it on the ground you paint.
+
 ## A figure that moves
 
 The player is `models/figure.glb`, a plain figure with bones and eight clips: `idle`, `walk`, `run`, `sprint`, `jump`, `fall`, `crouch` and `crouch_walk`. Every model with bones works the same way:

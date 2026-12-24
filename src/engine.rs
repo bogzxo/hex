@@ -10,12 +10,14 @@ pub(crate) mod character;
 mod gizmos;
 mod gizmos3d;
 mod grass3d;
+mod ground3d;
 mod model_picture;
 mod prefab_picture;
 mod models;
 pub(crate) mod incoming;
 mod inspector;
 pub(crate) mod listing;
+mod masks;
 pub(crate) mod morph;
 mod pipeline;
 mod play;
@@ -1974,7 +1976,14 @@ impl EngineWorkspaceView {
         let Some(id) = self.selected() else { return };
         // A model doesn't turn white by it: its own material is what one goes on from.
         let own = (kind == "Material3D").then(|| self.material_of(id)).flatten();
-        self.write_component(id, kind, own);
+        match &mut self.document {
+            Some(document) if kind == "Ground3D" => {
+                let lies = self.view3d.get_mut().as_ref().and_then(|view| view.lies(id));
+                let result = document.add_ground(id, lies);
+                self.result(result);
+            }
+            _ => self.write_component(id, kind, own),
+        }
         // It comes after all the others, which is often below what there is room for.
         if let Some(doc) = &self.document
             && let Some(node) = doc.entities.get(id)

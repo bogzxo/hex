@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use glam::{Quat, Vec2, Vec3};
 use horizon::assets3d::CookService;
-use horizon::components3d::{Animator3D, BoneAttachment3D, attach_to_bone};
+use horizon::components3d::{Animator3D, BoneAttachment3D, Grass3D, Ground3D, GroundPart3D, attach_to_bone};
 use horizon::components3d::{BlockCsg3D, BlockKind3D, NaniteMesh3D, PrototypeBlock3D, block_tree};
 use horizon::core::threading::WorkScheduler;
 use horizon::Frame;
@@ -158,15 +158,10 @@ fn panel(area: Rect) -> Rect {
     Rect::new(area.right() - PANEL.x - 8.0, area.y + 68.0, PANEL.x, PANEL.y)
 }
 
-/// The panel of the brush, under the buttons.
-fn brush_panel(area: Rect) -> Rect {
-    Rect::new(area.x + 8.0, area.y + 68.0, PANEL.x, TABS + PANEL.y)
-}
-
-/// The part of it that has the sliders, below the choice of what it paints.
-fn brush_sliders(area: Rect) -> Rect {
-    let panel = brush_panel(area);
-    Rect::new(panel.x, panel.y + TABS, panel.width, panel.height - TABS)
+/// The panel of the brush, under the buttons. It has its sliders above the choice of what it paints, so that they stay
+/// where they are.
+fn brush_panel(area: Rect, rows: usize) -> Rect {
+    Rect::new(area.x + 8.0, area.y + 68.0, PANEL.x, PANEL.y + TABS * rows as f32)
 }
 
 /// The track of a slider in a panel.
@@ -214,8 +209,8 @@ enum Hold {
     Frame(Vec2),
     /// Moves a slider of the detail.
     Slide(usize),
-    /// Moves a slider of the brush.
-    SlideBrush(usize),
+    /// Moves a slider of the brush, for what it paints.
+    SlideBrush(usize, Paints),
     /// Paints grass.
     Brush,
 }
@@ -538,10 +533,12 @@ impl Viewport3D {
         document: &Document,
         game: Option<&LivePoses>,
         chosen: Vec<usize>,
+        painting: bool,
         area: Rect,
         frame: &mut Frame,
     ) {
         let read = self.scene.read(document);
+        document.masks.show(&mut self.scene.world);
         let held = self.dragged.as_ref().map(|dragged| dragged.index);
         let followed = game.map(|game| (game.solid_version, held));
         if self.followed != followed || read && followed.is_some() {
@@ -588,11 +585,14 @@ impl Viewport3D {
                 library.provide_collisions(world);
             }
         };
-        let changed = !self.ground_known;
-        // The shape of a model is there with its mesh.
-        self.ground_known = !self.extractor.is_loading();
-        if grass3d::grow(&mut self.scene, self.extractor.grass(), changed, provide) {
-            frame.wake_after = Some(0.0);
+        let grows = !self.extractor.grass().is_empty() || self.scene.world.resources.contains::<Grass3D>();
+        if grows || painting {
+            let changed = !self.ground_known;
+            // The shape of a model is there with its mesh.
+            self.ground_known = !self.extractor.is_loading();
+            if grass3d::grow(&mut self.scene, self.extractor.grass(), changed, provide) {
+                frame.wake_after = Some(0.0);
+            }
         }
         if let Some(next) = self.next_picture() {
             frame.wake_after = Some(frame.wake_after.map_or(next, |after| after.min(next)));
@@ -604,6 +604,17 @@ impl Viewport3D {
         let sways = (self.wind.blows() && self.extractor.sways()).then_some(SWAYING);
         let acts = (!self.acting.0.is_empty()).then_some(ACTING);
         acts.or(sways).or(self.extractor.is_loading().then_some(LOADING))
+    }
+
+    /// Where a ground over the mesh of an entity lies, its size and its middle seen from the entity in metres.
+    pub(super) fn lies(&self, index: usize) -> Option<(Vec2, Vec2)> {
+        let id = self.scene.id_of(index)?;
+        let (low, high) = self.extractor.bounds(id)?;
+        let frame = Ground3D::default().frame(&self.scene.world.world_matrix(id)?);
+        let corners = [low, Vec3::new(low.x, 0.0, high.z), Vec3::new(high.x, 0.0, low.z), high].map(|at| frame.place(at));
+        let (from, to) = corners.iter().fold((corners[0], corners[0]), |(from, to), at| (from.min(*at), to.max(*at)));
+        let round = |value: Vec2| (value * 100.0).round() / 100.0;
+        Some((round(to - from), round((from + to) * 0.5)))
     }
 
     /// Whether it still stands where it was put when the document was opened.
@@ -988,8 +999,8 @@ impl Viewport3D {
         self.own_detail = true;
     }
 
-    fn slide_brush(&mut self, which: usize, x: f32, area: Rect) {
-        self.brush.slide(which, share_at(track(brush_sliders(area), which), x));
+    fn slide_brush(&mut self, paints: Paints, which: usize, x: f32, area: Rect) {
+        self.brush.slide(paints, which, share_at(track(brush_panel(area, 0), which), x));
     }
 
     fn let_go(&mut self) {
@@ -1133,20 +1144,27 @@ impl EngineWorkspaceView {
                 label(ctx.canvas, ctx.font, &dragged.says, rect.x + 8.0, rect.y + 4.0, ctx.theme.text);
             }
         }
-        let paints = self.chosen_grass().is_some();
-        if paints && brush_panel(area).right() < area.right() {
-            let panel = brush_panel(area);
+        let chosen = self.document.as_ref().zip(self.chosen_to_paint());
+        let rows = chosen.map_or(vec![], |(document, index)| grass3d::rows(document, index, &view.scene));
+        let paints = view.brush.active(&rows);
+        if let Some(active) = paints
+            && brush_panel(area, 0).right() < area.right()
+        {
+            let panel = brush_panel(area, rows.len());
             paint_panel(ctx, panel, hits);
-            for (number, (paints, name)) in [(Paints::Density, "Density"), (Paints::Height, "Height")].into_iter().enumerate() {
-                let width = (panel.width - 20.0) * 0.5;
-                let rect = Rect::new(panel.x + 8.0 + number as f32 * (width + 4.0), panel.y + 8.0, width, 24.0);
-                pill(ctx, rect, name, view.brush.paints == paints);
-                hits.push(Region::new(rect, Hit::View3D(Chip::Paints(paints)), "What the brush paints"));
+            for (row, tabs) in rows.iter().enumerate() {
+                let width = (panel.width - 12.0) / tabs.len() as f32;
+                for (number, tab) in tabs.iter().enumerate() {
+                    let x = panel.x + 8.0 + number as f32 * width;
+                    let rect = Rect::new(x, panel.y + PANEL.y + row as f32 * TABS, width - 4.0, 24.0);
+                    pill(ctx, rect, &tab.name, active == tab.paints);
+                    hits.push(Region::new(rect, Hit::View3D(Chip::Paints(tab.paints)), tab.says.clone()));
+                }
             }
-            paint_sliders(ctx, brush_sliders(area), &view.brush.sliders(), hits, Chip::Brush);
+            paint_sliders(ctx, panel, &view.brush.sliders(active), hits, Chip::Brush);
         }
         if let Some(point) = self.hover
-            && paints
+            && let Some(paints) = paints
             && area.contains(point)
             && !hits.iter().any(|region| region.area.contains(point))
         {
@@ -1155,7 +1173,17 @@ impl EngineWorkspaceView {
                 grass3d::paint_ring(canvas, ctx.theme, eye, area, &view.scene, &view.brush, point);
             });
             if !view.brush.is_painting() {
-                let says = format!("Larger with ] and smaller with [. Ctrl {}.", view.brush.undoes());
+                let fault = chosen.and_then(|(_, index)| {
+                    let entity = view.scene.world.entity(view.scene.id_of(index)?)?;
+                    matches!(paints, Paints::Layer(_)).then(|| Ground3D::fault(entity)).flatten()
+                });
+                let says = match fault {
+                    Some(fault) => format!("{fault}."),
+                    None if paints == Paints::Layer(GroundPart3D::Base) && rows.last().is_some_and(|row| row.len() == 1) => {
+                        "The base lies everywhere. Add another GroundLayer3D to paint it on.".into()
+                    }
+                    None => format!("Larger with ] and smaller with [. Ctrl {}.", Brush::undoes(paints)),
+                };
                 let rect = Rect::new(area.x + 8.0, area.bottom() - 66.0, ctx.font.measure(&says, 13.0).x + 20.0, 26.0);
                 ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.floating());
                 label(ctx.canvas, ctx.font, &says, rect.x + 10.0, rect.y + 5.0, ctx.theme.text);
@@ -1255,7 +1283,8 @@ impl EngineWorkspaceView {
         view.turn_to(&document.path);
         // Another scene than the one that is played may have the same names in it.
         let plays = self.running && self.live.as_ref().is_some_and(|live| live.path == document.path);
-        view.draw(document, plays.then_some(&self.play.live), self.chosen(), area, frame);
+        let painting = self.chosen_to_paint().is_some();
+        view.draw(document, plays.then_some(&self.play.live), self.chosen(), painting, area, frame);
     }
 
     pub(super) fn tick_3d(&mut self, ctx: &mut EventCtx, dt: f32) {
@@ -1848,6 +1877,8 @@ impl EngineWorkspaceView {
                     && !event.modifiers.alt
                     && !event.modifiers.shift
                     && self.begin_stroke(p.position, area, event.modifiers.primary());
+                let slides = !open && matches!(hit, Some(Hit::View3D(Chip::Brush(_))));
+                let paints = slides.then(|| self.paints()).flatten();
                 let hand = self.space || tool == super::Tool::Hand;
                 let Some(view) = self.view3d.get_mut() else { return false };
                 let hold = match p.button {
@@ -1856,9 +1887,9 @@ impl EngineWorkspaceView {
                         view.slide(*which, p.position.x, area);
                         Hold::Slide(*which)
                     }
-                    MouseButton::Left if let (false, Some(Hit::View3D(Chip::Brush(which)))) = (open, &hit) => {
-                        view.slide_brush(*which, p.position.x, area);
-                        Hold::SlideBrush(*which)
+                    MouseButton::Left if let (Some(paints), Some(Hit::View3D(Chip::Brush(which)))) = (paints, &hit) => {
+                        view.slide_brush(paints, *which, p.position.x, area);
+                        Hold::SlideBrush(*which, paints)
                     }
                     _ if !bare => return false,
                     _ if grabbed => Hold::Grip,
@@ -1896,7 +1927,7 @@ impl EngineWorkspaceView {
                     Hold::Orbit(about) => view.eye.orbit(by, about),
                     Hold::Pan => view.eye.pan(by, area.height),
                     Hold::Slide(which) => view.slide(which, p.position.x, area),
-                    Hold::SlideBrush(which) => view.slide_brush(which, p.position.x, area),
+                    Hold::SlideBrush(which, paints) => view.slide_brush(paints, which, p.position.x, area),
                     Hold::Frame(_) => {}
                     Hold::Brush => self.stroke(p.position, area),
                     Hold::Grip => self.pull_3d(p.position, area, event.modifiers.primary(), event.modifiers.shift),
@@ -2737,7 +2768,7 @@ mod tests {
         };
         // Full strength, and half as dense.
         for (which, share) in [(1, 1.0), (2, 0.5)] {
-            let track = track(brush_sliders(area), which);
+            let track = track(brush_panel(area, 0), which);
             let hit = Region::new(track.expand(4.0), Hit::View3D(Chip::Brush(which)), "");
             view.hits.borrow_mut().push(hit);
             dab(&mut view, Vec2::new(track.x + track.width * share, track.center().y));
@@ -2759,6 +2790,105 @@ mod tests {
         dab(&mut view, area.center());
         assert!((0.2..0.45).contains(&paint(&view).height(Vec2::ZERO)), "{}", paint(&view).height(Vec2::ZERO));
         assert_eq!(paint(&view).at(Vec2::ZERO), Some(middle));
+    }
+
+    /// What one stroke paints on a ground is one step back, also in the text, and the file has it once it is saved.
+    #[test]
+    fn a_ground_is_painted_undone_saved_and_comes_back_after_a_crash() {
+        let root = std::env::temp_dir().join(format!("hex-ground-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let path = root.join("Yard.scene.hor");
+        let block = "scene 3d\nentity Floor {\n    at: (0, -0.5, 0),\n    PrototypeBlock3D block { size: (20, 1, 10) },\n}\n";
+        std::fs::write(&path, block).unwrap();
+        let open = || {
+            let mut view = view();
+            view.set_workspace_data(Some(root.clone()), None);
+            view.load(path.clone());
+            view.viewport.tool = Tool::Rect;
+            view
+        };
+        let mut view = open();
+        view.select(Some(0));
+        view.document.as_mut().unwrap().add_ground(0, Some((Vec2::new(20.0, 10.0), Vec2::ZERO))).unwrap();
+        let fresh = view.document.as_ref().unwrap().source.clone();
+        assert!(fresh.contains("size: (20, 10)") && fresh.contains("paint: red"), "{fresh}");
+        let look = |view: &mut EngineWorkspaceView| {
+            view.view3d.get_mut().get_or_insert_with(|| Box::new(Viewport3D::new(&root, &path)));
+            let document = view.document.as_ref().unwrap();
+            let held = view.view3d.get_mut().as_mut().unwrap();
+            held.scene.read(document);
+            document.masks.show(&mut held.scene.world);
+            grass3d::grow(&mut held.scene, &[], true, |_| {});
+            held.eye = Eye::towards(Vec3::new(0.0, 12.0, 8.0), Vec3::ZERO);
+        };
+        look(&mut view);
+        assert_eq!(view.paints(), Some(Paints::Layer(GroundPart3D::Red)));
+        let said = |view: &EngineWorkspaceView| super::super::inspector::wrong_layers_of(view.document.as_ref().unwrap(), 0);
+        assert_eq!(said(&view), None);
+        view.document.as_mut().unwrap().add_component(0, "GroundLayer3D").unwrap();
+        assert!(said(&view).is_some_and(|text| text.starts_with("Two layers")));
+        view.document.as_mut().unwrap().undo();
+        view.view3d.get_mut().as_mut().unwrap().brush.slide(Paints::Density, 1, 1.0);
+        let area = view.layout(BOUNDS).view;
+        let stroke = |view: &mut EngineWorkspaceView| {
+            assert!(view.begin_stroke(area.center(), area, false));
+            view.stroke(area.center() + Vec2::new(60.0, 0.0), area);
+            assert!(view.end_stroke(true));
+            look(view);
+        };
+        stroke(&mut view);
+        let mask = "paint/Yard_Floor.png";
+        let red = |view: &EngineWorkspaceView| view.document.as_ref().unwrap().masks.get(mask).unwrap().paint.at(Vec2::ZERO)[1];
+        let shown = |view: &mut EngineWorkspaceView| {
+            let world = &view.view3d.get_mut().as_ref().unwrap().scene.world;
+            let masks = world.resources.get::<horizon::components3d::GroundMasks3D>();
+            masks.and_then(|masks| masks.painted(&horizon::components3d::AssetPath::new(mask))).map(|mask| mask.at(Vec2::ZERO)[1])
+        };
+        assert!(red(&view) > 0.9 && shown(&mut view) == Some(red(&view)), "{}", red(&view));
+        let document = view.document.as_mut().unwrap();
+        assert!(document.source.contains(&format!("mask: \"{mask}\"")) && document.dirty());
+        document.undo();
+        assert_eq!(document.source, fresh);
+        look(&mut view);
+        assert_eq!((red(&view), shown(&mut view)), (0.0, Some(0.0)));
+        view.document.as_mut().unwrap().redo();
+        assert!(red(&view) > 0.9);
+        // Letting go with Escape leaves nothing.
+        let source = view.document.as_ref().unwrap().source.clone();
+        assert!(view.begin_stroke(area.center() + Vec2::new(0.0, 60.0), area, true));
+        assert!(view.end_stroke(false));
+        assert!(red(&view) > 0.9 && view.document.as_ref().unwrap().source == source);
+
+        // Hex ends without a word, and the next one has the text and the paint.
+        while view.copy_masks() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (_, state, text) = view.unsaved_texts().next().map(|(path, state, text)| (path.to_owned(), state, text.into_owned())).unwrap();
+        assert!(state > 0 && text.starts_with(&source), "{text}");
+        let mut next = open();
+        assert_eq!(next.take_back(&path, &text), Ok(true));
+        assert!(next.document.as_ref().unwrap().source == source && red(&next) > 0.9);
+
+        assert!(view.save());
+        assert!(!view.document.as_ref().unwrap().dirty() && root.join(mask).is_file());
+        look(&mut view);
+        assert_eq!(shown(&mut view), None, "the file has it");
+        assert!(!view.copy_masks());
+        assert_eq!(std::fs::read_dir(root.join(".hex/paint")).unwrap().count(), 0, "a copy is left");
+
+        // Only the picture changes from now on, and that is unsaved work too.
+        stroke(&mut view);
+        view.view3d.get_mut().as_mut().unwrap().brush.slide(Paints::Layer(GroundPart3D::Red), 2, 0.5);
+        stroke(&mut view);
+        assert!(view.document.as_ref().unwrap().source == source && view.document.as_ref().unwrap().dirty());
+        assert!((0.45..0.55).contains(&red(&view)), "{}", red(&view));
+        view.document.as_mut().unwrap().undo();
+        assert!(red(&view) > 0.9);
+        assert!(view.save());
+        let on_disk = horizon::components3d::GroundPaint::read(&std::fs::read(root.join(mask)).unwrap(), Vec2::new(20.0, 10.0)).unwrap();
+        assert!(on_disk.at(Vec2::ZERO)[1] > 0.9);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

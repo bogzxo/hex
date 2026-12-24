@@ -14,7 +14,8 @@ use horizon_graphics::Canvas;
 use horizon_ui::Paint;
 
 use super::color_popover::{curve_points, paint_curve};
-use super::document::{Component, Document, field_value, origin_near, quoted, triple, unquote};
+use super::document::{Component, Document, Entity, field_value, origin_near, quoted, triple, unquote};
+use super::ground3d::GROUND;
 use super::thumbs::{self, ThumbCache};
 use super::{Hit, Region, label, pill, pipeline, prefabs, schema3d};
 
@@ -565,7 +566,8 @@ impl Inspector {
             if self.collapsed.contains(&i) {
                 continue;
             }
-            if let Some((text, more)) = schema3d::note(&component.kind) {
+            let wrong = (component.kind == GROUND).then(|| wrong_layers(node, &doc.source)).flatten();
+            if let Some((text, more)) = wrong.or_else(|| schema3d::note(&component.kind)) {
                 items.push(Item::Note { text, more });
             }
             // A field keeps its place when it gets a value: those of a known component stand as the component has them.
@@ -1017,6 +1019,26 @@ impl Inspector {
             "Search components and workspace scripts",
         ));
     }
+}
+
+/// What is wrong with the layers of a ground, as the engine's `Ground3D::fault` has it.
+fn wrong_layers(node: &Entity, source: &str) -> Option<(&'static str, &'static str)> {
+    let layers = node.components.iter().filter(|component| component.kind == "GroundLayer3D");
+    let mut parts: Vec<_> =
+        layers.map(|layer| field_value(&layer.fields, source, &["paint"]).map_or("base", |part| part.trim_matches('"'))).collect();
+    if !parts.contains(&"base") {
+        return Some(("No layer lies on the base", "Without one the ground is grey where nothing is painted."));
+    }
+    let count = parts.len();
+    parts.sort_unstable();
+    parts.dedup();
+    let twice = parts.len() < count;
+    twice.then_some(("Two layers have the same paint", "Only the first of them is drawn. Choose another paint for the other."))
+}
+
+#[cfg(test)]
+pub(super) fn wrong_layers_of(doc: &Document, id: usize) -> Option<&'static str> {
+    wrong_layers(&doc.entities[id], &doc.source).map(|(text, _)| text)
 }
 
 /// The parts of `(a, b)` or `[a, b, c, d]`, without collecting them.

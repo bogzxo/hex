@@ -1,8 +1,8 @@
 //! Paints grass on the ground in the 3D view, and lets it grow there. The tool that pulls the faces of blocks is a
-//! brush where a field of grass is chosen.
+//! brush where a field of grass or a [ground of layers](super::ground3d) is chosen.
 
 use glam::{Vec2, Vec3};
-use horizon::components3d::{Grass3D, GrassField3D, GrassPaint};
+use horizon::components3d::{Grass3D, GrassField3D, GrassPaint, Ground3D, GroundPart3D};
 use horizon::physics3d::{Filter, Physics3D};
 use horizon_core::Rect;
 use horizon_graphics::Canvas;
@@ -12,6 +12,7 @@ use horizon_ui::Theme;
 use super::camera3d::Eye;
 use super::document::{self, Document};
 use super::gizmos::Tool;
+use super::ground3d::{self, GROUND};
 use super::world3d::DocumentWorld3D;
 use super::EngineWorkspaceView;
 
@@ -29,6 +30,15 @@ pub(super) enum Paints {
     Density,
     /// How tall it is.
     Height,
+    /// Where a layer of the ground lies.
+    Layer(GroundPart3D),
+}
+
+/// Something the brush can paint on what is chosen.
+pub(super) struct Tab {
+    pub paints: Paints,
+    pub name: String,
+    pub says: String,
 }
 
 pub(super) struct Brush {
@@ -41,29 +51,31 @@ pub(super) struct Brush {
     density: f32,
     /// How tall it gets, from 0 to 1, where 1 is as tall as the field lets it grow.
     height: f32,
+    /// How much of the layer there is in the end where it paints one, from 0 to 1.
+    amount: f32,
     stroke: Option<Stroke>,
 }
 
 impl Default for Brush {
     fn default() -> Self {
-        Self { paints: Paints::Density, radius: 2.0, strength: 0.35, density: 1.0, height: 0.3, stroke: None }
+        Self { paints: Paints::Density, radius: 2.0, strength: 0.35, density: 1.0, height: 0.3, amount: 1.0, stroke: None }
     }
 }
 
 /// What is painted while the button is held. All of it is one step of undo.
 struct Stroke {
-    index: usize,
-    component: usize,
-    field: GrassField3D,
-    paint: GrassPaint,
-    middle: Vec3,
-    paints: Paints,
+    on: On,
     erase: bool,
     strength: f32,
-    /// The density or the height it goes to.
+    /// The density, the height or the amount it goes to.
     wanted: f32,
     last: Option<Vec3>,
     before: String,
+}
+
+enum On {
+    Grass { index: usize, component: usize, field: GrassField3D, paint: GrassPaint, middle: Vec3, height: bool },
+    Ground(ground3d::Stroke),
 }
 
 impl Brush {
@@ -76,13 +88,21 @@ impl Brush {
         self.radius = radius.clamp(RADIUS.0, RADIUS.1);
     }
 
+    /// What it paints of all that it could. The base lies everywhere already, so it is not what one begins with.
+    pub fn active(&self, rows: &[Vec<Tab>]) -> Option<Paints> {
+        let all = || rows.iter().flatten().map(|tab| tab.paints);
+        let base = Paints::Layer(GroundPart3D::Base);
+        all().find(|paints| *paints == self.paints).or_else(|| all().find(|paints| *paints != base)).or_else(|| all().next())
+    }
+
     /// Where its three sliders stand, from 0 to 1, and what they say.
-    pub fn sliders(&self) -> [(f32, String); 3] {
+    pub fn sliders(&self, paints: Paints) -> [(f32, String); 3] {
         let size = (self.radius / RADIUS.0).ln() / (RADIUS.1 / RADIUS.0).ln();
         [
             (size, format!("Size  {:.1} m", self.radius)),
             (self.strength, format!("Strength  {:.0} %", self.strength * 100.0)),
-            match self.paints {
+            match paints {
+                Paints::Layer(_) => (self.amount, format!("Amount  {:.0} %", self.amount * 100.0)),
                 Paints::Density => (self.density, format!("Density  {:.0} %", self.density * 100.0)),
                 Paints::Height => (self.height, format!("Height  {:.0} %", self.height * 100.0)),
             },
@@ -90,24 +110,46 @@ impl Brush {
     }
 
     /// Moves one of the sliders.
-    pub fn slide(&mut self, which: usize, share: f32) {
+    pub fn slide(&mut self, paints: Paints, which: usize, share: f32) {
         let share = share.clamp(0.0, 1.0);
         match which {
             0 => self.radius = RADIUS.0 * (RADIUS.1 / RADIUS.0).powf(share),
             // One without any strength would seem broken.
             1 => self.strength = share.max(0.05),
-            _ if self.paints == Paints::Height => self.height = share,
-            _ => self.density = share,
+            _ => match paints {
+                Paints::Height => self.height = share,
+                Paints::Density => self.density = share,
+                Paints::Layer(_) => self.amount = share,
+            },
         }
     }
 
     /// What Ctrl does with it.
-    pub fn undoes(&self) -> &'static str {
-        match self.paints {
+    pub fn undoes(paints: Paints) -> &'static str {
+        match paints {
+            Paints::Layer(_) => "brings the base back",
             Paints::Density => "takes grass away",
             Paints::Height => "lets it grow again",
         }
     }
+}
+
+/// What the brush can paint on an entity, a row for its grass and one for its ground.
+pub(super) fn rows(document: &Document, index: usize, scene: &DocumentWorld3D) -> Vec<Vec<Tab>> {
+    let node = &document.entities[index];
+    let has = |kind: &str| node.components.iter().any(|component| component.kind == kind);
+    let tab = |paints, name: &str| Tab { paints, name: name.into(), says: "What the brush paints".into() };
+    let mut rows = vec![];
+    if has(GRASS) {
+        rows.push(vec![tab(Paints::Density, "Density"), tab(Paints::Height, "Height")]);
+    }
+    if has(GROUND)
+        && let Some(entity) = scene.id_of(index).and_then(|id| scene.world.entity(id))
+    {
+        rows.push(ground3d::tabs(entity));
+    }
+    rows.retain(|row| !row.is_empty());
+    rows
 }
 
 /// Brings the ground up to date when something in the scene has changed, and lets the grass on it grow by a frame.
@@ -119,9 +161,6 @@ pub(super) fn grow(
     provide: impl FnOnce(&mut horizon::scene::World),
 ) -> bool {
     let world = &mut scene.world;
-    if fields.is_empty() && !world.resources.contains::<Grass3D>() {
-        return false;
-    }
     if changed || !world.resources.contains::<Physics3D>() {
         provide(world);
         Grass3D::find_ground(world);
@@ -155,52 +194,65 @@ pub(super) fn paint_ring(canvas: &mut Canvas, theme: &Theme, eye: &Eye, area: Re
 }
 
 impl EngineWorkspaceView {
-    /// The chosen field of grass, as its entity and component, while the brush is out.
-    pub(super) fn chosen_grass(&self) -> Option<(usize, usize)> {
+    /// The chosen entity with grass or a ground on it, while the brush is out.
+    pub(super) fn chosen_to_paint(&self) -> Option<usize> {
         if self.viewport.tool != Tool::Rect {
             return None;
         }
         let (document, index) = (self.document.as_ref()?, self.selected()?);
         let node = &document.entities[index];
-        let component = node.components.iter().position(|component| component.kind == GRASS)?;
-        (!node.locked(&document.source)).then_some((index, component))
+        let paintable = node.components.iter().any(|component| component.kind == GRASS || component.kind == GROUND);
+        (paintable && !node.locked(&document.source)).then_some(index)
     }
 
-    /// Begins a stroke at a point of the window. With `erase` it takes grass away, or lets it grow again.
+    /// What the brush paints there. `None` for a ground without layers.
+    pub(super) fn paints(&mut self) -> Option<Paints> {
+        let index = self.chosen_to_paint()?;
+        let (document, view) = (self.document.as_ref()?, self.view3d.get_mut().as_ref()?);
+        view.brush.active(&rows(document, index, &view.scene))
+    }
+
+    /// Begins a stroke at a point of the window. With `erase` it takes grass away, lets it grow again, or brings the base
+    /// of the ground back.
     pub(super) fn begin_stroke(&mut self, point: Vec2, area: Rect, erase: bool) -> bool {
-        let Some((index, component)) = self.chosen_grass() else { return false };
-        let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else { return false };
-        let Some(id) = view.scene.id_of(index) else { return false };
+        let Some((index, paints)) = self.chosen_to_paint().zip(self.paints()) else { return false };
+        let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
+        let kind = if matches!(paints, Paints::Layer(_)) { GROUND } else { GRASS };
+        let component = document.entities[index].components.iter().position(|component| component.kind == kind);
+        let (Some(component), Some(id)) = (component, view.scene.id_of(index)) else { return false };
         let world = &view.scene.world;
-        let (Some(field), Some(place)) = (world.get::<GrassField3D>(id), world.world_matrix(id)) else { return false };
-        let field = field.clone();
-        // The view's own copy of the scene can be a picture behind, and what was just painted would be lost.
-        let fields = &document.entities[index].components[component].fields;
-        let painted = document::field_value(fields, &document.source, &["painted"]).map(document::unquote);
-        let Some(paint) = GrassPaint::read(&painted.unwrap_or_default()) else {
-            self.push_console("What was painted in this field can't be read, so it isn't painted over".into(), true);
-            return true;
+        let Some(place) = world.world_matrix(id) else { return false };
+        let before = document.source.clone();
+        let on = if let Paints::Layer(layer) = paints {
+            let Some(ground) = world.get::<Ground3D>(id) else { return false };
+            let begun = ground3d::begin(document, (index, component), &view.root, ground, ground.frame(&place), layer);
+            begun.map(On::Ground)
+        } else {
+            let Some(field) = world.get::<GrassField3D>(id).cloned() else { return false };
+            // The view's own copy of the scene can be a picture behind, and what was just painted would be lost.
+            let fields = &document.entities[index].components[component].fields;
+            let painted = document::field_value(fields, &document.source, &["painted"]).map(document::unquote);
+            let paint = GrassPaint::read(&painted.unwrap_or_default())
+                .ok_or("What was painted in this field can't be read, so it isn't painted over".to_owned());
+            let (middle, height) = (place.translation.into(), paints == Paints::Height);
+            paint.map(|paint| On::Grass { index, component, field, paint, middle, height })
         };
-        let Brush { paints, strength, density, height, .. } = view.brush;
+        let on = match on {
+            Ok(on) => on,
+            Err(error) => {
+                self.push_console(error, true);
+                return true;
+            }
+        };
+        let Brush { strength, density, height, amount, .. } = view.brush;
         let wanted = match paints {
             Paints::Density if erase => 0.0,
             Paints::Density => density,
             Paints::Height if erase => 1.0,
             Paints::Height => height,
+            Paints::Layer(_) => amount,
         };
-        view.brush.stroke = Some(Stroke {
-            index,
-            component,
-            field,
-            paint,
-            middle: place.translation.into(),
-            paints,
-            erase,
-            strength,
-            wanted,
-            last: None,
-            before: document.source.clone(),
-        });
+        view.brush.stroke = Some(Stroke { on, erase, strength, wanted, last: None, before });
         self.stroke(point, area);
         true
     }
@@ -212,19 +264,39 @@ impl EngineWorkspaceView {
         let Some(at) = ground(&view.scene, view.eye.ray(point - area.min(), area.size())) else { return };
         let radius = view.brush.radius;
         let Some(stroke) = &mut view.brush.stroke else { return };
-        if !stroke.along(at, radius) {
-            return;
+        let places = stroke.along(at, radius);
+        let (wanted, strength) = (stroke.wanted, stroke.strength);
+        match &mut stroke.on {
+            On::Ground(on) => on.dab(document, &places, radius, wanted, strength, stroke.erase),
+            On::Grass { index, component, field, paint, middle, height } => {
+                let mut changed = false;
+                for place in places {
+                    let place = place - *middle;
+                    let place = Vec2::new(place.x, place.z);
+                    changed |= if *height {
+                        paint.trim(field.size, place, radius, wanted, strength)
+                    } else {
+                        paint.dab(field.size, field.density, place, radius, wanted, strength)
+                    };
+                }
+                if changed {
+                    let text = format!("\"{}\"", paint.text());
+                    let result = document.preview_field(*index, Some(*component), "painted", text);
+                    self.result(result);
+                }
+            }
         }
-        let text = format!("\"{}\"", stroke.paint.text());
-        let result = document.preview_field(stroke.index, Some(stroke.component), "painted", text);
-        self.result(result);
     }
 
     /// Lets go of the brush. Whether something was painted with it.
     pub(super) fn end_stroke(&mut self, keep: bool) -> bool {
         let Some(view) = self.view3d.get_mut() else { return false };
         let (Some(stroke), Some(document)) = (view.brush.stroke.take(), &mut self.document) else { return false };
-        finish(document, stroke.before, keep);
+        match stroke.on {
+            On::Ground(on) => on.end(document, stroke.before, keep),
+            On::Grass { .. } if keep => document.finish_edit(stroke.before),
+            On::Grass { .. } => document.cancel_edit(stroke.before),
+        }
         self.result(Ok(()));
         true
     }
@@ -234,7 +306,7 @@ impl EngineWorkspaceView {
         let InputEvent::Key { key: key @ (Key::LeftBracket | Key::RightBracket), down: true, .. } = event else {
             return false;
         };
-        if self.chosen_grass().is_none() {
+        if self.chosen_to_paint().is_none() {
             return false;
         }
         let Some(view) = self.view3d.get_mut() else { return false };
@@ -243,33 +315,18 @@ impl EngineWorkspaceView {
     }
 }
 
-fn finish(document: &mut Document, before: String, keep: bool) {
-    if keep { document.finish_edit(before) } else { document.cancel_edit(before) }
-}
-
 impl Stroke {
-    /// Dabs from the last place to this one, close enough to be a line. Whether anything has changed.
-    fn along(&mut self, at: Vec3, radius: f32) -> bool {
+    /// The places from the last one to this one, close enough to be a line.
+    fn along(&mut self, at: Vec3, radius: f32) -> Vec<Vec3> {
         let from = self.last.unwrap_or(at);
         let step = (radius * 0.3).max(0.1);
         let count = (from.distance(at) / step).floor() as u32;
         if self.last.is_some() && count == 0 {
-            return false;
+            return vec![];
         }
         self.last = Some(at);
         // A pointer that jumps over a hill doesn't paint for seconds.
         let count = count.clamp(1, 200);
-        let mut changed = false;
-        for number in 1..=count {
-            let part = number as f32 / count as f32;
-            let place = from.lerp(at, part) - self.middle;
-            let place = Vec2::new(place.x, place.z);
-            let (field, wanted, strength) = (self.field.size, self.wanted, self.strength);
-            changed |= match self.paints {
-                Paints::Density => self.paint.dab(field, self.field.density, place, radius, wanted, strength),
-                Paints::Height => self.paint.trim(field, place, radius, wanted, strength),
-            };
-        }
-        changed
+        (1..=count).map(|number| from.lerp(at, number as f32 / count as f32)).collect()
     }
 }
