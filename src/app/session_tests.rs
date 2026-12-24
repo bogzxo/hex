@@ -658,6 +658,63 @@ func highest(): int => middle();
     );
 }
 
+/// The game goes to another scene than the open one. Stopped there, it saves, and the next time it goes on from that.
+#[test]
+fn a_played_game_changes_its_scene_and_goes_on_from_its_save() {
+    alone(
+        "a_played_game_changes_its_scene_and_goes_on_from_its_save",
+        &["hidl", "horizon-player"],
+        |folder| {
+            let project = folder.join("game");
+            let put = |path: &str, text: &str| {
+                let path = project.join(path);
+                fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+                fs::write(path, text).expect("a file");
+            };
+            let menu = "scene 2d\nentity Menu {\n    Camera2D view {},\n    Menu menu {},\n}\n";
+            put(
+                "project.hor",
+                "project {\n    name: \"Rooms\",\n    namespace: Rooms,\n    version: 0.1.0,\n    typing: checked,\n    \
+                 entry_scene: \"scenes/menu.scene.hor\",\n}\n",
+            );
+            put("scenes/menu.scene.hor", menu);
+            put("scenes/cave.scene.hor", &menu.replace("Menu menu", "Cave cave"));
+            put(
+                "scripts/Game.hor",
+                "namespace Rooms;\n\nvar stopped: int = load(\"stopped\") ?? 0;\n\n\
+                 behaviour Menu {\n    on ready {\n        println($\"the menu, stopped {stopped} times\");\n        \
+                 change_scene(scenes.cave, fade: 0s);\n    }\n}\n\n\
+                 behaviour Cave {\n    on ready { println($\"the cave, stopped {stopped} times\"); }\n    \
+                 on quit { save(\"stopped\", stopped + 1); }\n}\n",
+            );
+            let scene = project.join("scenes/menu.scene.hor");
+            let mut window = start(folder, &[&project.display().to_string()]);
+            app(&mut window).dispatch(AppAction::OpenFile(scene.clone()));
+            window.frame();
+            app(&mut window).engine_enter();
+            window.frame();
+            for round in 0..2 {
+                keys(&mut window, "F5");
+                let said = app(&mut window).shell_said();
+                assert!(app(&mut window).engine_has_child(), "{said}");
+                wait(&mut window, "the cave", |app| {
+                    said_by_the_game(app).contains(&format!("the cave, stopped {round} times"))
+                });
+                app(&mut window).dispatch(AppAction::RunCommand("engine.stop".to_owned()));
+                window.frame();
+                assert!(!app(&mut window).engine_has_child(), "it still runs");
+                let kept = project.join(".hex/save.json");
+                let stopped = format!("\"stopped\": {}", round + 1);
+                wait(&mut window, "the save", |_| {
+                    fs::read_to_string(&kept).is_ok_and(|kept| kept.contains(&stopped))
+                });
+            }
+            assert_eq!(fs::read_to_string(&scene).expect("the scene"), menu, "playing changes nothing");
+            end(window);
+        },
+    );
+}
+
 #[test]
 fn a_script_of_the_running_game_stops_at_a_breakpoint() {
     alone(
