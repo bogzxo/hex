@@ -1862,6 +1862,8 @@ impl EngineWorkspaceView {
                 grip,
                 stand,
                 ray: view.ray(point, area),
+                view: view.eye.rotation(),
+                arrow: gizmos3d::arrow(&view.eye, area.size(), stand.at),
                 place,
                 parent,
                 size: stand.block.map_or(Vec3::ONE, |(_, half)| half * 2.0),
