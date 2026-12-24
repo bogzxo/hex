@@ -121,7 +121,7 @@ mod tests {
         let plain = CollisionMesh::default();
         let [red, green, blue] = colors_of(&[of(0.95, 0.4, 0.2)], &plain)(0);
         assert!(red > green + 0.15 && green > blue + 0.1, "copper: {red} {green} {blue}");
-        let two = CollisionMesh { slots: vec![1, 0], ..CollisionMesh::default() };
+        let two = CollisionMesh { slots: [1, 0].into(), ..CollisionMesh::default() };
         let color = colors_of(&[of(1.0, 0.0, 0.0), of(0.0, 1.0, 0.0)], &two);
         assert!(color(0)[1] > 0.5 && color(0)[0] < 0.1, "{:?}", color(0));
         assert!(color(1)[0] > 0.5 && color(1)[1] < 0.1, "{:?}", color(1));

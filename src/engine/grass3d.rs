@@ -425,8 +425,9 @@ mod tests {
         let (asset, other) = (AssetPath::new("ground.glb"), AssetPath::new("other.glb"));
         let provide = |world: &mut World| {
             for (asset, height) in [(&asset, 0.5), (&other, 1.5)] {
-                let positions = vec![[-1.0, height, -1.0], [1.0, height, -1.0], [-1.0, height, 1.0], [1.0, height, 1.0]];
-                let mesh = CollisionMesh { positions, indices: vec![[0, 2, 1], [1, 2, 3]], ..Default::default() };
+                let positions = [[-1.0, height, -1.0], [1.0, height, -1.0], [-1.0, height, 1.0], [1.0, height, 1.0]].into();
+                let indices = [[0, 2, 1], [1, 2, 3]].into();
+                let mesh = CollisionMesh { positions, indices, ..Default::default() };
                 provide_collision(world, asset, &mesh);
             }
         };
