@@ -2267,7 +2267,13 @@ impl EngineWorkspaceView {
                     self.release_3d(true);
                     ctx.release();
                     true
-                } else if *down && *key == Key::D && event.modifiers.primary() && event.modifiers.shift && !open {
+                } else if *down
+                    && *key == Key::D
+                    && event.modifiers.primary()
+                    && event.modifiers.shift
+                    && !open
+                    && view.dragged.is_none()
+                {
                     self.copy_again();
                     true
                 } else if *key == Key::Escape && *down && (view.dragged.is_some() || view.brush.is_painting()) {
