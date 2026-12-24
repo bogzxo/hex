@@ -4,7 +4,7 @@ From an empty folder to a game you can send to somebody. Nothing has to be model
 
 ## Make the project
 
-1. Choose **New HIDL Project...** in the menu **File**.
+1. Choose **New Project...** in the menu **File**.
 2. Type a name. This guide uses `Yard`.
 3. Click the card **3D Game** and press Enter.
 

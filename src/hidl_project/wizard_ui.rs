@@ -1,4 +1,4 @@
-//! `NewHidlProjectWindow` (draggable floating subwindow) — New HIDL Project
+//! `NewHidlProjectWindow` (draggable floating subwindow) — New Project
 //! Wizard with a card for every template, project configuration fields, Typing Mode pills, Default
 //! Theme picker, and `Create & Open Project` action.
 
@@ -44,7 +44,7 @@ enum ActiveField {
 const FIELD_PX: f32 = 12.0;
 const FIELD_PAD: f32 = 10.0;
 
-/// Visual New HIDL Project wizard widget.
+/// Visual New Project wizard widget.
 pub struct NewHidlProjectWindow {
     pub template: ProjectTemplate,
     name: LineEdit,
@@ -81,12 +81,12 @@ impl Default for NewHidlProjectWindow {
 impl NewHidlProjectWindow {
     #[must_use]
     pub fn new(default_parent: impl Into<String>) -> Self {
-        let mut name = LineEdit::new("my_hidl_app");
+        let mut name = LineEdit::new("my_game");
         let suggested = namespace_of(name.text());
         // The first thing one types is the name.
         name.select_all();
         Self {
-            template: ProjectTemplate::DesktopApp,
+            template: ProjectTemplate::default(),
             name,
             parent_dir: LineEdit::new(default_parent),
             namespace: LineEdit::new(suggested.clone()),

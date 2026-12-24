@@ -45,7 +45,7 @@ impl HexApp {
         vec![
             CommandDescriptor {
                 id: "hidl.new_project",
-                label: "HIDL: New Project...",
+                label: "New Project...",
                 category: "HIDL",
                 shortcut: "",
                 action: AppAction::RunCommand("hidl.new_project".to_owned()),
@@ -116,7 +116,7 @@ impl HexApp {
         let window = match self.hidl_project_state.wizard {
             Some(window) => window,
             None => {
-                let frame = FloatingWindow::new("New HIDL Project")
+                let frame = FloatingWindow::new("New Project")
                     .with_icon("new_folder")
                     .with_size(WindowSize::Large)
                     .with_fixed_height(crate::hidl_project::wizard_ui::WIZARD_HEIGHT)
