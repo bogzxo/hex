@@ -15,6 +15,7 @@ use horizon::core::Color;
 use horizon::scene::{Component, ComponentId, EntityId, Spatial, Transform3D, World};
 
 use super::document::Document;
+use crate::bridge::{DiagnosticItem, Severity};
 
 /// The files of the project, with the text of the open document in place of what is on the disk.
 struct Open {
@@ -271,6 +272,21 @@ impl DocumentWorld3D {
         self.link(document);
         self.shine();
         true
+    }
+
+    /// What of the document at `path` can't be read, as the list of problems has it.
+    pub fn faults(&self, path: &Path) -> Vec<DiagnosticItem> {
+        let own = self.unreadable.iter().map(|why| (why, true));
+        let whys = own.chain(self.without.iter().map(|why| (why, false)));
+        whys.map(|(why, own)| {
+            let (file, line, column, message) = match placed(why) {
+                Some((Some(file), line, column, message)) if !own => (self.root.join(file), line - 1, column - 1, message),
+                Some((_, line, column, message)) => (path.to_owned(), line - 1, column - 1, message),
+                None => (path.to_owned(), 0, 0, &**why),
+            };
+            DiagnosticItem { path: file, line, column, length: 0, message: message.to_owned(), severity: Severity::Error }
+        })
+        .collect()
     }
 
     /// Finds the entity that each one of the document became. A parent stands before its children there.
@@ -621,6 +637,24 @@ fn is_alone(spec: &EntitySpec, component: &ComponentSpec) -> bool {
     spec.components.iter().filter(|other| other.type_name == component.type_name).count() == 1
 }
 
+/// The parts of `'a.scene.hor' is not a usable scene: 3:5: what is wrong`, the line and column counted from 1. Of several
+/// files the one named last before the place is meant.
+fn placed(why: &str) -> Option<(Option<&str>, usize, usize, &str)> {
+    let mut end = 0;
+    for word in why.split_inclusive(' ') {
+        let start = end;
+        end += word.len();
+        let place = word.strip_suffix(": ").and_then(|place| place.split_once(':'));
+        let Some((Ok(line), Ok(column))) = place.map(|(line, column)| (line.parse(), column.parse())) else { continue };
+        if line == 0 || column == 0 {
+            continue;
+        }
+        let file = why[..start].rsplit('\'').find(|part| part.ends_with(".hor"));
+        return Some((file, line, column, &why[end..]));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -786,8 +820,13 @@ mod tests {
         // The view says so for as long as it is broken, and no longer.
         assert!(!world.read(&broken));
         assert_eq!(world.unreadable.as_ref(), world.problems.first());
+        // The list of problems has it at its line, which is counted from 0 there.
+        let [fault] = &*world.faults(&document.path) else { panic!("{:?}", world.unreadable) };
+        assert!(fault.path.ends_with("room.scene.hor") && fault.line == 1, "{fault:?}");
+        assert!(!fault.message.contains(".hor"), "{fault:?}");
         assert!(world.read(&document));
         assert_eq!(world.unreadable, None);
+        assert_eq!(world.faults(&document.path), []);
     }
 
     #[test]
@@ -804,6 +843,8 @@ mod tests {
         assert_eq!((world.unreadable.as_ref(), world.without.len()), (None, 1));
         let why = &world.without[0];
         assert!(why.contains("'prefabs/lamp.prefab.hor'") && why.contains("3:"), "{why}");
+        let [fault] = &*world.faults(&document.path) else { panic!("{why}") };
+        assert_eq!((&fault.path, fault.line), (&file, 2), "{fault:?}");
 
         // It is told once, and stands in the view until the prefab is right again.
         assert_eq!(world.problems, world.without);

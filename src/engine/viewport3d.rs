@@ -1528,6 +1528,11 @@ impl EngineWorkspaceView {
         }
     }
 
+    /// What of the open 3D document can't be read, for the list of problems and the count in the status bar.
+    pub(crate) fn unreadable_places(&self) -> Vec<crate::bridge::DiagnosticItem> {
+        self.view3d.borrow().as_ref().map_or_else(Vec::new, |view| view.scene.faults(&view.path))
+    }
+
     /// A 3D game without a camera shows nothing and one without a light is black, which looks like a fault.
     pub(crate) fn warn_before_play(&mut self) {
         let Some(document) = self.document.as_ref().filter(|document| document.is_3d()) else { return };

@@ -22,7 +22,7 @@ use horizon_ui::{Action, FloatingWindow, WidgetId, WindowSize};
 use super::documents::{Changed, SheetOutcome};
 use super::shell::WorkspaceMode;
 use super::windows::{Mounted, mount_window};
-use crate::bridge::{AppAction, CommandDescriptor};
+use crate::bridge::{AppAction, CommandDescriptor, DiagnosticItem};
 use crate::editor::TabId;
 use crate::engine::moved::{Moved, Names};
 use crate::engine::publish::{self, PublishDialog};
@@ -121,6 +121,8 @@ pub(super) struct EngineState {
     eject_camera: Option<([f32; 2], f32)>,
     /// The picture on its way between an editor tab and the viewport.
     morph: Option<morph::Morph>,
+    /// What of the document on show can't be read, as it was last put into the list of problems.
+    pub(super) unreadable: Vec<DiagnosticItem>,
     /// Files that were let go over the window, and when the last one was.
     dropped: Vec<PathBuf>,
     dropped_at: Option<Instant>,
@@ -1913,6 +1915,13 @@ impl super::HexApp {
             self.engine_follow_project();
         }
         self.engine_side_sync();
+        let view = self.engine_state.widget.filter(|_| self.engine_state.active);
+        let view = view.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        let unreadable = view.map_or_else(Vec::new, EngineWorkspaceView::unreadable_places);
+        if unreadable != self.engine_state.unreadable {
+            self.engine_state.unreadable = unreadable;
+            self.diagnostics_dirty = true;
+        }
         if self.engine_state.play_waiting && !self.engine_closing() {
             self.engine_run_again();
         }

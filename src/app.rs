@@ -786,6 +786,12 @@ impl HexApp {
             );
         }
         self.problems_due = rests.filter(|_| held);
+        // Where the language server has found something wrong itself, it says it better.
+        for fault in &self.engine_state.unreadable {
+            if !combined.iter().any(|item| item.is_error() && item.path == fault.path) {
+                combined.push(fault.clone());
+            }
+        }
         let combined: Arc<[DiagnosticItem]> = combined.into();
         self.with_editor(|ed| ed.set_shared_diagnostics(std::sync::Arc::clone(&combined)));
         (self.status.errors, self.status.warnings) =

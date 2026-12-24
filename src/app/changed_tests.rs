@@ -250,6 +250,27 @@ fn a_deleted_scene_is_asked_about_and_written_again() {
 }
 
 #[test]
+fn what_the_view_cannot_read_is_counted_in_the_status_bar() {
+    let (mut window, folder) = with_a_file("changed-counted");
+    let scene = folder.join("project/Main.scene.hor");
+    let count = |window: &mut Window, wanted: usize| {
+        let end = Instant::now() + Duration::from_secs(20);
+        while app(window).status.errors != wanted {
+            assert!(Instant::now() < end, "not {wanted} errors: {}", app(window).shell_said());
+            window.frame();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // Whole, but nothing of the engine has a size there.
+    fs::write(&scene, "scene 3d\nentity A {\n    size: (1, 2, 3),\n}\n").expect("a scene");
+    app(&mut window).dispatch(AppAction::RunCommand("engine.enter".into()));
+    count(&mut window, 1);
+    fs::write(&scene, a_scene(5)).expect("repaired");
+    count(&mut window, 0);
+    let _ = fs::remove_dir_all(&folder);
+}
+
+#[test]
 fn a_scene_that_cannot_be_read_says_why_and_opens_once_it_is_repaired() {
     let (mut window, folder) = with_a_file("changed-cut");
     let scene = folder.join("project/Main.scene.hor");
