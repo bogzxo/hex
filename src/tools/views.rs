@@ -110,6 +110,12 @@ pub enum DebugViewAction {
         path: PathBuf,
         line: u32,
     },
+    /// Stop where this value changes.
+    StopAtChanges {
+        reference: i32,
+        name: String,
+    },
+    IgnoreChanges(String),
     /// Stop at such exceptions or let them pass.
     SetExceptionFilter {
         id: String,
@@ -242,6 +248,12 @@ enum DebugRow {
     FunctionBreakpoint {
         name: String,
     },
+    /// A value that the debugger stops for when it changes.
+    Change {
+        id: String,
+        name: String,
+        on: bool,
+    },
     /// Something besides breakpoints that the debugger can stop at.
     ExceptionFilter {
         id: String,
@@ -292,6 +304,15 @@ impl EditTarget {
     }
 }
 
+/// What stands at the end of a variable's row while the pointer is on it.
+const STOP_AT_CHANGES: &str = "stop at changes";
+
+/// Where in a row, or below one another in all of them.
+fn change_button(rows: Rect) -> Rect {
+    let wide = 92.0_f32.min(rows.width * 0.4);
+    Rect::new(rows.x + rows.width - wide, rows.y, wide, ROW_H)
+}
+
 /// Makes `mine` the same as `theirs`, without copying what it already holds.
 pub(super) fn copy_if_changed<T: Clone + PartialEq>(mine: &mut Vec<T>, theirs: &[T]) {
     if mine.as_slice() != theirs {
@@ -317,6 +338,8 @@ pub struct DebugPanel {
     exception_filters: Vec<(String, String, bool)>,
     /// The entity of a game whose script stands still.
     stopped_in: Option<String>,
+    /// Number, name and whether it is still watched.
+    changes: Vec<(String, String, bool)>,
     workspace_roots: Vec<PathBuf>,
     is_hidl: bool,
     trap: Option<String>,
@@ -358,6 +381,7 @@ impl DebugPanel {
             function_breakpoints: Vec::new(),
             exception_filters: Vec::new(),
             stopped_in: None,
+            changes: Vec::new(),
             workspace_roots: Vec::new(),
             is_hidl: false,
             trap: None,
@@ -393,6 +417,7 @@ impl DebugPanel {
         self.exception_filters =
             filters.map(|(filter, on)| (filter.id.clone(), filter.label.clone(), on)).collect();
         self.stopped_in = debug.stopped_in().map(|entity| entity.name.clone());
+        self.changes = debug.watched_changes();
         copy_if_changed(&mut self.workspace_roots, tools.workspace_roots());
         self.is_hidl = debug.is_hidl();
         self.trap = debug.trap().map(|t| {
@@ -692,6 +717,9 @@ impl DebugPanel {
         }
 
         if bp_expanded {
+            for (id, name, on) in &self.changes {
+                rows.push(DebugRow::Change { id: id.clone(), name: name.clone(), on: *on });
+            }
             for (id, label, on) in &self.exception_filters {
                 rows.push(DebugRow::ExceptionFilter { id: id.clone(), label: label.clone(), on: *on });
             }
@@ -1155,6 +1183,12 @@ impl Widget for DebugPanel {
                                 ctx.theme.muted,
                             );
                         }
+                        if is_hovered && self.is_hidl {
+                            let place = change_button(row_rect);
+                            c.fill_rect(place, ctx.theme.elevated);
+                            let at = Vec2::new(place.x + 6.0, place.y + 4.0);
+                            c.text(ctx.font, STOP_AT_CHANGES, at, SMALL_PX, ctx.theme.accent);
+                        }
                     }
                     DebugRow::Watch {
                         expression,
@@ -1310,6 +1344,24 @@ impl Widget for DebugPanel {
                                 *on,
                                 seg.contains(self.hover_pos),
                             );
+                        }
+                    }
+                    DebugRow::Change { name, on, .. } => {
+                        let (dot, ink) = match on {
+                            true => (ctx.theme.danger, ctx.theme.text),
+                            false => (ctx.theme.muted.with_alpha(0.45), ctx.theme.muted),
+                        };
+                        let at = Rect::new(row_rect.x + 8.0, row_rect.y + 6.0, 9.0, 9.0);
+                        c.rounded_rect(at, 2.0, dot);
+                        let text = match on {
+                            true => format!("{name} changes"),
+                            false => format!("{name} is gone"),
+                        };
+                        let place = Vec2::new(row_rect.x + 22.0, row_rect.y + 3.0);
+                        c.text(ctx.font, &text, place, FONT_PX, ink);
+                        if is_hovered {
+                            let at = Vec2::new(row_rect.x + row_rect.width - 14.0, row_rect.y + 3.0);
+                            c.text(ctx.font, "x", at, SMALL_PX, ctx.theme.muted);
                         }
                     }
                     DebugRow::ExceptionFilter { label, on, .. } => {
@@ -1567,6 +1619,19 @@ impl Widget for DebugPanel {
                             value.clone(),
                         );
                     }
+                    DebugRow::Variable { parent, name, .. }
+                        if self.is_hidl && pos.x >= change_button(tree).x =>
+                    {
+                        self.view_actions.push(DebugViewAction::StopAtChanges {
+                            reference: *parent,
+                            name: name.clone(),
+                        });
+                    }
+                    DebugRow::Change { id, .. } => {
+                        if pos.x >= tree.x + tree.width - 20.0 {
+                            self.view_actions.push(DebugViewAction::IgnoreChanges(id.clone()));
+                        }
+                    }
                     DebugRow::Variable { reference, .. } if *reference > 0 => {
                         if !self.expanded_refs.remove(reference) {
                             self.expanded_refs.insert(*reference);
@@ -1697,6 +1762,10 @@ pub fn apply_debug_actions(
             DebugViewAction::RemoveBreakpoint { path, line } => {
                 tools.debug.remove_breakpoint(&path, line);
             }
+            DebugViewAction::StopAtChanges { reference, name } => {
+                tools.debug.stop_at_changes(reference, &name);
+            }
+            DebugViewAction::IgnoreChanges(id) => tools.debug.ignore_changes(&id),
             DebugViewAction::SetExceptionFilter { id, on } => {
                 if let Err(err) = tools.debug.set_exception_filter(&id, on) {
                     say(app_out, err, true);

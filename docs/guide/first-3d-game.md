@@ -249,6 +249,8 @@ A click beside a line number sets a breakpoint. The game stops when it comes to 
 
 Often many entities have the same script. **Debug** says beside the call stack in which one the game stopped, and the workspace selects it in the scene. To stop for one of them only, click the breakpoint in **Debug** and give it a condition like `me.name == "Guard"`.
 
+Something moves or loses health and you don't know why? While the game stands still, open the value in **Debug**, for example `at` within `me`, and click **stop at changes** at the end of its row. The game then stops wherever that one entity changes, whichever script does it.
+
 The game also stops where a script fails. **Stop at faults** below the breakpoints turns that off.
 
 ## Give it to somebody

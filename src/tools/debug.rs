@@ -440,6 +440,10 @@ pub enum DebugRequestKind {
     },
     Console(String),
     SetVariable,
+    /// Whether the debugger can stop when a value of this name changes.
+    AskOfChanges(String),
+    /// It was told to, or not to any more.
+    StopAtChanges,
     SetExpression,
     Modules,
     Source,
@@ -567,6 +571,8 @@ pub struct DebugManager {
     trap: Option<DebugException>,
     stop_reason: String,
     stopped_in: Option<DebugEntity>,
+    /// What the values are called that the debugger stops for when they change, by its number for them.
+    change_names: BTreeMap<String, String>,
     console: DebugConsole,
     last_fix: Option<FixReport>,
     last_fix_failure: Option<FixFailure>,
@@ -650,6 +656,7 @@ impl DebugManager {
             trap: None,
             stop_reason: String::new(),
             stopped_in: None,
+            change_names: BTreeMap::new(),
             console: DebugConsole::new(),
             last_fix: None,
             last_fix_failure: None,
@@ -988,6 +995,35 @@ impl DebugManager {
             .as_ref()
             .map(|s| s.data_breakpoints())
             .unwrap_or_default()
+    }
+
+    /// Stops from now on wherever this value changes, `name` within the scope or value `reference`. For the field of
+    /// an entity that is where that one entity changes, whichever script does it.
+    pub fn stop_at_changes(&mut self, reference: i32, name: &str) {
+        let frame = self.active_frame().map_or(0, |frame| frame.id);
+        let Some(session) = self.session.clone().filter(|_| self.is_stopped()) else { return };
+        let pending = session.data_breakpoint_info(reference, name, frame);
+        self.in_flight.push(InFlightDebug {
+            kind: DebugRequestKind::AskOfChanges(name.to_owned()),
+            pending,
+        });
+    }
+
+    /// No longer stops when the value of this number changes.
+    pub fn ignore_changes(&mut self, data_id: &str) {
+        let Some(session) = self.session.clone() else { return };
+        let pending = session.remove_data_breakpoint(data_id);
+        self.in_flight.push(InFlightDebug { kind: DebugRequestKind::StopAtChanges, pending });
+    }
+
+    /// The values the debugger stops for when they change, by its number for them, with their name and whether it
+    /// still does. It no longer can for a variable of a function that is over.
+    pub fn watched_changes(&self) -> Vec<(String, String, bool)> {
+        let name = |point: &DebugDataBreakpoint| {
+            self.change_names.get(&point.data_id).unwrap_or(&point.description).clone()
+        };
+        let points = self.data_breakpoints().into_iter();
+        points.map(|point| (point.data_id.clone(), name(&point), point.verified)).collect()
     }
 
     pub fn instruction_breakpoints(&self) -> Vec<DebugInstructionBreakpoint> {
@@ -2446,6 +2482,7 @@ impl DebugManager {
         }
 
         let mut remaining = Vec::with_capacity(self.in_flight.len());
+        let mut to_watch = None;
         let mut load_scopes = None;
         let mut load_variables = Vec::new();
         let mut why_answer = None;
@@ -2501,6 +2538,16 @@ impl DebugManager {
                         }
                         values_answered = true;
                     }
+                    (DebugRequestKind::AskOfChanges(name), answer) => match answer {
+                        DebugAnswer::DataBreakpointInfo(Some(info)) if info.data_id.is_some() => {
+                            to_watch = Some((name.clone(), info.clone()));
+                        }
+                        DebugAnswer::Failed(why) => {
+                            self.console.push_error(format!("{name} can't be watched: {why}"));
+                        }
+                        _ => self.console.push_error(format!("{name} can't be watched.")),
+                    },
+                    (DebugRequestKind::StopAtChanges, _) => self.debug_revision += 1,
                     (DebugRequestKind::Timeline, DebugAnswer::Custom { body, .. }) => {
                         let timeline = parse_timeline(body);
                         self.timeline_total_steps =
@@ -2644,6 +2691,16 @@ impl DebugManager {
             }
         }
         self.in_flight = remaining;
+        if let Some((name, info)) = to_watch
+            && let Some(session) = self.session.clone()
+        {
+            let whose = self.stopped_in.as_ref().map(|entity| format!(" in {}", entity.name));
+            if let Some(id) = &info.data_id {
+                self.change_names.insert(id.clone(), name + whose.as_deref().unwrap_or_default());
+            }
+            let pending = session.add_data_breakpoint(&info, "write");
+            self.in_flight.push(InFlightDebug { kind: DebugRequestKind::StopAtChanges, pending });
+        }
         if let Some((request, answer)) = why_answer {
             self.take_why_answer(request, answer.as_ref().map_err(String::as_str));
         }
@@ -2747,6 +2804,7 @@ impl DebugManager {
         self.active_frame_index = 0;
         self.trap = None;
         self.stopped_in = None;
+        self.change_names.clear();
         self.stop_reason.clear();
         self.timeline_view = TimelineView::default();
         self.timeline_total_steps = None;
