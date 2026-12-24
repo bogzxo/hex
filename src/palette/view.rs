@@ -617,6 +617,11 @@ impl Widget for CommandPaletteView {
         self.open
     }
 
+    /// Without it no accent of a dead key and no input method's word gets here.
+    fn accepts_text(&self) -> bool {
+        self.open
+    }
+
     fn accepts_scroll(&self) -> bool {
         self.open
     }
