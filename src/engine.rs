@@ -512,6 +512,8 @@ pub(crate) struct EngineWorkspaceView {
     play_keep: bool,
     /// The scene that runs, as the preview was last told of it.
     live: Option<Document>,
+    /// The scene the running game went to, when it isn't the open one.
+    elsewhere: Option<String>,
     /// Documents that a busy disk is still writing.
     saves: saves::Saves,
     /// When the files of the open documents were looked at last, and as what.
@@ -587,6 +589,7 @@ impl EngineWorkspaceView {
             lister: Lister::default(),
             play_keep: false,
             live: None,
+            elsewhere: None,
             files_to_open: Vec::new(),
             incoming: Vec::new(),
             scripts: Vec::new(),
@@ -833,6 +836,7 @@ impl EngineWorkspaceView {
         if running && !self.running {
             self.play_document = self.document.clone();
             self.play_keep = false;
+            self.elsewhere = None;
             self.play.begin();
         } else if !running && self.running {
             self.play.end();
@@ -857,6 +861,8 @@ impl EngineWorkspaceView {
     /// From here on edits of the open document go to the preview, when it runs `scene`.
     pub(crate) fn follow_scene(&mut self, scene: &std::path::Path) {
         self.live = self.document.as_ref().filter(|document| same_file(&document.path, scene)).cloned();
+        let inside = self.root.as_deref().and_then(|root| scene.strip_prefix(root).ok()).unwrap_or(scene);
+        self.elsewhere = self.live.is_none().then(|| inside.to_string_lossy().replace('\\', "/"));
     }
 
     /// Takes over what other programs, agents and the text editor wrote into the files of the open documents. A
@@ -961,7 +967,30 @@ impl EngineWorkspaceView {
         self.result(result.map(|_| ()));
     }
 
-    pub(crate) fn runtime_sample(&mut self, sample: runtime::Sample) {
+    /// The game went to another scene by itself. Where it is and what it changes there has nothing to do with the
+    /// open document, unless that is the scene.
+    fn game_is_in(&mut self, scene: &str) {
+        let path = self.root.as_deref().unwrap_or(Path::new("")).join(scene);
+        let is_open = self.document.as_ref().is_some_and(|document| same_file(&document.path, &path));
+        let known = if is_open { self.elsewhere.is_none() } else { self.elsewhere.as_deref() == Some(scene) };
+        if known {
+            return;
+        }
+        self.play.begin();
+        self.tree.remote_rows.clear();
+        // The game read the file, which may be behind the document. The next look sends what differs.
+        self.live = if is_open { Document::load(&path).ok() } else { None };
+        self.elsewhere = (!is_open).then(|| scene.to_owned());
+        self.push_console(format!("The game is in {scene} now."), false);
+    }
+
+    pub(crate) fn runtime_sample(&mut self, mut sample: runtime::Sample) {
+        if let Some(scene) = sample.scene.take() {
+            self.game_is_in(&scene);
+        }
+        if self.elsewhere.is_some() {
+            (sample.entities, sample.replay, sample.changes, sample.picked) = (None, None, None, None);
+        }
         if let Some(history) = sample.history {
             self.play.set_history(history);
         }
@@ -3660,6 +3689,42 @@ mod script_saved_tests {
         // Stop doesn't bring the old scene back.
         view.set_runtime(false, false);
         assert!(view.document.as_ref().unwrap().source.contains("Lamp"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_game_that_goes_to_another_scene_leaves_the_open_one_alone() {
+        let root = std::env::temp_dir().join(format!("hex-game-elsewhere-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("scenes")).unwrap();
+        let path = root.join("scenes/Menu.scene.hor");
+        std::fs::write(&path, "scene 3d\nentity A {\n  at: (1, 0, 0)\n}\n").unwrap();
+        std::fs::write(root.join("scenes/Cave.scene.hor"), "scene 3d\nentity A {}\n").unwrap();
+        let mut view = EngineWorkspaceView::new();
+        view.set_workspace_data(Some(root.clone()), None);
+        view.load(path.clone());
+        view.set_runtime(true, false);
+        view.follow_scene(&path);
+        let goes_to = |view: &mut EngineWorkspaceView, scene: &str| {
+            view.runtime_sample(runtime::Sample { scene: Some(scene.into()), ..Default::default() });
+        };
+        let edit = |view: &mut EngineWorkspaceView, x: u32| {
+            let source = view.document.as_ref().unwrap().source.clone();
+            let old = source[source.find("at: (").unwrap()..].split(',').next().unwrap().to_owned();
+            let source = source.replace(&old, &format!("at: ({x}"));
+            view.document = Some(Document::parse(path.clone(), source).unwrap());
+        };
+        // What the start tells is no news.
+        goes_to(&mut view, "scenes/Menu.scene.hor");
+        assert!(view.dock.console.is_empty());
+        goes_to(&mut view, "scenes/Cave.scene.hor");
+        goes_to(&mut view, "scenes/Cave.scene.hor");
+        assert_eq!(view.dock.console.len(), 1, "it is said once");
+        edit(&mut view, 7);
+        assert!(view.live_edits().is_empty(), "the cave has nothing to do with it");
+        // Back in the menu, the game has read the file, and hears of what isn't saved.
+        goes_to(&mut view, "scenes/Menu.scene.hor");
+        let edits = format!("{:?}", view.live_edits());
+        assert!(edits.contains('7'), "{edits}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -43,6 +43,8 @@ pub(crate) struct Sample {
     pub worker_tasks: Option<Vec<WorkerTaskSpan>>,
     pub logs: Vec<(String, bool)>,
     pub paused: Option<bool>,
+    /// The scene the game is in, as a path in the project.
+    pub scene: Option<String>,
     /// How often the lines of the game's scripts ran, with the path the game knows each script
     /// by. The lines count from zero, like the editor's.
     pub heat: Option<Vec<(String, LineHeat)>>,
@@ -432,7 +434,10 @@ impl Runtime {
                         self.debugger = None;
                     }
                 }
-                BridgeMessage::State(state) => sample.paused = Some(state.paused),
+                BridgeMessage::State(state) => {
+                    sample.paused = Some(state.paused);
+                    sample.scene = Some(state.scene_name).filter(|scene| scene.ends_with(".scene.hor"));
+                }
                 BridgeMessage::TimeTravelState { ok, state, error } => {
                     let asked = self.asked.pop_front().unwrap_or(Ask::Quiet);
                     // An older game has no ribbon to tell of; nothing else is held up by it.

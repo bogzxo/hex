@@ -154,6 +154,38 @@ Choose a block in the scene, press **+ Add Component** in the Inspector and choo
 
 `scripts/Coin.hor` and `scripts/Gate.hor` show two more things: how to notice that something is touched, and how to count what is left.
 
+## From one scene to another
+
+A menu, a second level or the inside of a house is a scene of its own. A script goes there by its name:
+
+```hidl
+var coins = 0;
+
+behaviour Door {
+    func on_contact(contact: dynamic) {
+        if (contact.began && contact.entity.tag == player) change_scene(scenes.cellar);
+    }
+}
+```
+
+`scenes.cellar` is the file `cellar.scene.hor`, and the editor offers the scenes there are. Everything in the old scene ends, also what its scripts still wait for. A variable of the file, as `coins` here, stays for the whole game. What stands inside of a behaviour begins anew with every scene.
+
+The old scene stays in the picture while the new one is read, then it fades. `change_scene(scenes.cellar, fade: 0s)` cuts at once, which suits a restart of the same level.
+
+While you play in Hex, the scene that is open stays open, whichever one the game is in. The console says where the game went. What you change reaches the game when it is in the open scene.
+
+`quit()` ends the game. **Escape** is the key of the action `quit`, so a menu needs only this:
+
+```hidl
+on fixed_tick(dt) {
+    if input.pressed(quit) { quit(); }
+}
+```
+
+While the game holds the mouse, Escape gives it back first. Pressed again it ends the game. A click into the picture takes the mouse again.
+
+`on quit` runs when the game ends, whether by `quit()`, the window's button or **Stop** in Hex. It is the place to save, and it has one second. A browser may close a page without asking, so save at important moments of the game too.
+
 ## Change it while it runs
 
 Leave the game running, change a value in the Inspector or a script, and save. The game goes on with it. It doesn't begin again, so you stay where you are.
