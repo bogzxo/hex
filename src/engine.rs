@@ -3924,12 +3924,12 @@ mod script_saved_tests {
     }
 
     /// What is new in the folder, looked at now.
-    fn look(view: &mut EngineWorkspaceView) -> (bool, Vec<(PathBuf, String)>) {
+    fn look(view: &mut EngineWorkspaceView) -> FolderNews {
         view.lister.hurry();
         view.follow_folder();
         for _ in 0..2_000 {
             let news = view.follow_folder();
-            if news.0 || view.folder_delay() != Some(Duration::from_millis(30)) {
+            if news.redraw || view.folder_delay() != Some(Duration::from_millis(30)) {
                 return news;
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -3955,13 +3955,14 @@ mod script_saved_tests {
         };
         view.dock.selected = Some(2);
         assert_eq!(shown(&view), ["project.hor", "Main.scene.hor", "Hop.hor"]);
-        assert_eq!(look(&mut view), (false, Vec::new()));
+        let news = look(&mut view);
+        assert!(!news.redraw && news.scripts.is_empty() && news.moved.is_empty());
         assert!(view.folder_delay().is_some_and(|wait| wait > Duration::from_secs(1)), "the window mostly rests");
 
         // Another program copies a model there and writes the script.
         write("models/chair.glb", "a model");
         write("scripts/Hop.hor", &hop(4500));
-        let (redraw, scripts) = look(&mut view);
+        let FolderNews { redraw, scripts, .. } = look(&mut view);
         assert!(redraw);
         assert_eq!(scripts, [(root.join("scripts").join("Hop.hor"), hop(4500))]);
         assert_eq!(shown(&view), ["chair.glb", "project.hor", "Main.scene.hor", "Hop.hor"]);
@@ -3971,7 +3972,7 @@ mod script_saved_tests {
 
         std::fs::remove_file(root.join("models/chair.glb")).unwrap();
         std::fs::remove_file(root.join("scripts/Hop.hor")).unwrap();
-        assert!(look(&mut view).0);
+        assert!(look(&mut view).redraw);
         assert_eq!(shown(&view), ["project.hor", "Main.scene.hor"]);
         assert!(view.scripts.is_empty() && view.behaviours.is_empty());
         std::fs::remove_dir_all(&root).unwrap();

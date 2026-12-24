@@ -208,7 +208,8 @@ mod tests {
         assert_eq!(changes, Changes { written: vec!["c.hor".into()], ..Changes::default() });
 
         let changes = before.changes(&at(&[("a.png", 1), ("c.hor", 1), ("d.glb", 1)], 2));
-        let wanted = Changes { written: vec!["d.glb".into()], gone: vec!["b.glb".into()], moved: true, manifest: true };
+        let (written, gone) = (vec!["d.glb".into()], vec!["b.glb".into()]);
+        let wanted = Changes { written, gone, moved: true, manifest: true, ..Changes::default() };
         assert_eq!(changes, wanted);
     }
 
