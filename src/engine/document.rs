@@ -278,15 +278,27 @@ pub(super) fn vector4(value: &str) -> Option<Vec4> {
     Some(Vec4::from_array(numbers?.try_into().ok()?))
 }
 
+/// How many places behind the point a number usually has.
+const PLACES: i32 = 4;
+
 /// Without the noise that arithmetic leaves behind the fourth place.
 fn tidy(value: f32) -> f64 {
-    let value = (f64::from(value) * 1e4).round() / 1e4;
+    tidy_to(value, PLACES)
+}
+
+fn tidy_to(value: f32, places: i32) -> f64 {
+    let whole = 10_f64.powi(places);
+    let value = (f64::from(value) * whole).round() / whole;
     // No minus before a nought.
     if value == 0.0 { 0.0 } else { value }
 }
 
 pub(super) fn triple(value: Vec3) -> String {
-    let [x, y, z] = value.to_array().map(tidy);
+    triple_to(value, PLACES)
+}
+
+fn triple_to(value: Vec3, places: i32) -> String {
+    let [x, y, z] = value.to_array().map(|value| tidy_to(value, places));
     format!("({x}, {y}, {z})")
 }
 
@@ -1080,17 +1092,27 @@ impl Document {
     }
 
     fn place_edits(&self, index: usize, value: Place3) -> Result<Vec<Change>, String> {
+        let above = self.entities[index].parent.map_or(Affine3A::IDENTITY, |parent| self.world3(parent));
+        self.place_edits_below(above, index, value)
+    }
+
+    /// As if its parent were there in the world. Below one that is a hundred times as large, the fourth place is a centimetre,
+    /// and a model in centimetres has a scale of 0.01, so both get more of them.
+    fn place_edits_below(&self, above: Affine3A, index: usize, value: Place3) -> Result<Vec<Change>, String> {
+        let tens = |value: f32| value.clamp(1e-6, 1e6).log10().round() as i32;
+        let larger = above.matrix3.x_axis.length().max(above.matrix3.y_axis.length()).max(above.matrix3.z_axis.length());
+        let smaller = value.scale.abs().to_array().into_iter().filter(|scale| *scale > 1e-6).fold(1.0, f32::min);
         let node = &self.entities[index];
         let old = node.place(&self.source);
         let values = [
-            ("at", old.position, value.position),
-            ("rotation", old.rotation, value.rotation),
-            ("scale", old.scale, value.scale),
+            ("at", old.position, value.position, PLACES + tens(larger).max(0)),
+            ("rotation", old.rotation, value.rotation, PLACES),
+            ("scale", old.scale, value.scale, PLACES + tens(1.0 / smaller)),
         ];
-        if values.iter().any(|(_, _, new)| !new.is_finite()) {
+        if values.iter().any(|(_, _, new, _)| !new.is_finite()) {
             return Err("This place is not a number".into());
         }
-        let values = values.map(|(key, old, new)| (key, triple(old), triple(new)));
+        let values = values.map(|(key, old, new, places)| (key, triple_to(old, places), triple_to(new, places)));
         let changed = values.into_iter().filter(|(_, old, new)| old != new).map(|(key, _, new)| (key, new));
         Ok(self.field_edits(&node.fields, &node.block, changed))
     }
@@ -1637,7 +1659,8 @@ impl Document {
                 if above.matrix3.determinant().abs() < 1e-9 {
                     return Err(flat.into());
                 }
-                alone.set_place(0, Place3::of(above.inverse() * self.world3(index)), false)?;
+                let edits = alone.place_edits_below(above, 0, Place3::of(above.inverse() * self.world3(index)))?;
+                alone.patch(edits, false)?;
             } else {
                 let above = parent.map_or(Affine2::IDENTITY, |parent| self.world(parent));
                 if above.matrix2.determinant().abs() < 0.00001 {
@@ -2359,6 +2382,24 @@ entity Yard {
         document.undo();
         document.undo();
         assert_eq!(document.source, input);
+    }
+
+    #[test]
+    fn a_small_scale_and_a_place_below_a_large_one_keep_their_digits() {
+        let source = "scene 3d\nentity Large {\n  scale: (100, 100, 100),\n\n  entity Child {\n    at: (0.01, 0, 0)\n  }\n}\nentity Small {\n  scale: (0.01, 0.01, 0.01)\n}\nentity Beside {\n  at: (1.234, 0.5, 0)\n}\n";
+        let mut document = doc(source);
+        let at = |document: &Document, name: &str| document.entities.iter().position(|node| node.name == name).unwrap();
+        let (child, small) = (at(&document, "Child"), at(&document, "Small"));
+        let place = document.entities[child].place(&document.source);
+        document.set_place(child, Place3 { position: Vec3::new(0.012345, 0.0, 1e-8), ..place }, true).unwrap();
+        assert!(document.source.contains("at: (0.012345, 0, 0)"), "{}", document.source);
+        let place = document.entities[small].place(&document.source);
+        document.set_place(small, Place3 { scale: place.scale * 0.123, ..place }, true).unwrap();
+        assert!(document.source.contains("scale: (0.00123, 0.00123, 0.00123)"), "{}", document.source);
+        let (beside, large) = (at(&document, "Beside"), at(&document, "Large"));
+        let was = document.world3(beside).translation;
+        let now = document.reparent(beside, Some(large), None, false).unwrap();
+        assert!(document.world3(now).translation.abs_diff_eq(was, 1e-4), "{}", document.source);
     }
 
     #[test]

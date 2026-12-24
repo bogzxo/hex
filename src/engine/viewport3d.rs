@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use glam::{Quat, Vec2, Vec3};
 use horizon::assets3d::CookService;
 use horizon::components3d::{Animator3D, BoneAttachment3D, Collider3D, Grass3D, Ground3D, GroundPart3D, attach_to_bone};
-use horizon::components3d::{BlockCsg3D, BlockKind3D, NaniteMesh3D, PrototypeBlock3D, block_tree};
+use horizon::components3d::{BlockCsg3D, BlockKind3D, NaniteMesh3D, PrototypeBlock3D, Quality3D, block_tree};
+use horizon::graphics::Card;
 use horizon::core::threading::WorkScheduler;
 use horizon::Frame;
 use horizon::render3d::{DebugView, GpuLayer, PickAnswer, PickTicket, Settings3D, Stats3D};
@@ -272,6 +273,9 @@ struct Dragged {
     large: bool,
     /// Where all that moves is by now, as long as the text doesn't say so.
     ahead: Vec<(usize, Place3)>,
+    /// The text as the drag left it. If it is another one, somebody else has changed it, and the numbers of the entities
+    /// may be those of others.
+    revision: u64,
 }
 
 /// If writing a step of a drag into the text takes longer than this, only the last one is written. Reading it for the
@@ -416,6 +420,9 @@ pub(super) struct Viewport3D {
     /// game shows the same.
     detail: Detail,
     own_detail: bool,
+    /// What a scene without a quality gets on this graphics card, and what its meshes may take there.
+    for_card: Quality3D,
+    mesh_room: u64,
     /// Whether the sliders are open, and whether the counts are shown.
     sliders: bool,
     counts: bool,
@@ -520,6 +527,8 @@ impl Viewport3D {
             frozen: false,
             detail: Detail::default(),
             own_detail: false,
+            for_card: Quality3D::Auto,
+            mesh_room: 0,
             sliders: false,
             counts: false,
             stats: Stats3D::default(),
@@ -632,6 +641,8 @@ impl Viewport3D {
             layer: LAYER,
             extent,
             camera: Some(self.eye.camera()),
+            for_card: self.for_card,
+            mesh_room: self.mesh_room,
             detail: self.own_detail.then(|| self.detail.chosen()),
             debug: self.debug,
             freeze_culling: self.frozen,
@@ -1109,6 +1120,13 @@ impl Viewport3D {
         self.brush.slide(paints, which, share_at(track(brush_panel(area, 0), which), x));
     }
 
+    /// Leaves the text as it is, because it isn't the one any more that the drag began with.
+    fn forget_drag(&mut self) {
+        if self.dragged.take().is_some_and(|dragged| !dragged.ahead.is_empty()) {
+            self.scene.read_again();
+        }
+    }
+
     fn let_go(&mut self) {
         (self.hold, self.flight) = (None, Flight::default());
     }
@@ -1394,8 +1412,9 @@ impl EngineWorkspaceView {
         }
     }
 
-    /// Puts the open document's world into the frame, for the renderer. Does nothing for a 2D one.
-    pub(crate) fn draw_3d(&self, frame: &mut Frame) {
+    /// Puts the open document's world into the frame, for the renderer. Does nothing for a 2D one. A scene that names no
+    /// quality is drawn as the game draws it on this `card`.
+    pub(crate) fn draw_3d(&self, card: Option<&Card>, frame: &mut Frame) {
         let Some(document) = self.document.as_ref().filter(|document| document.is_3d()) else { return };
         let area = self.view_area.get();
         if area.width < 1.0 || area.height < 1.0 {
@@ -1408,6 +1427,8 @@ impl EngineWorkspaceView {
             other => other.insert(Box::new(Viewport3D::new(root, &document.path))),
         };
         view.turn_to(&document.path);
+        view.for_card = card.map_or(Quality3D::Auto, Quality3D::for_card);
+        view.mesh_room = card.map_or(0, Quality3D::mesh_room);
         // Another scene than the one that is played may have the same names in it.
         let plays = self.running && self.live.as_ref().is_some_and(|live| live.path == document.path);
         let painting = self.chosen_to_paint().is_some();
@@ -1862,6 +1883,8 @@ impl EngineWorkspaceView {
                 grip,
                 stand,
                 ray: view.ray(point, area),
+                view: view.eye.rotation(),
+                arrow: gizmos3d::arrow(&view.eye, area.size(), stand.at),
                 place,
                 parent,
                 size: stand.block.map_or(Vec3::ONE, |(_, half)| half * 2.0),
@@ -1876,6 +1899,7 @@ impl EngineWorkspaceView {
             typed: String::new(),
             large: false,
             ahead: vec![],
+            revision: document.revision(),
         });
         if copy {
             self.choose(chosen);
@@ -1885,6 +1909,10 @@ impl EngineWorkspaceView {
 
     fn pull_3d(&mut self, point: Vec2, area: Rect, free: bool, both: bool) {
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
+        if view.dragged.as_ref().is_some_and(|dragged| dragged.revision != document.revision()) {
+            view.forget_drag();
+            return;
+        }
         let ray = view.ray(point, area);
         let grid = if free { view.grid.is_none().then_some(0.25) } else { view.grid };
         let (eye, size) = (&view.eye, area.size());
@@ -1935,6 +1963,7 @@ impl EngineWorkspaceView {
         if let (Some(opening), Some(block)) = (pulled.opening, dragged.block) {
             result = result.and(document.preview_field(dragged.index, Some(block), "opening", document::quadruple(opening)));
         }
+        dragged.revision = document.revision();
         self.result(result);
     }
 
@@ -1986,6 +2015,11 @@ impl EngineWorkspaceView {
             return;
         }
         let Some(view) = self.view3d.get_mut() else { return };
+        if let (Some(dragged), Some(document)) = (&view.dragged, &self.document)
+            && dragged.revision != document.revision()
+        {
+            return view.forget_drag();
+        }
         if let (Some(dragged), Some(document)) = (view.dragged.take(), &mut self.document) {
             let mut written = Ok(());
             if !dragged.ahead.is_empty() {
@@ -2233,12 +2267,29 @@ impl EngineWorkspaceView {
                     self.release_3d(true);
                     ctx.release();
                     true
-                } else if *down && *key == Key::D && event.modifiers.primary() && event.modifiers.shift && !open {
+                } else if *down
+                    && *key == Key::D
+                    && event.modifiers.primary()
+                    && event.modifiers.shift
+                    && !open
+                    && view.dragged.is_none()
+                {
                     self.copy_again();
                     true
                 } else if *key == Key::Escape && *down && (view.dragged.is_some() || view.brush.is_painting()) {
                     self.release_3d(false);
                     ctx.release();
+                    true
+                } else if *down && view.dragged.is_some() && *key == Key::Z && event.modifiers.primary() {
+                    // What it would take back is the drag, which is no step yet.
+                    self.release_3d(false);
+                    ctx.release();
+                    true
+                } else if *down
+                    && view.dragged.is_some()
+                    && (matches!(key, Key::Delete | Key::F2) || event.modifiers.primary() && !matches!(key, Key::S))
+                {
+                    // Whatever makes entities, takes them away or chooses others waits until the handle is let go.
                     true
                 } else if *key == Key::Escape && *down && !open && view.sliders {
                     view.sliders = false;
@@ -2616,6 +2667,43 @@ mod tests {
         send(&mut view, InputEvent::mouse(MouseButton::Left, false, away), away);
         view.document.as_mut().unwrap().undo();
         assert_eq!(view.document.as_ref().unwrap().source, before);
+    }
+
+    #[test]
+    fn a_drag_ends_when_the_text_is_changed_by_somebody_else() {
+        let mut view = view();
+        let area = view.layout(BOUNDS).view;
+        view.select(Some(0));
+        view.viewport.tool = Tool::Move;
+        let before = view.document.as_ref().unwrap().source.clone();
+        let from = area.min() + view.view3d.get_mut().as_ref().unwrap().eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size()).unwrap();
+        let to = from + Vec2::X * 80.0;
+        let press = |view: &mut EngineWorkspaceView, key, primary| {
+            let modifiers = Modifiers { control: primary, super_key: primary, ..Modifiers::default() };
+            let event = Event { time: 0.0, event: InputEvent::key(key, true), modifiers, mouse: to };
+            Widget::event(view, &mut context(), &event);
+        };
+        let moved = || InputEvent::Pointer(horizon_input::Pointer::mouse(Phase::Move, to, MouseButton::Left));
+        let source = |view: &EngineWorkspaceView| view.document.as_ref().unwrap().source.clone();
+
+        send(&mut view, InputEvent::mouse(MouseButton::Left, true, from), from);
+        send(&mut view, moved(), to);
+        assert_ne!(source(&view), before);
+        press(&mut view, Key::Delete, false);
+        press(&mut view, Key::D, true);
+        assert_eq!(view.document.as_ref().unwrap().entities.len(), 1);
+        press(&mut view, Key::Z, true);
+        assert_eq!(source(&view), before, "it takes the drag back");
+        send(&mut view, InputEvent::mouse(MouseButton::Left, false, to), to);
+        assert_eq!(source(&view), before);
+
+        send(&mut view, InputEvent::mouse(MouseButton::Left, true, from), from);
+        send(&mut view, moved(), to);
+        let empty = "scene 3d\n".to_owned();
+        view.document.as_mut().unwrap().change_text(empty.clone()).unwrap();
+        send(&mut view, moved(), to);
+        send(&mut view, InputEvent::mouse(MouseButton::Left, false, to), to);
+        assert_eq!(source(&view), empty);
     }
 
     #[test]

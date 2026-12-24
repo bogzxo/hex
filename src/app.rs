@@ -3901,14 +3901,14 @@ impl Scene for HexApp {
         }
     }
 
-    fn draw(&mut self, _c: &mut SceneContext<'_>, f: &mut Frame) {
+    fn draw(&mut self, c: &mut SceneContext<'_>, f: &mut Frame) {
         f.clear_color = if self.theme.backdrop_translucent() {
             horizon_core::Color::rgba(0.0, 0.0, 0.0, 0.0)
         } else {
             self.ui.theme.ground()
         };
         f.draw_ui(&mut self.ui);
-        self.engine_draw_3d(f);
+        self.engine_draw_3d(c.resources.get(), f);
     }
 
     /// As when another Hex hands over what it was started with.

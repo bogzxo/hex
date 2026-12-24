@@ -85,17 +85,6 @@ pub(super) fn field<R>(component: &str, name: &str, read: impl FnOnce(&Field) ->
     fields(component)?.iter().find(|field| field.name == name).map(read)
 }
 
-/// What somebody should know who adds a component: a line for the inspector, and what it says at the pointer.
-pub(super) fn note(component: &str) -> Option<(&'static str, &'static str)> {
-    match component {
-        "ReflectionProbe3D" => Some((
-            "Has no effect yet",
-            "The renderer doesn't capture its box yet. It is saved, and works once the renderer does.",
-        )),
-        _ => None,
-    }
-}
-
 /// How the inspector edits a field.
 pub(super) fn editor(kind: PropertyKind) -> Kind {
     match kind {
@@ -169,7 +158,5 @@ mod tests {
         assert_eq!(field("OmniLight3D", "color", |field| editor(field.kind)), Some(Kind::Color));
         assert!(fields("Mover").is_none());
         assert_eq!(components()[0], "PrototypeBlock3D");
-        // A note about something that isn't there helps nobody.
-        assert!(note("ReflectionProbe3D").is_some() && fields("ReflectionProbe3D").is_some());
     }
 }
