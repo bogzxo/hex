@@ -1517,6 +1517,11 @@ impl EngineWorkspaceView {
             };
             let [x, y, z] = size;
             let middle = blockout::middle(shape);
+    /// Whether a handle is held, or a brush is painting.
+    pub(super) fn drags_3d(&self) -> bool {
+        self.view3d.borrow().as_ref().is_some_and(|view| view.dragged.is_some() || view.brush.is_painting())
+    }
+
             let stands = if *tilt == 0.0 { [*x, *y, *z] } else { [*x, *z, *y] };
             let half = Vec3::from(stands) * 0.5;
             let on_the_ground = place + Vec3::new(0.0, 1.0 - middle.y, -middle.z) * half;
@@ -1902,7 +1907,7 @@ impl EngineWorkspaceView {
                     && free
                     && p.button == MouseButton::Left
                     && !self.space
-                    && self.grab_3d(p.position, area, event.modifiers.alt);
+                    && self.grab_3d(p.position, area, alt && shift);
                 let painting = bare
                     && free
                     && !grabbed
@@ -1925,8 +1930,12 @@ impl EngineWorkspaceView {
                         view.slide_brush(paints, *which, p.position.x, area);
                         Hold::SlideBrush(*which, paints)
                     }
+                // Alt goes round what is chosen, whatever is under the pointer. After F that is a handle more often
+                // than not.
+                let Modifiers { alt, shift, .. } = event.modifiers;
                     _ if !bare => return false,
                     _ if grabbed => Hold::Grip,
+                    && (!alt || shift)
                     _ if painting => Hold::Brush,
                     MouseButton::Right => Hold::Look,
                     MouseButton::Middle => Hold::Pan,
@@ -2244,15 +2253,6 @@ mod tests {
     fn a_drag_with_alt_leaves_the_original() {
         let mut view = view();
         let area = view.layout(BOUNDS).view;
-        view.select(Some(0));
-        view.viewport.tool = Tool::Move;
-        let (before, count) = (view.document.as_ref().unwrap().source.clone(), view.document.as_ref().unwrap().entities.len());
-        let handle = {
-            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
-            area.min() + eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size()).unwrap()
-        };
-        let to = {
-            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
     /// A coin over a floor: a sensor with a disc that nothing bumps into. The shelf has no colliding block either, but a
     /// collider of its own.
     #[test]
@@ -2275,6 +2275,15 @@ mod tests {
         }
     }
 
+        view.select(Some(0));
+        view.viewport.tool = Tool::Move;
+        let (before, count) = (view.document.as_ref().unwrap().source.clone(), view.document.as_ref().unwrap().entities.len());
+        let handle = {
+            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
+            area.min() + eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size()).unwrap()
+        };
+        let to = {
+            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
             area.min() + eye.on_screen(Vec3::new(2.8, 0.0, -5.0), area.size()).unwrap()
         };
         assert!(view.grab_3d(handle, area, true));
@@ -2289,6 +2298,30 @@ mod tests {
         assert!(place(copy).distance(Vec3::new(2.0, 0.0, -5.0)) < 1e-3, "{}", place(copy));
         document.undo();
         assert_eq!(document.source, before);
+    #[test]
+    fn alt_turns_the_view_also_from_a_handle() {
+        let mut view = view();
+        let area = view.layout(BOUNDS).view;
+        view.select(Some(0));
+        view.viewport.tool = Tool::Move;
+        let source = view.document.as_ref().unwrap().source.clone();
+        let eye = |view: &mut EngineWorkspaceView| view.view3d.get_mut().as_ref().unwrap().eye.at;
+        let from = area.min() + view.view3d.get_mut().as_ref().unwrap().eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size()).unwrap();
+        let left = |phase, at| InputEvent::Pointer(horizon_input::Pointer::mouse(phase, at, MouseButton::Left));
+        let mut drag = |shift: bool| {
+            let before = eye(&mut view);
+            let to = from + Vec2::X * 60.0;
+            for (phase, mouse) in [(Phase::Down, from), (Phase::Move, to), (Phase::Up, to)] {
+                let modifiers = Modifiers { alt: true, shift, ..Modifiers::default() };
+                let event = Event { time: 0.0, event: left(phase, mouse), modifiers, mouse };
+                Widget::event(&mut view, &mut context(), &event);
+            }
+            (eye(&mut view) != before, view.document.as_ref().unwrap().source != source)
+        };
+        assert_eq!(drag(false), (true, false), "the view turns and nothing is copied");
+        assert_eq!(drag(true), (false, true), "with Shift a copy goes along");
+    }
+
     }
 
     #[test]
@@ -2559,6 +2592,16 @@ mod tests {
             .collect();
         assert_eq!(boxes.len(), 4);
         for (index, one) in boxes.iter().enumerate() {
+    #[test]
+    fn a_new_room_stands_on_the_ground_when_the_view_looks_straight_on() {
+        let mut view = view();
+        view.document = Some(Document::parse("Test.scene.hor".into(), "scene 3d\n".into()).unwrap());
+        view.view3d.get_mut().as_mut().unwrap().eye = Eye::towards(Vec3::new(0.0, 1.7, 8.0), Vec3::new(0.0, 1.7, 0.0));
+        assert!(view.create_blocks("Block: Room"));
+        let document = view.document.as_ref().unwrap();
+        assert_eq!(document.world3(view.selected.unwrap()).translation.y, 1.5, "half of its height");
+    }
+
             for other in &boxes[..index] {
                 let meets = (one.0 + 1e-3).cmplt(other.1).all() && (one.1 - 1e-3).cmpgt(other.0).all();
                 assert!(!meets, "{one:?} {other:?}");
@@ -2592,16 +2635,6 @@ mod tests {
         // It is chosen and can be seen, which the room isn't by these lines.
         let view3d = view.view3d.borrow();
         let boxes = view.chosen_cuts(view3d.as_ref().unwrap());
-    #[test]
-    fn a_new_room_stands_on_the_ground_when_the_view_looks_straight_on() {
-        let mut view = view();
-        view.document = Some(Document::parse("Test.scene.hor".into(), "scene 3d\n".into()).unwrap());
-        view.view3d.get_mut().as_mut().unwrap().eye = Eye::towards(Vec3::new(0.0, 1.7, 8.0), Vec3::new(0.0, 1.7, 0.0));
-        assert!(view.create_blocks("Block: Room"));
-        let document = view.document.as_ref().unwrap();
-        assert_eq!(document.world3(view.selected.unwrap()).translation.y, 1.5, "half of its height");
-    }
-
         assert_eq!(boxes.iter().map(|cut| cut.1 * 2.0).collect::<Vec<_>>(), [Vec3::new(1.2, 2.2, 1.0)]);
         assert_eq!(gizmos3d::edges(&Eye::towards(Vec3::ONE * 30.0, Vec3::ZERO), Vec2::new(1280.0, 720.0), boxes[0]).len(), 12);
         drop(view3d);

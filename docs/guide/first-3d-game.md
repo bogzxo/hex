@@ -52,6 +52,7 @@ Drag the coloured handles. Red is x, green is y, which is up, and blue is z.
 - Hold **V** to take a thing by one of its corners, and drag it onto the corner of another one.
 - **End** sets what is chosen down on whatever is below it. Of several things each one goes down by itself.
 - Hold **Ctrl** while you drag to move freely.
+- Hold **Alt** and **Shift** while you drag a handle of **W** and a copy goes along, the original stays.
 - **X** changes whose axes the handles follow, the world's or the thing's own.
 
 Every number can also be typed into the Inspector on the right. Ctrl+Z takes back whatever you did.
