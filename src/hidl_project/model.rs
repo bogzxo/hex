@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+mod fields;
 mod game2d;
 mod game3d;
 #[cfg(test)]
@@ -289,9 +290,6 @@ pub struct HidlProjectManifest {
     pub asset_globs: String,
     pub locale_globs: String,
     pub theme: String,
-    /// Extra `project { ... }` entries kept verbatim, one per line: the game keys of a 2D project
-    /// (`entry_scene`, `layers`, ...) that the form does not edit.
-    pub extra_fields: String,
 }
 
 impl Default for HidlProjectManifest {
@@ -312,106 +310,66 @@ impl Default for HidlProjectManifest {
             asset_globs: "assets/**".to_owned(),
             locale_globs: "locales/*.hor".to_owned(),
             theme: "Aero Dark".to_owned(),
-            extra_fields: String::new(),
         }
     }
 }
 
-/// Reads a `project.hor` string into [`HidlProjectManifest`].
+/// Reads the fields of a `project.hor` that Hex has a place for into [`HidlProjectManifest`].
 #[must_use]
 pub fn parse_project_hor(source: &str) -> HidlProjectManifest {
-    let mut m = HidlProjectManifest {
-        entry: String::new(),
-        ..HidlProjectManifest::default()
-    };
-    let mut extra_lines: Vec<&str> = Vec::new();
-    let mut extra_depth: i32 = 0;
+    let get = |group: &str, name: &str| fields::get(source, group, name).map(|value| value.trim_matches('"'));
+    let text = |group: &str, name: &str, usual: String| get(group, name).map_or(usual, str::to_owned);
+    let number = |group: &str, name: &str, usual: u32| get(group, name).and_then(|value| value.parse().ok()).unwrap_or(usual);
+    let flag = |group: &str, name: &str, usual: bool| get(group, name).map_or(usual, |value| parse_bool(value, usual));
+    let usual = HidlProjectManifest::default();
+    let (caps, window) = (usual.capabilities, usual.window);
+    HidlProjectManifest {
+        name: text("", "name", usual.name),
+        version: text("", "version", usual.version),
+        entry: text("", "entry", String::new()),
+        namespace: text("", "namespace", usual.namespace),
+        authors: text("", "authors", usual.authors),
+        icon: text("", "icon", usual.icon),
+        typing: get("", "typing").map_or(usual.typing, TypingMode::from_str_name),
+        profile: get("", "profile").map_or(usual.profile, ExecutionProfile::from_str_name),
+        timeline_ticks: number("", "timeline_ticks", usual.timeline_ticks).clamp(60, 10_000),
+        digest_every: number("", "digest_every", usual.digest_every).clamp(1, 120),
+        capabilities: Capabilities {
+            std_core: flag("capabilities", "std_core", caps.std_core),
+            std_sys_fs_read: flag("capabilities", "std_sys_fs_read", caps.std_sys_fs_read),
+            std_sys_fs_write: flag("capabilities", "std_sys_fs_write", caps.std_sys_fs_write),
+            std_sys_time: flag("capabilities", "std_sys_time", caps.std_sys_time),
+            std_sys_log: flag("capabilities", "std_sys_log", caps.std_sys_log),
+            horizon_ui_window: flag("capabilities", "horizon_ui_window", caps.horizon_ui_window),
+            deterministic_rng_seed: get("capabilities", "rng_seed").map_or(caps.deterministic_rng_seed, |seed| seed.parse().ok()),
+        },
+        window: WindowDefaults {
+            width: number("window", "width", window.width).max(240),
+            height: number("window", "height", window.height).max(180),
+            title: text("window", "title", window.title),
+            resizable: flag("window", "resizable", window.resizable),
+            dark_chrome: flag("window", "dark_chrome", window.dark_chrome),
+        },
+        asset_globs: text("", "assets", usual.asset_globs),
+        locale_globs: text("", "locales", usual.locale_globs),
+        theme: text("", "theme", usual.theme),
+    }
+}
 
-    for raw in source.lines() {
-        let line = raw.trim();
-        if extra_depth > 0 {
-            extra_lines.push(line);
-            extra_depth += brace_bracket_delta(line);
-            if extra_depth < 0 {
-                extra_depth = 0;
-            }
-            continue;
-        }
-        let Some((k, v)) = line.split_once(':') else {
-            continue;
-        };
-        let key = k.trim();
-        let val = v.trim().trim_end_matches(',').trim();
-        let unquoted = val.trim_matches('"');
-        match key {
-            "name" => m.name = unquoted.to_owned(),
-            "version" => m.version = unquoted.to_owned(),
-            "entry" => m.entry = unquoted.to_owned(),
-            "namespace" => m.namespace = unquoted.to_owned(),
-            "authors" => m.authors = unquoted.to_owned(),
-            "icon" => m.icon = unquoted.to_owned(),
-            "typing" => m.typing = TypingMode::from_str_name(unquoted),
-            "profile" => m.profile = ExecutionProfile::from_str_name(unquoted),
-            "timeline_ticks" => {
-                if let Ok(n) = unquoted.parse::<u32>() {
-                    m.timeline_ticks = n.clamp(60, 10_000);
-                }
-            }
-            "digest_every" => {
-                if let Ok(n) = unquoted.parse::<u32>() {
-                    m.digest_every = n.clamp(1, 120);
-                }
-            }
-            "std_core" => m.capabilities.std_core = parse_bool(unquoted, m.capabilities.std_core),
-            "std_sys_fs_read" => {
-                m.capabilities.std_sys_fs_read =
-                    parse_bool(unquoted, m.capabilities.std_sys_fs_read)
-            }
-            "std_sys_fs_write" => {
-                m.capabilities.std_sys_fs_write =
-                    parse_bool(unquoted, m.capabilities.std_sys_fs_write)
-            }
-            "std_sys_time" => {
-                m.capabilities.std_sys_time = parse_bool(unquoted, m.capabilities.std_sys_time)
-            }
-            "std_sys_log" => {
-                m.capabilities.std_sys_log = parse_bool(unquoted, m.capabilities.std_sys_log)
-            }
-            "horizon_ui_window" => {
-                m.capabilities.horizon_ui_window =
-                    parse_bool(unquoted, m.capabilities.horizon_ui_window)
-            }
-            "rng_seed" => {
-                m.capabilities.deterministic_rng_seed = unquoted.parse::<u64>().ok();
-            }
-            "width" => {
-                if let Ok(w) = unquoted.parse::<u32>() {
-                    m.window.width = w.max(240);
-                }
-            }
-            "height" => {
-                if let Ok(h) = unquoted.parse::<u32>() {
-                    m.window.height = h.max(180);
-                }
-            }
-            "title" => m.window.title = unquoted.to_owned(),
-            "resizable" => m.window.resizable = parse_bool(unquoted, m.window.resizable),
-            "dark_chrome" => m.window.dark_chrome = parse_bool(unquoted, m.window.dark_chrome),
-            "assets" => m.asset_globs = unquoted.to_owned(),
-            "locales" => m.locale_globs = unquoted.to_owned(),
-            "theme" => m.theme = unquoted.to_owned(),
-            key if game2d::KEPT_KEYS.contains(&key) => {
-                extra_lines.push(line);
-                let delta = brace_bracket_delta(val);
-                if delta > 0 {
-                    extra_depth = delta;
-                }
-            }
-            _ => {}
+/// The text of a `project.hor` with what was changed from `before` to `after`. What the window doesn't show stays, and so does what
+/// somebody else changed in the file since `before` was read from it.
+pub fn edit_project_hor(source: &str, before: &HidlProjectManifest, after: &HidlProjectManifest) -> Result<String, String> {
+    if !fields::is_whole(source) {
+        return Err("it has no project that can be read to its end. Repair it in the editor first".to_owned());
+    }
+    let mut out = source.to_owned();
+    for (old, (group, name, value)) in written(before).into_iter().zip(written(after)) {
+        // The window has no way to take the entry of a project away.
+        if old.2 != value && !value.is_empty() {
+            out = fields::set(&out, group, name, &value).ok_or_else(|| format!("{name} can't be changed in it"))?;
         }
     }
-    m.extra_fields = extra_lines.join("\n");
-    m
+    Ok(out)
 }
 
 fn parse_bool(s: &str, fallback: bool) -> bool {
@@ -420,26 +378,6 @@ fn parse_bool(s: &str, fallback: bool) -> bool {
         "false" => false,
         _ => fallback,
     }
-}
-
-fn brace_bracket_delta(s: &str) -> i32 {
-    let mut in_str = false;
-    let mut escaped = false;
-    let mut delta = 0i32;
-    for ch in s.chars() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match ch {
-            '\\' if in_str => escaped = true,
-            '"' => in_str = !in_str,
-            '{' | '[' if !in_str => delta += 1,
-            '}' | ']' if !in_str => delta -= 1,
-            _ => {}
-        }
-    }
-    delta
 }
 
 fn is_ident(s: &str) -> bool {
@@ -485,92 +423,60 @@ fn normalize_entry(raw: &str, namespace: &str) -> String {
     }
 }
 
-/// Serializes [`HidlProjectManifest`] back to valid HIDL v1 `project.hor` syntax accepted by
-/// `hidl-compiler::packages::parse_manifest`: quoted `name`, bare dotted `namespace`, bare
-/// three-part `version`, bare qualified `entry`, bare `typing` mode, and preserved game keys.
-#[must_use]
-pub fn serialize_project_hor(m: &HidlProjectManifest) -> String {
+/// All fields as they stand in the file: the group or nothing, the name and the text of the value. A library has no entry, so that
+/// value is empty.
+fn written(m: &HidlProjectManifest) -> [(&'static str, &'static str, String); 25] {
+    let quoted = |text: &str| format!("\"{text}\"");
     let namespace = normalize_namespace(&m.namespace);
-    let version = normalize_version(&m.version);
-    // A library has none.
     let entry = match m.entry.trim() {
         "" => String::new(),
-        entry => format!("    entry: {},\n", normalize_entry(entry, &namespace)),
+        entry => normalize_entry(entry, &namespace),
     };
-    let seed = m
-        .capabilities
-        .deterministic_rng_seed
-        .map_or_else(|| "none".to_owned(), |s| s.to_string());
-    format!(
-        "// HIDL v1 Project Manifest (managed by Hex)\n\
-project {{\n\
-    name: \"{name}\",\n\
-    namespace: {namespace},\n\
-    version: {version},\n\
-{entry}\
-    authors: \"{authors}\",\n\
-    icon: \"{icon}\",\n\
-    typing: {typing},\n\
-    profile: {profile},\n\
-    timeline_ticks: {ticks},\n\
-    digest_every: {digest},\n\
-    theme: \"{theme}\",\n\
-    assets: \"{assets}\",\n\
-    locales: \"{locales}\",\n\
-{extra}    capabilities: {{\n\
-        std_core: {std_core},\n\
-        std_sys_fs_read: {fs_read},\n\
-        std_sys_fs_write: {fs_write},\n\
-        std_sys_time: {sys_time},\n\
-        std_sys_log: {sys_log},\n\
-        horizon_ui_window: {ui_win},\n\
-        rng_seed: {seed},\n\
-    }},\n\
-    window: {{\n\
-        title: \"{win_title}\",\n\
-        width: {win_w},\n\
-        height: {win_h},\n\
-        resizable: {resizable},\n\
-        dark_chrome: {dark_chrome},\n\
-    }},\n\
-}}\n",
-        name = m.name,
-        version = version,
-        entry = entry,
-        namespace = namespace,
-        authors = m.authors,
-        icon = m.icon,
-        typing = m.typing.as_str(),
-        profile = m.profile.as_str(),
-        ticks = m.timeline_ticks,
-        digest = m.digest_every,
-        theme = m.theme,
-        extra = extra_fields(&m.extra_fields),
-        assets = m.asset_globs,
-        locales = m.locale_globs,
-        std_core = m.capabilities.std_core,
-        fs_read = m.capabilities.std_sys_fs_read,
-        fs_write = m.capabilities.std_sys_fs_write,
-        sys_time = m.capabilities.std_sys_time,
-        sys_log = m.capabilities.std_sys_log,
-        ui_win = m.capabilities.horizon_ui_window,
-        seed = seed,
-        win_title = m.window.title,
-        win_w = m.window.width,
-        win_h = m.window.height,
-        resizable = m.window.resizable,
-        dark_chrome = m.window.dark_chrome,
-    )
+    let (caps, window) = (&m.capabilities, &m.window);
+    [
+        ("", "name", quoted(&m.name)),
+        ("", "namespace", namespace),
+        ("", "version", normalize_version(&m.version)),
+        ("", "entry", entry),
+        ("", "authors", quoted(&m.authors)),
+        ("", "icon", quoted(&m.icon)),
+        ("", "typing", m.typing.as_str().to_owned()),
+        ("", "profile", m.profile.as_str().to_owned()),
+        ("", "timeline_ticks", m.timeline_ticks.to_string()),
+        ("", "digest_every", m.digest_every.to_string()),
+        ("", "theme", quoted(&m.theme)),
+        ("", "assets", quoted(&m.asset_globs)),
+        ("", "locales", quoted(&m.locale_globs)),
+        ("capabilities", "std_core", caps.std_core.to_string()),
+        ("capabilities", "std_sys_fs_read", caps.std_sys_fs_read.to_string()),
+        ("capabilities", "std_sys_fs_write", caps.std_sys_fs_write.to_string()),
+        ("capabilities", "std_sys_time", caps.std_sys_time.to_string()),
+        ("capabilities", "std_sys_log", caps.std_sys_log.to_string()),
+        ("capabilities", "horizon_ui_window", caps.horizon_ui_window.to_string()),
+        ("capabilities", "rng_seed", caps.deterministic_rng_seed.map_or_else(|| "none".to_owned(), |seed| seed.to_string())),
+        ("window", "title", quoted(&window.title)),
+        ("window", "width", window.width.to_string()),
+        ("window", "height", window.height.to_string()),
+        ("window", "resizable", window.resizable.to_string()),
+        ("window", "dark_chrome", window.dark_chrome.to_string()),
+    ]
 }
 
-/// The preserved game keys as indented `project { ... }` lines, each ending in a newline.
-fn extra_fields(fields: &str) -> String {
-    fields
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| format!("    {line}\n"))
-        .collect()
+/// A new `project.hor`, as `hidl-compiler::packages::parse_manifest` reads it.
+#[must_use]
+pub fn serialize_project_hor(m: &HidlProjectManifest) -> String {
+    let mut out = "// HIDL v1 Project Manifest (managed by Hex)\nproject {\n".to_owned();
+    let mut open = "";
+    for (group, name, value) in written(m).into_iter().filter(|(.., value)| !value.is_empty()) {
+        if group != open {
+            out += if open.is_empty() { "" } else { "    },\n" };
+            out += &format!("    {group}: {{\n");
+            open = group;
+        }
+        let indent = if group.is_empty() { "    " } else { "        " };
+        out += &format!("{indent}{name}: {value},\n");
+    }
+    out + "    },\n}\n"
 }
 
 /// Scaffolds a new HIDL v1 project on disk, returning `(project_root, entry_file_path)`.
@@ -752,7 +658,7 @@ project {
         manifest.capabilities.std_sys_fs_read = true;
         manifest.profile = ExecutionProfile::DevJit;
 
-        let saved = serialize_project_hor(&manifest);
+        let saved = edit_project_hor(original, &parse_project_hor(original), &manifest).expect("a whole project");
         assert!(saved.contains("name: \"Starter\","));
         assert!(saved.contains("namespace: Starter,"));
         assert!(saved.contains("version: 0.1.0,"));
@@ -788,7 +694,6 @@ project {
         assert_eq!(reloaded.typing, TypingMode::Strict);
         assert_eq!(reloaded.profile, ExecutionProfile::DevJit);
         assert!(reloaded.capabilities.std_sys_fs_read);
-        assert_eq!(reloaded.extra_fields.lines().count(), 14);
     }
 
     #[test]
@@ -804,5 +709,31 @@ project {
         assert!(saved.contains("namespace: Game.Core,"));
         assert!(saved.contains("version: 1.2.3,"));
         assert!(saved.contains("entry: Game.Core.main,"));
+    }
+
+    #[test]
+    fn a_save_changes_nothing_that_was_not_changed() {
+        let original = "// Mine.\r\nproject {\r\n    name: \"Yard\", // the name\r\n    namespace: Yard,\r\n    version: 1.0.0,\r\n    typing: checked,\r\n    \
+            lints: { unused: deny },\r\n    save_folder: \"yard\",\r\n    options: { title: \"no window\", trace: false },\r\n    \
+            window: { width: 800, title: \"A {yard}\" }\r\n}\r\n\r\nfunc build() { let project = 1; }\r\n";
+        let opened = parse_project_hor(original);
+        assert_eq!((opened.window.width, opened.window.title.as_str(), opened.entry.as_str()), (800, "A {yard}", ""));
+        assert_eq!(edit_project_hor(original, &opened, &opened).as_deref(), Ok(original));
+
+        let mut after = opened.clone();
+        after.typing = TypingMode::Strict;
+        after.window.height = 600;
+        after.capabilities.std_sys_fs_read = true;
+        // Somebody else has changed the file since.
+        let since = original.replace("unused: deny", "unused: warn").replace("1.0.0", "1.1.0");
+        let expected = since
+            .replace("typing: checked", "typing: strict")
+            .replace("\"A {yard}\" }\r\n}", "\"A {yard}\", \r\n        height: 600,\r\n    },\r\n    capabilities: {\r\n        std_sys_fs_read: true,\r\n    },\r\n}");
+        let saved = edit_project_hor(&since, &opened, &after).expect("a whole project");
+        assert_eq!(saved, expected);
+        assert_eq!(parse_project_hor(&saved), HidlProjectManifest { version: "1.1.0".to_owned(), ..after.clone() });
+        for broken in ["", "project {\n    name: \"Yard\",\n", "func build() {}\n"] {
+            assert!(edit_project_hor(broken, &opened, &after).is_err(), "{broken}");
+        }
     }
 }

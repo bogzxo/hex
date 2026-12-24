@@ -269,3 +269,23 @@ fn a_notebook_is_saved_as_one_and_not_over_another_change() {
     assert!(fs::read_to_string(&mine).expect("the notebook").contains("first = 3"));
     assert!(!open.tabs().iter().any(|tab| tab.0 == "mine.ipynb"), "{:?}", open.tabs());
 }
+
+#[test]
+fn the_project_window_changes_only_its_own_fields() {
+    let mut open = Open::new("lost-project");
+    let text = "// Mine.\nproject {\n    name: \"Yard\",\n    namespace: Yard,\n    version: 0.1.0,\n    typing: checked, // for now\n    \
+        lints: { unused: deny },\n    save_folder: \"yard\",\n}\n\nfunc build() {}\n";
+    let file = open.write("project.hor", text);
+    open.command("hidl.project_settings");
+    app(&mut open.window).hidl_project_config_test(|config| {
+        config.manifest.typing = crate::hidl_project::TypingMode::Strict;
+    });
+    // Somebody adds a field while the window is open.
+    let since = text.replace("    save_folder", "    tags: [player],\n    save_folder");
+    fs::write(&file, &since).expect("written");
+    app(&mut open.window).hidl_project_save_config();
+    assert_eq!(fs::read_to_string(&file).expect("the project"), since.replace("typing: checked", "typing: strict"));
+    fs::write(&file, "project {").expect("written");
+    app(&mut open.window).hidl_project_save_config();
+    assert_eq!(fs::read_to_string(&file).expect("the project"), "project {");
+}
