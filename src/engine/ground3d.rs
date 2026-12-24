@@ -1,0 +1,129 @@
+//! Paints the layers of a ground: where the gravel lies, and where the grass. The brush is the one of [`grass3d`], and
+//! what it paints is the mask of the chosen `Ground3D`, see [`masks`](super::masks).
+
+use std::path::Path;
+use std::sync::Arc;
+
+use glam::{Vec2, Vec3};
+use horizon::components3d::{Ground3D, GroundFrame, GroundPaint, GroundPart3D, PixelRect};
+use horizon::scene::Entity;
+
+use super::document::{self, Document, next_revision};
+use super::grass3d::{Paints, Tab};
+use super::masks::Painted;
+
+pub(super) const GROUND: &str = "Ground3D";
+
+/// How fine a new mask is, in pixels to a metre, and how small and large it gets.
+const FINE: f32 = 16.0;
+const PIXELS: (f32, f32) = (256.0, 2048.0);
+
+/// The layers one can paint, with the name of the picture each of them has.
+pub(super) fn tabs(entity: &Entity) -> Vec<Tab> {
+    if entity.components::<Ground3D>().next().is_none_or(|ground| ground.vertex_colors) {
+        return vec![];
+    }
+    const NAMES: [(&str, GroundPart3D); 4] = [
+        ("Base", GroundPart3D::Base),
+        ("Red", GroundPart3D::Red),
+        ("Green", GroundPart3D::Green),
+        ("Blue", GroundPart3D::Blue),
+    ];
+    let layers = NAMES.into_iter().zip(Ground3D::layers(entity));
+    let tabs = layers.filter_map(|((color, part), layer)| {
+        let picture = layer?.base_color_map.as_str();
+        let picture = Path::new(picture).file_stem().map(|name| name.to_string_lossy().into_owned());
+        let says = match (&picture, part) {
+            (Some(picture), GroundPart3D::Base) => format!("Paint {picture}, the base"),
+            (Some(picture), _) => format!("Paint {picture}, where the mask is {}", color.to_lowercase()),
+            (None, GroundPart3D::Base) => "Paint the base".into(),
+            (None, _) => format!("Paint the layer where the mask is {}", color.to_lowercase()),
+        };
+        Some(Tab { paints: Paints::Layer(part), name: picture.unwrap_or_else(|| color.into()), says })
+    });
+    tabs.collect()
+}
+
+/// What is painted of a mask while the button is held.
+pub(super) struct Stroke {
+    path: String,
+    frame: GroundFrame,
+    layer: GroundPart3D,
+    old: Arc<GroundPaint>,
+    changed: Option<PixelRect>,
+}
+
+/// Finds the mask of a ground and gets it ready to be painted. One that has none yet gets a file of its own.
+pub(super) fn begin(
+    document: &mut Document,
+    (index, component): (usize, usize),
+    root: &Path,
+    ground: &Ground3D,
+    frame: GroundFrame,
+    layer: GroundPart3D,
+) -> Result<Stroke, String> {
+    let fields = &document.entities[index].components[component].fields;
+    let named = document::field_value(fields, &document.source, &["mask"]).map(document::unquote).unwrap_or_default();
+    let metres = ground.size.abs().max(Vec2::splat(0.01));
+    let known = document.masks.get(&named).is_some_and(|mask| !mask.is_outdated());
+    let mut path = named.clone();
+    if !known {
+        let file = root.join(&named);
+        let there = !named.is_empty() && file.is_file();
+        let paint = if there {
+            let bytes = std::fs::read(&file).map_err(|error| format!("{named} can't be read: {error}"))?;
+            GroundPaint::read(&bytes, metres).map_err(|error| format!("{named} can't be painted: {error}"))?
+        } else {
+            let pixels = (metres * FINE).round().clamp(Vec2::splat(PIXELS.0), Vec2::splat(PIXELS.1));
+            GroundPaint::new(pixels.as_uvec2().to_array(), metres)
+        };
+        // What is written is a PNG.
+        let own = named.to_ascii_lowercase().ends_with(".png");
+        if !own {
+            path = free_path(document, index, root);
+        }
+        document.masks.open(&path, root.join(&path), paint, next_revision(), !(there && own));
+    }
+    document.masks.set_metres(&path, metres);
+    if path != named {
+        document.preview_field(index, Some(component), "mask", document::quoted(&path))?;
+    }
+    let old = document.masks.get(&path).ok_or("The ground has no mask")?.paint.clone();
+    Ok(Stroke { path, frame, layer, old, changed: None })
+}
+
+/// `paint/Main_Yard.png`, or with a number where that is taken.
+fn free_path(document: &Document, index: usize, root: &Path) -> String {
+    let scene = document.path.file_name().unwrap_or_default().to_string_lossy();
+    let name = format!("{}_{}", scene.split('.').next().unwrap_or_default(), document.entities[index].name);
+    let name: String = name.chars().map(|letter| if letter.is_alphanumeric() { letter } else { '_' }).collect();
+    let paths = (1..).map(|number| if number == 1 { format!("paint/{name}.png") } else { format!("paint/{name}_{number}.png") });
+    let is_free = |path: &String| !document.source.contains(&**path) && !root.join(path).exists();
+    paths.into_iter().find(is_free).unwrap_or_default()
+}
+
+impl Stroke {
+    /// Paints a spot at each of `places`. `erase` brings the base back.
+    pub fn dab(&mut self, document: &mut Document, places: &[Vec3], radius: f32, amount: f32, flow: f32, erase: bool) {
+        let (layer, amount) = if erase { (GroundPart3D::Base, 1.0) } else { (self.layer, amount) };
+        let rect = document.masks.change(&self.path, next_revision(), |paint| {
+            let dabs = places.iter().filter_map(|place| paint.dab(self.frame.place(*place), radius, layer, amount, flow));
+            dabs.reduce(PixelRect::union)
+        });
+        self.changed = self.changed.into_iter().chain(rect).reduce(PixelRect::union);
+    }
+
+    pub fn end(self, document: &mut Document, before: String, keep: bool) {
+        let new = document.masks.get(&self.path).map(|mask| mask.paint.clone());
+        let Some((rect, new)) = self.changed.zip(new) else { return document.cancel_edit(before) };
+        let painted = Painted { before: self.old.copy(rect), after: new.copy(rect), rect, path: self.path };
+        // Otherwise the next dab copies all of it.
+        drop((self.old, new));
+        if keep {
+            document.finish_painting(before, painted);
+        } else {
+            document.masks.step(&painted, true, next_revision());
+            document.cancel_edit(before);
+        }
+    }
+}

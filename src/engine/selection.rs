@@ -26,6 +26,16 @@ fn followers(document: &Document, index: usize, chosen: &[usize]) -> Vec<usize> 
     chosen.iter().copied().filter(goes).collect()
 }
 
+/// Those of `chosen` that can be moved each by itself. What is below another one of them moves with that.
+pub(super) fn tops(document: &Document, chosen: &[usize]) -> Vec<usize> {
+    let below = |id: usize| {
+        let mut above = std::iter::successors(document.entities[id].parent, |at| document.entities[*at].parent);
+        above.any(|parent| chosen.contains(&parent))
+    };
+    let goes = |id: &usize| !document.entities[*id].locked(&document.source) && !below(*id);
+    chosen.iter().copied().filter(goes).collect()
+}
+
 /// What goes along with a handle that is dragged.
 pub(super) struct Along {
     /// Where the entity with the handles was in the world.

@@ -274,6 +274,50 @@ pub(super) fn bundle_windows(folder: &Path, name: &str, player: &Path, pack: &Pa
     Ok(())
 }
 
+fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        let to = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_folder(&entry.path(), &to)?;
+        } else {
+            fs::copy(entry.path(), to)?;
+        }
+    }
+    Ok(())
+}
+
+/// The folder beside a page with the cooked files of a 3D game.
+pub(super) const COOKED_BESIDE: &str = "cooked";
+
+/// A folder for a web server. `page` is the program of the engine's page, with what belongs to it beside it.
+pub(super) fn bundle_web(folder: &Path, title: &str, page: &Path, pack: &Path, cooked: &Entries) -> io::Result<()> {
+    let from = page.parent().unwrap_or(Path::new(""));
+    let html = fs::read_to_string(from.join("game.html"))?;
+    let title = title.replace('&', "&amp;").replace('<', "&lt;");
+    fs::create_dir_all(folder)?;
+    fs::write(folder.join("index.html"), html.replace("<title>Horizon Game</title>", &format!("<title>{title}</title>")))?;
+    for file in ["horizon-page.js", "horizon-page_bg.wasm"] {
+        fs::copy(from.join(file), folder.join(file))?;
+    }
+    // Parts of the engine that are written in JavaScript, which the program loads by these names.
+    let snippets = from.join("snippets");
+    if snippets.is_dir() {
+        copy_folder(&snippets, &folder.join("snippets"))?;
+    }
+    fs::copy(pack, folder.join("game.hpak"))?;
+    if !cooked.is_empty() {
+        fs::create_dir_all(folder.join(COOKED_BESIDE))?;
+    }
+    for (path, bytes) in cooked {
+        // Their names are made from what is in them, so they can all lie beside each other.
+        let name = path.rsplit('/').next().unwrap_or(path);
+        fs::write(folder.join(COOKED_BESIDE).join(name), bytes)?;
+    }
+    Ok(())
+}
+
 pub(super) fn bundle_native(
     folder: &Path,
     name: &str,

@@ -55,6 +55,10 @@ impl super::super::HexApp {
             self.tools_state.debug_panel_dirty = true;
             return;
         }
+        // Who plays again has no use for the last words of the game before.
+        if self.engine_is_ending() {
+            self.tools_stop_debugging();
+        }
         if self.engine_has_child() {
             self.set_status("The game is already running (Shift+F5 stops it).", false);
             return;
@@ -228,7 +232,11 @@ impl super::super::HexApp {
     }
 
     /// Shift+F5: unconditionally stops any active/starting/errored DAP session or running game.
-    pub(super) fn tools_stop_debugging(&mut self) {
+    /// A game whose scripts are debugged may reach a breakpoint in what it ends with first.
+    pub(in crate::app) fn tools_stop_debugging(&mut self) {
+        if self.engine_let_end() {
+            return;
+        }
         let mut stopped_any = false;
         if self.tools.debug.is_debugging() {
             self.tools.debug.stop();

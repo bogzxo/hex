@@ -2,15 +2,18 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::{Affine2, Affine3A, EulerRot, Quat, Vec2, Vec3, Vec4};
+
+use super::masks::{Mask, Masks, Painted};
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const UNDO_LIMIT: usize = 80;
 
 /// A number no other text of a document has had in this process.
-fn next_revision() -> u64 {
+pub(super) fn next_revision() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
@@ -233,6 +236,15 @@ entity Sun {
 
 entity Sky {
     WorldEnvironment3D environment {},
+}
+
+// Gives what stands in this box the light that floors and walls throw back.
+entity Light {
+    at: (0, 1.5, 0),
+    LightProbeVolume3D probes {
+        size: (25, 5, 25),
+        spacing: 2,
+    },
 }
 ";
 
@@ -617,6 +629,9 @@ fn component_name(word: &str) -> bool {
             && word.chars().all(|c| c.is_alphanumeric() || c == '_'))
 }
 
+/// What an entity may have more than one of: a material for each slot of its model, and the layers of its ground.
+const SEVERAL: [&str; 2] = ["Material3D", "GroundLayer3D"];
+
 /// The instance name given to a new `kind` component: its last word in lower camel case, made
 /// unique among `taken`.
 fn instance_name(kind: &str, taken: &[Component]) -> String {
@@ -676,9 +691,28 @@ pub(super) struct Document {
     /// A place has three numbers.
     solid: bool,
     saved: String,
-    undo: Vec<String>,
-    redo: Vec<String>,
+    /// The pictures of its grounds that were painted.
+    pub masks: Masks,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
 }
+
+/// Where undo and redo go to.
+#[derive(Clone)]
+struct Step {
+    source: String,
+    /// The stroke on a mask that lies between here and there.
+    painted: Option<Arc<Painted>>,
+}
+
+impl From<String> for Step {
+    fn from(source: String) -> Self {
+        Self { source, painted: None }
+    }
+}
+
+/// How much of what was painted the steps of undo keep, in bytes.
+const PAINTED_LIMIT: usize = 256 << 20;
 
 impl Document {
     /// The line `entity` starts on, counted from 0.
@@ -736,6 +770,7 @@ impl Document {
             revision: next_revision(),
             kept: 0,
             solid,
+            masks: Masks::default(),
             undo: Vec::new(),
             redo: Vec::new(),
         })
@@ -793,7 +828,12 @@ impl Document {
     }
 
     pub fn dirty(&self) -> bool {
-        self.source != self.saved
+        self.source != self.saved || self.unsaved_masks().next().is_some()
+    }
+
+    /// The masks whose files don't have what was painted.
+    pub(super) fn unsaved_masks(&self) -> impl Iterator<Item = (&str, &Mask)> {
+        self.masks.unsaved(&self.source)
     }
 
     /// The text its file has, as far as Hex knows.
@@ -809,14 +849,14 @@ impl Document {
 
     /// Another number after each change and after each save.
     pub(super) fn state(&self) -> u64 {
-        self.revision.max(self.kept)
+        self.revision.max(self.kept).max(self.masks.newest())
     }
 
     /// Gets the text again that it had when Hex ended without asking. One step back shows what the file has.
     pub(super) fn take_back(&mut self, text: &str) -> Result<(), String> {
         let before = self.source.clone();
         self.replace_source(text.to_owned())?;
-        self.undo.push(before);
+        self.undo.push(before.into());
         Ok(())
     }
 
@@ -867,12 +907,26 @@ impl Document {
         if before != self.source {
             #[cfg(test)]
             assert_still_formatted(&before, &self.source);
-            if self.undo.len() >= UNDO_LIMIT {
-                self.undo.remove(0);
-            }
-            self.undo.push(before);
-            self.redo.clear();
+            self.add_step(before.into());
         }
+    }
+
+    fn add_step(&mut self, step: Step) {
+        if self.undo.len() >= UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+        self.undo.push(step);
+        self.redo.clear();
+        let painted = |step: &Step| step.painted.as_ref().map_or(0, |painted| painted.bytes());
+        let mut bytes: usize = self.undo.iter().map(painted).sum();
+        while bytes > PAINTED_LIMIT && self.undo.len() > 1 {
+            bytes -= painted(&self.undo.remove(0));
+        }
+    }
+
+    /// A stroke on a mask is one step, together with what it changed in the text.
+    pub(super) fn finish_painting(&mut self, before: String, painted: Painted) {
+        self.add_step(Step { source: before, painted: Some(Arc::new(painted)) });
     }
 
     pub fn cancel_edit(&mut self, before: String) {
@@ -897,23 +951,35 @@ impl Document {
         let before = self.source.clone();
         self.replace_source(text)?;
         self.saved.clone_from(&self.source);
-        self.undo.push(before);
+        self.undo.push(before.into());
         self.redo.clear();
         Ok(true)
     }
 
     pub fn undo(&mut self) {
-        if let Some(source) = self.undo.pop() {
-            self.redo.push(self.source.clone());
-            let _ = self.replace_source(source);
+        if let Some(step) = self.undo.pop() {
+            let there = self.go_to(step, true);
+            self.redo.push(there);
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(source) = self.redo.pop() {
-            self.undo.push(self.source.clone());
+        if let Some(step) = self.redo.pop() {
+            let there = self.go_to(step, false);
+            self.undo.push(there);
+        }
+    }
+
+    /// Answers with the way back.
+    fn go_to(&mut self, Step { source, painted }: Step, back: bool) -> Step {
+        if let Some(painted) = &painted {
+            self.masks.step(painted, back, next_revision());
+        }
+        let here = self.source.clone();
+        if source != here {
             let _ = self.replace_source(source);
         }
+        Step { source: here, painted }
     }
 
     pub fn world(&self, index: usize) -> Affine2 {
@@ -1179,11 +1245,11 @@ impl Document {
         parent: Option<usize>,
         name: &str,
         component: Option<(&str, &str)>,
-        at: String,
+        place: Vec<String>,
         reference: Option<(&str, &str)>,
     ) -> Result<(), String> {
         let prefab = reference.filter(|(key, _)| *key == "prefab").map(|(_, path)| path);
-        let mut entries = vec![format!("at: {at}")];
+        let mut entries = place;
         if let Some((kind, fields)) = component {
             let asset = reference.filter(|(key, _)| *key != "prefab");
             let asset = asset.map(|(key, path)| format!("{key}: {}", quoted(path)));
@@ -1205,7 +1271,7 @@ impl Document {
         if self.solid {
             return self.create_3d(parent, name, component, Vec3::ZERO, reference);
         }
-        self.create_at(parent, name, component, tuple(position), reference)
+        self.create_at(parent, name, component, vec![format!("at: {}", tuple(position))], reference)
     }
 
     pub fn create_3d(
@@ -1216,7 +1282,13 @@ impl Document {
         position: Vec3,
         reference: Option<(&str, &str)>,
     ) -> Result<(), String> {
-        self.create_at(parent, name, component, triple(position), reference)
+        self.create_at(parent, name, component, vec![format!("at: {}", triple(position))], reference)
+    }
+
+    /// A new entity with a component, at the top of the scene and turned by some degrees.
+    pub fn create_turned(&mut self, name: &str, component: (&str, &str), at: Vec3, turn: Vec3) -> Result<(), String> {
+        let place = vec![format!("at: {}", triple(at)), format!("rotation: {}", triple(turn))];
+        self.create_at(None, name, Some(component), place, None)
     }
 
     /// A new entity of a 3D document with children that are written as at the beginning of a line.
@@ -1437,12 +1509,24 @@ impl Document {
         record: bool,
     ) -> Result<(), String> {
         let node = &self.entities[index];
-        if node.components.iter().any(|c| c.kind == kind) {
+        if !SEVERAL.contains(&kind) && node.components.iter().any(|c| c.kind == kind) {
             return Ok(());
         }
         let entries: Vec<_> = fields.iter().map(|(key, value)| format!("{key}: {value}")).collect();
         let text = block_text(&format!("{kind} {}", instance_name(kind, &node.components)), &entries);
         self.patch(self.append(&node.block, &[text]), record)
+    }
+
+    /// Lays a ground over the mesh of an entity, with a base and a first layer to paint on it. `lies` is its size and its
+    /// middle, if the mesh is known.
+    pub(super) fn add_ground(&mut self, index: usize, lies: Option<(Vec2, Vec2)>) -> Result<(), String> {
+        self.as_one_edit(|document| {
+            let texts: Vec<_> = lies.map(|(size, middle)| [("size", tuple(size)), ("center", tuple(middle))]).into_iter().flatten().collect();
+            let fields: Vec<_> = texts.iter().map(|(name, value)| (*name, &**value)).collect();
+            document.bring_component(index, "Ground3D", &fields, false)?;
+            document.bring_component(index, "GroundLayer3D", &[], false)?;
+            document.bring_component(index, "GroundLayer3D", &[("paint", "red")], false)
+        })
     }
 
     pub fn remove_component(&mut self, index: usize, component: usize) -> Result<(), String> {
@@ -1807,6 +1891,16 @@ mod tests {
         let prefab = doc("prefab 2d\nentity Player: prefabs.base {\n    at: (1, 2),\n}\n");
         assert_eq!((prefab.format, prefab.is_3d()), (Format::Prefab, false));
         assert_eq!(prefab.entities[0].base.as_deref(), Some("prefabs.base"));
+    }
+
+    #[test]
+    fn a_model_gets_a_material_for_each_of_its_slots() {
+        let mut document = doc("scene 3d\nentity House {\n    NaniteMesh3D mesh {},\n}\n");
+        for kind in ["Material3D", "NaniteMesh3D", "Material3D"] {
+            document.add_component(0, kind).unwrap();
+        }
+        let names: Vec<_> = document.entities[0].components.iter().map(|part| part.name.as_str()).collect();
+        assert_eq!(names, ["mesh", "material3D", "material3D2"]);
     }
 
     #[test]

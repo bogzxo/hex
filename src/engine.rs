@@ -10,11 +10,14 @@ pub(crate) mod character;
 mod gizmos;
 mod gizmos3d;
 mod grass3d;
+mod ground3d;
 mod model_picture;
 mod prefab_picture;
 mod models;
+pub(crate) mod incoming;
 mod inspector;
 pub(crate) mod listing;
+mod masks;
 pub(crate) mod morph;
 mod pipeline;
 mod play;
@@ -509,6 +512,8 @@ pub(crate) struct EngineWorkspaceView {
     play_keep: bool,
     /// The scene that runs, as the preview was last told of it.
     live: Option<Document>,
+    /// The scene the running game went to, when it isn't the open one.
+    elsewhere: Option<String>,
     /// Documents that a busy disk is still writing.
     saves: saves::Saves,
     /// When the files of the open documents were looked at last, and as what.
@@ -517,6 +522,8 @@ pub(crate) struct EngineWorkspaceView {
     first_scene: Option<PathBuf>,
     /// Notices what other programs do in the folder of the project.
     lister: Lister,
+    /// Files from outside the project that are being copied into it.
+    incoming: Vec<incoming::Incoming>,
     files_to_open: Vec<(PathBuf, Option<(usize, usize)>)>,
     scripts: Vec<(String, PathBuf, Vec<document::SchemaField>)>,
     behaviours: HashMap<String, (PathBuf, (usize, usize))>,
@@ -582,7 +589,9 @@ impl EngineWorkspaceView {
             lister: Lister::default(),
             play_keep: false,
             live: None,
+            elsewhere: None,
             files_to_open: Vec::new(),
+            incoming: Vec::new(),
             scripts: Vec::new(),
             behaviours: HashMap::new(),
             prefab_target: None,
@@ -827,6 +836,7 @@ impl EngineWorkspaceView {
         if running && !self.running {
             self.play_document = self.document.clone();
             self.play_keep = false;
+            self.elsewhere = None;
             self.play.begin();
         } else if !running && self.running {
             self.play.end();
@@ -851,6 +861,8 @@ impl EngineWorkspaceView {
     /// From here on edits of the open document go to the preview, when it runs `scene`.
     pub(crate) fn follow_scene(&mut self, scene: &std::path::Path) {
         self.live = self.document.as_ref().filter(|document| same_file(&document.path, scene)).cloned();
+        let inside = self.root.as_deref().and_then(|root| scene.strip_prefix(root).ok()).unwrap_or(scene);
+        self.elsewhere = self.live.is_none().then(|| inside.to_string_lossy().replace('\\', "/"));
     }
 
     /// Takes over what other programs, agents and the text editor wrote into the files of the open documents. A
@@ -955,7 +967,30 @@ impl EngineWorkspaceView {
         self.result(result.map(|_| ()));
     }
 
-    pub(crate) fn runtime_sample(&mut self, sample: runtime::Sample) {
+    /// The game went to another scene by itself. Where it is and what it changes there has nothing to do with the
+    /// open document, unless that is the scene.
+    fn game_is_in(&mut self, scene: &str) {
+        let path = self.root.as_deref().unwrap_or(Path::new("")).join(scene);
+        let is_open = self.document.as_ref().is_some_and(|document| same_file(&document.path, &path));
+        let known = if is_open { self.elsewhere.is_none() } else { self.elsewhere.as_deref() == Some(scene) };
+        if known {
+            return;
+        }
+        self.play.begin();
+        self.tree.remote_rows.clear();
+        // The game read the file, which may be behind the document. The next look sends what differs.
+        self.live = if is_open { Document::load(&path).ok() } else { None };
+        self.elsewhere = (!is_open).then(|| scene.to_owned());
+        self.push_console(format!("The game is in {scene} now."), false);
+    }
+
+    pub(crate) fn runtime_sample(&mut self, mut sample: runtime::Sample) {
+        if let Some(scene) = sample.scene.take() {
+            self.game_is_in(&scene);
+        }
+        if self.elsewhere.is_some() {
+            (sample.entities, sample.replay, sample.changes, sample.picked) = (None, None, None, None);
+        }
         if let Some(history) = sample.history {
             self.play.set_history(history);
         }
@@ -1970,11 +2005,18 @@ impl EngineWorkspaceView {
         let Some(id) = self.selected() else { return };
         // A model doesn't turn white by it: its own material is what one goes on from.
         let own = (kind == "Material3D").then(|| self.material_of(id)).flatten();
-        self.write_component(id, kind, own);
+        match &mut self.document {
+            Some(document) if kind == "Ground3D" => {
+                let lies = self.view3d.get_mut().as_ref().and_then(|view| view.lies(id));
+                let result = document.add_ground(id, lies);
+                self.result(result);
+            }
+            _ => self.write_component(id, kind, own),
+        }
         // It comes after all the others, which is often below what there is room for.
         if let Some(doc) = &self.document
             && let Some(node) = doc.entities.get(id)
-            && let Some(added) = node.components.iter().position(|component| component.kind == kind)
+            && let Some(added) = node.components.iter().rposition(|component| component.kind == kind)
         {
             self.inspector.show_component(doc, id, added, self.project.as_deref());
         }
@@ -2419,6 +2461,15 @@ impl EngineWorkspaceView {
                     .take(120)
                     .collect()
             }
+            Kind::Text if property.component.is_some() && &*property.key == inspector::PAINTED => {
+                // One click too many would otherwise put its text into a box to write in.
+                if value.trim_matches('"').is_empty() {
+                    return;
+                }
+                let options = vec![("Clear what was painted".to_owned(), quoted(""))];
+                self.popup = Some(Popup::Options(property, options));
+                return;
+            }
             Kind::Text if !self.names_of_model(id, &property).is_empty() => {
                 let names = self.names_of_model(id, &property).into_iter().map(|name| (name.clone(), quoted(&name)));
                 std::iter::once(("None".to_owned(), quoted(""))).chain(names).collect()
@@ -2599,6 +2650,7 @@ impl EngineWorkspaceView {
             }
             "rename" => self.rename(),
             "open" | "apply" | "revert" | "unpack" => self.prefab_command(id),
+            "set-down" => self.set_down_3d(),
             "duplicate" if self.is_3d() => self.duplicate_chosen(),
             "delete" if self.is_3d() => self.delete_chosen(),
             "duplicate" | "delete" => {
@@ -3286,6 +3338,10 @@ impl Widget for EngineWorkspaceView {
                 .with_danger(true)
                 .with_enabled(id.is_some()),
         ]);
+        if self.is_3d() {
+            let set_down = ContextMenuEntry::new("set-down", "Set Down").with_shortcut("End").with_enabled(id.is_some());
+            entries.insert(entries.len() - 2, set_down);
+        }
         entries
     }
 
@@ -3633,6 +3689,42 @@ mod script_saved_tests {
         // Stop doesn't bring the old scene back.
         view.set_runtime(false, false);
         assert!(view.document.as_ref().unwrap().source.contains("Lamp"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_game_that_goes_to_another_scene_leaves_the_open_one_alone() {
+        let root = std::env::temp_dir().join(format!("hex-game-elsewhere-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("scenes")).unwrap();
+        let path = root.join("scenes/Menu.scene.hor");
+        std::fs::write(&path, "scene 3d\nentity A {\n  at: (1, 0, 0)\n}\n").unwrap();
+        std::fs::write(root.join("scenes/Cave.scene.hor"), "scene 3d\nentity A {}\n").unwrap();
+        let mut view = EngineWorkspaceView::new();
+        view.set_workspace_data(Some(root.clone()), None);
+        view.load(path.clone());
+        view.set_runtime(true, false);
+        view.follow_scene(&path);
+        let goes_to = |view: &mut EngineWorkspaceView, scene: &str| {
+            view.runtime_sample(runtime::Sample { scene: Some(scene.into()), ..Default::default() });
+        };
+        let edit = |view: &mut EngineWorkspaceView, x: u32| {
+            let source = view.document.as_ref().unwrap().source.clone();
+            let old = source[source.find("at: (").unwrap()..].split(',').next().unwrap().to_owned();
+            let source = source.replace(&old, &format!("at: ({x}"));
+            view.document = Some(Document::parse(path.clone(), source).unwrap());
+        };
+        // What the start tells is no news.
+        goes_to(&mut view, "scenes/Menu.scene.hor");
+        assert!(view.dock.console.is_empty());
+        goes_to(&mut view, "scenes/Cave.scene.hor");
+        goes_to(&mut view, "scenes/Cave.scene.hor");
+        assert_eq!(view.dock.console.len(), 1, "it is said once");
+        edit(&mut view, 7);
+        assert!(view.live_edits().is_empty(), "the cave has nothing to do with it");
+        // Back in the menu, the game has read the file, and hears of what isn't saved.
+        goes_to(&mut view, "scenes/Menu.scene.hor");
+        let edits = format!("{:?}", view.live_edits());
+        assert!(edits.contains('7'), "{edits}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

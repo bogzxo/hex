@@ -107,6 +107,7 @@ use crate::vcs::{SourceControl, SourceControlView};
 use crate::workspace::{ExplorerPanel, Workspace};
 
 pub use args::LaunchOptions;
+pub(crate) use previews::open_external_url;
 
 /// As tall as the system's own bar on macOS, whose three buttons stand in its middle.
 const TITLE_BAR_H: f32 = if cfg!(target_os = "macos") {
@@ -3649,6 +3650,7 @@ impl HexApp {
             && !dusk_only
             && (self.module_enabled(crate::modules::ModuleId::Engine) || self.engine_has_child())
         {
+            self.engine_take_dropped(c.input.mouse);
             self.engine_tick();
         }
         if after_first_frame && !dusk_only {
@@ -3855,6 +3857,9 @@ impl Scene for HexApp {
             if self.workspace_open_if_changed(path) {
                 self.reveal_explorer_sidebar();
             }
+        } else if self.engine_active() && crate::engine::incoming::is_for_the_project(&path) {
+            self.engine_drop_file(path);
+            c.commands.request_redraw();
         } else {
             self.queue.push(AppAction::OpenFile(path));
         }

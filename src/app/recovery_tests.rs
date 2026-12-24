@@ -404,7 +404,7 @@ fn an_unsaved_scene_survives_a_kill() {
     let unsaved = |window: &mut Window| {
         let id = app(window).engine_mount();
         let view = app(window).ui.get_mut::<EngineWorkspaceView>(id).expect("the Engine workspace");
-        view.unsaved_texts().map(|(path, _, text)| (path.to_owned(), text.to_owned())).collect::<Vec<_>>()
+        view.unsaved_texts().map(|(path, _, text)| (path.to_owned(), text.into_owned())).collect::<Vec<_>>()
     };
     // Whoever closes it without an answer still has it the next time.
     for _ in 0..3 {

@@ -30,6 +30,9 @@ use crate::engine::{EngineWorkspaceView, SaveNews, movement_override, runtime::R
 /// The most often a dragged number is replayed.
 const OVERRIDE_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// How long a stopped game has to end by itself. Its scripts have a second of it.
+const LAST_WORDS: std::time::Duration = std::time::Duration::from_millis(2000);
+
 /// How soon a running game is asked again while the Engine view shows it.
 const POLL_SHOWN: std::time::Duration = std::time::Duration::from_millis(33);
 /// The same while it is paused or out of sight, for its output and for noticing that it left.
@@ -51,6 +54,8 @@ use horizon::bridge::{BridgeControlAction, BridgeMessage, debug};
 use horizon::ui::platform::{PlatformDialogs, SaveChoice};
 
 const ENGINE_CARD_MARGIN: f32 = 8.0;
+/// How long after files were let go the pointer is asked for its place.
+const DROP_SETTLES: std::time::Duration = std::time::Duration::from_millis(120);
 /// The largest the live picture beside a scene's text gets.
 const SIDE_PREVIEW_SIZE: (f32, f32) = (360.0, 280.0);
 const MOST_ASSETS: usize = 20_000;
@@ -69,11 +74,15 @@ pub(super) struct EngineState {
     /// Held by the thread that waits for the last stopped game. Its files are free when the
     /// thread has let go.
     closing: Option<Arc<()>>,
+    /// Since when a game that is debugged has been ending by itself. While a script of it is stopped the time stands still.
+    ends_since: Option<Instant>,
     /// Play was asked for while the last game was still closing.
     play_waiting: bool,
     /// Whether the game was started from its own first scene last, and not in the one that was open.
     from_first: bool,
     lines: Option<Receiver<GameLine>>,
+    /// The same of a game that was stopped, until it is gone.
+    last_lines: Option<Receiver<GameLine>>,
     paused: bool,
     /// What the game wrote last about a fault. If it ends, that is why.
     last_fault: Option<String>,
@@ -108,6 +117,9 @@ pub(super) struct EngineState {
     eject_camera: Option<([f32; 2], f32)>,
     /// The picture on its way between an editor tab and the viewport.
     morph: Option<morph::Morph>,
+    /// Files that were let go over the window, and when the last one was.
+    dropped: Vec<PathBuf>,
+    dropped_at: Option<Instant>,
 }
 
 /// Keeps a line of the game that may be the reason why it ends. The player's own verdict counts more than what the
@@ -507,7 +519,7 @@ impl super::HexApp {
             }
             "engine:run" => self.engine_run(),
             "engine:run_game" => self.engine_run_game(),
-            "engine:stop" => self.engine_stop(true),
+            "engine:stop" => self.engine_stop_or_let_end(),
             "engine:pause" => self.engine_pause_resume(),
             "engine:step" => self.engine_step(),
             "engine:hot_reload" => self.engine_hot_reload(),
@@ -940,15 +952,20 @@ impl super::HexApp {
             "engine.run" if self.tools.debug.is_game() && self.tools.debug.is_stopped() => {
                 self.tools.debug.continue_execution();
             }
+            // Who plays again has no use for the last words of the game before.
+            "engine.run" if self.engine_is_ending() => {
+                self.tools_stop_debugging();
+                self.engine_run();
+            }
             "engine.run" if self.engine_state.active && self.engine_state.child.is_some() => {
-                self.engine_stop(true)
+                self.engine_stop_or_let_end()
             }
             "engine.run" => self.engine_run(),
             "engine.run_game" => {
                 self.engine_enter();
                 self.engine_run_game();
             }
-            "engine.stop" => self.engine_stop(true),
+            "engine.stop" => self.engine_stop_or_let_end(),
             "engine.step" => self.engine_step(),
             "engine.save_document" | "engine.undo_document" | "engine.redo_document" => {
                 if let Some(view) = self
@@ -1085,6 +1102,13 @@ impl super::HexApp {
             "Engine workspace: Play (F5) launches the game"
         };
         self.set_status(hint, false);
+    }
+
+    /// Where the dialog for publishing has its buttons for the browser.
+    #[cfg(test)]
+    pub(super) fn publish_buttons(&self) -> [Option<Vec2>; 2] {
+        let dialog = self.engine_state.publish.and_then(|window| self.ui.get::<PublishDialog>(window.body));
+        dialog.map_or([None; 2], PublishDialog::browser_buttons)
     }
 
     /// Whether a game preview child process is still running.
@@ -1536,7 +1560,49 @@ impl super::HexApp {
         }
     }
 
+    /// Lets a game that is debugged end by itself, so that a breakpoint in what it ends with is reached. Gives `false`
+    /// when there is nothing to wait for, also when it was asked before, and then the game has to be stopped.
+    ///
+    /// A second Stop is therefore one that doesn't wait.
+    pub(super) fn engine_let_end(&mut self) -> bool {
+        let debug = &self.tools.debug;
+        let has_debugger = debug.is_game() && !debug.is_stopped() && !debug.is_waiting();
+        if !has_debugger || self.engine_state.child.is_none() || self.engine_state.ends_since.is_some() {
+            return false;
+        }
+        let runtime = self.engine_state.runtime.as_mut();
+        if !runtime.is_some_and(|runtime| runtime.control(BridgeControlAction::Stop)) {
+            return false;
+        }
+        self.engine_state.ends_since = Some(Instant::now());
+        self.set_status("The game is ending. Stop once more to end it at once.", false);
+        true
+    }
+
+    /// Whether a game that was stopped still has its last words to say.
+    pub(super) fn engine_is_ending(&self) -> bool {
+        self.engine_state.ends_since.is_some()
+    }
+
+    /// Stop, as somebody asks for it.
+    fn engine_stop_or_let_end(&mut self) {
+        if !self.engine_let_end() {
+            self.engine_stop(true);
+        }
+    }
+
+    /// Stops the game after all when it takes too long to end by itself.
+    fn engine_watch_the_end(&mut self) {
+        let Some(since) = &mut self.engine_state.ends_since else { return };
+        if self.tools.debug.is_stopped() {
+            *since = Instant::now();
+        } else if since.elapsed() > LAST_WORDS {
+            self.engine_stop(true);
+        }
+    }
+
     pub(super) fn engine_stop(&mut self, say: bool) {
+        self.engine_state.ends_since = None;
         let waiting = std::mem::take(&mut self.engine_state.play_waiting);
         let Some(mut child) = self.engine_state.child.take() else {
             if say {
@@ -1545,17 +1611,23 @@ impl super::HexApp {
             }
             return;
         };
-        let _ = child.kill();
+        let mut runtime = self.engine_state.runtime.take();
+        // It ends by itself then, so that its scripts can save.
+        let asked = runtime.as_mut().is_some_and(|runtime| runtime.control(BridgeControlAction::Stop));
         // Waiting for it takes some hundred milliseconds, which is not for the window's thread.
         let held = Arc::new(());
         self.engine_state.closing = Some(held.clone());
-        let runtime = self.engine_state.runtime.take();
         self.farewell.run("hex-close-game", move || {
+            let since = Instant::now();
+            while asked && since.elapsed() < LAST_WORDS && matches!(child.try_wait(), Ok(None)) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let _ = child.kill();
             let _ = child.wait();
             drop(runtime);
             drop(held);
         });
-        self.engine_state.lines = None;
+        self.engine_state.last_lines = self.engine_state.lines.take();
         self.engine_state.paused = false;
         self.engine_clear_pause_file();
         self.engine_sync_view();
@@ -1564,9 +1636,30 @@ impl super::HexApp {
         }
     }
 
+    /// A file was let go over the Engine workspace.
+    pub(super) fn engine_drop_file(&mut self, path: PathBuf) {
+        self.engine_state.dropped.push(path);
+        self.engine_state.dropped_at = Some(Instant::now());
+    }
+
+    /// Hands the files that were let go to the Engine, all of them together. While files are dragged over it, a window
+    /// doesn't hear where the pointer is, so the first movement after that is waited for.
+    pub(super) fn engine_take_dropped(&mut self, mouse: glam::Vec2) {
+        if self.engine_state.dropped_at.is_none_or(|at| at.elapsed() < DROP_SETTLES) {
+            return;
+        }
+        self.engine_state.dropped_at = None;
+        let files = std::mem::take(&mut self.engine_state.dropped);
+        if let Some(id) = self.engine_state.widget
+            && let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id)
+        {
+            view.take_files(files, mouse);
+        }
+    }
+
     /// When the next frame is owed to the running game. `None` while none runs.
     pub(super) fn engine_poll_delay(&self) -> Option<std::time::Duration> {
-        if self.engine_state.play_waiting {
+        if self.engine_state.play_waiting || self.engine_state.last_lines.is_some() {
             return Some(POLL_SHOWN);
         }
         let game = poll_delay(
@@ -1578,7 +1671,9 @@ impl super::HexApp {
         let view = self.engine_state.widget.filter(|_| self.engine_state.active);
         let folder = view.and_then(|id| self.ui.get::<EngineWorkspaceView>(id)).and_then(EngineWorkspaceView::folder_delay);
         let code = self.engine_state.project_files.delay();
-        game.into_iter().chain(folder).chain(code).min()
+        let taking = view.and_then(|id| self.ui.get::<EngineWorkspaceView>(id)).is_some_and(EngineWorkspaceView::is_taking_files);
+        let files = (taking || !self.engine_state.dropped.is_empty()).then_some(DROP_SETTLES / 4);
+        game.into_iter().chain(folder).chain(code).chain(files).min()
     }
 
     /// Whether the last stopped game still has its files.
@@ -1772,7 +1867,8 @@ impl super::HexApp {
 
         let mut wrote = false;
         let mut collected = Vec::new();
-        if let Some(rx) = self.engine_state.lines.as_ref() {
+        let closed = !self.engine_closing();
+        for rx in [&self.engine_state.last_lines, &self.engine_state.lines].into_iter().flatten() {
             for line in rx.try_iter().take(500) {
                 let stream = if line.stderr {
                     OutputStream::Stderr
@@ -1792,11 +1888,15 @@ impl super::HexApp {
                 wrote = true;
             }
         }
+        if closed && !wrote {
+            self.engine_state.last_lines = None;
+        }
         if wrote {
             self.tools_state.output_panel_dirty = true;
         }
         let mut open = Vec::new();
         let mut rewritten = Vec::new();
+        let bounds = self.engine_state.widget.and_then(|id| self.ui.bounds(id));
         if (self.engine_state.active || !collected.is_empty() || sample.is_some())
             && let Some(id) = self.engine_state.widget
             && let Some(view) = self.ui.get_mut::<EngineWorkspaceView>(id)
@@ -1806,6 +1906,9 @@ impl super::HexApp {
             }
             view.set_runtime(self.engine_state.child.is_some(), self.engine_state.paused);
             view.frame_ms = self.engine_state.frame_ms;
+            if let Some(bounds) = bounds {
+                wrote |= view.follow_incoming(bounds);
+            }
             wrote |= view.follow_files();
             let (listed, scripts) = view.follow_folder();
             wrote |= listed;
@@ -1862,6 +1965,7 @@ impl super::HexApp {
             self.engine_leave();
             self.queue.push(action);
         }
+        self.engine_watch_the_end();
         let ended = self
             .engine_state
             .child
@@ -1885,7 +1989,9 @@ impl super::HexApp {
             self.engine_state.paused = false;
             self.engine_clear_pause_file();
             self.engine_sync_view();
+            let was_asked = self.engine_state.ends_since.take().is_some();
             let said = match self.engine_state.last_fault.take().filter(|_| !status.success()) {
+                None if was_asked && status.success() => "Game preview stopped".to_owned(),
                 Some(fault) => format!("The game stopped: {fault}"),
                 None => format!("The game ended ({status})"),
             };

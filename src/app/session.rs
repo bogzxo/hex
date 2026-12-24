@@ -849,6 +849,7 @@ impl super::HexApp {
     /// Copies the unsaved scenes a second after one was changed or saved. How long until the next copy is due.
     fn session_copy_scenes(&mut self, now: Instant) -> Option<Duration> {
         let state = self.engine_texts_state();
+        let widget = self.engine_state_widget();
         let (seen, due) = &mut self.session_state.scenes_copied;
         if *seen != state {
             *seen = state;
@@ -862,10 +863,14 @@ impl super::HexApp {
             return Some(at - now);
         }
         *due = None;
-        if let Some(view) = self.engine_state_widget().and_then(|id| self.ui.get::<EngineWorkspaceView>(id)) {
+        if let Some(view) = widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id)) {
+            // One at a time, and the text of the scene names those that are there.
+            if view.copy_masks() {
+                *due = Some(now + BACKUP_AFTER);
+            }
             self.session_state.controller.backups_mut().sync_scenes(view.unsaved_texts());
         }
-        None
+        self.session_state.scenes_copied.1.map(|at| at - now)
     }
 
     /// Clean close/shutdown hook: unmounts the active editor, persists final session state,

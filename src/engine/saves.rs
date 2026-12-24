@@ -3,11 +3,16 @@
 //! The file gets the text of the moment it was saved in. What is changed while a busy disk takes its time stays
 //! unsaved, and the document says so until the file has its text.
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use glam::Vec2;
+use horizon::components3d::GroundPaint;
+
 use super::EngineWorkspaceView;
-use super::document::Document;
+use super::document::{Document, next_revision};
+use super::masks::{MaskFiles, without_notes};
 use crate::editor::{Disk, NOT_NOTICED, OnTheirWay};
 
 /// The text of a document on its way to its file.
@@ -31,6 +36,8 @@ pub(crate) enum SaveNews {
 pub(super) struct Saves {
     waiting: OnTheirWay<Save>,
     news: Vec<SaveNews>,
+    /// The pictures of grounds, which have threads of their own.
+    masks: MaskFiles,
 }
 
 impl Saves {
@@ -38,8 +45,15 @@ impl Saves {
         self.waiting.iter().any(|save| save.path == path)
     }
 
+    fn is_busy(&self) -> bool {
+        !self.waiting.is_empty() || self.masks.is_writing()
+    }
+
     /// Hands over `document` if its file won't have its text anyway.
     pub fn hand_over(&mut self, document: &Document, open: bool) -> Result<(), String> {
+        for (_, mask) in document.unsaved_masks() {
+            self.masks.save(mask);
+        }
         let before: Vec<&Save> = self.waiting.iter().filter(|save| save.open && save.path == document.path).collect();
         if *before.last().map_or(document.saved(), |save| save.text.as_str()) == *document.source {
             return Ok(());
@@ -82,6 +96,17 @@ impl EngineWorkspaceView {
             }
             if save.said {
                 self.saves.news.push(SaveNews::Saved(save.path));
+            }
+        }
+        for written in self.saves.masks.ended(until.is_none()) {
+            any = true;
+            if let Err(error) = written.result {
+                errors.push(error);
+                continue;
+            }
+            let current = self.document.iter_mut().chain(&mut self.play_document);
+            for document in current.chain(self.open_documents.values_mut()) {
+                document.masks.now_on_disk(&written);
             }
         }
         (any, errors)
@@ -152,10 +177,30 @@ impl EngineWorkspaceView {
 
     /// The documents that aren't saved, with a number that is another one after each change, and the largest number of
     /// all, which costs nothing to ask for in every frame.
-    pub(crate) fn unsaved_texts(&self) -> impl Iterator<Item = (&Path, u64, &str)> {
+    pub(crate) fn unsaved_texts(&self) -> impl Iterator<Item = (&Path, u64, Cow<'_, str>)> {
+        self.unsaved_open_documents().map(|document| {
+            let (path, source) = (&*document.path, &*document.source);
+            let notes = self.saves.masks.notes(document.unsaved_masks());
+            if notes.is_empty() {
+                return (path, document.revision(), source.into());
+            }
+            let line = if source.ends_with('\n') { "" } else { "\n" };
+            (path, document.revision().max(self.saves.masks.copied), format!("{source}{line}{notes}").into())
+        })
+    }
+
+    fn unsaved_open_documents(&self) -> impl Iterator<Item = &Document> {
         let shown = if self.running && !self.play_keep { &self.play_document } else { &self.document };
-        let all = shown.iter().chain(self.open_documents.values());
-        all.filter(|document| document.dirty()).map(|document| (&*document.path, document.revision(), &*document.source))
+        shown.iter().chain(self.open_documents.values()).filter(|document| document.dirty())
+    }
+
+    /// Copies what was painted and isn't saved, for a Hex after a crash. Whether another copy is due.
+    pub(crate) fn copy_masks(&mut self) -> bool {
+        let Some(root) = self.project.clone() else { return false };
+        let mut files = std::mem::take(&mut self.saves.masks);
+        let more = files.copy(&root, self.unsaved_open_documents().flat_map(Document::unsaved_masks));
+        self.saves.masks = files;
+        more
     }
 
     /// Another number once a document was changed or saved.
@@ -167,10 +212,26 @@ impl EngineWorkspaceView {
     /// Shows a scene with the unsaved text that a Hex before this one had of it. `false` when its file has that text.
     pub(crate) fn take_back(&mut self, path: &Path, text: &str) -> Result<bool, String> {
         let mut document = Document::load(path)?;
-        if *document.source == *text {
+        let (text, masks) = without_notes(text);
+        if *document.source == *text && masks.is_empty() {
             return Ok(false);
         }
-        document.take_back(text)?;
+        if *document.source != *text {
+            document.take_back(text)?;
+        }
+        for (mask, copy) in masks {
+            let read = std::fs::read(&copy).map_err(|error| error.to_string());
+            match read.and_then(|bytes| GroundPaint::read(&bytes, Vec2::ONE)) {
+                Ok(paint) => {
+                    let file = self.project.as_deref().unwrap_or(Path::new("")).join(&mask);
+                    self.saves.masks.take_up(file.clone(), copy);
+                    document.masks.open(&mask, file, paint, next_revision(), true);
+                }
+                Err(error) => {
+                    self.push_console(format!("What was painted in {mask} before the end of Hex is lost: {error}"), true);
+                }
+            }
+        }
         if self.document.as_ref().is_some_and(|shown| shown.path == path) {
             self.document = None;
         }
@@ -181,14 +242,14 @@ impl EngineWorkspaceView {
 
     /// Waits for what is on its way, before Hex asks about what isn't saved.
     pub(crate) fn finish_saves(&mut self) {
-        if !self.saves.waiting.is_empty() {
+        if self.saves.is_busy() {
             self.end_save(Ok(()), true);
         }
     }
 
     /// Every frame: takes in what a busy disk has written by now. What there is to say, and whether it is still busy.
     pub(crate) fn saves_tick(&mut self) -> (Vec<SaveNews>, bool) {
-        if !self.saves.waiting.is_empty() {
+        if self.saves.is_busy() {
             let (any, errors) = self.collect_saves(Some(Instant::now()));
             if any {
                 self.result(Ok(()));
@@ -197,7 +258,7 @@ impl EngineWorkspaceView {
                 }
             }
         }
-        (std::mem::take(&mut self.saves.news), !self.saves.waiting.is_empty())
+        (std::mem::take(&mut self.saves.news), self.saves.is_busy())
     }
 }
 
@@ -266,7 +327,7 @@ mod tests {
         assert_eq!(view.unsaved_texts().count(), 0);
         put(&mut view, 2);
         assert!(view.texts_state() > before);
-        let text = view.unsaved_texts().next().expect("not saved").2.to_owned();
+        let text = view.unsaved_texts().next().expect("not saved").2.into_owned();
 
         let mut next = project.opened(&path);
         assert_eq!(next.take_back(&path, &text), Ok(true));

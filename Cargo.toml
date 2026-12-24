@@ -29,6 +29,9 @@ horizon-ui = { path = "../horizon/rust/crates/horizon-ui", features = ["terminal
 hidl-syntax = { path = "../hidl/rust/crates/hidl-syntax" }
 glam = { version = "0.34.3", features = ["bytemuck"] }
 regex = "1.13.2"
+# Plays a game that was published for the browser.
+http-range-header = "0.4"
+tiny_http = { version = "0.12", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.10.9"

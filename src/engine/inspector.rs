@@ -7,14 +7,15 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use glam::Vec2;
-use horizon::components3d::field_help;
+use horizon::components3d::{GrassPaint, field_help};
 use horizon::ui::EmptyState;
 use horizon_core::Rect;
 use horizon_graphics::Canvas;
 use horizon_ui::Paint;
 
 use super::color_popover::{curve_points, paint_curve};
-use super::document::{Component, Document, field_value, origin_near, quoted, triple, unquote};
+use super::document::{Component, Document, Entity, field_value, origin_near, quoted, triple, unquote};
+use super::ground3d::GROUND;
 use super::thumbs::{self, ThumbCache};
 use super::{Hit, Region, label, pill, pipeline, prefabs, schema3d};
 
@@ -28,6 +29,9 @@ static NOTHING_SELECTED: LazyLock<EmptyState> = LazyLock::new(|| {
         "Select an entity in the view or the scene tree.",
     )
 });
+
+/// The field of a component that holds what was painted, packed. Nobody can read or write it by hand.
+pub(super) const PAINTED: &str = "painted";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Kind {
@@ -562,7 +566,8 @@ impl Inspector {
             if self.collapsed.contains(&i) {
                 continue;
             }
-            if let Some((text, more)) = schema3d::note(&component.kind) {
+            let wrong = (component.kind == GROUND).then(|| wrong_layers(node, &doc.source)).flatten();
+            if let Some((text, more)) = wrong.or_else(|| schema3d::note(&component.kind)) {
                 items.push(Item::Note { text, more });
             }
             // A field keeps its place when it gets a value: those of a known component stand as the component has them.
@@ -1016,6 +1021,26 @@ impl Inspector {
     }
 }
 
+/// What is wrong with the layers of a ground, as the engine's `Ground3D::fault` has it.
+fn wrong_layers(node: &Entity, source: &str) -> Option<(&'static str, &'static str)> {
+    let layers = node.components.iter().filter(|component| component.kind == "GroundLayer3D");
+    let mut parts: Vec<_> =
+        layers.map(|layer| field_value(&layer.fields, source, &["paint"]).map_or("base", |part| part.trim_matches('"'))).collect();
+    if !parts.contains(&"base") {
+        return Some(("No layer lies on the base", "Without one the ground is grey where nothing is painted."));
+    }
+    let count = parts.len();
+    parts.sort_unstable();
+    parts.dedup();
+    let twice = parts.len() < count;
+    twice.then_some(("Two layers have the same paint", "Only the first of them is drawn. Choose another paint for the other."))
+}
+
+#[cfg(test)]
+pub(super) fn wrong_layers_of(doc: &Document, id: usize) -> Option<&'static str> {
+    wrong_layers(&doc.entities[id], &doc.source).map(|(text, _)| text)
+}
+
 /// The parts of `(a, b)` or `[a, b, c, d]`, without collecting them.
 pub(super) fn parts(raw: &str) -> impl Iterator<Item = &str> {
     raw.trim_matches(['(', ')', '[', ']'])
@@ -1132,9 +1157,22 @@ fn paint_value(
             }
             // The clips and bones of a model come as a list too.
             let of_a_model = property.component.is_some() && matches!(&*property.key, "clip" | "bone");
-            let chevron = matches!(property.kind, Kind::Choice | Kind::Reference) || of_a_model;
+            let painted = property.component.is_some() && &*property.key == PAINTED;
+            let chevron = matches!(property.kind, Kind::Choice | Kind::Reference) || of_a_model || painted;
             let end = field.right() - if chevron { 20.0 } else { 2.0 };
-            let text = raw.trim_matches('"');
+            let said;
+            let text = match raw.trim_matches('"') {
+                "" if painted => "Nothing painted yet",
+                text if painted => {
+                    said = match GrassPaint::read(text).map(|paint| paint.touched()) {
+                        Some(1) => "1 cell painted".to_owned(),
+                        Some(count) => format!("{count} cells painted"),
+                        None => "Can't be read".to_owned(),
+                    };
+                    &said
+                }
+                text => text,
+            };
             let room = Rect::new(x, field.y, (end - x).max(0.0), field.height);
             // A path too long for its box loses its start, never its file name.
             let over = font.measure(text, 13.0).x - room.width;

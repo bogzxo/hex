@@ -28,6 +28,8 @@ use crate::bridge::AppAction;
 use crate::tools::output::OutputChannelId;
 
 const SANDBOX: &str = "HEX_TEST_SESSION";
+/// Where the browser of a test writes the address it was started with.
+const OPENED: &str = "opened.txt";
 const TEXT: &str = "fn main() {\n    one();\n    two();\n}\n";
 /// Only for what never happens: on a machine with much else to do a game takes a minute to load.
 const LONG: Duration = Duration::from_secs(300);
@@ -65,6 +67,9 @@ fn alone(test: &str, programs: &[&str], body: fn(&Path)) {
         .env("HEX_NO_SINGLE_INSTANCE", "1")
         .env("HORIZON_WINDOW", "background")
         .env_remove("HORIZON_PLAYER")
+        // No test opens the browser of who runs it.
+        .env("BROWSER", std::env::var_os("HEX_TEST_BROWSER").map_or_else(|| stand_in_browser(&folder), PathBuf::from))
+        .env("HEX_TEST_OPENED", folder.join(OPENED))
         .envs(["HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA"].map(|name| (name, &home)))
         .status()
         .expect("a process of its own");
@@ -365,6 +370,68 @@ fn a_game_is_opened_played_stopped_and_published() {
     );
 }
 
+/// Publishes a game for the browser and plays it there, with the buttons of the dialog. The page and the browser are small
+/// stand-ins. `HEX_TEST_PAGE=<folder of horizon-page>` and `HEX_TEST_BROWSER=<program>` name real ones. Hex stays open
+/// and serves the game until the program has written the address into the file that `HEX_TEST_OPENED` names.
+#[test]
+fn a_game_is_published_for_the_browser_and_played_there() {
+    alone(
+        "a_game_is_published_for_the_browser_and_played_there",
+        &["hidl"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+            let page = folder.join("bin/targets/web");
+            match std::env::var_os("HEX_TEST_PAGE") {
+                Some(real) => copy(Path::new(&real), &page),
+                None => {
+                    fs::create_dir_all(&page).expect("a folder");
+                    for (file, text) in [("game.html", "<title>Horizon Game</title>"), ("horizon-page.js", "js"), ("horizon-page_bg.wasm", "wasm")] {
+                        fs::write(page.join(file), text).expect("a file of the page");
+                    }
+                }
+            }
+            let mut window = start(folder, &[&project.display().to_string()]);
+            app(&mut window).engine_enter();
+            window.frame();
+            app(&mut window).dispatch(AppAction::RunCommand("engine.publish_game".to_owned()));
+            wait(&mut window, "the choice of the browser", |app| app.publish_buttons()[0].is_some());
+            let web = app(&mut window).publish_buttons()[0].expect("the browser");
+            window.click(web.x, web.y);
+            press(&mut window, KeyStroke::new(Key::Enter, false, false, false));
+            wait(&mut window, "the button that plays", |app| app.publish_buttons()[1].is_some());
+            assert!(project.join("dist/Super_Solstice-web/index.html").is_file());
+            let play = app(&mut window).publish_buttons()[1].expect("the button");
+            window.click(play.x, play.y);
+            wait(&mut window, "the browser to be started", |_| {
+                let opened = fs::read_to_string(folder.join(OPENED));
+                opened.is_ok_and(|said| said.contains("http://127.0.0.1:") && said.ends_with('\n'))
+            });
+            end(window);
+        },
+    );
+}
+
+/// A program that only writes down the address it is to open.
+fn stand_in_browser(folder: &Path) -> PathBuf {
+    let opened = folder.join(OPENED);
+    let opened = opened.display();
+    if cfg!(windows) {
+        let program = folder.join("browser.cmd");
+        fs::write(&program, format!("@echo %1> \"{opened}\"\r\n")).expect("a program");
+        return program;
+    }
+    let program = folder.join("browser");
+    fs::write(&program, format!("#!/bin/sh\necho \"$1\" > \"{opened}\"\n")).expect("a program");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("a program that runs");
+    }
+    program
+}
+
 #[test]
 fn a_script_has_the_colours_of_its_server_in_a_folder_nobody_trusted() {
     alone(
@@ -586,6 +653,93 @@ func highest(): int => middle();
                 at == Some(TextPosition::new(3, 17))
             });
             assert!(room(app(&mut window)).is_empty(), "the list is closed");
+            end(window);
+        },
+    );
+}
+
+/// The game goes to another scene than the open one. Stopped there, it saves, and the next time it goes on from that.
+#[test]
+fn a_played_game_changes_its_scene_and_goes_on_from_its_save() {
+    alone(
+        "a_played_game_changes_its_scene_and_goes_on_from_its_save",
+        &["hidl", "horizon-player"],
+        |folder| {
+            let project = folder.join("game");
+            let put = |path: &str, text: &str| {
+                let path = project.join(path);
+                fs::create_dir_all(path.parent().expect("a folder")).expect("a folder");
+                fs::write(path, text).expect("a file");
+            };
+            let menu = "scene 2d\nentity Menu {\n    Camera2D view {},\n    Menu menu {},\n}\n";
+            put(
+                "project.hor",
+                "project {\n    name: \"Rooms\",\n    namespace: Rooms,\n    version: 0.1.0,\n    typing: checked,\n    \
+                 entry_scene: \"scenes/menu.scene.hor\",\n}\n",
+            );
+            put("scenes/menu.scene.hor", menu);
+            put("scenes/cave.scene.hor", &menu.replace("Menu menu", "Cave cave"));
+            put(
+                "scripts/Game.hor",
+                "namespace Rooms;\n\nvar stopped: int = load(\"stopped\") ?? 0;\n\n\
+                 behaviour Menu {\n    on ready {\n        println($\"the menu, stopped {stopped} times\");\n        \
+                 change_scene(scenes.cave, fade: 0s);\n    }\n    on destroy {\n        println(\"left\");\n    }\n}\n\n\
+                 behaviour Cave {\n    on ready { println($\"the cave, stopped {stopped} times\"); }\n    \
+                 on quit {\n        save(\"stopped\", stopped + 1);\n    }\n}\n",
+            );
+            let scene = project.join("scenes/menu.scene.hor");
+            let mut window = start(folder, &[&project.display().to_string()]);
+            app(&mut window).dispatch(AppAction::OpenFile(scene.clone()));
+            window.frame();
+            app(&mut window).engine_enter();
+            window.frame();
+            for round in 0..2 {
+                keys(&mut window, "F5");
+                let said = app(&mut window).shell_said();
+                assert!(app(&mut window).engine_has_child(), "{said}");
+                wait(&mut window, "the cave", |app| {
+                    said_by_the_game(app).contains(&format!("the cave, stopped {round} times"))
+                });
+                app(&mut window).dispatch(AppAction::RunCommand("engine.stop".to_owned()));
+                window.frame();
+                assert!(!app(&mut window).engine_has_child(), "it still runs");
+                let kept = project.join(".hex/save.json");
+                let stopped = format!("\"stopped\": {}", round + 1);
+                wait(&mut window, "the save", |_| {
+                    fs::read_to_string(&kept).is_ok_and(|kept| kept.contains(&stopped))
+                });
+            }
+            // Breakpoints in what a scene and the game end with are reached, and the game isn't ended meanwhile.
+            let script = project.join("scripts/Game.hor");
+            let text = fs::read_to_string(&script).expect("the script");
+            let line_of = |part: &str| text.lines().position(|line| line.contains(part)).expect("a line") as u32;
+            let (left, save) = (line_of("println(\"left\")"), line_of("save("));
+            for line in [left, save] {
+                app(&mut window).tools.debug.toggle_breakpoint(&script, line);
+            }
+            let stops_at = |window: &mut Window, line: u32| {
+                wait(window, &format!("the stop at line {line}"), |app| {
+                    let debug = &app.tools.debug;
+                    debug.is_stopped() && debug.active_location().is_some_and(|at| at.line == line as usize)
+                });
+            };
+            keys(&mut window, "F5");
+            stops_at(&mut window, left);
+            keys(&mut window, "F5");
+            wait(&mut window, "the cave", |app| said_by_the_game(app).contains("the cave, stopped 2 times"));
+            app(&mut window).dispatch(AppAction::RunCommand("engine.stop".to_owned()));
+            stops_at(&mut window, save);
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_millis(2500) {
+                window.frame();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(app(&mut window).engine_has_child() && app(&mut window).tools.debug.is_stopped());
+            keys(&mut window, "F5");
+            wait(&mut window, "the game to end", |app| !app.engine_has_child());
+            let kept = fs::read_to_string(project.join(".hex/save.json")).expect("the save");
+            assert!(kept.contains("\"stopped\": 3"), "{kept}");
+            assert_eq!(fs::read_to_string(&scene).expect("the scene"), menu, "playing changes nothing");
             end(window);
         },
     );

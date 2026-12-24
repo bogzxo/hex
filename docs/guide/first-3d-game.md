@@ -50,6 +50,7 @@ Drag the coloured handles. Red is x, green is y, which is up, and blue is z.
 - Things move in steps, 0.25 m at first. **G** changes the steps.
 - They also stop where they meet a neighbour. A box around the neighbour shows what they have met.
 - Hold **V** to take a thing by one of its corners, and drag it onto the corner of another one.
+- **End** sets what is chosen down on whatever is below it. Of several things each one goes down by itself.
 - Hold **Ctrl** while you drag to move freely.
 - **X** changes whose axes the handles follow, the world's or the thing's own.
 
@@ -66,6 +67,12 @@ Blocks can be walked on and bumped into without any more work. Their colour is `
 
 The menu also has whole starting points, **Blockout: Two floors with stairs** for example.
 
+### More than one floor
+
+- **Block: Floor with hole** leaves room for the way up. With **T** the sides of the hole can be pulled like those of the floor.
+- Stairs are solid down to the ground. Tick `open_below` in the Inspector and each step is only a slab, so you can walk under them and put a second flight above the first.
+- A room can have holes in its floor and ceiling too, `opening_floor` and `opening_ceiling`. The numbers are the middle of the hole from the middle of the room, its distance from the front wall, its width and its depth.
+
 ## Light
 
 A scene without a light is black in the game. The button **Scene light** above the view changes to a day or an evening to work in, which only Hex shows. The game always has the scene's own light:
@@ -79,13 +86,32 @@ There is one sun and one environment for a scene, and as many lamps as you like.
 
 ## Put in a model
 
-Copy a `.glb` file into the folder `models` of the project. It appears under **Assets** after a moment, with a small picture. A file of more than 32 MB gets its picture once it is in a scene. Drag it into the view, and it stands on whatever is under the pointer.
+Drag a `.glb` file from the Explorer or the Finder into the view. Hex copies it into the folder `models` of the project and puts it into the scene. Pictures and sounds get into the project the same way, and `.gltf` and `.obj` files bring their textures along. You can also copy files into the project's folder yourself. They appear under **Assets** after a moment, with a small picture. A file of more than 32 MB gets its picture once it is in a scene. Drag it from there into the view, and it stands on whatever is under the pointer.
 
 One unit is one metre. A model made in centimetres comes out a hundred times too large. The **Console** tab says so, and a **Scale** of 0.01 puts it right.
 
 The model brings its own materials. Add a `Material3D` to change them: it begins with the values of the model.
 
 Plants sway in the wind, in the game and in the view while the button **Motion** above it is on. How strong the wind blows is the **Wind** of the `WorldEnvironment3D`.
+
+## Let grass grow
+
+1. Create a `GrassField3D` in the menu for new entities and put it on the ground. Grass grows inside its box, whose size is the **size** in the Inspector, on everything that stands still and has a collider. Where it is too steep nothing grows.
+2. Press **T**. While the field is chosen this tool is a brush, and its panel is at the top left of the view.
+3. Paint with the left button. **Density** is how much grass there is, **Height** how tall it is. **Ctrl** takes grass away or lets it grow again. **[** and **]** make the brush smaller and larger.
+
+A stroke is one step of undo. **painted** in the Inspector says how much is painted, and a click on it can clear it all.
+
+## Paint the ground
+
+A yard has gravel, cobbles and grass on one floor. `Ground3D` lays up to four such layers over one mesh.
+
+1. Choose the floor and add `Ground3D` with **+ Add Component**. It comes with two layers, a base that lies everywhere and a red one to paint. Red, green and blue are only names, for the colours that the layers have in the mask.
+2. Give each `GroundLayer3D` its pictures: **base_color_map**, **normal_map**, **orm_map** and **height_map**. With heights the grass fills the joints between the cobbles first. **metres** says how large the pictures lie on the floor.
+3. Add another `GroundLayer3D` for a third material and choose `green` as its **paint**.
+4. Press **T** and paint. The panel at the top left of the view lets you choose the layer. **Ctrl** brings the base back, and **[** and **]** make the brush smaller and larger.
+
+Hex keeps what you paint in a picture in the folder `paint` of the project, and saves it together with the scene. You can also paint it in another program. A floor that also has a `GrassField3D` shows both in the panel, so the grass grows where you want it on the ground you paint.
 
 ## A figure that moves
 
@@ -128,6 +154,62 @@ Choose a block in the scene, press **+ Add Component** in the Inspector and choo
 
 `scripts/Coin.hor` and `scripts/Gate.hor` show two more things: how to notice that something is touched, and how to count what is left.
 
+## From one scene to another
+
+A menu, a second level or the inside of a house is a scene of its own. A script goes there by its name:
+
+```hidl
+var coins = 0;
+
+behaviour Door {
+    func on_contact(contact: dynamic) {
+        if (contact.began && contact.entity.tag == player) change_scene(scenes.cellar);
+    }
+}
+```
+
+`scenes.cellar` is the file `cellar.scene.hor`, and the editor offers the scenes there are. Everything in the old scene ends, also what its scripts still wait for. A variable of the file, as `coins` here, stays for the whole game. What stands inside of a behaviour begins anew with every scene.
+
+The old scene stays in the picture while the new one is read, then it fades. `change_scene(scenes.cellar, fade: 0s)` cuts at once, which suits a restart of the same level.
+
+While you play in Hex, the scene that is open stays open, whichever one the game is in. The console says where the game went. What you change reaches the game when it is in the open scene.
+
+`quit()` ends the game. **Escape** is the key of the action `quit`, so a menu needs only this:
+
+```hidl
+on fixed_tick(dt) {
+    if input.pressed(quit) { quit(); }
+}
+```
+
+While the game holds the mouse, Escape gives it back first. Pressed again it ends the game. A click into the picture takes the mouse again.
+
+`on quit` runs when the game ends, whether by `quit()`, the window's button or **Stop** in Hex. It is the place to save, and it has one second. A browser may close a page without asking, so save at important moments of the game too.
+
+## Go on where you stopped
+
+`save` keeps a value under a name, `load` gives it back the next time the game starts:
+
+```hidl
+struct Progress { level: int = 0, coins: int = 0 }
+
+var progress: Progress = load("progress") ?? Progress { };
+
+behaviour Exit {
+    func on_contact(contact: dynamic) {
+        if (contact.began && contact.entity.tag == player) {
+            progress = progress with { level: progress.level + 1 };
+            save("progress", progress);
+        }
+    }
+    on quit { save("progress", progress); }
+}
+```
+
+`load` gives `null` when nothing was saved yet, and `??` says what to begin with then. Numbers, texts, lists, maps and structs can be saved, an entity can't.
+
+A game you play in Hex keeps this in `.hex/save.json` of the project. Delete the file to begin from the start. A published game has a save of its own in the player's folder, and in a browser it is kept for the page's address.
+
 ## Change it while it runs
 
 Leave the game running, change a value in the Inspector or a script, and save. The game goes on with it. It doesn't begin again, so you stay where you are.
@@ -137,6 +219,16 @@ A click beside a line number sets a breakpoint. The game stops when it comes to 
 ## Give it to somebody
 
 **Publish…** above the view makes a folder with the game. It has all it needs, so whoever gets it has to install nothing. Send the whole folder, not only the program in it.
+
+A fault in a script doesn't end a published game. The rest of it goes on, and the fault is written down once with its file and line. On Windows that is in `%LOCALAPPDATA%\Horizon\logs`, in a file with the game's name. The one of the start before is kept beside it. Ask for that file when somebody tells you that something doesn't work.
+
+### In a browser
+
+Choose **Web Browser** as the platform in **Publish…** and the game becomes a folder of files for a web page. **Play in Browser** then opens it on your computer. A double click on `index.html` isn't enough, because a browser doesn't let such a page load the rest of its files.
+
+To show the game to others, put the whole folder on a web server. Two things have to be right there. The address has to begin with `https://`, and the server has to answer requests for a part of a file, which web servers usually do by themselves. Whoever plays needs a browser with WebGPU.
+
+A page has no threads. A `thread func` and `par map` give the same results there, but the game waits while they work. Split long work into smaller parts, or the picture stands still for a moment.
 
 ## When something isn't as it should be
 
