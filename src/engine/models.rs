@@ -186,10 +186,15 @@ impl Models {
         cooked.mesh.rig().cloned()
     }
 
-    /// Some file of the project is another one now. What came from it is cooked again.
-    pub fn changed(&mut self) {
+    /// These files of the project are others now, or any of them if there are none. What came from them is cooked again.
+    pub fn changed(&mut self, files: &[PathBuf]) {
         let mut library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
-        library.changed(&AssetPath::default());
+        let path = |file: &PathBuf| Some(AssetPath::new(&file.strip_prefix(&self.root).ok()?.to_str()?.replace('\\', "/")));
+        // One that can't be named could be anything.
+        match files.iter().map(path).collect::<Option<Vec<_>>>() {
+            Some(paths) if !paths.is_empty() => paths.iter().for_each(|path| library.changed(path)),
+            _ => library.changed(&AssetPath::default()),
+        }
         let shown = self.shown.iter_mut().map(|(_, model)| model);
         for model in self.models.values_mut().chain(shown) {
             model.waits = Some(u32::MAX);

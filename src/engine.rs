@@ -722,7 +722,7 @@ impl EngineWorkspaceView {
         self.lister.start(listing);
         self.read_first_scene();
         self.thumbs.clear();
-        self.models_changed();
+        self.models_changed(&[]);
         self.scene_files_changed_3d(&[], true);
         self.scripts.clear();
         self.behaviours.clear();
@@ -787,8 +787,9 @@ impl EngineWorkspaceView {
             changes.written.iter().chain(&changes.gone).filter(is).cloned().collect::<Vec<_>>()
         };
         // The cooked models know their textures only by the files.
-        if !of(&[Category::Models, Category::Sprites]).is_empty() {
-            self.models_changed();
+        let models = of(&[Category::Models, Category::Sprites]);
+        if !models.is_empty() {
+            self.models_changed(&models);
         }
         self.scene_files_changed_3d(&of(&[Category::Prefabs]), changes.manifest);
         self.viewport.assets_changed();
