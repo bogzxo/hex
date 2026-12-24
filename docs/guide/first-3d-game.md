@@ -126,7 +126,10 @@ The player is `models/figure.glb`, a plain figure with bones and eight clips: `i
 
 - `Animator3D` plays a clip. Drag a model with bones into the scene and it has one already, if one of its clips is called idle. In the Inspector **clip** is a list of what the model has.
 - While **Motion** above the view is on, the figure you choose plays its clip there.
-- In a script, `animator.play("run", 0.15)` goes over to another clip within 0.15 seconds.
+- In a script, `animator.play("run", 0.15)` goes over to another clip within 0.15 seconds. `animator.blend = "run"` mixes a second clip into the first, as much as `blend_share` says, and keeps both in step. `animator.play_on("Chest", "wave", 0.2)` moves only one part of the figure while the rest walks on.
+- `FootPlacement3D` beside the animator puts the feet on what is really there: each on its own step of a stair, and flat on a slope. It finds the feet by their usual names. If your model calls them something else, choose the bones as **left** and **right**.
+- `animator.look_at("Head", place)` turns a head to something, and `animator.reach("RightHand", place)` puts a hand there. `animator.release("Head")` ends it.
+- A clip that walks away from where it began, as many bought ones do, stays with its entity once **root motion** is on. Its script moves the body by `animator.travel`.
 - `BoneAttachment3D` makes an entity follow a bone, a lamp in a hand for example. Put the entity inside the figure and choose the **bone** from the list.
 
 To play as a figure of your own, open `prefabs/player.prefab.hor` and choose its file as the **asset** of `Mannequin`. If its clips have other names, change them in `animate` in `scripts/PlayerController.hor`.

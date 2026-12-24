@@ -2675,13 +2675,13 @@ impl EngineWorkspaceView {
     fn names_of_model(&self, id: usize, property: &Property) -> Vec<String> {
         let names = || {
             let doc = self.document.as_ref()?;
-            let clips = match &*property.key {
-                "clip" if self.is_field_of(id, property, "Animator3D") => true,
-                "bone" if self.is_field_of(id, property, "BoneAttachment3D") => false,
+            let (clips, owner) = match &*property.key {
+                "clip" | "blend" if self.is_field_of(id, property, "Animator3D") => (true, id),
+                "left" | "right" if self.is_field_of(id, property, "FootPlacement3D") => (false, id),
+                // What hangs on a bone is a child of the one that has the bones.
+                "bone" if self.is_field_of(id, property, "BoneAttachment3D") => (false, doc.entities[id].parent?),
                 _ => return None,
             };
-            // What hangs on a bone is a child of the one that has the bones.
-            let owner = if clips { id } else { doc.entities[id].parent? };
             let mesh = doc.entities[owner].component("NaniteMesh3D")?;
             let rig = self.rig_of(&unquote(document::field_value(&mesh.fields, &doc.source, &["asset"])?))?;
             let mut names: Vec<String> = match clips {
