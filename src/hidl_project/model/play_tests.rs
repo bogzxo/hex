@@ -196,13 +196,17 @@ fn a_thing_hangs_on_a_bone_of_the_player() {
 
 /// What the guide says to type works in the project it says to make.
 #[test]
-fn the_script_of_the_guide_is_right() {
+fn the_scripts_of_the_guide_are_right() {
     let guide = crate::app::hidl_project::GUIDE_3D.replace("\r\n", "\n");
     let scripts: Vec<_> = guide.split("```hidl\n").skip(1).filter_map(|part| part.split("```").next()).collect();
-    assert_eq!(scripts.len(), 1);
+    let [lift, door, menu, exit] = scripts[..] else { panic!("the guide has {} scripts", scripts.len()) };
     let made = Made::new("guide");
     let root = made.project(ProjectTemplate::Scene3d, "Yard", TypingMode::Gradual);
-    put(&root, "scripts/Lift.hor", &scripts[0].replace("namespace Yard", "namespace Starter"));
+    put(&root, "scripts/Door.hor", &format!("namespace Starter;\n{door}"));
+    put(&root, "scripts/Menu.hor", &format!("namespace Starter;\nbehaviour Menu {{\n{menu}}}\n"));
+    put(&root, "scripts/Exit.hor", &format!("namespace Starter;\n{exit}"));
+    put(&root, "scenes/cellar.scene.hor", "scene 3d\nentity Cellar { at: (0, 0, 0) }\n");
+    put(&root, "scripts/Lift.hor", &lift.replace("namespace Yard", "namespace Starter"));
     let scene = root.join("scenes/Main.scene.hor");
     let text = fs::read_to_string(&scene).expect("the scene");
     let gate = "    Gate gate {},";
