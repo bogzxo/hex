@@ -186,6 +186,30 @@ While the game holds the mouse, Escape gives it back first. Pressed again it end
 
 `on quit` runs when the game ends, whether by `quit()`, the window's button or **Stop** in Hex. It is the place to save, and it has one second. A browser may close a page without asking, so save at important moments of the game too.
 
+## Go on where you stopped
+
+`save` keeps a value under a name, `load` gives it back the next time the game starts:
+
+```hidl
+struct Progress { level: int = 0, coins: int = 0 }
+
+var progress: Progress = load("progress") ?? Progress { };
+
+behaviour Exit {
+    func on_contact(contact: dynamic) {
+        if (contact.began && contact.entity.tag == player) {
+            progress = progress with { level: progress.level + 1 };
+            save("progress", progress);
+        }
+    }
+    on quit { save("progress", progress); }
+}
+```
+
+`load` gives `null` when nothing was saved yet, and `??` says what to begin with then. Numbers, texts, lists, maps and structs can be saved, an entity can't.
+
+A game you play in Hex keeps this in `.hex/save.json` of the project. Delete the file to begin from the start. A published game has a save of its own in the player's folder, and in a browser it is kept for the page's address.
+
 ## Change it while it runs
 
 Leave the game running, change a value in the Inspector or a script, and save. The game goes on with it. It doesn't begin again, so you stay where you are.
