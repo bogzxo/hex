@@ -34,9 +34,9 @@ entity {{entity}} {
         jump_height: 1.2,
     },
     // Only the capsule `hull` collides: it decides where the character stands and what it bumps into, and rays for
-    // `actors` find the character by it. The figure is only seen. Its file has the clips idle, walk, run, sprint, jump,
-    // fall, crouch and crouch_walk, which the script plays and mixes. For a figure of your own, name its file here and its clips
-    // in `animate` of the script.
+    // `actors` find the character by it. The figure is only seen. She is 1.77 m tall, and her file has the clips idle, walk,
+    // run, sprint, jump, fall, crouch and crouch_walk, which the script plays and mixes. For a figure of your own, name its
+    // file here and its clips in `animate` of the script.
     entity Mannequin {
         NaniteMesh3D mesh { asset: "models/figure.glb" },
         Animator3D animator { clip: "idle" },

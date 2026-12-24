@@ -146,7 +146,7 @@ A script can ask for the layer too. `hit.entity.ground?.under(hit.point)` gives 
 
 ## A figure that moves
 
-The player is `models/figure.glb`, a plain figure with bones and eight clips: `idle`, `walk`, `run`, `sprint`, `jump`, `fall`, `crouch` and `crouch_walk`. Every model with bones works the same way:
+The player is `models/figure.glb`, a woman dressed for an adventure, with bones and eight clips: `idle`, `walk`, `run`, `sprint`, `jump`, `fall`, `crouch` and `crouch_walk`. Every model with bones works the same way:
 
 - `Animator3D` plays a clip. Drag a model with bones into the scene and it has one already, if one of its clips is called idle. In the Inspector **clip** is a list of what the model has.
 - While **Motion** above the view is on, the figure you choose plays its clip there.
