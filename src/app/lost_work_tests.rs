@@ -218,6 +218,23 @@ fn a_file_that_goes_takes_no_other_tab_with_it() {
     }
 }
 
+#[test]
+fn a_comparison_of_a_file_that_is_no_text_any_more_is_not_written() {
+    let mut open = Open::new("lost-later-bytes");
+    let file = open.write("later.txt", "one\n");
+    open.compare(&file, "before\n");
+    open.type_into_the_comparison("mine ");
+    let bytes = b"one\0two\n";
+    fs::write(&file, bytes).expect("another program");
+    press(&mut open.window, SAVE);
+    open.until("a question", |open| app(&mut open.window).documents_question().is_some());
+    app(&mut open.window).documents_answer(SheetOutcome::DontSave);
+    open.until("answered", |open| app(&mut open.window).documents_question().is_none());
+    open.type_into_the_comparison("x");
+    press(&mut open.window, SAVE);
+    assert_eq!(fs::read(&file).expect("the file"), bytes);
+}
+
 const NOTEBOOK: &str = "{\r\n \"cells\": [\r\n  {\r\n   \"cell_type\": \"code\",\r\n   \"execution_count\": null,\r\n   \"id\": \"a\",\r\n   \"metadata\": {},\r\n   \
     \"outputs\": [],\r\n   \"source\": [\"first = 1\"]\r\n  }\r\n ],\r\n \"metadata\": {},\r\n \"nbformat\": 4,\r\n \"nbformat_minor\": 5\r\n}\r\n";
 

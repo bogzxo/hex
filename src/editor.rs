@@ -1956,6 +1956,9 @@ impl Editor {
         // Preserve undo when reverting so an accidental reload can be undone.
         if let Some(diff) = tab.diff.as_deref_mut() {
             diff.take_file(&loaded.text);
+            if lossy {
+                diff.lock_right();
+            }
             return Ok(());
         }
         tab.widget.document_mut().replace(&loaded.text);
