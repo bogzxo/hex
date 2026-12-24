@@ -347,7 +347,7 @@ impl super::super::HexApp {
 
     /// Ctrl+Shift+F5: the last launch again, or a first start when nothing ran yet.
     pub(super) fn tools_restart_debugging(&mut self) {
-        if self.tools.debug.is_game() {
+        if self.tools.debug.is_game() || self.engine_has_child() {
             self.tools.debug.stop();
             self.engine_stop(false);
             self.save_all_now();

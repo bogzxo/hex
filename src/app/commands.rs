@@ -1117,7 +1117,7 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
         | "go.recent_tab_back"
         | "go.next_tab"
         | "go.prev_tab" => ctx.has_active_document,
-        "debug.stop" => ctx.is_debugging || ctx.game_running,
+        "debug.stop" | "debug.restart" => ctx.is_debugging || ctx.game_running,
         // The file tree, the designer and tables rename with the same key.
         "lsp.rename" | "lsp.hover" => ctx.editor_focused,
         // The fields for text use these keys to move by words.
@@ -1133,8 +1133,7 @@ pub fn is_command_available(ctx: CommandContext, command_id: &str) -> bool {
             Some("dawn") => ctx.macro_ready,
             _ => ctx.ai_editing,
         },
-        "debug.restart"
-        | "debug.detach"
+        "debug.detach"
         | "debug.step_back"
         | "debug.reverse_continue"
         | "debug.step_over"
@@ -1783,15 +1782,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_running_game_can_be_stopped_without_a_debug_session() {
+    fn a_running_game_can_be_stopped_and_started_again_without_a_debug_session() {
         let idle = CommandContext::default();
         assert!(!is_command_available(idle, "debug.stop"));
+        assert!(!is_command_available(idle, "debug.restart"));
         let game = CommandContext {
             game_running: true,
             ..idle
         };
         assert!(is_command_available(game, "debug.stop"));
         assert!(!is_command_available(game, "debug.step_over"));
-        assert!(!is_command_available(game, "debug.restart"));
+        assert!(is_command_available(game, "debug.restart"));
     }
 }
