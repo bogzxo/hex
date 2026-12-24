@@ -1574,6 +1574,11 @@ impl super::HexApp {
         true
     }
 
+    /// Whether a game that was stopped still has its last words to say.
+    pub(super) fn engine_is_ending(&self) -> bool {
+        self.engine_state.ends_since.is_some()
+    }
+
     /// Stop, as somebody asks for it.
     fn engine_stop_or_let_end(&mut self) {
         if !self.engine_let_end() {
