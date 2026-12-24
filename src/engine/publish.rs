@@ -29,10 +29,10 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use horizon::assets3d::CACHE_DIRECTORY;
-use package::{Entries, META};
+use package::{Entries, Files, META};
 use reach::{Inventory, Kind};
 
-/// A project this large is refused rather than held in memory.
+/// A game for a browser with a pack this large is refused, because the page holds all of it in memory.
 const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// What a NativeAOT image starts with.
@@ -213,6 +213,8 @@ pub(crate) struct Options {
     pub hidl: Option<PathBuf>,
     /// Finishes the light of the scenes, so that no player waits for it.
     pub light: bool,
+    /// Packs the files of the game into less room. A web server does that by itself, so not for a browser.
+    pub squeezed: bool,
     pub cancel: Option<Arc<AtomicBool>>,
 }
 
@@ -234,6 +236,7 @@ impl Options {
             player: None,
             hidl: crate::modules::resolve_module_binary(crate::modules::ModuleId::Hidl, "hidl"),
             light: true,
+            squeezed: true,
             cancel: None,
         }
     }
@@ -547,8 +550,7 @@ fn build_image(
     let sources = folder.join("scripts.hpak");
     let file = fs::File::create(&sources).map_err(|e| e.to_string())?;
     let mut writer = std::io::BufWriter::new(file);
-    package::write_pack(&mut writer, baked).map_err(|e| e.to_string())?;
-    std::io::Write::flush(&mut writer).map_err(|e| e.to_string())?;
+    package::write_pack(&mut writer, baked, &Files::new(), false).map_err(|e| e.to_string())?;
     drop(writer);
     let image = folder.join(format!("{}.hni", std::env::consts::ARCH));
     let mut command = Command::new(player);
@@ -860,28 +862,26 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
 
     // 4. Cook the pack: baked documents, reachable assets, program bytecode, a manifest.
     let pack_path = work.0.join("game.hpak");
-    let mut beside = Entries::new();
-    let (entries, sha256, tier) = step(options, emit, 3, |emit| {
+    let (mut beside, mut files_beside) = (Entries::new(), Files::new());
+    let (entries, is_3d, sha256, tier) = step(options, emit, 3, |emit| {
         let mut tier = options.tier;
-        let mut entries = baked.clone();
+        let (mut entries, mut files) = (baked.clone(), Files::new());
         let assets = inventory.files.iter().filter(|f| f.kind == Kind::Asset && plan.kept.contains(&f.path));
         let paths: Vec<&str> = assets.clone().map(|f| f.path.as_str()).collect();
-        let left = cook3d::cook(root, &mut entries, &paths, options.light, options.cancel.as_deref(), emit)?;
+        let left = cook3d::cook(root, &mut entries, &mut files, &paths, options.light, options.cancel.as_deref(), emit)?;
         if options.target == Target::Web {
             // A page fetches of these what the picture needs, in parts.
             let all = std::mem::take(&mut entries);
             (beside, entries) = all.into_iter().partition(|(path, _)| path.starts_with(CACHE_DIRECTORY));
+            files_beside = std::mem::take(&mut files);
             cook3d::can_run_in_a_browser(&entries, &paths, &left)?;
         }
         let assets = assets.filter(|f| !left.contains(&f.path));
-        let total: u64 = entries.values().map(|b| b.len() as u64).chain(assets.clone().map(|f| f.size)).sum();
-        if total > MOST_BYTES {
-            return Err("The game is larger than 2 GiB".into());
-        }
-        for file in assets {
-            let bytes =
-                fs::read(root.join(&file.path)).map_err(|e| format!("{}: {e}", file.path))?;
-            entries.insert(file.path.clone(), bytes);
+        files.extend(assets.map(|file| (file.path.clone(), root.join(&file.path))));
+        let sizes = files.values().filter_map(|path| fs::metadata(path).ok()).map(|file| file.len());
+        let total: u64 = entries.values().map(|b| b.len() as u64).chain(sizes).sum();
+        if options.target == Target::Web && total > MOST_BYTES {
+            return Err("A game for a browser can't have more than 2 GiB of pictures, sounds and other files".into());
         }
         let scripts = plan.manifest.scripts;
         if let (Some(exe), Some(stage)) = (&options.hidl, &modules)
@@ -935,7 +935,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         }
         let mut manifest = pack_manifest(options, tier, &plan.manifest);
         // The page looks there for the meshes, and a 2D game has none.
-        if !beside.is_empty() {
+        if !beside.is_empty() || !files_beside.is_empty() {
             manifest["cooked"] = package::COOKED_BESIDE.into();
         }
         entries.insert(
@@ -944,17 +944,20 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         );
         let file = fs::File::create(&pack_path).map_err(|e| e.to_string())?;
         let mut writer = std::io::BufWriter::new(file);
-        package::write_pack(&mut writer, &entries).map_err(|e| e.to_string())?;
-        std::io::Write::flush(&mut writer).map_err(|e| e.to_string())?;
-        let bytes = fs::read(&pack_path).map_err(|e| e.to_string())?;
-        let sha256 = crate::modules::sha256_hex(&bytes);
+        // A web server packs what it sends by itself.
+        let squeezed = options.squeezed && options.target != Target::Web;
+        package::write_pack(&mut writer, &entries, &files, squeezed).map_err(|e| e.to_string())?;
+        drop(writer);
+        let size = fs::metadata(&pack_path).map_err(|e| e.to_string())?.len();
+        let sha256 = package::sum_of(&pack_path).map_err(|e| e.to_string())?;
+        let count = entries.len() + files.len();
         emit(Event::Log(format!(
-            "Cooked {} entries, {} (sha256 {})",
-            entries.len(),
-            reach::bytes(bytes.len() as u64),
+            "Packed {count} files of {} into {} (sha256 {})",
+            reach::bytes(total),
+            reach::bytes(size),
             &sha256[..16]
         )));
-        Ok(Some((entries, sha256, tier)))
+        Ok(Some((count, package::is_3d(&entries), sha256, tier)))
     })?
     .ok_or("No pack")?;
 
@@ -992,14 +995,12 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         }
         let name = options.file_name();
         let scene = plan.manifest.entry_scene.as_str();
-        // The image is only in the pack, so a NativeAOT game starts from it
-        let from_pack = tier == Tier::AotImage;
         match (options.target, &player) {
             (Target::PackOnly, _) => {
-                fs::copy(&pack_path, &product).map_err(|e| e.to_string())?;
+                package::put_pack(&pack_path, &product).map_err(|e| e.to_string())?;
             }
             (Target::Web, Some(player)) => {
-                package::bundle_web(&product, &options.name, player, &pack_path, &beside).map_err(|e| e.to_string())?;
+                package::bundle_web(&product, &options.name, player, &pack_path, &beside, &files_beside).map_err(|e| e.to_string())?;
                 emit(Event::Log("A browser opens it from a web server that answers requests for parts of a file".into()));
             }
             (Target::MacApp, Some(player)) => {
@@ -1010,14 +1011,12 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
                     player,
                     scene,
                     &pack_path,
-                    &entries,
-                    from_pack,
                 )
                 .map_err(|e| e.to_string())?;
             }
             (target, Some(player)) if target.windows() => {
                 package::bundle_windows(&product, &name, player, &pack_path).map_err(|e| e.to_string())?;
-                if package::is_3d(&entries) {
+                if is_3d {
                     let with = package::add_compiler(&product, player).map_err(|e| e.to_string())?;
                     emit(Event::Log(if with {
                         "3D: dxcompiler.dll ships with the game".into()
@@ -1033,8 +1032,6 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
                     player,
                     scene,
                     &pack_path,
-                    &entries,
-                    from_pack,
                 )
                 .map_err(|e| e.to_string())?;
             }
@@ -1051,7 +1048,7 @@ pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<
         sha256,
         millis: started.elapsed().as_millis() as u64,
         manifest: plan.manifest,
-        entries: entries.len(),
+        entries,
     })
 }
 
@@ -1249,6 +1246,8 @@ mod tests {
         options.hidl = std::env::var_os("HIDL").map(PathBuf::from);
         // `LIGHT=1` finishes the light of its scenes too.
         options.light = std::env::var("LIGHT").is_ok_and(|on| on == "1");
+        // `SQUEEZED=0` leaves the files as long as they are.
+        options.squeezed = !std::env::var("SQUEEZED").is_ok_and(|on| on == "0");
         // Those of another program, since this one draws nothing.
         #[cfg(target_os = "windows")]
         if let Some(shaders) = std::env::var_os("SHADERS") {
@@ -1271,13 +1270,26 @@ mod tests {
         entries.insert("assets/sprites/b.png".into(), (0..=255).collect());
         entries.insert("empty".into(), Vec::new());
         entries.insert("scenes/ünï.scene.hor".into(), "scene 2d\n".into());
-        let mut bytes = Vec::new();
-        package::write_pack(&mut bytes, &entries).unwrap();
+        let write = |entries: &Entries, files: &Files, squeezed: bool| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            package::write_pack(&mut out, entries, files, squeezed).map(|()| out.into_inner())
+        };
+        let mut bytes = write(&entries, &Files::new(), false).unwrap();
         assert_eq!(&bytes[..8], b"HZPAK001");
         assert_eq!(package::read_pack(&bytes).unwrap(), entries);
-        let mut again = Vec::new();
-        package::write_pack(&mut again, &entries).unwrap();
-        assert_eq!(bytes, again, "the pack is deterministic");
+        assert_eq!(bytes, write(&entries, &Files::new(), true).unwrap(), "nothing here is worth to be squeezed");
+        // Files from the disk are the same as those in memory, and what gets smaller is squeezed.
+        let file = std::env::temp_dir().join(format!("hex-pack-{}", std::process::id()));
+        let long = "entity Lamp { at: (0, 0, 0) }\n".repeat(20_000).into_bytes();
+        fs::write(&file, &long).unwrap();
+        let with_file = |squeezed| write(&entries, &Files::from([("models/long".to_owned(), file.clone())]), squeezed).unwrap();
+        let (plain, small) = (with_file(false), with_file(true));
+        assert!(plain.len() > long.len() && small.len() < long.len() / 20, "{} and {}", plain.len(), small.len());
+        entries.insert("models/long".into(), long);
+        for pack in [plain, small] {
+            assert_eq!(package::read_pack(&pack).unwrap(), entries);
+        }
+        fs::remove_file(&file).unwrap();
         let last = bytes.len() - 1;
         bytes[last] ^= 1;
         assert!(
@@ -1286,7 +1298,7 @@ mod tests {
         );
         let mut bad = Entries::new();
         bad.insert("../escape".into(), Vec::new());
-        assert!(package::write_pack(&mut Vec::new(), &bad).is_err());
+        assert!(write(&bad, &Files::new(), true).is_err());
     }
 
     #[cfg(unix)]
@@ -1319,19 +1331,9 @@ mod tests {
         );
         let pack = fs::read(app.join("Contents/Resources/game.hpak")).unwrap();
         assert!(package::read_pack(&pack).is_ok());
-        assert!(
-            app.join("Contents/Resources/project/scenes/Main.scene.hor")
-                .is_file()
-        );
-        assert!(
-            !app.join("Contents/Resources/project/assets/sprites/unused_junk.png")
-                .exists()
-        );
-        assert!(
-            fs::read_to_string(&launcher)
-                .unwrap()
-                .contains("--scene 'scenes/Main.scene.hor'")
-        );
+        assert!(!app.join("Contents/Resources/project").exists(), "everything is there once");
+        let launcher = fs::read_to_string(&launcher).unwrap();
+        assert!(launcher.contains("--pack \"$base/../Resources/game.hpak\" --scene 'scenes/Main.scene.hor'"), "{launcher}");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1602,18 +1604,13 @@ mod tests {
         let root = project();
         let player = root.join("horizon-player");
         fs::write(&player, b"player").unwrap();
-        let mut entries = Entries::new();
-        entries.insert("project.hor".into(), Vec::new());
-        for from_pack in [false, true] {
-            let folder = root.join(format!("out-{from_pack}"));
-            package::bundle_native(
-                &folder, "Dash", &player, "s.hor", &player, &entries, from_pack,
-            )
-            .unwrap();
-            let launcher = fs::read_to_string(folder.join("Dash")).unwrap();
-            assert_eq!(launcher.contains("--pack \"$base/game.hpak\""), from_pack);
-            assert_eq!(launcher.contains("--project \"$base/project\""), !from_pack);
-        }
+        let (pack, folder) = (root.join("pack"), root.join("out"));
+        fs::write(&pack, b"pack").unwrap();
+        package::bundle_native(&folder, "Dash", &player, "s.hor", &pack).unwrap();
+        let launcher = fs::read_to_string(folder.join("Dash")).unwrap();
+        assert!(launcher.contains("--pack \"$base/game.hpak\" --scene 's.hor'"), "{launcher}");
+        assert_eq!(fs::read(folder.join("game.hpak")).unwrap(), b"pack");
+        assert!(!folder.join("project").exists(), "everything is there once");
         fs::remove_dir_all(root).unwrap();
     }
 

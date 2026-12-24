@@ -506,6 +506,11 @@ impl Inspector {
         self.scripts.get(kind)?.fields.iter().find(|field| field.name == name)
     }
 
+    /// What a field of a script is when a scene doesn't say it. `None` for one that a scene has to say.
+    pub fn script_default(&self, kind: &str, name: &str) -> Option<String> {
+        self.script_field(kind, name).filter(|field| !field.is_needed).map(|field| field.value.clone())
+    }
+
     /// The fields of a script that nobody has `written`, with their defaults. `property` makes the property of one.
     fn unwritten(
         &self,

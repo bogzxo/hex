@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Read, Write};
-use std::path::{Component, Path};
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Component, Path, PathBuf};
+
+use horizon::content::squeezed;
+use sha2::{Digest, Sha256};
 
 const MAGIC: &[u8; 8] = b"HZPAK001";
 /// The folder of a pack that holds what the cook adds: its manifest, program and native objects.
@@ -9,7 +12,10 @@ pub(super) const META: &str = "__hpak__/";
 const ENTRY_FIELDS: usize = 2 + 8 + 8 + 32;
 
 pub(super) type Entries = BTreeMap<String, Vec<u8>>;
+/// Files of a game that stay on the disk until they are written into its pack, by their place in it.
+pub(super) type Files = BTreeMap<String, PathBuf>;
 
+#[cfg(test)]
 fn digest(bytes: &[u8]) -> [u8; 32] {
     crate::modules::sha256_bytes(bytes)
 }
@@ -23,11 +29,38 @@ pub(super) fn relative_path(path: &str) -> bool {
             .all(|part| matches!(part, Component::Normal(_)))
 }
 
-/// Little-endian header and sorted index entries (name length, absolute offset, byte
-/// length, SHA-256 and UTF-8 name), followed by the adjacent entry payloads.
-pub(super) fn write_pack(mut out: impl Write, entries: &Entries) -> io::Result<()> {
+/// Counts and sums up what goes through it.
+struct Summed<'a, W> {
+    out: &'a mut W,
+    sum: Sha256,
+    length: u64,
+}
+
+impl<W: Write> Write for Summed<'_, W> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.out.write(bytes)?;
+        self.sum.update(&bytes[..written]);
+        self.length += written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+/// Shorter files stay as they are. Whoever reads one gets a whole piece of the disk in any case.
+const SHORT: u64 = 4096;
+
+/// Writes the pack of a game: its `entries`, and `files` that are read from the disk one after the other, because a game
+/// may have more of them than anybody has memory. With `squeezed` those that get smaller by it are
+/// [squeezed](horizon::content::squeezed). A player reads single pages of a mesh out of them all the same.
+pub(super) fn write_pack(out: &mut (impl Write + Seek), entries: &Entries, files: &Files, squeezed: bool) -> io::Result<()> {
+    let mut names: Vec<&String> = entries.keys().chain(files.keys()).collect();
+    names.sort_unstable();
+    names.dedup();
     let mut offset = 12u64;
-    for name in entries.keys() {
+    for name in &names {
         if !relative_path(name) || name.len() > u16::MAX as usize {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -36,21 +69,55 @@ pub(super) fn write_pack(mut out: impl Write, entries: &Entries) -> io::Result<(
         }
         offset += (ENTRY_FIELDS + name.len()) as u64;
     }
-    let count = u32::try_from(entries.len()).map_err(io::Error::other)?;
-    out.write_all(MAGIC)?;
-    out.write_all(&count.to_le_bytes())?;
-    for (name, bytes) in entries {
-        out.write_all(&(name.len() as u16).to_le_bytes())?;
-        out.write_all(&offset.to_le_bytes())?;
-        out.write_all(&(bytes.len() as u64).to_le_bytes())?;
-        out.write_all(&digest(bytes))?;
-        out.write_all(name.as_bytes())?;
-        offset += bytes.len() as u64;
+    let count = u32::try_from(names.len()).map_err(io::Error::other)?;
+    let mut index = Vec::with_capacity(offset as usize);
+    index.extend_from_slice(MAGIC);
+    index.extend_from_slice(&count.to_le_bytes());
+    out.seek(SeekFrom::Start(offset))?;
+    for name in names {
+        let (mut from, length): (Box<dyn ReadAgain>, u64) = match (entries.get(name), files.get(name)) {
+            (Some(bytes), _) => (Box::new(io::Cursor::new(bytes.as_slice())), bytes.len() as u64),
+            (None, Some(path)) => {
+                let named = |why: io::Error| io::Error::new(why.kind(), format!("{}: {why}", path.display()));
+                let file = fs::File::open(path).map_err(named)?;
+                let length = file.metadata()?.len();
+                (Box::new(file), length)
+            }
+            (None, None) => continue,
+        };
+        let mut to = Summed { out: &mut *out, sum: Sha256::new(), length: 0 };
+        if !squeezed || length < SHORT || squeezed::squeeze(&mut from, &mut to)?.is_none() {
+            // What there is of the smaller one is shorter, so nothing of it is left.
+            from.seek(SeekFrom::Start(0))?;
+            to.out.seek(SeekFrom::Start(offset))?;
+            (to.sum, to.length) = (Sha256::new(), 0);
+            io::copy(&mut from, &mut to)?;
+        }
+        index.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        index.extend_from_slice(&offset.to_le_bytes());
+        index.extend_from_slice(&to.length.to_le_bytes());
+        index.extend_from_slice(&to.sum.finalize());
+        index.extend_from_slice(name.as_bytes());
+        offset += to.length;
     }
-    for bytes in entries.values() {
-        out.write_all(bytes)?;
-    }
-    Ok(())
+    out.seek(SeekFrom::Start(0))?;
+    out.write_all(&index)?;
+    out.flush()
+}
+
+trait ReadAgain: Read + Seek {}
+impl<T: Read + Seek> ReadAgain for T {}
+
+/// The SHA-256 of a file in hexadecimal digits.
+pub(super) fn sum_of(path: &Path) -> io::Result<String> {
+    let mut to = Summed { out: &mut io::sink(), sum: Sha256::new(), length: 0 };
+    io::copy(&mut fs::File::open(path)?, &mut to)?;
+    Ok(to.sum.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Moves the finished pack to where it stays. It may be gigabytes, so it is copied only to another disk.
+pub(super) fn put_pack(pack: &Path, to: &Path) -> io::Result<()> {
+    fs::rename(pack, to).or_else(|_| fs::copy(pack, to).map(drop))
 }
 
 #[cfg(test)]
@@ -100,32 +167,12 @@ pub(super) fn read_pack(bytes: &[u8]) -> io::Result<Entries> {
         if digest(data) != hash {
             return Err(invalid());
         }
-        entries.insert(name.to_owned(), data.to_vec());
+        entries.insert(name.to_owned(), squeezed::expand(data.to_vec())?);
     }
     if end != bytes.len() {
         return Err(invalid());
     }
     Ok(entries)
-}
-
-pub(super) fn materialize(root: &Path, entries: &Entries) -> io::Result<()> {
-    for (name, bytes) in entries {
-        if !relative_path(name) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Invalid project path",
-            ));
-        }
-        if name.starts_with(META) {
-            continue;
-        }
-        let path = root.join(name);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::write(path, bytes)?;
-    }
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -159,8 +206,6 @@ pub(super) fn bundle_mac(
     player: &Path,
     scene: &str,
     pack: &Path,
-    project: &Entries,
-    from_pack: bool,
 ) -> io::Result<()> {
     let bin = bundle.join("Contents/MacOS");
     let resources = bundle.join("Contents/Resources");
@@ -170,21 +215,15 @@ pub(super) fn bundle_mac(
     fs::copy(player, &player_destination)?;
     executable(&player_destination)?;
     let launcher = bin.join(name);
-    let source = if from_pack {
-        "--pack \"$base/../Resources/game.hpak\""
-    } else {
-        "--project \"$base/../Resources/project\""
-    };
     fs::write(
         &launcher,
         format!(
-            "#!/bin/sh\nset -eu\nbase=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec \"$base/horizon-player\" {source} --scene {} \"$@\"\n",
+            "#!/bin/sh\nset -eu\nbase=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec \"$base/horizon-player\" --pack \"$base/../Resources/game.hpak\" --scene {} \"$@\"\n",
             shell_arg(scene)
         ),
     )?;
     executable(&launcher)?;
-    fs::copy(pack, resources.join("game.hpak"))?;
-    materialize(&resources.join("project"), project)?;
+    put_pack(pack, &resources.join("game.hpak"))?;
     let id: String = name
         .to_ascii_lowercase()
         .chars()
@@ -270,7 +309,7 @@ pub(super) fn bundle_windows(folder: &Path, name: &str, player: &Path, pack: &Pa
     without_console(&mut program)?;
     fs::create_dir_all(folder)?;
     fs::write(folder.join(format!("{name}.exe")), program)?;
-    fs::copy(pack, folder.join("game.hpak"))?;
+    put_pack(pack, &folder.join("game.hpak"))?;
     Ok(())
 }
 
@@ -292,7 +331,7 @@ fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
 pub(super) const COOKED_BESIDE: &str = "cooked";
 
 /// A folder for a web server. `page` is the program of the engine's page, with what belongs to it beside it.
-pub(super) fn bundle_web(folder: &Path, title: &str, page: &Path, pack: &Path, cooked: &Entries) -> io::Result<()> {
+pub(super) fn bundle_web(folder: &Path, title: &str, page: &Path, pack: &Path, cooked: &Entries, files: &Files) -> io::Result<()> {
     let from = page.parent().unwrap_or(Path::new(""));
     let html = fs::read_to_string(from.join("game.html"))?;
     let title = title.replace('&', "&amp;").replace('<', "&lt;");
@@ -306,14 +345,18 @@ pub(super) fn bundle_web(folder: &Path, title: &str, page: &Path, pack: &Path, c
     if snippets.is_dir() {
         copy_folder(&snippets, &folder.join("snippets"))?;
     }
-    fs::copy(pack, folder.join("game.hpak"))?;
-    if !cooked.is_empty() {
+    put_pack(pack, &folder.join("game.hpak"))?;
+    if !cooked.is_empty() || !files.is_empty() {
         fs::create_dir_all(folder.join(COOKED_BESIDE))?;
     }
     for (path, bytes) in cooked {
         // Their names are made from what is in them, so they can all lie beside each other.
         let name = path.rsplit('/').next().unwrap_or(path);
         fs::write(folder.join(COOKED_BESIDE).join(name), bytes)?;
+    }
+    for (path, file) in files {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        fs::copy(file, folder.join(COOKED_BESIDE).join(name))?;
     }
     Ok(())
 }
@@ -324,25 +367,17 @@ pub(super) fn bundle_native(
     player: &Path,
     scene: &str,
     pack: &Path,
-    project: &Entries,
-    from_pack: bool,
 ) -> io::Result<()> {
     fs::create_dir_all(folder)?;
     let engine = "horizon-player";
     fs::copy(player, folder.join(engine))?;
     executable(&folder.join(engine))?;
-    fs::copy(pack, folder.join("game.hpak"))?;
-    materialize(&folder.join("project"), project)?;
+    put_pack(pack, &folder.join("game.hpak"))?;
     let launcher = folder.join(name);
-    let source = if from_pack {
-        "--pack \"$base/game.hpak\""
-    } else {
-        "--project \"$base/project\""
-    };
     fs::write(
         &launcher,
         format!(
-            "#!/bin/sh\nset -eu\nbase=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec \"$base/{engine}\" {source} --scene {} \"$@\"\n",
+            "#!/bin/sh\nset -eu\nbase=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\nexec \"$base/{engine}\" --pack \"$base/game.hpak\" --scene {} \"$@\"\n",
             shell_arg(scene)
         ),
     )?;

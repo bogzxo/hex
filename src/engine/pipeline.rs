@@ -219,11 +219,15 @@ fn pose(doc: &Document, id: usize) -> (&'static str, Vec<(&'static str, String)>
     ("Transform2D", fields)
 }
 
+/// What a field of a script is when a scene doesn't say it, by the names of the script and the field.
+pub(super) type DefaultOf<'a> = &'a dyn Fn(&str, &str) -> Option<String>;
+
 /// The fields of `now` that `was` has another value for, and those only `was` has with the value
 /// they fall back to.
 fn changed(
     was: Option<(&Component, &str)>,
     (now, source): (&Component, &str),
+    default: DefaultOf,
 ) -> Vec<(String, String)> {
     let old = |key: &str| was.and_then(|(was, source)| field_value(&was.fields, source, &[key]));
     let mut out: Vec<_> = now
@@ -237,7 +241,8 @@ fn changed(
     let gone = was.iter().flat_map(|(was, _)| &was.fields);
     for field in gone.filter(|field| field_value(&now.fields, source, &[&field.name]).is_none()) {
         let none = || (field.name == "enabled").then(|| "true".to_owned());
-        if let Some(value) = inspector::default_value(now, source, &field.name).or_else(none) {
+        let of_script = || default(&now.kind, &field.name);
+        if let Some(value) = inspector::default_value(now, source, &field.name).or_else(of_script).or_else(none) {
             out.push((field.name.clone(), value));
         }
     }
@@ -279,8 +284,8 @@ pub(super) fn numbered_paths(doc: &Document) -> Vec<Vec<String>> {
 }
 
 /// What the running scene has to be told for it to be as `now` when it was as `was`: entities that came or went,
-/// poses, and the components the engine itself has. Scripts of an entity that was there take theirs at the next Play.
-pub(super) fn live_edits(was: &Document, now: &Document) -> Vec<BridgeMessage> {
+/// poses, components and the values of scripts.
+pub(super) fn live_edits(was: &Document, now: &Document, default: DefaultOf) -> Vec<BridgeMessage> {
     let (old_paths, paths) = (numbered_paths(was), numbered_paths(now));
     let by_path: HashMap<_, _> = old_paths.iter().enumerate().map(|(id, path)| (path.as_slice(), id)).collect();
     // The entity each one was before. What is in a new one is new as well, and so is an instance of another prefab.
@@ -302,7 +307,7 @@ pub(super) fn live_edits(was: &Document, now: &Document) -> Vec<BridgeMessage> {
     }
     for (id, entity) in now.entities.iter().enumerate() {
         match old[id] {
-            Some(before) => changes_of(was, before, now, id, &paths[id], &mut out),
+            Some(before) => changes_of((was, before), (now, id), &paths[id], default, &mut out),
             // It comes with everything in it.
             None if entity.parent.is_some_and(|parent| old[parent].is_none()) => {}
             None => out.push(BridgeMessage::AddToScene {
@@ -317,11 +322,10 @@ pub(super) fn live_edits(was: &Document, now: &Document) -> Vec<BridgeMessage> {
 
 /// What is another in the entity `id` than it was in `before`.
 fn changes_of(
-    was: &Document,
-    before: usize,
-    now: &Document,
-    id: usize,
+    (was, before): (&Document, usize),
+    (now, id): (&Document, usize),
     names: &[String],
+    default: DefaultOf,
     out: &mut Vec<BridgeMessage>,
 ) {
     let (entity, old) = (&now.entities[id], &was.entities[before]);
@@ -344,7 +348,7 @@ fn changes_of(
     if !own.is_empty() {
         out.push(set(names, "Entity", &own));
     }
-    component_changes((old, was), (entity, now), names, out);
+    component_changes((old, was), (entity, now), names, default, out);
     // `sprite.tint: ...` on an instance is a field of a component its prefab has, and
     // `Child.sprite.tint: ...` one of an entity in it.
     for field in entity.fields.iter().filter(|field| field.name.contains('.')) {
@@ -366,14 +370,12 @@ fn component_changes(
     (old, was): (&Entity, &Document),
     (entity, now): (&Entity, &Document),
     names: &[String],
+    default: DefaultOf,
     out: &mut Vec<BridgeMessage>,
 ) {
-    let known = |kind: &str| {
-        super::document::builtin(kind) || super::schema3d::fields(kind).is_some()
-    };
     let mut kinds: Vec<&str> = vec![];
     for component in entity.components.iter().chain(&old.components) {
-        if known(&component.kind) && !kinds.contains(&&*component.kind) {
+        if !kinds.contains(&&*component.kind) {
             kinds.push(&component.kind);
         }
     }
@@ -404,7 +406,7 @@ fn component_changes(
         }
         for (nth, at) in after.iter().enumerate() {
             let before = stays.get(nth).map(|at| (&old.components[*at], was.source.as_str()));
-            let fields = changed(before, (&entity.components[*at], &now.source));
+            let fields = changed(before, (&entity.components[*at], &now.source), default);
             if !fields.is_empty() || before.is_none() {
                 out.push(set(names, &called(nth), &fields));
             }
@@ -415,6 +417,11 @@ fn component_changes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn news(was: &Document, now: &Document) -> Vec<BridgeMessage> {
+        let default = |script: &str, field: &str| (script == "Walker" && field == "speed").then(|| "2".to_owned());
+        live_edits(was, now, &default)
+    }
 
     const SCENE: &str = r#"scene 2d
 entity Torch {
@@ -463,7 +470,7 @@ entity Hero: prefabs.Hero {
     #[test]
     fn the_running_game_is_told_what_changed_and_no_more() {
         let was = doc(SCENE);
-        assert!(live_edits(&was, &was).is_empty());
+        assert!(news(&was, &was).is_empty());
         let now = doc(&SCENE
             .replace("(10, 20)", "(11, 20)")
             .replace("roughness: 0.5", "normal_strength: 0.75")
@@ -471,11 +478,12 @@ entity Hero: prefabs.Hero {
             .replace("speed: 2", "speed: 3")
             .replace("metallic: 0.1", "metallic: 0.9"));
         assert_eq!(
-            told(&live_edits(&was, &now)),
+            told(&news(&was, &now)),
             [
                 "Torch Transform2D at: (11, 20)",
                 "Torch Sprite2D normal_strength: 0.75, roughness: 1",
                 "Torch Light2D radius: 120",
+                "Torch TorchFlicker speed: 3",
                 "Hero sprite metallic: 0.9",
             ]
         );
@@ -498,10 +506,10 @@ entity Hero: prefabs.Hero { at: (4, 0, 0) }
     #[test]
     fn a_running_3d_game_is_told_of_places_lights_and_materials() {
         let was = doc(ROOM);
-        assert!(live_edits(&was, &was).is_empty());
+        assert!(news(&was, &was).is_empty());
         let edits = |from: &str, to: &str| {
             assert!(ROOM.contains(from));
-            told(&live_edits(&was, &doc(&ROOM.replace(from, to))))
+            told(&news(&was, &doc(&ROOM.replace(from, to))))
         };
         assert_eq!(edits("(1, 0, 2)", "(1, 0.5, 2)"), ["Hall/Pillar Transform3D at: (1, 0.5, 2)"]);
         assert_eq!(
@@ -513,8 +521,11 @@ entity Hero: prefabs.Hero { at: (4, 0, 0) }
         // The second material is not taken for the first.
         assert_eq!(edits("metallic: 1", "metallic: 0.5"), ["Hall/Pillar Material3D#1 metallic: 0.5"]);
         assert_eq!(edits(", roughness: 0.8", ""), ["Hall/Pillar Material3D roughness: 0.6"]);
-        // Scripts take theirs at the next Play.
-        assert!(edits("speed: 2", "speed: 3").is_empty());
+        assert_eq!(edits("speed: 2", "speed: 3"), ["Hall/Pillar Turner speed: 3"]);
+        // Without a value a script has its default, and one that nobody knows keeps what it has.
+        assert_eq!(edits("Turner turner { speed: 2 }", "Turner turner {}"), Vec::<String>::new());
+        let walker = |fields: &str| doc(&ROOM.replace("Turner turner { speed: 2 }", &format!("Walker walker {{{fields}}}")));
+        assert_eq!(told(&news(&walker(" speed: 9 "), &walker(""))), ["Hall/Pillar Walker speed: 2"]);
         assert_eq!(
             edits("entity Hero", "entity Cup { at: (0, 1, 0), PrototypeBlock3D block { shape: cylinder } }\nentity Hero"),
             ["add to '' scene 3d entity Cup { at: (0, 1, 0), PrototypeBlock3D block { shape: cylinder } }"]
@@ -526,7 +537,7 @@ entity Hero: prefabs.Hero { at: (4, 0, 0) }
         let edits = |from: &str, to: &str| {
             assert!(ROOM.contains(from));
             let now = doc(&ROOM.replace(from, to));
-            (told(&live_edits(&doc(ROOM), &now)), told(&live_edits(&now, &doc(ROOM))))
+            (told(&news(&doc(ROOM), &now)), told(&news(&now, &doc(ROOM))))
         };
         let (gone, back) = edits("entity Hero: prefabs.Hero { at: (4, 0, 0) }", "");
         assert_eq!(gone, ["remove Hero"]);
@@ -564,11 +575,11 @@ entity Hero: prefabs.Hero { at: (4, 0, 0) }
     fn two_of_one_name_are_told_apart() {
         let two = "scene 3d\nentity Lamp { at: (1, 0, 0) }\nentity Lamp { at: (2, 0, 0) }\n";
         let was = doc(two);
-        assert!(live_edits(&was, &was).is_empty());
+        assert!(news(&was, &was).is_empty());
         let moved = doc(&two.replace("(2, 0, 0)", "(3, 0, 0)"));
-        assert_eq!(told(&live_edits(&was, &moved)), ["Lamp#1 Transform3D at: (3, 0, 0)"]);
+        assert_eq!(told(&news(&was, &moved)), ["Lamp#1 Transform3D at: (3, 0, 0)"]);
         let one = doc("scene 3d\nentity Lamp { at: (1, 0, 0) }\n");
-        assert_eq!(told(&live_edits(&was, &one)), ["remove Lamp#1"]);
+        assert_eq!(told(&news(&was, &one)), ["remove Lamp#1"]);
     }
 
     #[test]
@@ -579,7 +590,7 @@ entity Hero: prefabs.Hero { at: (4, 0, 0) }
         let id = set_preset(&mut now, "pathtraced").unwrap();
         assert_eq!(label(&now), Some("Path-Traced PBR GI"));
         assert!(is_component(&now, id, Some(0)));
-        let edits = told(&live_edits(&was, &now));
+        let edits = told(&news(&was, &now));
         assert_eq!(edits.len(), 1);
         assert!(edits[0].starts_with("add to '' scene 2d entity RenderPipeline"), "{edits:?}");
         assert!(edits[0].contains("preset: pathtraced"), "{edits:?}");
@@ -592,7 +603,7 @@ entity Hero: prefabs.Hero { at: (4, 0, 0) }
         let was = now.clone();
         set_preset(&mut now, "unlit").unwrap();
         assert_eq!(label(&now), Some("Unlit"));
-        let edits = told(&live_edits(&was, &now));
+        let edits = told(&news(&was, &now));
         assert_eq!(edits.len(), 1);
         for part in [
             "preset: unlit",
@@ -605,7 +616,7 @@ entity Hero: prefabs.Hero { at: (4, 0, 0) }
         assert_eq!(now.source, was.source);
 
         // The game goes back to the preset as well.
-        let edits = told(&live_edits(
+        let edits = told(&news(
             &doc(&was.source.replace("pathtraced", "unlit")),
             &now,
         ));
