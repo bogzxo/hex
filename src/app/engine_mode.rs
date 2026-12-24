@@ -84,6 +84,8 @@ pub(super) struct EngineState {
     play_waiting: bool,
     /// Whether the game was started from its own first scene last, and not in the one that was open.
     from_first: bool,
+    /// The game was started to run without the debugger.
+    pub(super) undebugged: bool,
     lines: Option<Receiver<GameLine>>,
     /// The same of a game that was stopped, until it is gone.
     last_lines: Option<Receiver<GameLine>>,
@@ -1457,12 +1459,21 @@ impl super::HexApp {
     /// Plays the scene that is open in the Engine workspace, or the game from its first one if a prefab is.
     pub(super) fn engine_run(&mut self) {
         self.engine_state.from_first = false;
+        self.engine_state.undebugged = false;
+        self.engine_run_again();
+    }
+
+    /// The same without the debugger, so that nothing stops the scripts and they run as fast as in a published game.
+    pub(super) fn engine_run_undebugged(&mut self) {
+        self.engine_state.from_first = false;
+        self.engine_state.undebugged = true;
         self.engine_run_again();
     }
 
     /// Plays the game from the scene it starts with.
     fn engine_run_game(&mut self) {
         self.engine_state.from_first = true;
+        self.engine_state.undebugged = false;
         self.engine_run_again();
     }
 
@@ -1518,8 +1529,8 @@ impl super::HexApp {
         if let Some(endpoint) = runtime.as_ref().and_then(|runtime| runtime.endpoint().ok()) {
             if bridge_flag {
                 args.extend(["--bridge".to_owned(), endpoint]);
-                // Held before its first tick until the debugger has set the breakpoints.
-                if self.tools.debug.script_breakpoints() > 0 {
+                // Held before its first tick until the debugger has said where to stop.
+                if self.tools.debug.script_stops() > 0 && !self.engine_state.undebugged {
                     args.push("--wait-for-debugger".to_owned());
                 }
             } else {
@@ -1594,7 +1605,8 @@ impl super::HexApp {
     /// A second Stop is therefore one that doesn't wait.
     pub(super) fn engine_let_end(&mut self) -> bool {
         let debug = &self.tools.debug;
-        let has_debugger = debug.is_game() && !debug.is_stopped() && !debug.is_waiting();
+        let has_debugger =
+            debug.is_game() && debug.script_breakpoints() > 0 && !debug.is_stopped() && !debug.is_waiting();
         if !has_debugger || self.engine_state.child.is_none() || self.engine_state.ends_since.is_some() {
             return false;
         }

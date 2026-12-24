@@ -31,8 +31,8 @@ use super::super::shell::{NoticeAction, NoticeSeverity};
 pub(in crate::app) struct DebuggedGame {
     /// Its process.
     id: u32,
-    /// The breakpoints there were when the debugger was last in it.
-    breakpoints: usize,
+    /// The reasons to stop there were when the debugger was last in it.
+    stops: usize,
     /// It does nothing until the debugger has come.
     waits: bool,
 }
@@ -261,34 +261,36 @@ impl super::super::HexApp {
         }
     }
 
-    /// Looks into the scripts of the running game as soon as one of them has a breakpoint, from the
-    /// start of the game or from the moment the first one is set. Asked every frame.
+    /// Looks into the scripts of the running game as soon as they have a reason to stop, a breakpoint
+    /// or that faults are one. That is from the start of the game, or from the moment another reason
+    /// comes if it was started without the debugger. Asked every frame.
     pub(super) fn tools_follow_game(&mut self) {
         let Some(id) = self.engine_child_id() else {
             self.tools_state.debugged_game = None;
             return;
         };
-        let breakpoints = self.tools.debug.script_breakpoints();
+        let stops = self.tools.debug.script_stops();
+        let undebugged = self.engine_state.undebugged;
         let game = match &mut self.tools_state.debugged_game {
             Some(game) if game.id == id => game,
             other => other.insert(DebuggedGame {
                 id,
-                breakpoints: 0,
-                // With a breakpoint it was started to wait for the debugger, so one has to come,
-                // whatever happens to the breakpoint until then.
-                waits: breakpoints > 0,
+                stops,
+                // It was started to wait for the debugger, so one has to come, whatever happens to
+                // the breakpoints until then.
+                waits: stops > 0 && !undebugged,
             }),
         };
         if self.tools.debug.is_debugging() {
-            game.breakpoints = breakpoints;
+            game.stops = stops;
             if let Some(answered) = self.tools.debug.take_news_of_game() {
                 self.tools_say_of_game(answered);
             }
             return;
         }
-        // Whoever left the game to itself is asked for again with the next breakpoint.
-        if !game.waits && breakpoints <= game.breakpoints {
-            game.breakpoints = breakpoints;
+        // Whoever left the game to itself is asked for again with the next reason to stop.
+        if !game.waits && stops <= game.stops {
+            game.stops = stops;
             return;
         }
         let Some((input, output)) = self.engine_debugger() else {
@@ -297,7 +299,7 @@ impl super::super::HexApp {
         self.tools.debug.attach_game(input, output);
         self.tools_state.debugged_game = Some(DebuggedGame {
             id,
-            breakpoints,
+            stops,
             waits: false,
         });
         self.tools_state.debug_panel_dirty = true;
@@ -307,9 +309,9 @@ impl super::super::HexApp {
     /// nothing up.
     fn tools_say_of_game(&mut self, answered: bool) {
         let said = if answered {
-            "The game answered. Its breakpoints are set."
+            "The game answered. It stops from now on where it should."
         } else {
-            "Still waiting for the game to answer the debugger. Breakpoints count as soon as it does."
+            "Still waiting for the game to answer the debugger. It stops nowhere until it does."
         };
         self.tools
             .output
@@ -373,7 +375,7 @@ impl super::super::HexApp {
         if self.game_2d_root().is_some() {
             self.save_all_now();
             self.engine_enter();
-            self.engine_run();
+            self.engine_run_undebugged();
             return true;
         }
         self.tools_refresh_launch_summary();

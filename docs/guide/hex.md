@@ -54,6 +54,7 @@ What is wrong is underlined, and **Ctrl+Shift+M** lists all of it. A click on a 
 | Key | What it does |
 |---|---|
 | F5 | Starts the game or the program, and goes on after a stop |
+| Ctrl+F5 | Starts it without the debugger, so nothing stops it |
 | Shift+F5 | Ends it |
 | F9 | Sets or takes away a breakpoint, like a click beside the line number |
 | F10 | One line further |

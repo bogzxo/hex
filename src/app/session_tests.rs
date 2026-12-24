@@ -939,6 +939,42 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
     );
 }
 
+#[test]
+fn a_game_stops_where_a_script_fails_without_a_breakpoint() {
+    alone(
+        "a_game_stops_where_a_script_fails_without_a_breakpoint",
+        &["hidl", "horizon-player"],
+        |folder| {
+            let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/super_solstice");
+            let project = folder.join("game");
+            copy(&sample, &project);
+            let script = project.join("scripts/MarioController.hor");
+            let text = fs::read_to_string(&script).expect("the script");
+            let tick = "this.grounded = me.body.on_floor()";
+            let line = text.lines().position(|line| line.contains(tick)).expect("a line");
+            let fails = format!("let none = [1]; print(none[none.len()]); {tick}");
+            fs::write(&script, text.replacen(tick, &fails, 1)).expect("a file");
+            let mut window = start(folder, &[&project.display().to_string()]);
+            assert_eq!(app(&mut window).tools.debug.script_breakpoints(), 0);
+
+            keys(&mut window, "F5");
+            wait(&mut window, "the stop at the fault", |app| {
+                let debug = &app.tools.debug;
+                debug.is_stopped() && debug.active_location().is_some_and(|at| at.line == line)
+            });
+            keys(&mut window, "Shift+F5");
+
+            // Without the debugger it only says what failed.
+            keys(&mut window, "Ctrl+F5");
+            wait(&mut window, "the word of the fault", |app| {
+                assert!(!app.tools.debug.is_debugging());
+                said_by_the_game(app).contains("MarioController.hor")
+            });
+            keys(&mut window, "Shift+F5");
+        },
+    );
+}
+
 /// What the game says to the debugger, held back until it may be heard.
 struct Late<R>(R, Arc<AtomicBool>);
 
