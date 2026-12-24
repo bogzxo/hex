@@ -388,6 +388,10 @@ pub(super) struct Viewport3D {
     pick: Option<PickTicket>,
     /// What is clicked is added to the selection, or taken out of it.
     picks_also: bool,
+    /// Where the menu opens once it is known what is there, after a right click.
+    menu_at: Option<Vec2>,
+    /// Where the pointer went down to look around, as long as it hasn't left the place and no key flew.
+    clicked: Option<Vec2>,
     /// The poses of the running game that are on show, by their version, and what was held then.
     followed: Option<(u64, Option<usize>)>,
     dragged: Option<Dragged>,
@@ -499,6 +503,8 @@ impl Viewport3D {
             extent: [1, 1],
             pick: None,
             picks_also: false,
+            menu_at: None,
+            clicked: None,
             followed: None,
             dragged: None,
             dropped: None,
@@ -1407,6 +1413,26 @@ impl EngineWorkspaceView {
         view.draw(document, plays.then_some(&self.play.live), self.chosen(), painting, area, frame);
     }
 
+    /// Chooses what was clicked, and opens the menu for it after a right click.
+    fn found_3d(&mut self, ctx: &mut EventCtx, found: Option<usize>, also: bool) {
+        ctx.redraw();
+        let menu = self.view3d.get_mut().as_mut().and_then(|view| view.menu_at.take());
+        if let Some(point) = menu {
+            self.choose_for_menu(found);
+            ctx.open_context_menu(point);
+            return;
+        }
+        match found {
+            Some(id) if also => self.choose_also(id),
+            // Beside everything with Shift held is a miss, and the selection stays.
+            None if also => {}
+            found => self.select(found),
+        }
+        if let Some(id) = found {
+            self.reveal(id);
+        }
+    }
+
     pub(super) fn tick_3d(&mut self, ctx: &mut EventCtx, dt: f32) {
         let Some(view) = self.view3d.get_mut() else { return };
         let mut problems = std::mem::take(&mut view.scene.problems);
@@ -1433,16 +1459,7 @@ impl EngineWorkspaceView {
             ctx.redraw();
         }
         if let Some(found) = picked {
-            match found {
-                Some(id) if also => self.choose_also(id),
-                // Beside everything with Shift held is a miss, and the selection stays.
-                None if also => {}
-                found => self.select(found),
-            }
-            if let Some(id) = found {
-                self.reveal(id);
-            }
-            ctx.redraw();
+            self.found_3d(ctx, found, also);
         }
         let area = self.view_area.get();
         if self.view3d.get_mut().as_mut().is_some_and(|view| view.follow(area)) {
@@ -1943,6 +1960,7 @@ impl EngineWorkspaceView {
         let Some((Hold::Frame(from), _)) = view.hold else { return };
         if from.distance(to) < CLICK {
             view.picks_also = true;
+            view.menu_at = None;
             view.pick = Some(view.extractor.pick(0, view.pixel(from, area)));
             return;
         }
@@ -2082,6 +2100,7 @@ impl EngineWorkspaceView {
                     MouseButton::Left if event.modifiers.shift => Hold::Frame(p.position),
                     MouseButton::Left => {
                         view.picks_also = event.modifiers.primary();
+                        view.menu_at = None;
                         view.pick = Some(view.extractor.pick(0, view.pixel(p.position, area)));
                         self.popover = None;
                         ctx.focus();
@@ -2091,6 +2110,7 @@ impl EngineWorkspaceView {
                     }
                     _ => return false,
                 };
+                view.clicked = matches!(hold, Hold::Look).then_some(p.position);
                 view.hold = Some((hold, p.position));
                 view.flight.fast = event.modifiers.shift;
                 self.popover = None;
@@ -2102,6 +2122,7 @@ impl EngineWorkspaceView {
                 let Some(view) = self.view3d.get_mut() else { return false };
                 let Some((hold, last)) = &mut view.hold else { return false };
                 let by = p.position - std::mem::replace(last, p.position);
+                view.clicked = view.clicked.filter(|from| from.distance(p.position) < CLICK);
                 match *hold {
                     Hold::Look => view.eye.look(by),
                     Hold::Orbit(about) => view.eye.orbit(by, about),
@@ -2121,6 +2142,13 @@ impl EngineWorkspaceView {
                 }
                 if p.phase == Phase::Up {
                     self.choose_within(p.position, area);
+                    // Nothing was looked at or flown to, so it was a click, and what is there gets its menu.
+                    if let Some(view) = self.view3d.get_mut()
+                        && let Some(at) = view.clicked.take()
+                    {
+                        view.menu_at = Some(at);
+                        view.pick = Some(view.extractor.pick(0, view.pixel(at, area)));
+                    }
                 }
                 self.release_3d(p.phase == Phase::Up);
                 ctx.release();
@@ -2134,15 +2162,32 @@ impl EngineWorkspaceView {
                     return false;
                 }
                 let Some(view) = self.view3d.get_mut() else { return false };
+                let pixels = scroll.pixels(area.size());
                 let steps = match scroll.unit {
                     ScrollUnit::Lines => scroll.delta.y,
-                    _ => scroll.pixels(area.size()).y / (ROW * 3.0),
+                    _ => pixels.y / (ROW * 3.0),
                 };
+                // Two fingers move the scene along with them, and turn it with Alt held. A wheel counts in lines.
+                let fingers = scroll.unit != ScrollUnit::Lines
+                    && !(event.modifiers.control || event.modifiers.primary());
                 if looking {
+                    view.clicked = None;
                     view.eye.change_speed(steps);
+                } else if fingers && event.modifiers.alt {
+                    view.eye.orbit(pixels, view.pivot(selected));
+                } else if fingers {
+                    view.eye.pan(pixels, area.height);
                 } else {
                     view.eye.zoom(steps, event.mouse - area.min(), area.size());
                 }
+                ctx.request_smooth();
+                true
+            }
+            InputEvent::Magnify(amount) if area.contains(event.mouse) && !open => {
+                let Some(view) = self.view3d.get_mut() else { return false };
+                // As many steps of the wheel as make the scene larger by the same share.
+                let steps = *amount / -0.85_f32.ln();
+                view.eye.zoom(steps, event.mouse - area.min(), area.size());
                 ctx.request_smooth();
                 true
             }
@@ -2156,6 +2201,7 @@ impl EngineWorkspaceView {
                 } else if matches!(view.hold, Some((Hold::Look, _))) {
                     view.flight.fast = event.modifiers.shift;
                     view.press(*key, *down);
+                    view.clicked = None;
                     ctx.request_smooth();
                     true
                 } else if *down
@@ -2287,6 +2333,70 @@ mod tests {
         assert!((held.eye.at - from).dot(held.eye.ahead()) > 0.0);
         send(&mut view, InputEvent::mouse(MouseButton::Right, false, middle), middle);
         assert_eq!(view.view3d.get_mut().as_ref().unwrap().flight, Flight::default());
+    }
+
+    /// Two fingers move the scene along and turn it with Alt, and a pinch and a wheel go towards the pointer.
+    #[test]
+    fn fingers_move_the_scene_and_a_wheel_zooms() {
+        let mut view = view();
+        let area = view.layout(BOUNDS).view;
+        let at = area.center();
+        let fingers = |x, y| {
+            let phase = horizon_input::ScrollPhase::Touching;
+            InputEvent::Scroll(horizon_input::Scroll { delta: Vec2::new(x, y), unit: ScrollUnit::Pixels, phase })
+        };
+        let eye = |view: &mut EngineWorkspaceView| view.view3d.get_mut().as_ref().unwrap().eye.clone();
+        let before = eye(&mut view);
+        let place = before.at + before.ahead() * before.reach;
+        send(&mut view, fingers(40.0, -25.0), at);
+        let moved = eye(&mut view).on_screen(place, area.size()).unwrap();
+        assert!(moved.distance(area.size() * 0.5 + Vec2::new(40.0, -25.0)) < 0.1, "{moved}");
+        assert_eq!(eye(&mut view).reach, before.reach);
+
+        let turned = Event {
+            time: 0.0,
+            event: fingers(30.0, 0.0),
+            modifiers: Modifiers { alt: true, ..Modifiers::default() },
+            mouse: at,
+        };
+        let ahead = eye(&mut view).ahead();
+        Widget::event(&mut view, &mut context(), &turned);
+        assert!(eye(&mut view).ahead().distance(ahead) > 0.01);
+
+        for event in [InputEvent::Magnify(0.3), InputEvent::Scroll(horizon_input::Scroll::lines(Vec2::new(0.0, 2.0)))] {
+            let reach = eye(&mut view).reach;
+            send(&mut view, event, at);
+            let mut ctx = context();
+            for _ in 0..120 {
+                view.tick_3d(&mut ctx, 1.0 / 60.0);
+            }
+            let share = eye(&mut view).reach / reach;
+            assert!((0.70..0.76).contains(&share), "{share}");
+        }
+    }
+
+    /// A right click that looks at nothing chooses what is there and opens its menu, one that looks around doesn't.
+    #[test]
+    fn a_right_click_opens_the_menu_of_the_scene() {
+        let mut view = view();
+        let at = view.layout(BOUNDS).view.center();
+        let menu = |view: &mut EngineWorkspaceView| view.view3d.get_mut().as_ref().unwrap().menu_at;
+        send(&mut view, InputEvent::mouse(MouseButton::Right, true, at), at);
+        let away = at + Vec2::new(60.0, 0.0);
+        send(&mut view, InputEvent::moved(away), away);
+        send(&mut view, InputEvent::mouse(MouseButton::Right, false, away), away);
+        assert_eq!(menu(&mut view), None);
+        for down in [true, false] {
+            send(&mut view, InputEvent::mouse(MouseButton::Right, down, at), at);
+        }
+        assert_eq!(menu(&mut view), Some(at));
+        let mut ctx = context();
+        view.found_3d(&mut ctx, Some(0), false);
+        assert_eq!((view.selected(), ctx.take_context_menu()), (Some(0), Some(at)));
+        let entries = Widget::context_menu_at(&view, BOUNDS, at);
+        assert!(entries.iter().any(|entry| entry.id == "duplicate" && entry.enabled));
+        view.found_3d(&mut ctx, None, false);
+        assert_eq!((view.selected(), ctx.take_context_menu()), (None, None));
     }
 
     #[test]

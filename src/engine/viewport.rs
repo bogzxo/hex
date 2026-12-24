@@ -7,6 +7,7 @@ use std::time::{Duration, Instant, SystemTime};
 use glam::{Affine2, Vec2};
 use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Image};
+use horizon_input::{Scroll, ScrollUnit};
 use horizon_ui::Paint;
 
 use super::document::{Document, Entity, field_value, vector};
@@ -250,6 +251,29 @@ impl Viewport {
     pub fn zoom_by(&mut self, point: Vec2, notches: f32) {
         self.zoom_at = point;
         self.zoom_goal = (self.zoom_goal * 1.14_f32.powf(notches)).clamp(0.1, 16.0);
+    }
+
+    /// Two fingers pull the scene apart by a share of its size, at once and about the point between them.
+    pub fn pinch(&mut self, area: Rect, point: Vec2, amount: f32) {
+        let anchor = self.to_world(area, point);
+        self.zoom = (self.zoom * amount.exp()).clamp(0.1, 16.0);
+        self.zoom_goal = self.zoom;
+        self.pan = point - area.center() - anchor * Self::y_up_scale(self.zoom);
+    }
+
+    /// What a wheel or two fingers do over the scene. A wheel, which counts in lines, zooms, and so do the fingers
+    /// with the key for it held. The fingers alone, which count in pixels, move the scene along with them.
+    pub fn scroll(&mut self, area: Rect, point: Vec2, scroll: &Scroll, zooms: bool) {
+        let pixels = scroll.pixels(area.size());
+        match scroll.unit {
+            ScrollUnit::Lines => self.zoom_by(point, scroll.delta.y),
+            _ if zooms => self.zoom_by(point, pixels.y / (super::scene_tree::ROW * 3.0)),
+            _ => {
+                // A zoom that still glides would pull the scene back to where it began.
+                self.zoom_goal = self.zoom;
+                self.pan += pixels;
+            }
+        }
     }
 
     /// Looks at the disk again on the next paint.

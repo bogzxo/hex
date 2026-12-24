@@ -2320,6 +2320,85 @@ mod large_scene_tests {
         let _ = fs::remove_dir_all(&folder);
     }
 
+    /// The mouse and the trackpad over a scene, sent through the window. A right click chooses a thing and opens the
+    /// menu of the scene, two fingers move it along, a wheel and a pinch zoom at the pointer.
+    #[test]
+    fn a_scene_has_its_own_menu_and_follows_two_fingers() {
+        use horizon_core::Vec2;
+        use horizon_input::{InputEvent, MouseButton, Phase, Pointer, Scroll, ScrollPhase, ScrollUnit};
+
+        let folder = std::env::temp_dir().join(format!("hex-scene-touch-{}", std::process::id()));
+        let scene = large_scene(&folder, 0);
+        let text = "scene 2d\nentity One { at: (0, 0) }\nentity Two { at: (200, 60) }\n";
+        fs::write(&scene, text).expect("written");
+        let mut hex = HexApp::new(LaunchOptions::default());
+        hex.test_data_dir = Some(folder.join("data"));
+        let mut window = Window(GameEngine::new(Default::default()));
+        window.0.set_scene(hex);
+        window.frame();
+        app(&mut window).open_folder(folder.join("project"));
+        app(&mut window).open_file_at(scene, None, None);
+        window.frame();
+        app(&mut window).engine_enter();
+        for _ in 0..60 {
+            window.frame();
+        }
+        let widget = app(&mut window).engine_state.widget.expect("the Engine");
+        let seen = |window: &mut Window, id: usize| {
+            app(window).ui.get::<EngineWorkspaceView>(widget).expect("the Engine").seen(id)
+        };
+        let click = |window: &mut Window, at: Vec2, button| {
+            window.0.push_input(InputEvent::moved(at));
+            window.frame();
+            for phase in [Phase::Down, Phase::Up] {
+                window.0.push_input(InputEvent::Pointer(Pointer::mouse(phase, at, button)));
+                window.frame();
+            }
+        };
+        let (_, _, _, area, two) = seen(&mut window, 1);
+        assert!(area.contains(two), "{two} in {area:?}");
+        for id in [1, 0] {
+            let at = seen(&mut window, id).4;
+            click(&mut window, at, MouseButton::Right);
+            assert_eq!(seen(&mut window, id).0, Some(id));
+            let hex = app(&mut window);
+            assert!(!hex.shell_tab_menu_open(), "the menu of the code");
+            assert_eq!(hex.ui.captured(), Some(widget), "the menu of the scene");
+            window.0.push_input(InputEvent::key(horizon_input::Key::Escape, true));
+            window.frame();
+            assert_eq!(app(&mut window).ui.captured(), None);
+        }
+
+        let point = area.center() + Vec2::new(90.0, 40.0);
+        window.0.push_input(InputEvent::moved(point));
+        window.frame();
+        let (_, pan, zoom, ..) = seen(&mut window, 0);
+        let fingers = Scroll {
+            delta: Vec2::new(-35.0, 22.0),
+            unit: ScrollUnit::Pixels,
+            phase: ScrollPhase::Touching,
+        };
+        window.0.push_input(InputEvent::Scroll(fingers));
+        window.frame();
+        let moved = seen(&mut window, 0);
+        assert_eq!((moved.1 - pan, moved.2), (Vec2::new(-35.0, 22.0), zoom));
+
+        let share = |window: &mut Window| {
+            let (one, two) = (seen(window, 0).4, seen(window, 1).4);
+            (point - one) / (two - one)
+        };
+        let before = share(&mut window);
+        window.0.push_input(InputEvent::Magnify(0.2));
+        window.frame();
+        let pinched = seen(&mut window, 0).2;
+        assert!((pinched / zoom - 1.22).abs() < 0.01, "{zoom} to {pinched}");
+        assert!(share(&mut window).distance(before) < 0.01, "the point under the fingers stays");
+        window.0.push_input(InputEvent::Scroll(Scroll::lines(Vec2::new(0.0, 1.0))));
+        window.frame();
+        assert!(seen(&mut window, 0).2 > pinched * 1.1, "a wheel zooms");
+        let _ = fs::remove_dir_all(&folder);
+    }
+
     /// The longest of some frames after `change`.
     fn longest(window: &mut Window, frames: usize, change: impl FnOnce(&mut HexApp)) -> Duration {
         let started = Instant::now();

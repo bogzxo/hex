@@ -10,11 +10,10 @@ use std::time::{Duration, Instant};
 use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::{Font, Image};
-use horizon_input::{Event, InputEvent, MouseButton, Phase, ScrollUnit};
+use horizon_input::{Event, InputEvent, MouseButton, Phase};
 use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget};
 
 use super::document::{Document, Transform};
-use super::scene_tree::ROW;
 use super::thumbs::{Thumb, ThumbCache};
 use super::viewport::{Overlay, Viewport};
 use super::{Region, label, prefabs};
@@ -485,13 +484,15 @@ impl Widget for SidePreview {
                 ctx.redraw();
             }
             InputEvent::Scroll(scroll) => {
-                let notches = match scroll.unit {
-                    ScrollUnit::Lines => scroll.delta.y,
-                    _ => scroll.pixels(view.size()).y / (ROW * 3.0),
-                };
-                self.viewport.zoom_by(event.mouse, notches);
+                let zooms = event.modifiers.control || event.modifiers.primary();
+                self.viewport.scroll(view, event.mouse, scroll, zooms);
                 ctx.consume();
                 ctx.request_smooth();
+                ctx.redraw();
+            }
+            InputEvent::Magnify(amount) => {
+                self.viewport.pinch(view, event.mouse, *amount);
+                ctx.consume();
                 ctx.redraw();
             }
             _ => {}

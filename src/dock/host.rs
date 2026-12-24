@@ -1140,7 +1140,12 @@ impl DockWorkbenchHost {
     fn pointer_point(event: &Event) -> Option<Vec2> {
         match &event.event {
             InputEvent::Pointer(p) => Some(p.position),
-            InputEvent::Scroll(_) => Some(event.mouse),
+            // What fingers do on a trackpad is for what is under the pointer, like the wheel.
+            InputEvent::Scroll(_)
+            | InputEvent::Magnify(_)
+            | InputEvent::SmartMagnify
+            | InputEvent::Rotate(_)
+            | InputEvent::Swipe(_) => Some(event.mouse),
             _ => None,
         }
     }

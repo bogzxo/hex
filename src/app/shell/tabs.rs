@@ -20,7 +20,7 @@ use horizon_ui::{Action, EventCtx, Paint, Widget, WidgetId};
 use super::super::HexApp;
 use crate::bridge::{AppAction, SidebarView};
 use crate::dock::DockWorkbenchHost;
-use crate::editor::{TabId, TabSummary};
+use crate::editor::{SideBySideDiff, TabId, TabSummary};
 use crate::theme::{
     TabMenuAction, TabMenuFacts, build_editor_context_menu, build_tab_context_menu,
 };
@@ -174,7 +174,9 @@ impl HexApp {
                         continue;
                     }
                     self.shell_close_tab_menu();
-                    if p.button == MouseButton::Right && !self.shell_open_tab_menu_at(at) {
+                    // A view that lies over the workbench, like a scene, has menus of its own.
+                    let seen = self.workbench_host.is_some() && self.ui.hit_test(at) == self.workbench_host;
+                    if p.button == MouseButton::Right && seen && !self.shell_open_tab_menu_at(at) {
                         self.shell_open_editor_menu_at(at);
                     }
                 }
@@ -268,17 +270,21 @@ impl HexApp {
         true
     }
 
-    /// Opens the editor's right-click menu where the pointer is over the document body while a
-    /// file is open (C# editor context menu), populated from the live [`MenuState`].
-    fn shell_open_editor_menu_at(&mut self, at: Vec2) {
-        let Some(wb_id) = self.workbench_host else {
-            return;
+    /// Whether code is what is seen at `at`, rather than a page, a picture or a layout in its place.
+    fn shell_code_at(&mut self, at: Vec2) -> bool {
+        let host = self.workbench_host.and_then(|id| self.ui.get_mut::<DockWorkbenchHost>(id));
+        let Some(center) = host.and_then(DockWorkbenchHost::center_ui_mut) else {
+            return false;
         };
-        let in_body = self
-            .ui
-            .get::<DockWorkbenchHost>(wb_id)
-            .is_some_and(|wb| wb.center_rects().1.contains(at));
-        if !in_body || self.editor.is_empty() {
+        center.hit_test(at).is_some_and(|id| {
+            center.get::<CodeEditor>(id).is_some() || center.get::<SideBySideDiff>(id).is_some()
+        })
+    }
+
+    /// Opens the editor's right-click menu where the pointer is over the code of an open file
+    /// (C# editor context menu), populated from the live [`MenuState`].
+    fn shell_open_editor_menu_at(&mut self, at: Vec2) {
+        if self.editor.is_empty() || !self.shell_code_at(at) {
             return;
         }
         let ctx = self.shell_command_context();

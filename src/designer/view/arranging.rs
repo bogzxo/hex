@@ -796,6 +796,31 @@ mod tests {
     }
 
     #[test]
+    fn a_pinch_zooms_the_layout_at_the_pointer_and_two_fingers_move_it() {
+        let mut view = view();
+        let bounds = Rect::new(0.0, 0.0, 1400.0, 900.0);
+        let surface = view.frame(bounds).surface;
+        let mouse = surface.center() + Vec2::new(120.0, -60.0);
+        let send = |view: &mut DesignerView, event| {
+            let mut ctx = EventCtx::new(bounds, bounds, true, true, false, true, Font::ui());
+            let event = Event { time: 0.0, event, modifiers: Default::default(), mouse };
+            horizon_ui::Widget::event(view, &mut ctx, &event);
+        };
+        let shown = |view: &DesignerView| view.transform(surface, USUAL_DESIGN);
+        let (origin, zoom) = shown(&view);
+        let under = (mouse - origin) / zoom;
+        send(&mut view, InputEvent::Magnify(0.25));
+        let (next, larger) = shown(&view);
+        assert!((larger / zoom - 0.25_f32.exp()).abs() < 0.001);
+        assert!(((mouse - next) / larger).distance(under) < 0.01);
+        let by = Vec2::new(-12.0, 31.0);
+        let phase = horizon_input::ScrollPhase::Touching;
+        let scroll = horizon_input::Scroll { delta: by, unit: horizon_input::ScrollUnit::Pixels, phase };
+        send(&mut view, InputEvent::Scroll(scroll));
+        assert!((shown(&view).0 - next).distance(by) < 0.01);
+    }
+
+    #[test]
     fn what_is_copied_is_asked_for_as_it_is_written() {
         let mut v = view();
         v.session.select(Some("a"));

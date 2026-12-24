@@ -49,6 +49,8 @@ mod focus_tests;
 #[cfg(test)]
 mod safety_tests;
 #[cfg(test)]
+mod pointer_tests;
+#[cfg(test)]
 mod shortcut_tests;
 pub mod single_instance;
 mod subwindows;

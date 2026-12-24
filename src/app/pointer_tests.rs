@@ -1,0 +1,186 @@
+//! What the mouse and the trackpad do in the code and in the scenes, sent through the window like the real thing.
+
+use horizon_core::Vec2;
+use horizon_input::{InputEvent, MouseButton, Phase, Pointer};
+use horizon_text::TextPosition;
+
+use super::shortcut_tests::{app, with_a_file};
+use super::typing_tests::Window;
+
+fn pointer(window: &mut Window, phase: Phase, at: Vec2, button: MouseButton) {
+    window.0.push_input(InputEvent::Pointer(Pointer::mouse(phase, at, button)));
+    window.frame();
+}
+
+/// A move as both systems send it, first how far the mouse itself went and then where the pointer is. Which button is
+/// held they don't say.
+fn move_by(window: &mut Window, from: Vec2, to: Vec2) {
+    window.0.push_input(InputEvent::MouseMotion(to - from));
+    window.0.push_input(InputEvent::moved(to));
+}
+
+fn move_to(window: &mut Window, from: Vec2, to: Vec2) {
+    move_by(window, from, to);
+    window.frame();
+}
+
+/// The lines from which to which text is chosen in the code.
+fn chosen(window: &mut Window) -> (TextPosition, TextPosition) {
+    let read = |code: &mut horizon_ui::editor::CodeEditor| (code.document().anchor(), code.document().caret());
+    app(window).with_mounted_editor(read).expect("code")
+}
+
+/// Where a place in the text stands in the window.
+fn place(window: &mut Window, line: usize, column: usize) -> Vec2 {
+    let read = |code: &mut horizon_ui::editor::CodeEditor| code.place_of(TextPosition::new(line, column));
+    let at = app(window).with_mounted_editor(read).flatten().expect("in view");
+    at.center()
+}
+
+/// Code with blocks in blocks, whose headers stay at the top while it scrolls.
+fn nested() -> String {
+    let mut text = String::new();
+    for part in 0..12 {
+        text += &format!("mod part{part} {{\n    impl Thing{part} {{\n        fn run(&self) {{\n            if self.on {{\n");
+        for line in 0..24 {
+            text += &format!("                let value{line} = self.one({line}, \"some words\");\n");
+        }
+        text += "            }\n        }\n    }\n}\n\n";
+    }
+    text
+}
+
+/// The window with some code, scrolled so that a line is in the middle.
+fn code(name: &str, text: &str, scale: f32, line: usize) -> (Window, std::path::PathBuf) {
+    let (mut window, folder) = with_a_file(name);
+    window.0.resize([(1600.0 * scale) as u32, (1000.0 * scale) as u32], scale);
+    let hex = app(&mut window);
+    hex.with_mounted_editor(|code| code.set_text(text));
+    hex.with_editor(|editor| editor.go_to_position(line, 0));
+    hex.mount_active_editor();
+    for _ in 0..60 {
+        window.frame();
+    }
+    (window, folder)
+}
+
+fn scrolled(window: &mut Window) -> f32 {
+    app(window).with_mounted_editor(|code| code.scroll_pixels()).expect("code")
+}
+
+/// Brings a line to the middle and presses beside or on it, then moves by so many rows with the button held.
+fn drag(window: &mut Window, line: usize, x: f32, rows: f32, steps: usize, each: usize) -> f32 {
+    let hex = app(window);
+    hex.with_editor(|editor| editor.go_to_position(line, 0));
+    hex.mount_active_editor();
+    for _ in 0..60 {
+        window.frame();
+    }
+    let row = place(window, line + 1, 0).y - place(window, line, 0).y;
+    let from = place(window, line, 0) + Vec2::new(x, 0.0);
+    let to = from + Vec2::new(-10.0, rows * row);
+    let before = scrolled(window);
+    move_to(window, from, from);
+    pointer(window, Phase::Down, from, MouseButton::Left);
+    for step in 1..=steps {
+        let part = |step: usize| from.lerp(to, step as f32 / steps as f32);
+        move_by(window, part(step - 1), part(step));
+        // Several moves come in one frame.
+        if step % each == 0 {
+            window.frame();
+        }
+    }
+    window.frame();
+    scrolled(window) - before
+}
+
+fn let_go(window: &mut Window) {
+    window.0.push_input(InputEvent::Pointer(Pointer::mouse(Phase::Up, Vec2::ZERO, MouseButton::Left)));
+    window.frame();
+}
+
+#[test]
+fn a_drag_chooses_lines_upwards_as_well_as_downwards() {
+    let flat = "    let a = one(1);\n".repeat(400);
+    for (name, text, scale) in [("flat", &flat, 1.0), ("nested", &nested(), 1.0), ("nested-large", &nested(), 2.0)] {
+        let (mut window, folder) = code(&format!("drag-{name}"), text, scale, 170);
+        for folded in [false, true] {
+            if folded {
+                app(&mut window).with_mounted_editor(|code| {
+                    let above = (0..150).rev().find(|line| code.can_fold(*line));
+                    above.into_iter().for_each(|line| code.toggle_fold_at(line));
+                });
+            }
+            // On the text, behind the end of the line, and with the tiny moves of a trackpad.
+            for (x, rows, steps, each) in [(60.0, 1, 6, 1), (60.0, 7, 20, 1), (500.0, 7, 20, 3), (60.0, 7, 400, 4)] {
+                for way in [1, -1] {
+                    let moved = drag(&mut window, 170, x, (rows * way) as f32, steps, each);
+                    let (anchor, caret) = chosen(&mut window);
+                    let what = format!("{name}, {rows} rows {way}, {steps} steps, folded {folded}");
+                    assert_eq!((anchor.line, caret.line as i32), (170, 170 + rows * way), "{what}");
+                    assert_eq!(moved, 0.0, "{what}, it stays where it is");
+                    let_go(&mut window);
+                    move_to(&mut window, Vec2::new(500.0, 300.0), Vec2::new(520.0, 420.0));
+                    assert_eq!(chosen(&mut window), (anchor, caret), "{what}, nothing follows a pointer let go");
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}
+
+#[test]
+fn a_drag_past_an_edge_scrolls_and_goes_on_choosing() {
+    let (mut window, folder) = code("drag-edge", &nested(), 1.0, 170);
+    for way in [1.0, -1.0] {
+        drag(&mut window, 170, 60.0, 40.0 * way, 20, 1);
+        let (first, before) = (chosen(&mut window).1.line as f32, scrolled(&mut window));
+        for _ in 0..40 {
+            window.frame();
+        }
+        let (anchor, caret) = chosen(&mut window);
+        assert_eq!(anchor.line, 170);
+        assert!((caret.line as f32 - first) * way > 4.0, "{first} to {caret:?}, {way}");
+        assert!((scrolled(&mut window) - before) * way > 60.0);
+        let_go(&mut window);
+        let rests = scrolled(&mut window);
+        for _ in 0..20 {
+            window.frame();
+        }
+        assert_eq!(scrolled(&mut window), rests);
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_pinch_changes_the_size_of_the_text() {
+    let (mut window, folder) = code("pinch", &nested(), 2.0, 100);
+    let size = |window: &mut Window| app(window).with_mounted_editor(|code| code.font_size()).expect("code");
+    let at = place(&mut window, 100, 8);
+    move_to(&mut window, at, at);
+    let before = size(&mut window);
+    for _ in 0..12 {
+        window.0.push_input(InputEvent::Magnify(0.03));
+        window.frame();
+    }
+    let larger = size(&mut window);
+    assert!((before * 1.25..before * 1.6).contains(&larger), "{before} to {larger}");
+    for _ in 0..12 {
+        window.0.push_input(InputEvent::Magnify(-0.03));
+        window.frame();
+    }
+    assert!((size(&mut window) - before).abs() <= 1.0);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// The menu of the code opens over code and nowhere else.
+#[test]
+fn a_right_click_on_code_opens_the_menu_of_the_code() {
+    let (mut window, folder) = code("menu", &nested(), 1.0, 100);
+    let at = place(&mut window, 104, 20);
+    pointer(&mut window, Phase::Down, at, MouseButton::Right);
+    pointer(&mut window, Phase::Up, at, MouseButton::Right);
+    assert!(app(&mut window).shell_tab_menu_open());
+    assert_eq!(chosen(&mut window).1.line, 104);
+    let _ = std::fs::remove_dir_all(&folder);
+}
