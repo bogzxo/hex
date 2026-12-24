@@ -1287,6 +1287,7 @@ dependencies = [
  "horizon-hidl",
  "horizon-input",
  "horizon-layout",
+ "horizon-macos",
  "horizon-syntax",
  "horizon-terminal",
  "horizon-text",

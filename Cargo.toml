@@ -43,6 +43,9 @@ web-time = "1.1.0"
 
 # Horizon's dialogs are rfd's. Its task dialog is what gives a question's buttons their own words,
 # and `build.rs` supplies the manifest it needs.
+[target.'cfg(target_os = "macos")'.dependencies]
+horizon-macos = { path = "../horizon/rust/crates/horizon-macos" }
+
 [target.'cfg(windows)'.dependencies]
 rfd = { version = "0.18", default-features = false, features = ["common-controls-v6"] }
 # Ends what a program that Hex started has started itself, also when Hex is ended from outside.

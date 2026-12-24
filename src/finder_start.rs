@@ -2,9 +2,8 @@
 //! others in and `/` to work in. What a person has installed is only known to their shell, so git with its hooks,
 //! rust-analyzer with its cargo and every tool of theirs would be missing.
 //!
-//! The shell is asked for its `PATH` and the program begins once more in its own place, with that and the home folder.
-//! An interactive shell can take a second to say it, so the answer is kept for the next start and asked for again in
-//! the background.
+//! The shell is asked for its `PATH`, and the program goes on with that in the home folder. An interactive shell can
+//! take a second to say it, so the answer is kept for the next start and asked for again in the background.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -16,8 +15,6 @@ const BARE: [&str; 4] = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 const USUAL: [&str; 3] = ["/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin"];
 const USUAL_AT_HOME: [&str; 2] = [".cargo/bin", ".local/bin"];
 const KEPT: &str = "shell_path";
-/// Tells the program that began again to ask the shell for the next time.
-const ASK: &str = "HEX_ASK_SHELL_PATH";
 /// The first start waits as long as this. Without an answer it makes do with the usual folders.
 const PATIENCE: Duration = Duration::from_secs(2);
 /// The shell's own files may print something as well.
@@ -57,7 +54,6 @@ fn ask(shell: &OsStr, patience: Duration) -> Option<String> {
         .args(["-l", "-i", "-c"])
         .arg(format!("echo {MARK}; /usr/bin/printenv PATH; echo {MARK}"))
         .env("PATH", BARE.join(":"))
-        .env_remove(ASK)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -104,24 +100,14 @@ fn keep(file: &Path, path: &str) {
     let _ = std::fs::write(file, path);
 }
 
-/// To be called first of all. Comes back when there was nothing to put right, and in the program that began again.
+/// To be called first of all, before anything else runs beside it.
 pub fn put_right() {
-    if !cfg!(target_os = "macos") {
+    if !cfg!(target_os = "macos") || !std::env::var_os("PATH").is_none_or(|path| is_bare(&path)) {
         return;
     }
     let file = crate::app::data_root_dir().map(|root| root.join(KEPT));
-    if std::env::var_os(ASK).is_some() {
-        std::thread::spawn(move || {
-            if let (Some(file), Some(path)) = (file, ask(&shell(), Duration::from_secs(20))) {
-                keep(&file, &path);
-            }
-        });
-        return;
-    }
-    if !std::env::var_os("PATH").is_none_or(|path| is_bare(&path)) {
-        return;
-    }
     let kept = file.as_ref().and_then(|file| std::fs::read_to_string(file).ok()).filter(|path| path.starts_with('/'));
+    let known = kept.is_some();
     let path = kept.or_else(|| {
         let path = ask(&shell(), PATIENCE)?;
         if let Some(file) = &file {
@@ -131,22 +117,20 @@ pub fn put_right() {
     });
     let home = std::env::var_os("HOME").map(PathBuf::from).filter(|home| home.is_dir());
     let path = completed(path, home.as_deref());
-    if is_bare(&path) {
-        return;
-    }
-    let Ok(program) = std::env::current_exe() else {
-        return;
-    };
-    let mut again = Command::new(program);
-    again.args(std::env::args_os().skip(1)).env("PATH", path).env(ASK, "1");
+    #[cfg(target_os = "macos")]
+    horizon_macos::set_path(&path);
+    #[cfg(not(target_os = "macos"))]
+    drop(path);
     if let Some(home) = home.filter(|_| std::env::current_dir().is_ok_and(|folder| folder == Path::new("/"))) {
-        again.current_dir(home);
+        let _ = std::env::set_current_dir(home);
     }
-    // Only comes back when it couldn't, and then Hex runs as it was started.
-    #[cfg(unix)]
-    drop(std::os::unix::process::CommandExt::exec(&mut again));
-    #[cfg(not(unix))]
-    drop(again);
+    if let Some(file) = file.filter(|_| known) {
+        std::thread::spawn(move || {
+            if let Some(path) = ask(&shell(), Duration::from_secs(20)) {
+                keep(&file, &path);
+            }
+        });
+    }
 }
 
 #[cfg(test)]
