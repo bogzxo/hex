@@ -131,6 +131,8 @@ pub(super) struct DocumentWorld3D {
     indices: HashMap<EntityId, usize>,
     /// The entities that stand where the running game has them.
     followed: HashSet<EntityId>,
+    /// Those that a drag has moved without a word in the document. The next reading puts them where that has them.
+    loose: HashSet<EntityId>,
     sun: EntityId,
     sky: EntityId,
     light: Light,
@@ -173,6 +175,7 @@ impl DocumentWorld3D {
             ids: vec![],
             indices: HashMap::new(),
             followed: HashSet::new(),
+            loose: HashSet::new(),
             sun,
             sky,
             light: Light::Scene,
@@ -240,6 +243,7 @@ impl DocumentWorld3D {
         let mut edit = Apply {
             world: &mut self.world,
             registry: &self.registry,
+            loose: std::mem::take(&mut self.loose),
             ctx: SpawnContext::new(None),
             report: SpawnReport::default(),
             touched: 0,
@@ -316,6 +320,22 @@ impl DocumentWorld3D {
         if self.world.entity(id).is_some_and(|entity| entity.enabled != enabled) {
             self.world.set_entity_enabled(id, enabled);
         }
+    }
+
+    /// Shows entities of the document at other places, seen from their parents, while they are dragged. The text of a
+    /// large scene isn't written and read again for every step of the pointer then.
+    pub fn show_at(&mut self, places: impl IntoIterator<Item = (usize, Transform3D)>) {
+        for (index, pose) in places {
+            if let Some(id) = self.id_of(index) {
+                self.loose.insert(id);
+                self.world.set_spatial(id, Spatial::D3(pose));
+            }
+        }
+    }
+
+    /// Reads the document again the next time, also when it is still the same.
+    pub fn read_again(&mut self) {
+        self.revision = 0;
     }
 
     /// Whether it shows the document as it is now, so that the two count the same way.
@@ -427,6 +447,7 @@ impl DocumentWorld3D {
 struct Apply<'a> {
     world: &'a mut World,
     registry: &'a Registry,
+    loose: HashSet<EntityId>,
     ctx: SpawnContext<'a>,
     report: SpawnReport,
     touched: usize,
@@ -490,7 +511,7 @@ impl Apply<'_> {
 
     fn entity(&mut self, node: &mut Node, spec: &EntitySpec) {
         let mut touched = false;
-        if node.pose != spec.transform3d {
+        if node.pose != spec.transform3d || !self.loose.is_empty() && self.loose.contains(&node.id) {
             node.pose = spec.transform3d;
             let pose = spec.transform3d.map_or(Spatial::None, |pose| Spatial::D3(place(&pose)));
             self.world.set_spatial(node.id, pose);

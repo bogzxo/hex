@@ -1,6 +1,7 @@
-//! The small picture of a 3D prefab on its card among the assets: its blocks and models, drawn by the processor like
+//! The small picture of a 3D prefab or scene on its card among the assets: its blocks and models, drawn by the processor like
 //! the picture of a model. Making it may wait for a model that is prepared first, so it is done on a thread of its own.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,6 +21,11 @@ use super::model_picture::{self, shown};
 
 /// A picture without the models that take longer is better than none.
 const PATIENCE: Duration = Duration::from_secs(60);
+
+/// A scene with more models than this keeps its icon, because preparing them all would only be for this picture.
+const MOST_MODELS: usize = 48;
+/// Triangles after which nothing more is added. At this size nobody sees what is missing.
+const MOST_TRIANGLES: usize = 2_000_000;
 
 /// Triangles of everything in the prefab, and the colour of each.
 #[derive(Default)]
@@ -52,7 +58,10 @@ fn preset(name: &str) -> PrototypePreset {
 /// Whether the text of a prefab is one of 3D.
 pub(super) fn is_3d(text: &str) -> bool {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("//"));
-    line.is_some_and(|line| line.split_whitespace().take(2).eq(["prefab", "3d"]))
+    line.is_some_and(|line| {
+        let mut words = line.split_whitespace();
+        matches!(words.next(), Some("prefab" | "scene")) && words.next() == Some("3d")
+    })
 }
 
 /// `Ok(None)` when nothing of it can be seen. `made_from` gets the files that change the picture when they change.
@@ -64,9 +73,15 @@ pub(super) fn draw(root: &Path, file: &Path, made_from: &mut Vec<PathBuf>) -> Re
     registry.set_layers(project_layers(&assets.text("project.hor").unwrap_or_default()));
     let scope = SceneAssets::new(&assets, &*name);
     let mut world = World::new();
-    let prefab = scope.prefab_spec(&name).map_err(|error| error.to_string())?;
+    let is_scene = name.to_ascii_lowercase().ends_with(".scene.hor");
     // Scripts and whatever else the editor doesn't know show nothing.
-    _ = prefab.instantiate_with(&mut world, None, &registry, &PrefabOverrides::default(), Some(&scope));
+    if is_scene {
+        let scene = scope.scene_spec(&name).map_err(|error| error.to_string())?;
+        _ = scene.apply_with(&mut world, &registry, Some(&scope));
+    } else {
+        let prefab = scope.prefab_spec(&name).map_err(|error| error.to_string())?;
+        _ = prefab.instantiate_with(&mut world, None, &registry, &PrefabOverrides::default(), Some(&scope));
+    }
 
     let mut shape = Shape::default();
     let mut models = Vec::new();
@@ -83,10 +98,19 @@ pub(super) fn draw(root: &Path, file: &Path, made_from: &mut Vec<PathBuf>) -> Re
             models.push((mesh.asset.clone(), place, own));
         }
     }
+    if is_scene {
+        let different: HashSet<_> = models.iter().map(|(asset, ..)| asset.file().to_owned()).collect();
+        if different.len() > MOST_MODELS {
+            return Ok(None);
+        }
+    }
     if !models.is_empty() {
         let mut service = CookService::new(root, WorkScheduler::new(1));
         let until = Instant::now() + PATIENCE;
         for (asset, place, color) in models {
+            if shape.triangles.len() > MOST_TRIANGLES {
+                break;
+            }
             made_from.push(root.join(asset.file()));
             let ticket = service.request(MeshSource::File(asset), CookOptions::default());
             while Instant::now() < until {
@@ -121,10 +145,14 @@ mod tests {
         assert!(is_3d(text) && !is_3d("prefab 2d\nentity A {}") && !is_3d(""));
         std::fs::write(&file, text).unwrap();
         let picture = draw(&root, &file, &mut Vec::new());
+        let yard = root.join("Yard.scene.hor");
+        std::fs::write(&yard, text.replace("prefab 3d", "scene 3d")).unwrap();
+        let scene = draw(&root, &yard, &mut Vec::new());
         std::fs::write(&file, "prefab 3d\nentity Post { }\n").unwrap();
         let empty = draw(&root, &file, &mut Vec::new());
         std::fs::remove_dir_all(&root).unwrap();
         let picture = picture.unwrap().unwrap();
+        assert_eq!(scene.unwrap().unwrap().rgba(), picture.rgba(), "a scene with the same things looks the same");
         let pixels: Vec<[u8; 4]> = picture.rgba().as_chunks::<4>().0.iter().copied().filter(|p| p[3] == 255).collect();
         let (upper, lower) = (pixels[pixels.len() / 4], pixels[pixels.len() * 3 / 4]);
         assert!(upper[2] > upper[0], "blue above: {upper:?}");

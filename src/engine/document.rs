@@ -1457,6 +1457,97 @@ impl Document {
         before: Option<usize>,
         keep_local: bool,
     ) -> Result<(), String> {
+        self.as_one_edit(|document| document.put_below(index, parent, before, keep_local))
+    }
+
+    /// Whether an entity is there only to hold others together.
+    pub fn is_group(&self, index: usize) -> bool {
+        let node = &self.entities[index];
+        let holds = self.entities.iter().any(|other| other.parent == Some(index));
+        holds && node.components.is_empty() && node.base.is_none() && !node.locked(&self.source)
+    }
+
+    /// Puts several below a new entity at this place of the world. They stay where they are. Answers with where the new
+    /// one is.
+    pub fn group(&mut self, chosen: &[usize], at: Vec3) -> Result<usize, String> {
+        let goes = self.topmost(chosen);
+        let parent = goes.first().and_then(|id| self.entities[*id].parent);
+        let parent = parent.filter(|parent| goes.iter().all(|id| self.entities[*id].parent == Some(*parent)));
+        let above = parent.map_or(Affine3A::IDENTITY, |parent| self.world3(parent));
+        if goes.is_empty() || above.matrix3.determinant().abs() < 1e-9 {
+            return Err("There is nothing to put into a group".into());
+        }
+        let paths: Vec<_> = goes.iter().map(|id| super::pipeline::path(self, *id)).collect();
+        let name = self.free_name(parent, "Group");
+        let mut group = parent.map_or(vec![], |parent| super::pipeline::path(self, parent));
+        group.push(name.clone());
+        let lost = || "What goes into the group can't be found".to_owned();
+        self.as_one_edit(|document| {
+            let place = format!("at: {}", triple(above.inverse().transform_point3(at)));
+            let text = block_text(&entity_head(&name, None), &[place]);
+            document.patch(document.insertion(parent, &text), false)?;
+            for path in &paths {
+                // Each one that moves changes the numbers of what stands behind it.
+                let (index, into) = (document.at_path(path).ok_or_else(lost)?, document.at_path(&group).ok_or_else(lost)?);
+                document.put_below(index, Some(into), None, false)?;
+            }
+            Ok(())
+        })?;
+        self.at_path(&group).ok_or_else(lost)
+    }
+
+    /// Takes everything out of the groups among `chosen`, which are gone then. Answers with where it is now.
+    pub fn ungroup(&mut self, chosen: &[usize]) -> Result<Vec<usize>, String> {
+        let mut groups: Vec<_> = chosen.iter().filter(|id| self.is_group(**id)).map(|id| super::pipeline::path(self, *id)).collect();
+        groups.sort_by_key(Vec::len);
+        let mut free: Vec<Vec<String>> = Vec::new();
+        let lost = || "What is in the group can't be found".to_owned();
+        self.as_one_edit(|document| {
+            // The innermost first, so that a group in a group is still where its path says.
+            for path in groups.iter().rev() {
+                let mut group = document.at_path(path).ok_or_else(lost)?;
+                let parent = document.entities[group].parent;
+                let above = &path[..path.len() - 1];
+                while let Some(child) = document.entities.iter().position(|node| node.parent == Some(group)) {
+                    let name = document.free_name(parent, &document.entities[child].name);
+                    document.put_below(child, parent, Some(group), false)?;
+                    free.push(above.iter().cloned().chain([name]).collect());
+                    group = document.at_path(path).ok_or_else(lost)?;
+                }
+                free.retain(|other| other != path);
+                let range = document.removal(&document.entities[group].range);
+                document.patch(vec![(range, String::new())], false)?;
+            }
+            Ok(())
+        })?;
+        Ok(free.iter().filter_map(|path| self.at_path(path)).collect())
+    }
+
+    /// Gives an entity a material with these maps, or changes the first one it has. One of a block lies in metres.
+    pub fn cover(&mut self, index: usize, maps: &[(&str, String)], block: bool) -> Result<(), String> {
+        let has = self.entities[index].components.iter().position(|component| component.kind == "Material3D");
+        let Some(component) = has else {
+            let whole = if block { Some(("triplanar", "true")) } else { None };
+            let fields: Vec<_> = whole.into_iter().chain(maps.iter().map(|(field, path)| (*field, &**path))).collect();
+            return self.bring_component(index, "Material3D", &fields, true);
+        };
+        // A map of the surface before has nothing to do with this one.
+        let fields = &self.entities[index].components[component].fields;
+        let old = ["base_color_map", "normal_map", "orm_map", "emissive_map"];
+        let gone = old.iter().filter(|field| fields.iter().any(|known| known.name == **field));
+        let gone = gone.filter(|field| maps.iter().all(|(new, _)| new != *field)).map(|field| ((*field).to_owned(), quoted("")));
+        let values = gone.chain(maps.iter().map(|(field, path)| ((*field).to_owned(), path.clone()))).collect();
+        self.write_fields(index, Some(component), values)
+    }
+
+    /// [`reparent`](Self::reparent) as a part of a step of undo.
+    fn put_below(
+        &mut self,
+        index: usize,
+        parent: Option<usize>,
+        before: Option<usize>,
+        keep_local: bool,
+    ) -> Result<(), String> {
         let node = &self.entities[index];
         let mut ancestor = parent;
         while let Some(id) = ancestor {
@@ -1496,14 +1587,12 @@ impl Document {
         let inside = self.entities[index..].iter().take_while(|other| other.range.start < node.range.end).count();
         let left = |id: usize| if id > index { id - inside } else { id };
         let (parent, before) = (parent.map(left), before.map(left));
-        self.as_one_edit(|document| {
-            document.patch(vec![(document.removal(&document.entities[index].range), String::new())], false)?;
-            let insertion = match before {
-                Some(sibling) => document.insertion_before(sibling, &text),
-                None => document.insertion(parent, &text),
-            };
-            document.patch(insertion, false)
-        })
+        self.patch(vec![(self.removal(&self.entities[index].range), String::new())], false)?;
+        let insertion = match before {
+            Some(sibling) => self.insertion_before(sibling, &text),
+            None => self.insertion(parent, &text),
+        };
+        self.patch(insertion, false)
     }
 
     pub fn add_component(&mut self, index: usize, kind: &str) -> Result<(), String> {
@@ -2185,6 +2274,61 @@ entity Yard {
         assert!(before.abs_diff_eq(after, 1e-3), "{before} became {after}");
         document.undo();
         assert_eq!(document.source, input);
+    }
+
+    #[test]
+    fn a_group_holds_what_is_chosen_and_lets_it_go_where_it_was() {
+        let input = "scene 3d\n\nentity Floor {\n    at: (0, 0, 0),\n}\n\nentity Chair {\n    at: (2, 0, 1),\n    rotation: (0, 30, 0),\n}\n\nentity Room {\n    at: (0, 0, 5),\n    rotation: (0, 90, 0),\n    entity Table {\n        at: (1, 0, 0),\n    },\n}\n";
+        let mut document = doc(input);
+        let at = |document: &Document, name: &str| document.entities.iter().position(|node| node.name == name).unwrap();
+        let worlds = |document: &Document| ["Chair", "Table"].map(|name| document.world3(at(document, name)));
+        let before = worlds(&document);
+        let chosen = [at(&document, "Table"), at(&document, "Chair")];
+        let group = document.group(&chosen, Vec3::new(1.0, 0.0, 3.0)).unwrap();
+        assert_eq!(document.entities[group].name, "Group");
+        assert!(document.is_group(group));
+        assert!(["Chair", "Table"].iter().all(|name| document.entities[at(&document, name)].parent == Some(group)));
+        for (before, after) in before.iter().zip(worlds(&document)) {
+            assert!(before.abs_diff_eq(after, 1e-3), "{before} became {after}");
+        }
+        let grouped = document.source.clone();
+        let free = document.ungroup(&[group]).unwrap();
+        let names: Vec<_> = free.iter().map(|id| document.entities[*id].name.as_str()).collect();
+        assert_eq!(names, ["Table", "Chair"]);
+        assert!(document.entities.iter().all(|node| node.name != "Group"));
+        for (before, after) in before.iter().zip(worlds(&document)) {
+            assert!(before.abs_diff_eq(after, 1e-3), "{before} became {after}");
+        }
+        document.undo();
+        assert_eq!(document.source, grouped);
+        document.undo();
+        assert_eq!(document.source, input, "each of them is one step");
+    }
+
+    #[test]
+    fn a_group_of_siblings_stays_below_their_parent() {
+        let mut document = doc("scene 3d\n\nentity Room {\n    at: (0, 1, 0),\n    entity A {\n        at: (1, 0, 0),\n    },\n    entity B {\n        at: (3, 0, 0),\n    },\n}\n");
+        let group = document.group(&[1, 2], Vec3::new(2.0, 1.0, 0.0)).unwrap();
+        assert_eq!(document.entities[group].parent, Some(0));
+        assert_eq!(document.entities[group].place(&document.source).position, Vec3::new(2.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_surface_is_a_material_with_its_maps_and_another_one_takes_its_place() {
+        let mut document = doc("scene 3d\n\nentity Wall {\n    at: (0, 0, 0),\n    PrototypeBlock3D block {},\n}\n");
+        let mud = [("base_color_map", quoted("mud.png")), ("normal_map", quoted("mud_n.png"))];
+        document.cover(0, &mud, true).unwrap();
+        let of = |document: &Document, field: &str| {
+            let material = document.entities[0].component("Material3D").unwrap();
+            field_value(&material.fields, &document.source, &[field]).map(unquote)
+        };
+        assert_eq!(of(&document, "triplanar").as_deref(), Some("true"));
+        assert_eq!(of(&document, "normal_map").as_deref(), Some("mud_n.png"));
+        document.cover(0, &[("base_color_map", quoted("tiles.png"))], true).unwrap();
+        assert_eq!(of(&document, "base_color_map").as_deref(), Some("tiles.png"));
+        assert_eq!(of(&document, "normal_map").as_deref(), Some(""), "the bumps of the mud are gone");
+        document.undo();
+        assert_eq!(of(&document, "normal_map").as_deref(), Some("mud_n.png"));
     }
 
     #[test]

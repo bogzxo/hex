@@ -260,7 +260,7 @@ pub(super) fn drawable(path: &Path) -> bool {
     path.file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| {
-            [".prefab.hor", ".sheet.hor", ".png", ".jpg", ".jpeg"]
+            [".prefab.hor", ".scene.hor", ".sheet.hor", ".png", ".jpg", ".jpeg"]
                 .iter()
                 .any(|ending| ends_with(name, ending))
         })
@@ -373,7 +373,7 @@ fn mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
 
-/// The pictures of 3D prefabs. They may wait for a model to be prepared, which must not hold up the others.
+/// The pictures of 3D prefabs and scenes. They may wait for a model to be prepared, which must not hold up the others.
 fn work_3d(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
     while let Ok(job) = jobs.recv() {
         let mut files = vec![job.path.to_path_buf()];
@@ -395,8 +395,9 @@ fn work_3d(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
     }
 }
 
-fn is_3d_prefab(path: &Path) -> bool {
-    let named = path.file_name().and_then(|name| name.to_str()).is_some_and(|name| ends_with(name, ".prefab.hor"));
+fn is_3d(path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let named = name.is_some_and(|name| ends_with(name, ".prefab.hor") || ends_with(name, ".scene.hor"));
     named && std::fs::read_to_string(path).is_ok_and(|text| prefab_picture::is_3d(&text))
 }
 
@@ -407,7 +408,7 @@ fn work(jobs: &Receiver<Job>, done: &SyncSender<Done>) {
             .check
             .as_ref()
             .is_some_and(|stamps| stamps.iter().all(|(path, time)| mtime(path) == *time));
-        if !unchanged && is_3d_prefab(&job.path) {
+        if !unchanged && is_3d(&job.path) {
             let slow = slow.get_or_insert_with(|| {
                 // There is room for every job that can be on its way, so this thread never waits for the other.
                 let (send, jobs) = sync_channel(CAPACITY * 2);
@@ -455,8 +456,12 @@ fn build(path: &Path, root: Option<&Path>) -> (Thumb, Arc<[Stamp]>) {
         .file_name()
         .and_then(|name| name.to_str())
         .is_some_and(|name| name.to_ascii_lowercase().ends_with(".prefab.hor"));
+    let is_scene = path.file_name().and_then(|name| name.to_str()).is_some_and(|name| ends_with(name, ".scene.hor"));
     let thumb = if prefab {
         composite(path, root, &mut stamps)
+    } else if is_scene {
+        // A level in 2D is far too large for a card.
+        Ok(Thumb::Icon)
     } else {
         load_picture(path).map(|image| Thumb::Ready(shrink(image)))
     };

@@ -1,11 +1,14 @@
 //! The view of a 3D document: a world made from its text, drawn by the engine's own renderer into a layer that
 //! the canvas shows. Nothing of it exists until such a document is on show.
 
+mod arrange;
+mod surface;
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use glam::{Quat, Vec2, Vec3};
 use horizon::assets3d::CookService;
@@ -14,7 +17,7 @@ use horizon::components3d::{BlockCsg3D, BlockKind3D, NaniteMesh3D, PrototypeBloc
 use horizon::core::threading::WorkScheduler;
 use horizon::Frame;
 use horizon::render3d::{DebugView, GpuLayer, PickAnswer, PickTicket, Settings3D, Stats3D};
-use horizon::scene::{EntityId, World};
+use horizon::scene::{EntityId, Transform3D, World};
 use horizon::scene3d::{Detail3D, Extractor3D, Meshes3D, ViewRequest3D};
 use horizon_core::{Color, Rect};
 use horizon_input::{Event, InputEvent, Key, Modifiers, MouseButton, Phase, ScrollUnit};
@@ -35,6 +38,7 @@ use super::selection::{self, Along};
 use super::snap3d::{self, NEAR_CORNER, NEAR_SIDE, Neighbours, Span};
 use super::world3d::{DocumentWorld3D, Light};
 use super::{Button, Hit, Region, icon, icon_button, label, pill};
+pub(super) use arrange::Arrange;
 
 /// Beside [`GAME_LAYER`](horizon::scene3d::GAME_LAYER), which a scene of Hex itself may have.
 const LAYER: GpuLayer = GpuLayer(1);
@@ -81,6 +85,8 @@ pub(super) enum Chip {
     /// The steps that things are moved in, and whose axes they are moved along.
     Grid,
     Axes,
+    /// The menu of what is done to all that is chosen.
+    Arrange,
     /// One of the three sliders of the detail.
     Slide(usize),
     /// Gives the detail back to the scene.
@@ -231,6 +237,34 @@ struct Dragged {
     /// The neighbours that it touches now, and the corner it has.
     met: Vec<usize>,
     corner: Option<Vec3>,
+    /// It is a copy, and the original stays.
+    copy: bool,
+    /// A number that was typed meanwhile, which counts and not the pointer.
+    typed: String,
+    /// The text is so long that only the end of the drag is written into it.
+    large: bool,
+    /// Where all that moves is by now, as long as the text doesn't say so.
+    ahead: Vec<(usize, Place3)>,
+}
+
+/// If writing a step of a drag into the text takes longer than this, only the last one is written. Reading it for the
+/// picture takes as long once more.
+const SLOW_STEP: Duration = Duration::from_millis(3);
+
+/// What a key writes into a number.
+fn figure(key: Key) -> Option<char> {
+    const ROW: [Key; 10] = [Key::Number0, Key::Number1, Key::Number2, Key::Number3, Key::Number4, Key::Number5, Key::Number6, Key::Number7, Key::Number8, Key::Number9];
+    const PAD: [Key; 10] = [
+        Key::Keypad0, Key::Keypad1, Key::Keypad2, Key::Keypad3, Key::Keypad4, Key::Keypad5, Key::Keypad6, Key::Keypad7, Key::Keypad8, Key::Keypad9,
+    ];
+    if let Some(digit) = ROW.iter().chain(&PAD).position(|known| *known == key) {
+        return char::from_digit(digit as u32 % 10, 10);
+    }
+    match key {
+        Key::Minus | Key::KeypadSubtract => Some('-'),
+        Key::Period | Key::Comma | Key::KeypadDecimal => Some('.'),
+        _ => None,
+    }
 }
 
 /// Something let go over the picture, until it is known what is under it.
@@ -333,6 +367,8 @@ pub(super) struct Viewport3D {
     dropped: Option<Dropped>,
     carried: Option<Carried>,
     landing: Option<Landing>,
+    /// How far the last copy that was dragged went, for another one.
+    copied: Option<Vec3>,
     /// What there is to say about the size of the model that landed last.
     odd: Option<String>,
     /// V is held, and what is dragged goes with one of its corners.
@@ -441,6 +477,7 @@ impl Viewport3D {
             dropped: None,
             carried: None,
             landing: None,
+            copied: None,
             odd: None,
             by_corner: false,
             grid: Some(0.25),
@@ -524,6 +561,7 @@ impl Viewport3D {
         self.kept.insert(before_path, before);
         (self.pick, self.marked) = (None, None);
         (self.dragged, self.dropped, self.landing, self.carried) = (None, None, None, None);
+        self.copied = None;
         self.extractor.mark([]);
         self.let_go();
     }
@@ -720,7 +758,14 @@ impl Viewport3D {
 
     /// Where the handles of an entity stand.
     fn stand(&self, document: &Document, index: usize) -> Stand {
-        let world = document.world3(index);
+        let ahead = self.dragged.iter().flat_map(|dragged| &dragged.ahead).find(|(other, _)| *other == index);
+        let world = match ahead {
+            Some((_, place)) => {
+                let parent = document.entities[index].parent;
+                parent.map_or(glam::Affine3A::IDENTITY, |parent| document.world3(parent)) * place.matrix()
+            }
+            None => document.world3(index),
+        };
         let (_, own, _) = world.to_scale_rotation_translation();
         let own_block = document.entities[index].component(BLOCK);
         let shape = own_block.and_then(|block| document::field_value(&block.fields, &document.source, &["shape"]));
@@ -1088,11 +1133,15 @@ impl EngineWorkspaceView {
         for (name, chip, on, hint) in [
             (&*grid, Chip::Grid, view.grid.is_some(), STEPS_HINT),
             (axes, Chip::Axes, view.own_axes, "Whose axes the handles follow (X)"),
+            ("Arrange", Chip::Arrange, false, "Line up, spread out or group what is chosen, or copy it once more"),
             (light, Chip::Light, view.scene.light() != Light::Scene, "The scene's own light, a day or an evening to work in"),
             (shown, Chip::Views, view.debug != DebugView::Lit || view.frozen, "What the view shows in place of the finished picture"),
             ("Motion", Chip::Wind, view.wind.on, WIND_HINT),
             ("Counts", Chip::Counts, view.counts, "What the renderer draws"),
         ] {
+            if chip == Chip::Arrange && self.selected().is_none() {
+                continue;
+            }
             let width = ctx.font.measure(name, 13.0).x + 33.0;
             let rect = Rect::new(x, area.y + 38.0, width, 23.0);
             if rect.right() > area.right() - 8.0 {
@@ -1102,7 +1151,8 @@ impl EngineWorkspaceView {
             let over = self.hover.is_some_and(|point| rect.contains(point));
             let look = if on { Button::On } else { Button::Plain };
             icon_button(ctx, rect, on.then_some(("check", "\u{2713}")), name, look, over);
-            hits.push(Region::new(rect, Hit::View3D(chip), hint));
+            let hit = if chip == Chip::Arrange { Hit::Arrange(Arrange::Menu) } else { Hit::View3D(chip) };
+            hits.push(Region::new(rect, hit, hint));
             x += width + 4.0;
         }
         if let Some((at, turn)) = view.carried.as_ref().and_then(|carried| carried.spot) {
@@ -1275,6 +1325,7 @@ impl EngineWorkspaceView {
             }
             Chip::Axes => view.own_axes = !view.own_axes,
             Chip::Paints(paints) => view.brush.paints = paints,
+            Chip::Arrange => self.arrange(Arrange::Menu),
             Chip::Slide(_) | Chip::Brush(_) | Chip::Panel => {}
         }
     }
@@ -1340,8 +1391,17 @@ impl EngineWorkspaceView {
         if self.view3d.get_mut().as_mut().is_some_and(|view| view.follow(area)) {
             ctx.redraw();
         }
+        let covered = self.view3d.get_mut().as_mut().and_then(|view| {
+            let dropped = view.dropped.as_ref().filter(|dropped| Self::is_surface(&dropped.path))?;
+            let below = view.below(dropped)?;
+            Some((view.dropped.take()?.path, below))
+        });
+        if let Some((path, below)) = covered {
+            self.cover(&path, &below);
+            ctx.redraw();
+        }
         let landed = self.view3d.get_mut().as_mut().and_then(|view| {
-            let dropped = view.dropped.as_ref()?;
+            let dropped = view.dropped.as_ref().filter(|dropped| !Self::is_surface(&dropped.path))?;
             let (at, turn) = view.answer(dropped)?;
             Some((view.dropped.take()?.path, at, turn))
         });
@@ -1714,6 +1774,10 @@ impl EngineWorkspaceView {
             corners,
             met: vec![],
             corner: None,
+            copy,
+            typed: String::new(),
+            large: false,
+            ahead: vec![],
         });
         if copy {
             self.choose(chosen);
@@ -1727,7 +1791,11 @@ impl EngineWorkspaceView {
         let grid = if free { view.grid.is_none().then_some(0.25) } else { view.grid };
         let (eye, size) = (&view.eye, area.size());
         let Some(dragged) = &mut view.dragged else { return };
-        let pulled = if let Grip::Corner(from) = dragged.pull.grip {
+        let typed = dragged.typed.parse::<f32>().ok().and_then(|amount| dragged.pull.by(amount, both));
+        let pulled = if !dragged.typed.is_empty() {
+            // A minus alone is no number yet, and until then everything stays.
+            typed
+        } else if let Grip::Corner(from) = dragged.pull.grip {
             // On a corner under the pointer, or else over the picture as far away as it was.
             dragged.corner = snap3d::corner_at(eye, size, &dragged.corners, point - area.min(), NEAR_CORNER).filter(|_| !free);
             let over = || gizmos3d::meets(ray, from, eye.ahead());
@@ -1736,11 +1804,32 @@ impl EngineWorkspaceView {
             let within = eye.metres_per_pixel(dragged.pull.stand.at, size) * NEAR_SIDE;
             dragged.pull.to(ray, grid, (!free).then_some((&dragged.neighbours, within)), both)
         };
-        let Some(pulled) = pulled else { return };
+        let Some(pulled) = pulled else {
+            if !dragged.typed.is_empty() {
+                dragged.says.clone_from(&dragged.typed);
+            }
+            return;
+        };
         let now = dragged.pull.parent * pulled.place.matrix();
         let mut places = vec![(dragged.index, pulled.place)];
         places.extend(dragged.along.places(dragged.pull.grip, now));
+        dragged.says = pulled.says;
+        dragged.met = pulled.met;
+        self.hover = Some(point);
+        // A running game hears of a drag through the text, and what a face changes is no place.
+        let only_places = !matches!(dragged.pull.grip, Grip::Face(..) | Grip::Hole(_)) && !self.running;
+        if dragged.large && only_places {
+            if !view.scene.is_up_to_date(document) {
+                view.scene.read(document);
+            }
+            let pose = |place: Place3| Transform3D { position: place.position, rotation: place.turn(), scale: place.scale };
+            view.scene.show_at(places.iter().map(|(index, place)| (*index, pose(*place))));
+            dragged.ahead = places;
+            return;
+        }
+        let began = Instant::now();
         let mut result = document.set_places(&places, false);
+        dragged.large = began.elapsed() > SLOW_STEP;
         if let (Grip::Face(..), Some(block)) = (dragged.pull.grip, dragged.block) {
             let size = document::triple(pulled.size);
             result = result.and(document.preview_field(dragged.index, Some(block), "size", size));
@@ -1748,9 +1837,6 @@ impl EngineWorkspaceView {
         if let (Some(opening), Some(block)) = (pulled.opening, dragged.block) {
             result = result.and(document.preview_field(dragged.index, Some(block), "opening", document::quadruple(opening)));
         }
-        dragged.says = pulled.says;
-        dragged.met = pulled.met;
-        self.hover = Some(point);
         self.result(result);
     }
 
@@ -1769,14 +1855,7 @@ impl EngineWorkspaceView {
             // Less than that is what the cooked mesh is off by.
             let moved = moved.into_iter().filter(|(_, by)| by.abs() > 3e-3);
             let places: Vec<_> = moved
-                .filter_map(|(index, by)| {
-                    let node = &document.entities[index];
-                    let parent = node.parent.map_or(glam::Affine3A::IDENTITY, |parent| document.world3(parent));
-                    let place = node.place(&document.source);
-                    let by = (parent.matrix3.determinant().abs() > 1e-9)
-                        .then(|| parent.inverse().transform_vector3(Vec3::Y * by))?;
-                    Some((index, Place3 { position: place.position + by, ..place }))
-                })
+                .filter_map(|(index, by)| arrange::shifted(document, index, Vec3::Y * by))
                 .collect();
             if places.is_empty() { Ok(()) } else { document.set_places(&places, true) }
         });
@@ -1809,12 +1888,22 @@ impl EngineWorkspaceView {
         }
         let Some(view) = self.view3d.get_mut() else { return };
         if let (Some(dragged), Some(document)) = (view.dragged.take(), &mut self.document) {
+            let mut written = Ok(());
+            if !dragged.ahead.is_empty() {
+                if keep {
+                    written = document.set_places(&dragged.ahead, false);
+                }
+                view.scene.read_again();
+            }
+            if keep && dragged.copy && dragged.index < document.entities.len() {
+                view.copied = Some(Vec3::from(document.world3(dragged.index).translation) - dragged.pull.stand.at);
+            }
             if keep {
                 document.finish_edit(dragged.before);
             } else {
                 document.cancel_edit(dragged.before);
             }
-            self.result(Ok(()));
+            self.result(written);
         }
     }
 
@@ -1989,6 +2078,28 @@ impl EngineWorkspaceView {
                     view.flight.fast = event.modifiers.shift;
                     view.press(*key, *down);
                     ctx.request_smooth();
+                    true
+                } else if *down
+                    && !event.modifiers.primary()
+                    && let Some(dragged) = &mut view.dragged
+                    && (figure(*key).is_some() || *key == Key::Backspace)
+                    && dragged.pull.by(1.0, false).is_some()
+                {
+                    match figure(*key) {
+                        Some('-') if dragged.typed.starts_with('-') => drop(dragged.typed.remove(0)),
+                        Some('-') => dragged.typed.insert(0, '-'),
+                        Some('.') if dragged.typed.contains('.') => {}
+                        Some(figure) => dragged.typed.push(figure),
+                        None => _ = dragged.typed.pop(),
+                    }
+                    self.pull_3d(event.mouse, area, false, event.modifiers.shift);
+                    true
+                } else if *down && matches!(key, Key::Enter | Key::KeypadEnter) && view.dragged.is_some() {
+                    self.release_3d(true);
+                    ctx.release();
+                    true
+                } else if *down && *key == Key::D && event.modifiers.primary() && event.modifiers.shift && !open {
+                    self.copy_again();
                     true
                 } else if *key == Key::Escape && *down && (view.dragged.is_some() || view.brush.is_painting()) {
                     self.release_3d(false);
@@ -2216,6 +2327,74 @@ mod tests {
         assert!(document.source.contains("size: (4, 3, 0.2)"));
         document.undo();
         assert_eq!(document.source, source);
+    }
+
+    /// The text of a scene with thousands of things takes long to write and to read, so a drag in it writes only where it
+    /// ends. Until then everybody sees it move all the same.
+    #[test]
+    fn a_drag_in_a_large_scene_writes_the_text_once() {
+        let mut view = view();
+        let area = view.layout(BOUNDS).view;
+        view.select(Some(0));
+        view.viewport.tool = Tool::Move;
+        let before = view.document.as_ref().unwrap().source.clone();
+        let on = |view: &mut EngineWorkspaceView, x: f32| {
+            let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
+            area.min() + eye.on_screen(Vec3::new(x, 0.0, -5.0), area.size()).unwrap()
+        };
+        let (from, to) = (on(&mut view, 0.8), on(&mut view, 2.8));
+        let drag = |view: &mut EngineWorkspaceView| {
+            send(view, InputEvent::mouse(MouseButton::Left, true, from), from);
+            view.view3d.get_mut().as_mut().unwrap().dragged.as_mut().unwrap().large = true;
+            let moved = horizon_input::Pointer::mouse(Phase::Move, to, MouseButton::Left);
+            send(view, InputEvent::Pointer(moved), to);
+        };
+        let shown = |view: &mut EngineWorkspaceView| {
+            let (document, held) = (view.document.as_ref().unwrap(), view.view3d.get_mut().as_mut().unwrap());
+            held.scene.read(document);
+            let at = Vec3::from(held.scene.world.world_matrix(held.scene.id_of(0).unwrap()).unwrap().translation);
+            assert!(held.stand(document, 0).at.distance(at) < 1e-3, "the handles go along");
+            at.x
+        };
+        drag(&mut view);
+        assert_eq!(view.document.as_ref().unwrap().source, before);
+        assert!((shown(&mut view) - 2.0).abs() < 0.01, "{}", shown(&mut view));
+        send(&mut view, InputEvent::key(Key::Escape, true), to);
+        assert_eq!(shown(&mut view), 0.0, "it goes back");
+
+        send(&mut view, InputEvent::mouse(MouseButton::Left, false, to), to);
+        drag(&mut view);
+        send(&mut view, InputEvent::mouse(MouseButton::Left, false, to), to);
+        let document = view.document.as_mut().unwrap();
+        assert_eq!(document.source, before.replace("(0, 0, -5)", "(2, 0, -5)"));
+        assert!((shown(&mut view) - 2.0).abs() < 0.01);
+        view.document.as_mut().unwrap().undo();
+        assert_eq!(view.document.as_ref().unwrap().source, before, "it is one step");
+        assert_eq!(shown(&mut view), 0.0);
+    }
+
+    /// A number that is typed while a handle is held counts and not the pointer, and Enter lets go.
+    #[test]
+    fn a_number_is_typed_during_a_drag() {
+        let mut view = view();
+        let area = view.layout(BOUNDS).view;
+        view.select(Some(0));
+        view.viewport.tool = Tool::Move;
+        let before = view.document.as_ref().unwrap().source.clone();
+        let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
+        let from = area.min() + eye.on_screen(Vec3::new(0.8, 0.0, -5.0), area.size()).unwrap();
+        send(&mut view, InputEvent::mouse(MouseButton::Left, true, from), from);
+        for key in [Key::Number3, Key::Period, Key::Number1, Key::Number7, Key::Number9, Key::Backspace, Key::Minus] {
+            send(&mut view, InputEvent::key(key, true), from);
+        }
+        let away = from + Vec2::new(90.0, 5.0);
+        let moved = horizon_input::Pointer::mouse(Phase::Move, away, MouseButton::Left);
+        send(&mut view, InputEvent::Pointer(moved), away);
+        send(&mut view, InputEvent::key(Key::Enter, true), away);
+        assert_eq!(view.document.as_ref().unwrap().source, before.replace("(0, 0, -5)", "(-3.17, 0, -5)"));
+        send(&mut view, InputEvent::mouse(MouseButton::Left, false, away), away);
+        view.document.as_mut().unwrap().undo();
+        assert_eq!(view.document.as_ref().unwrap().source, before);
     }
 
     #[test]

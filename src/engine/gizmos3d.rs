@@ -375,6 +375,60 @@ impl Pull {
         Pulled { place: Place3 { position, ..self.place }, size: self.size, opening: None, says, met: vec![] }
     }
 
+    /// What the drag asks for with a number that was typed: metres along an axis or of a size, degrees of a turn, or how
+    /// many times as large. `None` for a handle that takes more than one number.
+    pub fn by(&self, amount: f32, both: bool) -> Option<Pulled> {
+        let Stand { at, own, axes, .. } = self.stand;
+        // Where the pointer would have to look for it, from the side, so that nothing is rounded on the way.
+        let beside = |way: Vec3, place: Vec3| (place + way.any_orthonormal_vector(), -way.any_orthonormal_vector());
+        let over = |normal: Vec3, place: Vec3| (place + normal, -normal);
+        let (ray, says) = match self.grip {
+            Grip::Move(axis) => {
+                let way = axes * unit(axis);
+                (beside(way, at + way * (along(self.ray, at, way)? + amount)), format!("{amount:+} m"))
+            }
+            Grip::Turn(axis) => {
+                let way = axes * unit(axis);
+                let from = meets(self.ray, at, way)? - at;
+                (over(way, at + Quat::from_axis_angle(way, amount.to_radians()) * from), format!("{amount}°"))
+            }
+            Grip::Scale(axis) if amount > 0.0 => {
+                let way = own * unit(axis);
+                (beside(way, at + way * along(self.ray, at, way)? * amount), format!("× {amount}"))
+            }
+            Grip::ScaleAll if amount > 0.0 => {
+                let (from, to) = self.ray;
+                ((from, to + Vec3::Y * 0.15 * amount.log2()), format!("× {amount}"))
+            }
+            Grip::Face(axis, side) if amount > 0.0 => {
+                let (world, half) = self.stand.block?;
+                let face = world.transform_point3(unit(axis) * half * side);
+                let out = world.transform_vector3(unit(axis) * side);
+                let metre = out.length().max(1e-6);
+                let by = (amount - self.size[axis]) / if both { 2.0 } else { 1.0 };
+                let way = out / metre;
+                (beside(way, face + way * (along(self.ray, face, way)? + by * metre)), format!("{amount} m"))
+            }
+            Grip::Hole(edge) => {
+                let ((world, half), hole) = (self.stand.block?, self.stand.hole?);
+                let (wide, high) = (amount - hole.opening.z, amount - hole.opening.w);
+                let (by, says) = match edge {
+                    Edge::Left => (Vec2::new(-wide, 0.0), format!("{amount} m wide")),
+                    Edge::Right => (Vec2::new(wide, 0.0), format!("{amount} m wide")),
+                    Edge::Bottom => (Vec2::new(0.0, -high), format!("{amount} m high")),
+                    Edge::Top => (Vec2::new(0.0, high), format!("{amount} m high")),
+                    Edge::Middle => (Vec2::new(amount, 0.0), format!("{amount:+} m")),
+                };
+                let face = world.transform_point3(hole.at(edge, half));
+                let normal = world.transform_vector3(Vec3::Z).normalize_or_zero();
+                let from = meets(self.ray, face, normal)?;
+                (over(normal, from + world.transform_vector3(by.extend(0.0))), says)
+            }
+            _ => return None,
+        };
+        Some(Pulled { says, ..self.to(ray, None, None, both)? })
+    }
+
     /// What the drag asks for with the pointer at `ray`. `both` moves the opposite face too. Neighbours pull it to
     /// their sides from as many metres as stand beside them, unless the grid has a line that is nearer.
     pub fn to(&self, ray: (Vec3, Vec3), grid: Option<f32>, near: Option<(&Neighbours, f32)>, both: bool) -> Option<Pulled> {
@@ -609,6 +663,33 @@ mod tests {
         let (eye, pull) = self::pull(Grip::Scale(0), Place3::default(), Vec3::ONE, Vec3::X * 0.5);
         let scaled = drag(&eye, &pull, Vec3::X, None, false).place.scale;
         assert!(scaled.distance(Vec3::new(2.0, 1.0, 1.0)) < 0.01, "{scaled}");
+    }
+
+    #[test]
+    fn a_typed_number_is_taken_as_it_is() {
+        let place = Place3 { position: Vec3::new(1.1, 0.5, 0.0), rotation: Vec3::ZERO, scale: Vec3::ONE };
+        let size = Vec3::new(2.0, 1.0, 1.0);
+        let of = |grip: Grip, from: Vec3, amount: f32, both: bool| pull(grip, place, size, from).1.by(amount, both).unwrap();
+        let near = |a: Vec3, b: Vec3| assert!(a.abs_diff_eq(b, 1e-4), "{a} and {b}");
+        let at = place.position;
+
+        let moved = of(Grip::Move(0), at + Vec3::X * 0.7, 2.35, false);
+        near(moved.place.position, at + Vec3::X * 2.35);
+        assert_eq!(moved.says, "+2.35 m");
+        near(of(Grip::Move(1), at + Vec3::Y * 0.7, -0.125, false).place.position, at - Vec3::Y * 0.125);
+        near(of(Grip::Turn(1), at + Vec3::X, 37.5, false).place.rotation, Vec3::new(0.0, 37.5, 0.0));
+        near(of(Grip::Scale(0), at + Vec3::X * 0.7, 1.5, false).place.scale, Vec3::new(1.5, 1.0, 1.0));
+        near(of(Grip::ScaleAll, at, 3.0, false).place.scale, Vec3::splat(3.0));
+
+        // For a face it is the size, and the other face stays unless both go.
+        let one = of(Grip::Face(0, 1.0), at + Vec3::X, 3.2, false);
+        near(one.size, Vec3::new(3.2, 1.0, 1.0));
+        near(one.place.position, at + Vec3::X * 0.6);
+        let both = of(Grip::Face(0, 1.0), at + Vec3::X, 3.2, true);
+        near(both.size, Vec3::new(3.2, 1.0, 1.0));
+        near(both.place.position, at);
+        assert!(pull(Grip::Face(0, 1.0), place, size, at + Vec3::X).1.by(-1.0, false).is_none());
+        assert!(pull(Grip::Plane(1), place, size, at).1.by(1.0, false).is_none(), "one number is too few");
     }
 
     #[test]
