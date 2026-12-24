@@ -1267,7 +1267,7 @@ fn paint_value(
                 x = area.right() + 6.0;
             }
             // The clips and bones of a model come as a list too.
-            let of_a_model = property.component.is_some() && matches!(&*property.key, "clip" | "bone");
+            let of_a_model = property.component.is_some() && matches!(&*property.key, "clip" | "blend" | "bone" | "left" | "right");
             let painted = property.component.is_some() && &*property.key == PAINTED;
             let chevron = matches!(property.kind, Kind::Choice | Kind::Reference) || of_a_model || painted;
             let end = field.right() - if chevron { 20.0 } else { 2.0 };

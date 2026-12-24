@@ -145,29 +145,37 @@ behaviour {{script}}(
         let velocity = me.body.velocity;
         let moved = length(vec3(velocity.x, 0.0, velocity.z));
         var clip = "idle";
-        var made_for = 0.0;
+        // Goes over into the clip more and more, in step with it.
+        var blend = "";
+        var share: f32 = 0.0;
+        var made_for: f32 = 0.0;
         // A step down from a kerb is no fall yet.
         if (this.since_floor > 4) {
             clip = velocity.y > 0.5 ? "jump" : "fall";
         } else if (this.crouching) {
             clip = moved > 0.2 ? "crouch_walk" : "crouch";
             made_for = 2.2;
-        } else if (moved > 6.0) {
-            clip = "sprint";
-            made_for = 7.5;
-        } else if (moved > 2.6) {
+        } else if (moved > (this.clip == "run" ? 4.4 : 4.7)) {
             clip = "run";
-            made_for = 4.5;
+            blend = "sprint";
+            share = clamp((moved - 4.5) / 3.0, 0.0, 1.0);
+            made_for = 4.5 + 3.0 * share;
         } else if (moved > 0.2) {
             clip = "walk";
-            made_for = 1.5;
+            blend = "run";
+            share = clamp((moved - 1.5) / 3.0, 0.0, 1.0);
+            made_for = 1.5 + 3.0 * share;
         }
         let animator = nodes.Mannequin.animator;
         if (clip != this.clip) {
+            // From a walk to a run it goes on with the same foot.
+            let in_step = made_for > 0.0 && (this.clip == "walk" || this.clip == "run");
             this.clip = clip;
             animator.loop = clip != "jump";
-            animator.play(clip, 0.15);
+            animator.play(clip, 0.15, in_step);
         }
+        animator.blend = blend;
+        animator.blend_share = share;
         animator.speed = made_for > 0.0 && moved > 0.2 ? moved / made_for : 1.0;
     }
 }
