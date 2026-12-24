@@ -3891,6 +3891,20 @@ impl Scene for HexApp {
         self.engine_draw_3d(f);
     }
 
+    /// As when another Hex hands over what it was started with.
+    fn files_opened(&mut self, c: &mut SceneContext<'_>, paths: Vec<PathBuf>) {
+        let (folders, files): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| path.is_dir());
+        if let Some(folder) = folders.into_iter().next()
+            && self.workspace_open_if_changed(folder)
+        {
+            self.reveal_explorer_sidebar();
+        }
+        for file in files.into_iter().filter(|file| file.exists()) {
+            self.queue.push(AppAction::OpenFile(file));
+        }
+        c.commands.request_redraw();
+    }
+
     fn file_dropped(&mut self, c: &mut SceneContext<'_>, path: PathBuf) {
         if self.terminal_handle_file_drop(c.input.mouse, &path) {
             return;
