@@ -2182,6 +2182,22 @@ impl EngineWorkspaceView {
         self.result(result);
     }
 
+    /// What the plus button and the menu of an entity add. It goes under the chosen entity, but not under a sun, which is chosen in a new scene and
+    /// would turn all of it. A layer goes to the chosen ground itself, as it paints no other.
+    fn create_beside(&mut self, kind: Option<&str>) {
+        if kind.is_some_and(|kind| self.create_blocks(kind)) {
+            return;
+        }
+        let chosen = self.selected().and_then(|id| Some((id, self.document.as_ref()?.entities.get(id)?)));
+        let has = |kind: &str| chosen.is_some_and(|(_, node)| node.component(kind).is_some());
+        let sun = chosen.is_some_and(|(_, node)| node.parent.is_none()) && has("DirectionalLight3D");
+        let is_prefab = self.document.as_ref().is_some_and(|document| document.format.prefab());
+        match kind {
+            Some(layer @ "GroundLayer3D") if has("Ground3D") => self.add_component(layer),
+            _ => self.create(self.selected().filter(|_| !sun || is_prefab), kind, Vec2::ZERO, None),
+        }
+    }
+
     fn create(
         &mut self,
         parent: Option<usize>,
@@ -2302,9 +2318,7 @@ impl EngineWorkspaceView {
             Hit::AddEntity => self.popup = Some(Popup::Create),
             Hit::Note => {}
             Hit::Create(kind) => {
-                if !kind.as_deref().is_some_and(|kind| self.create_blocks(kind)) {
-                    self.create(self.selected(), kind.as_deref(), Vec2::ZERO, None);
-                }
+                self.create_beside(kind.as_deref());
                 self.popup = None;
             }
             Hit::Entity(id) if self.is_3d() && (self.shift || self.primary) => {
@@ -2771,7 +2785,7 @@ impl EngineWorkspaceView {
             }
         }
         match id {
-            "empty" => self.create(self.selected(), None, Vec2::ZERO, None),
+            "empty" => self.create_beside(None),
             "instantiate" => {
                 self.prefab_target = Some(self.selected());
                 self.popup = Some(Popup::Prefabs);
@@ -2801,7 +2815,7 @@ impl EngineWorkspaceView {
                 }
             }
             kind if self.component_kinds().iter().any(|known| known == kind) => {
-                self.create(self.selected(), Some(kind), Vec2::ZERO, None)
+                self.create_beside(Some(kind));
             }
             _ => return false,
         }
@@ -4047,6 +4061,31 @@ mod script_saved_tests {
         assert!(is_there(&shown), "{}", shown.view().inspector.scroll);
         let view = shown.view();
         assert!(view.inspector.scroll > 0.0 && view.inspector.scroll <= view.inspector.overflow.get());
+    }
+
+    #[test]
+    fn nothing_new_goes_under_the_sun() {
+        let source = "scene 3d\nentity Sun {\n    rotation: (-0.8, 0, 0),\n    DirectionalLight3D light {},\n}\n\
+                      entity Hall {\n    at: (0, 0, 0),\n}\nentity Ground {\n    Ground3D ground {},\n}\n";
+        let mut shown = Shown::new(source);
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        let named = |view: &EngineWorkspaceView, name: &str| {
+            view.document.as_ref().unwrap().entities.iter().position(|node| node.name == name)
+        };
+        view.select(named(view, "Sun"));
+        view.create_beside(Some("Camera3D"));
+        let camera = named(view, "Camera").unwrap();
+        assert_eq!(view.document.as_ref().unwrap().entities[camera].parent, None);
+        // A group is there to put things into.
+        view.select(named(view, "Hall"));
+        view.create_beside(Some("OmniLight3D"));
+        let lamp = named(view, "OmniLight").unwrap();
+        assert_eq!(view.document.as_ref().unwrap().entities[lamp].parent, named(view, "Hall"));
+        view.select(named(view, "Ground"));
+        view.create_beside(Some("GroundLayer3D"));
+        let document = view.document.as_ref().unwrap();
+        assert!(document.entities[named(view, "Ground").unwrap()].component("GroundLayer3D").is_some());
+        assert_eq!(document.entities.len(), 5);
     }
 
     #[test]
