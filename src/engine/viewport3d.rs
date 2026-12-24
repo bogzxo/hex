@@ -802,7 +802,11 @@ impl Viewport3D {
     fn free_place(&self) -> Vec3 {
         let ahead = (self.eye.at, self.eye.ahead());
         let ground = gizmos3d::meets(ahead, Vec3::ZERO, Vec3::Y).filter(|place| place.distance(self.eye.at) < 60.0);
-        let place = ground.unwrap_or(self.eye.at + ahead.1 * self.eye.reach);
+        let mut place = ground.unwrap_or(self.eye.at + ahead.1 * self.eye.reach);
+        // Who stands on the ground and looks straight on wants it there too, and not in the air before the eyes.
+        if ground.is_none() && (0.0..self.eye.reach).contains(&self.eye.at.y) {
+            place.y = 0.0;
+        }
         // Half a metre is as fine as one wants to see in the text.
         (place * 2.0).round() * 0.5
     }
@@ -869,10 +873,6 @@ impl Viewport3D {
                 return Err(format!("The model of {} isn't ready yet", document.entities[*index].name));
             }
             // A lamp or a mark has no size.
-            let at = Vec3::from(document.world3(*index).translation);
-            own.push((*index, family, span.unwrap_or((at, at))));
-        }
-        own.sort_by(|a, b| a.2.0.y.total_cmp(&b.2.0.y));
     /// Whether something can stand on it. The colliders of its entity or of the nearest one above say so, and without
     /// any a block does. What only notices who comes, like a coin, is no ground.
     fn carries(&self, id: EntityId) -> bool {
@@ -888,6 +888,10 @@ impl Viewport3D {
         }
     }
 
+            let at = Vec3::from(document.world3(*index).translation);
+            own.push((*index, family, span.unwrap_or((at, at))));
+        }
+        own.sort_by(|a, b| a.2.0.y.total_cmp(&b.2.0.y));
         let mut solids = self.solids();
         solids.retain(|id| self.carries(*id));
         let mut moved: Vec<(usize, f32)> = vec![];
@@ -1489,10 +1493,12 @@ impl EngineWorkspaceView {
         if !self.is_3d() {
             return Vec::new();
         }
-        let shapes = blockout::SHAPES.iter().map(|(name, ..)| format!("Block: {name}"));
-        let seeds = blockout::SEEDS.iter().map(|seed| format!("Blockout: {}", seed.name));
-        let all = shapes.chain(seeds).chain([PLAYER.to_owned()]);
-        all.map(|name| (name.clone(), Hit::Create(Some(name)))).collect()
+        let makes = |what: &str, name: &str| (name.to_owned(), Hit::Create(Some(format!("{what}: {name}"))));
+        let shapes = blockout::SHAPES.iter().map(|(name, ..)| makes("Block", name));
+        let seeds = blockout::SEEDS.iter().map(|seed| makes("Blockout", seed.name));
+        let player = (PLAYER.to_owned(), Hit::Create(Some(PLAYER.to_owned())));
+        let blocks = [player, super::heading("One block")].into_iter().chain(shapes);
+        blocks.chain([super::heading("Several blocks to start with")]).chain(seeds).collect()
     }
 
     /// Makes what an entry of [`block_menu`](Self::block_menu) stands for. `false` when it is none.
@@ -2247,12 +2253,6 @@ mod tests {
         };
         let to = {
             let eye = &view.view3d.get_mut().as_ref().unwrap().eye;
-            area.min() + eye.on_screen(Vec3::new(2.8, 0.0, -5.0), area.size()).unwrap()
-        };
-        assert!(view.grab_3d(handle, area, true));
-        view.pull_3d(to, area, false, false);
-        view.release_3d(true);
-        let copy = view.selected().unwrap();
     /// A coin over a floor: a sensor with a disc that nothing bumps into. The shelf has no colliding block either, but a
     /// collider of its own.
     #[test]
@@ -2275,6 +2275,12 @@ mod tests {
         }
     }
 
+            area.min() + eye.on_screen(Vec3::new(2.8, 0.0, -5.0), area.size()).unwrap()
+        };
+        assert!(view.grab_3d(handle, area, true));
+        view.pull_3d(to, area, false, false);
+        view.release_3d(true);
+        let copy = view.selected().unwrap();
         let document = view.document.as_mut().unwrap();
         assert_eq!(document.entities.len(), count + 1);
         assert_ne!(copy, 0);
@@ -2499,8 +2505,9 @@ mod tests {
     #[test]
     fn every_starting_point_can_be_read() {
         let mut view = view();
-        for (name, _) in view.block_menu().into_iter().filter(|(name, _)| name != PLAYER) {
-            assert!(view.create_blocks(&name), "{name}");
+        for (_, hit) in view.block_menu() {
+            let Hit::Create(Some(name)) = hit else { continue };
+            assert!(name == PLAYER || view.create_blocks(&name), "{name}");
         }
         let document = view.document.as_ref().unwrap();
         let mut world = DocumentWorld3D::new(Path::new("."));
@@ -2585,6 +2592,16 @@ mod tests {
         // It is chosen and can be seen, which the room isn't by these lines.
         let view3d = view.view3d.borrow();
         let boxes = view.chosen_cuts(view3d.as_ref().unwrap());
+    #[test]
+    fn a_new_room_stands_on_the_ground_when_the_view_looks_straight_on() {
+        let mut view = view();
+        view.document = Some(Document::parse("Test.scene.hor".into(), "scene 3d\n".into()).unwrap());
+        view.view3d.get_mut().as_mut().unwrap().eye = Eye::towards(Vec3::new(0.0, 1.7, 8.0), Vec3::new(0.0, 1.7, 0.0));
+        assert!(view.create_blocks("Block: Room"));
+        let document = view.document.as_ref().unwrap();
+        assert_eq!(document.world3(view.selected.unwrap()).translation.y, 1.5, "half of its height");
+    }
+
         assert_eq!(boxes.iter().map(|cut| cut.1 * 2.0).collect::<Vec<_>>(), [Vec3::new(1.2, 2.2, 1.0)]);
         assert_eq!(gizmos3d::edges(&Eye::towards(Vec3::ONE * 30.0, Vec3::ZERO), Vec2::new(1280.0, 720.0), boxes[0]).len(), 12);
         drop(view3d);

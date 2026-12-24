@@ -643,6 +643,10 @@ fn component_name(word: &str) -> bool {
             && word.chars().all(|c| c.is_alphanumeric() || c == '_'))
 }
 
+/// The colours of the two layers a new ground has, earth and grass, so that one sees where the second is painted. The
+/// picture a layer gets later is not to be tinted by them.
+pub(super) const GROUND_COLORS: [&str; 2] = ["0x8a7660", "0x5f8046"];
+
 /// What an entity may have more than one of: a material for each slot of its model, and the layers of its ground.
 const SEVERAL: [&str; 2] = ["Material3D", "GroundLayer3D"];
 
@@ -707,23 +711,23 @@ pub(super) struct Document {
     saved: String,
     /// The pictures of its grounds that were painted.
     pub masks: Masks,
+    /// The entities that are chosen in this text, as the view said last. Each step of undo keeps them, since their
+    /// numbers mean something else in another text.
+    pub(super) chosen: Vec<usize>,
     undo: Vec<Step>,
     redo: Vec<Step>,
 }
 
-    /// The entities that are chosen in this text, as the view said last. Each step of undo keeps them, since their
-    /// numbers mean something else in another text.
-    pub(super) chosen: Vec<usize>,
 /// Where undo and redo go to.
 #[derive(Clone)]
 struct Step {
     source: String,
+    /// What was chosen in `source`.
+    chosen: Vec<usize>,
     /// The stroke on a mask that lies between here and there.
     painted: Option<Arc<Painted>>,
 }
 
-    /// What was chosen in `source`.
-    chosen: Vec<usize>,
 /// How much of what was painted the steps of undo keep, in bytes.
 const PAINTED_LIMIT: usize = 256 << 20;
 
@@ -784,11 +788,11 @@ impl Document {
             kept: 0,
             solid,
             masks: Masks::default(),
+            chosen: Vec::new(),
             undo: Vec::new(),
             redo: Vec::new(),
         })
     }
-            chosen: Vec::new(),
 
     pub fn load(path: &Path) -> Result<Self, String> {
         let source = fs::read_to_string(path).map_err(|e| e.to_string())?;
@@ -932,15 +936,15 @@ impl Document {
         }
     }
 
-    fn add_step(&mut self, step: Step) {
-        if self.undo.len() >= UNDO_LIMIT {
-            self.undo.remove(0);
-        }
     /// The way back to a text in which was chosen what the view said last.
     fn step(&self, source: String, painted: Option<Arc<Painted>>) -> Step {
         Step { source, chosen: self.chosen.clone(), painted }
     }
 
+    fn add_step(&mut self, step: Step) {
+        if self.undo.len() >= UNDO_LIMIT {
+            self.undo.remove(0);
+        }
         self.undo.push(step);
         self.redo.clear();
         let painted = |step: &Step| step.painted.as_ref().map_or(0, |painted| painted.bytes());
@@ -1459,11 +1463,11 @@ impl Document {
         outdented(&text, self.indentation(from))
     }
 
+    /// Puts an entity below another one or beside it. Answers with where it is then.
     pub fn reparent(
         &mut self,
         index: usize,
         parent: Option<usize>,
-    /// Puts an entity below another one or beside it. Answers with where it is then.
         before: Option<usize>,
         keep_local: bool,
     ) -> Result<usize, String> {
@@ -1556,8 +1560,9 @@ impl Document {
             let texts: Vec<_> = lies.map(|(size, middle)| [("size", tuple(size)), ("center", tuple(middle))]).into_iter().flatten().collect();
             let fields: Vec<_> = texts.iter().map(|(name, value)| (*name, &**value)).collect();
             document.bring_component(index, "Ground3D", &fields, false)?;
-            document.bring_component(index, "GroundLayer3D", &[], false)?;
-            document.bring_component(index, "GroundLayer3D", &[("paint", "red")], false)
+            let [earth, grass] = GROUND_COLORS;
+            document.bring_component(index, "GroundLayer3D", &[("base_color", earth)], false)?;
+            document.bring_component(index, "GroundLayer3D", &[("paint", "red"), ("base_color", grass)], false)
         })
     }
 

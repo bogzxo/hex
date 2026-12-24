@@ -58,18 +58,18 @@ Every number can also be typed into the Inspector on the right. Ctrl+Z takes bac
 
 ## Build a room
 
-1. Open the menu for new entities above the scene tree and choose **Block: Room**. It appears where the view looks.
+1. Open the menu for new entities above the scene tree and choose **Room** under **One block**. It appears where the view looks.
 2. Press **T** and pull its sides until it has the size you want.
-3. Keep the room chosen and choose **Block: Cut** in the same menu. A cut takes its shape out of the block it belongs to, here it makes a door in the front wall.
+3. Keep the room chosen and choose **Cut** in the same menu. A cut takes its shape out of the block it belongs to, here it makes a door in the front wall.
 4. Move the cut along the wall, or duplicate it with Ctrl+D for a window.
 
 Blocks can be walked on and bumped into without any more work. Their colour is `material` in the Inspector.
 
-The menu also has whole starting points, **Blockout: Two floors with stairs** for example.
+Under **Several blocks to start with** the menu has whole starting points, **Two floors with stairs** for example. Each wall and floor of them is a block of its own.
 
 ### More than one floor
 
-- **Block: Floor with hole** leaves room for the way up. With **T** the sides of the hole can be pulled like those of the floor.
+- **Floor with hole** leaves room for the way up. With **T** the sides of the hole can be pulled like those of the floor.
 - Stairs are solid down to the ground. Tick `open_below` in the Inspector and each step is only a slab, so you can walk under them and put a second flight above the first.
 - A room can have holes in its floor and ceiling too, `opening_floor` and `opening_ceiling`. The numbers are the middle of the hole from the middle of the room, its distance from the front wall, its width and its depth.
 
