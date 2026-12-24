@@ -303,7 +303,7 @@ struct Kept {
 
 pub(super) struct Viewport3D {
     /// The folder of the project, which its meshes come from.
-    root: PathBuf,
+    pub(super) root: PathBuf,
     meshes: Meshes3D,
     library: Arc<Mutex<CookService>>,
     pub(super) brush: Brush,
