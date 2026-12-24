@@ -537,7 +537,7 @@ pub(crate) struct EngineWorkspaceView {
     /// Files from outside the project that are being copied into it.
     incoming: Vec<incoming::Incoming>,
     files_to_open: Vec<(PathBuf, Option<(usize, usize)>)>,
-    scripts: Vec<(String, PathBuf, Vec<document::SchemaField>)>,
+    scripts: Vec<(Rc<document::Script>, PathBuf)>,
     behaviours: HashMap<String, (PathBuf, (usize, usize))>,
     prefab_target: Option<Option<usize>>,
     /// The directory the references of the open document start from.
@@ -673,7 +673,7 @@ impl EngineWorkspaceView {
         self.scene_files_changed_3d(&[], true);
         self.scripts.clear();
         self.behaviours.clear();
-        self.inspector.ranges.clear();
+        self.inspector.scripts.clear();
         self.inspector.invalidate();
         let scripts: Vec<PathBuf> = self
             .dock
@@ -822,15 +822,10 @@ impl EngineWorkspaceView {
                 .entry(name)
                 .or_insert_with(|| (path.to_path_buf(), (line, column)));
         }
-        for (name, fields) in document::script_components(source) {
-            for field in &fields {
-                if let Some(range) = field.range {
-                    self.inspector
-                        .ranges
-                        .insert((name.clone(), field.name.clone()), range);
-                }
-            }
-            self.scripts.push((name, path.to_path_buf(), fields));
+        for script in document::script_components(source) {
+            let script = Rc::new(script);
+            self.inspector.scripts.insert(script.name.clone(), Rc::clone(&script));
+            self.scripts.push((script, path.to_path_buf()));
         }
     }
 
@@ -853,11 +848,11 @@ impl EngineWorkspaceView {
         {
             return;
         }
-        let ranges = &mut self.inspector.ranges;
-        self.scripts.retain(|(name, held, _)| {
+        let shown = &mut self.inspector.scripts;
+        self.scripts.retain(|(script, held)| {
             let stale = real(held) == written;
             if stale {
-                ranges.retain(|(component, _), _| component != name);
+                shown.remove(&script.name);
             }
             !stale
         });
@@ -1702,7 +1697,7 @@ impl EngineWorkspaceView {
                     .to_lowercase();
                 self.component_kinds()
                     .into_iter()
-                    .chain(self.scripts.iter().map(|(name, _, _)| name.clone()))
+                    .chain(self.scripts.iter().map(|(script, _)| script.name.clone()))
                     .filter(|name| name.to_lowercase().contains(&filter))
                     .map(|name| (name.clone(), Hit::Component(name)))
                     .collect()
@@ -1962,7 +1957,7 @@ impl EngineWorkspaceView {
                         let kind = self
                             .component_kinds()
                             .into_iter()
-                            .chain(self.scripts.iter().map(|(name, _, _)| name.clone()))
+                            .chain(self.scripts.iter().map(|(script, _)| script.name.clone()))
                             .find(|kind| kind.to_lowercase().contains(&filter));
                         if let Some(kind) = kind {
                             self.add_component(&kind);
@@ -2083,17 +2078,8 @@ impl EngineWorkspaceView {
             }
             return;
         }
-        let schema = self
-            .scripts
-            .iter()
-            .find(|(name, _, _)| name == kind)
-            .map(|(_, _, fields)| {
-                fields
-                    .iter()
-                    .map(|field| (field.name.as_str(), field.value.as_str()))
-                    .collect::<Vec<_>>()
-            });
-        let result = doc.add_component_with_fields(id, kind, schema.as_deref().unwrap_or_default());
+        // The inspector shows what a script declares, so the document holds only what somebody changes.
+        let result = doc.add_component_with_fields(id, kind, &[]);
         self.result(result);
     }
 
@@ -2654,7 +2640,8 @@ impl EngineWorkspaceView {
                 return true;
             }
             if id == "script"
-                && let Some((_, path, _)) = self.scripts.iter().find(|(kind, _, _)| {
+                && let Some((_, path)) = self.scripts.iter().find(|(script, _)| {
+                    let kind = &script.name;
                     let Some(index) = self.selected else {
                         return false;
                     };
@@ -3974,7 +3961,7 @@ mod script_saved_tests {
         assert_eq!(shown(&view), ["chair.glb", "project.hor", "Main.scene.hor", "Hop.hor"]);
         assert_eq!(view.dock.selected, Some(3), "the script is still the one that is chosen");
         assert_eq!(view.scripts.len(), 1);
-        assert_eq!(view.scripts[0].2[0].value, "4500");
+        assert_eq!(view.scripts[0].0.fields[0].value, "4500");
 
         std::fs::remove_file(root.join("models/chair.glb")).unwrap();
         std::fs::remove_file(root.join("scripts/Hop.hor")).unwrap();

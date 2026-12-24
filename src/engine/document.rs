@@ -1670,8 +1670,34 @@ impl Document {
 #[derive(Debug)]
 pub(super) struct SchemaField {
     pub name: String,
+    /// Its default, or what a value of its type begins with, as a document writes it.
     pub value: String,
     pub range: Option<(f32, f32)>,
+    /// Whether a document can give it: the fields of a component and the parameters of a behaviour.
+    pub is_given: bool,
+    /// Whether it has no default, so that somebody has to give a value.
+    pub is_needed: bool,
+}
+
+/// A component or a behaviour of a script.
+#[derive(Debug)]
+pub(super) struct Script {
+    pub name: String,
+    /// `prefabs.bolt` of a behaviour that is written `for` it.
+    pub target: Option<String>,
+    pub fields: Vec<SchemaField>,
+}
+
+/// A default of a script as a document writes it: `Mood.Calm` is `Calm` there and `vec2(1, 0)` is `(1, 0)`.
+fn as_document(raw: &str) -> &str {
+    let is_word = |word: &str| word.starts_with(char::is_alphabetic) && word.chars().all(|c| c.is_alphanumeric() || c == '_');
+    if let Some((group, case)) = raw.split_once('.')
+        && is_word(group)
+        && is_word(case)
+    {
+        return case;
+    }
+    ["vec2", "vec3", "vec4"].iter().find_map(|name| raw.strip_prefix(name)).map_or(raw, str::trim_start)
 }
 
 pub(super) fn behaviour_locations(source: &str) -> Vec<(String, usize, usize)> {
@@ -1703,7 +1729,7 @@ pub(super) fn behaviour_locations(source: &str) -> Vec<(String, usize, usize)> {
         .collect()
 }
 
-pub(super) fn script_components(source: &str) -> Vec<(String, Vec<SchemaField>)> {
+pub(super) fn script_components(source: &str) -> Vec<Script> {
     let Ok(parser) = Parser::new(source) else {
         return Vec::new();
     };
@@ -1726,6 +1752,10 @@ pub(super) fn script_components(source: &str) -> Vec<(String, Vec<SchemaField>)>
         {
             continue;
         }
+        let is_component = parser.text(at) == "component";
+        let is_given = is_component || parser.text(at + 2) == "(";
+        let behind = parser.close(at + 2) + 1;
+        let target = (parser.text(behind) == "for").then(|| parser.text(behind + 1).to_owned());
         let members = parser.members(at + 2);
         let mut fields = Vec::new();
         let mut range = None;
@@ -1756,11 +1786,8 @@ pub(super) fn script_components(source: &str) -> Vec<(String, Vec<SchemaField>)>
                 _ => "\"\"",
             };
             let mut end = i + 3;
-            let raw = if members
-                .get(end)
-                .is_some_and(|&token| parser.text(token) == "=")
-                && end + 1 < members.len()
-            {
+            let has_default = members.get(end).is_some_and(|&token| parser.text(token) == "=") && end + 1 < members.len();
+            let raw = if has_default {
                 let a = members[end + 1];
                 end += 2;
                 while end < members.len() {
@@ -1782,12 +1809,14 @@ pub(super) fn script_components(source: &str) -> Vec<(String, Vec<SchemaField>)>
             };
             fields.push(SchemaField {
                 name: key.to_owned(),
-                value: raw.to_owned(),
+                value: as_document(raw).to_owned(),
                 range: range.take(),
+                is_given,
+                is_needed: is_given && !is_component && !has_default,
             });
             i = end;
         }
-        components.push((name.to_owned(), fields));
+        components.push(Script { name: name.to_owned(), target, fields });
     }
     components
 }
@@ -1869,11 +1898,11 @@ mod tests {
         let source = "behaviour Hero(\n    @range(80, 260) walk_speed: f32 = 145,\n    jump_velocity: f32 = 375,\n) for prefabs.player {\n    var facing: f32 = 1.0;\n}\n";
         let found = script_components(source);
         let fields: Vec<_> = found[0]
-            .1
+            .fields
             .iter()
             .map(|field| (field.name.as_str(), field.value.as_str(), field.range))
             .collect();
-        assert_eq!(found[0].0, "Hero");
+        assert_eq!((&*found[0].name, found[0].target.as_deref()), ("Hero", Some("prefabs.player")));
         assert_eq!(
             fields,
             [
@@ -2186,12 +2215,23 @@ entity Yard {
     }
 
     #[test]
+    fn a_parameter_without_a_default_is_needed() {
+        let found = script_components(
+            "behaviour Bolt(way: vec2, mood: Mood = Mood.Calm, off: vec2 = vec2(1, 0)) for prefabs.bolt { var left: int; }",
+        );
+        let fields: Vec<_> = found[0].fields.iter().map(|field| (&*field.name, &*field.value, field.is_needed)).collect();
+        assert_eq!(fields, [("way", "(0, 0)", true), ("mood", "Calm", false), ("off", "(1, 0)", false)]);
+        let inside = script_components("behaviour Bolt { var left: int; }");
+        assert!(inside[0].fields.iter().all(|field| !field.is_given && !field.is_needed));
+    }
+
+    #[test]
     fn script_schema_keeps_range_and_defaults() {
         let schemas = script_components(
             "behaviour Movement { @range(0, 20) speed: float = 4, active: bool, offset: vec2 }",
         );
-        assert_eq!(schemas[0].0, "Movement");
-        let fields = &schemas[0].1;
+        assert_eq!(schemas[0].name, "Movement");
+        let fields = &schemas[0].fields;
         assert_eq!(fields[0].range, Some((0.0, 20.0)));
         assert_eq!(
             (
