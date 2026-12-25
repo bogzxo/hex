@@ -61,6 +61,30 @@ impl GitOperation {
             Self::None => "",
         }
     }
+
+    /// What a repository in the middle of it is doing.
+    #[must_use]
+    pub const fn doing(self) -> &'static str {
+        match self {
+            Self::Merging => "merging",
+            Self::Rebasing => "rebasing",
+            Self::CherryPicking => "cherry-picking",
+            Self::Reverting => "reverting",
+            Self::None => "",
+        }
+    }
+
+    /// What is lost with it, for the question before.
+    #[must_use]
+    pub const fn abort_warning(self) -> &'static str {
+        match self {
+            Self::Merging => "The files go back to how they were before the merge. Conflicts that you have resolved are lost.",
+            Self::Rebasing => "The branch goes back to how it was before the rebase. Conflicts that you have resolved are lost.",
+            Self::CherryPicking => "The files go back to how they were before the cherry-pick. Conflicts that you have resolved are lost.",
+            Self::Reverting => "The files go back to how they were before the revert. Conflicts that you have resolved are lost.",
+            Self::None => "",
+        }
+    }
 }
 
 /// Line-number bounds of one conflict marker block inside a text buffer (0-based line indices).

@@ -34,6 +34,8 @@ pub(in crate::app) enum DawnPick {
     Extension(usize),
     /// A repository or a folder with hooks that isn't trusted any more.
     StopTrusting(crate::vcs::trust::About, String),
+    /// A branch or a tag, and what picking it does with it.
+    Git(crate::vcs::SourceControlAction),
 }
 
 /// The open overlay: its widget, what had the keyboard before, and what each row does.
@@ -167,6 +169,7 @@ impl HexApp {
             DawnPick::Macro(i) => self.dawn_macro_replay_saved(i),
             DawnPick::Extension(at) => self.extension_picked(at),
             DawnPick::StopTrusting(about, place) => self.vcs_stop_trusting(about, &place),
+            DawnPick::Git(action) => self.vcs_do(action),
         }
     }
 }

@@ -52,6 +52,7 @@ use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::catalog::locate_on_path;
 use crate::tools::launch::ProgramCall;
 use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal, chain_command_line};
+use crate::vcs::NameFor;
 
 /// What the palette offers for the terminal in front, beside opening and splitting one.
 pub(super) const TERMINAL_COMMANDS: &[(&str, &str)] = &[
@@ -107,6 +108,8 @@ pub(super) enum PromptPurpose {
     Command(Vec<String>),
     /// Put a history line on the prompt; entries are the lines in list order.
     History(Vec<String>),
+    /// Name a branch or a tag of a repository.
+    Git(PathBuf, NameFor),
 }
 
 #[derive(Debug, Clone)]
@@ -1233,6 +1236,21 @@ impl super::HexApp {
     /* Modal prompts                                                                            */
     /* ---------------------------------------------------------------------------------------- */
 
+    #[cfg(test)]
+    pub(super) fn terminal_prompt_open(&self) -> bool {
+        self.terminal_state.prompt.is_some()
+    }
+
+    /// Asks for the name of a branch or a tag in the card the terminal has for names.
+    pub(super) fn terminal_ask_for_git_name(&mut self, repo: PathBuf, name: NameFor, title: String, message: String, initial: String) {
+        self.terminal_open_prompt(PromptRequest {
+            purpose: PromptPurpose::Git(repo, name),
+            title,
+            message,
+            kind: PromptKind::Text { initial },
+        });
+    }
+
     fn terminal_open_prompt(&mut self, request: PromptRequest) {
         if self.terminal_state.prompt.is_some() || self.palette.is_some() {
             self.terminal_state.prompt_queue.push_back(request);
@@ -1330,6 +1348,11 @@ impl super::HexApp {
                         self.terminal_with(|term| term.close_tab(tab));
                     }
                     _ => {}
+                }
+            }
+            PromptPurpose::Git(repo, name) => {
+                if let Some(typed) = answer {
+                    self.vcs_named(repo, name, &typed);
                 }
             }
             PromptPurpose::RenamePane(tab) => {

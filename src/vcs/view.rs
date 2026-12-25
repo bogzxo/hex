@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use super::blame::GitBlameLine;
 use super::diff::{DiffText, UnifiedDiff};
-use super::graph::GitGraphRow;
+use super::graph::{GitGraphCommit, GitGraphRow};
 use super::merge::GitOperation;
 use super::stash::GitStashEntry;
 use super::trust::Asked;
@@ -140,7 +140,7 @@ pub enum SourceControlAction {
     Amend { repo: PathBuf },
     UndoLastCommit { repo: PathBuf },
     SwitchBranch { repo: PathBuf, name: String, remote: bool },
-    CreateBranch { repo: PathBuf, name: String },
+    CreateBranch { repo: PathBuf, name: String, at: Option<String> },
     DeleteBranch { repo: PathBuf, name: String, force: bool },
     RenameBranch { repo: PathBuf, from: String, to: String },
     LoadBranches { repo: PathBuf },
@@ -182,7 +182,7 @@ pub enum SourceControlAction {
     CommitThen { repo: PathBuf, then: CommitThen, no_verify: bool, sign_off: bool },
     MergeBranch { repo: PathBuf, name: String },
     RebaseOnto { repo: PathBuf, name: String },
-    CreateTag { repo: PathBuf, name: String, message: Option<String> },
+    CreateTag { repo: PathBuf, name: String, message: Option<String>, at: Option<String> },
     DeleteTag { repo: PathBuf, name: String },
     CherryPick { repo: PathBuf, hash: String, subject: String },
     RevertCommit { repo: PathBuf, hash: String, subject: String },
@@ -203,6 +203,18 @@ pub enum SourceControlAction {
     ShowFailureDetails,
     /// The settings that the panel shows for this repository may start programs from now on.
     TrustRepository { repo: PathBuf },
+    /// The window asks for a name and goes on with it.
+    AskForName { repo: PathBuf, name: NameFor },
+    /// Puts a text on the clipboard.
+    Copy { text: String },
+}
+
+/// What a name is asked for. `at` is the commit, HEAD without one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NameFor {
+    Branch { at: Option<String> },
+    Tag { at: Option<String> },
+    Rename { from: String },
 }
 
 /// Active pane shown inside [`crate::vcs::SourceControlView`].
@@ -278,6 +290,8 @@ pub enum OpenRequest {
         path: PathBuf,
         staged: bool,
     },
+    Name(PathBuf, NameFor),
+    Copy(String),
 }
 
 /// Status-bar/toast notification emitted by Source Control.
@@ -331,7 +345,6 @@ pub enum BranchPick {
     Merge,
     Rebase,
     Delete,
-    CherryPick,
 }
 
 /// One row of a branch picker; `action` is what picking it does.
@@ -403,12 +416,6 @@ pub fn branch_choices(repo: &Path, branches: &[GitBranch], pick: BranchPick) -> 
                 repo,
                 name,
                 force: false,
-            }),
-            // The commits the branch has that this one has not, to pick one from.
-            BranchPick::CherryPick => Some(SourceControlAction::LoadHistory {
-                repo,
-                revision: format!("HEAD..{name}"),
-                max_count: 200,
             }),
         };
         out.push(BranchChoice {
@@ -601,7 +608,10 @@ pub struct RepositoryState {
     pub root: PathBuf,
     pub status: Option<GitStatus>,
     pub branches: Vec<GitBranch>,
+    /// How often the branches were read, so that who asked for them knows when they are there.
+    pub branches_serial: u64,
     pub tags: Vec<GitTag>,
+    pub tags_serial: u64,
     pub merge_message: Option<String>,
     pub undone_message: Option<String>,
     pub loading: bool,
@@ -628,7 +638,9 @@ impl RepositoryState {
             root,
             status: None,
             branches: Vec::new(),
+            branches_serial: 0,
             tags: Vec::new(),
+            tags_serial: 0,
             merge_message: None,
             undone_message: None,
             loading: false,
@@ -927,7 +939,9 @@ fn build_repo_rows(
     staged.sort_by(cmp_paths);
     changes.sort_by(cmp_paths);
 
-    if repo.merge_message.is_some() {
+    if repo.operation != GitOperation::None {
+        items.extend(operation_rows(repo));
+    } else if repo.merge_message.is_some() {
         items.push(SourceControlRow {
             id: format!("git:{}:merging", repo.root.display()),
             kind: RowKind::Note,
@@ -1364,6 +1378,60 @@ pub fn context_menu_for_row(row: &SourceControlRow) -> Vec<ContextMenuItem> {
         }
         RowKind::Note | RowKind::Paragraph | RowKind::Button => {}
     }
+    items
+}
+
+/// What git is in the middle of, and the two ways out of it.
+fn operation_rows(repo: &RepositoryState) -> [SourceControlRow; 3] {
+    let operation = repo.operation;
+    let id = |part: &str| format!("git:{}:operation:{part}", repo.root.display());
+    let button = |part: &str, text: &str, tooltip: &str, action| SourceControlRow {
+        kind: RowKind::Button,
+        icon: "",
+        tone: RowTone::Normal,
+        tooltip: tooltip.to_owned(),
+        primary_action: Some(action),
+        ..note_row(&id(part), text)
+    };
+    let mut doing = operation.doing().to_owned();
+    doing[..1].make_ascii_uppercase();
+    let root = || repo.root.clone();
+    [
+        SourceControlRow { icon: "git-merge", tone: RowTone::Warning, ..note_row(&id("what"), &doing) },
+        button(
+            "continue",
+            operation.continue_label(),
+            "Goes on once the conflicts are resolved and staged.",
+            SourceControlAction::ContinueOperation { repo: root(), operation },
+        ),
+        button("abort", operation.abort_label(), operation.abort_warning(), SourceControlAction::AbortOperation { repo: root(), operation }),
+    ]
+}
+
+/// The right-click menu of a commit in the graph.
+#[must_use]
+pub fn commit_row_menu(repo: &Path, commit: &GitGraphCommit) -> Vec<ContextMenuItem> {
+    let (repo, hash, subject) = (|| repo.to_path_buf(), || commit.hash.clone(), || commit.subject.clone());
+    let item = |label: &str, icon, separator_before, action| ContextMenuItem {
+        label: label.to_owned(),
+        icon,
+        destructive: false,
+        separator_before,
+        action,
+    };
+    let at = || Some(hash());
+    let mut items = vec![
+        item("Show Commit", "git-commit", false, SourceControlAction::ShowCommit { repo: repo(), hash: hash() }),
+        item("New Branch Here…", "git-branch", true, SourceControlAction::AskForName { repo: repo(), name: NameFor::Branch { at: at() } }),
+        item("New Tag Here…", "tag", false, SourceControlAction::AskForName { repo: repo(), name: NameFor::Tag { at: at() } }),
+    ];
+    // Git would have to be told which side of a merge is meant.
+    if commit.parents.len() < 2 {
+        items.push(item("Cherry-Pick", "git-commit", true, SourceControlAction::CherryPick { repo: repo(), hash: hash(), subject: subject() }));
+        items.push(item("Revert", "discard", false, SourceControlAction::RevertCommit { repo: repo(), hash: hash(), subject: subject() }));
+    }
+    items.push(item("Copy Hash", "copy", true, SourceControlAction::Copy { text: hash() }));
+    items.push(item("Copy Message", "copy", false, SourceControlAction::Copy { text: subject() }));
     items
 }
 

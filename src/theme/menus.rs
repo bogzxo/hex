@@ -2232,8 +2232,8 @@ impl MainMenuController {
         }
 
         // (submenu, label, icon, groups, rows: group, label, shortcut, icon, command, rule)
-        // Only commands `vcs.rs`, `diff` and the editor register are here; branches, tags and
-        // staging live in the Source Control view (Git > Source Control).
+        // Only commands `vcs.rs`, `diff` and the editor register are here; staging lives in the
+        // Source Control view (Git > Source Control).
         type Row = (
             &'static str,
             &'static str,
@@ -2242,7 +2242,7 @@ impl MainMenuController {
             &'static str,
             Rule,
         );
-        let submenus: [(&str, &str, &str, &[&str], &[Row]); 5] = [
+        let submenus: [(&str, &str, &str, &[&str], &[Row]); 7] = [
             (
                 "changes",
                 "Changes",
@@ -2329,6 +2329,32 @@ impl MainMenuController {
                         "vcs.toggle_amend",
                         Rule::Repository,
                     ),
+                ],
+            ),
+            (
+                "branches",
+                "Branches",
+                "git-branch",
+                &["branch", "join", "going"],
+                &[
+                    ("branch", "Switch Branch…", "", "git-branch", "vcs.switch_branch", Rule::Repository),
+                    ("branch", "New Branch…", "", "add", "vcs.new_branch", Rule::Repository),
+                    ("branch", "Rename Branch…", "", "edit", "vcs.rename_branch", Rule::Repository),
+                    ("branch", "Delete Branch…", "", "trash", "vcs.delete_branch", Rule::Repository),
+                    ("join", "Merge a Branch…", "", "git-merge", "vcs.merge_branch", Rule::Repository),
+                    ("join", "Rebase onto a Branch…", "", "git-branch", "vcs.rebase_branch", Rule::Repository),
+                    ("going", "Continue Merge or Rebase", "", "check", "vcs.continue", Rule::Repository),
+                    ("going", "Abort Merge or Rebase", "", "close", "vcs.abort", Rule::Repository),
+                ],
+            ),
+            (
+                "tags",
+                "Tags",
+                "tag",
+                &["tag"],
+                &[
+                    ("tag", "New Tag…", "", "add", "vcs.new_tag", Rule::Repository),
+                    ("tag", "Delete Tag…", "", "trash", "vcs.delete_tag", Rule::Repository),
                 ],
             ),
             (

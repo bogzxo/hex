@@ -77,11 +77,11 @@ pub use status::{
 pub use trust::Asked;
 pub use view::{
     BlameState, BranchChoice, BranchPick, CommitBoxState, CommitThen, ContextMenuItem,
-    DetailPreview, DiffState, Failure, FailureAction, GraphState, HistoryState, Notice,
+    DetailPreview, DiffState, Failure, FailureAction, GraphState, HistoryState, NameFor, Notice,
     OpenRequest, PendingConfirm, RemotePlan, RepositoryState, RowAction, RowKind, RowTone,
     SHORTCUT_COMMIT, SHORTCUT_DISCARD, SHORTCUT_STAGE_TOGGLE, SHORTCUT_VIEW, SectionKind,
     SidebarMode, SmartCommitMode, SourceControlAction, SourceControlRow, StashState,
-    branch_choices, commit_menu, context_menu_for_row, remote_menu, sync_text,
+    branch_choices, commit_menu, commit_row_menu, context_menu_for_row, remote_menu, sync_text,
 };
 pub use widget::{GitGraphWidget, SharedSourceControl, SourceControlView};
 pub use worker::{VcsEvent, VcsRequest, VcsWorker, WakeCallback};
@@ -123,6 +123,10 @@ pub struct SourceControl {
     /// Repositories (by key) busy with a slow remote step, and what it is.
     busy: HashMap<String, String>,
     last_failure: Option<Failure>,
+    /// How often something went wrong, so that who waits for the outcome of one thing sees it.
+    failures: u64,
+    /// The branch that was last to be deleted, so a refusal can offer to do it all the same.
+    last_delete: Option<(PathBuf, String)>,
     /// The switch that was last asked for, so a refusal can offer to stash and switch again.
     last_switch: Option<(PathBuf, String, bool)>,
     /// Per-file gutter state (git's copy of an open file and the lines that differ from it).
@@ -245,6 +249,8 @@ impl Default for SourceControl {
             busy: HashMap::new(),
             last_failure: None,
             last_switch: None,
+            failures: 0,
+            last_delete: None,
             gutter: HashMap::new(),
             structural: Some(Arc::new(HidlStructuralDiff)),
             history_cursor: HashMap::new(),
@@ -631,7 +637,7 @@ impl SourceControl {
         });
     }
 
-    pub fn create_branch(&mut self, repo: PathBuf, name: String) {
+    pub fn create_branch(&mut self, repo: PathBuf, name: String, at: Option<String>) {
         if !self.enabled {
             return;
         }
@@ -640,6 +646,7 @@ impl SourceControl {
         self.worker.send(VcsRequest::CreateBranch {
             repo,
             name,
+            at,
             generation,
         });
     }
@@ -648,6 +655,7 @@ impl SourceControl {
         if !self.enabled {
             return;
         }
+        self.last_delete = Some((repo.clone(), name.clone()));
         let generation = self.bump_generation();
         self.worker.send(VcsRequest::DeleteBranch {
             repo,
@@ -1100,7 +1108,7 @@ impl SourceControl {
         });
     }
 
-    pub fn create_tag(&mut self, repo: PathBuf, name: String, message: Option<String>) {
+    pub fn create_tag(&mut self, repo: PathBuf, name: String, message: Option<String>, at: Option<String>) {
         if !self.enabled {
             return;
         }
@@ -1109,6 +1117,7 @@ impl SourceControl {
             repo,
             name,
             message,
+            at,
             generation,
         });
     }
@@ -1183,6 +1192,12 @@ impl SourceControl {
         self.last_failure.as_ref()
     }
 
+    /// How often something went wrong since Hex started.
+    #[must_use]
+    pub const fn failures(&self) -> u64 {
+        self.failures
+    }
+
     /// Opens all of git's words about the last failure in a read-only preview.
     pub fn show_failure_details(&mut self) {
         if let Some(failure) = &self.last_failure {
@@ -1196,6 +1211,7 @@ impl SourceControl {
     }
 
     fn record_failure(&mut self, repo: &Path, action: &str, error: &str) {
+        self.failures += 1;
         let why = error.lines().next().unwrap_or(error).trim().to_owned();
         let mut actions = Vec::new();
         if action.contains("git pull") && local_changes_in_the_way(error) {
@@ -1226,6 +1242,13 @@ impl SourceControl {
                     },
                 });
             }
+        }
+        if action == "git branch -d"
+            && error.contains("not fully merged")
+            && let Some((root, name)) = self.last_delete.clone()
+        {
+            let action = SourceControlAction::DeleteBranch { repo: root, name, force: true };
+            actions.push(FailureAction { label: "Delete It and Lose Its Commits".to_owned(), action });
         }
         self.last_failure = Some(Failure {
             doing: action.to_owned(),
@@ -1707,7 +1730,7 @@ impl SourceControl {
             SourceControlAction::SwitchBranch { repo, name, remote } => {
                 self.switch_branch(repo, name, remote)
             }
-            SourceControlAction::CreateBranch { repo, name } => self.create_branch(repo, name),
+            SourceControlAction::CreateBranch { repo, name, at } => self.create_branch(repo, name, at),
             SourceControlAction::DeleteBranch { repo, name, force } => {
                 self.delete_branch(repo, name, force)
             }
@@ -1779,7 +1802,8 @@ impl SourceControl {
                 repo,
                 name,
                 message,
-            } => self.create_tag(repo, name, message),
+                at,
+            } => self.create_tag(repo, name, message, at),
             SourceControlAction::DeleteTag { repo, name } => self.delete_tag(repo, name),
             SourceControlAction::CherryPick {
                 repo,
@@ -1816,6 +1840,8 @@ impl SourceControl {
             SourceControlAction::PopLatestStash { repo } => self.pop_latest_stash(repo),
             SourceControlAction::ShowFailureDetails => self.show_failure_details(),
             SourceControlAction::TrustRepository { repo } => self.trust_repository(repo),
+            SourceControlAction::AskForName { repo, name } => self.open_requests.push(OpenRequest::Name(repo, name)),
+            SourceControlAction::Copy { text } => self.open_requests.push(OpenRequest::Copy(text)),
         }
     }
 
@@ -1993,10 +2019,15 @@ impl SourceControl {
                 generation,
             } => {
                 if generation < self.generation {
+                    // Something was done meanwhile, and who asked still waits.
+                    if self.repo(&repo).is_some() {
+                        self.request_branches(repo);
+                    }
                     return false;
                 }
                 if let Some(state) = self.repo_mut(&repo) {
                     state.branches = branches;
+                    state.branches_serial += 1;
                     true
                 } else {
                     false
@@ -2008,10 +2039,14 @@ impl SourceControl {
                 generation,
             } => {
                 if generation < self.generation {
+                    if self.repo(&repo).is_some() {
+                        self.request_tags(repo);
+                    }
                     return false;
                 }
                 if let Some(state) = self.repo_mut(&repo) {
                     state.tags = tags;
+                    state.tags_serial += 1;
                     true
                 } else {
                     false
@@ -2560,6 +2595,12 @@ fn never_stale(action: &str) -> bool {
                 | "git tag -d"
                 | "git update-index"
                 | "git stash, git switch"
+                | "git switch"
+                | "git switch -c"
+                | "git branch -d"
+                | "git branch -m"
+                | "git continue"
+                | "git abort"
         )
 }
 

@@ -3365,6 +3365,7 @@ impl HexApp {
                 || self.workspace_handle_quicklook_action(widget, &action)
                 || self.vcs_handle_rebase_action(widget, &action)
                 || self.vcs_question_answered(widget, &action)
+                || self.vcs_offer_answered(widget, &action)
             {
                 continue;
             }

@@ -1,7 +1,7 @@
 //! The status bar as controls (C# `DawnScene.StatusBar.cs`): what it says is pressable, and a
 //! press does what the C# item does. The caret opens Go to Line, the language opens Select
-//! Language Mode, the line endings and the encoding open a picker for them, the branch brings up
-//! Source Control, the problems count shows or hides the Problems panel and the message opens
+//! Language Mode, the line endings and the encoding open a picker for them, the branch lists the
+//! branches to switch to, the problems count shows or hides the Problems panel and the message opens
 //! the Output panel (an error waiting for the press is let go of).
 //!
 //! The pickers are a second [`PaletteController`], so a pick is a row of the same overlay as the
@@ -12,7 +12,7 @@ use horizon_ui::panels::StatusBar;
 use horizon_ui::{Action, WidgetId};
 
 use super::super::HexApp;
-use crate::bridge::{AppAction, BottomTab, SidebarView};
+use crate::bridge::{AppAction, BottomTab};
 use crate::editor::{TextEncoding, line_ending_label};
 use crate::palette::{PaletteCommand, PaletteController, PaletteOutcome};
 
@@ -256,9 +256,7 @@ impl HexApp {
 
     fn shell_status_pressed(&mut self, pressed: Pressed) {
         match pressed {
-            Pressed::Branch => self
-                .queue
-                .push(AppAction::ShowSidebarView(SidebarView::SourceControl)),
+            Pressed::Branch => self.queue.push(AppAction::RunCommand("vcs.switch_branch".to_owned())),
             Pressed::Message => {
                 // An error that waited for the press is let go of.
                 self.status.message_is_error = false;

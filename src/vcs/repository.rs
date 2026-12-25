@@ -601,10 +601,13 @@ impl GitRepository {
         if res.ok() { Ok(()) } else { Err(res.said()) }
     }
 
-    /// Creates a new branch at HEAD and switches to it.
-    pub fn create_branch(&self, name: &str) -> Result<(), String> {
+    /// Creates a new branch at a commit, HEAD without one, and switches to it.
+    pub fn create_branch(&self, name: &str, at: Option<&str>) -> Result<(), String> {
         process::validate_ref(name)?;
-        let res = process::run(&self.root, &["switch", "-c", name], None, DEFAULT_TIMEOUT);
+        at.map_or(Ok(()), process::validate_ref)?;
+        let mut args = vec!["switch", "-c", name];
+        args.extend(at);
+        let res = process::run(&self.root, &args, None, DEFAULT_TIMEOUT);
         if res.ok() { Ok(()) } else { Err(res.said()) }
     }
 
@@ -1088,13 +1091,17 @@ impl GitRepository {
         self.did(&["-c", "core.editor=true", "rebase", "--", name])
     }
 
-    /// Tags where HEAD is: a lightweight tag, or an annotated one when `message` says something.
-    pub fn create_tag(&self, name: &str, message: Option<&str>) -> Result<(), String> {
+    /// Tags a commit, HEAD without one: a lightweight tag, or an annotated one when `message` says something.
+    pub fn create_tag(&self, name: &str, message: Option<&str>, at: Option<&str>) -> Result<(), String> {
         process::validate_ref(name)?;
-        match message.map(str::trim).filter(|m| !m.is_empty()) {
-            Some(text) => self.did(&["tag", "-a", "-m", text, "--", name]),
-            None => self.did(&["tag", "--", name]),
+        at.map_or(Ok(()), process::validate_ref)?;
+        let mut args = vec!["tag"];
+        if let Some(text) = message.map(str::trim).filter(|m| !m.is_empty()) {
+            args.extend(["-a", "-m", text]);
         }
+        args.extend(["--", name]);
+        args.extend(at);
+        self.did(&args)
     }
 
     /// Deletes a tag here (the remotes keep theirs).

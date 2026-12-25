@@ -1,0 +1,186 @@
+//! Branches, tags and a merge that stops, in a real window with a real repository in a scratch folder.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use horizon::ui::Action;
+use horizon_input::Key;
+
+use crate::HexApp;
+use crate::app::shortcut_tests::{app, with_a_file};
+use crate::app::typing_tests::Window;
+use crate::vcs::{GitGraphCommit, GitOperation, NameFor, RepositoryState, SourceControlAction, commit_row_menu};
+
+fn git(folder: &Path, arguments: &[&str]) -> String {
+    let nowhere = folder.join("no-such-config");
+    let mut command = std::process::Command::new("git");
+    command.arg("-C").arg(folder).args(arguments).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", nowhere);
+    let said = command.output().expect("git runs");
+    assert!(said.status.success(), "{arguments:?}: {}", String::from_utf8_lossy(&said.stderr));
+    String::from_utf8_lossy(&said.stdout).trim().to_owned()
+}
+
+fn commit(project: &Path, text: &str, message: &str) {
+    fs::write(project.join("main.rs"), text).unwrap();
+    git(project, &["add", "-A"]);
+    git(project, &["commit", "-q", "-m", message]);
+}
+
+/// A window on a repository where `other` has changed the line that `main` has changed too.
+fn with_branches(name: &str) -> (Window, PathBuf, PathBuf) {
+    let (mut window, folder) = with_a_file(name);
+    let project = folder.join("project");
+    git(&project, &["init", "-q", "-b", "main"]);
+    for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
+        git(&project, &["config", key, value]);
+    }
+    commit(&project, "one\n", "one");
+    git(&project, &["switch", "-q", "-c", "other"]);
+    commit(&project, "theirs\n", "theirs");
+    git(&project, &["switch", "-q", "main"]);
+    commit(&project, "ours\n", "ours");
+    app(&mut window).vcs_attach(vec![project.clone()]);
+    until(&mut window, |app| state(app, |repo| repo.status.is_some()));
+    (window, folder, project)
+}
+
+fn state(app: &HexApp, is: impl Fn(&RepositoryState) -> bool) -> bool {
+    app.vcs.borrow().repositories().first().is_some_and(is)
+}
+
+fn until(window: &mut Window, done: impl Fn(&mut HexApp) -> bool) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !done(app(window)) {
+        assert!(Instant::now() < end, "it takes too long, {:?}", app(window).status_info().message);
+        std::thread::sleep(Duration::from_millis(5));
+        window.frame();
+    }
+}
+
+fn is_on(window: &mut Window, branch: &str) {
+    until(window, |app| state(app, |repo| repo.status.as_ref().and_then(|status| status.branch.as_deref()) == Some(branch)));
+}
+
+/// Picks the first row that this finds.
+fn picks(window: &mut Window, command: &str, typed: &str) {
+    assert!(app(window).vcs_run_command(command));
+    until(window, |app| app.dawn_picker_open());
+    window.types(typed);
+    window.key(Key::Enter, None);
+    window.frame();
+}
+
+fn answers(window: &mut Window, button: &str) {
+    until(window, |app| app.vcs_state.offer.is_some());
+    let app = app(window);
+    let widget = app.vcs_state.offer.as_ref().unwrap().widget;
+    assert!(app.vcs_offer_answered(widget, &Action::Submitted(button.to_owned())));
+}
+
+#[test]
+fn a_branch_is_picked_made_and_renamed() {
+    let (mut window, folder, project) = with_branches("branches");
+    picks(&mut window, "vcs.switch_branch", "other");
+    is_on(&mut window, "other");
+    assert_eq!(fs::read_to_string(project.join("main.rs")).unwrap(), "theirs\n");
+
+    // The first row makes a new one, and git takes no spaces.
+    picks(&mut window, "vcs.switch_branch", "New Branch");
+    until(&mut window, |app| app.terminal_prompt_open());
+    window.types("my new one");
+    window.key(Key::Enter, None);
+    is_on(&mut window, "my-new-one");
+
+    assert!(app(&mut window).vcs_run_command("vcs.rename_branch"));
+    window.frame();
+    window.types("er");
+    window.key(Key::Enter, None);
+    is_on(&mut window, "my-new-oneer");
+    assert_eq!(git(&project, &["branch", "--format=%(refname:short)"]), "main\nmy-new-oneer\nother");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn what_git_refuses_comes_with_a_way_to_go_on() {
+    let (mut window, folder, project) = with_branches("refused");
+    fs::write(project.join("main.rs"), "not committed\n").unwrap();
+    picks(&mut window, "vcs.switch_branch", "other");
+    answers(&mut window, "Stash and Switch");
+    is_on(&mut window, "other");
+    assert_eq!(git(&project, &["stash", "list"]).lines().count(), 1, "nothing is lost");
+
+    picks(&mut window, "vcs.delete_branch", "main");
+    answers(&mut window, "Cancel");
+    assert_eq!(git(&project, &["branch", "--list", "main"]), "main", "its commit is nowhere else");
+    picks(&mut window, "vcs.delete_branch", "main");
+    answers(&mut window, "Delete It and Lose Its Commits");
+    until(&mut window, |app| app.status_info().message.contains("Deleted branch main"));
+    assert_eq!(git(&project, &["branch", "--list", "main"]), "");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_merge_that_stops_can_be_aborted_and_finished() {
+    let (mut window, folder, project) = with_branches("stopped");
+    let merging = |app: &mut HexApp| state(app, |repo| repo.operation == GitOperation::Merging);
+    picks(&mut window, "vcs.merge_branch", "other");
+    until(&mut window, merging);
+    assert!(app(&mut window).vcs_branch_label().ends_with("(merging)"), "{}", app(&mut window).vcs_branch_label());
+
+    assert!(app(&mut window).vcs_run_command("vcs.abort"));
+    answers(&mut window, "Cancel");
+    assert!(project.join(".git/MERGE_HEAD").exists(), "a no keeps the merge");
+    assert!(app(&mut window).vcs_run_command("vcs.abort"));
+    answers(&mut window, "Abort Merge");
+    until(&mut window, |app| state(app, |repo| repo.operation == GitOperation::None));
+    assert_eq!(fs::read_to_string(project.join("main.rs")).unwrap(), "ours\n");
+
+    picks(&mut window, "vcs.merge_branch", "other");
+    until(&mut window, merging);
+    fs::write(project.join("main.rs"), "both\n").unwrap();
+    git(&project, &["add", "-A"]);
+    assert!(app(&mut window).vcs_run_command("vcs.continue"));
+    until(&mut window, |app| state(app, |repo| repo.operation == GitOperation::None));
+    assert_eq!(git(&project, &["rev-list", "--count", "HEAD"]), "4", "one, ours, theirs and the merge");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
+fn a_commit_of_the_graph_gets_a_tag_and_a_merge_offers_no_cherry_pick() {
+    let (mut window, folder, project) = with_branches("tags");
+    let first = git(&project, &["rev-parse", "HEAD~1"]);
+    let mut row = GitGraphCommit {
+        hash: first.clone(),
+        short_hash: first[..8].to_owned(),
+        parents: vec!["a".to_owned()],
+        author: String::new(),
+        date_raw: String::new(),
+        timestamp_secs: 0,
+        subject: "one".to_owned(),
+        refs: Vec::new(),
+        is_head: false,
+    };
+    let menu = commit_row_menu(&project, &row);
+    let tag = menu.iter().find(|item| item.label.starts_with("New Tag")).unwrap().action.clone();
+    assert!(menu.iter().any(|item| item.label == "Cherry-Pick"));
+    row.parents.push("b".to_owned());
+    assert!(!commit_row_menu(&project, &row).iter().any(|item| matches!(item.label.as_str(), "Cherry-Pick" | "Revert")));
+
+    assert_eq!(tag, SourceControlAction::AskForName { repo: project.clone(), name: NameFor::Tag { at: Some(first.clone()) } });
+    app(&mut window).vcs_do(tag);
+    until(&mut window, |app| app.terminal_prompt_open());
+    window.types("v1");
+    window.key(Key::Enter, None);
+    until(&mut window, |app| app.status_info().message.contains("as v1"));
+    assert_eq!(git(&project, &["rev-parse", "v1"]), first);
+
+    picks(&mut window, "vcs.delete_tag", "v1");
+    until(&mut window, |app| app.status_info().message.contains("Deleted tag v1"));
+    assert_eq!(git(&project, &["tag"]), "");
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}

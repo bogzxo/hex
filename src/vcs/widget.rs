@@ -31,7 +31,7 @@ use super::status::GitChange;
 use super::stories::{StoryBoard, StoryFile};
 use super::view::{
     CommitBoxState, ContextMenuItem, PendingConfirm, RowKind, RowTone, SidebarMode,
-    SourceControlAction, SourceControlRow, commit_menu, context_menu_for_row, remote_menu,
+    SourceControlAction, SourceControlRow, commit_menu, commit_row_menu, context_menu_for_row, remote_menu,
 };
 
 /// Shared controller handle allowing `app.rs` and [`SourceControlView`] to share one `SourceControl`.
@@ -311,6 +311,15 @@ impl SourceControlView {
             }
             SourceControlAction::ShowFailureDetails => {
                 self.controller.borrow_mut().show_failure_details();
+                ctx.redraw();
+            }
+            SourceControlAction::AbortOperation { repo, operation } => {
+                self.pending_confirm = Some(PendingConfirm {
+                    title: operation.abort_label().to_owned(),
+                    message: format!("{}? What you have resolved is lost.", operation.abort_label()),
+                    confirm_label: "Abort".to_owned(),
+                    action: SourceControlAction::AbortOperation { repo, operation },
+                });
                 ctx.redraw();
             }
             SourceControlAction::StashDrop { repo, index } => {
@@ -1104,7 +1113,7 @@ impl SourceControlView {
         pos: Vec2,
         button: MouseButton,
     ) {
-        if button != MouseButton::Left {
+        if !matches!(button, MouseButton::Left | MouseButton::Right) {
             return;
         }
         let rel_y = pos.y - body.y + self.graph_scroll;
@@ -1125,6 +1134,16 @@ impl SourceControlView {
                 g.rows[idx].commit.hash.clone(),
             )
         };
+        if button == MouseButton::Right {
+            let items = {
+                let mut ctrl = self.controller.borrow_mut();
+                ctrl.select_graph_row(Some(idx));
+                repo.map_or_else(Vec::new, |repo| commit_row_menu(&repo, &ctrl.graph().rows[idx].commit))
+            };
+            self.menu = (!items.is_empty()).then_some(ContextMenu { position: pos, items, hovered: None });
+            ctx.redraw();
+            return;
+        }
         if selected_before == Some(idx) {
             if let Some(repo) = repo {
                 self.trigger_action(SourceControlAction::ShowCommit { repo, hash }, ctx);
