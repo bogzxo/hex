@@ -53,6 +53,8 @@ rfd = { version = "0.18", default-features = false, features = ["common-controls
 win32job = "2.1"
 
 [dev-dependencies]
+# A folder that is gone again after the test.
+tempfile = "3"
 # The benchmark draws without a window, and asking for the graphics card is an async call.
 pollster = "1"
 # What Hex writes has to be what the formatter of the language makes of it.

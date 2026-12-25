@@ -709,6 +709,8 @@ impl GuidedSetupWindow {
                             }
                             let msg = if notice.needs_trust_opt_in {
                                 "Workspace opt-in required before starting this server."
+                            } else if notice.failure.is_some() {
+                                "This server is there but doesn't run."
                             } else {
                                 "Server is missing or needs setup."
                             };
@@ -1185,10 +1187,12 @@ impl super::super::HexApp {
                 "{SET_UP_TEXT} {label}: {} needs opt-in for this workspace",
                 notice.server_name
             )
+        } else if notice.failure.is_some() {
+            format!("{SET_UP_TEXT} {label}: {} doesn't run", notice.command)
         } else {
             format!(
                 "{SET_UP_TEXT} {label}: {} is not installed yet",
-                notice.server_name
+                notice.command
             )
         };
         self.tools.output.append_line(
@@ -1203,6 +1207,14 @@ impl super::super::HexApp {
         if first_time {
             self.set_status(short, false);
         }
+    }
+
+    /// The server of `server_name` was installed: the open files it is for get it, also those that one which didn't
+    /// run was started for.
+    pub(in crate::app) fn tools_server_installed(&mut self, server_name: &str) {
+        self.tools_state.setup.forget(server_name);
+        self.tools_state.setup.pending_attach_servers.push(server_name.to_owned());
+        self.tools_state.setup.dirty = true;
     }
 
     /// The server of `server_name` runs for a document: nothing is left to set up for it.
@@ -1237,10 +1249,14 @@ impl super::super::HexApp {
                         "{} is not allowed to start in this workspace yet. Click to open guided setup.",
                         n.server_name
                     )
+                } else if let Some(failure) = &n.failure {
+                    // The first line says why, the rest is in the output.
+                    let why = failure.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default();
+                    format!("{} doesn't run, so there are no suggestions.\n{why}\nClick to set it up.", n.command)
                 } else {
                     format!(
-                        "{} ({}) is not installed. Click to open guided setup.",
-                        n.server_name, n.command
+                        "{} is not installed, so there are no suggestions. Click to set it up.",
+                        n.command
                     )
                 },
                 server: n.server_name.clone(),
@@ -1513,7 +1529,11 @@ impl super::super::HexApp {
                     .notices
                     .iter()
                     .any(|n| n.server_name.eq_ignore_ascii_case(srv));
-                let now_ready = info.path.is_some();
+                // One that is there and says no version to those who ask is what rustup leaves in the place of a
+                // component that isn't installed.
+                let asked = (self.tools.catalog.servers().iter())
+                    .any(|spec| spec.name.eq_ignore_ascii_case(srv) && spec.version_args.is_some());
+                let now_ready = info.path.is_some() && (info.version.is_some() || !asked);
                 if now_ready && ((had_prior_probe && !was_ready) || had_notice) {
                     self.tools_state.setup.forget(srv);
                     self.tools_state
@@ -1537,7 +1557,15 @@ impl super::super::HexApp {
                     self.tools.catalog.for_path(&p).is_some_and(|spec| {
                         ready.iter().any(|r| r.eq_ignore_ascii_case(&spec.name))
                     });
-                if matches && self.tools.lsp.document_server_key(&p).is_none() {
+                if !matches {
+                    continue;
+                }
+                if self.tools.lsp.has_failed_server(&p)
+                    && let Some(key) = self.tools.lsp.document_server_key(&p).map(str::to_owned)
+                {
+                    self.tools.lsp.stop_server(&key);
+                }
+                if self.tools.lsp.document_server_key(&p).is_none() {
                     self.tools_on_document_opened(&p);
                 }
             }
@@ -1547,5 +1575,45 @@ impl super::super::HexApp {
         if self.tools_state.setup.dirty && self.tools_setup_is_open() {
             self.tools_push_setup_snapshot();
         }
+    }
+}
+
+#[cfg(test)]
+mod failed_server_tests {
+    use std::time::{Duration, Instant};
+
+    use crate::app::shortcut_tests::{app, with_a_file};
+
+    /// rustup leaves a `rust-analyzer` that only says it isn't installed and ends. `rustc` without a file ends the same
+    /// way, and it is there wherever this test is built.
+    #[test]
+    fn a_server_that_ends_at_once_is_said_and_offered_but_never_installed_by_itself() {
+        let (mut window, folder) = with_a_file("dead-server");
+        let file = folder.join("project/main.rs");
+        let hex = app(&mut window);
+        hex.tools.lsp.stop_all();
+        hex.tools.trust_workspace(true);
+        hex.tools.catalog.set_command_override("rust", "rustc");
+        hex.tools_state.setup.notices.clear();
+        hex.tools_state.setup.shown_once.clear();
+        hex.tools_on_document_opened(&file);
+        let until = Instant::now() + Duration::from_secs(20);
+        loop {
+            window.frame();
+            let setup = &app(&mut window).tools_state.setup;
+            if setup.notices.iter().any(|notice| notice.failure.is_some()) || Instant::now() > until {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let hex = app(&mut window);
+        let setup = &hex.tools_state.setup;
+        let notice = setup.notices.iter().find(|notice| notice.failure.is_some()).expect("a notice");
+        assert_eq!((notice.server_name.as_str(), notice.command.as_str()), ("rust", "rustc"));
+        assert_eq!(notice.install_hint.as_deref(), Some("rustup component add rust-analyzer"));
+        assert_eq!(notice.path, file);
+        assert!(setup.running_step.is_none() && setup.queued_steps.is_empty(), "nothing is installed by itself");
+        assert!(hex.tools.lsp.has_failed_server(&file));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

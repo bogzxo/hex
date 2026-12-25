@@ -1,11 +1,13 @@
-//! The quiet readiness line above open code (`O2`, `N1`): `Python 3.12 found · Ready to run ·
-//! Smarter help available`, or `No C compiler found`, with one button that installs what is
+//! The quiet readiness line above open code (`O2`, `N1`): `Python 3.12 found · Ready to run · Without
+//! pyright there are no suggestions`, or `No C compiler found`, with one button that installs what is
 //! missing, a progress bar while that runs, and nothing at all once everything is there.
 //!
 //! [`Readiness`] is the model: it looks for each language's tools once a session, off the UI
 //! thread. [`ReadinessBar`] is the widget that draws what the model says. The host owns the
 //! placement and carries out [`ReadinessEvent`]s; nothing here installs or runs anything.
 
+use std::cell::Cell;
+use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
@@ -14,6 +16,8 @@ use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, MouseButton, Phase};
 use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget};
+
+use crate::tools::catalog::locate_on_path;
 
 /// The bar's height.
 pub const BAR_H: f32 = 30.0;
@@ -91,11 +95,36 @@ impl Language {
     /// The language server that gives completion and errors while typing.
     const fn helpers(self) -> &'static [&'static str] {
         match self {
-            Self::Python => &["pyright-langserver", "pylsp"],
+            Self::Python => &["pyright-langserver"],
             Self::C | Self::Cpp => &["clangd"],
             Self::CSharp => &["csharp-ls"],
             Self::Rust => &["rust-analyzer"],
             Self::Hidl => &[],
+        }
+    }
+
+    /// What a button offers to install, by the name it is known by.
+    const fn package(self, need: Need) -> &'static str {
+        match (need, self) {
+            (Need::Runner, Self::Python) => "Python 3.12",
+            (_, Self::C | Self::Cpp) => "LLVM",
+            (Need::Runner, Self::CSharp) => ".NET SDK 9",
+            (Need::Runner, Self::Rust) => "Rust",
+            (Need::Helper, Self::Python) => "pyright",
+            (Need::Helper, Self::CSharp) => "csharp-ls",
+            (Need::Helper, Self::Rust) => "rust-analyzer",
+            (_, Self::Hidl) => "",
+        }
+    }
+
+    /// The name of its language server in the catalog.
+    pub const fn server_name(self) -> &'static str {
+        match self {
+            Self::Python => "python",
+            Self::C | Self::Cpp => "cpp",
+            Self::CSharp => "csharp",
+            Self::Rust => "rust",
+            Self::Hidl => "hidl",
         }
     }
 
@@ -108,7 +137,7 @@ impl Language {
             (Need::Runner, Self::C | Self::Cpp) => Some("winget install -e --id LLVM.LLVM"),
             (Need::Runner, Self::CSharp) => Some("winget install -e --id Microsoft.DotNet.SDK.9"),
             (Need::Runner, Self::Rust) => Some("winget install -e --id Rustlang.Rustup"),
-            (Need::Helper, Self::Python) => Some("pip install python-lsp-server"),
+            (Need::Helper, Self::Python) => Some("pip install pyright"),
             (Need::Helper, Self::C | Self::Cpp) => Some("winget install -e --id LLVM.LLVM"),
             (Need::Helper, Self::CSharp) => Some("dotnet tool install --global csharp-ls"),
             (Need::Helper, Self::Rust) => Some("rustup component add rust-analyzer"),
@@ -169,6 +198,8 @@ pub struct Readiness {
     /// Languages the user closed the line for, this session.
     dismissed: [bool; LANGUAGES],
     installing: Option<(Language, Need)>,
+    /// The language whose server came in since the host last asked.
+    installed: Option<Language>,
     since_check: f32,
     current: Option<Language>,
     line: Option<ReadinessLine>,
@@ -268,7 +299,15 @@ impl Readiness {
         }
     }
 
+    /// The language whose server is there now and was not before, once.
+    pub fn take_installed(&mut self) -> Option<Language> {
+        self.installed.take()
+    }
+
     fn take(&mut self, language: Language, report: Report) {
+        if report.helper && self.reports[language.index()].as_ref().is_some_and(|old| !old.helper) {
+            self.installed = Some(language);
+        }
         if let Some((installing, need)) = self.installing
             && installing == language
         {
@@ -300,11 +339,14 @@ impl Readiness {
             // Everything is there: the bar has no reason to stay.
             Some(_) if report.helper => return None,
             Some(version) => (
-                if version.is_empty() {
-                    format!("{name} found \u{b7} Ready to run \u{b7} Smarter help available")
-                } else {
+                {
+                    let space = if version.is_empty() { "" } else { " " };
+                    let helper = match language {
+                        Language::C | Language::Cpp => "clangd",
+                        _ => language.package(Need::Helper),
+                    };
                     format!(
-                        "{name} {version} found \u{b7} Ready to run \u{b7} Smarter help available"
+                        "{name}{space}{version} found \u{b7} Ready to run \u{b7} Without {helper} there are no suggestions"
                     )
                 },
                 Some(Need::Helper),
@@ -350,7 +392,7 @@ impl Readiness {
     }
 }
 
-fn command(program: &str) -> std::process::Command {
+fn command(program: impl AsRef<OsStr>) -> std::process::Command {
     let mut command = horizon_tooling::process::hidden(program);
     command.stdin(std::process::Stdio::null());
     command
@@ -358,7 +400,7 @@ fn command(program: &str) -> std::process::Command {
 
 /// The `major.minor` `program --version` reports; `None` when it cannot be run or says it failed
 /// (the Windows Store's `python` stub does).
-fn version_of(program: &str) -> Option<String> {
+fn version_of(program: impl AsRef<OsStr>) -> Option<String> {
     let output = command(program).arg("--version").output().ok()?;
     if !output.status.success() {
         return None;
@@ -366,9 +408,13 @@ fn version_of(program: &str) -> Option<String> {
     Some(short_version(&String::from_utf8_lossy(&output.stdout)))
 }
 
-/// Whether the program starts at all; language servers differ in what `--version` returns.
+/// Whether the program is where Hex looks for it when it starts one, a script of npm's too. What servers do with
+/// `--version` differs, but rustup leaves a `rust-analyzer` that only says it isn't installed.
 fn is_installed(program: &str) -> bool {
-    command(program).arg("--version").output().is_ok()
+    let Some(found) = locate_on_path(program) else {
+        return false;
+    };
+    program != "rust-analyzer" || version_of(&found).is_some()
 }
 
 /// `Python 3.12.4` -> `3.12`; empty when the first line has no version.
@@ -402,7 +448,9 @@ enum Spot {
 #[derive(Default)]
 pub struct ReadinessBar {
     text: String,
-    add: Option<&'static str>,
+    /// What the button installs and with which command, and how wide its text was painted.
+    add: Option<(String, &'static str)>,
+    add_width: Cell<f32>,
     run: bool,
     installing: bool,
     /// Where the progress bar's moving part is, 0..1.
@@ -418,9 +466,9 @@ impl ReadinessBar {
 
     pub fn set_line(&mut self, line: &ReadinessLine) {
         line.text.clone_into(&mut self.text);
-        self.add = line.add.map(|need| match need {
-            Need::Runner => "Install",
-            Need::Helper => "Add",
+        self.add = line.add.and_then(|need| {
+            let command = line.language.install_command(need)?;
+            Some((format!("Install {}", line.language.package(need)), command))
         });
         self.run = line.run;
         self.installing = line.installing;
@@ -440,7 +488,7 @@ impl ReadinessBar {
             rect
         };
         let run = self.run.then(|| place(64.0));
-        let add = self.add.map(|_| place(72.0));
+        let add = self.add.as_ref().map(|_| place(self.add_width.get().max(48.0) + 24.0));
         (run, add)
     }
 
@@ -467,6 +515,13 @@ impl Widget for ReadinessBar {
         self.spot(bounds, point).map(|_| Cursor::Pointer)
     }
 
+    fn tooltip_at(&self, bounds: Rect, point: Vec2) -> Option<String> {
+        match (self.spot(bounds, point)?, &self.add) {
+            (Spot::Add, Some((_, command))) => Some(format!("Runs `{command}` in a terminal")),
+            _ => None,
+        }
+    }
+
     fn tick(&mut self, ctx: &mut EventCtx, dt: f32) {
         if self.installing {
             self.phase = (self.phase + dt * 0.8).fract();
@@ -486,6 +541,9 @@ impl Widget for ReadinessBar {
         ctx.canvas
             .text(font, &self.text, vec2(b.x + 14.0, text_y), px, theme.muted);
 
+        if let Some((label, _)) = &self.add {
+            self.add_width.set(font.measure(label, px).x);
+        }
         let (run, add) = self.buttons(b);
         if let Some(r) = run {
             let alpha = if self.hover == Some(Spot::Run) {
@@ -503,7 +561,7 @@ impl Widget for ReadinessBar {
                 theme.background,
             );
         }
-        if let (Some(r), Some(label)) = (add, self.add) {
+        if let (Some(r), Some((label, _))) = (add, &self.add) {
             let fill = if self.hover == Some(Spot::Add) {
                 theme.hover
             } else {
@@ -588,6 +646,36 @@ mod tests {
         assert_eq!(Language::of_path(Path::new("a.PY")), Some(Language::Python));
         assert_eq!(Language::of_path(Path::new("a.hor")), Some(Language::Hidl));
         assert_eq!(Language::of_path(Path::new("a.txt")), None);
+    }
+
+    #[test]
+    fn the_button_says_what_it_installs_and_how() {
+        let mut model = Readiness { current: Some(Language::Rust), ..Readiness::default() };
+        model.take(Language::Rust, Report { runner: Some("1.90".to_owned()), helper: false });
+        let line = model.compose().expect("a line");
+        assert_eq!(line.text, "Rust 1.90 found \u{b7} Ready to run \u{b7} Without rust-analyzer there are no suggestions");
+        let mut bar = ReadinessBar::new();
+        bar.set_line(&line);
+        let (label, command) = bar.add.as_ref().expect("a button");
+        assert_eq!(label, "Install rust-analyzer");
+        let bounds = Rect::new(0.0, 0.0, 900.0, BAR_H);
+        let button = bar.buttons(bounds).1.expect("a button");
+        assert!(bar.tooltip_at(bounds, button.center()).is_some_and(|tip| tip.contains(command)));
+        assert_eq!(model.take_installed(), None);
+        model.take(Language::Rust, Report { runner: Some("1.90".to_owned()), helper: true });
+        assert_eq!(model.take_installed(), Some(Language::Rust));
+        assert_eq!(model.take_installed(), None);
+    }
+
+    /// npm writes no program but a script, which Windows doesn't start by its bare name.
+    #[test]
+    fn every_server_offered_here_is_the_one_hex_starts() {
+        let catalog = crate::tools::catalog::ServerCatalog::default();
+        for language in [Language::Python, Language::C, Language::CSharp, Language::Rust] {
+            let spec = (catalog.servers().iter()).find(|spec| spec.name == language.server_name());
+            let command = spec.map(|spec| spec.command.as_str());
+            assert_eq!(command, language.helpers().first().copied(), "{language:?}");
+        }
     }
 
     #[test]

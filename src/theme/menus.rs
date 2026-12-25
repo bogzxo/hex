@@ -875,6 +875,14 @@ impl MainMenuController {
         );
         self.add(
             "File/close",
+            "Close Tabs to the Right",
+            "",
+            "",
+            run("documents.close_right"),
+            Rule::MultipleTabs,
+        );
+        self.add(
+            "File/close",
             "Close All Tabs",
             "",
             "close-all",
@@ -958,6 +966,14 @@ impl MainMenuController {
                 "Ctrl+K Ctrl+S",
                 "keyboard",
                 run("open_shortcuts"),
+                Rule::Always,
+            );
+            self.add(
+                "File/workspace/prefs:main",
+                "Snippets...",
+                "",
+                "symbol-snippet",
+                run("snippets.configure"),
                 Rule::Always,
             );
         }
@@ -1086,6 +1102,27 @@ impl MainMenuController {
                 "edit.select_word",
             ),
             (
+                "Edit/selection/selection:select",
+                "Expand Selection",
+                "Shift+Alt+Right",
+                "add",
+                "edit.grow_selection",
+            ),
+            (
+                "Edit/selection/selection:select",
+                "Shrink Selection",
+                "Shift+Alt+Left",
+                "remove",
+                "edit.shrink_selection",
+            ),
+            (
+                "Edit/selection/selection:select",
+                "Select to Bracket",
+                "",
+                "",
+                "edit.select_to_bracket",
+            ),
+            (
                 "Edit/selection/selection:lines",
                 "Copy Line Up",
                 "Shift+Alt+Up",
@@ -1149,6 +1186,34 @@ impl MainMenuController {
                 "edit.open_line_above",
             ),
             (
+                "Edit/selection/selection:lines",
+                "Sort Lines Ascending",
+                "",
+                "",
+                "edit.sort_lines",
+            ),
+            (
+                "Edit/selection/selection:lines",
+                "Sort Lines Descending",
+                "",
+                "",
+                "edit.sort_lines_backward",
+            ),
+            (
+                "Edit/selection/selection:lines",
+                "Delete Duplicate Lines",
+                "",
+                "",
+                "edit.remove_double_lines",
+            ),
+            (
+                "Edit/selection/selection:lines",
+                "Trim Trailing Whitespace",
+                "Ctrl+K Ctrl+X",
+                "",
+                "edit.trim_line_ends",
+            ),
+            (
                 "Edit/selection/selection:carets",
                 "Add Next Occurrence",
                 "Ctrl+D",
@@ -1161,6 +1226,20 @@ impl MainMenuController {
                 "Ctrl+Shift+L",
                 "list-filter",
                 "edit.select_all_occurrences",
+            ),
+            (
+                "Edit/selection/selection:carets",
+                "Skip Occurrence",
+                "Ctrl+K Ctrl+N",
+                "",
+                "edit.skip_occurrence",
+            ),
+            (
+                "Edit/selection/selection:carets",
+                "Undo Cursor Move",
+                "Ctrl+U",
+                "discard",
+                "edit.undo_caret",
             ),
             (
                 "Edit/selection/selection:carets",
@@ -1715,6 +1794,22 @@ impl MainMenuController {
         );
         self.add(
             "Go/symbols",
+            "Go to Implementation",
+            "Ctrl+F12",
+            "",
+            run("lsp.go_to_implementation"),
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Go/symbols",
+            "Go to Type Definition",
+            "",
+            "",
+            run("lsp.go_to_type_definition"),
+            Rule::ActiveFile,
+        );
+        self.add(
+            "Go/symbols",
             "Show Callers",
             "Alt+Shift+H",
             "",
@@ -1827,6 +1922,14 @@ impl MainMenuController {
             "F9",
             "debug-breakpoint",
             run("debug.toggle_breakpoint"),
+            Rule::ActivePath,
+        );
+        self.add(
+            "Run/inspect",
+            "Edit Breakpoint Condition...",
+            "",
+            "debug-breakpoint-conditional",
+            run("debug.breakpoint.condition"),
             Rule::ActivePath,
         );
         self.add(
@@ -2617,6 +2720,8 @@ pub enum TabMenuAction {
     Close,
     /// Close every other tab but the pinned ones.
     CloseOthers,
+    /// Close the tabs behind this one but the pinned ones.
+    CloseRight,
     /// Close the tabs with nothing to save, but the pinned ones.
     CloseSaved,
     /// Close every tab but the pinned ones.
@@ -2644,6 +2749,8 @@ pub struct TabMenuFacts {
     pub can_open_to_side: bool,
     /// At least one tab beside this one is open.
     pub has_others: bool,
+    /// At least one tab is to the right of this one.
+    pub has_right: bool,
     /// At least one tab, this one or another, has nothing to save and is not pinned.
     pub has_saved: bool,
 }
@@ -2690,6 +2797,14 @@ pub fn build_tab_context_menu(
         "clear-all",
         facts.has_others,
         TabMenuAction::CloseOthers,
+    );
+    push(
+        &mut model,
+        "Close to the Right",
+        shortcut("documents.close_right"),
+        "arrow-right",
+        facts.has_right,
+        TabMenuAction::CloseRight,
     );
     push(
         &mut model,

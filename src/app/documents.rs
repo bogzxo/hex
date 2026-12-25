@@ -31,7 +31,7 @@ use horizon::prelude::*;
 use horizon::ui::editor::CodeEditor;
 use horizon::ui::{Ui, WidgetId};
 use horizon_input::{InputState, MouseButton};
-use horizon_text::TextPosition;
+use horizon_text::{LetterCase, TextDocument, TextPosition};
 use horizon_tooling::{Answer, RequestId};
 use web_time::Instant;
 
@@ -40,7 +40,7 @@ use super::windows::SHEET_Z;
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::dock::DockWorkbenchHost;
 use crate::editor::{
-    ChangeStep, DiffViewAction, Editor, ExternalChangeKind, SPLIT_GAP, SaveOutcome, SideBySideDiff,
+    ChangeStep, DiffViewAction, Editor, ExternalChangeKind, PendingClosePrompt, SPLIT_GAP, SaveOutcome, SideBySideDiff,
     SplitDrag, SplitHandle, TabId,
 };
 use crate::tools::lsp::{LspCompleted, LspRequestKind};
@@ -54,6 +54,51 @@ const FORMAT_ON_SAVE_TIMEOUT: Duration = Duration::from_millis(750);
 const MAX_DROPPED_FORMATS: usize = 16;
 /// Pointer distance from an even split within which the divider snaps to the middle.
 const SPLIT_SNAP_UNITS: f32 = 12.0;
+
+/// The keys that grow a selection and shrink it again. On a Mac Option and Shift with an arrow select words.
+const GROW: &str = if cfg!(target_os = "macos") { "Ctrl+Shift+Alt+Right" } else { "Shift+Alt+Right" };
+const SHRINK: &str = if cfg!(target_os = "macos") { "Ctrl+Shift+Alt+Left" } else { "Shift+Alt+Left" };
+
+/// The `edit.` commands that write lines or the letters of a selection anew.
+const CHANGES_LINES: &[&str] = &[
+    "sort_lines",
+    "sort_lines_backward",
+    "remove_double_lines",
+    "reverse_lines",
+    "trim_line_ends",
+    "indent_with_spaces",
+    "indent_with_tabs",
+    "upper_case",
+    "lower_case",
+    "title_case",
+    "snake_case",
+    "camel_case",
+    "pascal_case",
+    "kebab_case",
+];
+
+fn change_lines(document: &mut TextDocument, name: &str, tab_size: usize) {
+    let case = match name {
+        "upper_case" => LetterCase::Upper,
+        "lower_case" => LetterCase::Lower,
+        "title_case" => LetterCase::Title,
+        "snake_case" => LetterCase::Snake,
+        "camel_case" => LetterCase::Camel,
+        "pascal_case" => LetterCase::Pascal,
+        "kebab_case" => LetterCase::Kebab,
+        _ => {
+            match name {
+                "sort_lines" | "sort_lines_backward" => document.sort_lines(name == "sort_lines_backward"),
+                "remove_double_lines" => document.remove_double_lines(),
+                "reverse_lines" => document.reverse_lines(),
+                "trim_line_ends" => document.trim_line_ends(),
+                _ => document.indent_with(name == "indent_with_tabs", tab_size),
+            };
+            return;
+        }
+    };
+    document.change_case(case);
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct AppliedLayout {
@@ -844,12 +889,7 @@ impl super::HexApp {
                 return None;
             }
             let path = tab.path()?.to_path_buf();
-            let lines = tab
-                .document()
-                .text()
-                .lines()
-                .map(ToOwned::to_owned)
-                .collect();
+            let lines = tab.document().lines().to_vec();
             Some((path, lines))
         })
     }
@@ -893,24 +933,30 @@ impl super::HexApp {
                 continue;
             };
             let extensions = self.extensions.list().iter().any(|rec| rec.is_active());
-            // The lines are copied only when somebody reads them.
             if self.tools_follows_edits(&path) {
-                let lines = self.with_center_ui(|center| {
-                    center.get::<CodeEditor>(slot).map(|e| {
-                        e.document()
-                            .text()
-                            .lines()
-                            .map(ToOwned::to_owned)
-                            .collect::<Vec<String>>()
-                    })
-                });
-                if let Some(lines) = lines.flatten() {
-                    self.tools_on_document_edited(&path, lines);
-                }
+                self.tools_follow_document(&path, slot);
             }
             if extensions {
                 self.notify_extension_change(&path);
             }
+        }
+        for path in self.tools.lsp.take_behind() {
+            self.documents_tell_all(&path, mounted);
+        }
+    }
+
+    /// Gives the language server the whole text of `path` again.
+    fn documents_tell_all(&mut self, path: &std::path::Path, mounted: [(Option<WidgetId>, Option<TabId>); 2]) {
+        let Some(tab) = (self.editor.tabs().iter()).find(|tab| !tab.is_diff() && tab.path() == Some(path)) else {
+            return;
+        };
+        let id = tab.id();
+        let slot = mounted.into_iter().find_map(|(slot, shown)| slot.filter(|_| shown == Some(id)));
+        if let Some(slot) = slot {
+            self.tools_follow_document(path, slot);
+        } else {
+            let lines = tab.document().lines().to_vec();
+            self.tools_on_document_edited(path, lines);
         }
     }
 
@@ -970,7 +1016,7 @@ impl super::HexApp {
                                 });
                                 let now = self.now_ms();
                                 let text = self.editor.tab(index).map(|tab| tab.document().text()).unwrap_or_default();
-                                self.tools.on_document_edited(&path, text.lines().map(ToOwned::to_owned).collect(), now);
+                                self.tools.on_document_edited(&path, text.split('\n').map(ToOwned::to_owned).collect(), now);
                                 self.engine_follow_script(&path, &text);
                             }
                             if !own {
@@ -1055,6 +1101,7 @@ impl super::HexApp {
                 "File",
                 "",
             ),
+            command("documents.close_right", "File: Close Tabs to the Right", "File", ""),
             command("documents.close_all", "File: Close All Tabs", "File", ""),
             command(
                 "edit.duplicate_line",
@@ -1175,6 +1222,26 @@ impl super::HexApp {
                 "Edit",
                 "Esc",
             ),
+            command("edit.skip_occurrence", "Edit: Skip Occurrence", "Edit", "Ctrl+K Ctrl+N"),
+            command("edit.undo_caret", "Edit: Undo Cursor Move", "Edit", "Ctrl+U"),
+            command("edit.redo_caret", "Edit: Redo Cursor Move", "Edit", ""),
+            command("edit.shrink_selection", "Edit: Shrink Selection", "Edit", SHRINK),
+            command("edit.grow_selection", "Edit: Expand Selection", "Edit", GROW),
+            command("edit.select_to_bracket", "Edit: Select to Bracket", "Edit", ""),
+            command("edit.sort_lines", "Edit: Sort Lines Ascending", "Edit", ""),
+            command("edit.sort_lines_backward", "Edit: Sort Lines Descending", "Edit", ""),
+            command("edit.remove_double_lines", "Edit: Delete Duplicate Lines", "Edit", ""),
+            command("edit.reverse_lines", "Edit: Reverse Lines", "Edit", ""),
+            command("edit.trim_line_ends", "Edit: Trim Trailing Whitespace", "Edit", "Ctrl+K Ctrl+X"),
+            command("edit.indent_with_spaces", "Edit: Convert Indentation to Spaces", "Edit", ""),
+            command("edit.indent_with_tabs", "Edit: Convert Indentation to Tabs", "Edit", ""),
+            command("edit.upper_case", "Edit: Transform to Uppercase", "Edit", ""),
+            command("edit.lower_case", "Edit: Transform to Lowercase", "Edit", ""),
+            command("edit.title_case", "Edit: Transform to Title Case", "Edit", ""),
+            command("edit.snake_case", "Edit: Transform to Snake Case", "Edit", ""),
+            command("edit.camel_case", "Edit: Transform to Camel Case", "Edit", ""),
+            command("edit.pascal_case", "Edit: Transform to Pascal Case", "Edit", ""),
+            command("edit.kebab_case", "Edit: Transform to Kebab Case", "Edit", ""),
             command("edit.transpose", "Edit: Transpose Characters", "Edit", ""),
             command(
                 "edit.delete_word_backward",
@@ -1246,8 +1313,9 @@ impl super::HexApp {
             }
             "documents.pin" => self.documents_toggle_pin(),
             "documents.reopen_closed" => self.documents_reopen_closed(),
-            "documents.close_others" => self.documents_close_many(false),
-            "documents.close_all" => self.documents_close_many(true),
+            "documents.close_others" => self.documents_close_many(Editor::request_close_others),
+            "documents.close_right" => self.documents_close_many(Editor::request_close_right),
+            "documents.close_all" => self.documents_close_many(Editor::request_close_all),
             other => {
                 let Some(name) = other.strip_prefix("edit.") else {
                     return false;
@@ -1397,17 +1465,10 @@ impl super::HexApp {
         }
     }
 
-    /// Closes the other tabs (or all of them), keeping pinned tabs, asking before any unsaved
-    /// work is dropped.
-    fn documents_close_many(&mut self, all: bool) {
+    /// Closes many tabs, keeping pinned ones, asking before any unsaved work is dropped.
+    fn documents_close_many(&mut self, which: fn(&mut Editor, bool) -> Option<PendingClosePrompt>) {
         let before = self.editor.open_paths();
-        let prompt = self.with_editor(|ed| {
-            if all {
-                ed.request_close_all(true)
-            } else {
-                ed.request_close_others(true)
-            }
-        });
+        let prompt = self.with_editor(|ed| which(ed, true));
         if let Some(prompt) = prompt {
             self.resolve_dirty_prompt(prompt);
         }
@@ -1429,6 +1490,7 @@ impl super::HexApp {
 
     /// The editor user commands (`edit.*` ids); `false` for a name that is not one.
     fn documents_edit_command(&mut self, name: &str) -> bool {
+        let tab_size = self.settings.borrow().tab_size.max(1) as usize;
         let known = self.with_editor(|ed| {
             let caret = |ed: &mut Editor| Some(ed.active_widget_mut()?.document().caret());
             let before = caret(ed);
@@ -1462,6 +1524,18 @@ impl super::HexApp {
                 "add_caret_below" => ed.add_caret_below(),
                 "collapse_carets" => ed.collapse_carets(),
                 "transpose" => ed.transpose_chars(),
+                "skip_occurrence" | "undo_caret" | "redo_caret" | "grow_selection" | "shrink_selection"
+                | "select_to_bracket" => {
+                    if let Some(widget) = ed.active_widget_mut() {
+                        let _ = match name {
+                            "skip_occurrence" => widget.document_mut().skip_occurrence(),
+                            "undo_caret" | "redo_caret" => widget.undo_caret_move(name == "redo_caret"),
+                            "grow_selection" => widget.grow_selection(),
+                            "shrink_selection" => widget.shrink_selection(),
+                            _ => widget.select_to_bracket(),
+                        };
+                    }
+                }
                 "delete_word_backward" => ed.delete_word_backward(),
                 "delete_word_forward" => ed.delete_word_forward(),
                 "fold" => {
@@ -1474,10 +1548,17 @@ impl super::HexApp {
                 "fold_all" => ed.fold_all(),
                 "toggle_all_folds" => ed.toggle_all_folds(),
                 "go_to_bracket" => ed.go_to_bracket(),
+                _ if CHANGES_LINES.contains(&name) => {
+                    if let Some(widget) = ed.active_widget_mut()
+                        && !widget.read_only
+                    {
+                        change_lines(widget.document_mut(), name, tab_size);
+                    }
+                }
                 _ => return false,
             }
-            // The view follows the caret, but stays where it is when everything was selected.
-            if !name.starts_with("select_all")
+            // The view follows the caret, but stays where it is when it only selected more of what is there.
+            if !(name.starts_with("select_all") || name.ends_with("_selection"))
                 && caret(ed) != before
                 && let Some(widget) = ed.active_widget_mut()
             {
@@ -1767,7 +1848,7 @@ impl super::HexApp {
                     if let Some(path) = tab.and_then(|tab| tab.path().map(std::path::Path::to_path_buf)) {
                         let text = tab.map(|tab| tab.document().text()).unwrap_or_default();
                         let now = self.now_ms();
-                        self.tools.on_document_edited(&path, text.lines().map(ToOwned::to_owned).collect(), now);
+                        self.tools.on_document_edited(&path, text.split('\n').map(ToOwned::to_owned).collect(), now);
                         self.engine_follow_script(&path, &text);
                     }
                     self.set_status(format!("Reloaded {name}. Ctrl+Z brings your changes back."), false);

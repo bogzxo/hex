@@ -137,16 +137,6 @@ pub(crate) fn local_history_dir() -> Option<PathBuf> {
     Some(rust_hex_data_dir()?.join("local_history"))
 }
 
-/// Aligned `breakpoints/<hash>.json` path under the data root.
-#[allow(dead_code)]
-pub(crate) fn breakpoints_file(hash: &str) -> Option<PathBuf> {
-    Some(
-        rust_hex_data_dir()?
-            .join("breakpoints")
-            .join(format!("{hash}.json")),
-    )
-}
-
 /// The project a scene is part of, if none of the open `folders` has the scene in it.
 fn project_elsewhere(folders: &[PathBuf], scene: &Path) -> Option<PathBuf> {
     let project = scene.ancestors().skip(1).find(|folder| folder.join("project.hor").is_file())?;
@@ -865,6 +855,7 @@ impl super::HexApp {
             self.set_status(crate::settings::no_copy(&names, &why), true);
         }
         let scenes = self.session_copy_scenes(now);
+        let stops = self.stops_tick(now);
         if self.session_state.controller.is_due(now) {
             // The terminal reports changes itself; the periodic save is the safety net.
             self.session_save_terminal(true);
@@ -890,7 +881,7 @@ impl super::HexApp {
             self.mount_active_editor();
         }
         let texts = self.session_state.controller.wants_frame_in(now);
-        texts.into_iter().chain(scenes).min()
+        texts.into_iter().chain(scenes).chain(stops).min()
     }
 
     /// Copies the unsaved scenes a second after one was changed or saved. How long until the next copy is due.
@@ -929,6 +920,7 @@ impl super::HexApp {
         }
         self.session_state.shutting_down = true;
         self.session_save_terminal(true);
+        self.stops_write();
 
         let snapshot = self.snapshot();
         let bounds = self.session_state.window_bounds;

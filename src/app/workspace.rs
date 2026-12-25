@@ -179,6 +179,7 @@ impl super::HexApp {
     /// A real switch first asks about unsaved merge choices (`confirm_merge_choices_loss`); on
     /// cancel nothing changes. Already being on `path` neither asks nor reopens.
     pub(super) fn workspace_open_if_changed(&mut self, path: PathBuf) -> bool {
+        let path = crate::workspace::full_path(&path);
         let exp_id = self.explorer_panel;
         let current = self
             .with_sidebar_ui(|pane_ui| {
@@ -222,6 +223,8 @@ impl super::HexApp {
     /// (Open Folder, recents, session, CLI): unsaved merge choices are asked about once before
     /// anything changes, and cancelling leaves the current workspace untouched (returns `false`).
     pub(super) fn workspace_open_path(&mut self, path: PathBuf) -> bool {
+        // One way to write it, or the files in it seem to lie outside of it.
+        let path = crate::workspace::full_path(&path);
         if !self.confirm_merge_choices_loss(false) {
             return false;
         }
@@ -1115,6 +1118,7 @@ impl super::HexApp {
             .filter_map(|tab| tab.path().map(Path::to_path_buf))
             .collect();
         self.editor.finish_saves();
+        self.tools.debug.breakpoints_renamed(from, to);
         let affected: Vec<(PathBuf, PathBuf, bool)> = self
             .editor
             .tabs()

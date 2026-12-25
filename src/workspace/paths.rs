@@ -1,8 +1,9 @@
 use std::path::{Component, Path, PathBuf};
 
 /// Normalize a path to an absolute path without resolving symlinks or adding
-/// Windows verbatim (`\\?\`) prefixes. Resolves `.` and `..` lexically.
+/// Windows verbatim (`\\?\`) prefixes, and without one it came with. Resolves `.` and `..` lexically.
 pub(crate) fn full_path(path: &Path) -> PathBuf {
+    let path = dunce::simplified(path);
     let joined = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -450,4 +451,16 @@ pub(crate) fn name_problem(
     }
 
     None
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_written_in_full_is_the_one_its_files_lie_in() {
+        let folder = full_path(Path::new(r"\\?\C:\game"));
+        assert_eq!(folder, Path::new(r"C:\game"));
+        assert!(Path::new(r"C:\game\prefabs\player.prefab.hor").starts_with(&folder));
+    }
 }

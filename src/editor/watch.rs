@@ -4,6 +4,7 @@
 //! `DawnScene.DiskChanges` without spawning background threads.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use horizon_text::LineEnding;
 
@@ -16,8 +17,8 @@ pub enum ExternalChangeState {
     Clean,
     /// The file on disk was modified externally with contents differing from `disk_text`.
     Modified {
-        disk_text: String,
-        text: String,
+        disk_text: Arc<str>,
+        text: Arc<str>,
         encoding: TextEncoding,
         line_ending: LineEnding,
         stamp: Option<FileStamp>,
@@ -68,7 +69,7 @@ pub fn check_disk_change(
     }
 
     let loaded = read_document_file(path).ok()?;
-    let unchanged = last_disk_text.is_some_and(|prev| prev == loaded.disk_text)
+    let unchanged = last_disk_text.is_some_and(|prev| *prev == *loaded.disk_text)
         && loaded.encoding == last_encoding;
     if unchanged {
         return Some(ExternalChangeState::Clean);

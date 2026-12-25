@@ -297,6 +297,9 @@ impl HexApp {
         if changed {
             self.guidance_refresh_bar();
         }
+        if let Some(language) = self.guidance.readiness.take_installed() {
+            self.tools_server_installed(language.server_name());
+        }
         self.guidance_place_bar();
     }
 
@@ -400,7 +403,7 @@ impl HexApp {
         let task = HexTask {
             name: match need {
                 Need::Runner => "Install language tools",
-                Need::Helper => "Add language help",
+                Need::Helper => "Install language server",
             }
             .to_owned(),
             command: command.to_owned(),

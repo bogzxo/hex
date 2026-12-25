@@ -20,9 +20,11 @@
 //! debug adapter, build task, or network request until explicitly invoked by the host.
 
 pub mod catalog;
+pub mod data_tip;
 pub mod debug;
 pub mod debug_console;
 pub mod debug_ui;
+pub mod debuggers;
 pub mod explain;
 pub mod hidl;
 pub mod hidl_ext;
@@ -43,6 +45,7 @@ pub mod views;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use horizon_text::TextStamp;
 use horizon_tooling::{
     ColorPresentationParams, ColorPresentationRequest, CompletionTrigger, CustomError,
     CustomRequest, DOCUMENT_COLOR_PROVIDER, DOCUMENT_LINK_PROVIDER, DocumentColorRequest,
@@ -98,7 +101,7 @@ pub use lifecycle::{
     solution_for_root, strip_backup_suffix,
 };
 pub use lsp::{
-    ExtensionTarget, LINT_DELAY_MS, LspCodeAction, LspCodeLens, LspCompleted, LspCompletions,
+    Edited, ExtensionTarget, LINT_DELAY_MS, LspCodeAction, LspCodeLens, LspCompleted, LspCompletions,
     LspDiagnostic, LspEvent, LspExtensionDone, LspFoldingRange, LspHighlight, LspInlayHint,
     LspManager, LspPlace, LspRenamePreparation, LspRequestError, LspRequestKind, LspSignatureHelp,
     LspSymbol, LspTextEdit, LspWorkspaceEdit, LspWorkspaceSymbol, MAX_EXTENSIONS_IN_FLIGHT,
@@ -644,6 +647,7 @@ impl Tools {
                             install_hint: None,
                             can_quiet: false,
                             needs_trust_opt_in: true,
+                            failure: None,
                         },
                     };
                 }
@@ -816,6 +820,7 @@ impl Tools {
             install_hint: hint,
             can_quiet: true,
             needs_trust_opt_in,
+            failure: None,
         };
         self.missing_notices.push(notice.clone());
         DocumentLifecycleOutcome::Missing(notice)
@@ -1003,6 +1008,11 @@ impl Tools {
     /// Call `lsp.start_for_document(...)` explicitly when the host wants to launch a server.
     pub fn on_document_edited(&mut self, path: &Path, lines: Vec<String>, now_ms: u64) {
         self.lsp.mark_document_edited(path, lines, now_ms);
+    }
+
+    /// The same with only the lines that changed, see [`LspManager::document_changed`].
+    pub fn on_document_changed(&mut self, path: &Path, edited: Edited, now: TextStamp, now_ms: u64) {
+        self.lsp.document_changed(path, edited, now, now_ms);
     }
 
     pub fn on_document_saved(&mut self, path: &Path, text: Option<String>) {
@@ -1425,6 +1435,20 @@ impl Tools {
                 category: "Language",
                 shortcut: "F12",
                 action: AppAction::GoToDefinition,
+            },
+            CommandDescriptor {
+                id: "lsp.go_to_implementation",
+                label: "Go to Implementation",
+                category: "Language",
+                shortcut: "Ctrl+F12",
+                action: AppAction::RunCommand("lsp.go_to_implementation".into()),
+            },
+            CommandDescriptor {
+                id: "lsp.go_to_type_definition",
+                label: "Go to Type Definition",
+                category: "Language",
+                shortcut: "",
+                action: AppAction::RunCommand("lsp.go_to_type_definition".into()),
             },
             CommandDescriptor {
                 id: "lsp.find_references",

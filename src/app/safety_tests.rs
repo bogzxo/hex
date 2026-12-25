@@ -78,6 +78,20 @@ const CHANGE_THE_TEXT: &[&str] = &[
     "edit.toggle_block_comment",
     "edit.toggle_comment",
     "edit.transpose",
+    "edit.sort_lines",
+    "edit.sort_lines_backward",
+    "edit.remove_double_lines",
+    "edit.reverse_lines",
+    "edit.trim_line_ends",
+    "edit.indent_with_spaces",
+    "edit.indent_with_tabs",
+    "edit.upper_case",
+    "edit.lower_case",
+    "edit.title_case",
+    "edit.snake_case",
+    "edit.camel_case",
+    "edit.pascal_case",
+    "edit.kebab_case",
 ];
 
 /// The keys the text itself changes something for.

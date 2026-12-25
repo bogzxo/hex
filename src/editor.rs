@@ -203,6 +203,7 @@ pub struct EditorViewConfig {
     pub ligatures: bool,
     pub rulers: Vec<usize>,
     pub indent_guides: bool,
+    pub scroll_past_end: bool,
     pub bracket_scope_guides: bool,
     pub highlight_todos: bool,
     pub line_numbers: bool,
@@ -224,6 +225,7 @@ impl Default for EditorViewConfig {
             ligatures: false,
             rulers: Vec::new(),
             indent_guides: true,
+            scroll_past_end: true,
             bracket_scope_guides: true,
             highlight_todos: true,
             line_numbers: true,
@@ -942,7 +944,7 @@ impl Editor {
         };
         let lossy = loaded.contains_nul;
         if lossy {
-            loaded.text = loaded.text.replace('\0', &NUL_DISPLAY_CHAR.to_string());
+            loaded.text = loaded.text.replace('\0', &NUL_DISPLAY_CHAR.to_string()).into();
         }
         let id = self.insert_loaded_tab(path, loaded, lossy);
         if let Some(tab) = self.tabs.last_mut() {
@@ -1117,6 +1119,14 @@ impl Editor {
         self.close_matching(keep_pinned, |tab| Some(tab.id) != keep_id)
     }
 
+    /// Closes all clean tabs behind `active`, those to the right of it.
+    /// Returns IDs of dirty tabs that still need user confirmation.
+    pub fn close_right(&mut self, keep_pinned: bool) -> Vec<TabId> {
+        let Some(active) = self.active else { return Vec::new() };
+        let right: Vec<TabId> = self.tabs[active + 1..].iter().map(EditorTab::id).collect();
+        self.close_matching(keep_pinned, |tab| right.contains(&tab.id))
+    }
+
     /// Closes all clean tabs (keeping pinned tabs when `keep_pinned` is true).
     /// Returns IDs of dirty tabs that still need user confirmation.
     pub fn close_all(&mut self, keep_pinned: bool) -> Vec<TabId> {
@@ -1185,24 +1195,20 @@ impl Editor {
 
     pub fn request_close_others(&mut self, keep_pinned: bool) -> Option<PendingClosePrompt> {
         let dirty_ids = self.close_others(keep_pinned);
-        if dirty_ids.is_empty() {
-            return None;
-        }
-        let names = dirty_ids
-            .iter()
-            .filter_map(|&id| self.tab_by_id(id).map(|(_, t)| t.name.clone()))
-            .collect();
-        let prompt = PendingClosePrompt {
-            tab_ids: dirty_ids,
-            names,
-            closing_all: false,
-        };
-        self.pending_close = Some(prompt.clone());
-        Some(prompt)
+        self.ask_to_close(dirty_ids, false)
+    }
+
+    pub fn request_close_right(&mut self, keep_pinned: bool) -> Option<PendingClosePrompt> {
+        let dirty_ids = self.close_right(keep_pinned);
+        self.ask_to_close(dirty_ids, false)
     }
 
     pub fn request_close_all(&mut self, keep_pinned: bool) -> Option<PendingClosePrompt> {
         let dirty_ids = self.close_all(keep_pinned);
+        self.ask_to_close(dirty_ids, true)
+    }
+
+    fn ask_to_close(&mut self, dirty_ids: Vec<TabId>, closing_all: bool) -> Option<PendingClosePrompt> {
         if dirty_ids.is_empty() {
             return None;
         }
@@ -1213,7 +1219,7 @@ impl Editor {
         let prompt = PendingClosePrompt {
             tab_ids: dirty_ids,
             names,
-            closing_all: true,
+            closing_all,
         };
         self.pending_close = Some(prompt.clone());
         Some(prompt)
@@ -1368,7 +1374,7 @@ impl Editor {
         if locked && let Some(diff) = tab.diff.as_deref_mut() {
             diff.lock_right();
         }
-        tab.disk_text = file.as_ref().map(|file| file.disk_text.as_str().into());
+        tab.disk_text = file.as_ref().map(|file| Arc::clone(&file.disk_text));
         tab.encoding = file.as_ref().map_or(TextEncoding::Utf8, |file| file.encoding);
         tab.saved_encoding = tab.encoding;
         tab.line_ending = file.as_ref().map_or(LineEnding::Lf, |file| file.line_ending);
@@ -1410,7 +1416,7 @@ impl Editor {
         };
         let loaded = read_document_file(&path)?;
         let after = tab.widget.document().text();
-        if after == loaded.text {
+        if *after == *loaded.text {
             self.actions.push(AppAction::StatusMessage {
                 text: format!("No unsaved changes in '{}'", tab.name),
                 is_error: false,
@@ -1941,10 +1947,11 @@ impl Editor {
         let mut loaded = read_document_file(&path)?;
         let lossy = loaded.contains_nul;
         if lossy {
-            loaded.text = loaded.text.replace('\0', &NUL_DISPLAY_CHAR.to_string());
+            loaded.text = loaded.text.replace('\0', &NUL_DISPLAY_CHAR.to_string()).into();
         }
         let tab = &mut self.tabs[index];
-        tab.set_texts(&loaded.text, &loaded.disk_text);
+        tab.saved_text = Arc::clone(&loaded.text);
+        tab.disk_text = Some(Arc::clone(&loaded.disk_text));
         tab.encoding = loaded.encoding;
         tab.saved_encoding = loaded.encoding;
         tab.line_ending = loaded.line_ending;
@@ -2550,7 +2557,8 @@ impl Editor {
                 stamp,
             } = std::mem::take(&mut tab.external_change)
         {
-            tab.set_texts(&text, &disk_text);
+            tab.saved_text = Arc::clone(&text);
+            tab.disk_text = Some(disk_text);
             tab.encoding = encoding;
             tab.saved_encoding = encoding;
             tab.line_ending = line_ending;
@@ -2718,7 +2726,7 @@ impl Editor {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.to_string_lossy().into_owned());
-        let mut widget = CodeEditor::new(&loaded.text);
+        let mut widget = CodeEditor::new(&*loaded.text);
         widget.document_mut().set_line_ending(loaded.line_ending);
         self.configure_widget(&mut widget, Some(path));
 
@@ -2736,20 +2744,14 @@ impl Editor {
 
         // The editor breaks a line at a lone carriage return too, which binary files are full of.
         // Nothing was typed, so what it holds is what counts as saved.
-        let shown = if lossy {
-            widget.document().text().to_string()
-        } else {
-            String::new()
-        };
-        let saved = if lossy { &shown } else { &loaded.text };
-        let (saved_text, disk_text) = shared_texts(saved, &loaded.disk_text);
+        let saved_text = if lossy { widget.document().text().into() } else { loaded.text };
         let tab = EditorTab {
             id,
             name,
             path: Some(path.to_path_buf()),
             pinned: false,
             saved_text,
-            disk_text: Some(disk_text),
+            disk_text: Some(loaded.disk_text),
             encoding: loaded.encoding,
             saved_encoding: loaded.encoding,
             line_ending: loaded.line_ending,
@@ -3188,6 +3190,7 @@ fn apply_view_config(widget: &mut CodeEditor, cfg: &EditorViewConfig, zoom: f32)
     widget.set_ligatures(cfg.ligatures);
     widget.set_rulers(cfg.rulers.clone());
     widget.set_indent_guides(cfg.indent_guides);
+    widget.scroll_past_end = cfg.scroll_past_end;
     widget.set_bracket_scope_guides(cfg.bracket_scope_guides);
     widget.set_highlight_todos(cfg.highlight_todos);
     widget.line_numbers = cfg.line_numbers;

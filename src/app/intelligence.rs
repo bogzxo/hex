@@ -71,7 +71,7 @@ use std::path::{Path, PathBuf};
 use glam::Vec2;
 use horizon::prelude::*;
 use horizon::ui::commands::{MenuItemModel, MenuModel};
-use horizon::ui::editor::CodeEditor;
+use horizon::ui::editor::{CodeEditor, SymbolMark};
 use horizon::ui::editor_services::{
     CompletionItem as EditorCompletion, HoverInfo, SemanticToken, SemanticTokenKind,
     SignatureHelp as EditorSignature, TextRange, lsp_position_to_text_position,
@@ -85,6 +85,7 @@ use horizon_tooling::{
 };
 
 use super::rename::RenamePrompt;
+use super::tools::data_tip::TipState;
 use super::tools::{CodeActionsSession, CompletionSession, HoverSession, RequestMark};
 use crate::bridge::{AppAction, DiagnosticItem};
 use crate::editor::TabId;
@@ -109,6 +110,9 @@ const REQUEST_PATIENCE_MS: u64 = 8000;
 const DWELL_MS: u64 = 450;
 /// The pointer is at rest while it stays within this many pixels.
 const DWELL_SLOP: f32 = 3.0;
+/// How long the caret rests on a symbol before its other places are marked. Holding an arrow key marks nothing on
+/// the way.
+const SYMBOL_REST_MS: u64 = 120;
 /// How long the text rests before inlay hints, lenses and semantic tokens are asked for again.
 const EXTRAS_REST_MS: u64 = 600;
 
@@ -172,6 +176,7 @@ pub(super) struct IntelligenceState {
     /// The pointer, as the frame saw it, in the editor's coordinates.
     pointer: Vec2,
     dwell: Dwell,
+    symbol: SymbolTrack,
     extras: ExtrasTrack,
     standard_semantic_pending: Option<(PathBuf, TabId, u64)>,
     semantic_refresh: bool,
@@ -191,6 +196,16 @@ struct Dwell {
     asked: bool,
     pending: Option<RequestId>,
     target: Option<DwellTarget>,
+}
+
+/// The caret resting on a symbol whose other places are marked.
+#[derive(Default)]
+struct SymbolTrack {
+    at: Option<(TabId, u64, TextPosition)>,
+    since: u64,
+    /// Where the marks were last asked for. Not every answer has the symbol itself in it, and it isn't asked again.
+    asked: Option<(TabId, u64, TextPosition)>,
+    pending: Option<(RequestId, TabId, u64)>,
 }
 
 struct DwellTarget {
@@ -363,6 +378,7 @@ impl super::HexApp {
                 self.intelligence_sync_dwell(&snap, now);
             }
         }
+        self.intelligence_sync_symbol(&snap, now);
         self.intelligence_sync_extras(&snap, now);
         self.intelligence_state.last = Some(Last {
             tab: snap.tab,
@@ -1402,13 +1418,27 @@ impl super::HexApp {
     }
 
     fn intelligence_fire_completion(&mut self, snap: &Snap, ch: char) {
-        if snap.selecting || snap.read_only || !self.intelligence_server_ready(&snap.path) {
+        if snap.selecting || snap.read_only {
+            return;
+        }
+        let served = self.intelligence_server_ready(&snap.path);
+        if !served && !(is_identifier(ch) && self.settings.borrow().word_suggestions) {
             return;
         }
         let Some(mark) = self.tools_request_origin(Some(word_start_of)) else {
             return;
         };
         self.mount_active_editor();
+        if !served {
+            // In a text for people a list that comes up by itself is in the way of Enter.
+            let prose = self.editor.active_tab().is_none_or(|tab| {
+                matches!(tab.language_id().as_str(), "markdown" | "plaintext" | "plain text" | "text" | "log")
+            });
+            if !prose {
+                self.intelligence_offer_words(mark);
+            }
+            return;
+        }
         let trigger = if self.tools.lsp.triggers_completion(&mark.path, ch) {
             CompletionTrigger::Character(ch)
         } else {
@@ -1425,6 +1455,50 @@ impl super::HexApp {
             self.tools_keep_mark(Some(id), mark);
             self.intelligence_state.auto_completion = Some(id);
         }
+    }
+
+    /// Offers the words of the open files in the same language for the one at the caret. `false` when none goes with it.
+    pub(super) fn intelligence_offer_words(&mut self, mark: RequestMark) -> bool {
+        let typed = mark.line_text.get(mark.word_start..mark.at.column).unwrap_or_default();
+        if typed.starts_with(char::is_numeric) {
+            return false;
+        }
+        let at = (mark.at.line, mark.at.column);
+        let words = self.with_editor(|ed| {
+            let (id, language) = ed.active_tab().map(|tab| (tab.id(), tab.language_id()))?;
+            let here = ed.active_tab()?.document().lines();
+            let others = (ed.tabs().iter())
+                .filter(|tab| tab.id() != id && tab.diff_kind().is_none() && tab.language_id() == language)
+                .map(|tab| tab.document().lines());
+            Some(super::words::words_like(here, at, others, typed))
+        });
+        self.mount_active_editor();
+        let mut items: Vec<Completion> = (words.unwrap_or_default().into_iter())
+            .map(|text| Completion {
+                text,
+                detail: String::new(),
+                insert_text: None,
+                parameters: String::new(),
+                origin: String::new(),
+                filter: None,
+                snippet: None,
+                commit: String::new(),
+                preselect: false,
+                documentation: String::new(),
+                kind: "text",
+                additional_edits: Vec::new(),
+                replacement_start: None,
+                replacement_end: None,
+                resolve_item: None,
+            })
+            .collect();
+        self.snippets_offer(&mark, &mut items);
+        if items.is_empty() {
+            return false;
+        }
+        self.tools_state.intelligence.completion = Some(CompletionSession { mark, items, incomplete: false, selected: 0 });
+        self.ui.request_redraw();
+        true
     }
 
     // -- what the servers answered --------------------------------------------------------------
@@ -1481,6 +1555,9 @@ impl super::HexApp {
             if let Some(request) = self.intelligence_state.bulb.pending.take() {
                 self.intelligence_take_bulb(done, request.key);
             }
+        } else if let Some((_, tab, version)) = st.symbol.pending.filter(|pending| pending.0 == id) {
+            self.intelligence_state.symbol.pending = None;
+            self.intelligence_take_symbol(done, tab, version);
         } else if st.dwell.pending == Some(id) {
             self.intelligence_state.dwell.pending = None;
             if let Answer::Hover(Some(text)) = &done.answer
@@ -1507,20 +1584,26 @@ impl super::HexApp {
                 | LspRequestKind::CodeActions
                 | LspRequestKind::InlayHints
                 | LspRequestKind::CodeLenses
+                | LspRequestKind::Highlights
         ));
         true
     }
 
     fn intelligence_take_completion(&mut self, done: &LspCompleted) {
         let mark = self.tools_state.intelligence.marks.remove(&done.id);
-        if let (Answer::Completions(Some(list)), Some(mark)) = (&done.answer, mark)
-            && !list.items.is_empty()
+        if let (Answer::Completions(list), Some(mark)) = (&done.answer, mark)
             && let Some(mark) = self.intelligence_mark_now(mark)
         {
+            let mut list = list.clone().unwrap_or_default();
+            self.snippets_offer(&mark, &mut list.items);
+            if list.items.is_empty() {
+                self.mount_active_editor();
+                return;
+            }
             self.tools_state.last_completions = list.items.iter().map(|i| i.text.clone()).collect();
             self.tools_state.intelligence.completion = Some(CompletionSession {
                 mark,
-                items: list.items.clone(),
+                items: list.items,
                 incomplete: list.incomplete,
                 selected: 0,
             });
@@ -1926,9 +2009,20 @@ impl super::HexApp {
         self.intelligence_state.pointer = mouse;
     }
 
+    /// Takes the card with a value away, on Escape. It doesn't come again before the pointer moved.
+    pub(super) fn intelligence_dismiss_data_tip(&mut self) -> bool {
+        let closed = self.data_tip_close();
+        if closed {
+            self.intelligence_state.dwell.target = None;
+            self.intelligence_state.dwell.pending = None;
+        }
+        closed
+    }
+
     /// Takes the hover away. The pointer has to rest again before the next one.
     fn intelligence_end_dwell(&mut self, now: u64) {
         if self.intelligence_state.dwell.target.is_some() {
+            self.data_tip_close();
             self.with_mounted_editor(|ed| {
                 if ed.hover_anchor().is_some() {
                     ed.clear_hover();
@@ -1950,12 +2044,15 @@ impl super::HexApp {
         if let Some(target) = target {
             let range = target.range;
             let here = target.tab == snap.tab && target.version == snap.version;
+            let tip = self.data_tip_card();
             let still_over = !moved
+                || tip.is_some_and(|(_, editing)| editing)
                 || self
                     .with_mounted_editor(|ed| {
                         // The pointer may also be on its way to the card's button, which can be
                         // far off when an open room holds the card away from the word.
-                        let on_card = ed.services().hover_card().is_some_and(|card| {
+                        let card = tip.map(|(card, _)| card).or(ed.services().hover_card());
+                        let on_card = card.is_some_and(|card| {
                             ed.word_bounds(range)
                                 .is_some_and(|word| on_the_way(mouse, word, card))
                         });
@@ -1999,11 +2096,11 @@ impl super::HexApp {
                 if word.is_empty() || !word.chars().all(is_identifier) {
                     return None;
                 }
-                let encoding = line.get(..pos.column)?;
-                Some((pos, range, word.to_owned(), encoding.to_owned()))
+                let before = line.get(..pos.column)?;
+                Some((pos, range, word.to_owned(), before.to_owned(), line.to_owned()))
             })
             .flatten();
-        let Some((pos, range, word, prefix)) = over else {
+        let Some((pos, range, word, prefix, line)) = over else {
             return;
         };
         self.intelligence_state.dwell.target = Some(DwellTarget {
@@ -2020,10 +2117,29 @@ impl super::HexApp {
                 self.tools
                     .request_hover(&snap.path, pos.line as u32, lsp_len(&prefix, encoding));
         }
+        self.data_tip_ask(&snap.path, &line, range.start.column, range.end.column);
         self.intelligence_render_dwell(snap);
     }
 
     fn intelligence_render_dwell(&mut self, snap: &Snap) {
+        let Some(range) = self.intelligence_state.dwell.target.as_ref().map(|target| target.range) else {
+            return;
+        };
+        match self.data_tip_sync(range) {
+            TipState::Nothing => {}
+            TipState::Asked => return,
+            TipState::Shown => {
+                let shown = self.intelligence_state.dwell.target.as_mut().is_some_and(|t| std::mem::take(&mut t.shown));
+                if shown {
+                    self.with_mounted_editor(CodeEditor::clear_hover);
+                }
+                return;
+            }
+            TipState::Over => {
+                self.intelligence_dismiss_data_tip();
+                return;
+            }
+        }
         let Some(target) = self.intelligence_state.dwell.target.as_ref() else {
             return;
         };
@@ -2075,6 +2191,75 @@ impl super::HexApp {
             self.intelligence_state.dwell.target = None;
             self.intelligence_state.dwell.pending = None;
         }
+    }
+
+    // -- the symbol at the caret -----------------------------------------------------------------
+
+    /// Marks where else the symbol is used that the caret rests on.
+    fn intelligence_sync_symbol(&mut self, snap: &Snap, now: u64) {
+        let track = &mut self.intelligence_state.symbol;
+        let at = Some((snap.tab, snap.version, snap.caret));
+        if track.at != at {
+            (track.at, track.since) = (at, now);
+        }
+        let rested = now.saturating_sub(track.since);
+        track.pending.take_if(|_| rested > REQUEST_PATIENCE_MS);
+        if snap.selecting || rested < SYMBOL_REST_MS || track.pending.is_some() || track.asked == at {
+            return;
+        }
+        if !self.settings.borrow().mark_symbol {
+            self.with_mounted_editor(CodeEditor::clear_symbol_marks);
+            return;
+        }
+        self.intelligence_state.symbol.asked = at;
+        let bare = |ed: &mut CodeEditor| ed.word_at_caret().is_some() && !ed.symbol_is_marked();
+        if self.with_mounted_editor(bare) != Some(true) {
+            return;
+        }
+        let asked = if self.intelligence_server_ready(&snap.path) {
+            let encoding = self.tools.lsp.position_encoding_of(&snap.path);
+            let at = self.with_mounted_editor(|ed| {
+                horizon::ui::editor_services::text_position_to_lsp_position(ed.document(), snap.caret, encoding)
+            });
+            at.and_then(|at| self.tools.request_highlights(&snap.path, at.line, at.character))
+        } else {
+            None
+        };
+        match asked {
+            Some(id) => self.intelligence_state.symbol.pending = Some((id, snap.tab, snap.version)),
+            // Without a server every place the word is written at.
+            None => _ = self.with_mounted_editor(|ed| ed.mark_symbol(None)),
+        }
+    }
+
+    fn intelligence_take_symbol(&mut self, done: &LspCompleted, tab: TabId, version: u64) {
+        if self.editor.active_tab().map(|t| t.id()) != Some(tab) {
+            return;
+        }
+        let places: &[horizon_tooling::Highlight] = match &done.answer {
+            Answer::Highlights(places) => places,
+            _ => &[],
+        };
+        let path = done.path.clone().unwrap_or_default();
+        let encoding = self.tools.lsp.position_encoding_of(&path);
+        self.with_mounted_editor(|ed| {
+            if ed.document().version() != version {
+                return;
+            }
+            let marks: Vec<SymbolMark> = (places.iter())
+                .map(|place| {
+                    let range = lsp_range_to_text_range(ed.document(), place.range, encoding);
+                    let writes = place.kind == horizon_tooling::HighlightKind::Write;
+                    SymbolMark { start: range.start, end: range.end, writes }
+                })
+                .collect();
+            // The caret can be on another symbol by now, and then the marks are not for this one.
+            let caret = ed.document().caret();
+            if marks.is_empty() || marks.iter().any(|mark| mark.start <= caret && caret <= mark.end) {
+                ed.mark_symbol(Some(marks));
+            }
+        });
+        self.mount_active_editor();
     }
 
     // -- the extended answers ------------------------------------------------------------------

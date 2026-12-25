@@ -17,12 +17,14 @@ use std::time::{Duration, Instant};
 use horizon::GameEngine;
 use horizon::ui::lists::TabStripView;
 use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
-use horizon_input::{InputEvent, Key};
+use horizon_core::Vec2;
+use horizon_input::{InputEvent, Key, MouseButton, Phase};
 use horizon_text::TextPosition;
 use horizon_ui::commands::{KeyStroke, parse_chord};
 
 use crate::HexApp;
 use crate::app::args::parse_args;
+use crate::app::pointer_tests::{move_to, place, pointer};
 use crate::app::shortcut_tests::{app, press};
 use crate::app::typing_tests::Window;
 use crate::bridge::{AppAction, BottomTab};
@@ -895,6 +897,26 @@ fn a_script_of_the_running_game_stops_at_a_breakpoint() {
                 debug.paused_value(&script, "this").is_some()
             });
             assert!(app(&mut window).tools.debug.is_game());
+
+            // The mouse rests on a value, which shows what is in it. Something in it opens with a click.
+            let text = window.text();
+            let line = text.lines().nth(ready as usize).expect("the line");
+            let on = place(&mut window, ready as usize, line.find("me.").expect("the value") + 1);
+            move_to(&mut window, Vec2::ZERO, on);
+            wait(&mut window, "the card of the value", |app| app.data_tip_card().is_some());
+            let (card, _) = app(&mut window).data_tip_card().expect("a card");
+            assert!(card.y > on.y && card.height > 60.0, "{card:?} has nothing in it");
+            let look = app(&mut window).tools.debug.look().cloned().expect("a look");
+            assert_eq!(look.expression, "me");
+            let inside = Vec2::new(card.x + 30.0, card.y + 40.0);
+            move_to(&mut window, on, inside);
+            pointer(&mut window, Phase::Down, inside, MouseButton::Left);
+            pointer(&mut window, Phase::Up, inside, MouseButton::Left);
+            window.frame();
+            assert!(app(&mut window).data_tip_card().is_some(), "the way to the card closes it");
+            keys(&mut window, "Escape");
+            assert!(app(&mut window).data_tip_card().is_none());
+            assert!(app(&mut window).tools.debug.is_stopped());
 
             // F5 goes on, to a breakpoint that was set in the meantime, and F10 to the next line.
             app(&mut window)

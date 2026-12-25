@@ -89,7 +89,7 @@ fn strip_jsonc(text: &str) -> String {
 }
 
 /// Parses a VS Code JSON-with-comments file.
-fn read_jsonc(text: &str) -> Result<Value, String> {
+pub(super) fn read_jsonc(text: &str) -> Result<Value, String> {
     serde_json::from_str(&strip_jsonc(text)).map_err(|e| e.to_string())
 }
 
@@ -97,7 +97,7 @@ fn read_jsonc(text: &str) -> Result<Value, String> {
 const SETTINGS_AT_HOME: &str = if cfg!(target_os = "macos") { "Library/Application Support" } else { ".config" };
 
 /// `%APPDATA%\<product>\User\<file>`, or below `~/Library/Application Support` on a Mac, for Code, then Insiders, then VSCodium: the first that exists.
-fn vscode_file(name: &str) -> Option<PathBuf> {
+pub(super) fn vscode_file(name: &str) -> Option<PathBuf> {
     let roaming = std::env::var_os("APPDATA").map(PathBuf::from).or_else(|| {
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
@@ -157,10 +157,22 @@ fn apply_setting(s: &mut Settings, id: &str, value: &Value) -> Option<bool> {
             )
         ),
         "editor.codeLens" => set!(s.code_lens_references, flag(value)),
+        "editor.occurrencesHighlight" => set!(
+            s.mark_symbol,
+            words(value, &[("singleFile", true), ("multiFile", true), ("off", false)])
+        ),
+        "editor.wordBasedSuggestions" => set!(
+            s.word_suggestions,
+            words(
+                value,
+                &[("currentDocument", true), ("matchingDocuments", true), ("allDocuments", true), ("off", false)]
+            )
+        ),
         "editor.lineNumbers" => set!(
             s.line_numbers,
             words(value, &[("on", true), ("relative", true), ("interval", true), ("off", false)])
         ),
+        "editor.scrollBeyondLastLine" => set!(s.scroll_past_end, flag(value)),
         "editor.guides.indentation" => set!(s.indent_guides, flag(value)),
         "editor.renderWhitespace" => set!(
             s.render_whitespace,
@@ -360,6 +372,7 @@ impl HexApp {
             return;
         }
         let mut report = ImportReport::default();
+        let snippets = self.snippets_import();
 
         if let Some(path) = settings_file {
             match std::fs::read_to_string(&path)
@@ -426,6 +439,9 @@ impl HexApp {
         let mut said = format!("Imported {} VS Code setting(s)", report.set);
         if report.keys > 0 {
             said.push_str(&format!(" and {} key(s)", report.keys));
+        }
+        if snippets > 0 {
+            said.push_str(&format!(", {snippets} file(s) of snippets"));
         }
         if report.left > 0 {
             said.push_str(&format!(", {} left (Hex has no match)", report.left));

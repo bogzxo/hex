@@ -817,6 +817,9 @@ impl super::HexApp {
         if key.as_deref() == Some(super::guidance::INSTALL_TAB) {
             self.guidance_install_finished();
         }
+        if let Some(key) = &key {
+            self.debug_task_finished(key, code);
+        }
         let name = run.map(|r| r.name);
         let (line, is_error) = match (&name, code) {
             (Some(n), 0) => (format!("Task '{n}' finished successfully"), false),

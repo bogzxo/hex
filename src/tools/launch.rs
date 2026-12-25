@@ -21,7 +21,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use horizon_tooling::dap_session::{CORECLR, LLDB_DAP, LaunchOptions, PYTHON};
+use horizon_tooling::dap_session::{CORECLR, LaunchOptions, PYTHON};
 
 use crate::tools::catalog::{DebugAdapterSpec, ProjectKind, ProjectSummary, locate_on_path};
 use crate::tools::debug::DebugLaunchConfig;
@@ -125,6 +125,11 @@ impl FileLanguage {
         }
     }
 
+    /// Whether its compiler makes a program that is debugged like any other of the machine.
+    const fn makes_a_program(self) -> bool {
+        matches!(self, Self::C | Self::Cpp | Self::Rust)
+    }
+
     /// The project kind a file of this language belongs to when there is a project.
     const fn project_kind(self) -> ProjectKind {
         match self {
@@ -161,6 +166,8 @@ pub enum LaunchRefusal {
     Ambiguous(Vec<String>),
     NoAdapter(String),
     AdapterMissing {
+        /// What the catalog knows it by.
+        id: String,
         adapter: String,
         looked_for: String,
         hint: String,
@@ -195,6 +202,7 @@ impl fmt::Display for LaunchRefusal {
                 adapter,
                 looked_for,
                 hint,
+                ..
             } => write!(
                 f,
                 "Debug adapter '{adapter}' was not found (looked for '{looked_for}'). {hint}"
@@ -431,8 +439,8 @@ fn active_file_configuration(file: &Path, roots: &[PathBuf]) -> Option<LaunchCon
                 id: format!("{prefix}:{}", entry.display()),
                 name,
                 kind,
-                // Nothing to debug it with: F5 runs it in the terminal.
-                adapter_id: None,
+                // Without one there is nothing to debug it with: F5 runs it in the terminal.
+                adapter_id: (entry == *file && language.makes_a_program()).then(|| "lldb-dap".to_owned()),
                 entry,
                 working_directory,
                 origin: LaunchOrigin::ActiveFile,
@@ -590,7 +598,7 @@ fn quote(word: &str, powershell: bool) -> String {
 }
 
 /// `program arg arg` with the program called by path when it is one.
-fn command_line(program: &str, program_is_path: bool, args: &[String], powershell: bool) -> String {
+pub(crate) fn command_line(program: &str, program_is_path: bool, args: &[String], powershell: bool) -> String {
     let mut line = match (program_is_path, powershell) {
         (true, true) => format!("& {}", quote(program, true)),
         (true, false) => quote(program, false),
@@ -610,14 +618,15 @@ fn command_line(program: &str, program_is_path: bool, args: &[String], powershel
 type Locate<'a> = &'a dyn Fn(&str) -> Option<PathBuf>;
 
 /// Where the program compiled from a single file goes: the temporary folder, under a name of the
-/// file's own, so running it leaves nothing beside the source.
-fn single_file_program(file: &Path) -> PathBuf {
+/// file's own, so running it leaves nothing beside the source. The one to debug is another.
+fn single_file_program(file: &Path, debugged: bool) -> PathBuf {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     file.hash(&mut hasher);
     let stem = file.file_stem().unwrap_or_default().to_string_lossy();
     std::env::temp_dir().join(format!(
-        "hex_run_{stem}_{:016x}{}",
+        "hex_{}_{stem}_{:016x}{}",
+        if debugged { "debug" } else { "run" },
         hasher.finish(),
         std::env::consts::EXE_SUFFIX
     ))
@@ -636,13 +645,14 @@ fn dotnet_sdks(dotnet: &Path) -> Option<Vec<String>> {
     )
 }
 
-/// The commands that run `file`, in order, each only when the one before it succeeded. Looks for
+/// The commands that run `file`, or build it with what a debugger needs when it is `debugged`, in order, each only when the one before it succeeded. Looks for
 /// the toolchain on the disk and starts nothing. Says what to install when there is none.
 fn single_file_commands(
     language: FileLanguage,
     file: &Path,
     arguments: &[String],
     powershell: bool,
+    debugged: bool,
     locate: Locate<'_>,
 ) -> Result<Vec<String>, LaunchRefusal> {
     let source = file.to_string_lossy().into_owned();
@@ -666,29 +676,37 @@ fn single_file_commands(
             Some(vec![call(&program, &args)])
         })
     };
-    let output = single_file_program(file);
+    let output = single_file_program(file, debugged);
     let output_text = output.to_string_lossy().into_owned();
+    let then_run = |compile: String| {
+        let run = (!debugged).then(|| call(&output, arguments));
+        std::iter::once(compile).chain(run).collect::<Vec<_>>()
+    };
     // A compiler that takes `-o`, and then the program it made.
     let compiled = |tools: &[(&str, &[&str])], after: &[&str]| {
         tools.iter().find_map(|(name, before)| {
             let program = locate(name)?;
             let mut args: Vec<String> = before.iter().map(|a| (*a).to_owned()).collect();
+            args.extend(debugged.then(|| "-g".to_owned()));
             args.extend([source.clone(), "-o".to_owned(), output_text.clone()]);
             args.extend(after.iter().map(|a| (*a).to_owned()));
-            Some(vec![call(&program, &args), call(&output, arguments)])
+            Some(then_run(call(&program, &args)))
         })
     };
     // Microsoft's compiler, which is only on PATH in a developer prompt.
     let msvc = || {
         let program = locate("cl")?;
-        let args = [
+        let mut args = vec![
             "/nologo".to_owned(),
             "/EHsc".to_owned(),
             source.clone(),
             format!("/Fe:{output_text}"),
             format!("/Fo:{}", output.with_extension("obj").display()),
         ];
-        Some(vec![call(&program, &args), call(&output, arguments)])
+        if debugged {
+            args.extend(["/Zi".to_owned(), format!("/Fd:{}", output.with_extension("pdb").display())]);
+        }
+        Some(then_run(call(&program, &args)))
     };
     let maths: &[&str] = if cfg!(windows) { &[] } else { &["-lm"] };
 
@@ -875,7 +893,7 @@ impl Tools {
     /// Whether `config` may start without workspace trust. Trust is about the code a folder brings
     /// along. One file the user opened from outside the workspace and pressed Run on is their own
     /// choice, and a `.hor` file runs in the sandboxed HIDL VM.
-    fn runs_without_trust(&self, config: &LaunchConfiguration) -> bool {
+    pub(crate) fn runs_without_trust(&self, config: &LaunchConfiguration) -> bool {
         config.origin == LaunchOrigin::ActiveFile
             && (self.is_sandboxed_hidl(Some(&config.entry))
                 || config.is_single_file() && self.is_outside_workspace(&config.entry))
@@ -935,7 +953,10 @@ impl Tools {
                 crate::modules::resolve_module_binary(crate::modules::ModuleId::Hidl, "hidl")
             })
         } else {
-            locate_on_path(configured.as_deref().unwrap_or(&spec.command))
+            if let Some(found) = super::debuggers::located(&spec, configured.as_deref()) {
+                return Ok(found);
+            }
+            None
         };
         match located {
             Some(path) => {
@@ -955,6 +976,7 @@ impl Tools {
                     )
                 };
                 Err(LaunchRefusal::AdapterMissing {
+                    id: spec.id,
                     adapter: spec.display_name,
                     looked_for,
                     hint,
@@ -994,6 +1016,19 @@ impl Tools {
         let folder = config.working_directory.to_string_lossy().into_owned();
         let mut notes = Vec::new();
         let options = match config.kind {
+            ProjectKind::CMake | ProjectKind::Cargo if config.is_single_file() => {
+                let program = single_file_program(&config.entry, true);
+                if !program.is_file() {
+                    return Err(LaunchRefusal::NotBuilt {
+                        what: config.name.clone(),
+                        hint: "The compiler made no program of it.".to_owned(),
+                    });
+                }
+                let mut options = LaunchOptions::new(program.to_string_lossy(), folder);
+                options.kind.clone_from(&adapter.dap_kind);
+                options.rust = config.kind == ProjectKind::Cargo;
+                options
+            }
             ProjectKind::Hidl => {
                 // `hidl debug [INPUT [DEP...]] [-- ARG...]`: preserve the embedded `"hidl"`
                 // subcommand prefix when `adapter.command` points to `hex-ide.exe`.
@@ -1050,7 +1085,8 @@ impl Tools {
                     exe.display()
                 ));
                 let mut options = LaunchOptions::new(exe.to_string_lossy(), folder);
-                options.kind = LLDB_DAP.to_owned();
+                options.kind.clone_from(&adapter.dap_kind);
+                options.rust = true;
                 options
             }
             other => {
@@ -1155,6 +1191,7 @@ impl Tools {
                 let (looked_for, hint) =
                     crate::tools::hidl::missing_hidl(self.hidl_status().configured.as_deref());
                 LaunchRefusal::AdapterMissing {
+                    id: HIDL_ADAPTER_ID.to_owned(),
                     adapter: "HIDL".to_owned(),
                     looked_for,
                     hint,
@@ -1277,6 +1314,28 @@ impl Tools {
             .map_or("python", |adapter| adapter.command.as_str())
     }
 
+    /// What builds `config` before it is debugged, `None` for what isn't built. Nothing is started here.
+    pub fn debug_build(
+        &self,
+        config: &LaunchConfiguration,
+        powershell: bool,
+    ) -> Result<Option<String>, LaunchRefusal> {
+        if config.is_single_file()
+            && let Some(language) = config.file_language().filter(|language| language.makes_a_program())
+        {
+            let file = &config.entry;
+            let steps = single_file_commands(language, file, &[], powershell, true, &|name| locate_on_path(name))?;
+            return Ok(steps.into_iter().next());
+        }
+        let entry = config.entry.to_string_lossy().into_owned();
+        let (program, args) = match config.kind {
+            ProjectKind::Cargo => ("cargo", vec!["build".to_owned(), "--manifest-path".to_owned(), entry]),
+            ProjectKind::DotNet => ("dotnet", vec!["build".to_owned(), entry]),
+            _ => return Ok(None),
+        };
+        Ok(Some(command_line(program, false, &args, powershell)))
+    }
+
     fn single_file_plan(
         &self,
         config: &LaunchConfiguration,
@@ -1303,7 +1362,7 @@ impl Tools {
                 .or_else(|| locate_on_path(name))
         };
         let commands =
-            single_file_commands(language, &config.entry, &arguments, powershell, &locate)?;
+            single_file_commands(language, &config.entry, &arguments, powershell, false, &locate)?;
         Ok(self.run_plan(
             config,
             commands,
@@ -1476,7 +1535,7 @@ mod launch_p0_tests {
         let commands = |file: &str, tools: &'static [&'static str]| {
             let file = Path::new(file);
             let language = FileLanguage::of(file).expect("a language that runs");
-            single_file_commands(language, file, &[], false, &only(tools))
+            single_file_commands(language, file, &[], false, false, &only(tools))
         };
         assert_eq!(
             commands("/w/hello.py", &["python3"]).unwrap(),
@@ -1495,9 +1554,14 @@ mod launch_p0_tests {
             let steps = commands(file, tool).unwrap();
             assert_eq!(steps.len(), 2, "{file}: compile, then run");
             assert!(steps[0].contains(tool[0]) && steps[0].contains(file));
-            let program = single_file_program(Path::new(file));
+            let program = single_file_program(Path::new(file), false);
             assert_eq!(steps[1], quote(&program.to_string_lossy(), false));
         }
+        let rust = Path::new("/w/main.rs");
+        let to_debug = single_file_commands(FileLanguage::Rust, rust, &[], false, true, &only(&["rustc"]));
+        let to_debug = to_debug.unwrap();
+        assert_eq!(to_debug.len(), 1, "the debugger runs it");
+        assert!(to_debug[0].contains("'-g'") && !to_debug[0].contains("hex_run_"));
         let refusal = commands("/w/hello.c", &[]).unwrap_err().to_string();
         assert!(refusal.contains("hello.c") && refusal.contains("gcc"));
     }

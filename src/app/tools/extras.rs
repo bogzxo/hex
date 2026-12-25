@@ -22,7 +22,8 @@ use crate::app::outline::CRUMB_H;
 use crate::bridge::AppAction;
 use crate::dock::DockWorkbenchHost;
 use crate::tools::debug::DapState;
-use crate::tools::debug_ui::{CausalLayer, DataTipAction, DataTipCard, PeekAction, PeekCard};
+use crate::tools::data_tip::DataTip;
+use crate::tools::debug_ui::CausalLayer;
 use crate::tools::lsp::{LspCompleted, LspRequestKind};
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::tasks::TaskGroup;
@@ -53,7 +54,6 @@ pub(in crate::app) struct PanelIds {
     sidebar_toolbar: Option<WidgetId>,
     sidebar_timeline: Option<WidgetId>,
     pub(in crate::app) datatip: Option<WidgetId>,
-    pub(in crate::app) peek: Option<WidgetId>,
     pub(in crate::app) console: Option<WidgetId>,
     pub(in crate::app) values: Option<WidgetId>,
     pub(in crate::app) picker: Option<WidgetId>,
@@ -396,9 +396,7 @@ impl super::super::HexApp {
             );
             ui.set_z(causal, 1);
             ui.set_visible(causal, false);
-            let mut dt = DataTipCard::new();
-            dt.set_icon_font(icon_font.clone());
-            let datatip = ui.add(dt);
+            let datatip = ui.add(DataTip::new(icon_font.clone()));
             ui.set_style(
                 datatip,
                 Style {
@@ -409,20 +407,7 @@ impl super::super::HexApp {
                 },
             );
             ui.set_visible(datatip, false);
-            let mut pk = PeekCard::new();
-            pk.set_icon_font(icon_font.clone());
-            let peek = ui.add(pk);
-            ui.set_style(
-                peek,
-                Style {
-                    anchor: Origin::TopLeft,
-                    pivot: Some(Origin::TopLeft),
-                    fill: Fill::Both,
-                    ..Default::default()
-                },
-            );
-            ui.set_visible(peek, false);
-            (toolbar, timeline, datatip, peek, causal)
+            (toolbar, timeline, datatip, causal)
         });
         let sidebar = self.with_sidebar_ui(|ui| {
             let toolbar = ui.add(DebugToolbar::sidebar(icon_font.clone()));
@@ -471,12 +456,11 @@ impl super::super::HexApp {
             }
             (console, values, picker)
         });
-        if let Some((toolbar, timeline, datatip, peek, causal)) = center {
+        if let Some((toolbar, timeline, datatip, causal)) = center {
             self.tools_state.panel_ids.causal = Some(causal);
             self.tools_state.panel_ids.toolbar = Some(toolbar);
             self.tools_state.panel_ids.timeline = Some(timeline);
             self.tools_state.panel_ids.datatip = Some(datatip);
-            self.tools_state.panel_ids.peek = Some(peek);
         }
         if let Some((console, values, picker)) = bottom {
             self.tools_state.panel_ids.console = Some(console);
@@ -485,114 +469,13 @@ impl super::super::HexApp {
         }
     }
 
-    /// Closes `DataTipCard` or `PeekCard` on `Escape` when open.
+    /// Closes the card in front on `Escape`. True when there was one.
     pub(in crate::app) fn tools_close_cards_escape(&mut self) -> bool {
         if self.tools.debug.why().is_some() {
             self.tools.debug.close_why();
             return true;
         }
-        let datatip = self.tools_state.panel_ids.datatip;
-        let peek = self.tools_state.panel_ids.peek;
-        self.with_center_ui(|ui| {
-            if let Some(id) = datatip
-                && ui.is_visible(id)
-            {
-                ui.set_visible(id, false);
-                return true;
-            }
-            if let Some(id) = peek
-                && let Some(card) = ui.get_mut::<PeekCard>(id)
-                && card.is_open()
-            {
-                card.clear();
-                ui.set_visible(id, false);
-                return true;
-            }
-            false
-        })
-        .unwrap_or(false)
-    }
-
-    /// Drains actions emitted by `DataTipCard` and `PeekCard`.
-    pub(in crate::app) fn tools_poll_cards(&mut self) {
-        let datatip = self.tools_state.panel_ids.datatip;
-        let peek = self.tools_state.panel_ids.peek;
-        let Some((dt_actions, pk_actions)) = self.with_center_ui(|ui| {
-            let dt_actions = datatip
-                .and_then(|id| ui.get_mut::<DataTipCard>(id))
-                .map(DataTipCard::drain_actions)
-                .unwrap_or_default();
-            let pk_actions = peek
-                .and_then(|id| ui.get_mut::<PeekCard>(id))
-                .map(PeekCard::drain_actions)
-                .unwrap_or_default();
-            (dt_actions, pk_actions)
-        }) else {
-            return;
-        };
-        for act in dt_actions {
-            match act {
-                DataTipAction::Close => {
-                    if let Some(id) = datatip {
-                        let _ = self.with_center_ui(|ui| ui.set_visible(id, false));
-                    }
-                }
-                DataTipAction::Expand(var_ref) => {
-                    let _ = self.tools.debug.request_variables(var_ref);
-                }
-                DataTipAction::PinWatch(expr) => {
-                    self.tools.debug.add_watch(&expr);
-                    self.tools_state.debug_panel_dirty = true;
-                }
-                DataTipAction::WhyDidChange(expr) => {
-                    if let Err(why_not) = self.tools.debug.ask_why(&expr) {
-                        self.set_status(why_not, true);
-                    }
-                    self.tools_state.debug_panel_dirty = true;
-                }
-                DataTipAction::SetValue {
-                    name,
-                    value,
-                    variables_reference,
-                } => {
-                    let _ = self
-                        .tools
-                        .debug
-                        .set_variable(variables_reference, &name, &value);
-                    self.tools_state.debug_panel_dirty = true;
-                }
-            }
-        }
-        for act in pk_actions {
-            match act {
-                PeekAction::Close => {
-                    if let Some(id) = peek {
-                        let _ = self.with_center_ui(|ui| {
-                            if let Some(card) = ui.get_mut::<PeekCard>(id) {
-                                card.clear();
-                            }
-                            ui.set_visible(id, false);
-                        });
-                    }
-                }
-                PeekAction::Open(loc) => {
-                    let path = std::path::PathBuf::from(&loc.path);
-                    self.queue.push(AppAction::OpenFileAt {
-                        path,
-                        line: loc.line,
-                        column: loc.column,
-                    });
-                    if let Some(id) = peek {
-                        let _ = self.with_center_ui(|ui| {
-                            if let Some(card) = ui.get_mut::<PeekCard>(id) {
-                                card.clear();
-                            }
-                            ui.set_visible(id, false);
-                        });
-                    }
-                }
-            }
-        }
+        self.intelligence_dismiss_data_tip()
     }
 
     /// Shows one of the bottom widgets of this module (and hides the others of it). The host's

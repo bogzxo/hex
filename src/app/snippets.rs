@@ -1,0 +1,318 @@
+//! Snippets of the user and of the project, in the files VS Code writes: `snippets/python.json` for a language and
+//! `snippets/*.code-snippets` for several beside the settings of Hex, and `.vscode/*.code-snippets` in a project.
+//!
+//! They are offered in the list of suggestions, with a language server and without one.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use horizon_tooling::Completion;
+use serde_json::Value;
+
+use super::HexApp;
+use super::tools::RequestMark;
+use super::vscode_import::{read_jsonc, vscode_file};
+use crate::bridge::{AppAction, CommandDescriptor};
+
+const CONFIGURE: &str = "snippets.configure";
+/// How long after a look at the folders they are looked at again, when a list is asked for.
+const LOOKS_AGAIN: Duration = Duration::from_secs(2);
+const SEVERAL: &str = "code-snippets";
+
+#[derive(Debug, Clone, PartialEq)]
+struct Snippet {
+    /// The words it is found by.
+    prefixes: Vec<String>,
+    name: String,
+    about: String,
+    body: String,
+    /// The languages it is for, all when it names none.
+    scope: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct SnippetsState {
+    files: BTreeMap<PathBuf, (Option<SystemTime>, Vec<Snippet>)>,
+    looked: Option<Instant>,
+    /// What is wrong with a file, said once for each time it is saved.
+    wrong: Option<String>,
+}
+
+/// The snippets of one file. For `python.json` the language is the name of the file.
+fn read_snippets(path: &Path, text: &str) -> Result<Vec<Snippet>, String> {
+    let of_one = path.extension().is_none_or(|end| end != SEVERAL);
+    let language = path.file_stem().map(|stem| stem.to_string_lossy().to_lowercase());
+    let Value::Object(entries) = read_jsonc(text)? else {
+        return Err("it holds no list of snippets".to_owned());
+    };
+    // One text, or the lines of one.
+    let said = |value: Option<&Value>, between: &str| match value {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(lines)) => {
+            lines.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(between)
+        }
+        _ => String::new(),
+    };
+    let mut found = Vec::new();
+    for (name, entry) in &entries {
+        let prefixes = match entry.get("prefix") {
+            Some(Value::Array(all)) => all.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+            Some(Value::String(one)) => vec![one.clone()],
+            _ => Vec::new(),
+        };
+        let body = said(entry.get("body"), "\n");
+        if prefixes.is_empty() || body.is_empty() {
+            continue;
+        }
+        let scope = if of_one {
+            language.iter().cloned().collect()
+        } else {
+            let named = said(entry.get("scope"), ",");
+            named.split(',').map(|one| one.trim().to_lowercase()).filter(|one| !one.is_empty()).collect()
+        };
+        let about = said(entry.get("description"), "\n");
+        found.push(Snippet { prefixes, name: name.clone(), about, body, scope });
+    }
+    Ok(found)
+}
+
+impl SnippetsState {
+    /// Reads what is new or was changed in the folders.
+    fn look(&mut self, folders: &[PathBuf], now: Instant) {
+        if self.looked.is_some_and(|at| now.saturating_duration_since(at) < LOOKS_AGAIN) {
+            return;
+        }
+        self.looked = Some(now);
+        let mut there = BTreeMap::new();
+        for folder in folders {
+            // In the folder of a project there are the settings of VS Code too.
+            let of_project = folder.ends_with(".vscode");
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                let path = entry.path();
+                let fits = path.extension().is_some_and(|end| end == SEVERAL || end == "json" && !of_project);
+                if !fits {
+                    continue;
+                }
+                let changed = entry.metadata().and_then(|about| about.modified()).ok();
+                let known = self.files.remove(&path).filter(|(at, _)| *at == changed);
+                let read = known.unwrap_or_else(|| {
+                    let text = std::fs::read_to_string(&path).map_err(|err| err.to_string());
+                    let found = text.and_then(|text| read_snippets(&path, &text));
+                    let found = found.unwrap_or_else(|err| {
+                        self.wrong = Some(format!("The snippets in {} can't be read: {err}", path.display()));
+                        Vec::new()
+                    });
+                    (changed, found)
+                });
+                there.insert(path, read);
+            }
+        }
+        self.files = there;
+    }
+
+    fn of_language<'a>(&'a self, language: &'a str) -> impl Iterator<Item = &'a Snippet> {
+        let all = self.files.values().flat_map(|(_, snippets)| snippets);
+        all.filter(move |one| one.scope.is_empty() || one.scope.iter().any(|name| name == language))
+    }
+}
+
+/// The rows of the list, one for each word a snippet is found by. `like` is a row of the server, whose place they take.
+fn rows(snippets: impl Iterator<Item = Snippet>, like: Option<&Completion>) -> Vec<Completion> {
+    let row = |text: String, one: &Snippet| Completion {
+        text,
+        detail: one.name.clone(),
+        insert_text: None,
+        parameters: String::new(),
+        origin: one.name.clone(),
+        filter: None,
+        snippet: Some(one.body.clone()),
+        commit: String::new(),
+        preselect: false,
+        documentation: match &*one.about {
+            "" => format!("```\n{}\n```", one.body),
+            about => format!("{about}\n\n```\n{}\n```", one.body),
+        },
+        kind: "snippet",
+        additional_edits: Vec::new(),
+        replacement_start: like.and_then(|like| like.replacement_start),
+        replacement_end: like.and_then(|like| like.replacement_end),
+        resolve_item: None,
+    };
+    snippets.flat_map(|one| one.prefixes.iter().map(|text| row(text.clone(), &one)).collect::<Vec<_>>()).collect()
+}
+
+/// Whether a word that begins at `start` stands for itself. Behind a dot it is part of something, where no snippet fits.
+fn stands_alone(line: &str, start: usize) -> bool {
+    let before = line.get(..start).unwrap_or_default();
+    !before.ends_with(['.', '"', '\'']) && !before.ends_with("::") && !before.ends_with("->")
+}
+
+/// What a new file for a language begins with.
+fn first_text(language: &str) -> String {
+    format!(
+        "{{\n\t// Your snippets for {language}. Each has a name, the word it is found by and the text it writes.\n\
+         \t// $1 and $2 are the places Tab goes to, ${{1:name}} has a text to begin with, $0 is the last place.\n\
+         \t//\n\
+         \t// \"Print to the console\": {{\n\
+         \t//\t\"prefix\": \"log\",\n\
+         \t//\t\"body\": [\"print($1)\", \"$0\"],\n\
+         \t//\t\"description\": \"Writes something to the console\"\n\
+         \t// }}\n}}\n"
+    )
+}
+
+impl HexApp {
+    pub(super) fn snippets_commands() -> Vec<CommandDescriptor> {
+        vec![CommandDescriptor {
+            id: CONFIGURE,
+            label: "Snippets: Edit the Ones for This Language",
+            category: "Preferences",
+            shortcut: "",
+            action: AppAction::RunCommand(CONFIGURE.to_owned()),
+        }]
+    }
+
+    pub(super) fn snippets_run_command(&mut self, cmd: &str) -> bool {
+        if cmd != CONFIGURE {
+            return false;
+        }
+        self.snippets_edit();
+        true
+    }
+
+    /// The folder beside the settings, `None` for a Hex that keeps nothing.
+    fn snippets_folder(&self) -> Option<PathBuf> {
+        Some(self.session_state.terminal_file.as_ref()?.parent()?.join("snippets"))
+    }
+
+    fn snippets_language(&mut self) -> Option<String> {
+        let language = self.with_editor(|ed| ed.active_tab().map(|tab| tab.language_id()));
+        self.mount_active_editor();
+        language.map(|language| match &*language.to_lowercase() {
+            "c#" => "csharp".to_owned(),
+            "c++" => "cpp".to_owned(),
+            "bash" => "shellscript".to_owned(),
+            other => other.to_owned(),
+        })
+    }
+
+    /// Opens the file with the user's own for the language of the text in front, a new one with an example in it.
+    fn snippets_edit(&mut self) {
+        let Some(language) = self.snippets_language() else {
+            self.set_status("Open a file in the language the snippets are for.", false);
+            return;
+        };
+        let (Some(folder), Some(storage)) = (self.snippets_folder(), self.session_state.storage.clone())
+        else {
+            self.set_status("Hex has no folder for settings here, so it can't keep snippets.", true);
+            return;
+        };
+        let path = folder.join(format!("{language}.json"));
+        if !path.exists()
+            && let Err(err) = storage.write(&path, &first_text(&language))
+        {
+            self.set_status(format!("Could not write {}: {err}", path.display()), true);
+            return;
+        }
+        self.open_file_at(path, None, None);
+    }
+
+    /// Adds the snippets that go with the word at `mark` to what is offered there.
+    pub(super) fn snippets_offer(&mut self, mark: &RequestMark, items: &mut Vec<Completion>) {
+        let typed = mark.line_text.get(mark.word_start..mark.at.column).unwrap_or_default();
+        let Some(first) = typed.chars().next() else {
+            return;
+        };
+        if !stands_alone(&mark.line_text, mark.word_start) {
+            return;
+        }
+        let Some(language) = self.snippets_language() else {
+            return;
+        };
+        let mut folders: Vec<PathBuf> = self.snippets_folder().into_iter().collect();
+        folders.extend(self.primary_root().map(|root| root.join(".vscode")));
+        self.snippets.look(&folders, Instant::now());
+        let fits = |one: &&Snippet| {
+            one.prefixes.iter().any(|word| word.to_lowercase().contains(&first.to_lowercase().to_string()))
+        };
+        let found: Vec<Snippet> = self.snippets.of_language(&language).filter(fits).cloned().collect();
+        items.extend(rows(found.into_iter(), items.first()));
+        if let Some(wrong) = self.snippets.wrong.take() {
+            self.set_status(wrong, true);
+        }
+    }
+
+    /// Copies the user's snippets from VS Code. Files that Hex has already stay as they are. How many came over.
+    pub(super) fn snippets_import(&mut self) -> usize {
+        let from = vscode_file("settings.json").or_else(|| vscode_file("keybindings.json"));
+        let from = from.and_then(|file| Some(file.parent()?.join("snippets")));
+        let (Some(from), Some(to), Some(storage)) =
+            (from, self.snippets_folder(), self.session_state.storage.clone())
+        else {
+            return 0;
+        };
+        let mut copied = 0;
+        for entry in std::fs::read_dir(from).into_iter().flatten().flatten() {
+            let to = to.join(entry.file_name());
+            let fits = to.extension().is_some_and(|end| end == "json" || end == SEVERAL);
+            if fits
+                && !to.exists()
+                && let Ok(text) = std::fs::read_to_string(entry.path())
+                && storage.write(&to, &text).is_ok()
+            {
+                copied += 1;
+            }
+        }
+        copied
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PYTHON: &str = r#"{
+        // A comment, as VS Code allows.
+        "Main": { "prefix": ["main", "ifmain"], "body": ["if __name__ == \"__main__\":", "\t${1:main}()", "$0"] },
+        "Log": { "prefix": "log", "body": "print($1)", "description": "Writes a line", },
+        "Nothing to write": { "prefix": "x" },
+    }"#;
+
+    #[test]
+    fn a_file_of_a_language_is_read() {
+        let found = read_snippets(Path::new("snippets/python.json"), PYTHON).unwrap();
+        assert_eq!(found.len(), 2);
+        let main = found.iter().find(|one| one.name == "Main").unwrap();
+        assert_eq!(main.body, "if __name__ == \"__main__\":\n\t${1:main}()\n$0");
+        assert_eq!(main.scope, ["python"]);
+        let rows = rows(found.into_iter(), None);
+        let mut words: Vec<&str> = rows.iter().map(|row| &*row.text).collect();
+        words.sort_unstable();
+        assert_eq!(words, ["ifmain", "log", "main"]);
+    }
+
+    #[test]
+    fn a_file_for_several_languages_says_which() {
+        let text = r#"{ "A": { "scope": "rust, python", "prefix": "a", "body": "a" }, "B": { "prefix": "b", "body": "b" } }"#;
+        let path = Path::new("team.code-snippets");
+        let mut state = SnippetsState::default();
+        state.files.insert(path.to_owned(), (None, read_snippets(path, text).unwrap()));
+        let names = |language: &str| state.of_language(language).map(|one| one.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names("rust"), ["A", "B"]);
+        assert_eq!(names("cpp"), ["B"]);
+    }
+
+    #[test]
+    fn a_new_file_reads_and_holds_none_yet() {
+        assert_eq!(read_snippets(Path::new("rust.json"), &first_text("rust")), Ok(Vec::new()));
+        assert!(read_snippets(Path::new("rust.json"), "{ \"a\": ").is_err());
+    }
+
+    #[test]
+    fn no_snippet_behind_a_dot() {
+        assert!(stands_alone("    ma", 4));
+        assert!(!stands_alone("self.ma", 5));
+        assert!(!stands_alone("std::ma", 5));
+    }
+}
