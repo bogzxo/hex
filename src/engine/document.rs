@@ -48,6 +48,8 @@ struct Block {
 #[derive(Clone, Debug)]
 pub(super) struct Field {
     pub name: String,
+    /// Where its name begins.
+    start: usize,
     value: Range<usize>,
 }
 
@@ -61,6 +63,80 @@ pub(super) enum Write {
     /// A new component with these fields. An entity that has one of the kind keeps it.
     Component(String, Vec<(String, String)>),
     NoComponent(usize),
+}
+
+/// The components and the children that a prefab gives its copies, with what it has from prefabs of its own.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Parts {
+    /// Their kinds and names.
+    components: Vec<(String, String)>,
+    children: Vec<(String, Parts)>,
+}
+
+/// How many prefabs may stand behind each other.
+const MOST_BASES: usize = 32;
+
+impl Parts {
+    /// What the prefab `base` gives. `load` finds a prefab by the name a document has for it.
+    pub fn of(base: &str, load: &mut dyn FnMut(&str) -> Result<Rc<Document>, String>) -> Result<Self, String> {
+        let mut parts = Self::default();
+        parts.inherit(base, load, 0)?;
+        Ok(parts)
+    }
+
+    fn inherit(
+        &mut self,
+        base: &str,
+        load: &mut dyn FnMut(&str) -> Result<Rc<Document>, String>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > MOST_BASES {
+            return Err(format!("The prefab {base} is made of itself"));
+        }
+        let prefab = load(base)?;
+        if !prefab.format.prefab() || prefab.entities.is_empty() {
+            return Err(format!("The prefab {base} has no editable root"));
+        }
+        self.add(&prefab, 0, load, depth + 1)
+    }
+
+    /// Puts what an entity says over what is there, as the game does.
+    fn add(
+        &mut self,
+        doc: &Document,
+        id: usize,
+        load: &mut dyn FnMut(&str) -> Result<Rc<Document>, String>,
+        depth: usize,
+    ) -> Result<(), String> {
+        let node = &doc.entities[id];
+        if let Some(base) = &node.base {
+            *self = Self::default();
+            self.inherit(base, load, depth)?;
+        }
+        for (_, name) in &node.removed {
+            self.components.retain(|(_, other)| other != name);
+            self.children.retain(|(other, _)| other != name);
+        }
+        for component in &node.components {
+            if !self.components.iter().any(|(_, name)| *name == component.name) {
+                self.components.push((component.kind.clone(), component.name.clone()));
+            }
+        }
+        for child in doc.children_of(id) {
+            let name = &doc.entities[child].name;
+            let at = self.children.iter().position(|(other, _)| other == name).unwrap_or_else(|| {
+                self.children.push((name.clone(), Self::default()));
+                self.children.len() - 1
+            });
+            self.children[at].1.add(doc, child, load, depth)?;
+        }
+        Ok(())
+    }
+
+    /// Whether a component of a copy only changes one that the prefab gives.
+    pub fn has(&self, component: &Component) -> bool {
+        self.components.iter().any(|(kind, name)| *name == component.name && kind.eq_ignore_ascii_case(&component.kind))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -80,6 +156,8 @@ pub(super) struct Entity {
     pub base: Option<String>,
     pub fields: Vec<Field>,
     pub components: Vec<Component>,
+    /// Each `remove` of something that the prefab gives, with its name.
+    removed: Vec<(Range<usize>, String)>,
     range: Range<usize>,
     name_range: Range<usize>,
     block: Block,
@@ -358,6 +436,19 @@ fn outdented(text: &str, indentation: &str) -> String {
     out
 }
 
+/// The same places in their order, those that touch as one.
+fn joined(mut places: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    places.sort_by_key(|range| range.start);
+    places.dedup_by(|next, last| {
+        let touches = next.start <= last.end;
+        if touches {
+            last.end = last.end.max(next.end);
+        }
+        touches
+    });
+    places
+}
+
 /// `head { ... }` with one entry on each line and a comma behind each.
 pub(super) fn block_text(head: &str, entries: &[String]) -> String {
     if entries.is_empty() {
@@ -543,6 +634,7 @@ impl<'a> Parser<'a> {
             let last = self.close(members[end - 1]);
             fields.push(Field {
                 name: unquote(self.text(key)),
+                start: self.tokens[key].range.start,
                 value: self.tokens[first].range.start..self.tokens[last].range.end,
             });
             at = end;
@@ -588,8 +680,12 @@ impl<'a> Parser<'a> {
                 return Err(on_line(self.source, self.tokens[start].range.start, &why));
             }
             let mut components = Vec::new();
+            let mut removed = Vec::new();
             for member in self.members(body) {
                 let (kind, name, block) = (self.text(member), self.text(member + 1), member + 2);
+                if kind == "remove" && component_word(name) {
+                    removed.push((self.tokens[member].range.start..self.tokens[member + 1].range.end, name.to_owned()));
+                }
                 if component_word(kind) && component_name(name) && self.text(block) == "{" {
                     components.push(Component {
                         kind: kind.to_owned(),
@@ -609,6 +705,7 @@ impl<'a> Parser<'a> {
                 base,
                 fields: self.fields(body),
                 components,
+                removed,
                 range: self.tokens[i].range.start..self.tokens[body_end].range.end,
                 name_range: self.tokens[name_at].range.clone(),
                 block: self.block(body),
@@ -1534,16 +1631,7 @@ impl Document {
 
     pub fn delete_all(&mut self, chosen: &[usize]) -> Result<(), String> {
         let removal = |id: usize| self.removal(&self.entities[id].range);
-        let mut gone: Vec<_> = self.topmost(chosen).into_iter().map(removal).collect();
-        gone.sort_by_key(|range| range.start);
-        gone.dedup_by(|next, last| {
-            let touches = next.start <= last.end;
-            if touches {
-                last.end = last.end.max(next.end);
-            }
-            touches
-        });
-        self.patch(gone.into_iter().map(|range| (range, String::new())).collect(), true)
+        self.take_out(self.topmost(chosen).into_iter().map(removal).collect())
     }
 
     /// Copies several and answers with where the copies are, in the same order. It is no step of undo yet.
@@ -1880,27 +1968,128 @@ impl Document {
         prefab.merge_entity(0, self, index)
     }
 
-    /// What gives a copy back the values its prefab has. Its place is its own.
-    pub fn reverted(&self, index: usize, prefab: &Document) -> Vec<Write> {
-        let (node, Some(root)) = (&self.entities[index], prefab.entities.first()) else { return vec![] };
-        let has = |fields: &[Field], name: &str| field_value(fields, &prefab.source, &[name]).map(str::to_owned);
-        let of_prefab = |name: &str| match name.split_once('.') {
-            Some((part, field)) => has(&root.components.iter().find(|component| component.name == part)?.fields, field),
-            None => has(&root.fields, name),
+    /// The entities right below another one, in the order of the text.
+    fn children_of(&self, id: usize) -> impl Iterator<Item = usize> + '_ {
+        let end = self.entities[id].range.end;
+        let below = (id + 1..self.entities.len()).take_while(move |below| self.entities[*below].range.start < end);
+        below.filter(move |below| self.entities[*below].parent == Some(id))
+    }
+
+    /// Takes everything out by which copies differ from their prefabs, as one step, so that they follow them again.
+    /// Where a copy stands stays its own, and so does what only the copy has. Answers with where the copies are then.
+    pub fn revert_copies(&mut self, copies: &[(usize, Rc<Parts>)], chosen: &[usize]) -> Result<Vec<usize>, String> {
+        let (mut ranges, mut lost) = (vec![], vec![]);
+        for (id, parts) in copies {
+            self.changes_of(*id, parts, true, &mut ranges, &mut lost);
+        }
+        // Whoever has gone takes everything below along.
+        let mut is_gone = vec![false; self.entities.len()];
+        for id in 0..is_gone.len() {
+            is_gone[id] = lost.contains(&id) || self.entities[id].parent.is_some_and(|parent| is_gone[parent]);
+        }
+        self.take_out(ranges)?;
+        let now = |id: &usize| id - is_gone[..*id].iter().filter(|gone| **gone).count();
+        Ok(chosen.iter().filter(|id| !is_gone[**id]).map(now).collect())
+    }
+
+    /// Finds the places of what a copy changes, and the entities that go as a whole. Whether nothing would be left of
+    /// this entity, and then its own places aren't among them.
+    fn changes_of(&self, id: usize, parts: &Parts, is_copy: bool, ranges: &mut Vec<Range<usize>>, lost: &mut Vec<usize>) -> bool {
+        let node = &self.entities[id];
+        let is_own_component = |component: &&Component| !parts.has(component);
+        let of_prefab = |child: usize| parts.children.iter().find(|(name, _)| *name == self.entities[child].name);
+        // A value for something that only the copy has.
+        let is_own = |name: &str| {
+            name.split_once('.').is_some_and(|(of, _)| {
+                node.components.iter().filter(is_own_component).any(|component| component.name == of)
+                    || self.children_of(id).any(|child| self.entities[child].name == of && of_prefab(child).is_none())
+            })
         };
-        let given = |fields: &[Field], value: &dyn Fn(&str) -> Option<String>| -> Vec<_> {
-            fields.iter().filter_map(|field| Some((field.name.clone(), value(&field.name)?))).collect()
-        };
-        let own = given(&node.fields, &|name| (name != "at").then(|| of_prefab(name)).flatten());
-        let parts = node.components.iter().enumerate().filter_map(|(at, component)| {
-            // An entity may have two of a kind, and each has its own values.
-            let number = node.components[..at].iter().filter(|other| other.kind.eq_ignore_ascii_case(&component.kind)).count();
-            let mut same = root.components.iter().filter(|other| other.kind.eq_ignore_ascii_case(&component.kind));
-            let base = same.nth(number)?;
-            Some((Some(at), given(&component.fields, &|name| has(&base.fields, name))))
-        });
-        let all = std::iter::once((None, own)).chain(parts).filter(|(_, fields)| !fields.is_empty());
-        all.map(|(component, fields)| Write::Fields(component, fields)).collect()
+        let stays = |name: &str| is_copy && matches!(name, "at" | "name" | "locked") || is_own(name);
+        let fields = node.fields.iter().filter(|field| !stays(&field.name)).map(|field| field.start..field.value.end);
+        let components = node.components.iter().filter(|component| parts.has(component)).map(|component| component.range.clone());
+        let mut gone: Vec<_> = fields.chain(components).chain(node.removed.iter().map(|(range, _)| range.clone())).collect();
+        let mut entries = node.fields.len() + node.components.len() + node.removed.len();
+        for child in self.children_of(id) {
+            entries += 1;
+            let Some((_, parts)) = of_prefab(child) else { continue };
+            // One with a prefab of its own stands in the place of the other.
+            if self.entities[child].base.is_some() || self.changes_of(child, parts, false, ranges, lost) {
+                gone.push(self.entities[child].range.clone());
+                lost.push(child);
+            }
+        }
+        if !is_copy && gone.len() == entries {
+            return true;
+        }
+        if !gone.is_empty() {
+            ranges.extend(self.removals(&node.block, gone));
+        }
+        false
+    }
+
+    /// Takes a field out of each of these, as one step. A component of a copy that says nothing more goes with it.
+    pub fn take_fields_out(&mut self, fields: &[(usize, Option<usize>, &str)]) -> Result<(), String> {
+        let mut ranges = vec![];
+        for (id, component, key) in fields {
+            let (written, block) = self.fields_of(*id, *component);
+            let Some(field) = written.iter().find(|field| field.name.eq_ignore_ascii_case(key)) else { continue };
+            let node = &self.entities[*id];
+            ranges.extend(match component.map(|at| &node.components[at]) {
+                Some(component) if written.len() == 1 && !self.has_comment(block) => {
+                    self.removals(&node.block, vec![component.range.clone()])
+                }
+                _ => self.removals(block, vec![field.start..field.value.end]),
+            });
+        }
+        self.take_out(ranges)
+    }
+
+    fn has_comment(&self, block: &Block) -> bool {
+        let inside = &self.source[block.start..block.close];
+        Parser::new(inside).is_ok_and(|parser| {
+            let from = |at: usize| at.checked_sub(1).map_or(0, |last| parser.tokens[last].range.end);
+            let to = |at: usize| parser.tokens.get(at).map_or(inside.len(), |token| token.range.start);
+            (0..=parser.tokens.len()).any(|at| !inside[from(at)..to(at)].trim().is_empty())
+        })
+    }
+
+    /// The places that go when these entries of a block do, with their commas and lines.
+    fn removals(&self, block: &Block, gone: Vec<Range<usize>>) -> Vec<Range<usize>> {
+        let inside = &self.source[block.start..block.close];
+        if !inside.contains('\n') {
+            let entries = split_entries(inside);
+            let place = |entry: &str| {
+                let start = block.start + (entry.as_ptr() as usize - inside.as_ptr() as usize);
+                start..start + entry.len()
+            };
+            let entries: Vec<_> = entries.into_iter().map(place).collect();
+            // Where a comma is missing two entries look like one.
+            if gone.iter().all(|range| entries.contains(range)) {
+                let Some(last) = entries.iter().rposition(|entry| !gone.contains(entry)) else {
+                    return vec![block.start..block.close];
+                };
+                let mut places: Vec<_> =
+                    (0..last).filter(|at| gone.contains(&entries[*at])).map(|at| entries[at].start..entries[at + 1].start).collect();
+                if last + 1 < entries.len() {
+                    places.push(entries[last].end..entries[entries.len() - 1].end);
+                }
+                return places;
+            }
+        }
+        let places = joined(gone.iter().map(|range| self.removal(range)).collect());
+        let (mut left, mut from) = (String::new(), block.start);
+        for place in &places {
+            left.push_str(self.source.get(from..place.start).unwrap_or_default());
+            from = place.end;
+        }
+        left.push_str(self.source.get(from..block.close).unwrap_or_default());
+        // Nothing but the braces is left.
+        if left.trim().is_empty() { vec![block.start..block.close] } else { places }
+    }
+
+    fn take_out(&mut self, ranges: Vec<Range<usize>>) -> Result<(), String> {
+        self.patch(joined(ranges).into_iter().map(|range| (range, String::new())).collect(), true)
     }
 
     /// Puts what the prefab has into the text of the copy. If the prefab is a copy of another one, that stays.
@@ -2182,23 +2371,122 @@ mod tests {
         Document::parse("test.scene.hor".into(), source.into()).unwrap()
     }
 
-    #[test]
-    fn two_components_of_a_kind_go_back_to_their_own_values() {
-        let coin = |look: &str, shade: &str| {
-            format!("entity Coin {{\n    Sprite2D look {{\n        tint: {look},\n    }},\n    Sprite2D shade {{\n        tint: {shade},\n    }},\n}}\n")
+    /// What `prefabs.thing` gives, which has its zone from a prefab of its own.
+    fn thing() -> Rc<Parts> {
+        let load = |base: &str| {
+            let source = match base {
+                "prefabs.thing" => "prefab 2d\n\nentity Thing: prefabs.base {\n    Sprite2D look {},\n    entity Arm {\n        Sprite2D hand {},\n    },\n}\n",
+                "prefabs.base" => "prefab 2d\n\nentity Base {\n    Collider2D zone {},\n}\n",
+                "prefabs.loop" => "prefab 2d\n\nentity Loop: prefabs.loop {}\n",
+                _ => return Err(format!("There is no prefab '{base}'")),
+            };
+            Ok(Rc::new(Document::parse(format!("{base}.prefab.hor").into(), source.into())?))
         };
-        let parsed = |name: &str, text: String| Document::parse(name.into(), text).unwrap();
-        let prefab = parsed("Coin.prefab.hor", format!("prefab 2d\n\n{}", coin("0x111111", "0x222222")));
-        let copy = parsed("Test.scene.hor", format!("scene 2d\n\n{}", coin("0x333333", "0x444444")));
-        let writes = copy.reverted(0, &prefab);
-        let values: Vec<_> = writes
-            .iter()
-            .map(|write| match write {
-                Write::Fields(part, fields) => (*part, fields[0].1.as_str()),
-                other => panic!("{other:?}"),
-            })
-            .collect();
-        assert_eq!(values, [(Some(0), "0x111111"), (Some(1), "0x222222")]);
+        assert!(Parts::of("prefabs.loop", &mut |base| load(base)).is_err(), "it has no end");
+        Rc::new(Parts::of("prefabs.thing", &mut |base| load(base)).unwrap())
+    }
+
+    #[test]
+    fn a_reverted_copy_keeps_its_place_and_what_only_it_has() {
+        let (thing, last) = (thing(), "entity Last {\n    at: (0, 0),\n}\n");
+        let source = format!(
+            "scene 2d
+
+entity One: prefabs.thing {{
+    // Beside the door.
+    at: (5, 5),
+    rotation: 10deg,
+    layer: actors,
+    zone.radius: 9,
+    Arm.hand.tint: 0x00ff00,
+    wall.friction: 1,
+    remove zone,
+    Sprite2D look {{
+        tint: 0x333333,
+    }},
+    Collider2D wall {{
+        radius: 2,
+    }},
+    entity Arm {{
+        at: (3, 0),
+        Sprite2D hand {{
+            tint: 0x444444,
+        }},
+    }},
+    entity Hat {{
+        at: (0, 9),
+    }},
+}}
+
+entity Two: prefabs.thing {{
+    entity Arm {{
+        at: (3, 0),
+        entity Ring {{
+            at: (1, 1),
+        }},
+    }},
+    zone.radius: 3,
+}}
+
+entity Three: prefabs.thing {{
+    zone.radius: 3,
+}}
+
+{last}"
+        );
+        let mut document = doc(&source);
+        let at = |document: &Document, name: &str| document.entities.iter().position(|node| node.name == name).unwrap();
+        let names = ["Last", "One", "Two", "Three"];
+        let chosen = names.map(|name| at(&document, name));
+        let copies: Vec<_> = chosen[1..].iter().map(|id| (*id, Rc::clone(&thing))).collect();
+        let now = document.revert_copies(&copies, &chosen).unwrap();
+        let wanted = format!(
+            "scene 2d
+
+entity One: prefabs.thing {{
+    // Beside the door.
+    at: (5, 5),
+    wall.friction: 1,
+    Collider2D wall {{
+        radius: 2,
+    }},
+    entity Hat {{
+        at: (0, 9),
+    }},
+}}
+
+entity Two: prefabs.thing {{
+    entity Arm {{
+        entity Ring {{
+            at: (1, 1),
+        }},
+    }},
+}}
+
+entity Three: prefabs.thing {{}}
+
+{last}"
+        );
+        assert_eq!(document.source, wanted);
+        assert_eq!(now, names.map(|name| at(&document, name)), "the same ones stay chosen");
+        document.undo();
+        assert_eq!(document.source, source, "it is one step");
+    }
+
+    #[test]
+    fn a_copy_on_one_line_is_reverted_as_well() {
+        let thing = thing();
+        let reverted = |inside: &str| {
+            let mut document = doc(&format!("scene 2d\n\nentity A: prefabs.thing {{{inside}}}\n"));
+            document.revert_copies(&[(0, Rc::clone(&thing))], &[0]).unwrap();
+            document.source.split_once('{').unwrap().1.trim_end().trim_end_matches('}').to_owned()
+        };
+        assert_eq!(reverted(" zone.radius: 3 "), "");
+        assert_eq!(reverted(" at: (1, 2), zone.radius: 3 "), " at: (1, 2) ");
+        assert_eq!(reverted(" tag: hero, at: (1, 2), zone.radius: 3, layer: actors "), " at: (1, 2) ");
+        assert_eq!(reverted(" tag: hero, layer: actors, at: (1, 2) "), " at: (1, 2) ");
+        assert_eq!(reverted(" at: (1, 2), Sprite2D look { tint: 0xffffff }, wall.x: 1 "), " at: (1, 2) ");
+        assert_eq!(reverted(" at: (1, 2) "), " at: (1, 2) ");
     }
 
     #[test]

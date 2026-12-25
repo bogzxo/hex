@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use super::document::{Component, Document, Entity, Write, as_document, field_value, measure, quoted, unquote};
+use super::document::{Component, Document, Entity, Parts, Write, as_document, field_value, measure, quoted, unquote};
 use super::inspector::{self, Kind, Property, parts};
 use super::{EngineWorkspaceView, document, place_write, prefabs};
 
@@ -418,55 +418,96 @@ impl EngineWorkspaceView {
         }
     }
 
-    /// Gives a field of all that are chosen the value of the prefab each one is a copy of.
+    /// Takes a field out of all that are chosen, so that each has the value of the prefab it is a copy of, today's and
+    /// every later one.
     pub(super) fn revert_property(&mut self, id: usize, property: &Property) -> Result<(), String> {
         self.wait_for_bases();
         let root = self.project.clone();
-        let mut bases = Bases::default();
-        let mut values = vec![];
-        for (at, field) in std::iter::once((id, property.clone())).chain(self.others_with(id, property)) {
-            let doc = self.document.as_ref().ok_or("No scene")?;
-            let node = &doc.entities[at];
-            if node.base.is_none() && at != id {
+        let doc = self.document.as_ref().ok_or("No scene")?;
+        if doc.entities[id].base.is_none() {
+            return Err("No prefab instance".into());
+        }
+        let all: Vec<_> = std::iter::once((id, property.clone())).chain(self.others_with(id, property)).collect();
+        // The name and the place are written in every copy, so these two get the value.
+        if property.component.is_none() && matches!(&*property.key, "at" | "name") {
+            let mut bases = Bases::default();
+            let mut values = vec![];
+            for (at, field) in all {
+                if doc.entities[at].base.is_some() {
+                    let prefab = bases.of(doc, at, root.as_deref()).ok_or("The prefab can't be read")?;
+                    values.push((at, field.clone(), inspector::value(prefab, 0, &field)));
+                }
+            }
+            return self.write_each(values, true);
+        }
+        let mut origins = Origins::new(root);
+        let mut gone = vec![];
+        for (at, field) in &all {
+            let node = &doc.entities[*at];
+            let Some(base) = &node.base else { continue };
+            if let Some(own) = field.component
+                && !origins.of(base)?.has(&node.components[own])
+            {
+                if *at == id {
+                    return Err("The prefab lacks this component".into());
+                }
                 continue;
             }
-            let prefab = bases.of(doc, at, root.as_deref()).ok_or("No prefab instance")?;
-            let value = match field.component {
-                Some(own) => {
-                    let kind = &node.components[own].kind;
-                    let component = prefab.entities[0].components.iter().position(|other| other.kind == *kind);
-                    if component.is_none() && at != id {
-                        continue;
-                    }
-                    let component = Some(component.ok_or("The prefab lacks this component")?);
-                    inspector::value(prefab, 0, &Property { component, ..field.clone() })
-                }
-                None if field.key.contains('.') => {
-                    inspector::inherited_from(prefab, &field).ok_or("The prefab lacks this component")?
-                }
-                None => inspector::value(prefab, 0, &field),
-            };
-            values.push((at, field, value));
+            gone.push((*at, field.component, &*field.key));
         }
-        self.write_each(values, true)
+        self.document.as_mut().ok_or("No scene")?.take_fields_out(&gone)
     }
 
-    /// Gives all that are chosen back what their prefabs have, as one step.
+    /// Lets all that are chosen follow their prefabs again, as one step.
     pub(super) fn revert_chosen(&mut self) -> Result<(), String> {
         self.wait_for_bases();
-        let root = self.project.clone();
+        let mut origins = Origins::new(self.project.clone());
         let chosen = self.chosen();
         let doc = self.document.as_mut().ok_or("No scene")?;
-        let mut bases = Bases::default();
-        let mut writes = vec![];
-        for id in chosen {
-            if doc.entities[id].base.is_none() {
-                continue;
+        let mut copies = vec![];
+        for id in &chosen {
+            if let Some(base) = &doc.entities[*id].base {
+                copies.push((*id, origins.of(base)?));
             }
-            let prefab = bases.of(doc, id, root.as_deref()).ok_or("The prefab has no editable root")?;
-            writes.extend(doc.reverted(id, prefab).into_iter().map(|write| (id, write)));
         }
-        doc.write_all(writes, true)
+        if copies.is_empty() {
+            return Err("No prefab instance".into());
+        }
+        let now = doc.revert_copies(&copies, &chosen)?;
+        self.choose(now);
+        Ok(())
+    }
+}
+
+/// What the prefabs of a project give their copies, each file read once.
+struct Origins {
+    root: Option<PathBuf>,
+    read: HashMap<String, Rc<Document>>,
+    parts: HashMap<String, Rc<Parts>>,
+}
+
+impl Origins {
+    fn new(root: Option<PathBuf>) -> Self {
+        Self { root, read: HashMap::new(), parts: HashMap::new() }
+    }
+
+    fn of(&mut self, base: &str) -> Result<Rc<Parts>, String> {
+        if let Some(parts) = self.parts.get(base) {
+            return Ok(Rc::clone(parts));
+        }
+        let (root, read) = (&self.root, &mut self.read);
+        let parts = Parts::of(base, &mut |name| {
+            if let Some(prefab) = read.get(name) {
+                return Ok(Rc::clone(prefab));
+            }
+            let path = prefabs::locate(root.as_deref().ok_or("No workspace")?, name)?;
+            let prefab = Rc::new(Document::load(&path).map_err(|why| format!("The prefab {name} can't be read, {why}"))?);
+            read.insert(name.to_owned(), Rc::clone(&prefab));
+            Ok(prefab)
+        })?;
+        let parts = Rc::new(parts);
+        self.parts.insert(base.to_owned(), Rc::clone(&parts));
+        Ok(parts)
     }
 }
 
@@ -642,13 +683,28 @@ entity Stone {
         view.project = Some(root.clone());
         view.choose(vec![0, 1]);
         view.revert_chosen().unwrap();
-        let doc = view.document.as_ref().unwrap();
-        assert!(!doc.source.contains("0x00ff0"), "{}", doc.source);
-        let turned: Vec<_> = doc.entities.iter().map(|node| node.transform(&doc.source)).collect();
-        assert_eq!([turned[0].rotation, turned[1].rotation], [10.0, 10.0]);
-        assert_eq!([turned[0].position.x, turned[1].position.x], [1.0, 2.0], "where they are is their own");
+        let plain = "scene 2d\n\nentity One: prefabs.coin {\n    at: (1, 0),\n}\n\nentity Two: prefabs.coin {\n    at: (2, 0),\n}\n";
+        assert_eq!(view.document.as_ref().unwrap().source, plain, "where they are is their own");
         view.history(false);
         assert_eq!(view.document.as_ref().unwrap().source, source, "it is one step");
+
+        // One field of both, which has the prefab's value from then on, also when that changes.
+        view.choose(vec![0, 1]);
+        let tint = Property::new(None, "look.tint", "0x000000");
+        view.revert_property(1, &tint).unwrap();
+        let text = &view.document.as_ref().unwrap().source;
+        assert!(!text.contains("look.tint") && text.contains("rotation: 1deg") && text.contains("rotation: 2deg"), "{text}");
+        for color in ["0xff0000", "0x0000ff"] {
+            std::fs::write(root.join("prefabs/coin.prefab.hor"), prefab.replace("0xff0000", color)).unwrap();
+            assert_eq!(view.value_of(0, &tint, &mut Bases::default()).as_deref(), Some(color));
+        }
+
+        // A component that says nothing else goes with its last field.
+        let own = "scene 2d\n\nentity One: prefabs.coin {\n    at: (1, 0),\n    Sprite2D look {\n        tint: 0x00ff00,\n    },\n}\n";
+        view.document = Some(Document::parse("Test.scene.hor".into(), own.into()).unwrap());
+        view.choose(vec![0]);
+        view.revert_property(0, &Property::new(Some(0), "tint", "0x00ff00")).unwrap();
+        assert_eq!(view.document.as_ref().unwrap().source, "scene 2d\n\nentity One: prefabs.coin {\n    at: (1, 0),\n}\n");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -2858,7 +2858,7 @@ impl EngineWorkspaceView {
 
     fn prefab_command(&mut self, action: &str) {
         let Some(id) = self.selected() else { return };
-        if action == "revert" && !self.also().is_empty() {
+        if action == "revert" {
             let result = self.revert_chosen();
             return self.result(result);
         }
@@ -2877,10 +2877,6 @@ impl EngineWorkspaceView {
                 }
                 match action {
                     "apply" => doc.apply_to_prefab(id, prefab),
-                    "revert" => {
-                        let writes = doc.reverted(id, prefab).into_iter().map(|write| (id, write)).collect();
-                        doc.write_all(writes, true)
-                    }
                     "unpack" => doc.unpack_from(id, prefab),
                     _ => Ok(()),
                 }
