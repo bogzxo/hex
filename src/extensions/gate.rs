@@ -6,6 +6,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::rc::Rc;
 
 use super::runtime::canonical_lenient;
 
@@ -14,15 +15,45 @@ const OF_THE_USER: [&str; 3] = ["scratchpads", "notes", "first_programs"];
 /// More links in a row than this lead in a circle.
 const MOST_LINKS: usize = 40;
 
-/// The folders that no extension may change, whether they lie in an open one or not.
+/// The folders that no extension may change, whether they lie in an open one or not. They stay where they are while Hex
+/// runs, so their real paths are only looked for once.
 #[derive(Debug, Clone, Default)]
 pub struct Guarded {
     /// Where Hex keeps its settings, what is trusted and the extensions of the user. They can't be read either.
-    pub profile: Option<PathBuf>,
+    profile: Option<PathBuf>,
+    /// What the user writes in there.
+    of_the_user: Vec<PathBuf>,
     /// Where the program lies.
-    pub program: Option<PathBuf>,
-    /// Folders of extensions and folders with extensions in them.
-    pub extensions: Vec<PathBuf>,
+    program: Option<PathBuf>,
+    /// Folders of extensions and folders with extensions in them. None lies in another.
+    extensions: Vec<PathBuf>,
+    /// The folders as they were given.
+    known: Vec<PathBuf>,
+}
+
+impl Guarded {
+    #[must_use]
+    pub fn new(profile: Option<&Path>, program: Option<&Path>) -> Self {
+        Self {
+            of_the_user: profile.map_or_else(Vec::new, |at| OF_THE_USER.iter().map(|name| real_of(&at.join(name))).collect()),
+            profile: profile.map(real_of),
+            program: program.map(real_of),
+            ..Self::default()
+        }
+    }
+
+    /// Adds a folder of an extension or one with extensions in it.
+    pub fn guard(&mut self, folder: &Path) {
+        if self.known.iter().any(|known| known == folder) {
+            return;
+        }
+        self.known.push(folder.to_path_buf());
+        let real = real_of(folder);
+        if !self.extensions.iter().any(|known| is_within(&real, known)) {
+            self.extensions.retain(|known| !is_within(known, &real));
+            self.extensions.push(real);
+        }
+    }
 }
 
 /// Where one extension may go right now.
@@ -35,7 +66,7 @@ pub(super) struct Gate {
     /// What the user picked in its settings.
     pub picked: Vec<PathBuf>,
     pub on_screen: Option<PathBuf>,
-    pub guarded: Guarded,
+    pub guarded: Rc<Guarded>,
     /// It came with Hex.
     pub is_part_of_hex: bool,
 }
@@ -89,7 +120,8 @@ impl Gate {
         // Hex's profile can have such a name itself.
         let skipped = kept.as_ref().map_or(0, |kept| parts(kept).len());
         let mut names = parts(real).into_iter().skip(skipped).chain(parts(&place.path).into_iter().skip(skipped));
-        if names.any(|name| is_of_git_or_hex(&name)) || holds_a_repository(real) {
+        let is_config = is_config_of_git(real) || is_config_of_git(&place.path);
+        if names.any(|name| is_of_git_or_hex(&name)) || is_config || would_be_a_repository(real) {
             return refused("it belongs to git or to Hex");
         }
         if kept.is_some() {
@@ -101,7 +133,7 @@ impl Gate {
         if self.is_in_profile(real) && !(is_typed && self.is_text_of_the_user(real)) {
             return refused("it is where Hex keeps its own files");
         }
-        if self.guarded.extensions.iter().any(|folder| is_within(real, &real_of(folder))) {
+        if self.guarded.extensions.iter().any(|folder| is_within(real, folder)) {
             return refused("it belongs to an extension");
         }
         if self.is_part_of_the_program(real) {
@@ -189,12 +221,11 @@ impl Gate {
     }
 
     fn is_in_profile(&self, real: &Path) -> bool {
-        self.guarded.profile.as_deref().is_some_and(|profile| is_within(real, &real_of(profile)))
+        self.guarded.profile.as_deref().is_some_and(|profile| is_within(real, profile))
     }
 
     fn is_text_of_the_user(&self, real: &Path) -> bool {
-        let Some(profile) = &self.guarded.profile else { return false };
-        OF_THE_USER.iter().any(|folder| is_within(real, &real_of(&profile.join(folder))))
+        self.guarded.of_the_user.iter().any(|folder| is_within(real, folder))
     }
 
     /// Whether it is one of the files in which Hex keeps what it knows, or belongs to another extension.
@@ -205,12 +236,12 @@ impl Gate {
 
     /// A project may lie below the folder of a Hex that is carried along on a stick, but not the other way round.
     fn is_part_of_the_program(&self, real: &Path) -> bool {
-        let Some(program) = self.guarded.program.as_deref().map(real_of) else { return false };
+        let Some(program) = self.guarded.program.as_deref() else { return false };
         let is_project_below = |root: &PathBuf| {
             let root = real_of(root);
-            is_within(real, &root) && parts(&root).len() > parts(&program).len()
+            is_within(real, &root) && parts(&root).len() > parts(program).len()
         };
-        is_within(real, &program) && !self.open.iter().any(is_project_below)
+        is_within(real, program) && !self.open.iter().any(is_project_below)
     }
 }
 
@@ -292,12 +323,24 @@ fn is_of_git_or_hex(name: &OsStr) -> bool {
     [".git", ".hex"].contains(&name.as_str()) || name.ends_with(".hex-workspace")
 }
 
-/// Whether a folder over it is one that git keeps a repository in, whatever it is called.
-fn holds_a_repository(real: &Path) -> bool {
-    let is_one = |folder: &Path| {
-        folder.join("HEAD").is_file() && folder.join("objects").is_dir() && folder.join("refs").is_dir()
-    };
-    real.ancestors().skip(1).any(is_one)
+/// Whether git reads it in every repository of the user, `~/.gitconfig` and `~/.config/git/config`. What they name runs,
+/// and a folder with settings that somebody keeps in git often has them under such a name too.
+fn is_config_of_git(path: &Path) -> bool {
+    let name = |path: &Path| path.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let (file, folder) = (name(path), path.parent().map(name).unwrap_or_default());
+    file.starts_with(".gitconfig") || file.starts_with("gitconfig") || file == "config" && folder == "git"
+}
+
+/// Whether a folder over it is one that git keeps a repository in, whatever it is called, or would be one with this
+/// file in it.
+fn would_be_a_repository(real: &Path) -> bool {
+    let mut below = real;
+    real.ancestors().skip(1).any(|folder| {
+        let added = below.file_name().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default();
+        below = folder;
+        (added == "head" || folder.join("HEAD").is_file())
+            && ["objects", "refs"].iter().all(|name| added == *name || folder.join(name).is_dir())
+    })
 }
 
 #[cfg(test)]
@@ -378,11 +421,13 @@ mod tests {
         }
         fs::write(folder.path().join("secret.txt"), "x").unwrap();
         let at = |name: &str| folder.path().join(name);
+        let mut guarded = Guarded::new(Some(&at("data")), Some(&at("program")));
+        guarded.guard(&at("brought"));
         let gate = Gate {
             own: at("own"),
             open: vec![at("open")],
             kept: Some(at("data/extension_files/mine")),
-            guarded: Guarded { profile: Some(at("data")), program: Some(at("program")), extensions: vec![at("brought")] },
+            guarded: Rc::new(guarded),
             ..Gate::default()
         };
         let base = folder.path().to_string_lossy().replace('\\', "/");
@@ -429,6 +474,53 @@ mod tests {
         fs::write(bare.join("HEAD"), "ref: refs/heads/main\n").unwrap();
         assert!(writes(&gate, &at("open/bare/config")).is_err());
         assert!(writes(&gate, &at("open/bare/hooks/pre-commit")).is_err());
+    }
+
+    #[test]
+    fn a_config_that_git_reads_everywhere_is_never_written() {
+        let (folder, mut gate, at) = place();
+        for name in [".gitconfig", ".GitConfig", ".gitconfig.local", "gitconfig", ".config/git/config", "git/config"] {
+            let refused = writes(&gate, &at(&format!("open/{name}"))).unwrap_err();
+            assert!(refused.contains("belongs to git or to Hex"), "{name}: {refused}");
+            gate.on_screen = Some(folder.path().join("open").join(name));
+            assert!(gate.may_type().is_err(), "{name}");
+        }
+        gate.on_screen = None;
+        for name in ["config", ".config/other/config", "git/config.txt", "git/config/a.txt", ".gitattributes"] {
+            assert_eq!(writes(&gate, &at(&format!("open/{name}"))), Ok(()), "{name}");
+        }
+    }
+
+    /// Whatever comes last would make git take the folder for one.
+    #[test]
+    fn a_repository_isnt_put_together_file_by_file() {
+        let (folder, gate, at) = place();
+        let files = ["HEAD", "objects/a", "refs/a"];
+        for last in files {
+            let name = format!("open/last-{}", last.replace('/', "-"));
+            for file in files.into_iter().filter(|file| *file != last) {
+                let raw = at(&format!("{name}/{file}"));
+                assert_eq!(writes(&gate, &raw), Ok(()), "{file}");
+                fs::create_dir_all(Path::new(&raw).parent().unwrap()).unwrap();
+                fs::write(raw, "ref: refs/heads/main\n").unwrap();
+            }
+            assert!(writes(&gate, &at(&format!("{name}/{last}"))).unwrap_err().contains("belongs to git"), "{last}");
+            assert!(writes(&gate, &at(&format!("{name}/{last}/deeper/x"))).is_err() || last == "HEAD", "{last}");
+            assert_eq!(writes(&gate, &at(&format!("{name}/config"))), Ok(()), "it isn't one yet");
+            assert!(!folder.path().join(&name).join(last).exists());
+        }
+        assert_eq!(writes(&gate, &at("open/head")), Ok(()));
+    }
+
+    #[test]
+    fn a_folder_in_a_guarded_one_is_not_kept_twice() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        let mut guarded = Guarded::default();
+        for name in ["all/a", "all/b", "all", "all/c", "alone", "all"] {
+            guarded.guard(&at(name));
+        }
+        assert_eq!(guarded.extensions, [real_of(&at("all")), real_of(&at("alone"))]);
     }
 
     #[test]

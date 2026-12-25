@@ -203,9 +203,13 @@ impl super::HexApp {
         Self::extensions_built_in_places().into_iter().find(|place| place.is_dir())
     }
 
-    fn extensions_guarded(profile: Option<PathBuf>) -> Guarded {
+    fn extensions_guarded(profile: Option<&Path>) -> Guarded {
         let program = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf()));
-        Guarded { profile, program, extensions: Self::extensions_built_in_places() }
+        let mut guarded = Guarded::new(profile, program.as_deref());
+        for place in Self::extensions_built_in_places() {
+            guarded.guard(&place);
+        }
+        guarded
     }
 
     /// All the places where they would be taken from if they were there.
@@ -254,7 +258,7 @@ impl super::HexApp {
         let data_dir = self.test_data_dir.clone().or(data_dir);
         let user = data_dir.as_ref().map(|root| root.join("extensions")).filter(|root| root.is_dir());
         self.extensions.set_kept_root(data_dir.as_ref().map(|root| root.join("extension_files")));
-        self.extensions.set_guarded(Self::extensions_guarded(data_dir.clone()));
+        self.extensions.set_guarded(Self::extensions_guarded(data_dir.as_deref()));
         self.extensions_restore();
         if let Some(folder) = &data_dir
             && let Some(why) = self.extensions.read_trusted(folder.join(TRUST_FILE))

@@ -49,7 +49,7 @@ pub struct Screen {
     pub indent: String,
     /// An extension has written into the copy, so it can't be brought up to date line by line.
     pub is_written: bool,
-    pub guarded: Guarded,
+    pub guarded: Rc<Guarded>,
 }
 
 pub type SharedScreen = Rc<RefCell<Screen>>;
@@ -141,6 +141,8 @@ struct Host {
     timers: Vec<Timer>,
     asks: Vec<Ask>,
     looked: Instant,
+    /// Whether the text of this file may be changed. It holds while one function runs, which can change it often.
+    may_type: Option<(Option<PathBuf>, Result<(), String>)>,
 }
 
 /// How a function ended.
@@ -196,6 +198,7 @@ impl Machine {
             timers: Vec::new(),
             asks: Vec::new(),
             looked: Instant::now(),
+            may_type: None,
         }));
         install(&mut vm, &host).map_err(told)?;
         let mut it = Self { vm, host, call: built.call, commands: built.commands, waiting: Vec::new(), clock: Instant::now() };
@@ -286,6 +289,7 @@ impl Machine {
         run: impl FnOnce(&mut Vm) -> Result<V, Trap>,
     ) -> Ended {
         self.move_on();
+        self.host.borrow_mut().may_type = None;
         let stop = self.vm.cancellation();
         let vm = &mut self.vm;
         let result = limit.within(most, &stop, || run(vm));
@@ -464,7 +468,7 @@ impl Host {
             kept: self.kept.clone(),
             picked: picked.map(PathBuf::from).filter(|path| path.is_absolute()).collect(),
             on_screen: screen.snapshot.file_path.clone(),
-            guarded: screen.guarded.clone(),
+            guarded: Rc::clone(&screen.guarded),
             is_part_of_hex: self.is_part_of_hex,
         }
     }
@@ -508,9 +512,18 @@ impl Host {
         written.map(|()| V::Null).map_err(|error| Error::Failed(format!("{raw} can't be written: {error}")))
     }
 
+    fn may_type(&mut self) -> Result<(), String> {
+        let is_known = matches!(&self.may_type, Some((file, _)) if *file == self.screen.borrow().snapshot.file_path);
+        if !is_known {
+            let gate = self.gate();
+            self.may_type = Some((gate.on_screen.clone(), gate.may_type()));
+        }
+        self.may_type.as_ref().map_or(Ok(()), |(_, said)| said.clone())
+    }
+
     fn replace(&mut self, from: ExtensionTextPos, to: ExtensionTextPos, written: &str, caret: Option<usize>) -> Given<V> {
         let written = written.replace("\r\n", "\n").replace('\r', "\n");
-        self.gate().may_type().map_err(Error::Failed)?;
+        self.may_type().map_err(Error::Failed)?;
         let file = {
             let mut screen = self.screen.borrow_mut();
             if screen.snapshot.caret.is_none() {

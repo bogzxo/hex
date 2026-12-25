@@ -356,10 +356,8 @@ fn an_extension_cannot_have_a_program_started_for_it() {
     fs::write(place.project().join(".git/config"), "[core]\n").unwrap();
     let mut window = place.start();
     trusted(&mut window, "sly");
-    let mut guarded = HexApp::extensions_guarded(Some(place.data()));
-    let built_in = HexApp::extensions_built_in_root().expect("the tests have the extensions of Hex");
-    assert!(guarded.extensions.contains(&built_in) && guarded.program.is_some());
-    guarded.extensions.push(brought.clone());
+    let mut guarded = HexApp::extensions_guarded(Some(&place.data()));
+    guarded.guard(&brought);
     app(&mut window).extensions.set_guarded(guarded);
     for (at, name) in names.iter().enumerate() {
         command(&mut window, "sly", &format!("Put {at}"));
@@ -373,6 +371,22 @@ fn an_extension_cannot_have_a_program_started_for_it() {
     assert!(!brought.join("emmet/main.hor").exists());
     command(&mut window, "sly", "Fine");
     assert_eq!(fs::read_to_string(place.project().join("a.txt")).unwrap(), "x");
+}
+
+/// Each change asks whether it may, and a function has one second.
+#[test]
+fn a_function_can_change_the_text_a_thousand_times() {
+    let script = "@command(\"Many\")\nfunc many() {\n    let at = { line: 1, column: 1 };\n    \
+                  for i in 0..1000 { hex.replace(at, at, \"x\"); }\n}\nfunc main() {}";
+    let place = Place::new().with("many", "", script);
+    fs::write(place.project().join("a.txt"), "\n").unwrap();
+    let mut window = place.start();
+    trusted(&mut window, "many");
+    app(&mut window).open_file_at(place.project().join("a.txt"), None, None);
+    window.frame();
+    command(&mut window, "many", "Many");
+    assert_eq!(mistakes(&mut window), Vec::<String>::new());
+    assert_eq!(window.text(), format!("{}\n", "x".repeat(1000)));
 }
 
 /// It sees its own folder as it was when somebody trusted it.

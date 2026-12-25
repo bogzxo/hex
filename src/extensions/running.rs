@@ -428,17 +428,15 @@ impl Extensions {
 
     /// The folders that no extension may change. Those of the extensions themselves are added to them.
     pub fn set_guarded(&mut self, guarded: Guarded) {
-        self.running.screen.borrow_mut().guarded = guarded;
+        self.running.screen.borrow_mut().guarded = Rc::new(guarded);
         self.guard_extensions();
     }
 
     pub(super) fn guard_extensions(&mut self) {
         let mut screen = self.running.screen.borrow_mut();
-        let folders = &mut screen.guarded.extensions;
+        let guarded = Rc::make_mut(&mut screen.guarded);
         for entry in &self.entries {
-            if !folders.contains(&entry.manifest.folder) {
-                folders.push(entry.manifest.folder.clone());
-            }
+            guarded.guard(&entry.manifest.folder);
         }
     }
 
