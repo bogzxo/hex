@@ -1,6 +1,5 @@
 //! Asks whether an extension of the user may run.
 
-use horizon::prelude::*;
 use horizon::ui::dialogs::{Dialog, DialogChoice};
 use horizon::ui::{Action, WidgetId};
 

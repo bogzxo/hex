@@ -56,7 +56,7 @@ impl OwnFiles {
         &self.folder
     }
 
-    pub fn paths(&self) -> impl Iterator<Item = &str> {
+    pub fn paths(&self) -> impl Iterator<Item = &str> + Clone {
         self.files.keys().map(String::as_str)
     }
 
