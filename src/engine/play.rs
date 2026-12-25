@@ -14,11 +14,12 @@ use horizon_core::Rect;
 use horizon_ui::{Action, EventCtx, LineHeat, Paint};
 use serde_json::Value;
 
-use super::document::{Document, field_value, unquote, vector};
+use super::document::{Document, field_value, vector};
 use super::world3d::Shown;
 use super::pipeline;
 use super::runtime::{History, Picked};
 use super::states::GameState;
+use super::tags;
 use super::trails::{ARC, Pose, Trails, Tunables};
 use super::{Drag, EngineWorkspaceView, Hit, Region, label, prefabs};
 
@@ -346,8 +347,7 @@ fn player(doc: &Document) -> Option<usize> {
         ["player", "hero"].iter().any(|name| {
             node.name.len() >= name.len()
                 && node.name.as_bytes()[..name.len()].eq_ignore_ascii_case(name.as_bytes())
-        }) || field_value(&node.fields, &doc.source, &["tag"])
-            .is_some_and(|tag| unquote(tag).eq_ignore_ascii_case("player"))
+        }) || tags::of(node, &doc.source).any(|tag| tag.eq_ignore_ascii_case("player"))
     })
 }
 

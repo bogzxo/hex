@@ -9,6 +9,7 @@ use horizon_core::Color;
 
 use super::document::{Component, Document, Entity, field_value, origin_near, triple, tuple, unquote};
 use super::inspector;
+use super::tags::TAGS;
 
 pub(super) const COMPONENT: &str = "RenderPipeline2D";
 
@@ -341,7 +342,7 @@ fn changes_of(
     if entity.visible(&now.source) != old.visible(&was.source) {
         own.push(("enabled".to_owned(), entity.visible(&now.source).to_string()));
     }
-    for (key, none) in [("tag", "\"\""), ("layer", "0")] {
+    for (key, none) in [(TAGS, "[]"), ("layer", "0")] {
         let [now, was] = [(entity, now), (old, was)].map(|(e, doc)| field_value(&e.fields, &doc.source, &[key]));
         if now != was {
             own.push((key.to_owned(), now.unwrap_or(none).to_owned()));
@@ -566,9 +567,9 @@ entity Hero: prefabs.Hero { at: (4, 0, 0) }
         assert_eq!(gone, ["Hall/Pillar without Material3D#1"]);
         assert_eq!(back, ["Hall/Pillar Material3D#1 slot: \"Iron\", metallic: 1"]);
 
-        let (off, on) = edits("at: (1, 0, 2)", "at: (1, 0, 2), enabled: false, tag: wall, layer: actors");
-        assert_eq!(off, ["Hall/Pillar Entity enabled: false, tag: wall, layer: actors"]);
-        assert_eq!(on, ["Hall/Pillar Entity enabled: true, tag: \"\", layer: 0"]);
+        let (off, on) = edits("at: (1, 0, 2)", "at: (1, 0, 2), enabled: false, tags: [wall, night], layer: actors");
+        assert_eq!(off, ["Hall/Pillar Entity enabled: false, tags: [wall, night], layer: actors"]);
+        assert_eq!(on, ["Hall/Pillar Entity enabled: true, tags: [], layer: 0"]);
         let (off, on) = edits("range: 6", "range: 6, enabled: false");
         assert_eq!((off[0].as_str(), on[0].as_str()), ("Lamp OmniLight3D enabled: false", "Lamp OmniLight3D enabled: true"));
     }
