@@ -718,6 +718,19 @@ fn the_palette_runs_the_commands_of_the_terminal() {
     let _ = fs::remove_dir_all(folder);
 }
 
+/// The panel at the bottom is only built when it is first shown, long after the folder was opened.
+#[test]
+fn the_first_terminal_starts_in_the_folder_that_is_open() {
+    let (mut window, folder) = with_a_file("terminal-folder");
+    let app = app(&mut window);
+    assert!(app.terminal_panel.is_none(), "it was built before, and this test says nothing");
+    app.terminal_reveal();
+    let start = app.terminal_with(|terminal| terminal.resolve_cwd(None, None)).unwrap();
+    assert_eq!(start.map(std::path::PathBuf::from), Some(folder.join("project")));
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
 #[test]
 fn quick_open_works_from_the_terminal_and_gives_it_back() {
     let (mut window, folder) = with_a_file("terminal-keys");

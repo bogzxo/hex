@@ -200,6 +200,8 @@ impl super::HexApp {
                 term.set_keys_files(vec![keys]);
             }
         });
+        // A folder that was opened before the panel existed has not reached it.
+        self.terminal_sync_workspace();
     }
 
     /// Starts a shell when the user picks the Terminal tab with no existing terminal.
