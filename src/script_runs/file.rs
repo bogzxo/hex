@@ -104,6 +104,13 @@ fn renamed(source: &str, field: &UnknownField) -> Option<String> {
     Some(format!("{before}{}{after}", field.near?))
 }
 
+/// What to say to somebody who publishes a project without a name. A file with a mistake says nothing here, the check
+/// has more to say about it.
+pub fn nameless(source: &str) -> Option<String> {
+    let error = packages::parse_manifest(module(source)).ok()?.missing("name")?;
+    Some(format!("{NAME}: {}", error.message))
+}
+
 fn told(source: &str, error: &ManifestError) -> Trouble {
     let before = source.get(..error.start).unwrap_or_default();
     let line = before.rfind('\n').map_or(0, |at| at + 1);
