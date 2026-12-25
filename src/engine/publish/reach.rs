@@ -396,13 +396,13 @@ enum Way {
 }
 
 /// What a document, script or data file refers to, and how. Only what stands `in_3d` is cooked. `components` learns of
-/// the names that components have there whether each that is called so is a cooked one.
+/// the names that components have there who reads the files of those that are called so.
 fn references<'a>(
     index: &Index<'a>,
     owner: &str,
     source: &str,
     in_3d: bool,
-    components: &mut HashMap<String, bool>,
+    components: &mut HashMap<String, Asker>,
 ) -> Vec<(&'a File, Way)> {
     let tokens = tokens(source);
     let mut found = Vec::new();
@@ -415,7 +415,11 @@ fn references<'a>(
                 let mut is_cooked = false;
                 if let (Some(Token::Name(kind)), Some(Token::Name(name))) = (before(2), before(1)) {
                     is_cooked = COOKED.contains(&&**kind);
-                    *components.entry(name.clone()).or_insert(true) &= is_cooked;
+                    let asker = if is_cooked { Asker::Cooked } else { Asker::Game };
+                    let known = components.entry(name.clone()).or_insert_with(|| asker.clone());
+                    if *known != asker {
+                        *known = Asker::Unsure;
+                    }
                 }
                 open.push(is_cooked);
             }
@@ -479,6 +483,9 @@ enum Asker {
     Keep,
     /// A 3D component, which takes the cooked file where there is one.
     Cooked,
+    /// Something with the name of a component that is a cooked one in one place and something else in another, or that
+    /// is nowhere to be found.
+    Unsure,
     /// Another file, by its path: a model, a list, or the picture that a surface map is for.
     File(String),
 }
@@ -499,7 +506,7 @@ impl Plan {
         loop {
             let nobody_reads = |file: &String, askers: &BTreeSet<Asker>| {
                 askers.iter().all(|asker| match asker {
-                    Asker::Game | Asker::Keep => false,
+                    Asker::Game | Asker::Keep | Asker::Unsure => false,
                     Asker::Cooked => cooked.contains(file),
                     Asker::File(by) => home.contains(by),
                 })
@@ -517,7 +524,7 @@ impl Plan {
         }
     }
 
-    /// Whether a document or a script reads the file itself, wherever a cooked one may stand for it.
+    /// Whether a document or a script is known to read the file itself, wherever a cooked one may stand for it.
     pub(super) fn is_read(&self, file: &str) -> bool {
         self.asked.get(file).is_some_and(|askers| askers.contains(&Asker::Game))
     }
@@ -634,8 +641,7 @@ pub(crate) fn plan(
         }
     }
     for (file, component) in changes {
-        let is_cooked = components.get(&component) == Some(&true);
-        found.ask(file, if is_cooked { Asker::Cooked } else { Asker::Game });
+        found.ask(file, components.get(&component).cloned().unwrap_or(Asker::Unsure));
     }
     let Found { kept, asked, .. } = found;
 
@@ -734,6 +740,7 @@ pub(crate) fn strip_comments(source: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::cook3d::{can_run_in_a_browser, Cooked};
     use super::*;
     use crate::engine::incoming::glb;
 
@@ -994,6 +1001,34 @@ entity Swap { Swapper swap { asset: "m/swap.obj" }, NaniteMesh3D mesh { asset: "
         assert!(home.is_subset(&plan.kept));
         assert!(plan.kept.contains("m/grass_orm.png"));
         assert!(plan.at_home(&BTreeSet::new()).is_empty());
+    }
+
+    /// Two components can have one name, and then nobody knows which of them `mesh.asset` means. The file ships, but it
+    /// is no reason to refuse a game for the browser.
+    #[test]
+    fn a_name_that_two_components_share_refuses_no_browser() {
+        let scene = "scene 3d\nentity Table : prefabs.table { mesh.asset: \"m/round.obj\", door.asset: \"m/door.obj\" }\nentity Hero : prefabs.player { }\n";
+        let plan = planned("shared", &[
+            ("project.hor", "project { entry_scene: \"Main.scene.hor\" }"),
+            ("Main.scene.hor", scene),
+            ("prefabs/table.prefab.hor", "prefab 3d\nentity Table { NaniteMesh3D mesh { }, Door door { } }\n"),
+            ("prefabs/player.prefab.hor", "prefab 3d\nentity Player { PrototypeBlock3D mesh { } }\n"),
+            ("m/round.obj", ""),
+            ("m/door.obj", ""),
+        ]);
+        assert!(plan.kept.contains("prefabs/player.prefab.hor"));
+        let cooked = |files: &[&str]| Cooked {
+            replaced: files.iter().map(|&file| file.to_owned()).collect(),
+            ..Cooked::default()
+        };
+        let entries = [("Main.scene.hor".to_owned(), scene.as_bytes().to_vec())].into();
+        let runs = |asset: &str, cooked: &Cooked| can_run_in_a_browser(&entries, &[asset], &plan, cooked).is_ok();
+        let both = cooked(&["m/round.obj", "m/door.obj"]);
+        assert!(plan.at_home(&both.replaced).is_empty());
+        assert!(runs("m/round.obj", &both));
+        // Without a cooked file it can't be shown there, and a door always reads the file itself.
+        assert!(!runs("m/round.obj", &cooked(&[])));
+        assert!(!runs("m/door.obj", &both));
     }
 
     #[test]

@@ -18,7 +18,7 @@ use super::Event;
 #[derive(Default)]
 pub(super) struct Cooked {
     /// The models and pictures that have cooked files.
-    replaced: BTreeSet<String>,
+    pub replaced: BTreeSet<String>,
     /// The files that nobody reads any more.
     pub home: BTreeSet<String>,
 }
