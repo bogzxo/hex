@@ -1447,6 +1447,9 @@ impl EngineWorkspaceView {
 
     pub(crate) fn history(&mut self, redo: bool) {
         self.remember_choice();
+        // A scene that is saved goes along with the other files of its step, or its file would say something else than they.
+        let is_of_several = |doc: &Document| doc.next_file_changes(redo).is_some_and(|all| !together::is_of_a_prefab(&all));
+        let goes_along = self.document.as_ref().is_some_and(|doc| !doc.dirty() && is_of_several(doc));
         let said = match self.step_files(redo) {
             Ok(said) => said,
             Err(why) => return self.result(Err(why)),
@@ -1457,6 +1460,9 @@ impl EngineWorkspaceView {
             } else {
                 doc.undo();
             }
+        }
+        if goes_along {
+            self.save_aside();
         }
         self.result(said.map_or(Ok(()), Err));
         let chosen = self.document.as_ref().map(|document| document.chosen.clone()).unwrap_or_default();

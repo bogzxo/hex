@@ -235,6 +235,11 @@ fn write(doc: &Document, id: usize, property: &Property, value: String) -> Resul
     }
 }
 
+/// Whether a step gave a prefab what a copy of it had.
+pub(super) fn is_of_a_prefab(changes: &[FileChange]) -> bool {
+    matches!(changes, [change] if Category::path(&change.path) == Some(Category::Prefabs))
+}
+
 impl EngineWorkspaceView {
     /// The other chosen entities that have a field of `id`, each with the field as it is there. None when `id` isn't
     /// the one the inspector shows.
@@ -522,7 +527,7 @@ impl EngineWorkspaceView {
     pub(super) fn step_files(&mut self, redo: bool) -> Result<Option<String>, String> {
         let Some(changes) = self.document.as_ref().and_then(|doc| doc.next_file_changes(redo)) else { return Ok(None) };
         let change = match &*changes {
-            [change] if Category::path(&change.path) == Some(Category::Prefabs) => change,
+            [change] if is_of_a_prefab(&changes) => change,
             // A name that has another one in every file goes back in all of them or in none.
             all => return self.write_files(all, redo).map(|()| None),
         };
