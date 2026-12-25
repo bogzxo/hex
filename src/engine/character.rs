@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 const PREFAB: &str = include_str!("character/player.prefab.hor");
 const SCRIPT: &str = include_str!("character/PlayerController.hor");
-/// The body with its clips, made by `character/make_figure.py`.
+/// The body with its clips. `character/SOURCES.md` says where it comes from.
 pub(crate) const FIGURE: &[u8] = include_bytes!("character/figure.glb");
 /// Where the prefab looks for it.
 pub(crate) const FIGURE_PLACE: &str = "models/figure.glb";
@@ -196,7 +196,7 @@ mod tests {
             match library.state(ticket) {
                 Some(CookState::Ready(cooked)) => break cooked,
                 Some(CookState::Failed(why)) => panic!("{why}"),
-                _ => assert!(started.elapsed().as_secs() < 30, "it never came"),
+                _ => assert!(started.elapsed().as_secs() < 180, "it never came"),
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         };

@@ -1,5 +1,7 @@
 //! Asks Windows for version 6 of the common controls, whose task dialog is the one that can
 //! put real words on a question's buttons. Without the manifest they read OK and Cancel.
+//!
+//! It also gives the main thread 8 MB of stack, as macOS and Linux do. Windows has 1 MB by itself.
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -14,5 +16,7 @@ fn main() {
              name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' \
              publicKeyToken='6595b64144ccf1df' language='*'"
         );
+        // Only addresses, memory is taken where the stack is used.
+        println!("cargo:rustc-link-arg-bins=/STACK:8388608");
     }
 }
