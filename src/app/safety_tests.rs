@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use horizon::ui::platform::{InjectableDialogs, PlatformDialogs};
 use horizon_input::{InputEvent, Key};
+use horizon_text::TextPosition;
 use horizon_ui::commands::KeyStroke;
 
 use crate::app::commands::{CommandContext, resolve_command_action};
@@ -94,6 +95,18 @@ const CHANGE_THE_TEXT: &[&str] = &[
     "edit.kebab_case",
 ];
 
+/// Those of them that find nothing to do in [`TEXT`], and what they get instead.
+const NEED_MESS: &[&str] = &[
+    "edit.remove_double_lines",
+    "edit.trim_line_ends",
+    "edit.indent_with_spaces",
+    "edit.lower_case",
+    "edit.snake_case",
+    "edit.camel_case",
+    "edit.kebab_case",
+];
+const MESS: &str = "fn Main_One() {\n\tone(1);  \n\tone(1);  \n}\n";
+
 /// The keys the text itself changes something for.
 fn writes(stroke: KeyStroke) -> bool {
     let KeyStroke {
@@ -168,6 +181,16 @@ fn a_command_changes_the_text_only_when_it_is_meant_to() {
             continue;
         }
         begin_again(&mut window);
+        let given = if NEED_MESS.contains(&id) { MESS } else { TEXT };
+        let set = |window: &mut Window, text: &str| {
+            app(window).with_mounted_editor(|code| {
+                code.document_mut().set_text(text.to_owned());
+                code.document_mut().move_to(TextPosition::new(0, 5), false);
+            });
+        };
+        if given != TEXT {
+            set(&mut window, given);
+        }
         app(&mut window).dispatch(command.action.clone());
         window.frame();
         window.frame();
@@ -176,12 +199,15 @@ fn a_command_changes_the_text_only_when_it_is_meant_to() {
             tab.and_then(|tab| tab.path())
                 .is_some_and(|path| path.ends_with("main.rs"))
         };
-        if main(&mut window) && text(&mut window).as_deref() != Some(TEXT) {
+        if main(&mut window) && text(&mut window).as_deref() != Some(given) {
             changed.push(id);
             press(&mut window, UNDO);
-            if text(&mut window).as_deref() != Some(TEXT) {
+            if text(&mut window).as_deref() != Some(given) {
                 wrong.push(format!("one undo does not take back {id}"));
             }
+        }
+        if given != TEXT {
+            set(&mut window, TEXT);
         }
         let disk: Vec<_> = on_disk(&folder).into_values().collect();
         if disk != before {
@@ -204,7 +230,9 @@ fn a_command_changes_the_text_only_when_it_is_meant_to() {
     let _ = fs::remove_dir_all(&folder);
     changed.sort_unstable();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    assert_eq!(changed, CHANGE_THE_TEXT);
+    let mut meant = CHANGE_THE_TEXT.to_vec();
+    meant.sort_unstable();
+    assert_eq!(changed, meant);
 }
 
 /// A place someone can write in that is not the code.
