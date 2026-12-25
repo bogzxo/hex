@@ -37,7 +37,7 @@ pub use self::manifest::{
     CURRENT_HOST_ABI, ExtensionCommandInfo, ExtensionError, ExtensionManifest,
     ExtensionManifestFormat, ExtensionSetting, ExtensionSettingKind, ExtensionSource,
     ExtensionViewContribution, HIDL_MANIFEST_FILE, MODULE_MANIFEST_FILE, ModuleKind,
-    ModuleManifestData, discover_in_root, is_agent_system_text, is_legacy_markdown_preview,
+    ModuleManifestData, discover_in_root, is_legacy_markdown_preview,
     is_newer_version, parse_hidl_manifest, parse_module_manifest, resolve_confined_path,
 };
 pub use self::own_files::OwnFiles;
@@ -46,7 +46,7 @@ pub use self::project::PROJECT_FILE;
 pub use self::running::Asked;
 pub use self::runtime::{
     EditorContextSnapshot, ExtensionEditRequest, ExtensionMenuItem, ExtensionNotice,
-    ExtensionTextPos, ExtensionUiRequest, is_missing_capability_note,
+    ExtensionTextPos, ExtensionUiRequest,
 };
 pub use self::trust::{Look, TRUST_FILE, Trust};
 pub use self::view_host::{
@@ -119,7 +119,6 @@ pub struct Extensions {
     entries: Vec<ExtensionRecord>,
     disabled_ids: HashSet<String>,
     settings_values: HashMap<String, HashMap<String, Value>>,
-    agentic_enabled: bool,
     trusted: Trusted,
     running: Running,
     left_side_shown: bool,
@@ -137,7 +136,6 @@ impl Default for Extensions {
             entries: Vec::new(),
             disabled_ids: HashSet::new(),
             settings_values: HashMap::new(),
-            agentic_enabled: true,
             trusted: Trusted::default(),
             running: Running::default(),
             left_side_shown: true,
@@ -173,7 +171,7 @@ impl Extensions {
 
     /// Discovers extension manifests directly inside a single explicitly supplied `root`.
     pub fn discover_folder(&mut self, root: &Path, source: ExtensionSource) -> usize {
-        let manifests = discover_in_root(root, source, self.agentic_enabled);
+        let manifests = discover_in_root(root, source);
         let mut added = 0;
         for manifest in manifests {
             if self
@@ -235,10 +233,6 @@ impl Extensions {
     // ---------------------------------------------------------------------
     // Enablement & settings
     // ---------------------------------------------------------------------
-
-    pub fn set_agentic_enabled(&mut self, enabled: bool) {
-        self.agentic_enabled = enabled;
-    }
 
     /// Reads which extensions of the user may run, from the file in Hex's own folder. Says why if it can't be read, and
     /// then none may.

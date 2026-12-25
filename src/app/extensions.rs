@@ -38,7 +38,7 @@ use crate::extensions::{
     ASK_FOR_TRUST, EditorContextSnapshot, ExtensionContributedView, ExtensionEditRequest,
     ExtensionManifestFormat, ExtensionNotice, ExtensionSource, ExtensionTextPos, ExtensionUiRequest,
     ExtensionViewContribution, Extensions, ExtensionsManagerView, Guarded, ManagerAction, Prepared,
-    TRUST_FILE, Trust, ViewHostAction, is_missing_capability_note,
+    TRUST_FILE, Trust, ViewHostAction,
 };
 
 /// How many messages of the extensions the manager lists, the newest ones.
@@ -279,7 +279,6 @@ impl super::HexApp {
         user_root: Option<&Path>,
     ) -> usize {
         let added = self.extensions.discover_all(built_in_root, user_root);
-        let agentic = self.module_enabled(crate::modules::ModuleId::Agentic);
         let may_start: Vec<(String, PathBuf, Option<String>)> = self
             .extensions
             .list()
@@ -291,9 +290,6 @@ impl super::HexApp {
                     && rec.failed.is_none()
                     && rec.enabled
                     && !rec.is_active()
-                    // Without the Agentic module there is nothing for an agent system to join. It
-                    // stays listed in the manager and can be started from there.
-                    && (agentic || !rec.manifest.is_agent_system)
             })
             .map(|rec| {
                 let id = rec.manifest.id.clone();
@@ -407,8 +403,7 @@ impl super::HexApp {
             let mut settings = self.settings.borrow_mut();
             for entry in self.extensions.list().iter().filter(|entry| entry.enabled) {
                 let manifest = &entry.manifest;
-                // Nothing reads those of the agents, the Agents panel has its own.
-                if manifest.settings.is_empty() || manifest.is_agent_system {
+                if manifest.settings.is_empty() {
                     continue;
                 }
                 let kept = settings.extension_settings.keys().find(|id| id.eq_ignore_ascii_case(&manifest.id));
@@ -827,10 +822,7 @@ impl super::HexApp {
                         text,
                         ..
                     } => {
-                        // The manager still lists it, but it is no news for the status bar.
-                        if !is_missing_capability_note(text) {
-                            self.set_status(format!("{extension_name}: {text}"), false);
-                        }
+                        self.set_status(format!("{extension_name}: {text}"), false);
                         self.extensions_state.notices.push(notice);
                     }
                     ExtensionNotice::Notify {
@@ -1257,20 +1249,12 @@ fn advance_position_by_chars(start: TextPosition, text: &str, char_offset: usize
 mod tests {
     use super::*;
     use crate::HexApp;
-    use crate::app::args::{LaunchOptions, ModuleOverride};
+    use crate::app::args::LaunchOptions;
 
-    const AGENTS: [&str; 3] = ["antigravity", "claude_code", "codex"];
-
-    fn started(agentic: bool) -> HexApp {
-        let mut app = HexApp::new(LaunchOptions {
-            module_overrides: vec![ModuleOverride {
-                id: "agentic".into(),
-                enable: agentic,
-            }],
-            ..Default::default()
-        });
+    fn started() -> HexApp {
+        let mut app = HexApp::new(LaunchOptions::default());
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/extensions");
-        assert!(app.discover_extensions(Some(&root), None) > AGENTS.len());
+        assert!(app.discover_extensions(Some(&root), None) > 3);
         assert!(
             !app.extensions.list().iter().any(|it| it.is_active()),
             "nothing is started at once"
@@ -1295,7 +1279,7 @@ mod tests {
     /// What another thread has read starts as what is read from the disk, with the same commands and views.
     #[test]
     fn an_extension_read_ahead_is_the_same_as_one_read_when_it_starts() {
-        let mut app = started(true);
+        let mut app = started();
         for id in app
             .extensions
             .list()
@@ -1369,59 +1353,5 @@ mod tests {
             assert_eq!(*lines, doc.lines(), "after step {step}");
         }
         assert!(in_place > 200, "{in_place}");
-    }
-
-    #[test]
-    fn agent_extensions_start_with_the_agentic_module_and_say_nothing() {
-        let app = started(true);
-        for id in AGENTS {
-            let agent = app.extensions.get(id).unwrap();
-            assert!(agent.manifest.is_agent_system, "{id}");
-            assert!(agent.is_active(), "{id}: {:?}", agent.failed);
-        }
-        let status = app.status_info();
-        assert!(
-            !status.message.contains("hex.agent") && !status.message.contains("failed to start"),
-            "{}",
-            status.message
-        );
-    }
-
-    /// They wait for a function that this Hex never had, so taking them out takes nothing from anybody.
-    #[test]
-    fn agent_extensions_give_nothing_that_anybody_could_use() {
-        let mut app = started(true);
-        for id in AGENTS {
-            app.extensions.raise_on_open(Path::new("a.rs"));
-            app.extensions.raise_on_save(Path::new("a.rs"));
-            app.extensions.set_setting_value(id, "program", horizon_hidl::Value::String("nobody".into())).unwrap();
-            app.drain_extension_effects();
-            let agent = app.extensions.get(id).unwrap();
-            assert!(agent.commands().is_empty(), "{id}: {:?}", agent.commands());
-            assert!(agent.views().is_empty(), "{id}: {:?}", agent.views());
-            assert!(!app.extensions_state.title_notes.contains_key(id), "{id}");
-            assert!(app.notices_for_extension(id).is_empty(), "{id}: {:?}", app.notices_for_extension(id));
-        }
-        // They do listen to their settings, and the loop above has seen that nothing comes of it.
-        for event in ["on_open", "on_save", "on_change", "on_tab"] {
-            for id in AGENTS {
-                app.extensions.deactivate(id);
-            }
-            let without = app.extensions.listens_to(event);
-            for id in AGENTS {
-                app.extensions.activate(id).unwrap();
-            }
-            assert_eq!(app.extensions.listens_to(event), without, "{event}");
-        }
-    }
-
-    #[test]
-    fn without_the_agentic_module_agent_extensions_are_listed_but_not_started() {
-        let app = started(false);
-        for id in AGENTS {
-            let agent = app.extensions.get(id).unwrap();
-            assert!(agent.enabled && !agent.is_active(), "{id}");
-        }
-        assert!(app.extensions.get("text_tools").unwrap().is_active());
     }
 }

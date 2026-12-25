@@ -37,15 +37,6 @@ const WATCH_QUIET: Duration = Duration::from_millis(250);
 /// How often watched files are looked at.
 const WATCH_POLL: Duration = Duration::from_millis(250);
 
-/// Whether `text` only says that this Hex lacks something optional the extension can use
-/// ("needs a Hex with the agent harness (hex.agent)"). Older copies of the bundled agent extensions
-/// say that on every start. Running without an optional module is normal, so it stays out of the
-/// status bar.
-#[must_use]
-pub fn is_missing_capability_note(text: &str) -> bool {
-    text.trim_start().starts_with("needs a Hex with ")
-}
-
 /// Notice emitted by an extension via `hex.title_note`, `hex.say`, or `hex.notify`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExtensionNotice {
@@ -227,12 +218,10 @@ impl HostValue for HexHostValue {
                     extension_name: ext_name.clone(),
                     text: text.clone(),
                 });
-                if !is_missing_capability_note(&text) {
-                    eff.actions.push(AppAction::StatusMessage {
-                        text: format!("{ext_name}: {text}"),
-                        is_error: false,
-                    });
-                }
+                eff.actions.push(AppAction::StatusMessage {
+                    text: format!("{ext_name}: {text}"),
+                    is_error: false,
+                });
                 Ok(HostData::Value(Value::Null))
             }),
             "notify" => self.fn_plain(move |args| {

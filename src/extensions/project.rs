@@ -80,7 +80,6 @@ pub fn read_manifest(
         author: project.author.unwrap_or_default(),
         settings_layout: None,
         native: None,
-        is_agent_system: false,
         settings: read.settings.into_iter().map(setting).collect(),
         module: None,
         wrong: None,
