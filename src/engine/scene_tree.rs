@@ -12,7 +12,7 @@ use horizon_core::Rect;
 use horizon_ui::Paint;
 use horizon_ui::motion::ScrollEase;
 
-use super::document::{Document, Entity, field_value, unquote};
+use super::document::{Document, Entity, field_value, is_place, unquote};
 use super::thumbs::{self, Thumb, ThumbCache};
 use super::{Hint, Hit, Region, icon, label, pill};
 
@@ -91,8 +91,7 @@ const SIGNS: &[(&str, &str, &str)] = &[
 
 /// Whether a copy of a prefab says something else than the prefab. Where it stands, its name and its lock are its own anyway.
 fn differs(node: &Entity) -> bool {
-    let own = |name: &str| matches!(name, "at" | "name" | "locked");
-    node.base.is_some() && (!node.components.is_empty() || node.fields.iter().any(|field| !own(&field.name)))
+    node.base.is_some() && (!node.components.is_empty() || node.fields.iter().any(|field| !is_place(&field.name)))
 }
 
 /// The icon for a row, and what stands for it without the font of icons.
