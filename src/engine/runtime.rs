@@ -31,11 +31,27 @@ pub(crate) struct WorkerTaskSpan {
 }
 
 /// Where the game's time-travel ring is: the tick it shows and the ticks it can go back to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct History {
     pub tick: u64,
     pub oldest: u64,
     pub newest: u64,
+    /// The first tick that came out as another one when it was played again. From then on only the ticks can be shown
+    /// that the game kept as a whole, about one a second.
+    pub differs_at: Option<u64>,
+    /// The first tick after all that was loaded while the game ran. The same goes for the ticks before it.
+    pub exact_from: u64,
+}
+
+impl History {
+    /// How much of the time line, from its left end, has only about one tick a second to show.
+    pub fn share_of_whole_ticks(&self) -> f32 {
+        if self.differs_at.is_some() {
+            return 1.0;
+        }
+        let span = self.newest.saturating_sub(self.oldest).max(1);
+        (self.exact_from.saturating_sub(self.oldest) as f32 / span as f32).min(1.0)
+    }
 }
 
 #[derive(Default)]
@@ -656,21 +672,22 @@ fn parse_history(state: &Value) -> Option<History> {
         tick,
         oldest: end(0).unwrap_or(tick),
         newest: end(1).unwrap_or(tick),
+        differs_at: status["history"]["differsAt"].as_u64(),
+        exact_from: status["history"]["exactFrom"].as_u64().unwrap_or(0),
     })
 }
 
 /// What the game says of its history in a status, or that it keeps none. Nothing if there is no status in the answer.
 fn parse_measured(state: &Value) -> Option<Option<Measured>> {
     let status = state.get("status").unwrap_or(state);
-    let kept = parse_history(status)?;
+    parse_history(status)?;
     let history = &status["history"];
     let number = |name: &str| history[name].as_f64().filter(|number| *number >= 0.0);
     let measured = || {
         Some(Measured {
             bytes: number("bytes")? as u64,
             limit: number("limitBytes")? as u64,
-            // It says how far it should reach. How far it does reach is in the ticks.
-            seconds: (kept.newest.saturating_sub(kept.oldest) as f64 / number("ticksPerSecond")?.max(1.0)) as f32,
+            seconds: number("heldSeconds")? as f32,
             mean_ms: number("meanMs")? as f32,
             longest_ms: number("longestMs")? as f32,
         })
@@ -870,7 +887,7 @@ mod tests {
                 horizon::bridge::connect_endpoint(&endpoint).expect("the editor listens");
             game.send_json(&json!({ "type": "hello", "protocolVersion": PROTOCOL_VERSION }))
                 .expect("hello");
-            let status = json!({ "tick": 10, "paused": false, "range": [0, 10] });
+            let mut status = json!({ "tick": 10, "paused": false, "range": [0, 10] });
             let mut asked = Vec::new();
             while let Ok(Some(message)) = game.read_message() {
                 let told = message.to_json();
@@ -880,6 +897,9 @@ mod tests {
                     }
                     continue;
                 };
+                if op == "rewind_to_tick" {
+                    status["tick"] = json!(3);
+                }
                 let state = match op.as_str() {
                     "pick_at" => json!({ "status": status, "picked": {
                         "entityName": "Player",
@@ -910,13 +930,39 @@ mod tests {
     #[test]
     fn a_game_says_what_its_history_takes() {
         let status = json!({ "tick": 900, "paused": false, "range": [300, 900], "history": {
-            "seconds": 30, "bytes": 1024, "limitBytes": 4096, "ticksPerSecond": 60, "meanMs": 0.5, "longestMs": 2.0,
+            "seconds": 30, "heldSeconds": 10.0, "bytes": 1024, "limitBytes": 4096, "ticksPerSecond": 60, "meanMs": 0.5,
+            "longestMs": 2.0, "differsAt": null, "exactFrom": 450,
         } });
         let measured = Measured { bytes: 1024, limit: 4096, seconds: 10.0, mean_ms: 0.5, longest_ms: 2.0 };
         assert_eq!(parse_measured(&status), Some(Some(measured)));
         assert_eq!(parse_measured(&json!({ "status": status })), Some(Some(measured)));
         assert_eq!(parse_measured(&json!({ "tick": 9 })), Some(None), "it keeps none");
         assert_eq!(parse_measured(&json!({ "lines": [] })), None, "the answer to something else");
+
+        let mut history = parse_history(&status).expect("a history");
+        assert_eq!(history, History { tick: 900, oldest: 300, newest: 900, differs_at: None, exact_from: 450 });
+        assert_eq!(history.share_of_whole_ticks(), 0.25);
+        history.exact_from = 100;
+        assert_eq!(history.share_of_whole_ticks(), 0.0, "that has left the history");
+        history.differs_at = Some(812);
+        assert_eq!(history.share_of_whole_ticks(), 1.0, "no tick can be played again for sure");
+    }
+
+    /// It was asked for tick 5 and can only show the whole one before that.
+    #[test]
+    fn the_mark_goes_to_the_tick_the_game_really_shows() {
+        let mut runtime = Runtime::listen().expect("a local port");
+        let game = fake_game(runtime.endpoint().expect("an address"));
+        let (mut shown, mut asked) = (vec![], false);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while shown.last() != Some(&3) && Instant::now() < deadline {
+            shown.extend(runtime.poll().history.map(|history| history.tick));
+            asked = asked || runtime.history().is_some() && runtime.rewind_to_tick(5);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!((shown.last(), runtime.history().map(|history| history.tick)), (Some(&3), Some(3)));
+        drop(runtime);
+        let _ = game.join();
     }
 
     #[test]

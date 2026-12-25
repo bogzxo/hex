@@ -28,7 +28,7 @@ const CONTROL: f32 = 26.0;
 const FOOT: f32 = 100.0;
 
 /// What the row of the history says while there is none.
-const WITHOUT_HISTORY: &str = "Off. A mistake may come without its variables";
+const WITHOUT_HISTORY: &str = "Off. Without a history the variables of a mistake may be missing.";
 
 /// The part of `project.hor` a value stands in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -728,7 +728,7 @@ impl ScriptRunsWindow {
                 let wanted = if let Value::Number(seconds) = row.value { seconds } else { 0 };
                 let lines = match &self.measured {
                     Some(measured) => measured.lines(wanted),
-                    None => ["The running game remembers nothing.".to_owned(), String::new()],
+                    None => ["The running game has no history. The variables of a mistake may be missing.".to_owned(), String::new()],
                 };
                 for line in lines.iter().filter(|line| !line.is_empty()) {
                     canvas.text(&font, line, Vec2::new(at.x, y), 11.5, theme.text);

@@ -1136,6 +1136,10 @@ impl EngineWorkspaceView {
             (sample.entities, sample.replay, sample.changes, sample.picked) = (None, None, None, None);
         }
         if let Some(history) = sample.history {
+            // The game may show an earlier tick than the one it was asked for.
+            if self.play.history.is_some_and(|before| history.tick < before.tick) {
+                self.play.trails.rewind(history.tick);
+            }
             self.play.set_history(history);
         }
         if let Some(places) = sample.entities {

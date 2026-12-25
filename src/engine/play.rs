@@ -25,6 +25,9 @@ use super::{Drag, EngineWorkspaceView, Hit, Region, label, prefabs};
 /// How far a place may be from where the document has an entity for the two to be taken as one.
 const FARTHEST_MATCH: f32 = 256.0;
 
+/// What a game can do that didn't come out the same when it was played again.
+const FEW_TICKS: &str = "Only about one tick a second can be shown.";
+
 /// A pose as the bridge writes a `transform2D`.
 struct LivePose {
     position: Vec2,
@@ -240,6 +243,8 @@ pub(super) struct PlayState {
     base_tunables: RefCell<Option<(String, Tunables)>>,
     /// The readout of the timeline, written again when the tick changes.
     tick_text: String,
+    /// What is to be said of the timeline, nothing while every tick can be shown.
+    note: String,
 }
 
 impl PlayState {
@@ -248,6 +253,7 @@ impl PlayState {
         self.live.clear();
         self.trails.begin_run();
         self.history = None;
+        self.note.clear();
         self.samples = 0;
         self.rewind = None;
         self.renamed = None;
@@ -288,6 +294,9 @@ impl PlayState {
     }
 
     pub fn set_history(&mut self, history: History) {
+        if self.history.and_then(|before| before.differs_at) != history.differs_at {
+            self.note = history.differs_at.map_or_else(String::new, |tick| format!("Tick {tick} came out differently when it was played again."));
+        }
         self.history = Some(history);
         self.tick_text.clear();
         let _ = write!(self.tick_text, "tick {} / {}", history.tick, history.newest);
@@ -590,12 +599,26 @@ impl EngineWorkspaceView {
             / (history.newest - history.oldest) as f32;
         let at = at.clamp(0.0, 1.0);
         ctx.canvas.rounded_rect(bar.expand(4.0), 7.0, t.raised());
-        ctx.canvas.rounded_rect(bar, 3.0, t.sunken());
-        ctx.canvas.rounded_rect(
-            Rect::new(bar.x, bar.y, bar.width * at, bar.height),
-            3.0,
-            t.accent,
-        );
+        // Thin as far as only some of the ticks can be shown.
+        let thin = history.share_of_whole_ticks();
+        for (end, color) in [(1.0, t.sunken()), (at, t.accent)] {
+            let middle = end.min(thin);
+            for (from, to, height) in [(0.0, middle, 2.0), (middle, end, bar.height)] {
+                if to > from {
+                    let part = Rect::new(bar.x + bar.width * from, bar.center().y - height * 0.5, bar.width * (to - from), height);
+                    ctx.canvas.rounded_rect(part, height * 0.5, color);
+                }
+            }
+        }
+        if !self.play.note.is_empty() {
+            let full = format!("{} {FEW_TICKS}", self.play.note);
+            let wide = |text: &str| ctx.font.measure(text, 11.0).x + 16.0;
+            let text = if wide(&full) <= view.width - 24.0 { &full } else { &self.play.note };
+            let place = Rect::new(bar.x - 8.0, bar.y - 32.0, wide(text), 20.0);
+            let place = Rect { x: place.x.min(view.right() - 12.0 - place.width).max(view.x + 12.0), ..place };
+            ctx.canvas.rounded_rect(place, 5.0, t.raised());
+            ctx.canvas.text(ctx.font, text, Vec2::new(place.x + 8.0, place.y + 3.5), 11.0, t.warning());
+        }
         ctx.canvas.circle(
             Vec2::new(bar.x + bar.width * at, bar.center().y),
             6.0,
@@ -617,7 +640,12 @@ impl EngineWorkspaceView {
         hits.push(Region::new(
             bar.expand(7.0),
             Hit::Timeline,
-            "Drag to rewind the game, its variables with it. A green mark is a saved state",
+            if thin > 0.0 {
+                "Drag to rewind the game, its variables with it. A green mark is a saved state. Where the line is thin, only \
+                 about one tick a second can be shown"
+            } else {
+                "Drag to rewind the game, its variables with it. A green mark is a saved state"
+            },
         ));
     }
 
