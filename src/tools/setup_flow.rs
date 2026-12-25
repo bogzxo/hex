@@ -16,6 +16,7 @@ use crate::tools::catalog::{
     LanguageServerSpec, ServerCatalog, ToolRequirement, find_version, is_newer_version,
     locate_in_dirs, refreshed_process_path,
 };
+use crate::tools::programs::{self, Real};
 
 /// Stage of a setup step in the dependency pipeline: `Environment -> Server -> Project`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -329,9 +330,7 @@ pub fn steps_for(
         spec.install.clone()
     };
     let srv_blocked = srv_path.is_none() && env_blocker.is_some();
-    // Guard against non-functional proxy shims (e.g. `rustup`'s `rust-analyzer.exe` stub when the
-    // component is not installed): if `version_args` was configured and probing returned no version,
-    // do not report the server as Ready.
+    // One that was asked for its version and says none doesn't run, so it isn't ready.
     let srv_broken_probe =
         srv_path.is_some() && spec.version_args.is_some() && srv_version.is_none();
     let srv_state = if running_step == Some(srv_step_id.as_str()) {
@@ -704,6 +703,11 @@ pub fn spawn_probe(catalog: &ServerCatalog, root: Option<PathBuf>) -> Receiver<S
     thread::spawn(move || {
         let path_env = refreshed_process_path();
         let dirs: Vec<PathBuf> = std::env::split_paths(&path_env).collect();
+        // A server that rustup only stands in for isn't there.
+        let real = |found: PathBuf| match programs::real(&found, root.as_deref()) {
+            Real::Here(path) => Some(path),
+            Real::NotInstalled(_) | Real::NoAnswer => None,
+        };
 
         let mut tools_out = HashMap::new();
         for req in &tools {
@@ -728,8 +732,10 @@ pub fn spawn_probe(catalog: &ServerCatalog, root: Option<PathBuf>) -> Receiver<S
         for spec in &servers {
             let path = if spec.name == crate::tools::hidl::HIDL_SERVER_NAME {
                 crate::tools::hidl::resolve_hidl_binary(Some(&spec.command))
+            } else if crate::profile::in_test_run() {
+                None
             } else {
-                locate_in_dirs(&spec.command, &dirs)
+                locate_in_dirs(&spec.command, &dirs).and_then(real)
             };
             let version = match (&path, &spec.version_args) {
                 (Some(p), Some(args)) => probe_version(p, args, &path_env),
@@ -762,17 +768,9 @@ pub fn spawn_probe(catalog: &ServerCatalog, root: Option<PathBuf>) -> Receiver<S
 
 fn probe_version(exe: &Path, args: &[String], path_env: &std::ffi::OsStr) -> Option<String> {
     let mut cmd = shell_command_for_exe(exe, args);
-    cmd.env("PATH", path_env)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let out = cmd.output().ok()?;
-    let combined = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    find_version(&combined)
+    cmd.env("PATH", path_env);
+    let said = programs::ask(cmd, programs::VERSION_LIMIT)?;
+    find_version(&format!("{}\n{}", said.out, said.err))
 }
 
 fn shell_command_for_exe(exe: &Path, args: &[String]) -> Command {

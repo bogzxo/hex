@@ -7,7 +7,6 @@
 //! placement and carries out [`ReadinessEvent`]s; nothing here installs or runs anything.
 
 use std::cell::Cell;
-use std::ffi::OsStr;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
@@ -18,6 +17,7 @@ use horizon_input::{Event, InputEvent, MouseButton, Phase};
 use horizon_ui::{Action, Cursor, EventCtx, Paint, Widget};
 
 use crate::tools::catalog::locate_on_path;
+use crate::tools::programs::{self, Real};
 
 /// The bar's height.
 pub const BAR_H: f32 = 30.0;
@@ -378,6 +378,9 @@ impl Readiness {
         if self.probing.iter().any(|(of, _)| *of == language) {
             return;
         }
+        if self.installing.is_some() {
+            programs::forget();
+        }
         let (tx, rx) = mpsc::channel();
         let started = std::thread::Builder::new()
             .name("hex-readiness".to_owned())
@@ -392,29 +395,18 @@ impl Readiness {
     }
 }
 
-fn command(program: impl AsRef<OsStr>) -> std::process::Command {
-    let mut command = horizon_tooling::process::hidden(program);
-    command.stdin(std::process::Stdio::null());
-    command
-}
-
 /// The `major.minor` `program --version` reports; `None` when it cannot be run or says it failed
 /// (the Windows Store's `python` stub does).
-fn version_of(program: impl AsRef<OsStr>) -> Option<String> {
-    let output = command(program).arg("--version").output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    Some(short_version(&String::from_utf8_lossy(&output.stdout)))
+fn version_of(program: &str) -> Option<String> {
+    let mut command = horizon_tooling::process::hidden(program);
+    command.arg("--version");
+    let said = programs::ask(command, programs::VERSION_LIMIT)?;
+    said.ok.then(|| short_version(&said.out))
 }
 
-/// Whether the program is where Hex looks for it when it starts one, a script of npm's too. What servers do with
-/// `--version` differs, but rustup leaves a `rust-analyzer` that only says it isn't installed.
+/// Whether the program is where Hex looks for it when it starts one, a script of npm's too.
 fn is_installed(program: &str) -> bool {
-    let Some(found) = locate_on_path(program) else {
-        return false;
-    };
-    program != "rust-analyzer" || version_of(&found).is_some()
+    locate_on_path(program).is_some_and(|found| matches!(programs::real(&found, None), Real::Here(_)))
 }
 
 /// `Python 3.12.4` -> `3.12`; empty when the first line has no version.

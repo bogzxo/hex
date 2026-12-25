@@ -29,6 +29,7 @@ use horizon_ui::controls::ButtonVariant;
 use crate::app::windows::{Mounted, mount_window};
 use crate::tools::catalog::{LanguageServerSpec, ServerCatalog};
 use crate::tools::lifecycle::MissingServerNotice;
+use crate::tools::programs;
 use crate::tools::setup_flow::{
     ProjectFact, SetupFound, SetupProbeResult, SetupRunItem, SetupRunnerEvent,
     SetupState as StepState, SetupStep, SetupStepKind, runnable_in_order, spawn_probe,
@@ -1212,6 +1213,7 @@ impl super::super::HexApp {
     /// The server of `server_name` was installed: the open files it is for get it, also those that one which didn't
     /// run was started for.
     pub(in crate::app) fn tools_server_installed(&mut self, server_name: &str) {
+        programs::forget();
         self.tools_state.setup.forget(server_name);
         self.tools_state.setup.pending_attach_servers.push(server_name.to_owned());
         self.tools_state.setup.dirty = true;
@@ -1320,6 +1322,7 @@ impl super::super::HexApp {
     }
 
     fn tools_start_setup_probe(&mut self) {
+        programs::forget();
         let root = self.primary_root();
         let rx = spawn_probe(&self.tools.catalog, root);
         self.tools_state.setup.probe_rx = Some(rx);
@@ -1571,7 +1574,14 @@ impl super::super::HexApp {
             }
         }
 
-        // 6. Push updated snapshot to the floating window when dirty.
+        // 6. Open the files again whose server waited for rustup.
+        for path in self.tools.take_answered() {
+            if self.tools.lsp.document_server_key(&path).is_none() {
+                self.tools_on_document_opened(&path);
+            }
+        }
+
+        // 7. Push updated snapshot to the floating window when dirty.
         if self.tools_state.setup.dirty && self.tools_setup_is_open() {
             self.tools_push_setup_snapshot();
         }
@@ -1593,7 +1603,8 @@ mod failed_server_tests {
         let hex = app(&mut window);
         hex.tools.lsp.stop_all();
         hex.tools.trust_workspace(true);
-        let rustc = std::path::Path::new(env!("CARGO")).with_file_name("rustc").display().to_string();
+        let rustc = std::path::Path::new(env!("CARGO")).with_file_name(format!("rustc{}", std::env::consts::EXE_SUFFIX));
+        let rustc = rustc.display().to_string();
         hex.tools.catalog.set_command_override("rust", &rustc);
         hex.tools_state.setup.notices.clear();
         hex.tools_state.setup.shown_once.clear();

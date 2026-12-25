@@ -262,6 +262,10 @@ pub enum DocumentLifecycleOutcome {
         root: PathBuf,
     },
     SkippedDeferred,
+    /// rustup is being asked whether the server is installed; `Tools::take_answered` names the document afterwards.
+    Asking {
+        server_name: String,
+    },
     Failed {
         server_key: String,
         reason: String,
