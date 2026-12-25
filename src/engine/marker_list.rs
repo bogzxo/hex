@@ -858,3 +858,357 @@ impl EngineWorkspaceView {
         matches!(Category::path(path), Some(Category::Scenes | Category::Prefabs | Category::Scripts))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use horizon_input::{InputEvent, Key};
+
+    use super::super::marker_checks::Fault;
+    use super::super::script_saved_tests::Shown;
+    use super::*;
+
+    const KINDS: &str = "enum Team { red, blue }\n\n/// Where a team begins.\n@marker(picture: person, color: 0x5AA9E6, shape: figure) \
+        @needs(each: team)\ncomponent SpawnPoint {\n    team: Team = red,\n}\n";
+    const RULES: &str = "// At night they come.\nbehaviour Rules {\n    on fixed_tick(dt) {\n        for point in world.all(SpawnPoint) {\n            \
+        if night in point.entity.tags { print(point.entity.name); }\n        }\n    }\n}\n";
+    const MAIN: &str = "scene 3d\n\nentity Floor {\n    at: (0, -0.5, 0),\n    PrototypeBlock3D block { size: (40, 1, 40) },\n}\n\n\
+        entity North {\n    at: (0, 0, -8), // by the gate, at night\n    tags: [night, player],\n    SpawnPoint spawn {},\n}\n\n\
+        entity High {\n    at: (4, 3, 0),\n    SpawnPoint spawn {},\n}\n\nentity Post: prefabs.post {\n    at: (-6, 0, 0),\n}\n\n\
+        entity Lamp {\n    at: (1, 0, 1),\n    tags: [night],\n}\n";
+    const POST: &str = "prefab 3d\n\nentity Post {\n    entity Stand {\n        at: (0, 0, 2),\n        tags: [night],\n        \
+        SpawnPoint spawn {},\n    },\n}\n";
+    const OTHER: &str = "scene 3d\n\nentity Far {\n    at: (9, 0, 9),\n    tags: [player],\n    SpawnPoint spawn {\n        \
+        team: blue,\n    },\n}\n";
+    const MANIFEST: &str = "project {\n    name: \"Night\",\n    tags: [player, night],\n}\n";
+    const FILES: [(&str, &str); 6] = [
+        ("project.hor", MANIFEST),
+        ("scripts/Markers.hor", KINDS),
+        ("scripts/Rules.hor", RULES),
+        ("prefabs/post.prefab.hor", POST),
+        ("scenes/Main.scene.hor", MAIN),
+        ("scenes/Other.scene.hor", OTHER),
+    ];
+
+    /// A project on the disk with its first scene in a window that nobody sees.
+    struct Project {
+        root: PathBuf,
+        shown: Shown,
+    }
+
+    impl Drop for Project {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    impl Project {
+        fn new(name: &str) -> Self {
+            Self::with(name, MAIN)
+        }
+
+        fn with(name: &str, main: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("hex-marker-list-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            for (file, text) in FILES {
+                let path = root.join(file);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, if file.contains("Main") { main } else { text }).unwrap();
+            }
+            let mut shown = Shown::new("scene 2d\nentity A {}\n");
+            let view = shown.view_mut();
+            view.set_workspace_data(Some(root.clone()), Some(root.join("scenes/Main.scene.hor")));
+            view.dock.tab = super::super::Tab::Markers;
+            let mut project = Self { root, shown };
+            project.settle();
+            project
+        }
+
+        /// Goes on until the names are read, the scene is looked through and everything is written.
+        fn settle(&mut self) {
+            let from = Instant::now();
+            loop {
+                self.shown.frame();
+                self.shown.view().draw_3d(None, &mut horizon::Frame::default());
+                let view = self.shown.view();
+                let is_waiting = view.names.is_busy() || view.goes_to.is_some();
+                if !is_waiting && (view.checks.is_done() || view.list.of_project) {
+                    break;
+                }
+                assert!(from.elapsed() < Duration::from_secs(60), "it never comes to an end");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            self.shown.view_mut().finish_saves();
+            self.shown.frame();
+        }
+
+        fn view(&mut self) -> &mut EngineWorkspaceView {
+            self.shown.view_mut()
+        }
+
+        fn press(&mut self, press: Press) {
+            let area = self.shown.area(|hit| *hit == Hit::Listed(press.clone()));
+            self.shown.click(area.center());
+            self.shown.frame();
+        }
+
+        fn on_disk(&self) -> Vec<String> {
+            FILES.iter().map(|(file, _)| std::fs::read_to_string(self.root.join(file)).unwrap()).collect()
+        }
+
+        /// The names of the rows on show.
+        fn rows(&self) -> Vec<String> {
+            let view = self.shown.view();
+            let listing = view.listing();
+            view.picked_rows(&listing).iter().map(|at| listing.rows[*at].name.clone()).collect()
+        }
+
+        fn at(&self, name: &str) -> usize {
+            self.shown.view().listing().rows.iter().position(|row| row.name == name).unwrap()
+        }
+
+        fn faults(&self, name: &str) -> Vec<Fault> {
+            let view = self.shown.view();
+            view.checks.of(view.listing().rows[self.at(name)].id.unwrap()).to_vec()
+        }
+    }
+
+    fn with_new_name(from: &str, to: &str) -> Vec<String> {
+        // What only is said in a comment stays.
+        let comments = [("At night", "At \0"), ("at night", "at \0")];
+        let text = |text: &str| {
+            let kept = comments.iter().fold(text.to_owned(), |text, (is, kept)| text.replace(is, kept));
+            kept.replace(from, to).replace('\0', "night")
+        };
+        FILES.iter().map(|(_, all)| text(all)).collect()
+    }
+
+    #[test]
+    fn the_list_has_every_place_and_what_is_wrong_with_it() {
+        let mut project = Project::new("rows");
+        assert_eq!(project.rows(), ["North", "High", "Post / Stand", "Lamp"]);
+        assert!(matches!(project.faults("High")[..], [Fault::InAir(high)] if (high - 3.0).abs() < 0.01));
+        assert!(project.faults("North").is_empty() && project.faults("Post / Stand").is_empty());
+        let lacks = project.view().listing().lacks.clone();
+        assert_eq!(lacks["SpawnPoint"], "No SpawnPoint here has team blue");
+
+        for (search, wanted) in [("NIGHT", &["North", "Post / Stand", "Lamp"][..]), ("spawnp", &["North", "High", "Post / Stand"]), ("x", &[])] {
+            project.view().list.search = search.into();
+            assert_eq!(project.rows(), wanted, "{search}");
+        }
+        project.view().list.search.clear();
+        project.press(Press::Show(Show::Wrong));
+        assert_eq!(project.rows(), ["High"]);
+        project.press(Press::Show(Show::Tag("player".into())));
+        assert_eq!(project.rows(), ["North"]);
+        project.press(Press::Show(Show::Kind("SpawnPoint".into())));
+        assert_eq!(project.rows(), ["North", "High", "Post / Stand"]);
+
+        // All of them are changed together, and what a prefab brings is chosen with its copy.
+        project.press(Press::ChooseAll);
+        let mut chosen = project.view().chosen();
+        chosen.sort_unstable();
+        assert_eq!(chosen, [1, 2, 3]);
+
+        project.press(Press::Show(Show::All));
+        project.press(Press::OfProject(true));
+        assert_eq!(project.rows(), ["Stand", "North", "High", "Lamp", "Far"]);
+        let far = project.at("Far");
+        project.view().press_row(far, true);
+        project.settle();
+        let view = project.view();
+        assert!(view.document.as_ref().unwrap().path.ends_with("Other.scene.hor"));
+        assert_eq!(view.selected(), Some(0));
+    }
+
+    #[test]
+    fn a_tag_gets_another_name_in_every_file_and_one_undo_takes_it_back() {
+        let mut project = Project::new("rename");
+        let before = project.on_disk();
+        project.press(Press::Show(Show::Tag("night".into())));
+        project.press(Press::RenameTag("night".into()));
+        project.shown.type_in("dark");
+        project.shown.send(InputEvent::key(Key::Enter, true));
+        project.settle();
+        // Nothing is written before somebody says so.
+        assert_eq!(project.on_disk(), before);
+        let asked = project.view().list.asked.as_ref().expect("a question");
+        assert_eq!(asked.places.iter().map(|(_, count)| count).sum::<usize>(), 5, "{:?}", asked.places);
+        project.press(Press::Dismiss);
+        assert!(project.view().list.asked.is_none());
+
+        project.view().look_for_name(What::Tag, "night", "dark").unwrap();
+        project.settle();
+        project.press(Press::Rename);
+        project.settle();
+        let renamed = with_new_name("night", "dark");
+        assert_eq!(project.on_disk(), renamed);
+        assert_eq!(project.view().list.show, Show::Tag("dark".into()));
+        assert_eq!(project.rows(), ["North", "Post / Stand", "Lamp"]);
+        assert!(!project.view().document.as_ref().unwrap().dirty(), "a scene that was saved is saved again");
+
+        project.view().history(false);
+        project.settle();
+        assert_eq!(project.on_disk(), before);
+        project.view().history(true);
+        project.settle();
+        assert_eq!(project.on_disk(), renamed);
+
+        // Somebody has written into one of the files. Then nothing goes back, rather than a part of it.
+        let rules = project.root.join("scripts/Rules.hor");
+        std::fs::write(&rules, "// Mine.\n").unwrap();
+        project.view().history(false);
+        project.settle();
+        let now = project.on_disk();
+        assert_eq!((&*now[2], &now[0], &now[4]), ("// Mine.\n", &renamed[0], &renamed[4]));
+    }
+
+    #[test]
+    fn a_kind_gets_another_name_where_it_is_declared_and_used() {
+        let mut project = Project::new("kind");
+        let before = project.on_disk();
+        project.press(Press::Eye("SpawnPoint".into()));
+        project.view().look_for_name(What::Kind, "SpawnPoint", "TeamStart").unwrap();
+        project.settle();
+        project.press(Press::Rename);
+        project.settle();
+        assert_eq!(project.on_disk(), with_new_name("SpawnPoint", "TeamStart"));
+        assert!(project.view().marks.get_mut().keeps.hidden.contains("TeamStart"), "it stays hidden");
+        project.view().history(false);
+        project.settle();
+        assert_eq!(project.on_disk(), before);
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_is_refused_and_an_unsaved_script_is_left_alone() {
+        let mut project = Project::new("refused");
+        let before = project.on_disk();
+        for name in ["", "two words", "2nd", "entity"] {
+            assert!(project.view().look_for_name(What::Tag, "night", name).is_err(), "{name}");
+        }
+        let rules = project.root.join("scripts/Rules.hor");
+        project.view().unsaved_tabs = vec![rules];
+        project.view().look_for_name(What::Tag, "night", "dark").unwrap();
+        project.settle();
+        project.press(Press::Rename);
+        project.settle();
+        assert_eq!(project.on_disk(), before, "none is written if one can't be");
+        assert_eq!(project.shown.source(), MAIN);
+    }
+
+    #[test]
+    fn tags_come_and_go_with_one_undo_each() {
+        let mut project = Project::new("declared");
+        project.press(Press::DeclareTag);
+        project.shown.type_in("wet");
+        project.shown.send(InputEvent::key(Key::Enter, true));
+        project.settle();
+        assert_eq!(project.on_disk()[0], MANIFEST.replace("night]", "night, wet]"));
+        assert!(project.view().declare_tag("wet").is_err());
+        // One that is in use has no button to throw it away.
+        let has = |project: &Project, tag: &str| {
+            let wanted = Hit::Listed(Press::DropTag(tag.into()));
+            project.shown.view().hits.borrow().iter().any(|region| region.hit == wanted)
+        };
+        assert!(has(&project, "wet") && !has(&project, "night"));
+        project.press(Press::DropTag("wet".into()));
+        project.settle();
+        assert_eq!(project.on_disk()[0], MANIFEST);
+        project.view().history(false);
+        assert_eq!(project.on_disk()[0], MANIFEST.replace("night]", "night, wet]"));
+        project.view().history(false);
+        assert_eq!(project.on_disk()[0], MANIFEST);
+        assert_eq!(project.shown.source(), MAIN);
+    }
+
+    #[test]
+    fn what_is_wrong_is_put_right_in_one_step_and_stays_so_after_loading() {
+        // In a wall, in the air, below the ground, and two in one place.
+        let main = MAIN.replace(
+            "entity Lamp",
+            "entity Wall {\n    at: (10, 1.5, 0),\n    PrototypeBlock3D block { size: (2, 3, 6) },\n}\n\n\
+             entity Stuck {\n    at: (10, 0, 0),\n    SpawnPoint spawn {},\n}\n\n\
+             entity Deep {\n    at: (-3, -0.4, 3),\n    SpawnPoint spawn {},\n}\n\n\
+             entity Double {\n    at: (0, 0, -8),\n    SpawnPoint spawn {},\n}\n\nentity Lamp",
+        );
+        let mut project = Project::with("mended", &main);
+        assert_eq!(project.faults("Stuck"), [Fault::InWall]);
+        assert_eq!(project.faults("Deep"), [Fault::BelowGround]);
+        assert_eq!(project.faults("Double"), [Fault::Twice("North".into())]);
+        assert_eq!(project.shown.view().checks.count(), 4);
+        project.press(Press::MendAll);
+        project.settle();
+        assert_eq!(project.shown.view().checks.count(), 0, "{}", project.shown.source());
+        let mended = project.shown.source();
+        assert!(mended.contains("// by the gate, at night") && mended != main);
+        project.view().history(false);
+        project.settle();
+        assert_eq!(project.shown.source(), main, "one step back");
+        project.view().history(true);
+        project.settle();
+
+        assert!(project.view().save_aside());
+        project.settle();
+        let path = project.root.join("scenes/Main.scene.hor");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), mended);
+        let mut again = EngineWorkspaceView::new();
+        again.set_workspace_data(Some(project.root.clone()), Some(path));
+        assert_eq!(again.document.as_ref().unwrap().source, mended);
+    }
+
+    #[test]
+    fn a_game_begins_at_the_chosen_marker_also_inside_another() {
+        let main = MAIN.replace("entity Lamp", "entity Yard {\n    entity Gate {\n        SpawnPoint spawn {},\n    },\n}\n\nentity Lamp");
+        let mut project = Project::with("begin", &main);
+        let mut from = |name: &str| {
+            let view = project.view();
+            let index = view.document.as_ref().unwrap().entities.iter().position(|entity| entity.name == name);
+            view.select(index);
+            view.place_to_play()
+        };
+        assert_eq!(from("North").as_deref(), Some("North"));
+        assert_eq!(from("Gate").as_deref(), Some("Yard.Gate"));
+        assert_eq!(from("Floor"), None);
+        // It has a tag and no kind, so it is no place to begin.
+        assert_eq!(from("Lamp"), None);
+    }
+
+    /// The whole window with a scene of ten thousand markers: the view, the list, the search and the checks.
+    #[test]
+    fn ten_thousand_markers_leave_the_window_quick() {
+        let markers: String = (0..10_000)
+            .map(|i| format!("entity P{i} {{\n    at: ({}, 0, {}),\n    tags: [night],\n    SpawnPoint spawn {{}},\n}}\n\n", i % 100, -(i / 100)))
+            .collect();
+        let floor = "scene 3d\n\nentity Floor {\n    at: (50, -0.5, -50),\n    PrototypeBlock3D block { size: (120, 1, 120) },\n}\n\n";
+        let from = Instant::now();
+        let mut project = Project::with("many", &format!("{floor}{markers}"));
+        let ready = from.elapsed();
+        assert_eq!(project.rows().len(), 10_000);
+        assert_eq!(project.shown.view().checks.count(), 0);
+        let mut quickest = |act: &dyn Fn(&mut Project, usize)| {
+            let times = (0..6).map(|turn| {
+                let from = Instant::now();
+                act(&mut project, turn);
+                project.shown.frame();
+                project.shown.view().draw_3d(None, &mut horizon::Frame::default());
+                from.elapsed()
+            });
+            times.min().unwrap().as_secs_f64() * 1000.0
+        };
+        let still = quickest(&|_, _| {});
+        let turned = quickest(&|project, turn| project.view().view3d.get_mut().as_mut().unwrap().eye.at.y += turn as f32 * 0.1);
+        let searched = quickest(&|project, turn| project.view().list.search = format!("p{turn}"));
+        let moved = quickest(&|project, turn| {
+            let document = project.view().document.as_mut().unwrap();
+            document.write_field(1 + turn, None, "at", format!("({turn}, 0, 0.5)")).unwrap();
+        });
+        println!(
+            "10,000 markers: ready after {ready:?}, a frame {still:.1} ms, with a moving camera {turned:.1} ms, \
+             with another search {searched:.1} ms, after a change {moved:.1} ms"
+        );
+        // A build without optimising is far slower than what anybody uses.
+        let most = if cfg!(debug_assertions) { 400.0 } else { 12.0 };
+        assert!(still < most && turned < most && searched < most, "{still} {turned} {searched}");
+    }
+}
