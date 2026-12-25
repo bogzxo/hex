@@ -362,7 +362,11 @@ impl HexApp {
                 .iter()
                 .position(|t| !t.is_diff() && t.path() == Some(path))?;
             ed.select_tab(index);
-            ed.tab_mut(index)?.editor_mut().set_text(text);
+            // One edit more, so that Undo takes it back and a version without any text can be saved.
+            let document = ed.tab_mut(index)?.document_mut();
+            let ending = document.line_ending();
+            document.replace(&text);
+            document.set_line_ending(ending);
             Some(())
         });
         self.mount_active_editor();
@@ -696,6 +700,29 @@ mod tests {
     fn only_the_selected_lines_come_back() {
         assert_eq!(restored("a\nb\nc\nd", "a\nB\nc\nD", 1, 1), "a\nb\nc\nD");
         assert_eq!(restored("a\nb\nc", "new\na\nb\nC", 2, 2), "new\na\nb\nc");
+    }
+
+    #[test]
+    fn a_version_put_back_can_be_undone_and_saved_even_without_a_text() {
+        let dir = std::env::temp_dir().join(format!("hex-versions-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("a temporary folder");
+        let file = dir.join("notes.txt");
+        fs::write(&file, "now\n").expect("a file");
+        let mut app = crate::HexApp::new(crate::app::args::LaunchOptions::default());
+        app.build_ui();
+        app.open_file_at(file.clone(), None, None);
+        app.sync_editor_tabs();
+        app.mount_active_editor();
+
+        app.dawn_history_apply(&file, "before\n".to_owned(), "");
+        app.with_editor(|ed| ed.active_tab_mut().expect("a tab").document_mut().undo());
+        let text = app.with_editor(|ed| ed.active_tab().expect("a tab").document().text());
+        assert_eq!(text, "now\n");
+
+        app.dawn_history_apply(&file, String::new(), "");
+        app.with_editor(|ed| ed.save_active()).expect("saved");
+        assert_eq!(fs::read_to_string(&file).expect("the file"), "");
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
