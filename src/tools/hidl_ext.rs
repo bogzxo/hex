@@ -1,15 +1,14 @@
-//! The requests the HIDL server names itself, typed (`hidl/layoutTree`, `hidl/migrate`,
+//! The requests the HIDL server names itself, typed (`hidl/layoutTree`,
 //! `hidl/updateKnowledge`), and the events a host or the Hex designer reads their results from.
 //!
 //! Shapes are the ones the server answers with (`hidl-services/src/lsp/mod.rs`:
-//! `req_layout_tree`, `req_migrate`, the `hidl/updateKnowledge` arm, `layout_node_to_json`). A
+//! `req_layout_tree`, the `hidl/updateKnowledge` arm, `layout_node_to_json`). A
 //! field the server may leave out is optional here, a field it always writes is not.
 //!
-//! Every request goes through [`super::Tools`], which only asks a server that the workspace trust
-//! and opt-in policy lets run, sends the document's pending edits first, and keeps the document
+//! Every request goes through [`super::Tools`], which only asks a server of a folder that is
+//! trusted, sends the document's pending edits first, and keeps the document
 //! version the request was made against so a result about older text is marked [`stale`] rather
-//! than applied. A migration is only ever a proposal ([`HidlMigration`]); it becomes an edit when
-//! the user has said so ([`super::Tools::hidl_migration_edit`]).
+//! than applied.
 //!
 //! [`stale`]: ExtensionEvent::is_stale
 
@@ -17,8 +16,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use horizon_tooling::{
-    CustomError, CustomRequest, LspRange, RequestId, TextDocumentIdentifier, TextEdit,
-    decode_result,
+    CustomError, CustomRequest, LspRange, RequestId, TextDocumentIdentifier, decode_result,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -76,29 +74,6 @@ pub struct LayoutTreeResult {
     pub nodes: Vec<HidlLayoutNode>,
 }
 
-/// One thing a migration changed or wants looked at (`kind` is `Change`, `Review` or `Error`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct HidlMigrationNote {
-    #[serde(default)]
-    pub line: u32,
-    pub kind: String,
-    pub message: String,
-}
-
-impl HidlMigrationNote {
-    pub fn is_error(&self) -> bool {
-        self.kind.eq_ignore_ascii_case("error")
-    }
-}
-
-/// What the server answers `hidl/migrate` with: the migrated source and what it did.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct MigrateResult {
-    pub source: String,
-    #[serde(default)]
-    pub notes: Vec<HidlMigrationNote>,
-}
-
 /// What the server answers `hidl/updateKnowledge` with.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct KnowledgeAck {
@@ -114,14 +89,6 @@ impl CustomRequest for LayoutTreeRequest {
     type Result = LayoutTreeResult;
 }
 
-/// `hidl/migrate`: a document's source migrated to the current language, never applied by the server.
-pub struct MigrateRequest;
-impl CustomRequest for MigrateRequest {
-    const METHOD: &'static str = "hidl/migrate";
-    type Params = DocumentParams;
-    type Result = MigrateResult;
-}
-
 /// `hidl/updateKnowledge`: the same payload as `initializationOptions`, applied to a running server.
 pub struct UpdateKnowledgeRequest;
 impl CustomRequest for UpdateKnowledgeRequest {
@@ -130,59 +97,12 @@ impl CustomRequest for UpdateKnowledgeRequest {
     type Result = KnowledgeAck;
 }
 
-/// A migration the server proposed for a document. Nothing in the document has changed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HidlMigration {
-    pub path: PathBuf,
-    pub server_key: String,
-    /// The version of the document the server migrated.
-    pub version: Option<i32>,
-    pub source: String,
-    pub notes: Vec<HidlMigrationNote>,
-}
-
-impl HidlMigration {
-    /// Notes that say the migration could not be done as asked.
-    pub fn error_count(&self) -> usize {
-        self.notes.iter().filter(|n| n.is_error()).count()
-    }
-}
-
-/// Why a migration was not turned into an edit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MigrationRefusal {
-    /// The user has not asked for it. A migration is a proposal until they do.
-    NotConfirmed,
-    /// The document changed after the server migrated it.
-    Stale,
-    /// The workspace or server is no longer trusted to act.
-    NotTrusted(String),
-    /// The server said it could not migrate parts of it; reading its notes comes first.
-    HasErrors(usize),
-    /// The migrated source is the document as it is.
-    NoChange,
-}
-
-impl std::fmt::Display for MigrationRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NotConfirmed => f.write_str("migration needs the user's go-ahead first"),
-            Self::Stale => f.write_str("the document changed after it was migrated; migrate again"),
-            Self::NotTrusted(server) => write!(f, "'{server}' is not trusted to change files here"),
-            Self::HasErrors(n) => write!(f, "the migration has {n} error note(s); read them first"),
-            Self::NoChange => f.write_str("the document is already migrated"),
-        }
-    }
-}
-
-impl std::error::Error for MigrationRefusal {}
-
 /// Why a request of a server's own was not sent.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExtensionRefusal {
     /// The server is switched off in settings.
     Disabled(String),
-    /// The workspace is not trusted and the user has not opted in to this server.
+    /// The folder is not trusted, so the server doesn't run there.
     NotTrusted(String),
     /// There is no running server to ask, or the request could not be made.
     Failed(CustomError),
@@ -193,7 +113,7 @@ impl std::fmt::Display for ExtensionRefusal {
         match self {
             Self::Disabled(server) => write!(f, "language server '{server}' is disabled"),
             Self::NotTrusted(server) => {
-                write!(f, "opt in to '{server}' in this workspace before asking it")
+                write!(f, "'{server}' waits until this folder is trusted")
             }
             Self::Failed(error) => write!(f, "{error}"),
         }
@@ -234,12 +154,6 @@ pub enum ExtensionEvent {
         /// handlers, styles, slots and `hasErrors` the node list leaves out. `None` on a failure.
         raw: Option<Value>,
     },
-    /// `hidl/migrate`: a proposal, the document is untouched.
-    Migration {
-        id: RequestId,
-        stale: bool,
-        result: Result<HidlMigration, CustomError>,
-    },
     /// `hidl/updateKnowledge` acknowledged by one server.
     KnowledgeUpdated {
         id: RequestId,
@@ -264,7 +178,6 @@ impl ExtensionEvent {
     pub fn id(&self) -> RequestId {
         match self {
             Self::LayoutTree { id, .. }
-            | Self::Migration { id, .. }
             | Self::KnowledgeUpdated { id, .. }
             | Self::Custom { id, .. } => *id,
         }
@@ -273,9 +186,7 @@ impl ExtensionEvent {
     /// Whether the document changed after the server answered about it.
     pub fn is_stale(&self) -> bool {
         match self {
-            Self::LayoutTree { stale, .. }
-            | Self::Migration { stale, .. }
-            | Self::Custom { stale, .. } => *stale,
+            Self::LayoutTree { stale, .. } | Self::Custom { stale, .. } => *stale,
             Self::KnowledgeUpdated { .. } => false,
         }
     }
@@ -308,15 +219,6 @@ impl ExtensionEvent {
                 ),
                 Err(e) => format!("Layout tree of {} failed: {e}", name_of(path)),
             },
-            Self::Migration { result, stale, .. } => match result {
-                Ok(m) => format!(
-                    "Migration of {}: {} note(s){}",
-                    name_of(&m.path),
-                    m.notes.len(),
-                    if *stale { " (document changed since)" } else { "" }
-                ),
-                Err(e) => format!("Migration failed: {e}"),
-            },
             Self::KnowledgeUpdated { server_key, result, .. } => match result {
                 Ok(true) => format!("HIDL knowledge updated in {server_key}"),
                 Ok(false) => format!("HIDL server {server_key} did not accept the knowledge update"),
@@ -334,20 +236,4 @@ fn name_of(path: &std::path::Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
-}
-
-/// The edit that replaces a whole document with `source`. `lines` are the document's current
-/// lines; positions count UTF-16 units, the encoding the Horizon client asks servers for.
-pub fn replace_document_edit(lines: &[String], source: &str) -> TextEdit {
-    let last = lines.len().saturating_sub(1) as u32;
-    let end_character = lines
-        .last()
-        .map_or(0, |line| line.encode_utf16().count() as u32);
-    TextEdit::new(
-        LspRange::new(
-            horizon_tooling::LspPosition::new(0, 0),
-            horizon_tooling::LspPosition::new(last, end_character),
-        ),
-        source,
-    )
 }

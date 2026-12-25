@@ -653,6 +653,6 @@ mod tests {
         for kind in [ServiceKind::Preview, ServiceKind::Edit, ServiceKind::NodeAt] {
             assert_eq!(ServiceKind::of_method(kind.method()), Some(kind));
         }
-        assert_eq!(ServiceKind::of_method("hidl/migrate"), None);
+        assert_eq!(ServiceKind::of_method("hidl/updateKnowledge"), None);
     }
 }

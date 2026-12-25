@@ -37,7 +37,7 @@ pub(in crate::app) mod stop_menu;
 pub(super) use extras::{ExtrasState, FileAnswer, PanelIds};
 pub(super) use sessions::{
     CodeActionsSession, CompletionSession, HoverSession, IntelligenceState, LayoutSnapshot,
-    MigrationProposal, RenameSession, RequestMark,
+    RenameSession, RequestMark,
 };
 
 /// Per-instance host state for tools integration (add `tools_state: ToolsState` to `HexApp`).
@@ -50,7 +50,7 @@ pub(super) struct ToolsState {
     /// Most recently resolved task plan (never executed here; handed to terminal/host).
     pub(super) pending_task_plan: Option<TaskPlan>,
     /// What the language servers answered, with the guarded ways to act on it (completion list,
-    /// hover, code actions, rename, HIDL layout tree and migration proposal, extension events).
+    /// hover, code actions, rename, HIDL layout tree, extension events).
     pub(super) intelligence: IntelligenceState,
     /// Last hover markdown/text received from LSP.
     pub(super) last_hover: Option<String>,
@@ -411,18 +411,6 @@ impl super::HexApp {
             }
             "hidl.layout_tree" => {
                 self.tools_hidl_layout_tree();
-                true
-            }
-            "hidl.migrate" => {
-                self.tools_hidl_migrate();
-                true
-            }
-            // Picking this command is the user's go-ahead to change the document
-            "hidl.apply_migration" => {
-                match self.tools_hidl_apply_migration(true) {
-                    Ok(()) => self.set_status("Applied HIDL migration", false),
-                    Err(refusal) => self.set_status(format!("HIDL migration: {refusal}"), true),
-                }
                 true
             }
             "hidl.update_knowledge" => {
@@ -1258,12 +1246,11 @@ impl super::HexApp {
     }
 
     /// Shows, and keeps for the designer, what the HIDL server (or any server with a request of
-    /// its own) answered. A migration is kept as a proposal; the document is not changed.
+    /// its own) answered.
     fn tools_handle_extension_event(&mut self, event: ExtensionEvent) {
         let mut failed = matches!(
             &event,
             ExtensionEvent::LayoutTree { result: Err(_), .. }
-                | ExtensionEvent::Migration { result: Err(_), .. }
                 | ExtensionEvent::KnowledgeUpdated { result: Err(_), .. }
                 | ExtensionEvent::Custom { value: Err(_), .. }
         );
@@ -1301,24 +1288,6 @@ impl super::HexApp {
                     nodes: nodes.clone(),
                 });
             }
-            ExtensionEvent::Migration {
-                stale,
-                result: Ok(migration),
-                ..
-            } => {
-                self.set_status(
-                    format!(
-                        "HIDL migration ready for {} ({} note(s)). Apply it from the command palette when you have read the notes.",
-                        migration.path.display(),
-                        migration.notes.len()
-                    ),
-                    false,
-                );
-                self.tools_state.intelligence.migration = Some(MigrationProposal {
-                    migration: migration.clone(),
-                    stale: *stale,
-                });
-            }
             _ => {}
         }
         self.tools_state.output_panel_dirty = true;
@@ -1332,17 +1301,6 @@ impl super::HexApp {
         };
         if let Err(refusal) = self.tools.hidl_layout_tree(&path) {
             self.set_status(format!("HIDL layout: {refusal}"), true);
-        }
-    }
-
-    /// Asks the HIDL server to migrate the active document. Nothing is changed; the proposal
-    /// arrives as an extension event and waits for [`Self::tools_hidl_apply_migration`].
-    pub(super) fn tools_hidl_migrate(&mut self) {
-        let Some(path) = self.editor.active_path().map(Path::to_path_buf) else {
-            return;
-        };
-        if let Err(refusal) = self.tools.hidl_migrate(&path) {
-            self.set_status(format!("HIDL migrate: {refusal}"), true);
         }
     }
 

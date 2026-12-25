@@ -54,7 +54,7 @@ use horizon_tooling::{
     DocumentLink, DocumentLinkRequest, DocumentLinkResolveRequest, DocumentRequestParams,
     FileChange, HidlCapabilities, HidlCapabilitiesRequest, INLINE_VALUE_PROVIDER,
     InlineValueParams, InlineValueRequest, LiveValuesParams, LiveValuesRequest, LspColor, LspRange,
-    RequestId, TextEdit, decode_result, encode_params, is_no_session,
+    RequestId, decode_result, encode_params, is_no_session,
 };
 use horizon_ui::editor::CodeEditor;
 use serde_json::{Map, Value, json};
@@ -90,8 +90,7 @@ pub use hidl::{
 };
 pub use hidl_ext::{
     DocumentParams, ExtensionEvent, ExtensionRefusal, ExtensionRoute, HidlLayoutNode,
-    HidlMigration, HidlMigrationNote, KnowledgeAck, LayoutTreeRequest, LayoutTreeResult,
-    MigrateRequest, MigrateResult, MigrationRefusal, UpdateKnowledgeRequest, replace_document_edit,
+    KnowledgeAck, LayoutTreeRequest, LayoutTreeResult, UpdateKnowledgeRequest,
 };
 pub use hidl_values::{HidlValues, ValueRow, ValuesSource};
 pub use launch::{
@@ -442,13 +441,6 @@ impl Tools {
         self.hidl_document_request::<LayoutTreeRequest>(path)
     }
 
-    /// `hidl/migrate`: asks for a migrated copy of the document. The document is not touched;
-    /// the proposal comes back as [`ExtensionEvent::Migration`] and becomes an edit only through
-    /// [`Tools::hidl_migration_edit`] once the user has said so.
-    pub fn hidl_migrate(&mut self, path: &Path) -> Result<RequestId, ExtensionRefusal> {
-        self.hidl_document_request::<MigrateRequest>(path)
-    }
-
     fn hidl_document_request<R: CustomRequest<Params = DocumentParams>>(
         &mut self,
         path: &Path,
@@ -494,41 +486,6 @@ impl Tools {
         )
     }
 
-    /// Turns a migration the user asked for into one edit that replaces the whole document.
-    /// Refuses unless `user_confirmed`, the HIDL server is still trusted to act, the server has
-    /// no errors in its notes, and the document is still the version the server migrated (nothing
-    /// typed since, no edit waiting to be sent). `current_lines` are the document's lines now.
-    /// Applying the edit is the host's job and goes through the same guarded editor path as
-    /// formatting.
-    pub fn hidl_migration_edit(
-        &self,
-        migration: &HidlMigration,
-        current_lines: &[String],
-        user_confirmed: bool,
-    ) -> Result<TextEdit, MigrationRefusal> {
-        if !user_confirmed {
-            return Err(MigrationRefusal::NotConfirmed);
-        }
-        if self.extension_gate(HIDL_SERVER_NAME).is_err() {
-            return Err(MigrationRefusal::NotTrusted(HIDL_SERVER_NAME.to_owned()));
-        }
-        if self.lsp.server_name_of_document(&migration.path).as_deref() != Some(HIDL_SERVER_NAME)
-            || self.document_moved_on(&migration.path, migration.version)
-        {
-            return Err(MigrationRefusal::Stale);
-        }
-        let errors = migration.error_count();
-        if errors > 0 {
-            return Err(MigrationRefusal::HasErrors(errors));
-        }
-        let current = current_lines.join("\n");
-        if current.trim_end_matches(['\r', '\n']) == migration.source.trim_end_matches(['\r', '\n'])
-        {
-            return Err(MigrationRefusal::NoChange);
-        }
-        Ok(replace_document_edit(current_lines, &migration.source))
-    }
-
     /// Whether `path` is no longer the version a request was made against: text was edited after
     /// it, or an edit is waiting to be sent.
     fn document_moved_on(&self, path: &Path, version: Option<i32>) -> bool {
@@ -569,22 +526,6 @@ impl Tools {
                         .and_then(decode_result::<LayoutTreeRequest>)
                         .map(|tree| tree.nodes),
                     raw,
-                }
-            }
-            MigrateRequest::METHOD => {
-                let path = path.unwrap_or_default();
-                ExtensionEvent::Migration {
-                    id,
-                    stale,
-                    result: outcome.and_then(decode_result::<MigrateRequest>).map(|m| {
-                        HidlMigration {
-                            path,
-                            server_key,
-                            version,
-                            source: m.source,
-                            notes: m.notes,
-                        }
-                    }),
                 }
             }
             UpdateKnowledgeRequest::METHOD => ExtensionEvent::KnowledgeUpdated {
@@ -1215,7 +1156,6 @@ impl Tools {
                     let failed = matches!(
                         &event,
                         ExtensionEvent::LayoutTree { result: Err(_), .. }
-                            | ExtensionEvent::Migration { result: Err(_), .. }
                             | ExtensionEvent::KnowledgeUpdated { result: Err(_), .. }
                             | ExtensionEvent::Custom { value: Err(_), .. }
                     );

@@ -1,6 +1,6 @@
 //! What the language servers answered, kept for the editor's popups, and the guarded ways to act
 //! on it: accepting a completion or a code action, confirming a rename, applying a formatting or a
-//! rename edit, proposing and applying a HIDL migration.
+//! rename edit.
 //!
 //! Every answer is kept with the version of the document it was asked about ([`RequestMark`]).
 //! An edit that comes from a server is applied only to the text it was written for: when the
@@ -22,7 +22,7 @@ use horizon_tooling::{
     CodeAction, Completion, LspPosition, LspRange, PositionEncodingKind, RequestId, WorkspaceEdit,
 };
 
-use crate::tools::{ExtensionEvent, HidlLayoutNode, HidlMigration, MigrationRefusal};
+use crate::tools::{ExtensionEvent, HidlLayoutNode};
 
 /// The most requests whose marks are kept; answers to older ones are applied without a stale check
 /// of their own (the edit still has to fit the text).
@@ -91,13 +91,6 @@ pub(in crate::app) struct LayoutSnapshot {
     pub(in crate::app) nodes: Vec<HidlLayoutNode>,
 }
 
-/// A migration the server proposed. The document is unchanged until the user applies it.
-#[derive(Debug, Clone)]
-pub(in crate::app) struct MigrationProposal {
-    pub(in crate::app) migration: HidlMigration,
-    pub(in crate::app) stale: bool,
-}
-
 /// What the kept answers and requests of the language servers are, in one place for [`super::ToolsState`].
 #[derive(Debug, Default)]
 pub(in crate::app) struct IntelligenceState {
@@ -107,7 +100,6 @@ pub(in crate::app) struct IntelligenceState {
     pub(in crate::app) code_actions: Option<CodeActionsSession>,
     pub(in crate::app) rename: Option<RenameSession>,
     pub(in crate::app) layout: Option<LayoutSnapshot>,
-    pub(in crate::app) migration: Option<MigrationProposal>,
     pub(in crate::app) extension_events: Vec<ExtensionEvent>,
 }
 
@@ -155,8 +147,6 @@ pub(in crate::app) enum IntelligenceRefusal {
     BadName,
     /// No language server runs for the document.
     NoServer,
-    /// A HIDL migration was refused.
-    Migration(MigrationRefusal),
 }
 
 impl fmt::Display for IntelligenceRefusal {
@@ -173,7 +163,6 @@ impl fmt::Display for IntelligenceRefusal {
             Self::Unusable(why) => write!(f, "the server's edit cannot be applied: {why}"),
             Self::BadName => f.write_str("give a new name different from the current one"),
             Self::NoServer => f.write_str("no language server runs for this document"),
-            Self::Migration(why) => write!(f, "{why}"),
         }
     }
 }
@@ -538,39 +527,6 @@ impl super::super::HexApp {
             }
         }
         Ok(done.len())
-    }
-
-    // -- HIDL designer ---------------------------------------------------------------------
-
-    /// Applies the HIDL migration the server proposed, as one edit, once the user has asked for it.
-    /// `user_confirmed` must be true only for an explicit action of the user (the Apply button or
-    /// command), never for the arrival of the proposal. Refused when the document changed since.
-    pub(in crate::app) fn tools_hidl_apply_migration(
-        &mut self,
-        user_confirmed: bool,
-    ) -> Result<(), IntelligenceRefusal> {
-        let proposal = self
-            .tools_state
-            .intelligence
-            .migration
-            .clone()
-            .ok_or(IntelligenceRefusal::NoSession)?;
-        let path = proposal.migration.path.clone();
-        let lines: Vec<String> = self
-            .with_editor(|ed| {
-                (0..ed.tab_count())
-                    .filter_map(|i| ed.tab(i))
-                    .find(|t| t.path() == Some(path.as_path()))
-                    .map(|t| t.document().lines().to_vec())
-            })
-            .ok_or_else(|| IntelligenceRefusal::NotOpen(vec![path.clone()]))?;
-        let edit = self
-            .tools
-            .hidl_migration_edit(&proposal.migration, &lines, user_confirmed)
-            .map_err(IntelligenceRefusal::Migration)?;
-        self.tools_apply_text_edits(&path, &[edit])?;
-        self.tools_state.intelligence.migration = None;
-        Ok(())
     }
 }
 
