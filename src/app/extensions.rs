@@ -37,7 +37,7 @@ use crate::editor::TabId;
 use crate::extensions::{
     ASK_FOR_TRUST, EditorContextSnapshot, ExtensionContributedView, ExtensionEditRequest,
     ExtensionManifestFormat, ExtensionNotice, ExtensionSource, ExtensionTextPos, ExtensionUiRequest,
-    ExtensionViewContribution, Extensions, ExtensionsManagerView, ManagerAction, Prepared,
+    ExtensionViewContribution, Extensions, ExtensionsManagerView, Guarded, ManagerAction, Prepared,
     TRUST_FILE, Trust, ViewHostAction, is_missing_capability_note,
 };
 
@@ -200,19 +200,29 @@ impl super::HexApp {
     /// `<exe_dir>/Assets/hex/extensions` (or macOS `Contents/Resources/Assets/hex/extensions`),
     /// `<exe_dir>/../hex/assets/extensions`, and `<exe_dir>/../../hex/assets/extensions`.
     pub(super) fn extensions_built_in_root() -> Option<PathBuf> {
-        let exe = std::env::current_exe().ok()?;
-        let folder = exe.parent()?;
+        Self::extensions_built_in_places().into_iter().find(|place| place.is_dir())
+    }
+
+    fn extensions_guarded(profile: Option<PathBuf>) -> Guarded {
+        let program = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf()));
+        Guarded { profile, program, extensions: Self::extensions_built_in_places() }
+    }
+
+    /// All the places where they would be taken from if they were there.
+    fn extensions_built_in_places() -> Vec<PathBuf> {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let Some(folder) = exe.parent() else { return Vec::new() };
         let in_bundle = folder.file_name().is_some_and(|n| n == "MacOS")
             && folder
                 .parent()
                 .and_then(Path::file_name)
                 .is_some_and(|n| n == "Contents");
         let program = if in_bundle {
-            folder.parent()?.join("Resources")
+            folder.join("..").join("Resources")
         } else {
             folder.to_path_buf()
         };
-        let candidates = [
+        vec![
             program.join("Assets").join("hex").join("extensions"),
             folder
                 .join("..")
@@ -229,8 +239,7 @@ impl super::HexApp {
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("assets")
                 .join("extensions"),
-        ];
-        candidates.into_iter().find(|p| p.is_dir())
+        ]
     }
 
     /// Startup discovery from the conventional roots: [`Self::extensions_built_in_root`] and
@@ -245,6 +254,7 @@ impl super::HexApp {
         let data_dir = self.test_data_dir.clone().or(data_dir);
         let user = data_dir.as_ref().map(|root| root.join("extensions")).filter(|root| root.is_dir());
         self.extensions.set_kept_root(data_dir.as_ref().map(|root| root.join("extension_files")));
+        self.extensions.set_guarded(Self::extensions_guarded(data_dir.clone()));
         self.extensions_restore();
         if let Some(folder) = &data_dir
             && let Some(why) = self.extensions.read_trusted(folder.join(TRUST_FILE))

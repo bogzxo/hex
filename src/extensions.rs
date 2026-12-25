@@ -6,6 +6,7 @@
 //! Never reads default user extension directories, never launches processes, and
 //! keeps [`Extensions::default`] cheap and side-effect-free.
 
+mod gate;
 mod machine;
 mod manager_view;
 mod manifest;
@@ -27,6 +28,7 @@ use horizon_hidl::Value;
 
 use crate::bridge::AppAction;
 
+pub use self::gate::Guarded;
 pub use self::machine::{Answer, Ask, Waits};
 pub use self::manager_view::{
     ExtensionCardSnapshot, ExtensionFilter, ExtensionsManagerView, ManagerAction,
@@ -198,6 +200,7 @@ impl Extensions {
             });
             added += 1;
         }
+        self.guard_extensions();
         added
     }
 
@@ -252,7 +255,8 @@ impl Extensions {
     }
 
     /// Reads an extension of the user for the question whether it may run. Nothing of it is run or compiled.
-    pub fn look_at(&self, id: &str) -> Result<Look, ExtensionError> {
+    pub fn look_at(&mut self, id: &str) -> Result<Look, ExtensionError> {
+        self.heed_the_record();
         let known = &self.get(id).ok_or_else(|| ExtensionError::NotFound(id.to_owned()))?.manifest;
         if known.format != ExtensionManifestFormat::Project {
             return Err(ExtensionError::TooOld(known.id.clone()));

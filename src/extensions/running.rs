@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use horizon_hidl::Value;
 
+use super::gate::Guarded;
 use super::machine::{Answer, Ask, Ended, Event, Machine, SharedScreen, Waits};
 use super::manifest::{ExtensionError, ExtensionManifest, ExtensionSource};
 use super::own_files::OwnFiles;
@@ -70,6 +71,8 @@ impl Typed {
 pub(super) struct Runs {
     machine: Machine,
     start: u32,
+    /// The checksum of its files.
+    sum: String,
 }
 
 impl Runs {
@@ -87,6 +90,7 @@ impl Extensions {
         read: Option<Result<OfProject, String>>,
     ) -> Result<(), ExtensionError> {
         self.stop(index);
+        self.heed_the_record();
         let entry = &mut self.entries[index];
         let read = read.unwrap_or_else(|| {
             let files = OwnFiles::read(&entry.manifest.folder)?;
@@ -122,12 +126,46 @@ impl Extensions {
         let values = self.settings_values.get(&id.to_ascii_lowercase()).cloned().unwrap_or_default();
         let kept = self.running.kept_root.as_ref().map(|root| root.join(&id));
         let screen = Rc::clone(&self.running.screen);
+        let sum = if entry.manifest.source == ExtensionSource::User { files.sum().to_owned() } else { String::new() };
         let started = Machine::start(built, &entry.manifest, files, &values, kept, screen, &mut self.running.limit);
         let (machine, wrong) = started.map_err(failed)?;
         self.running.starts += 1;
-        self.entries[index].runs = Some(Runs { machine, start: self.running.starts });
+        self.entries[index].runs = Some(Runs { machine, start: self.running.starts, sum });
         self.collect_machine(index, wrong.into_iter().collect());
         Ok(())
+    }
+
+    /// Stops what isn't trusted any more because somebody took the trust back in another window of Hex. This is asked
+    /// before anything of an extension of the user runs, so a window that rests needn't be woken for it.
+    pub(super) fn heed_the_record(&mut self) {
+        let (is_new, wrong) = self.trusted.read_again();
+        if !is_new {
+            return;
+        }
+        for index in 0..self.entries.len() {
+            let entry = &mut self.entries[index];
+            if entry.manifest.source != ExtensionSource::User {
+                continue;
+            }
+            let sum = self.trusted.sum_of(&entry.manifest.folder);
+            entry.trust = match &entry.runs {
+                Some(runs) if sum == Some(runs.sum.as_str()) => Trust::Given,
+                // Whether these are the files that somebody trusted is seen when it starts.
+                None if sum.is_some() && entry.trust != Trust::Changed => Trust::Given,
+                _ if sum.is_some() => Trust::Changed,
+                _ => Trust::Missing,
+            };
+            if entry.runs.is_some() && entry.trust != Trust::Given {
+                self.stop(index);
+                let id = self.entries[index].manifest.id.clone();
+                self.approved_edits.clear_for_extension(&id);
+                let why = wrong.as_ref().map_or_else(
+                    || "The trust in it was taken back in another window of Hex, so it is stopped.".to_owned(),
+                    |why| format!("Hex can't read any more which of your extensions it may run, so it is stopped. {why}"),
+                );
+                self.note(index, why);
+            }
+        }
     }
 
     /// Ends whatever runs of an extension and takes back what it left on the screen.
@@ -155,11 +193,14 @@ impl Extensions {
         index: usize,
         run: impl FnOnce(&mut Machine, &mut TimeLimit) -> (R, Vec<String>),
     ) -> Option<R> {
-        let entry = &mut self.entries[index];
-        if !entry.enabled || entry.failed.is_some() {
+        let entry = &self.entries[index];
+        if !entry.enabled || entry.failed.is_some() || entry.runs.is_none() {
             return None;
         }
-        let runs = entry.runs.as_mut()?;
+        if entry.manifest.source == ExtensionSource::User {
+            self.heed_the_record();
+        }
+        let runs = self.entries[index].runs.as_mut()?;
         let (result, failed) = run(&mut runs.machine, &mut self.running.limit);
         self.collect_machine(index, failed);
         Some(result)
@@ -383,6 +424,22 @@ impl Extensions {
     /// Where the extensions keep files of their own. Nothing is made there before one asks for its folder.
     pub fn set_kept_root(&mut self, root: Option<PathBuf>) {
         self.running.kept_root = root;
+    }
+
+    /// The folders that no extension may change. Those of the extensions themselves are added to them.
+    pub fn set_guarded(&mut self, guarded: Guarded) {
+        self.running.screen.borrow_mut().guarded = guarded;
+        self.guard_extensions();
+    }
+
+    pub(super) fn guard_extensions(&mut self) {
+        let mut screen = self.running.screen.borrow_mut();
+        let folders = &mut screen.guarded.extensions;
+        for entry in &self.entries {
+            if !folders.contains(&entry.manifest.folder) {
+                folders.push(entry.manifest.folder.clone());
+            }
+        }
     }
 
     /// One step of indentation in the file on screen.

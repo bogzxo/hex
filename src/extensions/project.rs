@@ -172,7 +172,7 @@ pub fn build(own: &OwnFiles) -> Result<Built, Refused> {
         let (namespace, name) = wanted.rsplit_once('.')?;
         let linked = linked?;
         let own = (0..resolution.files.len()).filter(|&at| {
-            linked.packages.get(at) == Some(&info.name) && linked.namespaces.get(at).is_some_and(|it| it == namespace)
+            linked.packages.get(at) == Some(info.called()) && linked.namespaces.get(at).is_some_and(|it| it == namespace)
         });
         own.filter_map(|at| program.lookup(&resolution.files[at].path, name)).next()
     };

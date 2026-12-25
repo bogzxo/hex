@@ -6,12 +6,13 @@ use horizon::ui::{Action, WidgetId};
 use super::super::HexApp;
 use super::super::shell::{NoticeAction, NoticeSeverity};
 use crate::bridge::AppAction;
-use crate::extensions::{ASK_FOR_TRUST, ExtensionError, Look};
+use crate::extensions::{ASK_FOR_TRUST, ExtensionError, ExtensionSettingKind, Look};
 
 const YES: &str = "Trust and Start";
 const NO: &str = "Don't Trust";
 const WHAT_IT_MAY: &str = "It can read and change files in the folders you have open and the text on screen, put text on the \
-                           clipboard, and show menus and questions. It can't start programs and it can't use the network.";
+                           clipboard, and show menus and questions. It can't start programs itself, but it can change \
+                           files that other programs run.";
 const WIDTH: f32 = 520.0;
 /// A name is written by whoever made the extension, so it must not look like a sentence of Hex.
 const LONGEST_NAME: usize = 60;
@@ -38,9 +39,17 @@ impl HexApp {
             true => (format!("\"{name}\" has changed"), "You trusted it, but its files are others now, so Hex hasn't started it. "),
             false => (format!("Trust \"{name}\"?"), "Only trust an extension if you know who made it. "),
         };
+        // It may have written these itself while they were a plain text, so somebody has to see where they lead.
+        let paths = look.manifest.settings.iter().filter(|setting| setting.kind == ExtensionSettingKind::Path);
+        let kept = paths.filter_map(|setting| {
+            let value = self.extensions.setting_value(id, &setting.key).filter(|value| *value != setting.default)?;
+            let path = value.as_str().filter(|path| !path.trim().is_empty())?;
+            Some(format!("\n\nIt also reaches {}, which is what its setting \"{}\" says.", shown(path), on_one_line(&setting.title)))
+        });
+        let kept: String = kept.collect();
         let message = format!(
-            "{before}It is in {}.\n\n{WHAT_IT_MAY}\n\nIf you trust it, it starts with Hex until one of its files changes.",
-            folder.display(),
+            "{before}It is in {}.\n\n{WHAT_IT_MAY}{kept}\n\nIf you trust it, it starts with Hex until one of its files changes.",
+            shown(&folder.to_string_lossy()),
         );
         // The first choice is marked, so that Enter and Space say no.
         let choices = vec![DialogChoice::new(YES).risky(true), DialogChoice::new(NO)];
@@ -98,7 +107,18 @@ impl HexApp {
     }
 }
 
-fn on_one_line(name: &str) -> String {
+/// A path in full, without what could turn the letters round or begin another line.
+pub(super) fn shown(path: &str) -> String {
+    path.chars().map(|c| if turns_or_breaks(c) { '\u{fffd}' } else { c }).collect()
+}
+
+fn turns_or_breaks(c: char) -> bool {
+    let turns = ['\u{061c}', '\u{200e}', '\u{200f}', '\u{2028}', '\u{2029}'];
+    c.is_control() || turns.contains(&c) || ('\u{202a}'..='\u{202e}').contains(&c) || ('\u{2066}'..='\u{2069}').contains(&c)
+}
+
+pub(super) fn on_one_line(name: &str) -> String {
+    let name: String = name.chars().filter(|c| c.is_whitespace() || c.is_control() || !turns_or_breaks(*c)).collect();
     let words: Vec<&str> = name.split(|c: char| c.is_whitespace() || c.is_control()).filter(|word| !word.is_empty()).collect();
     let name = words.join(" ").replace('"', "'");
     match name.char_indices().nth(LONGEST_NAME) {

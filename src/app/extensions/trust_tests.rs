@@ -165,7 +165,7 @@ fn a_new_extension_runs_only_after_a_yes_and_then_at_each_start() {
 
     trusted(&mut window, "marks");
     assert_eq!(note(&mut window, "marks").as_deref(), Some("runs"));
-    let sum = OwnFiles::read(&place.own("marks")).unwrap().sum();
+    let sum = OwnFiles::read(&place.own("marks")).unwrap().sum().to_owned();
     assert!(fs::read_to_string(place.record()).unwrap().contains(&sum));
     drop(window);
 
@@ -257,13 +257,13 @@ fn a_record_that_cannot_be_read_trusts_nothing() {
     trusted(&mut window, "marks");
     drop(window);
     let good = fs::read_to_string(place.record()).unwrap();
-    let sum = OwnFiles::read(&place.own("marks")).unwrap().sum();
+    let sum = OwnFiles::read(&place.own("marks")).unwrap().sum().to_owned();
 
     let broken: [(&str, Vec<u8>); 6] = [
         ("cut off", good[..good.len() - 4].into()),
         ("another word", good.replace("trusted_extensions {", "settings {").into()),
         ("a second entry that is no checksum", good.replace("\n}", "\n    \"c:/x\": true,\n}").into()),
-        ("a short checksum", good.replace(&sum, &sum[1..]).into()),
+        ("a short checksum", good.replace(sum.as_str(), &sum[1..]).into()),
         ("not UTF-8", vec![0xff, 0xfe, 0x00, 0xd8]),
         ("nothing in it", Vec::new()),
     ];
@@ -328,6 +328,89 @@ fn an_extension_cannot_trust_itself_or_change_another() {
     assert_eq!(fs::read_to_string(place.data().join("extension_files/sly/one.txt")).unwrap(), "x");
 }
 
+/// What git and Hex start programs from isn't written, nor is what comes with Hex, though it lies in the open folder.
+#[test]
+fn an_extension_cannot_have_a_program_started_for_it() {
+    let names = [
+        ".git/config",
+        ".GIT/config",
+        "sub/../.git/hooks/pre-commit",
+        ".hex/settings.hor",
+        "all.hex-workspace",
+        "brought/emmet/main.hor",
+        "//host/share/x",
+    ];
+    let commands = names.iter().enumerate().map(|(at, name)| {
+        let path = if name.starts_with("//") { (*name).to_owned() } else { format!("{{folder()}}/{name}") };
+        format!("@command(\"Put {at}\")\nfunc put_{at}() {{ hex.write($\"{path}\", \"x\"); }}\n")
+    });
+    let script = format!(
+        "func folder() -> text {{ return hex.folder() + \"/../../../project\"; }}\n{}\
+         @command(\"Fine\")\nfunc fine() {{ hex.write(folder() + \"/a.txt\", \"x\"); }}\nfunc main() {{}}",
+        commands.collect::<String>(),
+    );
+    let place = Place::new().with("sly", "", &script);
+    let brought = place.project().join("brought");
+    fs::create_dir_all(brought.join("emmet")).unwrap();
+    fs::create_dir_all(place.project().join(".git")).unwrap();
+    fs::write(place.project().join(".git/config"), "[core]\n").unwrap();
+    let mut window = place.start();
+    trusted(&mut window, "sly");
+    let mut guarded = HexApp::extensions_guarded(Some(place.data()));
+    let built_in = HexApp::extensions_built_in_root().expect("the tests have the extensions of Hex");
+    assert!(guarded.extensions.contains(&built_in) && guarded.program.is_some());
+    guarded.extensions.push(brought.clone());
+    app(&mut window).extensions.set_guarded(guarded);
+    for (at, name) in names.iter().enumerate() {
+        command(&mut window, "sly", &format!("Put {at}"));
+        let said = mistakes(&mut window);
+        assert_eq!(said.len(), at + 1, "{name}: {said:?}");
+        let last = name.rsplit('/').next().unwrap();
+        assert!(said[at].contains(last), "the message names the path: {}", said[at]);
+    }
+    assert_eq!(fs::read_to_string(place.project().join(".git/config")).unwrap(), "[core]\n");
+    assert!(!place.project().join(".git/hooks").exists() && !place.project().join(".hex/settings.hor").exists());
+    assert!(!brought.join("emmet/main.hor").exists());
+    command(&mut window, "sly", "Fine");
+    assert_eq!(fs::read_to_string(place.project().join("a.txt")).unwrap(), "x");
+}
+
+/// It sees its own folder as it was when somebody trusted it.
+#[test]
+fn a_file_put_beside_a_running_extension_is_not_there_for_it() {
+    let script = "@command(\"Look\")\nfunc look() {\n    \
+                  let here = hex.exists(hex.folder() + \"/main.hor\");\n    \
+                  let new = hex.exists(hex.folder() + \"/new.txt\");\n    \
+                  hex.title_note($\"{here} {new}\");\n}\nfunc main() {}";
+    let place = Place::new().with("marks", "", script);
+    let mut window = place.start();
+    trusted(&mut window, "marks");
+    fs::write(place.own("marks").join("new.txt"), "x").unwrap();
+    command(&mut window, "marks", "Look");
+    assert_eq!(note(&mut window, "marks").as_deref(), Some("true false"));
+}
+
+/// An earlier version can have written the path while the setting was a plain text.
+#[test]
+fn the_question_says_what_it_can_do_and_where_its_settings_lead() {
+    let settings = "file: { title: \"Word list\", about: \"x\", kind: path, default: \"\" }";
+    let place = Place::new().with("marks", settings, MARK);
+    let mut window = place.start();
+    let question = ask(&mut window, "marks");
+    assert!(question.contains("can't start programs itself, but it can change files that other programs run"), "{question}");
+    assert!(!question.contains("Word list"), "{question}");
+    tap(&mut window, Key::Escape);
+    window.frame();
+    let home = Value::String("C:/Users/somebody".to_owned());
+    app(&mut window).extensions.set_setting_value("marks", "file", home).unwrap();
+    let question = ask(&mut window, "marks");
+    assert!(question.contains("reaches C:/Users/somebody") && question.contains("\"Word list\""), "{question}");
+
+    // Nothing in a name or a path turns the letters round or begins a line of its own.
+    assert_eq!(super::trust::shown("C:/a\u{202e}b\nc"), "C:/a\u{fffd}b\u{fffd}c");
+    assert_eq!(super::trust::on_one_line("a\u{202e}b\n c"), "ab c");
+}
+
 /// A project that brings extensions along, and even a record that says they are trusted, runs none of them.
 #[test]
 fn opening_a_project_runs_no_extension_of_it() {
@@ -338,7 +421,7 @@ fn opening_a_project_runs_no_extension_of_it() {
         write_extension(&own, "sly", "", MARK);
         brought.push(own);
     }
-    let sum = OwnFiles::read(&brought[0]).unwrap().sum();
+    let sum = OwnFiles::read(&brought[0]).unwrap().sum().to_owned();
     let lines = brought.iter().map(|own| format!("    \"{}\": \"{sum}\",\n", own.display().to_string().replace('\\', "/")));
     let record = format!("trusted_extensions {{\n{}}}\n", lines.collect::<String>());
     fs::write(place.project().join(TRUST_FILE), &record).unwrap();
@@ -381,6 +464,40 @@ fn two_windows_keep_one_record() {
     assert!(!runs(&mut window, "one") && runs(&mut window, "two"));
 }
 
+/// Before it does anything again, also what waits for a time.
+#[test]
+fn trust_taken_back_in_one_window_counts_in_the_other() {
+    let script = "@command(\"Mark\")\nfunc mark() { hex.title_note(\"marked\"); }\n\
+                  func main() { hex.title_note(\"runs\"); hex.every(100ms, () => hex.title_note(\"later\")); }";
+    let place = Place::new().with("one", "", script).with("two", "", MARK).with("three", "", MARK);
+    let mut first = place.start();
+    for id in ["one", "two", "three"] {
+        trusted(&mut first, id);
+    }
+    let mut second = place.start();
+    assert!(["one", "two", "three"].iter().all(|id| runs(&mut second, id)));
+
+    app(&mut first).extensions.take_trust_back("one").unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    second.frame();
+    assert!(!runs(&mut second, "one") && runs(&mut second, "two"));
+    assert_eq!(trust_in(&mut second, "one"), Trust::Missing);
+    let said = mistakes(&mut second);
+    assert!(said.iter().any(|said| said.contains("taken back in another window")), "{said:?}");
+
+    app(&mut first).extensions.take_trust_back("two").unwrap();
+    command(&mut second, "two", "Mark");
+    assert_ne!(note(&mut second, "two").as_deref(), Some("marked"));
+    assert!(!runs(&mut second, "two") && runs(&mut second, "three"));
+    // Nor does it start there again.
+    assert!(app(&mut second).extensions.set_enabled("two", true).unwrap_err().is_about_trust());
+
+    fs::write(place.record(), "broken").unwrap();
+    command(&mut second, "three", "Mark");
+    assert_ne!(note(&mut second, "three").as_deref(), Some("marked"));
+    assert!(!runs(&mut second, "three"));
+}
+
 #[test]
 fn nothing_can_move_between_files_without_another_checksum() {
     let sum = |files: &[(&str, &str)]| {
@@ -388,7 +505,7 @@ fn nothing_can_move_between_files_without_another_checksum() {
         for (name, text) in files {
             fs::write(folder.path().join(name), text).unwrap();
         }
-        OwnFiles::read(folder.path()).unwrap().sum()
+        OwnFiles::read(folder.path()).unwrap().sum().to_owned()
     };
     let all = [
         sum(&[("a", "bc"), ("d", "")]),

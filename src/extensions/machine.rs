@@ -19,11 +19,10 @@ use hidl_syntax::data;
 use horizon_hidl::Value;
 
 use super::own_files::OwnFiles;
-use super::manifest::{ExtensionCommandInfo, ExtensionManifest, ExtensionSetting, ExtensionSettingKind};
+use super::gate::{Gate, Guarded, Reached};
+use super::manifest::{ExtensionCommandInfo, ExtensionManifest, ExtensionSetting, ExtensionSettingKind, ExtensionSource};
 use super::project::{Built, ProjectCommand, place};
-use super::runtime::{
-    EditorContextSnapshot, ExtensionTextPos, canonical_lenient, file_stamp, find_up, path_within, same_file,
-};
+use super::runtime::{EditorContextSnapshot, ExtensionTextPos, file_stamp};
 use super::time_limit::TimeLimit;
 use crate::bridge::{DiagnosticItem, Severity};
 
@@ -41,10 +40,8 @@ const LEFT_ALONE: Duration = Duration::from_millis(250);
 const MOST_FAILURES: u32 = 5;
 /// The most asks of one function, so that a loop can't fill the memory.
 const MOST_ASKS: usize = 10_000;
-/// The folders beside Hex's own files that hold what the user writes.
-const OF_THE_USER: [&str; 3] = ["scratchpads", "notes", "first_programs"];
 
-/// The file on screen as the extensions know it. All of them share one copy.
+/// The file on screen as the extensions know it, and where none of them may write. All of them share one copy.
 #[derive(Debug, Clone, Default)]
 pub struct Screen {
     pub snapshot: EditorContextSnapshot,
@@ -52,6 +49,7 @@ pub struct Screen {
     pub indent: String,
     /// An extension has written into the copy, so it can't be brought up to date line by line.
     pub is_written: bool,
+    pub guarded: Guarded,
 }
 
 pub type SharedScreen = Rc<RefCell<Screen>>;
@@ -117,6 +115,7 @@ struct Listener {
 
 struct Watched {
     path: PathBuf,
+    real: PathBuf,
     stamp: Option<(SystemTime, u64)>,
     changed: Option<Instant>,
 }
@@ -132,6 +131,7 @@ struct Timer {
 /// What the functions of `hex.…` reach.
 struct Host {
     folder: PathBuf,
+    is_part_of_hex: bool,
     /// All that it can read in its own folder.
     own: Arc<OwnFiles>,
     kept: Option<PathBuf>,
@@ -187,6 +187,7 @@ impl Machine {
         });
         let host = Rc::new(RefCell::new(Host {
             folder: manifest.folder.clone(),
+            is_part_of_hex: manifest.source == ExtensionSource::BuiltIn,
             own,
             kept,
             settings: settings.collect(),
@@ -410,7 +411,7 @@ impl Machine {
         let mut changed = Vec::new();
         for listener in &mut host.listeners {
             let Some(watched) = &mut listener.watched else { continue };
-            let stamp = file_stamp(&watched.path);
+            let stamp = file_stamp(&watched.real);
             if stamp != watched.stamp {
                 watched.stamp = stamp;
                 watched.changed = Some(now);
@@ -449,78 +450,67 @@ impl Host {
         Ok(V::Null)
     }
 
-    /// The path of a file it may reach: in its own folder, in the one for what it keeps, in the folders that are open,
-    /// the file on screen, and one that the user picked in its settings.
-    fn reach(&self, raw: &str) -> Given<PathBuf> {
+    /// Where it may go: its own folder, the one for what it keeps, the folders that are open, the file on screen, and
+    /// what the user picked in its settings.
+    fn gate(&self) -> Gate {
         let screen = self.screen.borrow();
-        let mut roots = screen.snapshot.roots.clone();
-        roots.extend(self.kept.clone());
         let picked = self.settings.iter().filter(|(setting, _)| setting.kind == ExtensionSettingKind::Path);
         // The usual value was picked by whoever wrote the extension and not by the user.
         let picked = picked.filter(|(setting, value)| *value != setting.default);
         let picked = picked.filter_map(|(_, value)| value.as_str()).filter(|path| !path.trim().is_empty());
-        roots.extend(picked.map(PathBuf::from).filter(|path| path.is_absolute()));
-        let path = path_within(&self.folder, &roots, screen.snapshot.file_path.as_deref(), raw).map_err(Error::Failed)?;
-        if self.is_of_hex(&path) {
-            return Err(Error::Failed(format!("{raw} belongs to Hex itself")));
+        Gate {
+            own: self.folder.clone(),
+            open: screen.snapshot.roots.clone(),
+            kept: self.kept.clone(),
+            picked: picked.map(PathBuf::from).filter(|path| path.is_absolute()).collect(),
+            on_screen: screen.snapshot.file_path.clone(),
+            guarded: screen.guarded.clone(),
+            is_part_of_hex: self.is_part_of_hex,
         }
-        Ok(path)
     }
 
-    /// Whether it is one of the files in which Hex keeps what it knows, such as which extensions are trusted, or
-    /// belongs to another extension. That holds too when somebody has opened Hex's own folder.
-    fn is_of_hex(&self, path: &Path) -> bool {
-        let Some(data) = self.kept.as_deref().and_then(|kept| kept.parent()?.parent()) else { return false };
-        let path = canonical_lenient(path);
-        let Ok(within) = path.strip_prefix(canonical_lenient(data)) else { return false };
-        let is_in = |folder: &Path| path.starts_with(canonical_lenient(folder));
-        let is_text_of_the_user = OF_THE_USER.iter().any(|folder| within.starts_with(folder));
-        !(is_text_of_the_user || is_in(&self.folder) || self.kept.as_deref().is_some_and(is_in))
+    fn reach(&self, raw: &str) -> Given<Reached> {
+        self.gate().reach(raw).map_err(Error::Failed)
     }
 
-    /// The path in its own folder, with `/` in it.
-    fn in_own_folder(&self, path: &Path) -> Option<String> {
-        let (path, folder) = (canonical_lenient(path), canonical_lenient(&self.folder));
-        Some(path.strip_prefix(folder).ok()?.to_str()?.replace('\\', "/"))
-    }
-
-    fn is_on_screen(&self, path: &Path) -> bool {
-        self.screen.borrow().snapshot.file_path.as_deref().is_some_and(|own| same_file(own, path))
+    /// In its own folder there is what was read with its program, whatever lies on the disk now.
+    fn exists(&self, gate: &Gate, place: &Reached) -> bool {
+        match gate.in_own_folder(place) {
+            Some(own) => self.own.has(&own),
+            None => place.real.exists(),
+        }
     }
 
     fn read(&self, raw: &str) -> Given<Option<String>> {
-        let path = self.reach(raw)?;
-        if self.is_on_screen(&path) {
+        let gate = self.gate();
+        let place = gate.reach(raw).map_err(Error::Failed)?;
+        if place.is_on_screen {
             return Ok(Some(self.screen.borrow().snapshot.lines.join("\n")));
         }
         // Its own files are read once, together with its program, and are what was trusted.
-        if let Some(own) = self.in_own_folder(&path) {
+        if let Some(own) = gate.in_own_folder(&place) {
             return Ok(self.own.text(&own).map(str::to_owned));
         }
-        Ok(std::fs::read_to_string(path).ok())
+        Ok(std::fs::read_to_string(place.real).ok())
     }
 
     fn write(&mut self, raw: &str, content: &str) -> Given<V> {
-        let path = self.reach(raw)?;
-        if self.is_on_screen(&path) {
+        let gate = self.gate();
+        let place = gate.reach(raw).map_err(Error::Failed)?;
+        if place.is_on_screen {
             let from = ExtensionTextPos { line: 1, column: 1 };
             let to = self.screen.borrow().end();
             return self.replace(from, to, content, Some(0));
         }
-        if self.in_own_folder(&path).is_some() {
-            let kept = "an extension can't change its own folder. What it keeps goes into hex.kept_folder()";
-            return Err(Error::Failed(kept.to_owned()));
-        }
-        let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, content));
+        gate.may_write(&place).map_err(Error::Failed)?;
+        let folder = place.real.parent().map_or(Ok(()), std::fs::create_dir_all);
+        let written = folder.and_then(|()| std::fs::write(&place.real, content));
         written.map(|()| V::Null).map_err(|error| Error::Failed(format!("{raw} can't be written: {error}")))
     }
 
     fn replace(&mut self, from: ExtensionTextPos, to: ExtensionTextPos, written: &str, caret: Option<usize>) -> Given<V> {
         let written = written.replace("\r\n", "\n").replace('\r', "\n");
-        let on_screen = self.screen.borrow().snapshot.file_path.clone();
-        if on_screen.is_some_and(|path| self.is_of_hex(&path) || self.in_own_folder(&path).is_some()) {
-            return Err(Error::Failed("the file on screen is one that no extension may change".to_owned()));
-        }
+        self.gate().may_type().map_err(Error::Failed)?;
         let file = {
             let mut screen = self.screen.borrow_mut();
             if screen.snapshot.caret.is_none() {
@@ -843,7 +833,7 @@ fn install(vm: &mut Vm, host: &Rc<RefCell<Host>>) -> Given<()> {
     )?;
     give("__hex_indent", &[], |host, _, _| Ok(V::Text(host.screen.borrow().indent.as_str().into())))?;
     give("__hex_problems", &[("file", "text"), ("found", "dynamic")], |host, heap, given| {
-        let file = host.reach(&text(&given[0])?)?;
+        let file = host.reach(&text(&given[0])?)?.path;
         let V::List(found) = &given[1] else { return Err(Error::WrongKind) };
         let found = heap.list(*found)?.iter().map(|one| {
             let at = position(heap, one)?;
@@ -865,11 +855,13 @@ fn install(vm: &mut Vm, host: &Rc<RefCell<Host>>) -> Given<()> {
     })?;
 
     give("__hex_open", &[("path", "text")], |host, _, given| {
-        let path = host.reach(&text(&given[0])?)?;
+        let path = host.reach(&text(&given[0])?)?.path;
         host.ask(Ask::Open(path))
     })?;
     give("__hex_exists", &[("path", "text")], |host, _, given| {
-        Ok(V::Bool(host.reach(&text(&given[0])?)?.exists()))
+        let gate = host.gate();
+        let place = gate.reach(&text(&given[0])?).map_err(Error::Failed)?;
+        Ok(V::Bool(host.exists(&gate, &place)))
     })?;
     give("__hex_read", &[("path", "text")], |host, _, given| {
         Ok(host.read(&text(&given[0])?)?.map_or(V::Null, |content| V::Text(content.into())))
@@ -877,7 +869,7 @@ fn install(vm: &mut Vm, host: &Rc<RefCell<Host>>) -> Given<()> {
     give("__hex_data", &[("path", "text")], |host, heap, given| {
         let raw = text(&given[0])?;
         let Some(source) = host.read(&raw)? else { return Ok(V::Null) };
-        let file = host.reach(&raw)?;
+        let file = host.reach(&raw)?.path;
         let read = data::read(&source);
         let wrong = read.as_ref().err().map_or(&[][..], Vec::as_slice).iter().map(|wrong| {
             let (line, column) = place(&source, wrong.span.start);
@@ -892,10 +884,10 @@ fn install(vm: &mut Vm, host: &Rc<RefCell<Host>>) -> Given<()> {
         host.write(&text(&given[0])?, &text(&given[1])?)
     })?;
     give("__hex_find_up", &[("from", "text"), ("name", "text")], |host, _, given| {
-        let (from, name) = (host.reach(&text(&given[0])?)?, text(&given[1])?);
-        let mut roots = host.screen.borrow().snapshot.roots.clone();
-        roots.push(host.folder.clone());
-        Ok(find_up(&from, &name, &roots).map_or(V::Null, |folder| V::Text(spoken_path(&folder.join(name)).into())))
+        let gate = host.gate();
+        let name = text(&given[1])?;
+        let folder = gate.find_up(&text(&given[0])?, &name, |place| host.exists(&gate, place)).map_err(Error::Failed)?;
+        Ok(folder.map_or(V::Null, |folder| V::Text(spoken_path(&folder.join(name)).into())))
     })?;
     give("__hex_copy", &[("content", "text")], |host, _, given| {
         let content = text(&given[0])?;
@@ -934,7 +926,12 @@ fn install(vm: &mut Vm, host: &Rc<RefCell<Host>>) -> Given<()> {
         let name = text(&given[0])?;
         let event = Event::of(&name).ok_or_else(|| Error::Failed(format!("nothing in Hex is called '{name}'")))?;
         let path = maybe(&given[2], text)?.map(|path| host.reach(&path)).transpose()?;
-        let watched = path.map(|path| Watched { stamp: file_stamp(&path), path, changed: None });
+        let watched = path.map(|place| Watched {
+            stamp: file_stamp(&place.real),
+            path: place.path,
+            real: place.real,
+            changed: None,
+        });
         host.listeners.push(Listener { event, number, failures: 0, watched });
         Ok(V::Null)
     })

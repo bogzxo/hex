@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use hidl_syntax::files;
 use sha2::{Digest, Sha256};
@@ -14,6 +15,7 @@ pub struct OwnFiles {
     folder: PathBuf,
     /// By their path in the folder, with `/` in it.
     files: BTreeMap<String, Vec<u8>>,
+    sum: OnceLock<String>,
 }
 
 impl OwnFiles {
@@ -21,7 +23,7 @@ impl OwnFiles {
     /// could lead out of it, and so are hidden files and the folders in which no script is looked for. The extension
     /// can't read these either.
     pub fn read(folder: &Path) -> Result<Self, String> {
-        let mut it = Self { folder: folder.to_path_buf(), files: BTreeMap::new() };
+        let mut it = Self { folder: folder.to_path_buf(), files: BTreeMap::new(), sum: OnceLock::new() };
         let mut left = MOST_BYTES;
         let mut waiting = vec![(folder.to_path_buf(), String::new())];
         while let Some((within, before)) = waiting.pop() {
@@ -68,17 +70,26 @@ impl OwnFiles {
         std::str::from_utf8(self.bytes(path)?).ok()
     }
 
+    /// Whether a file is called this, or the folder of one.
+    pub fn has(&self, path: &str) -> bool {
+        let folder = if path.is_empty() { String::new() } else { format!("{path}/") };
+        self.files.contains_key(path) || self.files.keys().any(|file| file.starts_with(&folder))
+    }
+
     /// SHA-256 over the names and the contents of all files. The lengths stand in front of both, so that nothing can
     /// move from one file to the next, or from a name to its content, without another sum.
-    pub fn sum(&self) -> String {
-        let mut sum = Sha256::new();
-        for (path, bytes) in &self.files {
-            for part in [path.as_bytes(), bytes] {
-                sum.update((part.len() as u64).to_le_bytes());
-                sum.update(part);
+    /// Worked out once.
+    pub fn sum(&self) -> &str {
+        self.sum.get_or_init(|| {
+            let mut sum = Sha256::new();
+            for (path, bytes) in &self.files {
+                for part in [path.as_bytes(), bytes] {
+                    sum.update((part.len() as u64).to_le_bytes());
+                    sum.update(part);
+                }
             }
-        }
-        sum.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+            sum.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+        })
     }
 }
 

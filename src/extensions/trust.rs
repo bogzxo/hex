@@ -5,12 +5,14 @@ use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use hidl_syntax::data;
 use horizon_ui::settings::{DiskStorage, SettingsStorage};
 
 use super::manifest::ExtensionManifest;
 use super::own_files::OwnFiles;
+use super::runtime::file_stamp;
 use crate::settings::workspace_trust_key;
 
 pub const TRUST_FILE: &str = "trusted_extensions.hor";
@@ -43,17 +45,32 @@ pub struct Look {
 pub struct Trusted {
     /// `None` keeps it for this run only.
     file: Option<PathBuf>,
+    /// How the file looked when it was read.
+    stamp: Option<(SystemTime, u64)>,
     sums: BTreeMap<String, String>,
 }
 
 impl Trusted {
     /// Reads the record. Also says why nothing is trusted if it is there and can't be read.
     pub fn read(file: PathBuf) -> (Self, Option<String>) {
+        // Taken first, so that a change while it is read counts as one.
+        let stamp = file_stamp(&file);
         let (sums, wrong) = match read(&file) {
             Ok(sums) => (sums, None),
             Err(why) => (BTreeMap::new(), Some(why)),
         };
-        (Self { file: Some(file), sums }, wrong)
+        (Self { file: Some(file), stamp, sums }, wrong)
+    }
+
+    /// Reads the record again if another window of Hex has written it. Whether it has, and why the record can't be read.
+    pub fn read_again(&mut self) -> (bool, Option<String>) {
+        let Some(file) = &self.file else { return (false, None) };
+        if file_stamp(file) == self.stamp {
+            return (false, None);
+        }
+        let (now, wrong) = Self::read(file.clone());
+        *self = now;
+        (true, wrong)
     }
 
     pub fn knows(&self, folder: &Path) -> bool {
@@ -66,12 +83,12 @@ impl Trusted {
     }
 
     pub fn allows(&self, files: &OwnFiles) -> bool {
-        self.sum_of(files.folder()) == Some(files.sum().as_str())
+        self.sum_of(files.folder()) == Some(files.sum())
     }
 
     /// From now on it is trusted. An error says that this isn't kept for the next start.
     pub fn give(&mut self, files: &OwnFiles) -> Result<(), String> {
-        let (key, sum) = (key(files.folder()), files.sum());
+        let (key, sum) = (key(files.folder()), files.sum().to_owned());
         self.sums.insert(key.clone(), sum.clone());
         self.keep(|sums| {
             sums.insert(key, sum);

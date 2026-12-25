@@ -20,6 +20,7 @@ use web_time::Instant;
 use horizon_hidl::{HostData, HostMember, HostRef, HostValue, Runtime, Value, host_ref};
 
 use crate::bridge::{AppAction, DiagnosticItem, Severity, SidebarView};
+use crate::extensions::gate::Gate;
 use crate::extensions::manifest::{
     ExtensionCommandInfo, ExtensionError, ExtensionManifest, ExtensionSetting,
     ExtensionViewContribution, apply_extension_value, resolve_confined_path,
@@ -405,9 +406,10 @@ impl HostValue for HexHostValue {
                 let raw = args.first().and_then(Value::as_str).unwrap_or("");
                 let text = args.get(1).and_then(Value::as_str).unwrap_or("").to_owned();
                 let mut eff = effects.borrow_mut();
-                let path = allowed_path(&ext_folder, &eff.editor, raw)?;
+                let gate = gate_of(&ext_folder, &eff.editor);
+                let place = gate.reach(raw)?;
                 // The file on screen is changed in its editor, one step to undo, and left for its save.
-                if eff.editor.file_path.as_deref().is_some_and(|active| same_file(active, &path)) {
+                if place.is_on_screen {
                     let lines = &eff.editor.lines;
                     let last = lines.len().max(1);
                     let end = ExtensionTextPos {
@@ -426,19 +428,19 @@ impl HostValue for HexHostValue {
                     }
                     return Ok(HostData::Value(Value::Null));
                 }
-                if let Some(parent) = path.parent() {
+                gate.may_write(&place)?;
+                if let Some(parent) = place.real.parent() {
                     fs::create_dir_all(parent)
                         .map_err(|e| format!("failed to write '{raw}': {e}"))?;
                 }
-                fs::write(&path, text).map_err(|e| format!("failed to write '{raw}': {e}"))?;
+                fs::write(&place.real, text).map_err(|e| format!("failed to write '{raw}': {e}"))?;
                 Ok(HostData::Value(Value::Null))
             }),
             "find_up" => self.fn_plain(move |args| {
                 let from = args.first().and_then(Value::as_str).unwrap_or("");
                 let name = args.get(1).and_then(Value::as_str).unwrap_or("");
                 let eff = effects.borrow();
-                let start = allowed_path(&ext_folder, &eff.editor, from)?;
-                let found = find_up(&start, name, &allowed_roots(&ext_folder, &eff.editor));
+                let found = gate_of(&ext_folder, &eff.editor).find_up(from, name, |place| place.real.exists())?;
                 Ok(HostData::Value(
                     found.map_or(Value::Null, |p| Value::String(p.to_string_lossy().into_owned())),
                 ))
@@ -1173,15 +1175,11 @@ fn read_confined(
     editor: &EditorContextSnapshot,
     raw: &str,
 ) -> Result<String, String> {
-    let target = allowed_path(folder, editor, raw)?;
-    if editor
-        .file_path
-        .as_deref()
-        .is_some_and(|active| same_file(active, &target))
-    {
+    let place = gate_of(folder, editor).reach(raw)?;
+    if place.is_on_screen {
         return Ok(editor.lines.join("\n"));
     }
-    fs::read_to_string(&target).map_err(|e| {
+    fs::read_to_string(&place.real).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             format!("There is no '{raw}' to read.")
         } else {
@@ -1190,74 +1188,19 @@ fn read_confined(
     })
 }
 
-/// The places an extension may reach: its own folder, the workspace folders and the file on screen.
-fn allowed_roots(folder: &Path, editor: &EditorContextSnapshot) -> Vec<PathBuf> {
-    let mut roots = vec![folder.to_path_buf()];
-    roots.extend(editor.roots.iter().cloned());
-    roots
-}
-
-/// A path an extension gave (from its folder unless it is rooted, as `PathFor` in C#), cleaned of
-/// `.` and `..`, which must stay inside the extension's folder, a workspace folder or be the file
-/// on screen. Symbolic links are looked through, so a link out of a folder does not lead out.
-fn allowed_path(
-    folder: &Path,
-    editor: &EditorContextSnapshot,
-    raw: &str,
-) -> Result<PathBuf, String> {
-    path_within(folder, &editor.roots, editor.file_path.as_deref(), raw)
-}
-
-/// [`allowed_path`] with the folders beside its own, or single files, that the extension may reach.
-pub(super) fn path_within(
-    folder: &Path,
-    roots: &[PathBuf],
-    on_screen: Option<&Path>,
-    raw: &str,
-) -> Result<PathBuf, String> {
-    if raw.trim().is_empty() {
-        return Err("a path is needed".to_owned());
-    }
-    let given = Path::new(raw);
-    let joined = if given.is_absolute() {
-        given.to_path_buf()
-    } else {
-        folder.join(given)
-    };
-    let path = lexical_clean(&joined);
-    if on_screen.is_some_and(|active| same_file(active, &path)) {
-        return Ok(path);
-    }
-    let real = canonical_lenient(&path);
-    let own = std::iter::once(folder).chain(roots.iter().map(PathBuf::as_path));
-    let inside = own
-        .into_iter()
-        .any(|root| real.starts_with(canonical_lenient(&lexical_clean(root))));
-    if inside {
-        Ok(path)
-    } else {
-        Err(format!(
-            "path '{raw}' is outside the extension folder and the workspace"
-        ))
+/// Where an extension that comes with Hex may go: its own folder, the folders that are open and the file on screen.
+fn gate_of(folder: &Path, editor: &EditorContextSnapshot) -> Gate {
+    Gate {
+        own: folder.to_path_buf(),
+        open: editor.roots.clone(),
+        on_screen: editor.file_path.clone(),
+        is_part_of_hex: true,
+        ..Gate::default()
     }
 }
 
-/// `.` and `..` taken out of a path without looking at the disk.
-fn lexical_clean(path: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
-                }
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
+fn allowed_path(folder: &Path, editor: &EditorContextSnapshot, raw: &str) -> Result<PathBuf, String> {
+    Ok(gate_of(folder, editor).reach(raw)?.path)
 }
 
 /// The real path of the deepest part of `path` that exists, with the rest put back.
@@ -1293,33 +1236,6 @@ pub(super) fn same_file(a: &Path, b: &Path) -> bool {
     } else {
         a == b
     }
-}
-
-/// The nearest folder at or over `from` that has something called `name` in it, never leaving
-/// `roots` (C# `FindUp`).
-pub(super) fn find_up(from: &Path, name: &str, roots: &[PathBuf]) -> Option<PathBuf> {
-    let roots: Vec<PathBuf> = roots
-        .iter()
-        .map(|r| canonical_lenient(&lexical_clean(r)))
-        .collect();
-    let mut at = if from.is_dir() {
-        Some(from.to_path_buf())
-    } else {
-        from.parent().map(Path::to_path_buf)
-    };
-    while let Some(dir) = at {
-        if !roots
-            .iter()
-            .any(|root| canonical_lenient(&dir).starts_with(root))
-        {
-            return None;
-        }
-        if dir.join(name).exists() {
-            return Some(dir);
-        }
-        at = dir.parent().map(Path::to_path_buf);
-    }
-    None
 }
 
 pub(super) fn file_stamp(path: &Path) -> Option<(SystemTime, u64)> {
