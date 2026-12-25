@@ -1073,7 +1073,7 @@ mod tests {
             ),
             (
                 "prefabs/player.prefab.hor",
-                "prefab 2d\nentity Player {\n    Sprite2D sprite { asset: assets.sprites.player_idle },\n    entity Drop : prefabs.coin { at: (4, 4) },\n}\n",
+                "prefab 2d\nentity Player {\n    Sprite2D sprite { asset: \"assets/sprites/player_idle.png\" },\n    entity Drop : prefabs.coin { at: (4, 4) },\n}\n",
             ),
             (
                 "prefabs/coin.prefab.hor",

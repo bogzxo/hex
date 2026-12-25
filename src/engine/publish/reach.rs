@@ -263,15 +263,8 @@ fn normal(segment: &str) -> String {
     segment.to_ascii_lowercase().replace(['-', ' '], "_")
 }
 
-fn asset_category(extension: &str) -> &'static str {
-    match extension {
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ase" | "aseprite" => "sprites",
-        "atlas" | "spritesheet" => "sheets",
-        "tmx" | "tsx" | "ldtk" => "maps",
-        "wav" | "ogg" | "mp3" | "flac" | "opus" => "audio",
-        "ttf" | "otf" | "woff" | "woff2" => "fonts",
-        _ => "files",
-    }
+fn is_picture(extension: &str) -> bool {
+    matches!(extension, "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "svg" | "ase" | "aseprite")
 }
 
 /// What the surface maps of a picture add to its name: `hero_n.png` goes with `hero.png`. A game
@@ -303,7 +296,7 @@ impl<'a> Index<'a> {
                 Some((folder, name)) => (name, folder),
                 None => (file.path.as_str(), ""),
             };
-            let (stem, extension) = stem.split_once('.').unwrap_or((stem, ""));
+            let stem = stem.split_once('.').map_or(stem, |(stem, _)| stem);
             let folder: Vec<String> = folder
                 .split('/')
                 .filter(|part| !part.is_empty())
@@ -327,23 +320,6 @@ impl<'a> Index<'a> {
                     index.name(dotted(&folder, stem), file);
                     index.name(format!("layouts.{}", normal(stem)), file);
                 }
-                Kind::Asset if file.path.to_ascii_lowercase().starts_with("assets/") => {
-                    let stem = file
-                        .path
-                        .rsplit('/')
-                        .next()
-                        .and_then(|name| name.rsplit_once('.').map(|(stem, _)| stem))
-                        .unwrap_or(stem);
-                    index.name(dotted(&folder, stem), file);
-                    let kind = asset_category(
-                        &extension
-                            .rsplit('.')
-                            .next()
-                            .unwrap_or("")
-                            .to_ascii_lowercase(),
-                    );
-                    index.name(format!("assets.{kind}.{}", normal(stem)), file);
-                }
                 _ => {}
             }
         }
@@ -355,7 +331,7 @@ impl<'a> Index<'a> {
         let path = file.path.to_ascii_lowercase();
         let parts = path
             .rsplit_once('.')
-            .filter(|(_, extension)| asset_category(extension) == "sprites")
+            .filter(|(_, extension)| is_picture(extension))
             .map(|(stem, extension)| (stem.to_owned(), extension.to_owned()));
         parts.into_iter().flat_map(move |(stem, extension)| {
             MAPS.iter()
@@ -368,8 +344,7 @@ impl<'a> Index<'a> {
         self.by_name.entry(key).or_insert(file);
     }
 
-    /// The file a dotted name such as `assets.sprites.hero.width` points at: the longest prefix
-    /// of it that names one.
+    /// The document that a name such as `prefabs.coin` or `scenes.cave` stands for, also with more behind it.
     fn dotted(&self, name: &str) -> Option<&'a File> {
         let name = normal(name);
         let mut end = name.len();
@@ -381,61 +356,31 @@ impl<'a> Index<'a> {
         }
     }
 
-    /// The file a string names, as a path from the project, from `owner`'s folder or from
-    /// `assets/`, or as a dotted name.
-    fn text(&self, owner: &str, text: &str) -> Option<&'a File> {
-        let text = text.trim().replace('\\', "/");
-        let text = text.trim_start_matches("./");
-        // `room.gltf#Chair` is a part of a model, and the whole file is what ships.
-        let model = [".glb#", ".gltf#", ".obj#"].iter().find_map(|end| Some(text.find(end)? + end.len() - 1));
-        let text = &text[..model.unwrap_or(text.len())];
-        if text.is_empty() || text.len() > 512 {
-            return None;
+    /// The files a string may name. More than one if the same path leads somewhere from the folder of the project and
+    /// from the folder of `owner`: one too many costs a little space, and one that is missing costs the game.
+    fn text(&self, owner: &str, text: &str) -> Vec<&'a File> {
+        if text.len() > 512 {
+            return Vec::new();
         }
-        let folder = owner.rsplit_once('/').map_or("", |(folder, _)| folder);
-        for candidate in [
-            text.to_owned(),
-            format!("{folder}/{text}"),
-            format!("assets/{text}"),
-        ] {
-            if let Some(file) =
-                join(&candidate).and_then(|path| self.by_path.get(&path.to_ascii_lowercase()))
-            {
-                return Some(file);
-            }
+        let places = script_files::places(owner, text);
+        let found: Vec<_> =
+            places.iter().filter_map(|path| self.by_path.get(&path.to_ascii_lowercase()).copied()).collect();
+        if found.is_empty() && !text.contains(['/', ' ']) {
+            return self.dotted(text).into_iter().collect();
         }
-        if !text.contains('/') && !text.contains(' ') {
-            return self.dotted(text);
-        }
-        None
+        found
     }
-}
-
-/// `a/b/../c` as `a/c`; `None` when it climbs out of the project.
-fn join(path: &str) -> Option<String> {
-    let mut parts: Vec<&str> = Vec::new();
-    for part in path.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop()?;
-            }
-            part => parts.push(part),
-        }
-    }
-    Some(parts.join("/"))
 }
 
 /// What a document, script or data file refers to.
 fn references<'a>(index: &Index<'a>, owner: &str, source: &str) -> Vec<&'a File> {
     let mut found = Vec::new();
     for token in tokens(source) {
-        let file = match token {
-            Token::Name(name) => index.dotted(&name),
-            Token::Text(text) => index.text(owner, &text),
-            Token::Number(_) | Token::Mark(_) => None,
-        };
-        found.extend(file);
+        match token {
+            Token::Name(name) => found.extend(index.dotted(&name)),
+            Token::Text(text) => found.extend(index.text(owner, &text)),
+            Token::Number(_) | Token::Mark(_) => {}
+        }
     }
     found
 }
@@ -503,7 +448,7 @@ pub(crate) fn plan(
         .iter()
         .map(String::as_str)
         .chain(fallback)
-        .find_map(|name| index.text("", name).filter(|f| f.kind == Kind::Scene))
+        .find_map(|name| index.text("project.hor", name).into_iter().find(|f| f.kind == Kind::Scene))
         .or_else(|| {
             scenes
                 .iter()
@@ -545,7 +490,7 @@ pub(crate) fn plan(
         let linked: Vec<&File> = if file.kind == Kind::Asset && !file.path.ends_with(".hor") {
             quoted_values(&source)
                 .iter()
-                .filter_map(|text| index.text(&file.path, text))
+                .flat_map(|text| index.text(&file.path, text))
                 .collect()
         } else {
             references(&index, &file.path, &source)
@@ -660,16 +605,52 @@ mod tests {
         assert!(!glob("assets/?.png", "assets/ab.png"));
     }
 
+    /// The files `plan` keeps of a project with these.
+    fn kept(name: &str, files: &[(&str, &str)]) -> BTreeSet<String> {
+        let root = std::env::temp_dir().join(format!("hex-reach-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (path, text) in files {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let plan = plan(&root, &Inventory::scan(&root, &[]).unwrap(), None).unwrap();
+        let _ = fs::remove_dir_all(&root);
+        plan.kept
+    }
+
     #[test]
-    fn names_resolve_to_the_longest_known_prefix() {
-        let files = vec![File {
-            path: "assets/sprites/hero-run.png".into(),
-            kind: Kind::Asset,
-            size: 1,
-        }];
-        let index = Index::new(&files);
-        assert!(index.dotted("assets.sprites.hero_run.width").is_some());
-        assert!(index.dotted("assets.sprites.villain").is_none());
+    fn of_two_files_with_one_name_the_one_that_is_meant_ships() {
+        let kept = kept("places", &[
+            ("project.hor", "project { entry_scene: \"scenes/Main.scene.hor\" }"),
+            ("scenes/Main.scene.hor", "scene 2d\nentity A { Tilemap2D map { asset: \"maps/a.tmx\" }, Sprite2D sprite { asset: \"hero.png\" } }\n"),
+            ("scripts/Hero.hor", "func hit() { play_sound(\"hit.wav\"); }"),
+            ("maps/a.tmx", "<image source=\"tiles.png\"/>"),
+            ("maps/tiles.png", ""),
+            // The game looks for what a scene or a script names in the folder of the project and nowhere else.
+            ("hero.png", ""),
+            ("scenes/hero.png", ""),
+            ("assets/hero.png", ""),
+            ("hit.wav", ""),
+            ("scripts/hit.wav", ""),
+            ("assets/hit.wav", ""),
+        ]);
+        let of: Vec<_> = kept.iter().filter(|path| !path.ends_with(".hor")).collect();
+        assert_eq!(of, ["hero.png", "hit.wav", "maps/a.tmx", "maps/tiles.png"]);
+    }
+
+    #[test]
+    fn names_stand_for_documents_only() {
+        let kept = kept("names", &[
+            ("project.hor", "project { entry_scene: \"scenes/Main.scene.hor\" }"),
+            ("scenes/Main.scene.hor", "scene 2d\nentity A : prefabs.coin { sprite.layer: 1 }\n"),
+            ("prefabs/coin.prefab.hor", "prefab 2d\nentity Coin { Sprite2D sprite { asset: \"assets/sprites/coin.png\" } }\n"),
+            ("scripts/A.hor", "func f() { let a = assets.sprites.hero; }"),
+            ("assets/sprites/coin.png", ""),
+            ("assets/sprites/hero.png", ""),
+        ]);
+        assert!(kept.contains("assets/sprites/coin.png"), "{kept:?}");
+        assert!(!kept.contains("assets/sprites/hero.png"), "{kept:?}");
     }
 
     #[test]
