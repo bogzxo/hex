@@ -1043,7 +1043,7 @@ fn left_out(component: &Component, source: &str) -> Vec<(String, String)> {
         default_fields(&component.kind).iter().map(|(key, _)| (*key).to_owned()).collect()
     };
     // A 3D component has all of its fields in the inspector already.
-    if !is_pipeline && !component.kind.ends_with("3D") {
+    if !is_pipeline && !schema3d::is_solid(&component.kind) {
         let more = schema3d::all_fields(&component.kind);
         let more = more.iter().flat_map(|fields| fields.iter()).map(|field| &field.name);
         let more: Vec<_> = more.filter(|name| !keys.contains(name)).cloned().collect();

@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use glam::{Quat, Vec2, Vec3};
 use horizon::assets3d::CookService;
 use horizon::components3d::{Animator3D, BoneAttachment3D, Collider3D, Plants3D, Ground3D, GroundPart3D, attach_to_bone};
-use horizon::components3d::{BlockCsg3D, BlockKind3D, NaniteMesh3D, PrototypeBlock3D, Quality3D, block_tree};
+use horizon::components3d::{BlockCsg3D, BlockKind3D, NaniteMesh3D, PrototypeBlock3D, Quality3D, Water3D, block_tree};
 use horizon::graphics::Card;
 use horizon::core::threading::WorkScheduler;
 use horizon::Frame;
@@ -34,6 +34,7 @@ use super::models::{Models, News};
 use super::gizmos3d::{self, Grip, Pull, Stand};
 use super::grass3d::{self, Brush, Paints};
 use super::play::LivePoses;
+use super::river3d::Bend;
 use super::publish::dialog::wrap;
 use super::scene_tree::ROW;
 use super::selection::{self, Along};
@@ -351,9 +352,12 @@ fn standing(normal: Vec3, aligned: bool) -> Quat {
 }
 
 const BLOCK: &str = "PrototypeBlock3D";
+const WATER: &str = "Water3D";
+/// Metres above the ground at which a new water has its surface, so that it can be seen before there is a hollow for it.
+pub(super) const ABOVE_GROUND: f32 = 0.2;
 /// The entry of the menu for new entities that makes a player.
 const PLAYER: &str = "Player with its own script";
-const WIND_HINT: &str = "Whether the chosen figure plays its clip, particles fly and plants sway. Plants take a Wind strength above 0 in the scene's WorldEnvironment3D";
+const WIND_HINT: &str = "Whether the chosen figure plays its clip, particles fly and plants sway. Plants take a Weather in the scene whose Wind is above 0";
 const STEPS_HINT: &str = if cfg!(target_os = "macos") {
     "The steps things are moved in (G). They also stop at the sides of their neighbours. Hold Cmd to move freely"
 } else {
@@ -401,6 +405,8 @@ pub(super) struct Viewport3D {
     /// The poses of the running game that are on show, by their version, and what was held then.
     followed: Option<(u64, Option<usize>)>,
     dragged: Option<Dragged>,
+    /// The river whose handle is held.
+    pub(super) bend: Option<Bend>,
     dropped: Option<Dropped>,
     carried: Option<Carried>,
     landing: Option<Landing>,
@@ -411,7 +417,7 @@ pub(super) struct Viewport3D {
     /// V is held, and what is dragged goes with one of its corners.
     by_corner: bool,
     /// Metres.
-    grid: Option<f32>,
+    pub(super) grid: Option<f32>,
     /// Whether handles follow the axes of the entity and not the world's.
     own_axes: bool,
     /// The selection that has its line, and the text it was found in.
@@ -520,6 +526,7 @@ impl Viewport3D {
             clicked: None,
             followed: None,
             dragged: None,
+            bend: None,
             dropped: None,
             carried: None,
             landing: None,
@@ -664,6 +671,7 @@ impl Viewport3D {
         self.kept.insert(before_path, before);
         (self.pick, self.marked) = (None, None);
         (self.dragged, self.dropped, self.landing, self.carried) = (None, None, None, None);
+        self.bend = None;
         self.copied = None;
         self.trial = None;
         self.extractor.mark([]);
@@ -733,7 +741,8 @@ impl Viewport3D {
         let grows = !self.extractor.grass().is_empty()
             || self.extractor.needs_ground()
             || self.scene.world.resources.contains::<Plants3D>();
-        if grows || painting {
+        // A point of a river goes over the ground.
+        if grows || painting || self.bend.is_some() {
             let changed = !self.ground_known;
             if painting {
                 let one = chosen.first().filter(|_| chosen.len() == 1).and_then(|index| self.scene.id_of(*index));
@@ -879,11 +888,16 @@ impl Viewport3D {
         let own_block = document.entities[index].component(BLOCK);
         let shape = own_block.and_then(|block| document::field_value(&block.fields, &document.source, &["shape"]));
         let shape = shape.map_or("box", str::trim);
-        let middle = blockout::middle(shape);
+        // A water has faces to pull at like a block, and lies below its entity.
+        let water = document.entities[index].component(WATER).filter(|_| own_block.is_none());
+        let (middle, usual) = match water {
+            Some(_) => (Vec3::NEG_Y, Water3D::default().size),
+            None => (blockout::middle(shape), Vec3::ONE),
+        };
         // Curved stairs have no box to pull at, their size is that of a step.
-        let block = own_block.filter(|_| shape != "curved_stairs").map(|block| {
+        let block = own_block.filter(|_| shape != "curved_stairs").or(water).map(|block| {
             let size = document::field_value(&block.fields, &document.source, &["size"]).and_then(document::vector3);
-            let half = size.unwrap_or(Vec3::ONE) * 0.5;
+            let half = size.unwrap_or(usual) * 0.5;
             (world * glam::Affine3A::from_translation(middle * half), half)
         });
         let hole = own_block.and_then(|block| {
@@ -1190,6 +1204,11 @@ impl Viewport3D {
         }
     }
 
+    /// Whether a handle is held.
+    const fn drags(&self) -> bool {
+        self.dragged.is_some() || self.bend.is_some()
+    }
+
     fn let_go(&mut self) {
         (self.hold, self.flight) = (None, Flight::default());
     }
@@ -1300,7 +1319,7 @@ impl EngineWorkspaceView {
             let eye = &view.eye;
             ctx.canvas.clipped(area, |canvas| gizmos3d::paint_spot(canvas, ctx.theme, eye, area, at, turn));
         }
-        // A cut is only the hole it makes, so the renderer has nothing to put an outline around.
+        // A cut is only the hole it makes and a water no mesh, so the renderer has nothing to put an outline around.
         for cut in self.chosen_cuts(view) {
             ctx.canvas.clipped(area, |canvas| gizmos3d::paint_box(canvas, ctx.theme, &view.eye, area, cut));
         }
@@ -1334,11 +1353,22 @@ impl EngineWorkspaceView {
             if let Some(at) = corner.and_then(|corner| eye.on_screen(corner, area.size())) {
                 ctx.canvas.clipped(area, |canvas| canvas.circle(area.min() + at, 5.0, ctx.theme.accent));
             }
-            if let (Some(dragged), Some(point)) = (&view.dragged, self.hover) {
-                let width = ctx.font.measure(&dragged.says, 13.0).x + 16.0;
+            if let Some((_, line)) = self.chosen_river() {
+                let hot = match &view.bend {
+                    Some(bend) => Some(bend.held),
+                    None => self
+                        .hover
+                        .filter(|point| area.contains(*point) && !hits.iter().any(|region| region.area.contains(*point)))
+                        .and_then(|point| line.pick(&view.eye, area.size(), point - area.min())),
+                };
+                ctx.canvas.clipped(area, |canvas| line.paint(canvas, ctx.theme, &view.eye, area, hot));
+            }
+            let says = view.dragged.as_ref().map(|dragged| &dragged.says).or(view.bend.as_ref().map(|bend| &bend.says));
+            if let (Some(says), Some(point)) = (says.filter(|says| !says.is_empty()), self.hover) {
+                let width = ctx.font.measure(says, 13.0).x + 16.0;
                 let rect = Rect::new(point.x + 14.0, point.y + 12.0, width, 24.0);
                 ctx.canvas.rounded_rect(rect, 5.0, ctx.theme.floating());
-                label(ctx.canvas, ctx.font, &dragged.says, rect.x + 8.0, rect.y + 4.0, ctx.theme.text);
+                label(ctx.canvas, ctx.font, says, rect.x + 8.0, rect.y + 4.0, ctx.theme.text);
             }
         }
         // Over the handles, which stand where the picture is missing.
@@ -1725,7 +1755,8 @@ impl EngineWorkspaceView {
     fn chosen_cuts(&self, view: &Viewport3D) -> Vec<(glam::Affine3A, Vec3)> {
         let Some(document) = &self.document else { return Vec::new() };
         let cut = |index: &usize| {
-            let Some(block) = document.entities.get(*index).and_then(|node| node.component(BLOCK)) else { return false };
+            let Some(node) = document.entities.get(*index) else { return false };
+            let Some(block) = node.component(BLOCK) else { return node.component(WATER).is_some() };
             document::field_value(&block.fields, &document.source, &["csg"]).is_some_and(|csg| csg.trim() == "subtract")
         };
         self.chosen().into_iter().filter(cut).filter_map(|index| view.stand(document, index).block).collect()
@@ -1765,7 +1796,7 @@ impl EngineWorkspaceView {
 
     /// Whether a handle is held, or a brush is painting.
     pub(super) fn drags_3d(&self) -> bool {
-        self.view3d.borrow().as_ref().is_some_and(|view| view.dragged.is_some() || view.brush.is_painting())
+        self.view3d.borrow().as_ref().is_some_and(|view| view.drags() || view.brush.is_painting())
     }
 
     /// What the menu for new entities offers in a 3D document: blocks, and starting points made of them.
@@ -1777,9 +1808,13 @@ impl EngineWorkspaceView {
         let shapes = blockout::SHAPES.iter().map(|(name, ..)| makes("Block", name));
         let seeds = blockout::SEEDS.iter().map(|seed| makes("Blockout", seed.name));
         let effects = particles3d::EFFECTS.iter().map(|effect| makes("Particles", effect.name));
+        let waters = particles3d::WATERS.iter().map(|(name, ..)| makes("Water", name));
+        let weathers = particles3d::WEATHERS.iter().map(|(name, _)| makes(particles3d::WEATHER, name));
         let player = (PLAYER.to_owned(), Hit::Create(Some(PLAYER.to_owned())));
         let blocks = [player, super::heading("One block")].into_iter().chain(shapes);
-        blocks.chain([super::heading("Several blocks to start with")]).chain(seeds).chain([super::heading("Fire, smoke and weather")]).chain(effects).collect()
+        let blocks = blocks.chain([super::heading("Several blocks to start with")]).chain(seeds);
+        let effects = blocks.chain([super::heading("Fire and smoke")]).chain(effects);
+        effects.chain([super::heading("Weather and water")]).chain(weathers).chain(waters).collect()
     }
 
     /// Makes what an entry of [`block_menu`](Self::block_menu) stands for. `false` when it is none.
@@ -1814,12 +1849,22 @@ impl EngineWorkspaceView {
             }
         } else if what == "Particles" {
             let Some(effect) = particles3d::EFFECTS.iter().find(|effect| effect.name == name) else { return false };
-            // Rain and snow lie above whoever looks, wherever they stand.
-            let at = if effect.above > 2.0 { Vec3::Y * effect.above } else { place + Vec3::Y * effect.above };
+            let at = place + Vec3::Y * effect.above;
             match effect.alone() {
                 Some(emitter) => document.create_3d(None, name, Some(emitter), at, None),
                 None => document.create_group(name, at, effect.children()),
             }
+        } else if what == "Water" {
+            let Some((_, kind, fields)) = particles3d::WATERS.iter().find(|(known, ..)| *known == name) else { return false };
+            document.create_3d(None, name, Some((kind, fields)), place + Vec3::Y * ABOVE_GROUND, None)
+        } else if what == particles3d::WEATHER {
+            let Some((_, fields)) = particles3d::WEATHERS.iter().find(|(known, _)| *known == name) else { return false };
+            // Only the first weather of a scene counts, so the one that is there is chosen in place of a second.
+            if let Some(there) = document.entities.iter().position(|node| node.component(what).is_some()) {
+                self.select(Some(there));
+                return true;
+            }
+            document.create_3d(None, what, Some((what, fields)), Vec3::ZERO, None)
         } else {
             let Some(seed) = blockout::SEEDS.iter().find(|seed| seed.name == name) else { return false };
             document.create_group(name, place, seed.children())
@@ -1960,6 +2005,9 @@ impl EngineWorkspaceView {
     /// Takes hold of a handle of the selection, if one is under the pointer. With `copy` a copy goes with it and
     /// the entity stays.
     fn grab_3d(&mut self, point: Vec2, area: Rect, copy: bool) -> bool {
+        if !copy && self.grab_river(point, area) {
+            return true;
+        }
         let Some(mut index) = self.selected() else { return false };
         let mut chosen = self.chosen();
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return false };
@@ -2015,7 +2063,7 @@ impl EngineWorkspaceView {
         view.dragged = Some(Dragged {
             index,
             along: Along::new(document, index, &chosen),
-            block: node.components.iter().position(|component| component.kind == BLOCK),
+            block: [BLOCK, WATER].iter().find_map(|kind| node.components.iter().position(|component| component.kind == *kind)),
             pull: Pull {
                 grip,
                 stand,
@@ -2045,6 +2093,9 @@ impl EngineWorkspaceView {
     }
 
     fn pull_3d(&mut self, point: Vec2, area: Rect, free: bool, both: bool) {
+        if self.bend_river(point, area, free, both) {
+            return;
+        }
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
         if view.dragged.as_ref().is_some_and(|dragged| dragged.revision != document.revision()) {
             view.forget_drag();
@@ -2108,7 +2159,7 @@ impl EngineWorkspaceView {
     pub(super) fn set_down_3d(&mut self) {
         let chosen = self.chosen();
         let (Some(document), Some(view)) = (&mut self.document, self.view3d.get_mut()) else { return };
-        if view.dragged.is_some() {
+        if view.drags() {
             return;
         }
         if !view.scene.is_up_to_date(document) {
@@ -2148,7 +2199,7 @@ impl EngineWorkspaceView {
     fn release_3d(&mut self, keep: bool) {
         let Some(view) = self.view3d.get_mut() else { return };
         view.let_go();
-        if self.end_stroke(keep) {
+        if self.end_stroke(keep) || self.end_bend(keep) {
             return;
         }
         let Some(view) = self.view3d.get_mut() else { return };
@@ -2400,7 +2451,7 @@ impl EngineWorkspaceView {
                     }
                     self.pull_3d(event.mouse, area, false, event.modifiers.shift);
                     true
-                } else if *down && matches!(key, Key::Enter | Key::KeypadEnter) && view.dragged.is_some() {
+                } else if *down && matches!(key, Key::Enter | Key::KeypadEnter) && view.drags() {
                     self.release_3d(true);
                     ctx.release();
                     true
@@ -2409,21 +2460,21 @@ impl EngineWorkspaceView {
                     && event.modifiers.primary()
                     && event.modifiers.shift
                     && !open
-                    && view.dragged.is_none()
+                    && !view.drags()
                 {
                     self.copy_again();
                     true
-                } else if *key == Key::Escape && *down && (view.dragged.is_some() || view.brush.is_painting()) {
+                } else if *key == Key::Escape && *down && (view.drags() || view.brush.is_painting()) {
                     self.release_3d(false);
                     ctx.release();
                     true
-                } else if *down && view.dragged.is_some() && *key == Key::Z && event.modifiers.primary() {
+                } else if *down && view.drags() && *key == Key::Z && event.modifiers.primary() {
                     // What it would take back is the drag, which is no step yet.
                     self.release_3d(false);
                     ctx.release();
                     true
                 } else if *down
-                    && view.dragged.is_some()
+                    && view.drags()
                     && (matches!(key, Key::Delete | Key::F2) || event.modifiers.primary() && !matches!(key, Key::S))
                 {
                     // Whatever makes entities, takes them away or chooses others waits until the handle is let go.
@@ -3163,7 +3214,23 @@ mod tests {
         let mut world = DocumentWorld3D::new(Path::new("."));
         world.read(document);
         assert!(world.problems.is_empty(), "{:?}", world.problems);
-        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 25);
+        // Of the weathers only the first is made, a scene has one.
+        assert_eq!(document.entities.iter().filter(|node| node.parent.is_none()).count(), 26);
+    }
+
+    /// The entity stands on the surface, and one pulls at what lies below it.
+    #[test]
+    fn a_lake_is_pulled_larger_like_a_block() {
+        let mut view = view();
+        view.document = Some(Document::parse("Test.scene.hor".into(), "scene 3d\n".into()).unwrap());
+        assert!(view.create_blocks("Water: Pool"));
+        let (index, document) = (view.selected.unwrap(), view.document.as_ref().unwrap());
+        let view3d = view.view3d.borrow();
+        let (middle, half) = view3d.as_ref().unwrap().stand(document, index).block.unwrap();
+        assert_eq!(half, Vec3::new(4.0, 0.75, 2.0));
+        let surface = document.world3(index).translation.y;
+        assert!((middle.translation.y - (surface - 0.75)).abs() < 1e-5);
+        assert_eq!(view.chosen_cuts(view3d.as_ref().unwrap()).len(), 1, "it has an outline");
     }
 
     #[test]
@@ -3357,7 +3424,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("tree.obj"), "v 0 0 0\nv 1 0 0\nv 0 2 0\nv 1 2 0\nf 1 2 3\nf 2 4 3\n").unwrap();
         for (wind, strength, goes_on) in [("tree", 0.5, true), ("tree", 0.0, false), ("none", 0.5, false)] {
-            let source = format!("scene 3d\nentity Sky {{\n  WorldEnvironment3D environment {{\n    wind_strength: {strength}\n  }}\n}}\nentity Tree {{\n  NaniteMesh3D mesh {{\n    asset: \"tree.obj\",\n    wind: {wind}\n  }}\n}}\n");
+            let source = format!("scene 3d\nentity Sky {{\n  Weather weather {{\n    wind: {strength}\n  }}\n}}\nentity Tree {{\n  NaniteMesh3D mesh {{\n    asset: \"tree.obj\",\n    wind: {wind}\n  }}\n}}\n");
             let document = Document::parse("Test.scene.hor".into(), source).unwrap();
             let mut view = Viewport3D::new(&root, Path::new("Test.scene.hor"));
             view.scene.read(&document);

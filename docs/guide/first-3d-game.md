@@ -88,7 +88,7 @@ A scene without a light is black in the game. The button **Scene light** above t
 
 - `DirectionalLight3D` is the sun. Where it stands doesn't matter, only how it is turned.
 - `OmniLight3D` is a lamp that shines to all sides, `SpotLight3D` a cone.
-- `WorldEnvironment3D` is the sky and the look of the whole picture: exposure, fog and wind.
+- `WorldEnvironment3D` is the sky and the look of the whole picture: exposure and fog.
 - `LightProbeVolume3D` is a box in which walls and floors light each other. The yard has one. Make it a little larger than your room.
 
 There is one sun and one environment for a scene, and as many lamps as you like.
@@ -102,14 +102,46 @@ How much of the graphics card the picture may use is the **quality** of the `Wor
 
 Shadows, textures, grass, light probes and reflections have a field each for the case that one of them should be better or cheaper than the rest.
 
-## Fire, smoke and rain
+## Fire and smoke
 
-The menu for new entities has fire, smoke, sparks, dust, rain and snow under **Fire, smoke and weather**. The view shows them as long as **Motion** is on. Each is a `ParticleEmitter3D` that you change in the Inspector:
+The menu for new entities has fire, smoke, sparks and dust under **Fire and smoke**. The view shows them as long as **Motion** is on. Each is a `ParticleEmitter3D` that you change in the Inspector:
 
 - `rate` is how many are born in a second and `lifetime` how long each lives. `maximum` has to be at least as much as both multiplied, or there is no room for all of them.
 - `lands` says what becomes of them on the ground. They land on whatever has a collider and stands still.
 - `lit: 1` takes the light around them, for smoke and dust. Fire and sparks have `lit: 0` and glow by `start_emissive_strength`.
-- Rain and snow have `follows_camera`, so they fall wherever the player goes. Their height is counted from the camera.
+- `follows_camera` keeps them around whoever looks, for dust or leaves in the air of the whole scene. Their height is counted from the camera then.
+
+## Wind, rain and snow
+
+A scene has one `Weather`, and everything takes it from there. **Wind**, **Rain** and **Snow** under **Weather** in the menu for new entities make one to begin with. If the scene has one already, they choose it.
+
+- `wind` goes from 0 to 1, a gale of 17 metres a second. It comes in gusts, so 0.3 is already a windy day. `wind_direction` is where it blows to, in degrees. Plants sway in it, smoke drifts, and light things that lie in the open are pushed.
+- `rain` and `snow` go from 0 to 1. They fall around the camera, wherever the player goes.
+- The ground gets wet while it rains and dries afterwards, sooner in warm air and wind. `dry_time` is how many seconds that takes. A wet floor is slippery.
+- Snow melts when the `temperature` is above 0.
+
+## What falls and what can be pushed
+
+Give a block or a model a `RigidBody3D` and it falls, rolls and can be pushed. How heavy it is follows from its size and from `made_of` of its collider, stone, wood or metal for example. While `made_of` is `auto`, Hex goes by the names of its material and pictures, and what tells nothing weighs as much as wood.
+
+- A crate of one metre is a full block of wood to begin with, more than half a ton, and no player moves that. `hollow` says how much of it is empty, so `hollow: 0.85` makes a crate of it that can be pushed.
+- `mass` sets the kilograms yourself. As long as it is empty, the Inspector leaves it to size and material, and `friction` is the same.
+- `push_force` of the player's `CharacterBody3D` is how strongly they push, in newtons. 600 moves about 90 kilograms over dry stone, and more over ice.
+- `wind` of the `RigidBody3D` is how much of the wind it feels, 0 for things that stand in a house.
+
+## A lake
+
+**Lake** and **Pool** in the menu for new entities make a `Water3D`. The entity stands on the middle of the surface, and the water reaches down from there. Pull at its sides and at its bottom to make it larger, until the shore hides its edge.
+
+- Its waves come from the wind of the `Weather` and from its size, so a large lake has higher ones than a pond. `waves` makes them higher or lower, and 0 leaves it still.
+- `visibility` is how many metres one can see into it, and `color` that of deep water.
+- Whoever has the camera or the `AudioListener3D` below the surface hears everything dull, except what is on the bus `interface`. A sound on the other side of the surface is quiet.
+
+**Brook** makes a `River3D`, a line of points that the water flows along from the first to the last. Pull a point to move it, pull between two points to get a new one, and pull a bank to make the river wider or narrower there.
+
+- `width` is how many metres it is wide. `widths` says it for each point, also in metres, and is what a bank writes that you pull.
+- `speed` is how fast it flows in the middle, in metres a second, where it is as wide as `width`. It is slower at the banks and carries along whatever floats.
+- `rise` is how many metres it rises after five minutes of the strongest rain.
 
 ## Put in a model
 
@@ -119,7 +151,7 @@ One unit is one metre. A model made in centimetres comes out a hundred times too
 
 The model brings its own materials. Add a `Material3D` to change them: it begins with the values of the model. Each one you add is for the next material of the model, and its **slot** says which. A tree often has its bark first and its leaves second. How much sunlight comes through leaves is their **translucency**. Hex guesses it from the model when the file doesn't say it.
 
-Plants sway in the wind, in the game and in the view while the button **Motion** above it is on. How strong the wind blows is the **wind_strength** of the `WorldEnvironment3D`, and **wind_direction** is where it blows to. It comes in gusts, so 0.3 is already a windy day.
+Plants sway in the wind, in the game and in the view while the button **Motion** above it is on. The wind is that of the scene's `Weather`.
 
 A model that isn't a plant from a library stands still at first. Choose grass, bush or tree as the **wind** of its `NaniteMesh3D`.
 
@@ -142,7 +174,7 @@ A yard has gravel, cobbles and grass on one floor. `Ground3D` lays up to four su
 
 Hex keeps what you paint in a picture in the folder `paint` of the project, and saves it together with the scene. You can also paint it in another program. A floor that also has a `PlantField3D` shows both in the panel, so the grass grows where you want it on the ground you paint.
 
-The player's steps sound like the layer under the foot. `prefabs/player.prefab.hor` has a `Footsteps3D` with the sound of a hard floor, and a `StepSound3D` each for grass, gravel and wood, twice so that they take turns. The **ground** of one is a word that has to be in the name of the layer, which is the name you gave it in the Inspector. Where nothing is painted, it is the tag or the name of the thing the player walks on, so a block called `WoodBridge` sounds like wood. Put your own files in place of those in `audio/steps`, or add another `StepSound3D` for another ground.
+The player's steps sound like the layer under the foot. `prefabs/player.prefab.hor` has a `Footsteps3D` with the sound of a hard floor, and a `StepSound3D` each for grass, gravel and wood, twice so that they take turns. The **ground** of one is what the thing under the foot has to be made of. Colliders, materials, blocks and painted layers have the same choice. While that is `auto`, a word in the name of the layer, the thing or its material says it, so a block called `WoodBridge` is of wood. Put your own files in place of those in `audio/steps`, or add another `StepSound3D` for another ground.
 
 A script can ask for the layer too. `hit.entity.ground?.under(hit.point)` gives its `name`.
 
