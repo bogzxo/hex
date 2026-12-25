@@ -244,7 +244,7 @@ fn home(root: &Path, files: &[PathBuf], kind: Category) -> PathBuf {
 }
 
 /// Whether two files hold the same.
-fn alike(a: &Path, b: &Path) -> bool {
+pub(super) fn alike(a: &Path, b: &Path) -> bool {
     let read = || -> std::io::Result<bool> {
         let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
         if a.metadata()?.len() != b.metadata()?.len() {

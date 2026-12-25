@@ -1689,6 +1689,9 @@ impl EngineWorkspaceView {
     /// The clip belongs to the model now. A figure that had none before plays it.
     fn took_clip(&mut self, trial: Option<clips::Trial>, taken: &clips::Taken) {
         let Some(trial) = trial else { return };
+        if taken.is_gone {
+            return self.push_console(format!("{} no longer has the clip {}", trial.model, taken.name), false);
+        }
         self.push_console(format!("{} has the clip {} now", trial.model, taken.name), false);
         let Some(document) = &mut self.document else { return };
         let is_it = |node: &document::Entity| node.name == trial.entity && node.component("NaniteMesh3D").is_some();

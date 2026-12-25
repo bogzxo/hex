@@ -1,15 +1,19 @@
 //! Clips from other files for a figure of the scene. A dropped one plays on the figure at once, and nothing is written until
 //! somebody takes it. Then the file goes beside the project's other animations, and the list beside the model says that the
 //! model has one clip more. The model itself stays as it was made.
+//!
+//! Bones whose names say nothing are asked for, one after the other. The answers go into the same list, for every file with
+//! the same skeleton.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use glam::Vec2;
 
-use horizon::assets3d::clips::{ClipList, TakenClip, list_of};
-use horizon::motion::{self, Carry, Motion, MotionError, MotionFormat, Way, carry_over};
+use horizon::assets3d::clips::{ClipList, Matched, TakenClip, list_of, skeleton_id};
+use horizon::motion::{self, Carry, Motion, MotionError, MotionFormat, Role, Way, carry_over};
 use horizon::render3d::nanite::mesh3d::import::FolderFiles;
 use horizon::render3d::nanite::mesh3d::rig::Clip;
 use horizon_core::Rect;
@@ -24,6 +28,11 @@ const NAMED: usize = 4;
 /// The panel over the view without what it says at its foot, and the lines of that.
 const PANEL: Vec2 = Vec2::new(300.0, 148.0);
 const LINE: f32 = 19.0;
+/// A row of buttons, and a bone that can be chosen.
+const ROW: f32 = 34.0;
+const OFFER: f32 = 24.0;
+/// Bones that are offered at once.
+const OFFERS: usize = 8;
 
 /// The buttons of the panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,8 +41,30 @@ pub(super) enum Press {
     Step(bool),
     Way,
     Feet,
+    /// The bone that was asked for, as its number among those that can be it.
+    Bone(usize),
+    /// Shows the bones from this one on.
+    Bones(usize),
+    /// Takes the last answer back.
+    Back,
     Take,
+    /// Takes the clip away from the model again.
+    Remove,
     Close,
+}
+
+/// What somebody said the joints of the file and those of the figure are.
+type Hand = [BTreeMap<Role, String>; 2];
+
+/// A question for a bone that has to be known, and whose name says nothing.
+struct Ask {
+    /// 0 is the file and 1 the figure, as in [`Hand`].
+    whose: usize,
+    role: Role,
+    /// The joints that can be it, with where they are.
+    offers: Vec<(String, String)>,
+    /// The first that is seen.
+    first: usize,
 }
 
 /// What a file with clips and a figure have to do with each other, once both are read.
@@ -41,6 +72,64 @@ pub(super) struct Pair {
     from: Motion,
     to: Motion,
     list: ClipList,
+    /// Where the file lies in the project, if it is in there already.
+    place: Option<String>,
+}
+
+impl Pair {
+    /// The list with what was said by hand.
+    fn list_with(&self, hand: &Hand) -> ClipList {
+        let mut list = self.list.clone();
+        note(&mut list, &self.said(hand));
+        list
+    }
+
+    /// What was said, by skeleton.
+    fn said(&self, hand: &Hand) -> Vec<Matched> {
+        let said = [&self.from, &self.to].into_iter().zip(hand).filter(|(_, bones)| !bones.is_empty());
+        said.map(|(motion, bones)| Matched { skeleton: skeleton_id(&motion.rig), bones: bones.clone() }).collect()
+    }
+
+    /// The next bone that has to be asked for.
+    fn ask(&self, hand: &Hand) -> Option<Ask> {
+        let list = self.list_with(hand);
+        [&self.from, &self.to].into_iter().enumerate().find_map(|(whose, motion)| {
+            let (body, joints) = (list.body_of(&motion.rig), &motion.rig.joints);
+            let role = *body.missing().first()?;
+            let hips = body.get(Role::Hips);
+            let hangs = |joint: usize| {
+                let above = |at: &usize| joints[*at].parent.map(|parent| parent as usize);
+                hips.is_none_or(|hips| std::iter::successors(above(&joint), above).any(|at| at == hips))
+            };
+            let mut offers: Vec<(String, String)> = vec![];
+            for (number, joint) in joints.iter().enumerate() {
+                let is_taken = body.joints.iter().any(|(other, at)| *at as usize == number && Role::NEEDED.contains(other));
+                // Of two with the same name only the first can be meant.
+                if joint.name.is_empty() || is_taken || !hangs(number) || offers.iter().any(|(name, _)| *name == joint.name) {
+                    continue;
+                }
+                let mut tried = body.clone();
+                // What it was taken for by its name counts for less.
+                tried.joints.retain(|_, at| *at as usize != number);
+                tried.joints.insert(role, number as u32);
+                if tried.is_sound(&motion.rig) {
+                    let at = motion.stance.get(number).map_or(glam::Vec3::ZERO, |place| place.translation.into());
+                    offers.push((joint.name.clone(), format!("{:.2} up, {:+.2} aside", at.y, at.x)));
+                }
+            }
+            Some(Ask { whose, role, offers, first: 0 })
+        })
+    }
+}
+
+/// Writes down what the joints of some skeletons are. What was known of the others of their bones stays.
+fn note(list: &mut ClipList, said: &[Matched]) {
+    for said in said {
+        match list.matched.iter_mut().find(|matched| matched.skeleton == said.skeleton) {
+            Some(matched) => matched.bones.extend(said.bones.clone()),
+            None => list.matched.push(said.clone()),
+        }
+    }
 }
 
 fn name_of(file: &Path) -> String {
@@ -90,13 +179,21 @@ fn read_pair(root: &Path, file: &Path, model: &str) -> Result<Pair, String> {
     if to.rig.joints.is_empty() {
         return Err(format!("{model} has no bones that a clip could move"));
     }
-    Ok(Pair { from, to, list: read_list(root, model)? })
+    Ok(Pair { from, to, list: read_list(root, model)?, place: place_of(root, file) })
+}
+
+/// Where a file lies in the project, itself or as a copy that was taken before.
+fn place_of(root: &Path, file: &Path) -> Option<String> {
+    let copy = home(root).join(file.file_name()?);
+    let there = if file.starts_with(root) { file } else { Some(&*copy).filter(|copy| super::incoming::alike(file, copy))? };
+    Some(there.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/"))
 }
 
 /// One clip of the file, as the figure would move by it.
-fn make(pair: &Pair, which: usize, how: &Carry) -> Result<Clip, String> {
+fn make(pair: &Pair, which: usize, how: &Carry, hand: &Hand) -> Result<Clip, String> {
     let clip = pair.from.rig.clips.get(which).ok_or("there is no such clip")?;
-    let (body, own) = (pair.list.body_of(&pair.from.rig), pair.list.body_of(&pair.to.rig));
+    let list = pair.list_with(hand);
+    let (body, own) = (list.body_of(&pair.from.rig), list.body_of(&pair.to.rig));
     carry_over(&pair.from, &body, clip, &pair.to, &own, how).map_err(|error| match error {
         MotionError::Unknown { missing } => {
             let whose = if own.missing().is_empty() { "the file" } else { "the figure" };
@@ -127,10 +224,32 @@ fn free_name(list: &ClipList, wanted: &str, file: &str, from: &str) -> String {
 pub(super) struct Taken {
     pub name: String,
     pub files: Vec<PathBuf>,
+    /// The model had it until now.
+    pub is_gone: bool,
 }
 
-/// Brings the file into the project and writes the clip into the list of the model.
-fn take(root: &Path, file: &Path, model: &str, from: &str, how: Carry) -> Result<Taken, String> {
+/// Takes a clip out of the list of the model. Its file stays, another model may have clips from it.
+fn remove(root: &Path, model: &str, name: &str) -> Result<Taken, String> {
+    let mut list = read_list(root, model)?;
+    list.clips.retain(|clip| clip.name != name);
+    let path = write_list(root, model, &list)?;
+    Ok(Taken { name: name.to_owned(), files: vec![path, root.join(model)], is_gone: true })
+}
+
+fn write_list(root: &Path, model: &str, list: &ClipList) -> Result<PathBuf, String> {
+    let path = root.join(list_of(model));
+    // A list that is half written would take all clips from the model.
+    let part = path.with_added_extension("part");
+    let written = std::fs::write(&part, list.write()?).and_then(|()| std::fs::rename(&part, &path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written.map_err(|error| format!("{} can't be written: {error}", list_of(model)))?;
+    Ok(path)
+}
+
+/// Brings the file into the project and writes the clip into the list of the model, with what was said of the bones.
+fn take(root: &Path, file: &Path, model: &str, from: &str, how: Carry, said: &[Matched]) -> Result<Taken, String> {
     // It is read before anything is copied, so that a list with a mistake in it leaves everything as it was.
     let mut list = read_list(root, model)?;
     let there = if file.starts_with(root) { file.to_owned() } else { super::incoming::take_in(&home(root), file)? };
@@ -142,17 +261,10 @@ fn take(root: &Path, file: &Path, model: &str, from: &str, how: Carry) -> Result
         Some(other) => *other = clip,
         None => list.clips.push(clip),
     }
-    let path = root.join(list_of(model));
-    let cannot = |error: std::io::Error| format!("{} can't be written: {error}", list_of(model));
-    // A list that is half written would take all clips from the model.
-    let part = path.with_added_extension("part");
-    let written = std::fs::write(&part, list.write()?).and_then(|()| std::fs::rename(&part, &path));
-    if written.is_err() {
-        let _ = std::fs::remove_file(&part);
-    }
-    written.map_err(cannot)?;
+    note(&mut list, said);
+    let path = write_list(root, model, &list)?;
     // The model comes too: it is made anew, although its own file is the same.
-    Ok(Taken { name, files: vec![there, path, root.join(model)] })
+    Ok(Taken { name, files: vec![there, path, root.join(model)], is_gone: false })
 }
 
 /// Work on a thread of its own, and what comes of it.
@@ -195,6 +307,10 @@ pub(super) struct Trial {
     pair: Option<Arc<Pair>>,
     which: usize,
     how: Carry,
+    hand: Hand,
+    /// What was answered, the last one at the end.
+    answers: Vec<(usize, Role)>,
+    ask: Option<Ask>,
     /// The clip on the figure. The one before stays until the next is made.
     shown: Option<Arc<Clip>>,
     pub wrong: Option<String>,
@@ -215,6 +331,9 @@ impl Trial {
             pair: None,
             which: 0,
             how: Carry::default(),
+            hand: Hand::default(),
+            answers: vec![],
+            ask: None,
             shown: None,
             wrong: None,
         }
@@ -225,7 +344,7 @@ impl Trial {
         match finished(&mut self.reads) {
             Some(Ok(pair)) => {
                 self.pair = Some(Arc::new(pair));
-                self.make();
+                self.go_on();
             }
             Some(Err(why)) => self.wrong = Some(why),
             None => {}
@@ -262,11 +381,51 @@ impl Trial {
         self.shown.is_some() && !self.is_busy() && self.wrong.is_none()
     }
 
+    /// Asks for the next bone, or makes the clip once all are known.
+    fn go_on(&mut self) {
+        self.ask = self.pair.as_ref().and_then(|pair| pair.ask(&self.hand));
+        self.make();
+    }
+
     fn make(&mut self) {
         let Some(pair) = self.pair.clone() else { return };
-        let (which, how) = (self.which, self.how);
+        if self.ask.is_some() {
+            (self.makes, self.shown, self.wrong) = (None, None, None);
+            return;
+        }
+        let (which, how, hand) = (self.which, self.how, self.hand.clone());
         // One that is still being made for the choice before is not waited for.
-        self.makes = Some(work(move || make(&pair, which, &how)));
+        self.makes = Some(work(move || make(&pair, which, &how, &hand)));
+    }
+
+    /// The bone that was asked for is this one of those that can be it.
+    fn answer(&mut self, number: usize) {
+        if self.is_being_taken() {
+            return;
+        }
+        let Some((name, _)) = self.ask.as_ref().and_then(|ask| ask.offers.get(number)).cloned() else { return };
+        if let Some(ask) = self.ask.take() {
+            self.hand[ask.whose].insert(ask.role, name);
+            self.answers.push((ask.whose, ask.role));
+            self.go_on();
+        }
+    }
+
+    fn take_back(&mut self) {
+        if !self.is_being_taken()
+            && let Some((whose, role)) = self.answers.pop()
+        {
+            self.hand[whose].remove(&role);
+            self.go_on();
+        }
+    }
+
+    /// What the model calls the clip that is seen, if it has it already.
+    pub fn owned(&self) -> Option<&str> {
+        let (which, clips) = self.clips();
+        let (pair, from) = (self.pair.as_ref()?, clips.get(which)?);
+        let is_it = |clip: &&TakenClip| Some(&clip.file) == pair.place.as_ref() && clip.from == from.name;
+        pair.list.clips.iter().find(is_it).map(|clip| &*clip.name)
     }
 
     /// The clips of the file, and which of them is seen.
@@ -311,7 +470,15 @@ impl Trial {
             Press::Step(forward) => self.step(forward),
             Press::Way => self.turn_way(),
             Press::Feet => self.turn_feet(),
+            Press::Bone(number) => self.answer(number),
+            Press::Bones(first) => {
+                if let Some(ask) = self.ask.as_mut().filter(|ask| first < ask.offers.len()) {
+                    ask.first = first;
+                }
+            }
+            Press::Back => self.take_back(),
             Press::Take => self.take(),
+            Press::Remove => self.remove(),
             Press::Close => return !self.is_being_taken(),
         }
         false
@@ -323,7 +490,12 @@ impl Trial {
             return (format!("{why}."), true);
         }
         if self.is_being_taken() {
-            return ("Goes into the project…".into(), false);
+            return ("The list of the model is written…".into(), false);
+        }
+        if let Some(ask) = &self.ask {
+            let whose = if ask.whose == 0 { name_of(&self.file) } else { self.entity.clone() };
+            let which = if ask.offers.is_empty() { "No bone can be" } else { "Which bone is" };
+            return (format!("{which} the {} of {whose}?", ask.role.says()), ask.offers.is_empty());
         }
         match &self.shown {
             Some(clip) => (format!("{:.1} s, from {}", clip.seconds, name_of(&self.file)), false),
@@ -336,7 +508,17 @@ impl Trial {
         let (which, clips) = self.clips();
         let Some(from) = clips.get(which).map(|clip| clip.name.clone()).filter(|_| self.can_be_taken()) else { return };
         let (root, file, model, how) = (self.root.clone(), self.file.clone(), self.model.clone(), self.how);
-        self.takes = Some(work(move || take(&root, &file, &model, &from, how)));
+        let said = self.pair.as_ref().map_or(vec![], |pair| pair.said(&self.hand));
+        self.takes = Some(work(move || take(&root, &file, &model, &from, how, &said)));
+    }
+
+    fn remove(&mut self) {
+        if self.is_being_taken() {
+            return;
+        }
+        let Some(name) = self.owned().map(str::to_owned) else { return };
+        let (root, model) = (self.root.clone(), self.model.clone());
+        self.takes = Some(work(move || remove(&root, &model, &name)));
     }
 }
 
@@ -344,8 +526,14 @@ impl Trial {
 pub(super) fn paint(ctx: &mut Paint<'_>, area: Rect, trial: &Trial, hits: &mut Vec<Region>) {
     let (says, is_bad) = trial.says();
     let lines = wrap(ctx.font, &says, 13.0, PANEL.x - 24.0);
-    let height = PANEL.y + lines.len() as f32 * LINE;
-    let panel = Rect::new(area.x + 8.0, area.y + 68.0, PANEL.x, height);
+    let more = if trial.owned().is_some() { ROW } else { 0.0 } + if trial.answers.is_empty() { 0.0 } else { ROW };
+    let height = PANEL.y + lines.len() as f32 * LINE + more;
+    // As many bones as there is room for, with a row to go on to the others.
+    let room = ((area.height - 76.0 - height - ROW) / OFFER).max(1.0) as usize;
+    let count = trial.ask.as_ref().map_or(0, |ask| ask.offers.len());
+    let seen = room.min(OFFERS);
+    let bones = seen.min(count) as f32 * OFFER + if count > seen { ROW } else { 0.0 };
+    let panel = Rect::new(area.x + 8.0, area.y + 68.0, PANEL.x, height + bones);
     if panel.right() > area.right() || panel.bottom() > area.bottom() {
         return;
     }
@@ -390,6 +578,42 @@ pub(super) fn paint(ctx: &mut Paint<'_>, area: Rect, trial: &Trial, hits: &mut V
     for (number, line) in lines.iter().enumerate() {
         let ink = if is_bad { ctx.theme.danger } else { ctx.theme.text_dim() };
         label(ctx.canvas, ctx.font, line, left, row + number as f32 * LINE, ink);
+    }
+    let mut row = row + lines.len() as f32 * LINE;
+    if let Some(ask) = &trial.ask {
+        for (number, (name, place)) in ask.offers.iter().enumerate().skip(ask.first).take(seen) {
+            let rect = Rect::new(left, row + (number - ask.first) as f32 * OFFER, width, OFFER - 2.0);
+            ctx.canvas.rounded_rect(rect, 4.0, ctx.theme.raised());
+            let wide = ctx.font.measure(place, 13.0).x;
+            label(ctx.canvas, ctx.font, place, rect.right() - wide - 6.0, rect.y + 3.0, ctx.theme.text_dim());
+            let name = fit(ctx.font, name, 13.0, (width - wide - 20.0).max(40.0));
+            label(ctx.canvas, ctx.font, &name, left + 6.0, rect.y + 3.0, ctx.theme.text);
+            hits.push(Region::new(rect, hit(Press::Bone(number)), "This one. The numbers say where it is in its file"));
+        }
+        row += seen.min(count) as f32 * OFFER;
+        if count > seen {
+            let back = ask.first.saturating_sub(seen);
+            let on = if ask.first + seen < count { ask.first + seen } else { ask.first };
+            for (x, sign, first, hint) in
+                [(left, "‹", back, "The bones before"), (left + half + 6.0, "›", on, "More bones")]
+            {
+                let rect = Rect::new(x, row, half, 26.0);
+                pill(ctx, rect, sign, false);
+                hits.push(Region::new(rect, hit(Press::Bones(first)), hint));
+            }
+            row += ROW;
+        }
+    }
+    if !trial.answers.is_empty() {
+        let rect = Rect::new(left, row, width, 26.0);
+        pill(ctx, rect, "Take the last bone back", false);
+        hits.push(Region::new(rect, hit(Press::Back), "Asks for the bone you chose last once more"));
+        row += ROW;
+    }
+    if let Some(name) = trial.owned() {
+        let rect = Rect::new(left, row, width, 26.0);
+        pill(ctx, rect, &fit(ctx.font, &format!("Remove {name} from the figure"), 13.0, width - 12.0), false);
+        hits.push(Region::new(rect, hit(Press::Remove), "The model has this clip already. Its file stays in the project"));
     }
 
     let row = panel.bottom() - 36.0;
@@ -511,7 +735,7 @@ mod tests {
     fn a_clip_that_is_taken_twice_is_there_once_and_another_one_gets_its_own_name() {
         let (outside, project) = project("twice");
         let (file, model) = (outside.0.join("wave.bvh"), "assets/models/figure.glb");
-        let names = |how| take(&project.0, &file, model, "wave", how).unwrap().name;
+        let names = |how| take(&project.0, &file, model, "wave", how, &[]).unwrap().name;
         assert_eq!([names(Carry::default()), names(Carry { feet: false, ..Carry::default() })], ["wave", "wave"]);
         let list = read_list(&project.0, model).unwrap();
         assert_eq!((list.clips.len(), list.clips[0].how.feet), (1, false));
@@ -519,6 +743,84 @@ mod tests {
         std::fs::write(&file, wave().replace("Frames: 31", "Frames: 31 ")).unwrap();
         assert_eq!(names(Carry::default()), "wave_2");
         assert_eq!(read_list(&project.0, model).unwrap().clips.len(), 2);
+    }
+
+    #[test]
+    fn a_bone_that_nobody_knows_is_asked_for_once() {
+        let (outside, project) = project("asked");
+        let file = outside.0.join("wave.bvh");
+        let text = wave().replace("LeftForeArm", "Thing_1").replace("RightUpLeg", "Thing_2");
+        std::fs::write(&file, text).unwrap();
+        let model = "assets/models/figure.glb";
+        let mut trial = Trial::new(&project.0, file.clone(), model.into(), 0, "Player".into());
+        wait(&mut trial);
+        let asked = |trial: &Trial| trial.ask.as_ref().map(|ask| (ask.whose, ask.role));
+        let first = asked(&trial).expect("it asks");
+        assert!(!trial.can_be_taken() && trial.wrong.is_none() && trial.shown().is_none());
+        assert!(trial.says().0.contains(&first.1.says()), "{}", trial.says().0);
+        let mut roles = vec![];
+        while let Some((whose, role)) = asked(&trial) {
+            assert_eq!(whose, 0, "the figure's own bones are known");
+            assert!(roles.len() < 11, "it asks for ever: {roles:?}");
+            let ask = trial.ask.as_ref().unwrap();
+            let names: Vec<_> = ask.offers.iter().map(|(name, _)| &**name).collect();
+            let wanted = match role {
+                Role::LowerArm(_) => "Thing_1",
+                Role::UpperLeg(_) => "Thing_2",
+                Role::LowerLeg(_) => "RightLeg",
+                Role::Foot(_) => "RightFoot",
+                role => panic!("{role:?} has a name that says it"),
+            };
+            assert!(!names.contains(&"Head"), "a head can't be the {}: {names:?}", role.says());
+            let number = names.iter().position(|name| *name == wanted);
+            trial.press(Press::Bone(number.unwrap_or_else(|| panic!("{wanted} isn't among {names:?}"))));
+            roles.push(role);
+        }
+        wait(&mut trial);
+        assert_eq!(trial.wrong, None);
+        assert!(trial.can_be_taken() && roles.len() >= 2, "{roles:?}");
+        // The last answer can be taken back, and is asked for again.
+        trial.press(Press::Back);
+        assert_eq!(asked(&trial).map(|(_, role)| role), roles.last().copied());
+        assert!(!trial.can_be_taken());
+        let names = &trial.ask.as_ref().unwrap().offers;
+        let again = if matches!(roles.last(), Some(Role::LowerArm(_))) { "Thing_1" } else { "Right" };
+        let number = names.iter().position(|(name, _)| name.starts_with(again) || name == "Thing_2").unwrap();
+        trial.press(Press::Bone(number));
+        wait(&mut trial);
+        assert!(trial.can_be_taken(), "{:?}", trial.wrong);
+        trial.take();
+        assert_eq!(wait(&mut trial).unwrap().name, "wave");
+        assert_eq!(read_list(&project.0, model).unwrap().matched.len(), 1);
+        // Whoever comes with the same skeleton again isn't asked.
+        let mut trial = Trial::new(&project.0, file, model.into(), 0, "Player".into());
+        wait(&mut trial);
+        assert!(trial.ask.is_none() && trial.can_be_taken(), "{:?}", trial.wrong);
+    }
+
+    #[test]
+    fn a_clip_can_be_taken_away_again_and_its_file_stays() {
+        let (outside, project) = project("away");
+        let (file, model) = (outside.0.join("wave.bvh"), "assets/models/figure.glb");
+        let trial = || {
+            let mut trial = Trial::new(&project.0, file.clone(), model.into(), 0, "Player".into());
+            wait(&mut trial);
+            trial
+        };
+        let mut first = trial();
+        assert_eq!(first.owned(), None);
+        first.press(Press::Remove);
+        assert!(!first.is_busy(), "there is nothing to take away");
+        first.take();
+        wait(&mut first).unwrap();
+        let mut second = trial();
+        assert_eq!(second.owned(), Some("wave"));
+        second.press(Press::Remove);
+        let taken = wait(&mut second).unwrap();
+        assert!(taken.is_gone && taken.files.contains(&project.0.join(model)), "{taken:?}");
+        assert!(read_list(&project.0, model).unwrap().clips.is_empty());
+        assert!(project.0.join("assets/animations/wave.bvh").is_file());
+        assert_eq!(trial().owned(), None);
     }
 
     #[test]
@@ -538,7 +840,7 @@ mod tests {
         // Whoever made a mistake in the list doesn't lose it.
         let list = project.0.join("assets/models/figure.clips.hor");
         std::fs::write(&list, "let clips = { clips: [ };").unwrap();
-        let error = take(&project.0, &outside.0.join("wave.bvh"), model, "wave", Carry::default()).unwrap_err();
+        let error = take(&project.0, &outside.0.join("wave.bvh"), model, "wave", Carry::default(), &[]).unwrap_err();
         assert!(error.contains("figure.clips.hor"), "{error}");
         assert_eq!(std::fs::read_to_string(&list).unwrap(), "let clips = { clips: [ };");
         assert!(!project.0.join("assets/animations").exists());
