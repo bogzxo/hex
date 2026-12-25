@@ -822,12 +822,12 @@ impl Inspector {
                     field_value(&component.fields, &doc.source, &[&field.name]).unwrap_or_default();
                 let property = match self.script_field(&component.kind, &field.name) {
                     Some(known) => self.of_script(Some(i), &field.name, raw, known),
-                    None => Property::new(Some(i), &field.name, raw),
+                    None => of_engine(Some(i), &component.kind, &field.name, raw),
                 };
                 items.push(self.field((doc, id, root), &component.kind, property, raw));
             }
             for (key, raw) in left_out(component, &doc.source) {
-                let property = Property::new(Some(i), key, &raw);
+                let property = of_engine(Some(i), &component.kind, &key, &raw);
                 items.push(self.field((doc, id, root), &component.kind, property, &raw));
             }
             let written = |name: &str| field_value(&component.fields, &doc.source, &[name]).is_some();
@@ -860,14 +860,14 @@ impl Inspector {
                         .unwrap_or_default();
                     let property = match self.script_field(&pcomp.kind, &field.name) {
                         Some(known) => self.of_script(None, &override_key, raw, known),
-                        None => Property::new(None, &override_key, raw),
+                        None => of_engine(None, &pcomp.kind, &override_key, raw),
                     };
                     items.push(self.field((doc, id, root), &pcomp.kind, property, raw));
                 }
                 for (key, default_raw) in left_out(pcomp, &pd.source) {
                     let override_key = format!("{prefix}.{key}");
                     let raw = field_value(&node.fields, &doc.source, &[&override_key]).unwrap_or(&default_raw);
-                    let property = Property::new(None, &override_key, raw);
+                    let property = of_engine(None, &pcomp.kind, &override_key, raw);
                     items.push(self.field((doc, id, root), &pcomp.kind, property, raw));
                 }
                 // What the prefab leaves open, unless this copy has a value.
@@ -925,7 +925,8 @@ fn hide(items: &mut Vec<Item>) {
     });
 }
 
-/// The fields of a 2D component that the inspector shows also when the file leaves them out, with their defaults.
+/// The fields of a 2D component that the inspector shows first when the file leaves them out, with their defaults.
+/// Those that the engine has besides stand below them.
 fn default_fields(kind: &str) -> &'static [(&'static str, &'static str)] {
     match kind {
         "Sprite2D" => &[
@@ -998,7 +999,15 @@ fn default_fields(kind: &str) -> &'static [(&'static str, &'static str)] {
             ("enabled", "true"),
         ],
         "ParticleEmitter2D" => &[("rate", "0"), ("lifetime", "2.5"), ("emitting", "true")],
-        "AudioSource2D" => &[("audio", "\"\""), ("volume", "1"), ("loop", "false")],
+        // Hex has the engine without its sound, so nobody else can tell these.
+        "AudioSource2D" => &[
+            ("audio", "\"\""),
+            ("autoplay", "false"),
+            ("loop", "false"),
+            ("bus", "effects"),
+            ("volume", "1"),
+            ("pitch", "1"),
+        ],
         "Animator2D" => &[("speed", "1"), ("playing", "true")],
         "CanvasLayer" => &[("layout", "\"\""), ("order", "0"), ("visible", "true"), ("menu", "false")],
         _ => &[],
@@ -1026,19 +1035,34 @@ pub(super) fn default_value(component: &Component, source: &str, key: &str) -> O
 }
 
 /// The fields of `component` the inspector shows besides those the file has, with their values.
-fn left_out(component: &Component, source: &str) -> Vec<(&'static str, String)> {
-    let keys: Vec<&'static str> = if component.kind.ends_with(pipeline::COMPONENT) {
-        pipeline::FIELDS.to_vec()
+fn left_out(component: &Component, source: &str) -> Vec<(String, String)> {
+    let is_pipeline = component.kind.ends_with(pipeline::COMPONENT);
+    let mut keys: Vec<String> = if is_pipeline {
+        pipeline::FIELDS.iter().map(|key| (*key).to_owned()).collect()
     } else {
-        default_fields(&component.kind)
-            .iter()
-            .map(|(key, _)| *key)
-            .collect()
+        default_fields(&component.kind).iter().map(|(key, _)| (*key).to_owned()).collect()
     };
+    // A 3D component has all of its fields in the inspector already.
+    if !is_pipeline && !component.kind.ends_with("3D") {
+        let more = schema3d::all_fields(&component.kind);
+        let more = more.iter().flat_map(|fields| fields.iter()).map(|field| &field.name);
+        let more: Vec<_> = more.filter(|name| !keys.contains(name)).cloned().collect();
+        keys.extend(more);
+    }
     keys.into_iter()
         .filter(|key| field_value(&component.fields, source, &[key]).is_none())
-        .filter_map(|key| Some((key, default_value(component, source, key)?)))
+        .filter_map(|key| default_value(component, source, &key).map(|value| (key, value)))
         .collect()
+}
+
+/// The property of a field that a document leaves out.
+fn of_engine(component: Option<usize>, kind: &str, key: &str, raw: &str) -> Property {
+    let mut property = Property::new(component, key, raw);
+    // A word looks like a text where only the engine knows the others.
+    if schema3d::choices(kind, last(key)).is_some() {
+        property.kind = Kind::Choice;
+    }
+    property
 }
 
 pub(super) fn value(doc: &Document, id: usize, property: &Property) -> String {
@@ -1567,6 +1591,33 @@ mod inherited_tests {
         let _ = std::fs::remove_dir(root);
     }
 
+    #[test]
+    fn a_2d_component_has_the_fields_and_defaults_of_the_engine() {
+        use super::super::document::COMPONENTS;
+        let (mut compared, mut differ) = (0, vec![]);
+        for kind in COMPONENTS {
+            for (key, value) in default_fields(kind) {
+                let Some(engine) = schema3d::field(kind, key, |field| field.value.clone()) else { continue };
+                compared += 1;
+                if engine != *value {
+                    differ.push(format!("{kind}.{key}: {value}, the engine has {engine}"));
+                }
+            }
+        }
+        assert!(compared > 40, "{compared}");
+        assert!(differ.is_empty(), "{}", differ.join("\n"));
+
+        let source = "scene 2d\nentity A {\n    Light2D lamp {\n        type: spot,\n    },\n    Camera2D view {},\n}\n";
+        let document = Document::parse("A.scene.hor".into(), source.into()).unwrap();
+        let of = |at: usize| left_out(&document.entities[0].components[at], &document.source);
+        let has = |fields: &[(String, String)], key: &str| fields.iter().filter(|(name, _)| name == key).count();
+        let (lamp, view) = (of(0), of(1));
+        // Without these a spot light can't be aimed and a camera can't be made to follow softly.
+        assert_eq!(["type", "radius", "direction", "aperture"].map(|key| has(&lamp, key)), [0, 1, 1, 1], "{lamp:?}");
+        assert_eq!(["zoom", "damping", "deadzone"].map(|key| has(&view, key)), [1, 1, 1], "{view:?}");
+        assert_eq!(of_engine(Some(0), "RigidBody2D", "kind", "dynamic").kind, Kind::Choice);
+    }
+
     /// A game refuses a document for one wrong name or for quotes too many, so its own reader looks at every field the
     /// inspector can write, with every word it offers.
     #[test]
@@ -1599,10 +1650,7 @@ mod inherited_tests {
             let mut document = Document::parse("A.scene.hor".into(), format!("{head}\nentity A {{\n}}\n")).unwrap();
             document.add_component(0, kind).unwrap();
             look(&document, kind);
-            let mut fields: Vec<_> = left_out(&document.entities[0].components[0], &document.source)
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), value))
-                .collect();
+            let mut fields = left_out(&document.entities[0].components[0], &document.source);
             let known = schema3d::fields(kind);
             fields.extend(known.iter().flat_map(|known| known.iter()).map(|field| (field.name.clone(), field.value.clone())));
             for (key, value) in fields {

@@ -2684,8 +2684,8 @@ impl EngineWorkspaceView {
                 self.popup = Some(Popup::Options(property, options));
                 return;
             }
-            Kind::Text if !self.names_of_model(id, &property).is_empty() => {
-                let names = self.names_of_model(id, &property).into_iter().map(|name| (name.clone(), quoted(&name)));
+            Kind::Text if !self.names_for(id, &property).is_empty() => {
+                let names = self.names_for(id, &property).into_iter().map(|name| (name.clone(), quoted(&name)));
                 std::iter::once(("None".to_owned(), quoted(""))).chain(names).collect()
             }
             Kind::Reference => {
@@ -2751,6 +2751,40 @@ impl EngineWorkspaceView {
     fn is_field_of(&self, id: usize, property: &Property, kind: &str) -> bool {
         let component = |doc: &Document| Some(doc.entities.get(id)?.components.get(property.component?)?.kind == kind);
         self.document.as_ref().and_then(component) == Some(true)
+    }
+
+    /// The names a text field can have: clips and bones of a model, clips of a sprite sheet, or other entities. Empty
+    /// for any other field.
+    fn names_for(&self, id: usize, property: &Property) -> Vec<String> {
+        match &*property.key {
+            "clip" if self.is_field_of(id, property, "Animator2D") => self.clips_of_sheet(id),
+            "follow" if self.is_field_of(id, property, "Camera2D") => self.other_entities(id),
+            "to" if self.is_field_of(id, property, "Joint3D") => self.other_entities(id),
+            _ => self.names_of_model(id, property),
+        }
+    }
+
+    /// The clips of the sheet that the sprite beside an animator shows.
+    fn clips_of_sheet(&self, id: usize) -> Vec<String> {
+        let sheet = || {
+            let doc = self.document.as_ref()?;
+            let sprite = doc.entities[id].component("Sprite2D")?;
+            let file = unquote(document::field_value(&sprite.fields, &doc.source, &["asset"])?);
+            horizon::atlas::SpriteSheetDefinition::open(self.project.as_ref()?.join(file)).ok()
+        };
+        let Some(sheet) = sheet() else { return vec![] };
+        let mut names: Vec<String> = sheet.animations.keys().cloned().collect();
+        // Every picture of a sheet is a clip too. Those that move come first.
+        names.sort_by_key(|name| !sheet.get(name).is_some_and(|sprite| sprite.is_animated()));
+        names
+    }
+
+    /// The names of all entities but this one, each once, as the tree has them.
+    fn other_entities(&self, id: usize) -> Vec<String> {
+        let mut seen = HashSet::new();
+        let entities = self.document.iter().flat_map(|doc| doc.entities.iter().enumerate());
+        let others = entities.filter(|(at, node)| *at != id && !node.name.is_empty() && seen.insert(node.name.clone()));
+        others.map(|(_, node)| node.name.clone()).collect()
     }
 
     /// The clips or bones a field can name, from the model it is about. Empty for any other field, and until the model
@@ -4240,6 +4274,31 @@ mod script_saved_tests {
         assert_eq!(offered, ["small", "large"]);
         assert_eq!(view.write_property(0, &field, "small"), None);
         assert!(view.document.as_ref().unwrap().source.contains("kind: small,"));
+    }
+
+    #[test]
+    fn a_field_that_names_something_offers_what_there_is() {
+        let folder = tempfile::tempdir().unwrap();
+        let sheet = "let sheet = {\n    images: {\n        hero: {\n            file: \"hero.png\",\n            cell: (8, 8),\n            sprites: {\n\
+                     run: { cell: (0, 0), step: (8, 0), frames: 2, time: 0.1 },\n                rest: { cell: (0, 1) },\n            },\n        },\n    },\n};\n";
+        std::fs::write(folder.path().join("hero.sheet.hor"), sheet).unwrap();
+        let mut shown = Shown::new(
+            "scene 2d\nentity Hero {\n    Sprite2D sprite {\n        asset: \"hero.sheet.hor\",\n    },\n    Animator2D animator {\n        clip: \"\",\n    },\n}\n\
+             entity Coin {}\nentity Coin {}\nentity View {\n    Camera2D view {\n        follow: \"\",\n    },\n}\n",
+        );
+        let view = shown.ui.get_mut::<EngineWorkspaceView>(shown.id).unwrap();
+        view.project = Some(folder.path().to_path_buf());
+        let clip = Property::new(Some(1), "clip", "\"\"");
+        assert_eq!(view.names_for(0, &clip), ["run", "rest"]);
+        let follow = Property::new(Some(0), "follow", "\"\"");
+        assert_eq!(view.names_for(3, &follow), ["Hero", "Coin"]);
+        view.select(Some(3));
+        view.edit_property(follow.clone(), Vec2::ZERO, Shown::BOUNDS, false);
+        let offered = view.options(view.popup.as_ref().unwrap());
+        assert_eq!(offered[0].0, "None");
+        assert_eq!(view.write_property(3, &follow, &offered[1].1), None);
+        assert!(view.document.as_ref().unwrap().source.contains("follow: \"Hero\","));
+        assert!(view.names_for(0, &follow).is_empty());
     }
 
     #[test]
