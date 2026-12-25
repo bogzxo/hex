@@ -25,7 +25,11 @@ use crate::tools::launch::RunSource;
 use crate::tools::output::{OutputChannelId, OutputStream};
 use crate::tools::{HidlSource, LaunchRefusal, ProjectKind};
 
+use super::super::HexApp;
 use super::super::shell::{NoticeAction, NoticeSeverity};
+
+/// How the question about a language server begins.
+const SERVER: &str = "The language server";
 
 /// A running game, as the debugger knows it.
 #[derive(Debug, Clone, Copy)]
@@ -41,7 +45,7 @@ pub(in crate::app) struct DebuggedGame {
 /// What the user was asked to trust, and what goes on after a yes.
 pub(in crate::app) struct AfterTrust {
     /// The words of the card.
-    said: String,
+    pub(in crate::app) said: String,
     folders: Vec<PathBuf>,
     then: Box<dyn FnOnce(&mut HexApp)>,
 }
@@ -491,7 +495,8 @@ impl super::super::HexApp {
         self.tools_state.debug_trust_needed = true;
         self.tools_state.debug_panel_dirty = true;
         self.set_status(format!("{doing} waits, as this folder is not trusted yet."), false);
-        let yes = NoticeAction::new("Trust & Run", AppAction::RunCommand("debug.trust_workspace_and_run".to_owned()));
+        let label = if doing.starts_with(SERVER) { "Trust & Start" } else { "Trust & Run" };
+        let yes = NoticeAction::new(label, AppAction::RunCommand("debug.trust_workspace_and_run".to_owned()));
         self.shell_notify(NoticeSeverity::Warning, said, vec![yes]);
     }
 
@@ -790,7 +795,7 @@ impl super::super::HexApp {
     pub(super) fn tools_ask_for_server(&mut self, server: &str, root: PathBuf) {
         // The folder around it may be the open one, then the yes is for that.
         let folder = self.tools.untrusted_folder_of(&root).unwrap_or(root);
-        self.tools_ask_for_trust(&format!("The language server '{server}'"), vec![folder], |_| {});
+        self.tools_ask_for_trust(&format!("{SERVER} '{server}'"), vec![folder], |_| {});
     }
 
     /// Stops the language server serving the file on screen.

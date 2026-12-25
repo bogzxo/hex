@@ -2396,6 +2396,7 @@ mod tests {
     use super::*;
     use crate::HexApp;
     use crate::app::args::LaunchOptions;
+    use crate::app::shortcut_tests::{app, with_a_file};
     use horizon_core::Rect;
 
     fn edit(old: &str, new: &str) -> (String, String) {
@@ -2507,6 +2508,34 @@ mod tests {
         app.agentic_save_chats_in(&file);
         assert_eq!(said(&hex_with_chats(&file)), said(&app));
         std::fs::remove_dir_all(folder).expect("removed");
+    }
+
+    #[test]
+    fn an_agent_waits_until_the_folder_is_trusted_and_the_text_stays() {
+        let (mut window, folder) = with_a_file("trust-agent");
+        let hex = app(&mut window);
+        let kind = ProviderKind::ClaudeCode;
+        hex.agentic_set_active(true);
+        hex.agentic_state.providers = vec![ProviderInfo { status: ProviderStatus::Ready, ..ProviderInfo::checking(kind) }];
+        let chat = hex.agentic_state.fleet.new_chat(kind, 1);
+        hex.agentic_state.fleet.selected = Some(chat);
+        hex.agentic_send("Change it".to_owned());
+        let messages = |hex: &HexApp| {
+            let chat = hex.agentic_state.fleet.chats.iter().find(|it| it.id == chat).expect("the chat");
+            chat.messages.iter().map(|message| message.text.clone()).collect::<Vec<_>>()
+        };
+        assert!(hex.tools_state.after_trust.is_some());
+        assert!(hex.agentic_state.turns.is_empty() && messages(hex).is_empty());
+        let view = hex.agentic_state.widget.and_then(|id| hex.ui.get_mut::<AgenticView>(id)).expect("the view");
+        assert_eq!(view.composer_text(), "Change it");
+
+        // It goes on after the yes. The agent isn't there any more, so none starts here.
+        hex.agentic_state.providers[0].status = ProviderStatus::Missing("Not installed".to_owned());
+        assert!(hex.tools_handle_command("debug.trust_workspace_and_run"));
+        assert!(hex.tools.policy.trusts(&folder.join("project")));
+        assert_eq!(messages(hex), ["Not installed"]);
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

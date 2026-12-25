@@ -79,6 +79,26 @@ fn answers(window: &mut Window, button: &str) {
 }
 
 #[test]
+fn github_is_asked_only_about_a_trusted_folder_whose_repository_is_known() {
+    let (mut window, folder, project) = with_branches("github");
+    let hex = app(&mut window);
+    assert!(!hex.vcs_may_ask_github(&project));
+    assert_eq!(hex.vcs_ci_status_item(), "");
+    hex.tools.trust_workspace(true);
+    assert!(hex.vcs_may_ask_github(&project));
+    // The repository around it is another one.
+    assert!(!hex.vcs_may_ask_github(&folder));
+
+    // A setting that Hex doesn't know is a question of its own, whatever the folder is.
+    git(&project, &["config", "hexs.own", "test"]);
+    hex.vcs.borrow_mut().request_refresh(project.clone());
+    until(&mut window, |app| state(app, |repo| repo.asks.is_some()));
+    assert!(!app(&mut window).vcs_may_ask_github(&project));
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
 fn a_branch_is_picked_made_and_renamed() {
     let (mut window, folder, project) = with_branches("branches");
     picks(&mut window, "vcs.switch_branch", "other");

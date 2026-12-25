@@ -235,6 +235,12 @@ impl HexApp {
         self.ui.request_redraw();
     }
 
+    #[cfg(test)]
+    pub(in crate::app) fn shell_clear_cards_test(&mut self) {
+        self.shell_state.toasts.cards.clear();
+        self.shell_state.toasts.pending.clear();
+    }
+
     /// What stands on the screen as a card.
     #[cfg(test)]
     pub(in crate::app) fn shell_cards(&self) -> Vec<String> {

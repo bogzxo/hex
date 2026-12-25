@@ -53,7 +53,7 @@ use crate::designer::{
 };
 use crate::dock::DockWorkbenchHost;
 use crate::editor::TabId;
-use crate::tools::{ExtensionEvent, ExtensionRoute, HIDL_SERVER_NAME, HidlLayoutNode};
+use crate::tools::{ExtensionEvent, ExtensionRoute, HIDL_SERVER_NAME};
 
 /// Seconds the layout rests, after a change, before the HIDL server is asked about it.
 const IDLE_BEFORE_TREE: f32 = 0.8;

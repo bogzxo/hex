@@ -1664,12 +1664,15 @@ impl super::HexApp {
         {
             view.warn_before_play();
         }
-        if !self.tools_may_run("The game", &root, Self::engine_run_again) {
+        let runtime = Runtime::listen().ok();
+        let endpoint = runtime.as_ref().and_then(|runtime| runtime.endpoint().ok());
+        // With a bridge the runtime player interprets the scripts, and they reach nothing outside of the game.
+        let stays_in_the_game = bridge_flag && endpoint.is_some();
+        if !stays_in_the_game && !self.tools_may_run("The game", &root, Self::engine_run_again) {
             return;
         }
-        let runtime = Runtime::listen().ok();
         let mut cmd = Command::new(&program);
-        if let Some(endpoint) = runtime.as_ref().and_then(|runtime| runtime.endpoint().ok()) {
+        if let Some(endpoint) = endpoint {
             if bridge_flag {
                 args.extend(["--bridge".to_owned(), endpoint]);
                 // Held before its first tick until the debugger has said where to stop.
@@ -2366,6 +2369,7 @@ mod tests {
     use std::path::Path;
 
     use super::{note_fault, pieces, script_name};
+    use crate::app::shortcut_tests::{app, with_a_file};
 
     #[test]
     fn a_line_is_shown_before_it_ends() {
@@ -2399,6 +2403,29 @@ mod tests {
             note_fault(&mut kept, line);
         }
         assert_eq!(kept.as_deref(), Some("scripts did not compile: a.hor:47: R001 unknown name"));
+    }
+
+    #[test]
+    fn a_game_that_cargo_builds_waits_until_its_folder_is_trusted() {
+        let (mut window, folder) = with_a_file("trust-game");
+        let project = folder.join("project");
+        let manifest = project.join("Cargo.toml");
+        std::fs::write(&manifest, "[package]\nname = \"game\"\nversion = \"0.1.0\"\nedition = \"2024\"\n").unwrap();
+        let hex = app(&mut window);
+        hex.engine_enter();
+        hex.engine_run_game();
+        assert!(hex.tools_state.after_trust.is_some(), "{:?}", hex.status_info().message);
+        assert!(hex.engine_state.child.is_none());
+
+        // It goes on after the yes, and finds nothing to run any more.
+        std::fs::remove_file(manifest).unwrap();
+        assert!(hex.tools_handle_command("debug.trust_workspace_and_run"));
+        assert!(hex.tools.policy.trusts(&project) && hex.tools_state.after_trust.is_none());
+        assert!(hex.engine_state.child.is_none());
+        let said = hex.status_info().message.clone();
+        assert!(said.contains("No Cargo.toml"), "{said}");
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]

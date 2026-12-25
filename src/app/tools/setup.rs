@@ -26,9 +26,11 @@ use horizon::ui::controls::ButtonFace;
 use horizon::ui::{Action, Cursor, EventCtx, FloatingWindow, Paint, Widget, WidgetId, WindowSize};
 use horizon_ui::controls::ButtonVariant;
 
+use crate::app::shell::{NoticeAction, NoticeSeverity};
 use crate::app::windows::{Mounted, mount_window};
+use crate::bridge::AppAction;
 use crate::tools::catalog::{LanguageServerSpec, ServerCatalog};
-use crate::tools::lifecycle::MissingServerNotice;
+use crate::tools::lifecycle::{MissingServerNotice, ServerSelection};
 use crate::tools::programs;
 use crate::tools::setup_flow::{
     ProjectFact, SetupFound, SetupProbeResult, SetupRunItem, SetupRunnerEvent,
@@ -1090,6 +1092,11 @@ impl Widget for GuidedSetupWindow {
 pub(in crate::app) struct SetupState {
     notices: Vec<MissingServerNotice>,
     shown_once: HashSet<String>,
+    /// The folders that the user was asked about since Hex started. Whoever closes the question isn't asked again.
+    asked_folders: HashSet<PathBuf>,
+    /// Tests of other things open files too, and a card would lie over what they click.
+    #[cfg(test)]
+    offers: bool,
     window: Option<Mounted>,
     /// Widgets removed from the screen this frame.
     closed: Vec<WidgetId>,
@@ -1108,6 +1115,13 @@ pub(in crate::app) struct SetupState {
 }
 
 impl SetupState {
+    fn offers(&self) -> bool {
+        #[cfg(test)]
+        return self.offers;
+        #[cfg(not(test))]
+        true
+    }
+
     fn keep(&mut self, notice: MissingServerNotice) {
         self.notices.retain(|n| n.server_name != notice.server_name);
         if self.notices.len() >= MAX_NOTICES {
@@ -1174,15 +1188,15 @@ impl LanguageStatusItem {
 }
 
 impl super::super::HexApp {
-    /// A document's server is missing or waits for trust: keep the notice, announce it once per
-    /// session via the status bar (`⚠ Set Up <Lang>`), and let the user open the guided setup.
+    /// A document's server is missing or waits for trust. The status bar keeps saying so (`⚠ Set Up <Lang>`), and once
+    /// per session a card asks for the trust or offers the guided setup.
     pub(super) fn tools_note_missing_server(&mut self, notice: MissingServerNotice) {
         let label = display_lang_name(&notice.server_name);
         let first_time = self
             .tools_state
             .setup
             .shown_once
-            .insert(notice.server_name.to_ascii_lowercase());
+            .insert(format!("{}{}", notice.server_name.to_ascii_lowercase(), if notice.needs_trust { ", trust" } else { "" }));
         let short = if notice.needs_trust {
             format!(
                 "{SET_UP_TEXT} {label}: {} waits until this folder is trusted",
@@ -1203,10 +1217,34 @@ impl super::super::HexApp {
             false,
         );
         self.tools_state.output_panel_dirty = true;
-        self.tools_state.setup.keep(notice);
+        self.tools_state.setup.keep(notice.clone());
         self.tools_state.setup.dirty = true;
         if first_time {
             self.set_status(short, false);
+        }
+        if !self.tools_state.setup.offers() {
+            return;
+        }
+        if notice.needs_trust {
+            self.tools_offer_trust(&notice);
+        } else if first_time && let Some((_, language)) = lang_for_extension(&notice.path) {
+            let why = if notice.failure.is_some() { "doesn't run" } else { "is not installed" };
+            let text = format!(
+                "{} {why}. Without it, {language} files have no completion, no errors while you type and no Go to Definition.",
+                notice.command
+            );
+            let set_up = NoticeAction::new(format!("Set Up {language}"), AppAction::RunCommand("lsp.set_up".to_owned()));
+            self.shell_notify(NoticeSeverity::Info, text, vec![set_up]);
+        }
+    }
+
+    /// Asks for the trust that the server of a file waits for. What waits for a yes already is left alone.
+    fn tools_offer_trust(&mut self, notice: &MissingServerNotice) {
+        let selection = self.tools.select_server_for_document(&notice.path, Some(&notice.language_id));
+        let ServerSelection::Selected { root, trusted: false, .. } = selection else { return };
+        let folder = self.tools.untrusted_folder_of(&root).unwrap_or_else(|| root.clone());
+        if self.tools_state.after_trust.is_none() && self.tools_state.setup.asked_folders.insert(folder) {
+            self.tools_ask_for_server(&notice.server_name, root);
         }
     }
 
@@ -1597,7 +1635,92 @@ impl super::super::HexApp {
 mod failed_server_tests {
     use std::time::{Duration, Instant};
 
+    use super::{GuidedSetupWindow, MissingServerNotice, WindowEvent};
     use crate::app::shortcut_tests::{app, with_a_file};
+
+    #[test]
+    fn the_setup_window_starts_a_server_only_with_the_trust_for_its_folder() {
+        let (mut window, folder) = with_a_file("setup-trust");
+        let project = folder.join("project");
+        let file = project.join("main.rs");
+        let hex = app(&mut window);
+        let rustc = std::path::Path::new(env!("CARGO")).with_file_name(format!("rustc{}", std::env::consts::EXE_SUFFIX));
+        hex.tools.catalog.set_command_override("rust", &rustc.display().to_string());
+        hex.tools_state.setup.notices.clear();
+        hex.tools_on_document_opened(&file);
+        let waits = |hex: &crate::HexApp| hex.tools_state.setup.notices.iter().any(|notice| notice.needs_trust);
+        assert!(waits(hex));
+        assert!(hex.tools.lsp.running_servers().is_empty() && !hex.tools.lsp.has_failed_server(&file));
+
+        hex.tools_open_server_setup();
+        let body = hex.tools_state.setup.window.expect("the window").body;
+        hex.ui.get_mut::<GuidedSetupWindow>(body).expect("its body").events.push(WindowEvent::Trust("rust".to_owned()));
+        hex.tools_setup_frame();
+        assert!(hex.tools.policy.trusts(&project) && !hex.tools.policy.trusts(&folder));
+        assert!(hex.tools_state.after_trust.is_none() && !waits(hex));
+        // The server started. This one ends at once.
+        let until = Instant::now() + Duration::from_secs(20);
+        while !app(&mut window).tools.lsp.has_failed_server(&file) {
+            assert!(Instant::now() < until, "no server started");
+            window.frame();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        drop(window);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_folder_is_asked_about_once_and_a_missing_server_is_offered_once() {
+        let (mut window, folder) = with_a_file("offers");
+        let project = folder.join("project");
+        let file = project.join("main.rs");
+        let hex = app(&mut window);
+        hex.shell_clear_cards_test();
+        hex.tools_state.setup.offers = true;
+        hex.tools_state.setup.shown_once.clear();
+        hex.tools_state.after_trust = None;
+        hex.tools.catalog.set_command_override("rust", "no-such-server-of-hex");
+        let waits = |hex: &crate::HexApp| hex.tools_state.after_trust.as_ref().map(|it| it.said.clone());
+        let mut notice = MissingServerNotice {
+            path: file.clone(),
+            server_name: "rust".into(),
+            language_id: "rust".into(),
+            command: "no-such-server-of-hex".into(),
+            message: String::new(),
+            install_hint: None,
+            can_quiet: true,
+            needs_trust: true,
+            failure: None,
+        };
+        hex.tools_note_missing_server(notice.clone());
+        let said = waits(hex).expect("a question");
+        assert!(said.contains("language server 'rust'") && said.contains(&project.display().to_string()), "{said}");
+        window.frame();
+        assert_eq!(app(&mut window).shell_cards(), [said]);
+
+        // Closed, it doesn't come again, and what waits for a yes of its own isn't replaced.
+        let hex = app(&mut window);
+        hex.shell_clear_cards_test();
+        hex.tools_state.after_trust = None;
+        hex.tools_note_missing_server(notice.clone());
+        assert_eq!(waits(hex), None);
+        hex.tools_state.setup.asked_folders.clear();
+        assert!(!hex.tools_may_run("The program", &project, |_| {}));
+        let program = waits(hex);
+        hex.tools_note_missing_server(notice.clone());
+        assert_eq!(waits(hex), program);
+
+        hex.shell_clear_cards_test();
+        notice.needs_trust = false;
+        for _ in 0..2 {
+            app(&mut window).tools_note_missing_server(notice.clone());
+            window.frame();
+            let cards = app(&mut window).shell_cards();
+            assert!(cards.len() == 1 && cards[0].contains("no-such-server-of-hex is not installed"), "{cards:?}");
+        }
+        drop(window);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     /// rustup leaves a `rust-analyzer` that only says it isn't installed and ends. `rustc` without a file ends the same
     /// way, and it stands beside the `cargo` that built this test.

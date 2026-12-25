@@ -984,6 +984,7 @@ enum Follow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::shortcut_tests::{app, with_a_file};
 
     #[test]
     fn every_command_has_a_label_and_the_notebook_prefix() {
@@ -996,6 +997,29 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), COMMANDS.len());
+    }
+
+    #[test]
+    fn a_cell_waits_until_the_folder_of_its_notebook_is_trusted() {
+        let (mut window, folder) = with_a_file("trust-notebook");
+        let project = folder.join("project");
+        let path = project.join("note.ipynb");
+        let cell = r#"{"cell_type": "code", "id": "a", "metadata": {}, "execution_count": null, "outputs": [], "source": ["1"]}"#;
+        std::fs::write(&path, format!(r#"{{"cells": [{cell}], "metadata": {{}}, "nbformat": 4, "nbformat_minor": 5}}"#)).unwrap();
+        let hex = app(&mut window);
+        hex.notebooks_open(&path);
+        assert!(hex.notebooks_state.open.is_some(), "{:?}", hex.status_info().message);
+        hex.notebooks_run_cells(CellRange::All, Follow::Stay);
+        assert!(hex.tools_state.after_trust.is_some());
+        assert!(hex.notebooks_state.kernel.is_none() && hex.notebooks_state.python.is_none());
+
+        // Without the notebook there is nothing left that could go on.
+        hex.notebooks_close();
+        assert!(hex.tools_handle_command("debug.trust_workspace_and_run"));
+        assert!(hex.tools.policy.trusts(&project) && hex.tools_state.after_trust.is_none());
+        assert!(hex.notebooks_state.kernel.is_none());
+        drop(window);
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     #[test]
