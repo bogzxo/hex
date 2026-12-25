@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use super::blame::{GitBlameLine, parse_blame_porcelain};
 use super::diff::{DiffText, UnifiedDiff};
 use super::graph::{GIT_GRAPH_LOG_FORMAT, GitGraphRow, build_graph_layout, parse_graph_log};
+use super::guard;
 use super::line_staging::build_patch_for_line_range;
 use super::merge::{
     DiskKind, DiskStamp, GitOperation, GitUnmergedFile, MergeModel, MergeRefusal,
@@ -1013,6 +1014,11 @@ impl GitRepository {
     /// What the remotes have that this has not, fetched without touching a branch.
     pub fn fetch(&self) -> Result<(), String> {
         self.network(&["fetch", "--all", "--prune", "--quiet"])
+    }
+
+    /// A fetch that nobody asked for. It leaves a repository alone whose own config names a program for the network.
+    pub fn fetch_unasked(&self) -> Result<(), String> {
+        self.network(&guard::fetch_unasked(&self.root)?)
     }
 
     /// What `git pull` is told for a mode: `--no-rebase`, `--rebase`, `--ff-only`, or `None` to

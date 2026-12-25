@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::guard;
+
 /// Default timeout matching C# `GitProcess.Patience`.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -164,30 +166,37 @@ pub fn run_env(
         .arg("-c")
         .arg("core.quotepath=false")
         .arg("-c")
-        .arg("credential.interactive=false")
-        .args(arguments)
-        .env("GIT_OPTIONAL_LOCKS", "0")
+        .arg("credential.interactive=false");
+    if let Err(why) = guard::give(&mut cmd, folder, arguments) {
+        return GitResult::failure(why);
+    }
+    cmd.env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("GCM_INTERACTIVE", "never")
         .env("GIT_EDITOR", "false")
         .env("GIT_SEQUENCE_EDITOR", "false")
         .env("LC_ALL", "C")
-        .envs(environment.iter().copied())
-        .stdout(Stdio::piped())
+        .envs(environment.iter().copied());
+    match finish(cmd, arguments, input, timeout) {
+        Ok((exit, output, error)) => {
+            GitResult { exit, output: decode_utf8_no_bom(output), error: decode_utf8_no_bom(error) }
+        }
+        Err(why) => GitResult::failure(why),
+    }
+}
+
+/// Runs `cmd` to its end, or until the time is up or Hex closes. The exit code, stdout and stderr.
+pub(super) fn finish(
+    mut cmd: std::process::Command,
+    arguments: &[&str],
+    input: Option<&str>,
+    timeout: Duration,
+) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+    cmd.stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        });
-
-
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
-        Err(err) => return GitResult::failure(err.to_string()),
-    };
-
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+    let mut child = cmd.spawn().map_err(|error| error.to_string())?;
     let stdout_handle = child.stdout.take().map(spawn_reader);
     let stderr_handle = child.stderr.take().map(spawn_reader);
     let stdin_handle = input.map(|text| {
@@ -210,7 +219,7 @@ pub fn run_env(
                     // The pipes are not read to their end: a helper of git's may still hold them.
                     let _ = child.kill();
                     let _ = child.wait();
-                    return GitResult::failure(CANCELLED_REASON);
+                    return Err(CANCELLED_REASON.to_owned());
                 }
                 if Instant::now() >= deadline {
                     let _ = child.kill();
@@ -225,7 +234,7 @@ pub fn run_env(
                 join_stdin(stdin_handle);
                 let _ = join_reader(stdout_handle);
                 let _ = join_reader(stderr_handle);
-                return GitResult::failure(err.to_string());
+                return Err(err.to_string());
             }
         }
     };
@@ -235,12 +244,8 @@ pub fn run_env(
     let stderr = join_reader(stderr_handle);
 
     match exit_code {
-        Some(exit) => GitResult {
-            exit,
-            output: decode_utf8_no_bom(stdout),
-            error: decode_utf8_no_bom(stderr),
-        },
-        None => GitResult::failure(format!(
+        Some(exit) => Ok((exit, stdout, stderr)),
+        None => Err(format!(
             "git {} took longer than {} seconds",
             arguments.join(" "),
             timeout.as_secs()
@@ -272,58 +277,18 @@ pub fn run_bytes(folder: &Path, arguments: &[&str], timeout: Duration) -> Result
         .arg("-c")
         .arg("core.quotepath=false")
         .arg("-c")
-        .arg("credential.interactive=false")
-        .args(arguments)
-        .env("GIT_OPTIONAL_LOCKS", "0")
+        .arg("credential.interactive=false");
+    guard::give(&mut cmd, folder, arguments)?;
+    cmd.env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_ASKPASS", "")
         .env("GCM_INTERACTIVE", "never")
         .env("GIT_EDITOR", "false")
         .env("GIT_SEQUENCE_EDITOR", "false")
-        .env("LC_ALL", "C")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .stdin(Stdio::null());
-    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-    let stdout_handle = child.stdout.take().map(spawn_reader);
-    let stderr_handle = child.stderr.take().map(spawn_reader);
-    let deadline = Instant::now() + timeout;
-    let exit_code = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Some(status.code().unwrap_or(-1)),
-            Ok(None) => {
-                if cancelled() {
-                    // The pipes are not read to their end: a helper of git's may still hold them.
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(CANCELLED_REASON.to_owned());
-                }
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break None;
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(err) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = join_reader(stdout_handle);
-                let _ = join_reader(stderr_handle);
-                return Err(err.to_string());
-            }
-        }
-    };
-    let stdout = join_reader(stdout_handle);
-    let stderr = join_reader(stderr_handle);
-    match exit_code {
-        Some(0) => Ok(stdout),
-        Some(_) => Err(decode_utf8_no_bom(stderr).trim().to_owned()),
-        None => Err(format!(
-            "git {} took longer than {} seconds",
-            arguments.join(" "),
-            timeout.as_secs()
-        )),
+        .env("LC_ALL", "C");
+    match finish(cmd, arguments, None, timeout)? {
+        (0, stdout, _) => Ok(stdout),
+        (_, _, stderr) => Err(decode_utf8_no_bom(stderr).trim().to_owned()),
     }
 }
 
