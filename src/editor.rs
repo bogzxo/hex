@@ -3054,7 +3054,8 @@ impl Editor {
                 return Ok(SaveOutcome::ExternalConflict(target));
             }
             let working_text = diff.right_editor().document().text();
-            if !force && same_path && nobody_emptied(diff.right_editor().document(), &target) {
+            let has_text = std::fs::metadata(&target).is_ok_and(|file| file.len() > 0);
+            if !force && same_path && has_text && nobody_emptied(diff.right_editor().document()) {
                 return Err(EditorError::NobodyEmptied(target));
             }
             let on_disk = with_line_endings(
@@ -3111,7 +3112,10 @@ impl Editor {
         }
 
         // Asked before the text is tidied, which is an edit as well.
-        let nobody_emptied = !force && same_path && nobody_emptied(tab.widget.document(), &target);
+        let nobody_emptied = !force
+            && same_path
+            && !tab.saved_text.is_empty()
+            && nobody_emptied(tab.widget.document());
         // Tidied after the conflict check and before the unchanged one, as a save in C# is: a clean file
         // with trailing spaces is tidied and so written. One step to undo, the caret goes where its text goes.
         if tidy {
@@ -3204,14 +3208,11 @@ impl Editor {
     }
 }
 
-/// Whether `document` is empty without an edit that made it so, while the file has a text. Then it isn't what somebody
-/// wants in the file, whatever went wrong before. Where the person was asked and chose this text, it isn't looked at.
-fn nobody_emptied(document: &TextDocument, file: &Path) -> bool {
+/// Whether `document` is empty without an edit that made it so. Then it isn't what somebody wants in a file that has a
+/// text, whatever went wrong before. Where the person was asked and chose this text, it isn't looked at.
+fn nobody_emptied(document: &TextDocument) -> bool {
     let is_empty = document.line_count() <= 1 && document.line_at(0).is_empty();
-    is_empty
-        && !document.can_undo()
-        && !document.can_redo()
-        && std::fs::metadata(file).is_ok_and(|file| file.len() > 0)
+    is_empty && !document.can_undo() && !document.can_redo()
 }
 
 /// The text of a file as the editor holds it and as the disk does: one copy when they are the same.

@@ -1490,23 +1490,28 @@ impl Document {
             }
             return edits;
         }
+        if one_line {
+            return vec![self.spread(block, &source[block.start..block.close], entries)];
+        }
         let outer = self.indentation(block.start);
-        let mut text = String::new();
-        let from = if one_line {
-            for entry in split_entries(&source[block.start..block.close]) {
-                text.push_str(&self.on_its_line(entry, outer, "\n", ","));
-            }
-            block.start
-        } else {
-            text.push_str(comma);
-            text.push_str(source[block.tail..block.close].trim_end());
-            block.tail
-        };
+        let mut text = format!("{comma}{}", source[block.tail..block.close].trim_end());
         for entry in entries {
             text.push_str(&self.on_its_line(entry, outer, "\n", ","));
         }
         text.push_str(&format!("\n{outer}"));
-        vec![(from..block.close, text)]
+        vec![(block.tail..block.close, text)]
+    }
+
+    /// Gives each entry of a block on one line, which has `inner` in it, a line of its own, and more of them behind those.
+    fn spread(&self, block: &Block, inner: &str, entries: &[String]) -> Change {
+        let outer = self.indentation(block.start);
+        let all = split_entries(inner).into_iter().chain(entries.iter().map(String::as_str));
+        // A comment behind the last comma is an entry too, and with a comma of its own HIDL doesn't read the file.
+        let only_comment = |entry: &str| Parser::new(entry).is_ok_and(|parser| parser.tokens.is_empty());
+        let lines: String = all
+            .map(|entry| self.on_its_line(entry, outer, "\n", if only_comment(entry) { "" } else { "," }))
+            .collect();
+        (block.start..block.close, format!("{lines}\n{outer}"))
     }
 
     /// An entry of a block whose own lines begin with `outer`.
@@ -1556,6 +1561,20 @@ impl Document {
                 Some(field) => edits.push((field.value.clone(), value)),
                 None => added.push(format!("{key}: {value}")),
             }
+        }
+        // Who goes through the fields of a file gives a value twice if a field is there twice. It is the same one, which is the first.
+        edits.sort_by_key(|(range, _)| range.start);
+        edits.dedup_by(|next, last| next.0 == last.0);
+        if !edits.is_empty() && !added.is_empty() && !self.source[block.start..block.close].contains('\n') {
+            // More fields give each entry of such a block a new line, so all of it is written anew, with the values in it.
+            let (mut inner, mut kept) = (String::new(), block.start);
+            for (range, value) in &edits {
+                inner.push_str(&self.source[kept..range.start]);
+                inner.push_str(value);
+                kept = range.end;
+            }
+            inner.push_str(&self.source[kept..block.close]);
+            return vec![self.spread(block, &inner, &added)];
         }
         edits.extend(self.add_fields(fields, block, &added));
         edits
@@ -3370,6 +3389,34 @@ entity Yard {
         let material = document.entities[0].component("Material3D").unwrap();
         assert_eq!(field_value(&material.fields, &document.source, &["model_maps"]), Some("false"));
         assert!(field_value(&material.fields, &document.source, &["normal_map"]).is_some());
+    }
+
+    #[test]
+    fn a_block_on_one_line_takes_new_values_and_new_fields_at_once() {
+        let mut document = doc("scene 3d\n\nentity Lamp { at: (1, 0, 0), Light3D light { range: 4 } }\n");
+        let before = document.source.clone();
+        let values = [("rotation", "(0, 90deg, 0)"), ("at", "(2, 0, 0)")].map(|(key, value)| (key.to_owned(), value.to_owned()));
+        document.write_fields(0, None, values.to_vec()).unwrap();
+        assert_eq!(
+            document.source,
+            "scene 3d\n\nentity Lamp {\n    at: (2, 0, 0),\n    Light3D light { range: 4 },\n    rotation: (0, 90deg, 0),\n}\n"
+        );
+        document.undo();
+        assert_eq!(document.source, before, "both are one step");
+    }
+
+    #[test]
+    fn a_comment_in_a_block_on_one_line_gets_no_comma() {
+        for (entity, expected) in [
+            ("{ at: (1, 0, 0), /* last */ }", "{\n    at: (1, 0, 0),\n    /* last */\n    rotation: (0, 90deg, 0),\n}"),
+            ("{ /* later */ }", "{\n    /* later */\n    rotation: (0, 90deg, 0),\n}"),
+        ] {
+            let mut document = doc(&format!("scene 3d\n\nentity Door {entity}\n"));
+            document.write_field(0, None, "rotation", "(0, 90deg, 0)".into()).unwrap();
+            assert_eq!(document.source, format!("scene 3d\n\nentity Door {expected}\n"));
+            let read = hidl_syntax::parse(&document.source, hidl_syntax::ParseOptions { retain_trivia: true });
+            assert!(read.errors.is_empty(), "{:?}", read.errors);
+        }
     }
 
     #[test]

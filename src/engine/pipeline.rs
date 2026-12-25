@@ -634,6 +634,21 @@ entity Hero: prefabs.Hero { at: (4, 0, 0) }
     }
 
     #[test]
+    fn a_preset_is_chosen_where_a_field_is_written_twice() {
+        let one_line = "RenderPipeline2D pipeline { lighting_mode: unlit, lighting_mode: unlit }";
+        let lines = "RenderPipeline2D pipeline {\n        lighting_mode: unlit,\n        lighting_mode: unlit,\n    }";
+        for block in [one_line, lines] {
+            let mut now = doc(&format!("scene 2d\n\nentity Look {{\n    {block},\n}}\n"));
+            let id = set_preset(&mut now, "pathtraced").unwrap();
+            let component = &now.entities[id].components[0];
+            for key in ["preset", "lighting_mode"] {
+                let value = field_value(&component.fields, &now.source, &[key]);
+                assert_eq!(value, Some("pathtraced"), "{key} in {}", now.source);
+            }
+        }
+    }
+
+    #[test]
     fn every_field_has_a_value_the_engine_reads() {
         let mut now = doc(SCENE);
         let id = set_preset(&mut now, "cinematic").unwrap();

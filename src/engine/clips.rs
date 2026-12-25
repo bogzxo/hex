@@ -101,16 +101,25 @@ impl Pair {
         [&self.from, &self.to].into_iter().enumerate().find_map(|(whose, motion)| {
             let (body, joints) = (list.body_of(&motion.rig), &motion.rig.joints);
             let role = *body.missing().first()?;
+            let skeleton = skeleton_id(&motion.rig);
+            let said = list.matched.iter().filter(|matched| matched.skeleton == skeleton);
+            let said: Vec<&str> = said.flat_map(|matched| matched.bones.values()).map(|name| &**name).collect();
             let hips = body.get(Role::Hips);
             let hangs = |joint: usize| {
                 let above = |at: &usize| joints[*at].parent.map(|parent| parent as usize);
                 hips.is_none_or(|hips| std::iter::successors(above(&joint), above).any(|at| at == hips))
             };
             let mut offers: Vec<(String, String)> = vec![];
-            for (number, joint) in joints.iter().enumerate() {
-                let is_taken = body.joints.iter().any(|(other, at)| *at as usize == number && Role::NEEDED.contains(other));
+            // Those that were taken for another bone by their name come last. The name can be wrong, and then that bone is asked
+            // for next.
+            let is_guessed =
+                |number: usize| body.joints.iter().any(|(other, at)| *at as usize == number && Role::NEEDED.contains(other));
+            let (guessed, free): (Vec<_>, Vec<_>) = joints.iter().enumerate().partition(|(number, _)| is_guessed(*number));
+            for (number, joint) in free.into_iter().chain(guessed) {
+                let is_said = said.contains(&&*joint.name);
                 // Of two with the same name only the first can be meant.
-                if joint.name.is_empty() || is_taken || !hangs(number) || offers.iter().any(|(name, _)| *name == joint.name) {
+                let is_first = joints.iter().position(|other| other.name == joint.name) == Some(number);
+                if joint.name.is_empty() || is_said || !is_first || !hangs(number) {
                     continue;
                 }
                 let mut tried = body.clone();
