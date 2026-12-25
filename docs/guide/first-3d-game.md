@@ -117,7 +117,7 @@ Drag a `.glb` file from the Explorer or the Finder into the view. Hex copies it 
 
 One unit is one metre. A model made in centimetres comes out a hundred times too large. The **Console** tab says so, and a **Scale** of 0.01 puts it right.
 
-The model brings its own materials. Add a `Material3D` to change them: it begins with the values of the model.
+The model brings its own materials. Add a `Material3D` to change them: it begins with the values of the model. Each one you add is for the next material of the model, and its **slot** says which. A tree often has its bark first and its leaves second. How much sunlight comes through leaves is their **translucency**. Hex guesses it from the model when the file doesn't say it.
 
 Plants sway in the wind, in the game and in the view while the button **Motion** above it is on. How strong the wind blows is the **wind_strength** of the `WorldEnvironment3D`, and **wind_direction** is where it blows to. It comes in gusts, so 0.3 is already a windy day.
 

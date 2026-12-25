@@ -2276,7 +2276,11 @@ impl EngineWorkspaceView {
         let Some(id) = self.selected() else { return };
         let also = self.also();
         // A model doesn't turn white by it: its own material is what one goes on from.
-        let own = (kind == "Material3D").then(|| self.material_of(id)).flatten();
+        let own = if kind == "Material3D" { self.material_of(id) } else { Ok(None) };
+        let own = match own {
+            Err(why) if also.is_empty() => return self.result(Err(why)),
+            own => own.ok().flatten(),
+        };
         match &mut self.document {
             Some(document) if kind == "Ground3D" => {
                 let lies = self.view3d.get_mut().as_ref().and_then(|view| view.lies(id));
@@ -2295,18 +2299,14 @@ impl EngineWorkspaceView {
         }
     }
 
-    fn write_component(&mut self, id: usize, kind: &str, own: Option<(Vec<(String, String)>, bool)>) {
+    fn write_component(&mut self, id: usize, kind: &str, own: Option<Vec<(String, String)>>) {
         let Some(doc) = &mut self.document else {
             return;
         };
-        if let Some((fields, maps)) = own {
+        if let Some(fields) = own {
             let fields: Vec<_> = fields.iter().map(|(name, value)| (&**name, &**value)).collect();
             let result = doc.add_component_with_fields(id, kind, &fields);
             self.result(result);
-            if maps {
-                let text = "This Material3D replaces the pictures the model came with. Give it maps of its own.";
-                self.push_console(text.into(), false);
-            }
             return;
         }
         if kind == grass3d::KIND {

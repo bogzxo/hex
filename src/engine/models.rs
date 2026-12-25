@@ -9,6 +9,7 @@ use std::time::SystemTime;
 
 use horizon::assets3d::{AssetPath, CookService, CookState, CookTicket, MeshSource};
 use horizon::components3d::Material3D;
+use horizon::render3d::nanite::mesh3d::import::ImportedMaterial;
 use horizon::render3d::nanite::mesh3d::rig::Rig;
 use horizon::render3d::nanite::{CollisionMesh, CookOptions};
 use horizon_graphics::Image;
@@ -75,6 +76,43 @@ fn short(count: u64) -> String {
     }
 }
 
+/// The first slot that none of these names is for. An empty one is for the first slot.
+fn next_slot(slots: &[String], taken: &[String]) -> Option<usize> {
+    let mut free = slots.iter().enumerate().filter(|(at, slot)| !taken.iter().any(|name| if name.is_empty() { *at == 0 } else { name == *slot }));
+    free.next().map(|(at, _)| at)
+}
+
+/// A material that a model came with, as an entity has it. No field can name its pictures, so it keeps those of the model.
+fn own_material(from: &ImportedMaterial) -> Material3D {
+    // A model has its colours in linear light and a scene as one mixes them on a screen.
+    let shown = |light: f32| {
+        let light = light.clamp(0.0, 1.0);
+        if light <= 0.003_130_8 { light * 12.92 } else { 1.055 * light.powf(1.0 / 2.4) - 0.055 }
+    };
+    let [r, g, b, a] = from.base_color.to_array();
+    let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
+    Material3D {
+        base_color: [shown(r), shown(g), shown(b), a].into(),
+        metallic: from.metallic,
+        roughness: from.roughness,
+        emissive: from.emissive.to_array().map(shown).into(),
+        emissive_strength: from.emissive_strength,
+        normal_strength: from.normal_strength,
+        occlusion: from.occlusion,
+        clearcoat: from.clearcoat,
+        clearcoat_roughness: from.clearcoat_roughness,
+        opacity: from.opacity,
+        ior: from.ior,
+        alpha_cutout: from.alpha_cutout,
+        two_sided: from.two_sided,
+        translucency: from.translucency,
+        unlit: from.unlit,
+        uv_scale: from.uv_scale,
+        model_maps: maps.iter().any(Option::is_some),
+        ..Material3D::default()
+    }
+}
+
 impl Models {
     pub fn new(library: Arc<Mutex<CookService>>, root: &Path) -> Self {
         Self {
@@ -138,38 +176,17 @@ impl Models {
         }
     }
 
-    /// The material that the first slot of a model came with, as an entity has it, and whether it has maps of its own,
-    /// which no field can name. `None` until the model is cooked, and for one without.
-    pub fn material(&self, asset: &str) -> Option<(Material3D, bool)> {
+    /// The material that a model came with on the first of its slots that `taken`, the names of those with one of their own, leaves
+    /// over, as an entity has it. An empty name there is that of the first slot. `None` until the model is cooked, and `Some(None)` where
+    /// each slot has one.
+    pub fn material(&self, asset: &str, taken: &[String]) -> Option<Option<Material3D>> {
         let library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
         let CookState::Ready(cooked) = library.state(self.models.get(asset)?.ticket)? else { return None };
-        let from = cooked.materials.first()?.as_ref()?;
-        // A model has its colours in linear light and a scene as one mixes them on a screen.
-        let shown = |light: f32| {
-            let light = light.clamp(0.0, 1.0);
-            if light <= 0.003_130_8 { light * 12.92 } else { 1.055 * light.powf(1.0 / 2.4) - 0.055 }
+        let of = |slot: usize| {
+            let own = cooked.materials.get(slot).and_then(Option::as_ref).map(own_material);
+            Material3D { slot: cooked.slots[slot].clone(), ..own.unwrap_or_default() }
         };
-        let [r, g, b, a] = from.base_color.to_array();
-        let material = Material3D {
-            base_color: [shown(r), shown(g), shown(b), a].into(),
-            metallic: from.metallic,
-            roughness: from.roughness,
-            emissive: from.emissive.to_array().map(shown).into(),
-            emissive_strength: from.emissive_strength,
-            normal_strength: from.normal_strength,
-            occlusion: from.occlusion,
-            clearcoat: from.clearcoat,
-            clearcoat_roughness: from.clearcoat_roughness,
-            opacity: from.opacity,
-            ior: from.ior,
-            alpha_cutout: from.alpha_cutout,
-            two_sided: from.two_sided,
-            unlit: from.unlit,
-            uv_scale: from.uv_scale,
-            ..Material3D::default()
-        };
-        let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
-        Some((material, maps.iter().any(Option::is_some)))
+        Some(next_slot(&cooked.slots, taken).map(of))
     }
 
     /// The mesh of a model that physics uses, once it is there.
@@ -272,5 +289,31 @@ impl Models {
             }
         }
         waits || self.drawing > 0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_material_that_is_added_is_for_the_next_slot_of_the_model() {
+        let slots = ["Bark", "Leaves", "Twigs"].map(String::from);
+        let next = |taken: &[&str]| next_slot(&slots, &taken.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>());
+        assert_eq!(next(&[]), Some(0));
+        assert_eq!(next(&["Bark"]), Some(1));
+        assert_eq!(next(&[""]), Some(1), "one without a name is for the first");
+        assert_eq!(next(&["Leaves", ""]), Some(2));
+        assert_eq!(next(&["Twigs", "Leaves", "Bark"]), None);
+    }
+
+    #[test]
+    fn a_leaf_that_is_taken_over_says_how_much_light_comes_through() {
+        let leaf = ImportedMaterial { translucency: 0.6, two_sided: true, base_color_map: Some(0), ..Default::default() };
+        let own = Material3D { slot: "Leaves".into(), ..own_material(&leaf) };
+        let text = crate::engine::schema3d::changed("Material3D", own);
+        let of = |field: &str| text.iter().find(|(name, _)| name == field).map(|(_, value)| value.as_str());
+        assert_eq!((of("slot"), of("translucency"), of("two_sided"), of("model_maps")), (Some("\"Leaves\""), Some("0.6"), Some("true"), Some("true")));
+        assert_eq!(own_material(&ImportedMaterial::default()).translucency, 0.0);
     }
 }
