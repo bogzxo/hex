@@ -123,6 +123,8 @@ pub(super) struct Viewport {
     pub hitboxes: bool,
     pub cameras: bool,
     pub gizmos: bool,
+    /// Whether a running game shows what its scripts draw with `debug`.
+    pub drawings: bool,
     pub snap: Option<f32>,
     pub guides: [Option<f32>; 2],
     pub tool: Tool,
@@ -158,6 +160,7 @@ impl Default for Viewport {
             hitboxes: false,
             cameras: true,
             gizmos: true,
+            drawings: true,
             snap: Some(1.0),
             guides: [None, None],
             tool: Tool::Move,

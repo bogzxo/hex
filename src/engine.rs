@@ -1748,6 +1748,7 @@ impl EngineWorkspaceView {
             ("Hit/Hurt", "hitboxes", self.viewport.hitboxes),
             ("Cameras", "cameras", self.viewport.cameras),
             ("Gizmos", "gizmos", self.viewport.gizmos),
+            ("Script drawings", "drawings", self.viewport.drawings),
             (snap, "snap", self.viewport.snap.is_some()),
         ] {
             // Room for the check is kept either way, so that the row does not move.
@@ -1766,10 +1767,10 @@ impl EngineWorkspaceView {
             hits.push(Region::new(
                 rect,
                 Hit::Toolbar(action),
-                if action == "snap" {
-                    "Cycle pixel or grid snapping. Hold the primary modifier to invert."
-                } else {
-                    name
+                match action {
+                    "snap" => "Cycle pixel or grid snapping. Hold the primary modifier to invert.",
+                    "drawings" => "Lines, shapes and texts that scripts draw with debug while the game runs.",
+                    _ => name,
                 },
             ));
             x += w + 4.0;
@@ -2326,6 +2327,7 @@ impl EngineWorkspaceView {
                 "hitboxes" => self.viewport.hitboxes = !self.viewport.hitboxes,
                 "cameras" => self.viewport.cameras = !self.viewport.cameras,
                 "gizmos" => self.viewport.gizmos = !self.viewport.gizmos,
+                "drawings" => self.viewport.drawings = !self.viewport.drawings,
                 "snap" => {
                     self.viewport.snap = match self.viewport.snap {
                         Some(1.0) => Some(8.0),
@@ -2694,8 +2696,14 @@ impl EngineWorkspaceView {
                         same => format!("{name} ({same} have this name)"),
                     }
                 };
-                let names = self.names_for(id, &property).into_iter().map(|name| (shown(&name), quoted(&name)));
-                std::iter::once(("None".to_owned(), quoted(""))).chain(names).collect()
+                let names = self.names_for(id, &property);
+                // The game takes a name that isn't there without a word, so it is said here.
+                let now = Some(unquote(&value)).filter(|now| !now.is_empty() && !names.contains(now));
+                let place = if is_entity { "in this scene" } else { "in the file" };
+                let missing = now.map(|now| (format!("{now} (not {place})"), quoted(&now)));
+                let none = if self.is_field_of(id, &property, "Animator2D") { "What the sprite shows" } else { "None" };
+                let names = names.into_iter().map(|name| (shown(&name), quoted(&name)));
+                std::iter::once((none.to_owned(), quoted(""))).chain(missing).chain(names).collect()
             }
             Kind::Reference => {
                 let wanted = self.files_for(id, &property, &value).map(|(wanted, _)| wanted);
@@ -2760,6 +2768,11 @@ impl EngineWorkspaceView {
     fn is_field_of(&self, id: usize, property: &Property, kind: &str) -> bool {
         let component = |doc: &Document| Some(doc.entities.get(id)?.components.get(property.component?)?.kind == kind);
         self.document.as_ref().and_then(component) == Some(true)
+    }
+
+    /// Whether a running game shows what its scripts draw.
+    pub(crate) fn shows_drawings(&self) -> bool {
+        self.viewport.drawings
     }
 
     /// The names a text field can have: clips and bones of a model, clips of a sprite sheet, or other entities. Empty
@@ -4310,6 +4323,14 @@ mod script_saved_tests {
         assert_eq!(view.write_property(3, &follow, &offered[1].1), None);
         assert!(view.document.as_ref().unwrap().source.contains("follow: \"Hero\","));
         assert!(view.names_for(0, &follow).is_empty());
+
+        // A name that isn't there may come while the game runs, so it stays and is marked.
+        assert_eq!(view.write_property(0, &clip, "\"jog\""), None);
+        view.select(Some(0));
+        view.edit_property(clip.clone(), Vec2::ZERO, Shown::BOUNDS, false);
+        let Some(Popup::Options(_, offered)) = view.popup.take() else { panic!("a list") };
+        let labels: Vec<_> = offered.iter().map(|(label, _)| &**label).collect();
+        assert_eq!(labels, ["What the sprite shows", "jog (not in the file)", "run", "rest"]);
     }
 
     #[test]

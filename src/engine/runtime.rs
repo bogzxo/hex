@@ -120,6 +120,8 @@ pub(crate) struct Runtime {
     /// Whether the line heat is on screen. A game counts lines while it is asked for them, and runs its
     /// scripts as compiled code while it is not.
     shows_heat: bool,
+    /// Whether the game shows what its scripts draw, as far as it was told. It does until it hears otherwise.
+    shows_drawings: bool,
     /// When the line heat is asked for next.
     heat_due: Instant,
     live_due: Instant,
@@ -154,6 +156,7 @@ impl Runtime {
             pending_step: None,
             request: 0,
             shows_heat: false,
+            shows_drawings: true,
             heat_due: Instant::now(),
             live_due: Instant::now(),
             status_due: Instant::now(),
@@ -193,6 +196,16 @@ impl Runtime {
 
     pub fn show_heat(&mut self, shown: bool) {
         self.shows_heat = shown;
+    }
+
+    /// Tells the game whether to show what its scripts draw with `debug`. Nothing is sent while it knows.
+    pub fn show_drawings(&mut self, on: bool) {
+        if self.connected
+            && self.shows_drawings != on
+            && self.send(&BridgeMessage::Other(json!({ "type": "script_drawings", "on": on })))
+        {
+            self.shows_drawings = on;
+        }
     }
 
     /// Streams for the debugger that looks into the scripts of the game.
@@ -424,6 +437,8 @@ impl Runtime {
                             hdr: None,
                         }));
                     if self.connected {
+                        // A game that starts anew was told nothing yet.
+                        self.shows_drawings = true;
                         self.refresh = Instant::now() - Duration::from_secs(1);
                     }
                 }
@@ -797,7 +812,11 @@ mod tests {
             let status = json!({ "tick": 10, "paused": false, "range": [0, 10] });
             let mut asked = Vec::new();
             while let Ok(Some(message)) = game.read_message() {
+                let told = message.to_json();
                 let BridgeMessage::TimeTravel { op, args } = message else {
+                    if told["type"] == "script_drawings" {
+                        asked.push(told);
+                    }
                     continue;
                 };
                 let state = match op.as_str() {
@@ -839,6 +858,8 @@ mod tests {
             && Instant::now() < deadline
         {
             let sample = runtime.poll();
+            // Off from the start, which the game hears once, and on again near the end.
+            runtime.show_drawings(picked.is_some() && replay.is_some());
             picked = picked.or(sample.picked);
             replay = replay.or(sample.replay);
             ribbon = ribbon.or(sample.ribbon);
@@ -880,6 +901,8 @@ mod tests {
         assert_eq!(args("preview_replay")["tick"], 0);
         assert_eq!(args("preview_replay")["overrides"][0]["field"], "height");
         assert_eq!(args("ribbon")["names"], json!(["hp"]));
+        let drawings: Vec<_> = requests.iter().filter_map(|request| request["on"].as_bool()).collect();
+        assert!(matches!(drawings[..], [false] | [false, true]), "{drawings:?}");
     }
 
     #[test]

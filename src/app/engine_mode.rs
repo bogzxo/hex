@@ -2022,8 +2022,11 @@ impl super::HexApp {
         let shows_heat = self.tools_state.extras.heatmap.enabled
             && !self.engine_state.active
             && self.editor.active_path().is_some_and(|path| path.extension().is_some_and(|kind| kind == "hor"));
+        let view = self.engine_state.widget.and_then(|id| self.ui.get::<EngineWorkspaceView>(id));
+        let shows_drawings = view.is_none_or(EngineWorkspaceView::shows_drawings);
         if let Some(runtime) = &mut self.engine_state.runtime {
             runtime.show_heat(shows_heat);
+            runtime.show_drawings(shows_drawings);
             let pins = self.tools.debug.pins().rows();
             runtime.set_pinned(pins.iter().map(|pin| pin.name()));
         }
