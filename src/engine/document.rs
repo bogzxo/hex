@@ -1506,7 +1506,11 @@ impl Document {
     fn spread(&self, block: &Block, inner: &str, entries: &[String]) -> Change {
         let outer = self.indentation(block.start);
         let all = split_entries(inner).into_iter().chain(entries.iter().map(String::as_str));
-        let lines: String = all.map(|entry| self.on_its_line(entry, outer, "\n", ",")).collect();
+        // A comment behind the last comma is an entry too, and with a comma of its own HIDL doesn't read the file.
+        let only_comment = |entry: &str| Parser::new(entry).is_ok_and(|parser| parser.tokens.is_empty());
+        let lines: String = all
+            .map(|entry| self.on_its_line(entry, outer, "\n", if only_comment(entry) { "" } else { "," }))
+            .collect();
         (block.start..block.close, format!("{lines}\n{outer}"))
     }
 
@@ -1558,9 +1562,11 @@ impl Document {
                 None => added.push(format!("{key}: {value}")),
             }
         }
+        // Who goes through the fields of a file gives a value twice if a field is there twice. It is the same one, which is the first.
+        edits.sort_by_key(|(range, _)| range.start);
+        edits.dedup_by(|next, last| next.0 == last.0);
         if !edits.is_empty() && !added.is_empty() && !self.source[block.start..block.close].contains('\n') {
             // More fields give each entry of such a block a new line, so all of it is written anew, with the values in it.
-            edits.sort_by_key(|(range, _)| range.start);
             let (mut inner, mut kept) = (String::new(), block.start);
             for (range, value) in &edits {
                 inner.push_str(&self.source[kept..range.start]);
@@ -3397,6 +3403,20 @@ entity Yard {
         );
         document.undo();
         assert_eq!(document.source, before, "both are one step");
+    }
+
+    #[test]
+    fn a_comment_in_a_block_on_one_line_gets_no_comma() {
+        for (entity, expected) in [
+            ("{ at: (1, 0, 0), /* last */ }", "{\n    at: (1, 0, 0),\n    /* last */\n    rotation: (0, 90deg, 0),\n}"),
+            ("{ /* later */ }", "{\n    /* later */\n    rotation: (0, 90deg, 0),\n}"),
+        ] {
+            let mut document = doc(&format!("scene 3d\n\nentity Door {entity}\n"));
+            document.write_field(0, None, "rotation", "(0, 90deg, 0)".into()).unwrap();
+            assert_eq!(document.source, format!("scene 3d\n\nentity Door {expected}\n"));
+            let read = hidl_syntax::parse(&document.source, hidl_syntax::ParseOptions { retain_trivia: true });
+            assert!(read.errors.is_empty(), "{:?}", read.errors);
+        }
     }
 
     #[test]
