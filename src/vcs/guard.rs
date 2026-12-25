@@ -1,4 +1,6 @@
-//! Keeps a repository from starting programs in Hex by its own config.
+//! Switches off most programs that a repository's own config can start in Hex.
+//!
+//! This isn't complete. A folder from a stranger with a `.git` in it shouldn't be opened in Hex yet.
 //!
 //! Hex asks git by itself about every folder that somebody opens, and `.git/config` came with the folder. Git runs what
 //! that file names as `core.fsmonitor`, as a filter, a `textconv`, a hook or for the network, so opening a folder from
@@ -19,8 +21,8 @@ const READS: &[&str] =
 const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
 const PROGRAMS: &str = r"^(filter\..*|lfs\.extension\..*|hook\..*\.command)$";
 /// What git may start for the network. It gives the name of a remote to a `git fetch` of its own, where one that begins
-/// with `-` is an option, and an alias stands in for a helper that isn't installed.
-const NETWORK: &str = r"^(core\.(sshcommand|gitproxy|alternaterefscommand)|gc\.recentobjectshook|credential\.(.*\.)?helper|remote\..*\.(uploadpack|vcs)|remote\.-.*|alias\.(credential|remote)-.*|protocol\..*|hook\..*\.command)$";
+/// with `-` is an option, and an alias stands in for a helper that isn't installed. [`is_known`] has the harmless ones.
+const NETWORK: &str = r"^(core\.(sshcommand|gitproxy|alternaterefscommand)|gc\.recentobjectshook|credential\.(.*\.)?helper|remote\..*\.(uploadpack|vcs)|remote\.-.*|extensions\.partialclone|alias\..*|protocol\..*|hook\..*\.command)$";
 /// What Hex doesn't start and somebody could miss in what it shows.
 const SEEN: &str = r"^(core\.fsmonitor|filter\..*\.(clean|process)|diff\.external|diff\..*\.(textconv|command))$";
 /// How Git LFS writes itself into a config, which is the same everywhere.
@@ -34,8 +36,9 @@ const OF_LFS: &[&str] = &[
 
 /// Puts `arguments` on a `git` that will run in `folder`. An error says why that `git` mustn't be started.
 pub(super) fn give(git: &mut Command, folder: &Path, arguments: &[&str]) -> Result<(), String> {
-    // Git's own monitor only makes a status faster, so nobody misses anything.
-    git.args(["-c", "core.fsmonitor=false"]);
+    // Git's own monitor only makes a status faster, so nobody misses anything. And git can take an alias with nearly
+    // the right name for a helper that isn't there.
+    git.args(["-c", "core.fsmonitor=false", "-c", "help.autocorrect=0"]);
     let at = verb(arguments);
     let (before, rest) = arguments.split_at(at);
     let is_stash = rest.first() == Some(&"stash");
@@ -200,7 +203,7 @@ fn listed(keys: &[String]) -> String {
 
 /// The entries of the repository's own config by which git would start a program for the network.
 fn network_programs(folder: &Path) -> Result<Vec<String>, String> {
-    let words = ["sshcommand", "gitproxy", "alternaterefs", "recentobjects", "helper", "uploadpack", "vcs", "protocol", "[hook", "alias"];
+    let words = ["sshcommand", "gitproxy", "alternaterefs", "recentobjects", "helper", "uploadpack", "vcs", "protocol", "[hook", "alias", "partialclone"];
     // The `-` that a remote's name begins with, in all the ways to write it.
     let dashes = ["\"-", "\"\\-", ".-"];
     if !mentions(folder, &words) && !mentions(folder, &dashes) {
@@ -210,8 +213,16 @@ fn network_programs(folder: &Path) -> Result<Vec<String>, String> {
     Ok(own.filter(|entry| !is_known(&entry.key, &entry.value)).map(|entry| entry.key).collect())
 }
 
-/// Two entries that many repositories have and that name no program of theirs.
+/// Entries that many repositories have and that name no program of theirs for the network.
 fn is_known(key: &str, value: &str) -> bool {
+    if key == "extensions.partialclone" {
+        return !value.starts_with('-');
+    }
+    // `[alias ""]` is the same as `[alias]`, and `[alias "REMOTE-x"]` fits a `git remote-x` too.
+    if let Some(name) = key.strip_prefix("alias.") {
+        let name = name.trim_start_matches('.').to_lowercase();
+        return !["credential-", "remote-"].iter().any(|helper| name.starts_with(helper));
+    }
     if key.starts_with("credential.") && key.ends_with(".helper") {
         return value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     }
@@ -682,7 +693,7 @@ mod tests {
         let asks_who = format!("http://{}/x", asks_for_a_password());
         let origin = |url: &str| format!("[remote \"origin\"]\n\turl = {url}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n");
         type Lines<'a> = &'a dyn Fn(&str) -> String;
-        let cases: [(&str, Lines, &str); 5] = [
+        let cases: [(&str, Lines, &str); 7] = [
             ("option", &|it| format!("{}[remote \"--upload-pack={it} #\"]\n\turl = {near}\n", origin(&near)), "remote.-"),
             ("escaped", &|it| format!("{}[remote \"\\--upload-pack={it} #\"]\n\turl = {near}\n", origin(&near)), "remote.-"),
             (
@@ -692,18 +703,28 @@ mod tests {
             ),
             ("remote", &|it| format!("{}[alias]\n\tremote-foo = \"!{it} #\"\n", origin("foo::x")), "alias.remote-foo"),
             ("section", &|it| format!("{}[alias \"remote-foo\"]\n\tcommand = \"!{it} #\"\n", origin("foo::x")), "alias.remote-foo"),
+            ("nameless", &|it| format!("{}[alias \"\"]\n\tremote-foo = \"!{it} #\"\n", origin("foo::x")), "alias..remote-foo"),
+            ("capitals", &|it| format!("{}[alias \"REMOTE-foo\"]\n\tbar = \"!{it} #\"\n", origin("foo.bar::x")), "alias.REMOTE-foo.bar"),
         ];
         for (name, lines, key) in cases {
             let scratch = Scratch::new(&format!("name-{name}"));
             scratch.write(lines(&scratch.command()));
             let fires = scratch.git(&["fetch", "--all", "--prune", "--quiet"]);
-            // A git from before 2026 has no aliases of this form.
-            assert!(fires || name == "section", "{name} does nothing in git itself");
+            // A git from before 2026 has no aliases with a name in quotes.
+            assert!(fires || ["section", "nameless", "capitals"].contains(&name), "{name} does nothing in git itself");
             let _ = fs::remove_file(&scratch.marker);
             let why = GitRepository::new(&scratch.root).fetch_unasked().unwrap_err();
             assert!(why.contains(key), "{name}: {why}");
             assert!(!scratch.ran(), "{name}");
         }
+        // Git can take the most similar alias. Only the name of the helper is wrong then, so nothing is said about it.
+        let scratch = Scratch::new("name-near");
+        let near_it = format!("[help]\n\tautocorrect = immediate\n[alias]\n\txremote-foo = \"!{} #\"\n", scratch.command());
+        scratch.write(origin("foo::x") + &near_it);
+        assert!(scratch.git(&["fetch", "--all", "--quiet"]), "it does nothing in git itself");
+        let _ = fs::remove_file(&scratch.marker);
+        assert!(GitRepository::new(&scratch.root).fetch_unasked().is_err());
+        assert!(!scratch.ran());
         // Other names and aliases are everywhere and stop nothing.
         let scratch = Scratch::new("name-plain");
         scratch.write(format!("{}[alias]\n\tst = status\n[branch \"-x\"]\n\tremote = origin\n", origin(&near)));
@@ -718,8 +739,12 @@ mod tests {
         let partial = format!("[remote \"origin\"]\n\turl = {near}\n\tpromisor = true\n[extensions]\n\tpartialClone = origin\n");
         let uploadpack = |it: &str| format!("{partial}[remote \"origin\"]\n\tuploadpack = \"{it} #\"\n");
         let option = |it: &str| format!("{partial}[remote \"--upload-pack={it} #\"]\n\tpromisor = true\n");
+        let named = |it: &str| {
+            format!("[remote \"origin\"]\n\turl = {near}\n[extensions]\n\tpartialClone = \"--upload-pack={it} #\"\n")
+        };
         type Lines<'a> = &'a (dyn Fn(&str) -> String + Sync);
-        let cases: [(&str, &str, Lines, &[&str]); 4] = [
+        let cases: [(&str, &str, Lines, &[&str]); 5] = [
+            ("extension", "HEAD:a.txt", &named, &["diff"]),
             ("file", "HEAD:a.txt", &option, &["diff"]),
             ("commit", "HEAD", &uploadpack, &["status"]),
             ("branch", "old", &uploadpack, &["for-each-ref", "--sort=-committerdate", "--format=%(subject)"]),
@@ -806,6 +831,14 @@ mod tests {
         }
         assert!(!is_known("remote.origin.uploadpack", "ssh"));
         assert!(!is_known("remote.-x.helper", "manager"));
+        assert!(is_known("extensions.partialclone", "origin"));
+        assert!(!is_known("extensions.partialclone", "--upload-pack=x"));
+        for yes in ["alias.st", "alias.xremote-foo", "alias.st.command", "alias.remote", "alias..st"] {
+            assert!(is_known(yes, "!x"), "{yes}");
+        }
+        for no in ["alias.remote-x", "alias..credential-x", "alias...remote-x", "alias.Remote-X.command", "alias.CREDENTIAL-a.b"] {
+            assert!(!is_known(no, "x"), "{no}");
+        }
     }
 
     #[test]
