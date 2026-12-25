@@ -1999,7 +1999,10 @@ impl EngineWorkspaceView {
         let up = below < above && 8.0 + options.len() as f32 * 25.0 > below;
         let max_rows = ((if up { above } else { below } - 8.0) / 25.0).floor().max(1.0) as usize;
         let columns = options.len().div_ceil(max_rows).clamp(1, 3);
-        let width = ((area.width - 16.0) / columns as f32).min(288.0);
+        // A line that only says something is read to its end.
+        let said = options.iter().filter(|(_, hit)| *hit == Hit::Note);
+        let said = said.map(|(text, _)| ctx.font.measure(text, 13.0).x + 20.0).fold(288.0, f32::max);
+        let width = ((area.width - 16.0) / columns as f32).min(said.min(560.0));
         let height = head + if options.is_empty() { 0.0 } else { 8.0 + options.len().min(max_rows) as f32 * 25.0 };
         let left = anchor.x.min(area.right() - 8.0 - width * columns as f32).max(area.x + 8.0);
         let top = if up { anchor.y - 4.0 - height } else { anchor.bottom() + 4.0 };
