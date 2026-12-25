@@ -381,7 +381,8 @@ impl super::HexApp {
             let mut settings = self.settings.borrow_mut();
             for entry in self.extensions.list().iter().filter(|entry| entry.enabled) {
                 let manifest = &entry.manifest;
-                if manifest.settings.is_empty() {
+                // Nothing reads those of the agents, the Agents panel has its own.
+                if manifest.settings.is_empty() || manifest.is_agent_system {
                     continue;
                 }
                 let kept = settings.extension_settings.keys().find(|id| id.eq_ignore_ascii_case(&manifest.id));
@@ -1334,6 +1335,31 @@ mod tests {
             "{}",
             status.message
         );
+    }
+
+    /// They wait for a function that this Hex never had, so taking them out takes nothing from anybody.
+    #[test]
+    fn agent_extensions_give_nothing_that_anybody_could_use() {
+        let mut app = started(true);
+        for id in AGENTS {
+            app.extensions.raise_on_open(Path::new("a.rs"));
+            app.extensions.raise_on_save(Path::new("a.rs"));
+            let agent = app.extensions.get(id).unwrap();
+            assert!(agent.commands().is_empty(), "{id}: {:?}", agent.commands());
+            assert!(agent.views().is_empty(), "{id}: {:?}", agent.views());
+            assert!(!app.extensions_state.title_notes.contains_key(id), "{id}");
+            assert!(app.notices_for_extension(id).is_empty(), "{id}: {:?}", app.notices_for_extension(id));
+        }
+        for event in ["on_open", "on_save", "on_change", "on_tab", "on_setting"] {
+            for id in AGENTS {
+                app.extensions.deactivate(id);
+            }
+            let without = app.extensions.listens_to(event);
+            for id in AGENTS {
+                app.extensions.activate(id).unwrap();
+            }
+            assert_eq!(app.extensions.listens_to(event), without, "{event}");
+        }
     }
 
     #[test]

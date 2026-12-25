@@ -68,12 +68,12 @@ pub fn read_manifest(
     let id = folder.file_name().and_then(|name| name.to_str()).unwrap_or(&project.name).to_owned();
     let [major, minor, patch] = project.version;
     Ok(Some(ExtensionManifest {
-        id,
         folder: folder.to_path_buf(),
         manifest_path: path,
         format: ExtensionManifestFormat::Project,
         source,
-        name: project.name,
+        name: if project.name.is_empty() { id.clone() } else { project.name },
+        id,
         description: read.about,
         version: format!("{major}.{minor}.{patch}"),
         author: project.author.unwrap_or_default(),

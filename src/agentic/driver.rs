@@ -206,9 +206,23 @@ pub fn program_arguments(request: &TurnRequest) -> Vec<String> {
             args.push("-p".to_owned());
             args.push(request.prompt.clone());
             args.extend(["--output-format", "stream-json"].map(str::to_owned));
+            match request.mode {
+                // It refuses whatever it would have to ask for, as Claude Code does.
+                PermissionMode::Auto => {}
+                PermissionMode::AcceptEdits => args.extend(["--mode", "accept-edits"].map(str::to_owned)),
+                PermissionMode::Plan => args.extend(["--mode", "plan"].map(str::to_owned)),
+                PermissionMode::Bypass => args.push("--dangerously-skip-permissions".to_owned()),
+            }
             if !request.model.is_empty() {
                 args.push("--model".to_owned());
                 args.push(request.model.clone());
+            }
+            if let Some(effort) = effort_word(&request.effort) {
+                args.extend(["--effort", effort].map(str::to_owned));
+            }
+            if let Some(session) = &request.session {
+                args.push("--conversation".to_owned());
+                args.push(session.clone());
             }
         }
         ProviderKind::Local => {}
@@ -372,6 +386,10 @@ fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 /// Claude Code's (and Antigravity's) `stream-json`.
 fn parse_claude(value: &Value) -> Vec<DriverEvent> {
     let mut out = Vec::new();
+    // Antigravity says which conversation it is in any of its lines.
+    if let Some(id) = str_of(value, "conversation_id") {
+        out.push(DriverEvent::Session(id.to_owned()));
+    }
     match str_of(value, "type") {
         Some("system") => {
             if let Some(id) = str_of(value, "session_id") {
@@ -1067,6 +1085,26 @@ mod tests {
         let seen = drain(&mut turn);
         assert!(seen.iter().any(|e| matches!(e, DriverEvent::Failed(why)
             if why.starts_with("Llama.cpp stopped: The model isn't at Z:/gone/m.gguf."))));
+    }
+
+    /// Without the mode a plan would change files all the same.
+    #[test]
+    fn antigravity_hears_of_the_mode_the_effort_and_the_conversation() {
+        let args = |mode| {
+            program_arguments(&TurnRequest { mode, effort: "high".into(), ..request(ProviderKind::Antigravity) })
+        };
+        let has = |args: &[String], wanted: [&str; 2]| args.windows(2).any(|two| two == wanted);
+        let plan = args(PermissionMode::Plan);
+        assert!(has(&plan, ["--mode", "plan"]) && has(&plan, ["--effort", "high"]), "{plan:?}");
+        assert!(has(&plan, ["--conversation", "abc"]), "{plan:?}");
+        assert!(has(&args(PermissionMode::AcceptEdits), ["--mode", "accept-edits"]));
+        assert!(args(PermissionMode::Bypass).contains(&"--dangerously-skip-permissions".to_owned()));
+        for careful in [PermissionMode::Auto, PermissionMode::Plan, PermissionMode::AcceptEdits] {
+            assert!(!args(careful).iter().any(|word| word.contains("dangerously")));
+        }
+        let line = r#"{"type":"result","conversation_id":"c-1"}"#;
+        let said = parse_line(ProviderKind::Antigravity, line);
+        assert!(matches!(&said[..], [DriverEvent::Session(id)] if id == "c-1"));
     }
 
     #[test]
