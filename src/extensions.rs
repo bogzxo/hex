@@ -8,6 +8,7 @@
 
 mod manager_view;
 mod manifest;
+mod prepared;
 mod runtime;
 mod view_host;
 
@@ -29,6 +30,7 @@ pub use self::manifest::{
     ModuleManifestData, discover_in_root, is_agent_system_text, is_legacy_markdown_preview,
     is_newer_version, parse_hidl_manifest, parse_module_manifest, resolve_confined_path,
 };
+pub use self::prepared::Prepared;
 pub use self::runtime::{
     EditorContextSnapshot, ExtensionEditRequest, ExtensionMenuItem, ExtensionNotice,
     ExtensionTextPos, ExtensionUiRequest, is_missing_capability_note,
@@ -271,7 +273,7 @@ impl Extensions {
         if enabled {
             self.entries[index].failed = None;
             if self.entries[index].manifest.format == ExtensionManifestFormat::Hidl {
-                return self.activate_index(index);
+                return self.activate_index(index, None);
             }
             Ok(())
         } else {
@@ -386,7 +388,21 @@ impl Extensions {
                 self.entries[index].manifest.id.clone(),
             ));
         }
-        self.activate_index(index)
+        self.activate_index(index, None)
+    }
+
+    /// Starts a built-in extension from what another thread has read of it. `None` when it isn't to be started any
+    /// more, since somebody switched it off meanwhile or it was started some other way.
+    pub fn activate_prepared(&mut self, prepared: &Prepared) -> Option<Result<(), ExtensionError>> {
+        let index = self.find_index(&prepared.id)?;
+        let entry = &self.entries[index];
+        if !entry.enabled
+            || entry.runtime.is_some()
+            || entry.manifest.source != ExtensionSource::BuiltIn
+        {
+            return None;
+        }
+        Some(self.activate_index(index, Some(prepared)))
     }
 
     pub fn deactivate(&mut self, id: &str) -> bool {
@@ -407,7 +423,7 @@ impl Extensions {
                 continue;
             }
             let id = self.entries[index].manifest.id.clone();
-            let res = self.activate_index(index);
+            let res = self.activate_index(index, None);
             results.push((id, res));
         }
         results
@@ -974,7 +990,11 @@ impl Extensions {
         self.settings_values.get(&id.to_ascii_lowercase())
     }
 
-    fn activate_index(&mut self, index: usize) -> Result<(), ExtensionError> {
+    fn activate_index(
+        &mut self,
+        index: usize,
+        prepared: Option<&Prepared>,
+    ) -> Result<(), ExtensionError> {
         let entry = &mut self.entries[index];
         entry.failed = None;
         if self.require_opt_in
@@ -1012,6 +1032,7 @@ impl Extensions {
             self.editor_snapshot.clone(),
             self.left_side_shown,
             self.right_side_shown,
+            prepared,
         ) {
             Ok(rt) => rt,
             Err(err) => {

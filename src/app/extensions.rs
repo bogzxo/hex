@@ -13,6 +13,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use horizon::layout::{Fill, Style};
 use horizon::prelude::*;
@@ -27,8 +28,8 @@ use crate::editor::TabId;
 use crate::extensions::{
     EditorContextSnapshot, ExtensionContributedView, ExtensionEditRequest, ExtensionManifestFormat,
     ExtensionNotice, ExtensionSource, ExtensionTextPos, ExtensionUiRequest,
-    ExtensionViewContribution, Extensions, ExtensionsManagerView, ManagerAction, ViewHostAction,
-    is_missing_capability_note,
+    ExtensionViewContribution, Extensions, ExtensionsManagerView, ManagerAction, Prepared,
+    ViewHostAction, is_missing_capability_note,
 };
 
 /// How many messages of the extensions the manager lists, the newest ones.
@@ -49,6 +50,8 @@ pub(super) struct ExtensionsState {
     snapshot_of: Option<(TabId, u64)>,
     /// Files opened that the extensions have not heard of yet.
     opened: Vec<PathBuf>,
+    /// The built-in extensions that another thread still reads, or has read and that start in the next frames.
+    starting: Option<Receiver<Prepared>>,
     notices: Vec<ExtensionNotice>,
     pending_ui_requests: Vec<ExtensionUiRequest>,
     /// Text extensions copied with `hex.copy`, waiting for the host to put it on the clipboard
@@ -223,8 +226,8 @@ impl super::HexApp {
 
     /// Discovers extensions from explicitly provided roots only.
     ///
-    /// Built-in enabled HIDL extensions are activated right away. User extensions
-    /// remain unactivated until the workspace is explicitly trusted.
+    /// Built-in enabled HIDL extensions are read and parsed on another thread, and [`Self::extensions_start_next`]
+    /// starts one of them in a frame. User extensions remain unactivated until the workspace is explicitly trusted.
     pub(super) fn discover_extensions(
         &mut self,
         built_in_root: Option<&Path>,
@@ -232,7 +235,7 @@ impl super::HexApp {
     ) -> usize {
         let added = self.extensions.discover_all(built_in_root, user_root);
         let agentic = self.module_enabled(crate::modules::ModuleId::Agentic);
-        let built_in_ids: Vec<String> = self
+        let built_in: Vec<(String, PathBuf)> = self
             .extensions
             .list()
             .iter()
@@ -245,21 +248,66 @@ impl super::HexApp {
                     // stays listed in the manager and can be started from there.
                     && (agentic || !rec.manifest.is_agent_system)
             })
-            .map(|rec| rec.manifest.id.clone())
+            .map(|rec| (rec.manifest.id.clone(), rec.manifest.folder.clone()))
             .collect();
 
-        if !built_in_ids.is_empty() {
-            self.sync_extensions_snapshot();
-            for id in built_in_ids {
-                if let Err(err) = self.extensions.activate(&id) {
-                    self.set_status(format!("Extension '{id}' failed to start: {err}"), true);
+        if !built_in.is_empty() {
+            let (ready, starting) = channel();
+            let wake = self.tools.debug.waker();
+            let read = move || {
+                for (id, folder) in built_in {
+                    // Hex was closed.
+                    if ready.send(Prepared::read(id, &folder)).is_err() {
+                        return;
+                    }
+                    if let Some(wake) = &wake {
+                        wake();
+                    }
                 }
+                // That they are all there is seen in a frame too.
+                drop(ready);
+                if let Some(wake) = wake {
+                    wake();
+                }
+            };
+            self.extensions_state.starting = Some(starting);
+            if let Err(err) = std::thread::Builder::new()
+                .name("hex-extensions".to_owned())
+                .spawn(read)
+            {
+                self.set_status(format!("The extensions can't be started: {err}"), true);
             }
         }
-
-        self.drain_extension_effects();
         self.extensions_state.manager_dirty = true;
         added
+    }
+
+    /// Starts the next extension that the other thread is through with, one in a frame, so that none is long.
+    pub(super) fn extensions_start_next(&mut self) {
+        let Some(starting) = &self.extensions_state.starting else {
+            return;
+        };
+        let prepared = match starting.try_recv() {
+            Ok(prepared) => prepared,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => {
+                self.extensions_state.starting = None;
+                return;
+            }
+        };
+        self.sync_extensions_snapshot();
+        if let Some(Err(err)) = self.extensions.activate_prepared(&prepared) {
+            self.set_status(
+                format!("Extension '{}' failed to start: {err}", prepared.id()),
+                true,
+            );
+        }
+        self.drain_extension_effects();
+        self.extensions_state.manager_dirty = true;
+        // For the next one, a window that rests draws no frame by itself.
+        if let Some(wake) = self.tools.debug.waker() {
+            wake();
+        }
     }
 
     pub(super) fn open_extensions_manager(&mut self) {
@@ -858,7 +906,13 @@ impl super::HexApp {
     /// syncs the manager view when dirty.
     pub(super) fn tick_extensions(&mut self) {
         self.handle_extension_widget_actions();
-        for path in std::mem::take(&mut self.extensions_state.opened) {
+        self.extensions_start_next();
+        // Files opened before all of them run are told to them afterwards.
+        let opened = match self.extensions_state.starting {
+            Some(_) => Vec::new(),
+            None => std::mem::take(&mut self.extensions_state.opened),
+        };
+        for path in opened {
             self.sync_extensions_snapshot();
             self.extensions.raise_on_open(&path);
         }
@@ -1058,7 +1112,62 @@ mod tests {
         });
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/extensions");
         assert!(app.discover_extensions(Some(&root), None) > AGENTS.len());
+        assert!(
+            !app.extensions.list().iter().any(|it| it.is_active()),
+            "nothing is started at once"
+        );
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while app.extensions_state.starting.is_some() {
+            assert!(std::time::Instant::now() < end, "they start");
+            let count = |app: &HexApp| {
+                app.extensions
+                    .list()
+                    .iter()
+                    .filter(|it| it.is_active())
+                    .count()
+            };
+            let before = count(&app);
+            app.extensions_start_next();
+            assert!(count(&app) <= before + 1, "one in a frame");
+        }
         app
+    }
+
+    /// What another thread has read starts as what is read from the disk, with the same commands and views.
+    #[test]
+    fn an_extension_read_ahead_is_the_same_as_one_read_when_it_starts() {
+        let mut app = started(true);
+        for id in app
+            .extensions
+            .list()
+            .iter()
+            .map(|it| it.manifest.id.clone())
+            .collect::<Vec<_>>()
+        {
+            let says = |app: &HexApp| {
+                let it = app.extensions.get(&id).unwrap();
+                assert!(it.is_active(), "{id}: {:?}", it.failed);
+                format!("{:?} {:?}", it.commands(), it.views())
+            };
+            let ahead = says(&app);
+            assert!(app.extensions.deactivate(&id));
+            app.extensions.activate(&id).unwrap();
+            assert_eq!(says(&app), ahead, "{id}");
+        }
+    }
+
+    /// One that was switched off while it was read stays off.
+    #[test]
+    fn an_extension_that_is_switched_off_meanwhile_does_not_start() {
+        let mut app = HexApp::new(LaunchOptions::default());
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/extensions");
+        app.discover_extensions(Some(&root), None);
+        app.extensions.set_enabled("todo", false).unwrap();
+        while app.extensions_state.starting.is_some() {
+            app.extensions_start_next();
+        }
+        assert!(!app.extensions.get("todo").unwrap().is_active());
+        assert!(app.extensions.get("text_tools").unwrap().is_active());
     }
 
     #[test]
