@@ -175,6 +175,7 @@ fn perf_scoreboard_suite() {
         match_case: false,
         whole_word: true,
         regex: false,
+        ..FindOptions::default()
     };
 
     // Warm OS page cache before measuring steady-state throughput.
