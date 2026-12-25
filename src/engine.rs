@@ -2274,6 +2274,9 @@ impl EngineWorkspaceView {
             }
             return;
         }
+        if kind == grass3d::KIND {
+            return self.add_plants(id, None);
+        }
         // The inspector shows what a script declares, so the document holds only what somebody changes.
         let result = doc.add_component_with_fields(id, kind, &[]);
         self.result(result);
@@ -2291,6 +2294,7 @@ impl EngineWorkspaceView {
         let is_prefab = self.document.as_ref().is_some_and(|document| document.format.prefab());
         match kind {
             Some(layer @ "GroundLayer3D") if has("Ground3D") => self.add_component(layer),
+            Some(plants @ grass3d::KIND) if has(grass3d::GRASS) => self.add_component(plants),
             _ => self.create(self.selected().filter(|_| !sun || is_prefab), kind, Vec2::ZERO, None),
         }
     }
@@ -2774,7 +2778,9 @@ impl EngineWorkspaceView {
         if inspector::is_picture(&property.key, value) {
             return Some((Category::Sprites, "a picture"));
         }
-        if self.is_field_of(id, property, "NaniteMesh3D") {
+        if self.is_field_of(id, property, "NaniteMesh3D")
+            || &*property.key == "asset" && self.is_field_of(id, property, grass3d::KIND)
+        {
             return Some((Category::Models, "a model"));
         }
         match property.key.rsplit('.').next()? {
@@ -4482,7 +4488,16 @@ mod script_saved_tests {
         assert_eq!(view.document.as_ref().unwrap().entities[lamp].parent, named(view, "Hall"));
         view.select(named(view, "Ground"));
         view.create_beside(Some("GroundLayer3D"));
+        // A kind of plant goes to the field it grows in, and none stand there until somebody paints them.
+        let ground = named(view, "Ground").unwrap();
+        view.document.as_mut().unwrap().add_component(ground, "PlantField3D").unwrap();
+        view.create_beside(Some("PlantKind3D"));
+        view.create_beside(Some("PlantKind3D"));
         let document = view.document.as_ref().unwrap();
+        let ground = &document.entities[ground];
+        assert_eq!(ground.components.iter().filter(|component| component.kind == "PlantKind3D").count(), 2);
+        let kind = ground.component("PlantKind3D").unwrap();
+        assert_eq!(document::field_value(&kind.fields, &document.source, &["density"]), Some("0"));
         assert!(document.entities[named(view, "Ground").unwrap()].component("GroundLayer3D").is_some());
         assert_eq!(document.entities.len(), 5);
     }
