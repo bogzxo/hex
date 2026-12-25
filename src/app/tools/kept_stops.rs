@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use horizon_ui::editor::CodeEditor;
 
+use crate::editor::EditorTab;
 use crate::settings::backup_key_of;
 use crate::tools::debug::KeptStops;
 
@@ -94,13 +95,20 @@ impl crate::app::HexApp {
 
     /// Moves the breakpoints of the file in front along with what was typed in it since the last frame.
     pub(super) fn stops_follow_typing(&mut self) {
-        let Some(path) = self.editor.active_path() else {
+        // A comparison has the path of the file as well, but an empty text in the editor behind it.
+        let of_file = self.editor.active_tab().filter(|tab| !tab.is_diff() && !tab.is_placeholder());
+        let Some(path) = of_file.and_then(EditorTab::path) else {
             return;
         };
         if self.tools.debug.file_breakpoints(path).is_empty() {
             return;
         }
         let path = path.to_owned();
+        // What ran before in this frame may have taken the text out of the editor.
+        self.mount_active_editor();
+        if self.with_mounted_editor(|_| ()).is_none() {
+            return;
+        }
         let debug = &mut self.tools.debug;
         let host = self.workbench_host.zip(self.editor_slot);
         let moved = host.is_some_and(|(host, slot)| {

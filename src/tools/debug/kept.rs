@@ -83,25 +83,36 @@ impl DebugManager {
         let mut moved = false;
         for bp in list.iter_mut() {
             let at = bp.line as usize;
-            // One without a text was set after the edit.
-            let to = match (&bp.text, edit) {
-                (None, _) | (_, Some((_, 0, _))) => at,
-                (text, Some((first, old, new))) => after_edit(at, text.as_deref(), first, old, new),
+            let found = match (&bp.text, edit) {
+                // One without a text was set after the edit.
+                (None, _) => Some(at),
+                (_, Some((_, 0, _))) => None,
+                (text, Some((first, old, new))) => {
+                    let known = at < lines.len() + old - new.len();
+                    known.then(|| after_edit(at, text.as_deref(), first, old, new).min(last))
+                }
                 (text, None) => {
                     let stays = lines.get(at).is_some_and(|line| Some(line.trim()) == text.as_deref());
-                    if stays { at } else { same_line(at, text.as_deref(), lines).unwrap_or(at) }
+                    if stays { None } else { same_line(at, text.as_deref(), lines) }
                 }
             };
-            let to = to.min(last);
+            // Without its line it stays as it is, to find the line again when the file has it back.
+            let Some(to) = found else {
+                continue;
+            };
             if to != at {
                 moved = true;
                 bp.bound_line = (bp.bound_line + to as u32).saturating_sub(bp.line).min(last as u32);
                 bp.line = to as u32;
             }
-            let text = lines.get(to).map_or("", |line| line.trim());
-            if bp.text.as_deref() != Some(text) {
-                bp.text = Some(text.to_owned());
-                self.stops_changed = true;
+            // Only what was written in the line itself makes it say something else.
+            let written = edit.is_none_or(|(first, _, new)| (first..first + new.len()).contains(&to));
+            if bp.text.is_none() || written {
+                let text = lines.get(to).map_or("", |line| line.trim());
+                if bp.text.as_deref() != Some(text) {
+                    bp.text = Some(text.to_owned());
+                    self.stops_changed = true;
+                }
             }
         }
         if moved {
@@ -265,6 +276,29 @@ mod tests {
         let bp = next.breakpoint_at(path, 3).expect("the breakpoint at its line");
         assert_eq!(bp.condition.as_deref(), Some("x > 2"));
         assert!(!bp.enabled && bp.hit_condition.is_some());
+    }
+
+    #[test]
+    fn breakpoints_wait_for_lines_that_are_gone() {
+        let path = Path::new("a.py");
+        let mut debug = DebugManager::default();
+        let whole = "one\ntwo\nthree\nfour";
+        for line in 1..4 {
+            debug.toggle_breakpoint(path, line);
+        }
+        debug.breakpoints_follow(path, &TextDocument::from_text(whole));
+
+        // Another branch of the project has less in the file, and something is typed there.
+        let mut short = TextDocument::from_text("one\ntwo");
+        assert!(!debug.breakpoints_follow(path, &short));
+        assert_eq!(lines_of(&debug, path), [1, 2, 3]);
+        write_at(&mut short, 0, 0, "zero ");
+        assert!(!debug.breakpoints_follow(path, &short));
+        assert!(!debug.breakpoints_follow(path, &TextDocument::from_text("")));
+
+        let back = TextDocument::from_text(format!("new\n{whole}"));
+        assert!(debug.breakpoints_follow(path, &back));
+        assert_eq!(lines_of(&debug, path), [2, 3, 4]);
     }
 
     #[test]

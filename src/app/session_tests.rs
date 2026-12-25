@@ -793,6 +793,41 @@ fn a_played_game_changes_its_scene_and_goes_on_from_its_save() {
     );
 }
 
+/// A comparison is shown under the path of its file, with an empty text in the editor behind it.
+#[test]
+fn breakpoints_stay_while_the_changes_of_their_file_are_shown() {
+    alone("breakpoints_stay_while_the_changes_of_their_file_are_shown", &[], |folder| {
+        let project = folder.join("tool");
+        fs::create_dir_all(&project).expect("a folder");
+        let (file, text) = (project.join("main.py"), "a = 1\nb = 2\nc = 3\nd = 4\n");
+        fs::write(&file, text).expect("a file");
+        let mut window = start(folder, &[&project.display().to_string()]);
+        app(&mut window).dispatch(AppAction::OpenFile(file.clone()));
+        window.frame();
+        for line in 1..4 {
+            app(&mut window).tools.debug.toggle_breakpoint(&file, line);
+        }
+        let lines = |window: &mut Window| {
+            window.frame();
+            let stops = app(window).tools.debug.file_breakpoints(&file);
+            stops.iter().map(|stop| stop.line).collect::<Vec<_>>()
+        };
+        assert_eq!(lines(&mut window), [1, 2, 3]);
+        app(&mut window).with_editor(|editor| {
+            editor.open_diff(&file, crate::editor::DiffKind::Changes, "main.py (Working Tree)", "a = 1\n", text, None);
+        });
+        assert_eq!(lines(&mut window), [1, 2, 3], "in the comparison");
+        app(&mut window).dispatch(AppAction::OpenFile(file.clone()));
+        window.frame();
+        // The text is out of the editor when the next frame begins.
+        app(&mut window).with_editor(|editor| editor.insert_text("new = 0\n"));
+        assert_eq!(lines(&mut window), [2, 3, 4], "back in the file");
+        app(&mut window).dispatch(AppAction::SaveAll);
+        wait(&mut window, "the saved file", |_| fs::read_to_string(&file).is_ok_and(|text| text.starts_with("new")));
+        end(window);
+    });
+}
+
 /// A file gets another name in Hex's list of files or in another program, and what names it goes along: files nobody has
 /// open, a scene with unsaved changes in the Engine, and a script with unsaved changes in a tab.
 #[test]
