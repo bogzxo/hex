@@ -88,7 +88,7 @@ A scene without a light is black in the game. The button **Scene light** above t
 
 - `DirectionalLight3D` is the sun. Where it stands doesn't matter, only how it is turned.
 - `OmniLight3D` is a lamp that shines to all sides, `SpotLight3D` a cone.
-- `WorldEnvironment3D` is the sky and the look of the whole picture: exposure, fog and wind.
+- `WorldEnvironment3D` is the sky and the look of the whole picture: exposure and fog.
 - `LightProbeVolume3D` is a box in which walls and floors light each other. The yard has one. Make it a little larger than your room.
 
 There is one sun and one environment for a scene, and as many lamps as you like.
@@ -119,6 +119,15 @@ A scene has one `Weather`, and everything takes it from there. **Wind**, **Rain*
 - `rain` and `snow` go from 0 to 1. They fall around the camera, wherever the player goes.
 - The ground gets wet while it rains and dries afterwards, sooner in warm air and wind. `dry_time` is how many seconds that takes. A wet floor is slippery.
 - Snow melts when the `temperature` is above 0.
+
+## What falls and what can be pushed
+
+Give a block or a model a `RigidBody3D` and it falls, rolls and can be pushed. How heavy it is follows from its size and from `made_of` of its collider, stone, wood or metal for example. While `made_of` is `auto`, Hex goes by the names of its material and pictures, and what tells nothing weighs as much as wood.
+
+- A crate of one metre is a full block of wood to begin with, more than half a ton, and no player moves that. `hollow` says how much of it is empty, so `hollow: 0.85` makes a crate of it that can be pushed.
+- `mass` sets the kilograms yourself. As long as it is empty, the Inspector leaves it to size and material, and `friction` is the same.
+- `push_force` of the player's `CharacterBody3D` is how strongly they push, in newtons. 600 moves about 90 kilograms over dry stone, and more over ice.
+- `wind` of the `RigidBody3D` is how much of the wind it feels, 0 for things that stand in a house.
 
 ## A lake
 
