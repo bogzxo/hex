@@ -387,8 +387,8 @@ impl EngineWorkspaceView {
     pub(super) fn add_everywhere(&mut self, kind: &str) {
         let of = |id: usize| {
             // A model doesn't turn white by it: its own material is what one goes on from.
-            let own = (kind == "Material3D").then(|| self.material_of(id)).flatten();
-            own.unwrap_or_default()
+            let own = if kind == "Material3D" { self.material_of(id) } else { Ok(None) };
+            own.ok().flatten().unwrap_or_default()
         };
         let writes = self.chosen().into_iter().map(|id| (id, Write::Component(kind.to_owned(), of(id)))).collect();
         if let Some(doc) = &mut self.document {

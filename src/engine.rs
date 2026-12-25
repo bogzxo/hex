@@ -2241,7 +2241,11 @@ impl EngineWorkspaceView {
         let Some(id) = self.selected() else { return };
         let also = self.also();
         // A model doesn't turn white by it: its own material is what one goes on from.
-        let own = (kind == "Material3D").then(|| self.material_of(id)).flatten();
+        let own = if kind == "Material3D" { self.material_of(id) } else { Ok(None) };
+        let own = match own {
+            Err(why) if also.is_empty() => return self.result(Err(why)),
+            own => own.ok().flatten(),
+        };
         match &mut self.document {
             Some(document) if kind == "Ground3D" => {
                 let lies = self.view3d.get_mut().as_ref().and_then(|view| view.lies(id));

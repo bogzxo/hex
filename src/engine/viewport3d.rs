@@ -1611,7 +1611,15 @@ impl EngineWorkspaceView {
     }
 
     /// What the model of an entity is made of, as the fields of a component. An entity that has a material for one slot gets the next.
-    pub(super) fn material_of(&self, id: usize) -> Option<Vec<(String, String)>> {
+    /// `None` without a model that is ready, and an error where each slot has one: the last one for a slot counts, so another would hide it.
+    pub(super) fn material_of(&self, id: usize) -> Result<Option<Vec<(String, String)>>, String> {
+        let Some(material) = self.next_material(id) else { return Ok(None) };
+        let material = material.ok_or("Each material of this model has a Material3D already")?;
+        Ok(Some(super::schema3d::changed("Material3D", material)))
+    }
+
+    /// See [`Models::material`](super::models::Models::material).
+    fn next_material(&self, id: usize) -> Option<Option<horizon::components3d::Material3D>> {
         let document = self.document.as_ref()?;
         let node = document.entities.get(id)?;
         let mesh = node.component("NaniteMesh3D")?;
@@ -1619,8 +1627,7 @@ impl EngineWorkspaceView {
         let slots = own.map(|own| document::field_value(&own.fields, &document.source, &["slot"]).map(document::unquote));
         let taken: Vec<_> = slots.map(Option::unwrap_or_default).collect();
         let asset = document::unquote(document::field_value(&mesh.fields, &document.source, &["asset"])?);
-        let material = self.view3d.borrow().as_ref()?.models.material(&asset, &taken)?;
-        Some(super::schema3d::changed("Material3D", material))
+        self.view3d.borrow().as_ref()?.models.material(&asset, &taken)
     }
 
     /// Whether the sliders of the detail are open.

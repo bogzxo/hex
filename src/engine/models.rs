@@ -177,13 +177,16 @@ impl Models {
     }
 
     /// The material that a model came with on the first of its slots that `taken`, the names of those with one of their own, leaves
-    /// over, as an entity has it. An empty name there is that of the first slot. `None` until the model is cooked, and for a slot
-    /// without a material.
-    pub fn material(&self, asset: &str, taken: &[String]) -> Option<Material3D> {
+    /// over, as an entity has it. An empty name there is that of the first slot. `None` until the model is cooked, and `Some(None)` where
+    /// each slot has one.
+    pub fn material(&self, asset: &str, taken: &[String]) -> Option<Option<Material3D>> {
         let library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
         let CookState::Ready(cooked) = library.state(self.models.get(asset)?.ticket)? else { return None };
-        let slot = next_slot(&cooked.slots, taken)?;
-        Some(Material3D { slot: cooked.slots[slot].clone(), ..own_material(cooked.materials.get(slot)?.as_ref()?) })
+        let of = |slot: usize| {
+            let own = cooked.materials.get(slot).and_then(Option::as_ref).map(own_material);
+            Material3D { slot: cooked.slots[slot].clone(), ..own.unwrap_or_default() }
+        };
+        Some(next_slot(&cooked.slots, taken).map(of))
     }
 
     /// The mesh of a model that physics uses, once it is there.
