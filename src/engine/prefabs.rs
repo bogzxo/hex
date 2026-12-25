@@ -8,7 +8,7 @@ use std::rc::Rc;
 use glam::{Affine2, Vec2};
 use horizon_core::Color;
 
-use super::document::{Document, field_value, number, pivot_of, unquote, vector};
+use super::document::{Document, Field, angle, field_value, number, pivot_of, unquote, vector};
 
 /// How many prefabs deep a `base` chain or a nest of prefab children is followed.
 pub(super) const MAX_PREFAB_DEPTH: usize = 8;
@@ -39,12 +39,39 @@ pub(super) struct Look {
     pub has_tilemap: bool,
     pub has_camera: bool,
     pub camera_size: Vec2,
-    pub has_light: bool,
-    pub light_radius: f32,
+    pub light: Option<Light>,
     pub has_particle: bool,
-    pub colliders: Vec<(String, Vec2, Vec2)>,
+    pub colliders: Vec<Collider>,
     /// The sprites of the prefab's child entities, back to front.
     pub children: Vec<Child>,
+}
+
+/// A light as the game takes it. How its entity is scaled doesn't change how far it shines.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Light {
+    pub kind: String,
+    pub offset: Vec2,
+    pub radius: f32,
+    /// Where a spot light points, in radians from the right against the clock, and how wide it opens.
+    pub direction: f32,
+    pub aperture: f32,
+}
+
+impl Default for Light {
+    fn default() -> Self {
+        use std::f32::consts::FRAC_PI_2;
+        Self { kind: "point".into(), offset: Vec2::ZERO, radius: 128.0, direction: -FRAC_PI_2, aperture: FRAC_PI_2 }
+    }
+}
+
+/// A shape of the physics or of a fight, by the name of its component.
+#[derive(Clone, Debug)]
+pub(super) struct Collider {
+    name: String,
+    /// Its component, without the `2D`.
+    pub kind: String,
+    pub size: Vec2,
+    pub offset: Vec2,
 }
 
 /// A sprite of a child entity of a prefab, placed relative to the entity that instances it.
@@ -226,8 +253,9 @@ fn apply_sprite<'a>(out: &mut Look, value: impl Fn(&str) -> Option<&'a str>) {
     }
 }
 
-/// Writes what entity `idx` of `d` says of its looks over what `out` already has.
-fn apply_layer(out: &mut Look, d: &Document, idx: usize, sprite_names: &[String]) {
+/// Writes what entity `idx` of `d` says of its looks over what `out` already has. `parts` are the kinds and names of the
+/// components there are so far.
+fn apply_layer(out: &mut Look, d: &Document, idx: usize, parts: &mut Vec<(String, String)>) {
     let node = &d.entities[idx];
     let own = |key: &str| field_value(&node.fields, &d.source, &[key]);
     if let Some(pivot) = own("origin").and_then(pivot_of) {
@@ -242,38 +270,69 @@ fn apply_layer(out: &mut Look, d: &Document, idx: usize, sprite_names: &[String]
     if let Some(size) = own("size").and_then(vector) {
         out.size = Some(size);
     }
-    for c in &node.components {
-        let value = |key: &str| field_value(&c.fields, &d.source, &[key]);
-        match c.kind.as_str() {
-            "Sprite2D" => {
-                out.has_sprite_comp = true;
-                apply_sprite(out, value);
-            }
-            "Tilemap2D" => out.has_tilemap = true,
-            "Camera2D" => {
-                out.has_camera = true;
-                if let Some(size) = value("viewport").and_then(vector) {
-                    out.camera_size = size;
-                }
-            }
-            "Light2D" => {
-                out.has_light = true;
-                if let Some(radius) = value("radius").and_then(number) {
-                    out.light_radius = radius.clamp(1.0, 4096.0);
-                }
-            }
-            "ParticleEmitter2D" => out.has_particle = true,
-            "Collider2D" | "Hitbox2D" | "Hurtbox2D" => {
-                let size = value("size").and_then(vector).unwrap_or(Vec2::ZERO);
-                let offset = value("offset").and_then(vector).unwrap_or_default();
-                out.colliders.push((c.kind.trim_end_matches("2D").to_owned(), size, offset));
-            }
-            _ => {}
+    // What a copy takes away is gone before it adds something of its own.
+    for name in node.removed_names() {
+        let Some(at) = parts.iter().position(|(_, part)| part == name) else { continue };
+        match parts.remove(at).0.as_str() {
+            "Tilemap2D" => out.has_tilemap = false,
+            "Camera2D" => out.has_camera = false,
+            "Light2D" => out.light = None,
+            "ParticleEmitter2D" => out.has_particle = false,
+            "Sprite2D" => (out.has_sprite_comp, out.asset_path) = (false, None),
+            _ => out.colliders.retain(|collider| collider.name != name),
         }
     }
-    // `sprite.tint` of an instance is over what its prefab says of the sprite.
-    for name in sprite_names {
-        apply_sprite(out, |key| own(&format!("{name}.{key}")));
+    for c in &node.components {
+        if !parts.iter().any(|(_, name)| *name == c.name) {
+            parts.push((c.kind.clone(), c.name.clone()));
+        }
+        apply_component(out, &c.kind, &c.name, |key| field_value(&c.fields, &d.source, &[key]));
+    }
+    // `glow.radius` of a copy is over what its prefab says of the light.
+    for (kind, name) in parts.iter() {
+        let is_said = |field: &Field| field.name.strip_prefix(name.as_str()).is_some_and(|rest| rest.starts_with('.'));
+        if node.fields.iter().any(is_said) {
+            apply_component(out, kind, name, |key| own(&format!("{name}.{key}")));
+        }
+    }
+}
+
+/// Writes the values of a component over what `out` already has of it.
+fn apply_component<'a>(out: &mut Look, kind: &str, name: &str, value: impl Fn(&str) -> Option<&'a str>) {
+    match kind {
+        "Sprite2D" => {
+            out.has_sprite_comp = true;
+            apply_sprite(out, value);
+        }
+        "Tilemap2D" => out.has_tilemap = true,
+        "Camera2D" => {
+            out.has_camera = true;
+            if let Some(size) = value("viewport").and_then(vector) {
+                out.camera_size = size;
+            }
+        }
+        "Light2D" => {
+            let light = out.light.get_or_insert_default();
+            if let Some(kind) = value("type") {
+                light.kind = kind.trim().to_ascii_lowercase();
+            }
+            light.offset = value("offset").and_then(vector).unwrap_or(light.offset);
+            light.radius = value("radius").and_then(number).map_or(light.radius, |radius| radius.clamp(1.0, 4096.0));
+            light.direction = value("direction").and_then(angle).map_or(light.direction, f32::to_radians);
+            light.aperture = value("aperture").and_then(angle).map_or(light.aperture, f32::to_radians);
+        }
+        "ParticleEmitter2D" => out.has_particle = true,
+        "Collider2D" | "Hitbox2D" | "Hurtbox2D" => {
+            let at = out.colliders.iter().position(|collider| collider.name == name).unwrap_or_else(|| {
+                let kind = kind.trim_end_matches("2D").to_owned();
+                out.colliders.push(Collider { name: name.to_owned(), kind, size: Vec2::ZERO, offset: Vec2::ZERO });
+                out.colliders.len() - 1
+            });
+            let collider = &mut out.colliders[at];
+            collider.size = value("size").and_then(vector).unwrap_or(collider.size);
+            collider.offset = value("offset").and_then(vector).unwrap_or(collider.offset);
+        }
+        _ => {}
     }
 }
 
@@ -312,27 +371,18 @@ fn look_at(
         pivot: Vec2::splat(0.5),
         tint: Color::WHITE,
         camera_size: Vec2::new(1280.0, 720.0),
-        light_radius: 128.0,
         ..Default::default()
     };
 
-    // What the sprites are called across the inheritance chain, for overrides such as `sprite.tint`.
-    let mut sprite_names: Vec<String> = Vec::new();
     let layers = chain
         .iter()
         .rev()
         .map(|prefab| (prefab.as_ref(), 0))
         .chain(std::iter::once((doc, id)));
-    for (d, idx) in layers.clone() {
-        for c in &d.entities[idx].components {
-            if c.kind == "Sprite2D" {
-                sprite_names.push(c.name.clone());
-            }
-        }
-    }
     // Base prefabs first, then the entity's own overrides on top.
+    let mut parts = vec![];
     for (d, idx) in layers {
-        apply_layer(&mut out, d, idx, &sprite_names);
+        apply_layer(&mut out, d, idx, &mut parts);
     }
     if out.sorting_layer.is_some() {
         out.layer = out.sorting_layer.take();

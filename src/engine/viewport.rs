@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
@@ -10,9 +11,9 @@ use horizon_graphics::{Canvas, Image};
 use horizon_input::{Scroll, ScrollUnit};
 use horizon_ui::Paint;
 
-use super::document::{Document, Entity, field_value, vector};
+use super::document::{Document, Entity, Parts, field_value, vector};
 use super::gizmos::{self, Tool};
-use super::prefabs::{self, Look, find_image};
+use super::prefabs::{self, Collider, Light, Look, find_image};
 use super::thumbs;
 use super::trails::{ARC, KEYFRAME, Trails};
 use super::{Hit, Region, Unread, label};
@@ -333,7 +334,13 @@ impl Viewport {
         if stale {
             *layers = None;
         }
-        if stale || prefabs.len() != known {
+        // The others may have taken over where the changed one puts something.
+        let is_changed = prefabs.len() != known;
+        if is_changed {
+            prefabs.clear();
+            Parts::forget_known();
+        }
+        if stale || is_changed {
             *self.scene.borrow_mut() = None;
             changed = true;
         }
@@ -1100,7 +1107,7 @@ impl Viewport {
                         canvas.stroke_rect(srect, 0.0, 1.5 / view_zoom, t.accent);
                     } else if self.gizmos
                         && !resolved.has_camera
-                        && !resolved.has_light
+                        && resolved.light.is_none()
                         && !resolved.has_particle
                         && resolved.children.is_empty()
                     {
@@ -1142,19 +1149,6 @@ impl Viewport {
                             t.accent,
                         );
                     }
-                    if resolved.has_light {
-                        canvas.circle(
-                            Vec2::ZERO,
-                            resolved.light_radius,
-                            t.warning().with_alpha(0.05),
-                        );
-                        canvas.stroke_circle(
-                            Vec2::ZERO,
-                            resolved.light_radius,
-                            1.0 / view_zoom,
-                            t.warning().with_alpha(0.55),
-                        );
-                    }
                     if resolved.has_particle {
                         for i in 0..12 {
                             let angle = i as f32 * 2.399;
@@ -1166,8 +1160,8 @@ impl Viewport {
                             );
                         }
                     }
-                    for (key, size, offset) in &resolved.colliders {
-                        let (shown, color) = match key.as_str() {
+                    for Collider { kind, size, offset, .. } in &resolved.colliders {
+                        let (shown, color) = match kind.as_str() {
                             "Collider" => (self.colliders, t.info()),
                             "Hitbox" => (self.hitboxes, t.danger),
                             "Hurtbox" => (self.hitboxes, t.success),
@@ -1186,6 +1180,11 @@ impl Viewport {
                         canvas.stroke_rect(bounds, 0.0, 2.0 / view_zoom, color);
                     }
                 });
+
+                if let Some(light) = &resolved.light {
+                    let at = Self::to_screen_with(area, world.transform_point2(light.offset), view_pan, view_zoom);
+                    paint_light(canvas, light, at, wrot, view_zoom, t.warning());
+                }
 
                 // Only draw selection outline and name badge for the selected entity so sprites
                 // stay crisp and free of overlapping wireframe boxes / label spam.
@@ -1299,5 +1298,97 @@ impl Viewport {
                 );
             }
         });
+    }
+}
+
+/// How far a light shines. A spot light shows where it points, the sun has no place and only shows its direction.
+fn paint_light(canvas: &mut Canvas, light: &Light, at: Vec2, turn: f32, zoom: f32, color: Color) {
+    let (fill, line) = (color.with_alpha(0.05), color.with_alpha(0.55));
+    let radius = light.radius * zoom;
+    // Angles go against the clock in the scene, and with it on the screen.
+    let direction = -(light.direction + turn);
+    let half = light.aperture.clamp(0.0, TAU) * 0.5;
+    match light.kind.as_str() {
+        "directional" => {
+            let along = Vec2::from_angle(direction);
+            canvas.stroke_circle(at, 7.0, 1.0, line);
+            for aside in [-8.0, 0.0, 8.0] {
+                let from = at + along * 12.0 + along.perp() * aside;
+                canvas.line(from, from + along * 26.0, 1.0, line);
+            }
+        }
+        "spot" if half < PI => {
+            canvas.fill_sector(at, radius, direction - half, direction + half, fill);
+            let steps = ((radius * half).sqrt() as usize).clamp(8, 96);
+            let arc = (0..=steps).map(|step| {
+                let angle = direction - half + 2.0 * half * step as f32 / steps as f32;
+                at + Vec2::from_angle(angle) * radius
+            });
+            let outline: Vec<_> = std::iter::once(at).chain(arc).collect();
+            canvas.stroke_polyline(&outline, 1.0, line, true);
+        }
+        _ => {
+            canvas.circle(at, radius, fill);
+            canvas.stroke_circle(at, radius, 1.0, line);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_shows_its_own_values_of_lights_and_shapes() {
+        let prefab = "prefab 2d\n\nentity Lamp {\n    Light2D glow {\n        type: spot,\n        radius: 30,\n    },\n    Collider2D body {\n        size: (16, 16),\n        offset: (1, 2),\n    },\n}\n";
+        let prefab = Rc::new(Document::parse("lamp.prefab.hor".into(), prefab.into()).unwrap());
+        let look = |inside: &str| {
+            let source = format!("scene 2d\n\nentity A: prefabs.lamp {{\n{inside}}}\n");
+            let document = Document::parse("Main.scene.hor".into(), source).unwrap();
+            prefabs::look(&document, 0, &mut |_| Some(Rc::clone(&prefab)))
+        };
+        let shapes = |look: &Look| look.colliders.iter().map(|c| (c.kind.clone(), c.size, c.offset)).collect::<Vec<_>>();
+        let body = |size: f32| ("Collider".to_owned(), Vec2::splat(size), Vec2::new(1.0, 2.0));
+
+        let plain = look("");
+        assert_eq!(plain.light, Some(Light { kind: "spot".into(), radius: 30.0, ..Light::default() }));
+        assert_eq!(shapes(&plain), [body(16.0)]);
+        let own = look("    glow.radius: 80,\n    glow.direction: 90deg,\n    Collider2D body {\n        size: (9, 9),\n    },\n");
+        let light = own.light.as_ref().unwrap();
+        assert!(light.radius == 80.0 && light.kind == "spot" && (light.direction - PI / 2.0).abs() < 1e-6);
+        assert_eq!(shapes(&own), [body(9.0)], "it is the same one, not a second");
+
+        // One is taken away, and another gets the place of the other.
+        let other = look("    remove glow,\n    remove body,\n    Hitbox2D body {\n        size: (4, 4),\n    },\n    body.offset: (5, 5),\n");
+        assert_eq!(other.light, None);
+        assert_eq!(shapes(&other), [("Hitbox".to_owned(), Vec2::splat(4.0), Vec2::splat(5.0))]);
+    }
+
+    #[test]
+    fn a_prefab_inside_a_prefab_is_followed_too() {
+        let root = std::env::temp_dir().join(format!("hex-inner-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("prefabs")).unwrap();
+        let write = |name: &str, text: String| std::fs::write(root.join(format!("prefabs/{name}.prefab.hor")), text).unwrap();
+        let inner = |scale: u32| {
+            write("inner", format!("prefab 2d\n\nentity Inner {{\n    scale: ({scale}, {scale}),\n    Sprite2D look {{\n        asset: \"a.png\",\n    }},\n}}\n"));
+        };
+        inner(2);
+        write("outer", "prefab 2d\n\nentity Outer {\n    entity Part: prefabs.inner {},\n}\n".into());
+        let source = "scene 2d\n\nentity Copy: prefabs.outer {\n    at: (0, 0),\n}\n";
+        let document = Document::parse(root.join("Main.scene.hor"), source.into()).unwrap();
+
+        let view = Viewport::default();
+        let width = || {
+            view.refresh(Some(&root));
+            let look = prefabs::look(&document, 0, &mut |base| view.load_prefab(Some(&root), base));
+            look.children[0].world.matrix2.x_axis.length()
+        };
+        assert_eq!(width(), 2.0);
+        // At once, so that what is kept of the inner one for a moment is asked for as well.
+        std::thread::sleep(Duration::from_millis(20));
+        inner(3);
+        view.assets_changed();
+        assert_eq!(width(), 3.0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

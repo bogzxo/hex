@@ -158,14 +158,6 @@ impl Parts {
     fn known(root: &Path, base: &str) -> Option<Rc<Self>> {
         /// How long the files aren't looked at again. While something is dragged this is asked for in every frame.
         const LOOK_AGAIN: Duration = Duration::from_millis(500);
-        struct Known {
-            looked: Instant,
-            files: Vec<(PathBuf, Option<SystemTime>)>,
-            parts: Option<Rc<Parts>>,
-        }
-        thread_local! {
-            static KNOWN: RefCell<HashMap<(PathBuf, String), Known>> = RefCell::default();
-        }
         let modified = |path: &Path| fs::metadata(path).and_then(|file| file.modified()).ok();
         KNOWN.with_borrow_mut(|known| {
             let key = (root.to_owned(), base.to_owned());
@@ -192,6 +184,22 @@ impl Parts {
             parts
         })
     }
+
+    /// Reads every prefab again when it is asked for next, for whoever has seen that one changed.
+    pub fn forget_known() {
+        KNOWN.with_borrow_mut(HashMap::clear);
+    }
+}
+
+/// What [`Parts::known`] has read.
+struct Known {
+    looked: Instant,
+    files: Vec<(PathBuf, Option<SystemTime>)>,
+    parts: Option<Rc<Parts>>,
+}
+
+thread_local! {
+    static KNOWN: RefCell<HashMap<(PathBuf, String), Known>> = RefCell::default();
 }
 
 #[derive(Clone, Debug)]
@@ -225,6 +233,11 @@ impl Entity {
         self.components
             .iter()
             .find(|c| c.kind.eq_ignore_ascii_case(name))
+    }
+
+    /// The names of what it takes away of its prefab.
+    pub fn removed_names(&self) -> impl Iterator<Item = &str> {
+        self.removed.iter().map(|(_, name)| name.as_str())
     }
 
     fn pose<'a>(&'a self, source: &'a str, key: &str) -> Option<&'a str> {
@@ -377,7 +390,7 @@ pub(super) fn measure(value: &str) -> Option<(f32, &str)> {
 }
 
 /// The degrees of an angle, which a document has as `90deg`.
-fn angle(value: &str) -> Option<f32> {
+pub(super) fn angle(value: &str) -> Option<f32> {
     measure(value).filter(|(_, unit)| *unit == "deg").map(|(degrees, _)| degrees)
 }
 
@@ -1935,7 +1948,8 @@ impl Document {
             let flat = "Cannot reparent under a zero-scale transform";
             // Where it is now is written into the text of the entity by itself.
             let header = if self.solid { "scene 3d" } else { "scene 2d" };
-            let mut alone = Self::parse(PathBuf::new(), format!("{header}\n{text}\n"))?;
+            // With its path, since a copy needs only what differs from what its prefab says.
+            let mut alone = Self::parse(self.path.clone(), format!("{header}\n{text}\n"))?;
             if self.solid {
                 let above = parent.map_or(Affine3A::IDENTITY, |parent| self.world3(parent));
                 if above.matrix3.determinant().abs() < 1e-9 {
@@ -2124,17 +2138,13 @@ impl Document {
         let node = &self.entities[id];
         let is_own_component = |component: &&Component| !parts.has(component);
         let of_prefab = |child: usize| parts.children.iter().find(|(name, _)| *name == self.entities[child].name);
-        // A value for something that only the copy has.
-        let is_own = |name: &str| {
-            name.split_once('.').is_some_and(|(of, _)| {
-                node.components.iter().filter(is_own_component).any(|component| component.name == of)
-                    || self.children_of(id).any(|child| self.entities[child].name == of && of_prefab(child).is_none())
-            })
-        };
-        let stays = |name: &str| is_copy && matches!(name, "at" | "name" | "locked") || is_own(name);
+        let stays = |name: &str| is_copy && matches!(name, "at" | "name" | "locked") || self.is_own_value(id, parts, name);
+        // What the copy has in the place of a component needs that one gone.
+        let is_in_the_way = |name: &str| node.components.iter().filter(is_own_component).any(|own| own.name == name);
+        let removed = node.removed.iter().filter(|(_, name)| !is_in_the_way(name)).map(|(range, _)| range.clone());
         let fields = node.fields.iter().filter(|field| !stays(&field.name)).map(|field| field.start..field.value.end);
         let components = node.components.iter().filter(|component| parts.has(component)).map(|component| component.range.clone());
-        let mut gone: Vec<_> = fields.chain(components).chain(node.removed.iter().map(|(range, _)| range.clone())).collect();
+        let mut gone: Vec<_> = fields.chain(components).chain(removed).collect();
         let mut entries = node.fields.len() + node.components.len() + node.removed.len();
         for child in self.children_of(id) {
             entries += 1;
@@ -2152,6 +2162,19 @@ impl Document {
             ranges.extend(self.removals(&node.block, gone));
         }
         false
+    }
+
+    /// Whether `name`, such as `glow.radius` or `Arm.Ring.at`, is a value for something that only the copy has.
+    fn is_own_value(&self, id: usize, parts: &Parts, name: &str) -> bool {
+        let Some((of, rest)) = name.split_once('.') else { return false };
+        if self.entities[id].components.iter().any(|component| component.name == of && !parts.has(component)) {
+            return true;
+        }
+        let Some(child) = self.children_of(id).find(|child| self.entities[*child].name == of) else { return false };
+        match parts.children.iter().find(|(name, _)| name == of) {
+            None => true,
+            Some((_, parts)) => self.entities[child].base.is_none() && self.is_own_value(child, parts, rest),
+        }
     }
 
     /// Takes a field out of each of these, as one step. A component of a copy that says nothing more goes with it.
@@ -2632,6 +2655,50 @@ entity Three: prefabs.thing {{}}
         prefab(45);
         assert!(document.follow_prefabs() && document.revision() != before);
         assert_eq!((shown(&document, 0).1, shown(&document, 2).1), (45.0, 20.0));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_reverted_copy_keeps_what_it_has_in_the_place_of_a_component() {
+        let reverted = |inside: &str| {
+            let mut document = doc(&format!("scene 2d\n\nentity A: prefabs.thing {{\n    at: (1, 2),\n{inside}}}\n"));
+            document.revert_copies(&[(0, thing())], &[0]).unwrap();
+            document.source.split_once("(1, 2),\n").unwrap().1.strip_suffix("}\n").unwrap().to_owned()
+        };
+        // Without the first line the game would find two components of one name.
+        let replaced = "    remove zone,\n    Hitbox2D zone {\n        damage: 2,\n    },\n    zone.damage: 3,\n";
+        assert_eq!(reverted(replaced), replaced);
+        assert_eq!(reverted("    remove zone,\n"), "");
+
+        // A value for what is in the arm of the prefab, and one for what only the arm of this copy has.
+        let ring = "    entity Arm {\n        entity Ring {},\n    },\n    Arm.Ring.at: (3, 4),\n";
+        assert_eq!(reverted(&format!("{ring}    Arm.at: (5, 6),\n    Arm.hand.tint: 0x00ff00,\n")), ring);
+    }
+
+    #[test]
+    fn a_copy_gets_no_more_than_it_needs_below_another() {
+        let root = std::env::temp_dir().join(format!("hex-below-{}", std::process::id()));
+        fs::create_dir_all(root.join("prefabs")).unwrap();
+        let below = |solid: bool, prefab: &str, parent: &str| {
+            let kind = if solid { "3d" } else { "2d" };
+            // Each with a name of its own, since what a prefab says is kept for a moment.
+            let text = format!("prefab {kind}\n\nentity Sign {{\n{prefab}}}\n");
+            fs::write(root.join(format!("prefabs/sign{kind}.prefab.hor")), text).unwrap();
+            let source = format!("scene {kind}\n\nentity Wall {{\n{parent}}}\n\nentity Copy: prefabs.sign{kind} {{\n    layer: walls,\n}}\n");
+            let mut document = Document::parse(root.join("Main.scene.hor"), source).unwrap();
+            let now = document.reparent(1, Some(0), None, false).unwrap();
+            (document.text_of(now).to_owned(), document, now)
+        };
+        // What the prefab says of turn and scale isn't written into the copy.
+        let (text, document, now) = below(false, "    rotation: 10deg,\n    scale: (2, 3),\n", "    at: (5, 0),\n");
+        assert!(text.contains("at: (-5, 0)") && !text.contains("rotation") && !text.contains("scale"), "{text}");
+        assert_eq!(document.entities[now].transform(&document.source).scale, Vec2::new(2.0, 3.0));
+
+        // What differs from it is, also when it is what an entity without a prefab has by itself.
+        let (text, document, now) = below(true, "    at: (4, 0, 0),\n    scale: (2, 2, 2),\n", "    at: (4, 0, 0),\n    scale: (2, 2, 2),\n");
+        let place = document.entities[now].place(&document.source);
+        assert!(text.contains("at:") && text.contains("scale:"), "{text}");
+        assert!(place.position.length() < 1e-4 && (place.scale - Vec3::ONE).length() < 1e-4, "{text}");
         let _ = fs::remove_dir_all(&root);
     }
 
