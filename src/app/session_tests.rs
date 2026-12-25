@@ -1072,7 +1072,7 @@ fn a_game_stops_where_a_script_fails_without_a_breakpoint() {
             let text = fs::read_to_string(&script).expect("the script");
             let tick = "this.grounded = me.body.on_floor()";
             let line = text.lines().position(|line| line.contains(tick)).expect("a line");
-            let fails = format!("let none = [1]; print(none[none.len()]); {tick}");
+            let fails = format!("let none = [1]; print(none[none.length]); {tick}");
             fs::write(&script, text.replacen(tick, &fails, 1)).expect("a file");
             let mut window = start(folder, &[&project.display().to_string()]);
             assert_eq!(app(&mut window).tools.debug.script_breakpoints(), 0);
