@@ -805,7 +805,7 @@ impl super::HexApp {
         let extra: Vec<PathBuf> = roots.iter().skip(1).cloned().collect();
 
         // Update Source Control roots.
-        self.vcs.borrow_mut().attach_workspace(roots.to_vec());
+        self.vcs_attach(roots.to_vec());
 
         // Update Tools roots, solution selection and task discovery via the Tools host hook
         // (`tools_on_workspace_opened` rebinds LSP documents; nothing is executed).

@@ -5,12 +5,14 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::blame::GitBlameLine;
 use super::diff::{DiffText, UnifiedDiff};
 use super::graph::GitGraphRow;
 use super::merge::GitOperation;
 use super::stash::GitStashEntry;
+use super::trust::Asked;
 use super::status::{
     GitBranch, GitChange, GitCommitOfFile, GitFileState, GitLogCommit, GitStatus, GitTag,
     inside_of, path_key, repo_relative,
@@ -197,6 +199,8 @@ pub enum SourceControlAction {
     PopLatestStash { repo: PathBuf },
     /// All of git's words about the last failure, in a read-only preview.
     ShowFailureDetails,
+    /// The settings that the panel shows for this repository may start programs from now on.
+    TrustRepository { repo: PathBuf },
 }
 
 /// Active pane shown inside [`crate::vcs::SourceControlView`].
@@ -607,6 +611,8 @@ pub struct RepositoryState {
     pub status_serial: u64,
     /// What Hex said about programs that the repository's own config names and that it doesn't start.
     pub left_out: Option<String>,
+    /// Why Hex runs no git here yet, and what the user can say yes to.
+    pub asks: Option<Arc<Asked>>,
 }
 
 impl RepositoryState {
@@ -624,6 +630,7 @@ impl RepositoryState {
             operation: GitOperation::None,
             status_serial: 0,
             left_out: None,
+            asks: None,
         }
     }
 
@@ -873,6 +880,9 @@ fn build_repo_rows(
     smart_commit: SmartCommitMode,
 ) -> Vec<SourceControlRow> {
     let mut items = Vec::new();
+    if let Some(asked) = &repo.asks {
+        return question_rows(repo, asked);
+    }
     let Some(status) = &repo.status else {
         items.push(note_row(
             &format!("git:{}:reading", repo.root.display()),
@@ -1338,6 +1348,78 @@ pub fn context_menu_for_row(row: &SourceControlRow) -> Vec<ContextMenuItem> {
         RowKind::Note | RowKind::Button => {}
     }
     items
+}
+
+/// How many settings the question names. The others are in the file that a button opens.
+const MOST_ASKED: usize = 5;
+/// How many letters of a sentence fit beside each other in the panel as wide as it starts.
+const LINE_OF_QUESTION: usize = 38;
+
+/// The question whether git may run in a repository, in place of its changes.
+fn question_rows(repo: &RepositoryState, asked: &Asked) -> Vec<SourceControlRow> {
+    let id = |part: &str| format!("git:{}:trust:{part}", repo.root.display());
+    let mut rows = Vec::new();
+    let mut say = |text: &str, tone: RowTone| {
+        for line in lines_of(text) {
+            let mut row = note_row(&id(&rows.len().to_string()), &line);
+            row.tone = tone;
+            row.tooltip = text.to_owned();
+            rows.push(row);
+        }
+    };
+    say("Hex doesn't run git here yet.", RowTone::Warning);
+    if let Some(why) = &asked.why {
+        say(why, RowTone::Normal);
+    } else {
+        say("This repository has settings that Hex doesn't know as harmless. Such settings can start programs.", RowTone::Normal);
+    }
+    for (at, setting) in asked.shown.iter().take(MOST_ASKED).enumerate() {
+        let mut row = note_row(&id(&format!("setting:{at}")), setting);
+        row.tone = RowTone::Accent;
+        rows.push(row);
+    }
+    if asked.shown.len() > MOST_ASKED {
+        rows.push(note_row(&id("more"), &format!("and {} more", asked.shown.len() - MOST_ASKED)));
+    }
+    let button = |part: &str, text: &str, tooltip: &str, tone: RowTone, action: SourceControlAction| SourceControlRow {
+        kind: RowKind::Button,
+        icon: "",
+        tone,
+        tooltip: tooltip.to_owned(),
+        primary_action: Some(action),
+        ..note_row(&id(part), text)
+    };
+    if asked.can_be_trusted() {
+        for line in lines_of("If you trust it, programs of this project may run.") {
+            rows.push(note_row(&id(&format!("then:{line}")), &line));
+        }
+        let holds = "It holds until these settings change.";
+        let action = SourceControlAction::TrustRepository { repo: repo.root.clone() };
+        rows.push(button("yes", "Trust This Repository", holds, RowTone::Normal, action));
+    } else {
+        let action = SourceControlAction::Refresh { repo: repo.root.clone() };
+        rows.push(button("again", "Look Again", "Reads the settings of the repository again.", RowTone::Normal, action));
+    }
+    if let Some(file) = &asked.file {
+        let action = SourceControlAction::OpenFile { path: file.clone() };
+        rows.push(button("show", "Show the Settings", &file.to_string_lossy(), RowTone::Normal, action));
+    }
+    rows
+}
+
+/// A sentence in lines that fit into the panel.
+fn lines_of(text: &str) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.chars().count() + 1 + word.chars().count() <= LINE_OF_QUESTION => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines
 }
 
 fn note_row(id: &str, text: &str) -> SourceControlRow {

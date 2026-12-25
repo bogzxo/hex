@@ -32,6 +32,8 @@ pub(in crate::app) enum DawnPick {
     Macro(usize),
     /// A row of the menu an extension asked for.
     Extension(usize),
+    /// A repository or a folder with hooks that isn't trusted any more.
+    StopTrusting(crate::vcs::trust::About, String),
 }
 
 /// The open overlay: its widget, what had the keyboard before, and what each row does.
@@ -164,6 +166,7 @@ impl HexApp {
             }
             DawnPick::Macro(i) => self.dawn_macro_replay_saved(i),
             DawnPick::Extension(at) => self.extension_picked(at),
+            DawnPick::StopTrusting(about, place) => self.vcs_stop_trusting(about, &place),
         }
     }
 }

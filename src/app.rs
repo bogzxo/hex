@@ -2518,9 +2518,7 @@ impl HexApp {
                 self.sidebar_view = SidebarView::SourceControl;
                 self.sidebar_visible = true;
                 self.dock.set_tool_panel_visible(SIDEBAR_ID, true);
-                self.vcs
-                    .borrow_mut()
-                    .attach_workspace(self.workspace_folders());
+                self.vcs_attach(self.workspace_folders());
                 self.sync_sidebar_visibility();
                 self.layout_dirty = true;
             }
@@ -3358,6 +3356,7 @@ impl HexApp {
             if self.engine_handle_action(widget, &action)
                 || self.workspace_handle_quicklook_action(widget, &action)
                 || self.vcs_handle_rebase_action(widget, &action)
+                || self.vcs_question_answered(widget, &action)
             {
                 continue;
             }

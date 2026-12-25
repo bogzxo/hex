@@ -38,6 +38,8 @@
 //! choices intact. Closing the editor, or opening another conflict, keeps unsaved work as a draft
 //! that is restored only against the same index stages and file content.
 
+mod trust;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -134,6 +136,7 @@ pub(super) const VCS_MERGE_COMMANDS: &[(&str, &str, &str)] = &[
         "Git: Interactive Rebase Planner",
         "Git",
     ),
+    ("vcs.trusted", "Git: Show Trusted Repositories", "Git"),
 ];
 
 /// How long the text must stay still before the gutter is measured again, in seconds.
@@ -189,6 +192,8 @@ pub(super) struct VcsState {
     ci_checks: super::ci_checks::CiChecks,
     rebase_widget: Option<WidgetId>,
     rebase_open: bool,
+    has_read_trusted: bool,
+    question: Option<trust::Shown>,
 }
 
 /// A merge save in progress: verify (index + file) -> write -> optional stage.
@@ -214,6 +219,7 @@ impl super::HexApp {
     /// sessions, opens commit/stash previews, updates inline blame inlays, and handles explicit
     /// user-initiated merge save requests.
     pub(super) fn vcs_poll(&mut self, dt: f32) {
+        self.vcs_read_trusted();
         let (open_requests, merge_sessions, merge_results, previews, notice) = {
             let mut vcs = self.vcs.borrow_mut();
             vcs.pump();
@@ -246,6 +252,7 @@ impl super::HexApp {
         }
 
         self.vcs_apply_diff_when_ready();
+        self.vcs_show_question();
 
         let mut sessions = std::mem::take(&mut self.vcs_state.deferred_sessions);
         sessions.extend(merge_sessions);
@@ -673,6 +680,10 @@ impl super::HexApp {
                 self.vcs_open_interactive_rebase();
                 true
             }
+            "vcs.trusted" => {
+                self.vcs_list_trusted();
+                true
+            }
             _ => false,
         }
     }
@@ -688,6 +699,9 @@ impl super::HexApp {
             self.set_status("No Git repository open for checkpoint.", true);
             return;
         };
+        if !self.vcs.borrow_mut().may_write(&repo) {
+            return;
+        }
         match crate::vcs::create_checkpoint(&repo, None) {
             Ok(cp) => self.set_status(
                 format!(
@@ -712,6 +726,9 @@ impl super::HexApp {
             self.set_status("No Git repository open for checkpoint restore.", true);
             return;
         };
+        if !self.vcs.borrow_mut().may_write(&repo) {
+            return;
+        }
         match crate::vcs::restore_checkpoint(&repo, None) {
             Ok(cp) => {
                 self.vcs
@@ -734,6 +751,10 @@ impl super::HexApp {
             self.set_status("No Git repository open for interactive rebase.", true);
             return;
         };
+        // Asked before the plan is made, so that it isn't lost.
+        if !self.vcs.borrow_mut().may_write(&repo) {
+            return;
+        }
         let plan = match crate::vcs::load_rebase_plan(&repo, 12) {
             Ok(plan) => plan,
             Err(err) => {

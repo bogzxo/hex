@@ -1,22 +1,22 @@
-//! Switches off most programs that a repository's own config can start in Hex.
+//! What Hex tells every git that it starts, so that a repository's own settings start no program.
 //!
-//! This isn't complete. A folder from a stranger with a `.git` in it shouldn't be opened in Hex yet.
-//!
-//! Hex asks git by itself about every folder that somebody opens, and `.git/config` came with the folder. Git runs what
-//! that file names as `core.fsmonitor`, as a filter, a `textconv`, a hook or for the network, so opening a folder from
-//! a stranger would be enough. What the user's own config names, and what git does when the user asks for a commit, a
-//! pull or a fetch, stays as it is.
+//! Hex asks git by itself about every folder that somebody opens, and `.git/config` came with the folder. So git isn't
+//! started before [`trust`] knows its settings, and nothing that writes before it knows the hooks. Behind that lies a
+//! second line. Where the user hasn't said yes to the settings, the programs that Hex knows of are switched off as
+//! well. What the user's own config names always stays as it is.
 
+use std::cell::Cell;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 use super::process::{DEFAULT_TIMEOUT, finish};
-use super::refs::git_folders;
+use super::refs::{git_folders, is_whole};
+use super::trust::{self, About, Verdict};
 
 /// Commands that only tell something. Hex runs them without being asked.
 const READS: &[&str] =
-    &["--version", "blame", "diff", "for-each-ref", "log", "ls-files", "remote", "rev-parse", "show", "status"];
+    &["blame", "diff", "for-each-ref", "log", "ls-files", "remote", "rev-parse", "show", "status"];
 /// A hook is looked for in a folder that can't be there.
 const NO_HOOKS: [&str; 2] = ["-c", "core.hooksPath=/dev/null"];
 const PROGRAMS: &str = r"^(filter\..*|lfs\.extension\..*|hook\..*\.command)$";
@@ -34,20 +34,48 @@ const OF_LFS: &[&str] = &[
     "git-lfs filter-process --skip",
 ];
 
+thread_local! {
+    static WITHOUT_HOOKS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether what writes on this thread leaves the hooks of the project out, because the user said so.
+pub(super) fn leave_hooks_out(is_so: bool) {
+    WITHOUT_HOOKS.set(is_so);
+}
+
 /// Puts `arguments` on a `git` that will run in `folder`. An error says why that `git` mustn't be started.
 pub(super) fn give(git: &mut Command, folder: &Path, arguments: &[&str]) -> Result<(), String> {
+    trust::is_of_another_git(git);
+    // A status that nobody waits for must not get in the way of another git, in a submodule neither.
+    git.env("GIT_OPTIONAL_LOCKS", "0");
     // Git's own monitor only makes a status faster, so nobody misses anything. And git can take an alias with nearly
     // the right name for a helper that isn't there.
     git.args(["-c", "core.fsmonitor=false", "-c", "help.autocorrect=0"]);
     let at = verb(arguments);
     let (before, rest) = arguments.split_at(at);
     let is_stash = rest.first() == Some(&"stash");
+    // Neither of them looks at a repository.
+    let is_new = rest.first() == Some(&"init") && fs::symlink_metadata(folder.join(".git")).is_err();
+    if is_new || rest == ["--version"] {
+        git.args(NO_HOOKS).args(arguments);
+        return Ok(());
+    }
+    let is_trusted = match trust::look(folder) {
+        Verdict::Harmless => false,
+        Verdict::Trusted => true,
+        Verdict::Unknown(asked) => return Err(asked.told()),
+    };
     let reads = match rest {
         ["stash", what, ..] => ["list", "show"].contains(what),
+        ["config", how, ..] => how.starts_with("--get"),
         [verb, ..] => READS.contains(verb),
         [] => false,
     };
     if !reads {
+        // A fetch that nobody asked for has them off already.
+        if !before.windows(2).any(|pair| pair == NO_HOOKS) {
+            hooks(git, folder, rest.first() == Some(&"push"))?;
+        }
         git.args(arguments);
         return Ok(());
     }
@@ -68,19 +96,39 @@ pub(super) fn give(git: &mut Command, folder: &Path, arguments: &[&str]) -> Resu
         _ => {}
     }
     git.args(rest);
+    if is_trusted {
+        return Ok(());
+    }
     if matches!(verb, ["status" | "blame" | "diff" | "log" | "show"] | ["stash", "show"]) {
         without_programs(git, folder)?;
     }
     // Git gets what a partial clone lacks over the network, in the middle of a `show` or a list of the branches.
-    if verb != ["--version"] && mentions(folder, &["promisor", "partialclone"]) && !network_programs(folder)?.is_empty() {
+    if mentions(folder, &["promisor", "partialclone"]) && !network_programs(folder)?.is_empty() {
         git.env("GIT_NO_LAZY_FETCH", "1").env("GIT_ALLOW_PROTOCOL", "none");
+    }
+    Ok(())
+}
+
+/// An error if something that writes would run a hook that nobody has said yes to.
+fn hooks(git: &mut Command, folder: &Path, pushes: bool) -> Result<(), String> {
+    let without = WITHOUT_HOOKS.get();
+    let asked = trust::before_writing(folder, pushes, false);
+    if let Some(asked) = asked.iter().find(|asked| !(without && asked.about == About::Hooks && asked.is_of(folder))) {
+        return Err(asked.told());
+    }
+    if without {
+        // A submodule would run its own.
+        git.args(NO_HOOKS).args(["-c", "submodule.recurse=false"]);
+        let off: Vec<String> = trust::own_hooks(folder).iter().map(|hook| format!("{hook}.enabled")).collect();
+        switch_off(git, &off);
     }
     Ok(())
 }
 
 /// The arguments for a fetch that nobody asked for, or why there is none.
 pub(super) fn fetch_unasked(folder: &Path) -> Result<Vec<&'static str>, String> {
-    let programs = network_programs(folder)?;
+    let is_trusted = trust::look(folder) == Verdict::Trusted;
+    let programs = if is_trusted { Vec::new() } else { network_programs(folder)? };
     if !programs.is_empty() {
         return Err(format!("{} of this repository names a program for the network", listed(&programs)));
     }
@@ -134,6 +182,12 @@ fn without_programs(git: &mut Command, folder: &Path) -> Result<(), String> {
     if has_lfs_extension {
         off.extend(["clean", "smudge", "process", "required"].map(|what| format!("filter.lfs.{what}")));
     }
+    switch_off(git, &off);
+    Ok(())
+}
+
+/// Gives each of these settings a value that starts nothing.
+fn switch_off(git: &mut Command, off: &[String]) {
     // By these variables and not with `-c`, since a filter can have a `=` in its name.
     let before = std::env::var("GIT_CONFIG_COUNT").ok().and_then(|count| count.parse().ok()).unwrap_or(0_usize);
     for (at, key) in off.iter().enumerate() {
@@ -144,7 +198,6 @@ fn without_programs(git: &mut Command, folder: &Path) -> Result<(), String> {
     if !off.is_empty() {
         git.env("GIT_CONFIG_COUNT", (before + off.len()).to_string());
     }
-    Ok(())
 }
 
 /// What Hex doesn't do for a repository by itself, because its own config names a program there. The names of the
@@ -158,6 +211,11 @@ pub struct LeftOut {
 
 impl LeftOut {
     pub(super) fn of(folder: &Path) -> Self {
+        let has_submodules = folder.join(".gitmodules").is_file();
+        // There git runs as in a terminal.
+        if trust::look(folder) == Verdict::Trusted {
+            return Self { has_submodules, ..Self::default() };
+        }
         let look = if mentions(folder, &["fsmonitor", "filter", "external", "textconv", "command"]) {
             let is_program = |key: &str, value: &str| match key {
                 // Git's own monitor. It only saves time.
@@ -170,7 +228,7 @@ impl LeftOut {
             Vec::new()
         };
         let fetch = network_programs(folder).unwrap_or_default();
-        Self { look, fetch, has_submodules: folder.join(".gitmodules").is_file() }
+        Self { look, fetch, has_submodules }
     }
 
     /// One line about it, if there is something. `fetches` says whether Hex would fetch by itself.
@@ -262,16 +320,6 @@ fn mentions(folder: &Path, words: &[&str]) -> bool {
     texts.iter().any(|text| text.contains("include") || words.iter().any(|word| text.contains(word)))
 }
 
-fn is_whole(own: &Path, common: &Path) -> bool {
-    let head = fs::read_to_string(own.join("HEAD")).unwrap_or_default();
-    let head = head.trim_end();
-    // Git doesn't follow a link as HEAD to what stands in it, and takes a folder that it can't enter for none.
-    let is_file = fs::symlink_metadata(own.join("HEAD")).is_ok_and(|head| head.is_file());
-    let can_enter = |name: &str| common.join(name).join(".").is_dir();
-    let names_a_commit = head.len() >= 40 && head.bytes().all(|byte| byte.is_ascii_hexdigit());
-    is_file && (names_a_commit || head.starts_with("ref: refs/")) && can_enter("objects") && can_enter("refs")
-}
-
 /// One line of a config.
 struct Entry {
     key: String,
@@ -334,6 +382,8 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Self {
+            // These tests are about what lies behind the first line.
+            trust::switch_off(true);
             let folder = std::env::temp_dir().join(format!("hex-guard-{}-{name}", std::process::id()));
             let _ = fs::remove_dir_all(&folder);
             let root = folder.join("repo");
@@ -411,6 +461,7 @@ mod tests {
 
     impl Drop for Scratch {
         fn drop(&mut self) {
+            trust::switch_off(false);
             let _ = fs::remove_dir_all(&self.folder);
         }
     }

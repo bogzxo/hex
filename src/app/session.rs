@@ -620,7 +620,7 @@ impl super::HexApp {
         let roots = self.workspace_folders();
         let primary = roots.first().cloned();
         let extra = roots.iter().skip(1).cloned().collect();
-        self.vcs.borrow_mut().attach_workspace(roots);
+        self.vcs_attach(roots);
         self.tools.set_workspace_roots(primary, extra);
         self.terminal_sync_workspace();
         let settings_id = self.settings_panel;

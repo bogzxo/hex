@@ -28,6 +28,7 @@ pub mod terminal;
 pub mod testing;
 pub mod theme;
 pub mod tools;
+mod trust_record;
 pub mod vcs;
 pub mod workspace;
 
