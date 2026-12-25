@@ -1397,8 +1397,9 @@ mod tests {
         let pictures = |inside: &str| look(inside).children.into_iter().map(|child| child.asset).collect::<Vec<_>>();
         assert_eq!(pictures(""), ["b.png", "c.png"]);
         assert_eq!(pictures("    remove Arm,\n"), [""; 0]);
-        assert_eq!(pictures("    remove Arm.Ring,\n"), ["b.png"]);
-        assert_eq!(pictures("    remove Arm.hand,\n"), ["c.png"]);
+        assert_eq!(pictures("    entity Arm {\n        remove Ring,\n    },\n"), ["b.png"]);
+        assert_eq!(pictures("    entity Arm {\n        remove hand,\n    },\n"), ["c.png"]);
+        assert_eq!(pictures("    entity Arm {\n        entity Ring {\n            remove gold,\n        },\n    },\n"), ["b.png"]);
     }
 
     #[test]

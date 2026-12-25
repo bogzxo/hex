@@ -918,7 +918,7 @@ entity Two: prefabs.lamp {
         let outer = "prefab 2d\n\nentity Post: prefabs.lamp {\n    glow.radius: 40,\n    entity Second: prefabs.lamp {\n        at: (2, 2),\n    },\n}\n";
         let path = project.write("prefabs/post.prefab.hor", outer);
         let place = "scene 2d\n\nentity One: prefabs.post {\n    at: (5, 5),\n";
-        let source = format!("{place}    glow.radius: 80,\n    remove body,\n    Second.glow.radius: 7,\n    remove Second.body,\n}}\n");
+        let source = format!("{place}    glow.radius: 80,\n    remove body,\n    Second.glow.radius: 7,\n    entity Second {{\n        remove body,\n    }},\n}}\n");
         let scene = project.write("Main.scene.hor", &source);
         let mut view = project.opened(&scene);
 

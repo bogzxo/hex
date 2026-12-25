@@ -154,23 +154,15 @@ impl Parts {
         Ok(())
     }
 
-    /// Whether there is a component or a child of this name, which can be one such as `Arm.hand`.
+    /// Whether there is a component or a child of this name.
     fn gives(&self, name: &str) -> bool {
-        let child = |name: &str| self.children.iter().find(|(own, _)| own == name).map(|(_, parts)| parts);
-        self.components.iter().any(|(_, own)| own == name)
-            || child(name).is_some()
-            || name.split_once('.').is_some_and(|(of, rest)| child(of).is_some_and(|parts| parts.gives(rest)))
+        self.components.iter().any(|(_, own)| own == name) || self.children.iter().any(|(own, _)| own == name)
     }
 
     /// Takes away what [`gives`](Self::gives) finds.
     fn take_away(&mut self, name: &str) {
         self.components.retain(|(_, own)| own != name);
         self.children.retain(|(own, _)| own != name);
-        if let Some((of, rest)) = name.split_once('.')
-            && let Some((_, parts)) = self.children.iter_mut().find(|(own, _)| own == of)
-        {
-            parts.take_away(rest);
-        }
     }
 
     /// Whether a component of a copy only changes one that the prefab gives.
@@ -597,6 +589,13 @@ fn on_line(source: &str, at: usize, why: &str) -> String {
     format!("line {}: {why}", source.as_bytes()[..at].iter().filter(|byte| **byte == b'\n').count() + 1)
 }
 
+/// How a part of a child is taken away, `entity Arm { remove hand, }` for `Arm.hand`.
+fn removed_inside(name: &str) -> String {
+    let mut names = name.split('.').rev();
+    let last = format!("remove {}", names.next().unwrap_or_default());
+    names.fold(last, |inside, of| format!("entity {of} {{ {inside}, }}"))
+}
+
 impl<'a> Parser<'a> {
     fn new(source: &'a str) -> Result<Self, String> {
         if source.len() > MAX_BYTES {
@@ -786,6 +785,10 @@ impl<'a> Parser<'a> {
             for member in self.members(body) {
                 let (kind, name, block) = (self.text(member), self.text(member + 1), member + 2);
                 if kind == "remove" && component_word(name) {
+                    if name.contains('.') {
+                        let why = format!("Write '{}' instead of 'remove {name}'", removed_inside(name));
+                        return Err(on_line(self.source, self.tokens[member].range.start, &why));
+                    }
                     removed.push((self.tokens[member].range.start..self.tokens[member + 1].range.end, name.to_owned()));
                 }
                 if component_word(kind) && component_name(name) && self.text(block) == "{" {
@@ -2197,12 +2200,6 @@ impl Document {
             let places = self.removals(&node.block, gone);
             self.patch(places.into_iter().map(|place| (place, String::new())).collect(), false)?;
         }
-        if let Some((of, rest)) = name.split_once('.') {
-            let child = self.children_of(id).find(|child| self.entities[*child].name == of);
-            if let Some(child) = child {
-                return self.take_away(child, rest);
-            }
-        }
         let is_given = self.inherited(id).is_some_and(|parts| parts.gives(name));
         if is_given && !self.entities[id].removed_names().any(|removed| removed == name) {
             self.patch(self.append(&self.entities[id].block, &[format!("remove {name}")]), false)?;
@@ -2248,7 +2245,7 @@ impl Document {
     }
 
     /// The entities right below another one, in the order of the text.
-    fn children_of(&self, id: usize) -> impl Iterator<Item = usize> + '_ {
+    pub(super) fn children_of(&self, id: usize) -> impl Iterator<Item = usize> + '_ {
         let end = self.entities[id].range.end;
         let below = (id + 1..self.entities.len()).take_while(move |below| self.entities[*below].range.start < end);
         below.filter(move |below| self.entities[*below].parent == Some(id))
@@ -2324,21 +2321,10 @@ impl Document {
         false
     }
 
-    /// Whether a copy that removes `name`, such as `zone` or `Arm.hand`, has something of its own in that place.
+    /// Whether a copy that removes `name` has something of its own in that place.
     fn is_replaced(&self, id: usize, parts: &Parts, name: &str) -> bool {
-        if self.entities[id].components.iter().any(|own| own.name == name && !parts.has(own)) {
-            return true;
-        }
-        let (of, rest) = name.split_once('.').map_or((name, None), |(of, rest)| (of, Some(rest)));
-        let child = self.children_of(id).find(|child| self.entities[*child].name == of && self.entities[*child].base.is_none());
-        match (child, rest) {
-            (None, _) => false,
-            (Some(_), None) => true,
-            (Some(child), Some(rest)) => {
-                let parts = parts.children.iter().find(|(name, _)| name == of).map(|(_, parts)| parts);
-                parts.is_some_and(|parts| self.is_replaced(child, parts, rest))
-            }
-        }
+        self.entities[id].components.iter().any(|own| own.name == name && !parts.has(own))
+            || self.children_of(id).any(|child| self.entities[child].name == name && self.entities[child].base.is_none())
     }
 
     /// Whether `name`, such as `glow.radius` or `Arm.Ring.at`, is a value for something that only the copy has.
@@ -2836,6 +2822,17 @@ entity Three: prefabs.thing {{}}
     }
 
     #[test]
+    fn a_part_of_a_child_is_taken_away_in_the_child() {
+        let read = |inside: &str| Document::parse("Main.scene.hor".into(), format!("scene 2d\n\nentity A: prefabs.thing {{\n{inside}}}\n"));
+        let why = read("    remove look,\n    remove Arm.hand,\n").err().unwrap();
+        assert_eq!(why, "line 5: Write 'entity Arm { remove hand, }' instead of 'remove Arm.hand'");
+        let why = read("    remove Arm.Ring.gold,\n").err().unwrap();
+        assert_eq!(why, "line 4: Write 'entity Arm { entity Ring { remove gold, }, }' instead of 'remove Arm.Ring.gold'");
+        let written = read("    remove look,\n    entity Arm {\n        remove hand,\n    },\n").unwrap();
+        assert!(written.entities[0].removed_names().eq(["look"]) && written.entities[1].removed_names().eq(["hand"]));
+    }
+
+    #[test]
     fn a_reverted_copy_keeps_what_it_has_in_the_place_of_a_component() {
         let reverted = |inside: &str| {
             let mut document = doc(&format!("scene 2d\n\nentity A: prefabs.thing {{\n    at: (1, 2),\n{inside}}}\n"));
@@ -2847,12 +2844,12 @@ entity Three: prefabs.thing {{}}
         assert_eq!(reverted(replaced), replaced);
         assert_eq!(reverted("    remove zone,\n"), "");
 
-        // The same in the arm, where what is gone is named from outside.
-        let hand = "    remove Arm.hand,\n    entity Arm {\n        Hitbox2D hand {},\n    },\n    Arm.hand.damage: 3,\n";
+        // The same in the arm.
+        let hand = "    entity Arm {\n        remove hand,\n        Hitbox2D hand {},\n    },\n    Arm.hand.damage: 3,\n";
         assert_eq!(reverted(hand), hand);
         let arm = "    remove Arm,\n    entity Arm {\n        Hitbox2D hand {},\n    },\n    Arm.at: (5, 6),\n";
         assert_eq!(reverted(arm), arm);
-        assert_eq!(reverted("    remove Arm.hand,\n    remove Arm,\n"), "");
+        assert_eq!(reverted("    entity Arm {\n        remove hand,\n    },\n"), "");
 
         // A value for what is in the arm of the prefab, and one for what only the arm of this copy has.
         let ring = "    entity Arm {\n        entity Ring {},\n    },\n    Arm.Ring.at: (3, 4),\n";

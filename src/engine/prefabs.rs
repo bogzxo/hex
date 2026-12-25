@@ -418,8 +418,11 @@ fn look_at(
         && nesting.insert(prefab.path.clone())
     {
         // What stands between that prefab and here can take some of them away.
-        let nearer = chain[..at].iter().filter_map(|prefab| prefab.entities.first()).chain(doc.entities.get(id));
-        let removed: Vec<_> = removed.iter().copied().chain(nearer.flat_map(|node| node.removed_names())).collect();
+        let mut gone = vec![];
+        for (nearer, root) in chain[..at].iter().map(|prefab| (prefab.as_ref(), 0)).chain(std::iter::once((doc, id))) {
+            removed_below(nearer, root, "", &mut gone);
+        }
+        let removed: Vec<_> = removed.iter().copied().chain(gone.iter().map(String::as_str)).collect();
         for child in 1..prefab.entities.len() {
             if out.children.len() >= MAX_CHILDREN {
                 break;
@@ -470,6 +473,17 @@ fn look_at(
         nesting.remove(&prefab.path);
     }
     out
+}
+
+/// The names of all that entity `id` and its children take away of a prefab, from `id` down, such as `Arm.look`. `of` is
+/// what stands before them. A child with a prefab of its own takes away of that one.
+fn removed_below(doc: &Document, id: usize, of: &str, names: &mut Vec<String>) {
+    names.extend(doc.entities[id].removed_names().map(|name| format!("{of}{name}")));
+    for child in doc.children_of(id) {
+        if doc.entities[child].base.is_none() {
+            removed_below(doc, child, &format!("{of}{}.", doc.entities[child].name), names);
+        }
+    }
 }
 
 /// The names from the root of a prefab down to entity `id`, such as `Arm.Ring`. The root itself has none.
