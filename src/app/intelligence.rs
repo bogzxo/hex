@@ -92,7 +92,7 @@ use crate::editor::TabId;
 use crate::engine::thumbs::{Thumb, ThumbCache};
 use crate::tools::Tools;
 use crate::tools::lifecycle::ServerSelection;
-use crate::tools::lsp::{LspCompleted, LspRequestKind};
+use crate::tools::lsp::LspCompleted;
 use crate::tools::{ExtensionEvent, ExtensionRoute, LspCodeAction};
 
 /// How long the caret rests on a line with a problem before the lightbulb asks the server for fixes
@@ -1578,16 +1578,6 @@ impl super::HexApp {
         } else {
             return false;
         }
-        debug_assert!(matches!(
-            done.kind,
-            LspRequestKind::Completion
-                | LspRequestKind::Hover
-                | LspRequestKind::SignatureHelp
-                | LspRequestKind::CodeActions
-                | LspRequestKind::InlayHints
-                | LspRequestKind::CodeLenses
-                | LspRequestKind::Highlights
-        ));
         true
     }
 
@@ -2488,7 +2478,7 @@ impl super::HexApp {
             id: 0,
             server_key: String::new(),
             path: self.editor.active_path().map(Path::to_path_buf),
-            kind: LspRequestKind::InlayHints,
+            kind: crate::tools::lsp::LspRequestKind::InlayHints,
             answer: Answer::InlayHints(vec![hint]),
         };
         let tab = self.editor.active_tab().expect("a tab").id();
@@ -3117,6 +3107,33 @@ mod hover_walk_tests {
         window.frame();
         window.frame();
         assert!(window.card().is_none());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::shortcut_tests::{app, with_a_file};
+    use crate::tools::lsp::LspRequestKind;
+
+    /// Rename asks where the name stands, which is an answer with places.
+    #[test]
+    fn the_places_of_a_name_are_taken_from_the_server() {
+        let (mut window, folder) = with_a_file("rename-places");
+        let hex = app(&mut window);
+        hex.intelligence_state.rename_places = Some(77);
+        let done = LspCompleted {
+            id: 77,
+            server_key: String::new(),
+            path: hex.editor.active_path().map(Path::to_path_buf),
+            kind: LspRequestKind::References,
+            answer: Answer::Places(vec![]),
+        };
+        assert!(hex.intelligence_handle_other_response(&done));
+        assert_eq!(hex.intelligence_state.rename_places, None);
+        assert!(!hex.intelligence_handle_other_response(&done), "it was asked for once");
+        drop(window);
         let _ = std::fs::remove_dir_all(folder);
     }
 }

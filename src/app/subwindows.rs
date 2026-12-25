@@ -2,7 +2,7 @@
 //! What's Changed and the HIDL Reference. Each is a [`FloatingWindow`] frame holding one of the
 //! widgets below, mounted on first use and ordered by the window stack (`windows.rs`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 
 use glam::{Vec2, vec2};
@@ -804,11 +804,6 @@ fn settings_default_rect(viewport: Vec2) -> Rect {
     centered_rect(viewport, w, h)
 }
 
-fn mark_whats_changed_seen() {
-    let path = PathBuf::from("whats_changed_seen.txt");
-    let _ = std::fs::write(path, format!("{RELEASE_VERSION} {RELEASE_NAME}\n"));
-}
-
 impl HexApp {
     /// Returns the floating [`SettingsPanel`] widget ID if mounted.
     pub(in crate::app) fn subwindows_settings_widget(&self) -> Option<WidgetId> {
@@ -949,7 +944,6 @@ impl HexApp {
 
     /// Opens the 4.0.9 Adderall Release Notes / What's Changed subwindow.
     pub(in crate::app) fn subwindows_open_whats_changed(&mut self) {
-        mark_whats_changed_seen();
         let window = match self.subwindows_state.whats_changed {
             Some(window) => window,
             None => {
