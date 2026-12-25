@@ -18,7 +18,7 @@ use glam::{Affine2, Vec2};
 use horizon_core::Rect;
 use horizon_graphics::Canvas;
 use horizon_input::InputState;
-use horizon_ui::layout_script::{LayoutDocument, LayoutView};
+use horizon_ui::layout_script::{Design, LayoutDocument, LayoutView};
 use horizon_ui::skin::AssetResolver;
 use horizon_ui::Ui;
 
@@ -28,6 +28,21 @@ use super::values::{Literal, parse_literal};
 
 /// The screen a layout is made for when it does not say, so a layout opens the same on every monitor.
 pub const USUAL_DESIGN: (f32, f32) = (1600.0, 900.0);
+
+/// The screen a layout says it is made for, `@design { size: (1600, 900) }`. Nothing of the layout is run for this.
+/// An error is a layout that doesn't read, which is not one that says nothing.
+pub fn made_for(text: &str) -> Result<Option<Design>, String> {
+    LayoutDocument::parse(text).map(|document| document.design())
+}
+
+/// The room a layout has on a screen, in its own units. One that is made for a screen is scaled as a whole on others.
+pub fn room_on(design: Option<Design>, screen: (f32, f32)) -> (f32, f32) {
+    let Some(design) = design else {
+        return screen;
+    };
+    let (_, room) = design.on(Rect::new(0.0, 0.0, screen.0, screen.1));
+    (room.width, room.height)
+}
 
 /// Measures a text at a size in pixels: its width and height.
 pub type Measure<'a> = &'a dyn Fn(&str, f32) -> (f32, f32);
@@ -497,6 +512,21 @@ mod tests {
         assert_eq!(live.place_under(Vec2::new(12.0, 12.0)), Some((6, 5)));
         let error = LivePreview::build("let a = compositor.stack({});", None, (0.0, 0.0)).err().unwrap();
         assert!(error.contains("layout"), "{error}");
+    }
+
+    #[test]
+    fn a_layout_has_the_room_that_a_game_gives_it() {
+        let made = |fit: &str| {
+            let text = format!("layout\n@design {{ size: (1600, 900){fit} }}\npanel hud {{ anchor: fill }}\n");
+            made_for(&text).unwrap()
+        };
+        assert_eq!(made_for("layout\npanel hud { anchor: fill }\n").unwrap(), None);
+        assert_eq!(room_on(None, (800.0, 600.0)), (800.0, 600.0));
+        // It keeps its proportions and stands in the middle, or it takes the whole screen.
+        assert_eq!(room_on(made(""), (3200.0, 900.0)), (1600.0, 900.0));
+        assert_eq!(room_on(made(", fit: stretch"), (3200.0, 900.0)), (3200.0, 900.0));
+        assert_eq!(room_on(made(", fit: stretch"), (800.0, 600.0)), (1600.0, 1200.0));
+        assert!(made_for("layout\npanel hud {").is_err());
     }
 
     #[test]

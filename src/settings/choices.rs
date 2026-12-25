@@ -19,7 +19,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use horizon_terminal::profiles::{HIDL_PROFILE, ProfileCache, ProfileKind, machine};
+use horizon_terminal::profiles::{ProfileCache, ProfileKind, machine};
 
 use crate::theme::CodeFont;
 
@@ -130,8 +130,7 @@ pub fn system_font_file(family: &str) -> Option<PathBuf> {
         .map(|font| font.path)
 }
 
-/// The shells as the dropdown lists them: only real shells (the embedded HIDL console has its own
-/// entry added by [`profile_choices`]), none twice.
+/// The shells as the dropdown lists them, none twice.
 fn shells_of(profiles: &[horizon_terminal::profiles::TerminalProfile]) -> Vec<ShellChoice> {
     let mut seen = BTreeSet::new();
     let mut shells = Vec::new();
@@ -181,8 +180,8 @@ pub fn font_choices(current: &str, choices: &HostChoices) -> (Vec<String>, Vec<S
 }
 
 /// The values and the words of the `profile` row: empty for the first shell found, then the
-/// shells there are, each by its name, the HIDL console, and the one set now on the end when it
-/// is none of them (a WSL distribution that is gone).
+/// shells there are, each by its name, and the one set now on the end when it is none of them (a
+/// WSL distribution that is gone).
 #[must_use]
 pub fn profile_choices(current: &str, choices: &HostChoices) -> (Vec<String>, Vec<String>) {
     let mut values = vec![String::new()];
@@ -190,10 +189,6 @@ pub fn profile_choices(current: &str, choices: &HostChoices) -> (Vec<String>, Ve
     for shell in &choices.shells {
         values.push(shell.id.clone());
         labels.push(shell.name.clone());
-    }
-    if !values.iter().any(|v| v == HIDL_PROFILE) {
-        values.push(HIDL_PROFILE.to_owned());
-        labels.push("HIDL".to_owned());
     }
     if !current.is_empty() && !values.iter().any(|v| v == current) {
         values.push(current.to_owned());
@@ -527,7 +522,7 @@ mod tests {
         assert_eq!(values[0], "");
         assert_eq!(labels[0], "The first one found");
         assert_eq!(values[1], "pwsh");
-        assert!(values.iter().any(|v| v == HIDL_PROFILE));
+        assert_eq!(values.len(), 3, "nothing is offered that is no shell of this computer: {values:?}");
         assert_eq!(values.last().map(String::as_str), Some("wsl:Gone"));
         assert_eq!(values.len(), labels.len());
     }

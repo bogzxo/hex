@@ -267,9 +267,7 @@ enum DebugRow {
         text: String,
     },
     /// Fix and resume / patch / abandon, for a session stopped on a fault.
-    TrapActions {
-        can_patch: bool,
-    },
+    TrapActions,
     /// Where the session is in time, with the buttons to go back.
     /// Enable all / disable all / remove all.
     BreakpointTools,
@@ -304,6 +302,16 @@ impl EditTarget {
             EditTarget::Patch => "Patch with",
         }
     }
+}
+
+const FIX: &str = "Fix & resume";
+const PATCH: &str = "Patch";
+const ABANDON: &str = "Abandon";
+
+/// What can be done about a mistake. A running game takes a script when it is saved, so there is no
+/// fixing it from here.
+fn trap_buttons(in_game: bool) -> &'static [&'static str] {
+    if in_game { &[PATCH, ABANDON] } else { &[FIX, PATCH, ABANDON] }
 }
 
 /// What stands at the end of a variable's row while the pointer is on it.
@@ -344,6 +352,7 @@ pub struct DebugPanel {
     changes: Vec<(String, String, bool)>,
     workspace_roots: Vec<PathBuf>,
     is_hidl: bool,
+    is_game: bool,
     trap: Option<String>,
 
     // Local UI state
@@ -387,6 +396,7 @@ impl DebugPanel {
             changes: Vec::new(),
             workspace_roots: Vec::new(),
             is_hidl: false,
+            is_game: false,
             trap: None,
             selected_breakpoint: None,
             editing: None,
@@ -424,6 +434,7 @@ impl DebugPanel {
         self.changes = debug.watched_changes();
         copy_if_changed(&mut self.workspace_roots, tools.workspace_roots());
         self.is_hidl = debug.is_hidl();
+        self.is_game = debug.is_game();
         self.trap = debug.trap().map(|t| {
             if t.message.is_empty() {
                 t.type_name.clone()
@@ -541,7 +552,7 @@ impl DebugPanel {
             if let Some(trap) = &self.trap {
                 rows.push(DebugRow::Trap { text: trap.clone() });
                 if self.is_hidl {
-                    rows.push(DebugRow::TrapActions { can_patch: true });
+                    rows.push(DebugRow::TrapActions);
                 }
             }
         }
@@ -1310,20 +1321,16 @@ impl Widget for DebugPanel {
                             ctx.theme.danger,
                         );
                     }
-                    DebugRow::TrapActions { can_patch } => {
-                        let labels = [
-                            ("Fix & resume", true),
-                            ("Patch", *can_patch),
-                            ("Abandon", true),
-                        ];
-                        for ((label, on), seg) in labels.iter().zip(segments(row_rect, 3)) {
+                    DebugRow::TrapActions => {
+                        let buttons = trap_buttons(self.is_game);
+                        for (label, seg) in buttons.iter().zip(segments(row_rect, buttons.len())) {
                             paint_button(
                                 c,
                                 ctx.font,
                                 ctx.theme,
                                 seg,
                                 label,
-                                *on,
+                                true,
                                 seg.contains(self.hover_pos),
                             );
                         }
@@ -1558,12 +1565,13 @@ impl Widget for DebugPanel {
                         }
                     }
                     DebugRow::Trap { .. } => {}
-                    DebugRow::TrapActions { can_patch } => {
-                        let hit = segments(row_rect, 3).iter().position(|r| r.contains(pos));
-                        match hit {
-                            Some(0) => self.view_actions.push(DebugViewAction::FixAndResume),
-                            Some(1) if *can_patch => self.start_edit(EditTarget::Patch, ""),
-                            Some(2) => self.view_actions.push(DebugViewAction::AbandonEntry),
+                    DebugRow::TrapActions => {
+                        let buttons = trap_buttons(self.is_game);
+                        let hit = segments(row_rect, buttons.len()).iter().position(|r| r.contains(pos));
+                        match hit.map(|at| buttons[at]) {
+                            Some(FIX) => self.view_actions.push(DebugViewAction::FixAndResume),
+                            Some(PATCH) => self.start_edit(EditTarget::Patch, ""),
+                            Some(ABANDON) => self.view_actions.push(DebugViewAction::AbandonEntry),
                             _ => {}
                         }
                     }
@@ -2972,6 +2980,30 @@ mod tests {
         apply_debug_actions(&mut Tools::new(), vec![DebugViewAction::Restart, DebugViewAction::Stop], &mut out);
         let asked = ["debug.restart", "debug.stop"].map(|id| AppAction::RunCommand(id.to_owned()));
         assert_eq!(out, asked);
+    }
+
+    /// A running game takes a script when it is saved, so there is nothing to fix and resume.
+    #[test]
+    fn a_mistake_in_a_game_offers_only_what_a_game_can_do() {
+        let first = |is_game: bool| {
+            let mut panel = DebugPanel::new();
+            panel.state = Some(DapState::Stopped);
+            (panel.is_hidl, panel.is_game) = (true, is_game);
+            panel.trap = Some("Division by zero".into());
+            let row = panel.build_rows().iter().position(|row| matches!(row, DebugRow::TrapActions)).expect("the buttons");
+            let bounds = Rect::new(0.0, 0.0, 400.0, 600.0);
+            let tree = panel.tree_rect(bounds);
+            let line = Rect::new(tree.x, tree.y + row as f32 * ROW_H, tree.width, ROW_H);
+            let mut ctx = EventCtx::new(bounds, bounds, true, true, false, true, Font::ui());
+            let position = segments(line, trap_buttons(is_game).len())[0].center();
+            let pointer = horizon_input::Pointer::mouse(Phase::Down, position, MouseButton::Left);
+            let event = InputEvent::Pointer(pointer);
+            let event = Event { time: 0.0, event, modifiers: Default::default(), mouse: position };
+            horizon_ui::Widget::event(&mut panel, &mut ctx, &event);
+            (panel.drain_actions(), panel.editing.is_some())
+        };
+        assert_eq!(first(false), (vec![DebugViewAction::FixAndResume], false));
+        assert_eq!(first(true), (vec![], true), "the first one asks for the value to go on with");
     }
 
     /// While a game stands still nothing else asks for a picture, and what a row offers would never be seen.

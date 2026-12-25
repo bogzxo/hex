@@ -20,6 +20,8 @@ use horizon_core::{Color, Rect};
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_text::TextDocument;
+use horizon_ui::compositor::UiFit;
+use horizon_ui::layout_script::Design;
 use horizon_ui::motion::ScrollEase;
 use horizon_ui::{Cursor, Elevation, EventCtx, Paint, Theme, Widget, paint_elevation};
 use serde_json::Value;
@@ -46,6 +48,11 @@ mod wiring;
 
 use editors::{Picker, SliderDrag};
 use handles::{FrameDrag, Marquee};
+
+/// A size as it is written everywhere in the designer, `1600 × 900`.
+fn size_text((width, height): (f32, f32)) -> String {
+    format!("{} \u{00d7} {}", values::write_number(width.into()), values::write_number(height.into()))
+}
 
 const HEADER_H: f32 = 36.0;
 const BANNER_H: f32 = 22.0;
@@ -173,6 +180,8 @@ enum MenuAction {
         width: f32,
         height: f32,
     },
+    /// Back to the screen the layout is made for.
+    OwnScreen,
     Command(arranging::Command),
     /// A button of the header that moved into the `More` menu, with where that menu hung.
     Button(Button, Rect),
@@ -293,9 +302,14 @@ impl Held {
 #[derive(Default)]
 struct Cache {
     revision: Option<u64>,
+    /// The room the layout has on the screen it is looked at on, in its own units.
     design: (f32, f32),
+    /// The screen the layout says it is made for, as of a state of the code.
+    made_for: Option<Design>,
+    made_for_code: Option<u64>,
     stat: StaticPreview,
-    live_for: Option<(u64, Trust)>,
+    /// The code and the room that the live preview was built from.
+    live_for: Option<(u64, (f32, f32))>,
     live: Option<LivePreview>,
     live_error: Option<String>,
 }
@@ -630,7 +644,15 @@ impl DesignerView {
         if cache.revision == Some(revision) {
             return;
         }
-        let design = self.session.screen().unwrap_or(USUAL_DESIGN);
+        let code = self.session.code_revision();
+        if cache.made_for_code != Some(code) {
+            cache.made_for_code = Some(code);
+            // While somebody types and the layout doesn't read, the last screen stays.
+            if let Ok(design) = preview::made_for(self.session.text()) {
+                cache.made_for = design;
+            }
+        }
+        let design = preview::room_on(cache.made_for, self.screen_shown(cache.made_for));
         let measure = |text: &str, px: f32| {
             let size = font.measure(text, px);
             (size.x, size.y)
@@ -640,9 +662,14 @@ impl DesignerView {
         cache.revision = Some(revision);
     }
 
+    /// The screen the layout is looked at on: the one somebody chose, or the one it is made for.
+    fn screen_shown(&self, made_for: Option<Design>) -> (f32, f32) {
+        let own = made_for.map_or(USUAL_DESIGN, |design| design.size.into());
+        self.session.screen().unwrap_or(own)
+    }
+
     /// The engine's own build of the layout, for a layout that is trusted and parses.
     fn ensure_live(&self) {
-        let revision = self.session.code_revision();
         let mut cache = self.cache.borrow_mut();
         if self.session.trust() != Trust::Trusted
             || self.session.is_broken()
@@ -653,7 +680,7 @@ impl DesignerView {
             cache.live_for = None;
             return;
         }
-        let key = (revision, Trust::Trusted);
+        let key = (self.session.code_revision(), cache.design);
         if cache.live_for == Some(key) {
             return;
         }
@@ -672,7 +699,8 @@ impl DesignerView {
 
     fn live_is_current(&self, cache: &Cache) -> bool {
         cache.live.is_some()
-            && cache.live_for == Some((self.session.code_revision(), self.session.trust()))
+            && self.session.trust() == Trust::Trusted
+            && cache.live_for == Some((self.session.code_revision(), cache.design))
     }
 
     /// The picture an image component of the surface shows, when it names one the designer can read.
@@ -703,7 +731,6 @@ impl DesignerView {
         if self.live_is_current(&cache) {
             let place = cache.live.as_ref().and_then(|live| live.place_under(point));
             return place.and_then(|place| self.name_written_at(place));
-            return None;
         }
         cache.stat.name_at(point).map(str::to_owned)
     }
@@ -1033,11 +1060,16 @@ impl DesignerView {
 
     fn inspector_rows(&self) -> Vec<Row> {
         let Some(part) = self.session.primary() else {
-            return vec![
-                Row::Section("Screen"),
-                Row::Screen,
-                Row::Note("Select a component to see its properties.".to_owned()),
-            ];
+            let mut rows = vec![Row::Section("Screen"), Row::Screen];
+            if let Some(design) = self.cache.borrow().made_for {
+                let how = match design.fit {
+                    UiFit::Contain => "keeps its proportions",
+                    UiFit::Stretch => "fills the screen",
+                };
+                rows.push(Row::Note(format!("Made for {}, {how}", size_text(design.size.into()))));
+            }
+            rows.push(Row::Note("Select a component to see its properties.".to_owned()));
+            return rows;
         };
         let mut rows = vec![Row::Title, Row::Name];
         if self.session.is_layout() {
@@ -1164,7 +1196,7 @@ impl DesignerView {
             Target::Filter => (Field::Code, self.filter.clone()),
             Target::LocaleKey(key) => (Field::Code, key.clone()),
             Target::Screen => {
-                let (w, h) = self.session.screen().unwrap_or(USUAL_DESIGN);
+                let (w, h) = self.screen_shown(self.cache.borrow().made_for);
                 (
                     Field::Vector(2),
                     format!(
@@ -1318,7 +1350,13 @@ impl DesignerView {
     /// The screens a layout is commonly designed for.
     fn open_screen_menu(&mut self, anchor: Rect) {
         let now = self.session.screen();
-        let items = arrange::SCREEN_PRESETS
+        let own = self.cache.borrow().made_for.map(|design| MenuItem {
+            label: format!("Made for {}", size_text(design.size.into())),
+            detail: String::new(),
+            action: Some(MenuAction::OwnScreen),
+            current: now.is_none(),
+        });
+        let presets = arrange::SCREEN_PRESETS
             .iter()
             .map(|(name, (width, height))| MenuItem {
                 label: (*name).to_owned(),
@@ -1328,8 +1366,8 @@ impl DesignerView {
                     height: *height,
                 }),
                 current: now == Some((*width, *height)),
-            })
-            .collect();
+            });
+        let items = own.into_iter().chain(presets).collect();
         self.menu = Some(Menu {
             anchor,
             width: 260.0,
@@ -1460,6 +1498,7 @@ impl DesignerView {
             MenuAction::Screen { width, height } => {
                 self.session.set_screen(Some((width, height)));
             }
+            MenuAction::OwnScreen => self.session.set_screen(None),
         }
     }
 
@@ -3365,7 +3404,7 @@ impl DesignerView {
                     Row::Screen => {
                         put(c, font, "size", line.x + SECTION_PAD, middle, SMALL_PX, theme.muted);
                         let cell = Self::value_cell(line);
-                        let (w, h) = self.session.screen().unwrap_or(USUAL_DESIGN);
+                        let (w, h) = self.screen_shown(self.cache.borrow().made_for);
                         let value = format!("{}, {}", values::write_number(w.into()), values::write_number(h.into()));
                         self.paint_cell(c, font, theme, cell, &value, Target::Screen, true, None);
                     }

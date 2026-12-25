@@ -8,6 +8,7 @@ use horizon::ui::controls::TextBox;
 use horizon_hidl::Value;
 use horizon_input::Key;
 use horizon_text::TextPosition;
+use horizon_ui::settings::DiskStorage;
 
 use crate::HexApp;
 use crate::app::shortcut_tests::{app, with_a_file};
@@ -15,6 +16,7 @@ use crate::app::tab_tests::tap;
 use crate::app::typing_tests::Window;
 use crate::bridge::AppAction;
 use crate::extensions::{ExtensionNotice, ExtensionSource};
+use crate::settings::{load_from, save_to};
 
 const NEW: [&str; 6] = ["emmet", "hello_dolly", "pretty_json", "snippets", "text_tools", "todo"];
 
@@ -357,6 +359,39 @@ fn an_extension_that_is_switched_off_stays_off() {
     app_.settings.borrow_mut().disabled_extensions.clear();
     app_.preferences_sync_extension_settings();
     assert!(app_.extensions.get("todo").unwrap().is_active());
+    let _ = fs::remove_dir_all(folder);
+}
+
+/// A profile can hold settings of an extension that this Hex doesn't have, one that was taken out or belongs to another
+/// Hex. Nothing is said about them, and they are still in the file after it was saved.
+#[test]
+fn settings_of_an_extension_that_is_not_there_stay_in_the_file() {
+    let (mut window, folder) = with_extensions("ext-gone", "a.txt", "");
+    let file = folder.join("gone-settings.hor");
+    let text = "let editor = { disabled_extensions: [\"codex\"] };\n\
+                let extensions = { claude_code: { program: \"mine\", ask: true } };\n";
+    fs::write(&file, text).unwrap();
+    let read = load_from(&DiskStorage, &file);
+    assert_eq!(read.load_error, None);
+    let app_ = app(&mut window);
+    for id in ["antigravity", "claude_code", "codex"] {
+        assert!(app_.extensions.get(id).is_none(), "{id}");
+    }
+    app_.settings.borrow_mut().extension_settings = read.settings.extension_settings;
+    app_.settings.borrow_mut().disabled_extensions = read.settings.disabled_extensions;
+    app_.preferences_sync_extension_settings();
+    assert!(!app_.status_info().message_is_error, "{}", app_.status_info().message);
+
+    // One change, so that the file is written at all.
+    app_.settings.borrow_mut().tab_size = 7;
+    save_to(&DiskStorage, &file, &app_.settings.borrow()).unwrap();
+    let kept = load_from(&DiskStorage, &file).settings;
+    assert_eq!(kept.tab_size, 7);
+    assert_eq!(kept.extension_settings["claude_code"].clone().into_iter().collect::<Vec<_>>(), [
+        ("ask".to_owned(), Value::Bool(true)),
+        ("program".to_owned(), Value::String("mine".into())),
+    ]);
+    assert!(kept.disabled_extensions.contains("codex"));
     let _ = fs::remove_dir_all(folder);
 }
 

@@ -31,7 +31,7 @@ pub enum ExtensionSource {
 pub enum ExtensionManifestFormat {
     /// `project.hor`, with an `extension` in it.
     Project,
-    /// `extension.hor`, of the Move editor and the agents.
+    /// `extension.hor`, of the Move editor.
     Hidl,
     ModuleJson,
 }
@@ -241,7 +241,6 @@ pub struct ExtensionManifest {
     pub author: String,
     pub settings_layout: Option<String>,
     pub native: Option<String>,
-    pub is_agent_system: bool,
     pub settings: Vec<ExtensionSetting>,
     pub module: Option<ModuleManifestData>,
     /// What is wrong with the manifest itself, so that it can't start.
@@ -264,7 +263,6 @@ impl ExtensionManifest {
             author: String::new(),
             settings_layout: None,
             native: None,
-            is_agent_system: false,
             settings: Vec::new(),
             module: None,
             wrong: Some(wrong),
@@ -278,11 +276,6 @@ pub fn is_legacy_markdown_preview(folder: &Path) -> bool {
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.eq_ignore_ascii_case("markdown_preview"))
-}
-
-/// Matches `HexExtensionCatalog.IsAgentSystem`: checks text without executing code.
-pub fn is_agent_system_text(source: &str) -> bool {
-    source.contains("hex.agent(")
 }
 
 /// Matches `HexExtensionCatalog.IsNewer` (supports optional `v` prefix and prerelease suffixes).
@@ -324,7 +317,6 @@ fn parse_numeric_version(raw: &str) -> Option<(u64, u64, u64, u64)> {
 pub fn discover_in_root(
     root: &Path,
     source: ExtensionSource,
-    agentic_enabled: bool,
 ) -> Vec<ExtensionManifest> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
@@ -363,9 +355,6 @@ pub fn discover_in_root(
             let Ok(text) = fs::read_to_string(&hidl_path) else {
                 continue;
             };
-            if !agentic_enabled && is_agent_system_text(&text) {
-                continue;
-            }
             if let Ok(manifest) = parse_hidl_manifest(&folder, &hidl_path, source, &text) {
                 found.push(manifest);
             }
@@ -406,7 +395,6 @@ pub fn parse_hidl_manifest(
         author: String::new(),
         settings_layout: None,
         native: None,
-        is_agent_system: is_agent_system_text(source_text),
         settings: Vec::new(),
         module: None,
         wrong: None,
@@ -461,7 +449,6 @@ pub fn parse_module_manifest(
         author: String::new(),
         settings_layout: None,
         native: None,
-        is_agent_system: false,
         settings: Vec::new(),
         module: Some(data),
         wrong: None,

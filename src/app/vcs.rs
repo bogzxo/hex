@@ -14,9 +14,8 @@
 //!
 //! Editor wiring done in `vcs_poll`: git gutter bars and the caret-line blame note are put on
 //! the active `CodeEditor` (`set_line_changes`, `set_line_note`), and the background fetch timer
-//! runs. Optional host hooks: `vcs_forget_tab(path)` on tab close, `vcs_branch_choices(pick)` and
-//! `vcs_apply_branch_choice(pick, name, remote)` for a branch picker, `vcs_create_tag` and
-//! `vcs_delete_tag` for a tag prompt.
+//! runs. Optional host hook: `vcs_forget_tab(path)` on tab close. The lists of branches and tags
+//! are in `branches`.
 //!
 //! The merge editor is ONE `MergeConflictView` registered in the center `Ui` (hidden until a
 //! session opens) and addressed only through `VcsState::merge_widget`. Its session, undo history
@@ -38,6 +37,9 @@
 //! choices intact. Closing the editor, or opening another conflict, keeps unsaved work as a draft
 //! that is restored only against the same index stages and file content.
 
+#[cfg(test)]
+mod branch_tests;
+mod branches;
 mod trust;
 
 use std::collections::HashMap;
@@ -54,7 +56,7 @@ use crate::bridge::AppAction;
 use crate::dock::DockWorkbenchHost;
 use crate::editor::{DiffKind, write_atomic};
 use crate::vcs::{
-    DetailPreview, DiskKind, DiskStamp, GitOperation, GitStatus, GutterChange, GutterKind,
+    DetailPreview, DiskKind, DiskStamp, GitStatus, GutterChange, GutterKind,
     MergeConflictView, MergeDraft, MergeRefusal, MergeSaveRequest, MergeSessionData,
     MergeWorkResult, Notice, OpenRequest, format_relative_time, merge_draft_key, now_unix_secs,
     path_key,
@@ -137,6 +139,16 @@ pub(super) const VCS_MERGE_COMMANDS: &[(&str, &str, &str)] = &[
         "Git",
     ),
     ("vcs.trusted", "Git: Show Trusted Repositories", "Git"),
+    ("vcs.switch_branch", "Git: Switch Branch…", "Git"),
+    ("vcs.new_branch", "Git: New Branch…", "Git"),
+    ("vcs.rename_branch", "Git: Rename Branch…", "Git"),
+    ("vcs.delete_branch", "Git: Delete Branch…", "Git"),
+    ("vcs.merge_branch", "Git: Merge a Branch…", "Git"),
+    ("vcs.rebase_branch", "Git: Rebase onto a Branch…", "Git"),
+    ("vcs.new_tag", "Git: New Tag…", "Git"),
+    ("vcs.delete_tag", "Git: Delete Tag…", "Git"),
+    ("vcs.continue", "Git: Continue Merge or Rebase", "Git"),
+    ("vcs.abort", "Git: Abort Merge or Rebase", "Git"),
 ];
 
 /// How long the text must stay still before the gutter is measured again, in seconds.
@@ -194,6 +206,11 @@ pub(super) struct VcsState {
     rebase_open: bool,
     has_read_trusted: bool,
     question: Option<trust::Shown>,
+    /// A list of branches or tags that opens when git has read it.
+    list: Option<branches::Waiting>,
+    offer: Option<branches::Offer>,
+    /// How often git had refused something before what the user last wanted from a list or a command.
+    failures_before: Option<u64>,
 }
 
 /// A merge save in progress: verify (index + file) -> write -> optional stage.
@@ -252,9 +269,13 @@ impl super::HexApp {
                 OpenRequest::Diff { repo, path, staged } => {
                     self.vcs_state.pending_diff = Some((repo, path, staged));
                 }
+                OpenRequest::Name(repo, name) => self.vcs_ask_for_name(repo, name),
+                OpenRequest::Copy(text) => self.tools_state.pending_clipboard = Some(text),
             }
         }
 
+        self.vcs_open_list_when_ready();
+        self.vcs_offer_when_refused();
         self.vcs_apply_diff_when_ready();
         self.vcs_show_question();
 
@@ -301,6 +322,15 @@ impl super::HexApp {
             .filter(|label| !label.is_empty())
             .map(|label| format!("git:{label}"))
             .unwrap_or_default();
+        let doing = active
+            .and_then(|root| vcs.repositories().iter().find(|r| r.root == root))
+            .or_else(|| vcs.repositories().first())
+            .map_or("", |r| r.operation.doing());
+        let label = match doing {
+            "" => label,
+            _ if label.is_empty() => label,
+            doing => format!("{label} ({doing})"),
+        };
         if label.is_empty() {
             return label;
         }
@@ -309,55 +339,6 @@ impl super::HexApp {
             label
         } else {
             format!("{label} {sync}")
-        }
-    }
-
-    /// The branches `pick` can act on, for a picker the host shows (switch, merge, rebase,
-    /// delete, cherry-pick). Empty when there is no repository; the list fills in once the branch
-    /// list has loaded, so ask again after the next poll when it comes back empty.
-    pub(super) fn vcs_branch_choices(
-        &mut self,
-        pick: crate::vcs::BranchPick,
-    ) -> Vec<crate::vcs::BranchChoice> {
-        let Some(repo) = self.vcs_active_repo_root() else {
-            return Vec::new();
-        };
-        self.vcs.borrow_mut().branch_choices(&repo, pick)
-    }
-
-    /// Does what picking `name` in the `pick` picker means, on the active repository.
-    pub(super) fn vcs_apply_branch_choice(
-        &mut self,
-        pick: crate::vcs::BranchPick,
-        name: String,
-        remote: bool,
-    ) {
-        use crate::vcs::BranchPick;
-        let Some(repo) = self.vcs_active_repo_root() else {
-            self.set_status("No Git repository is open.", true);
-            return;
-        };
-        let mut vcs = self.vcs.borrow_mut();
-        match pick {
-            BranchPick::Switch => vcs.switch_branch(repo, name, remote),
-            BranchPick::Merge => vcs.merge_branch(repo, name),
-            BranchPick::Rebase => vcs.rebase_onto(repo, name),
-            BranchPick::Delete => vcs.delete_branch(repo, name, false),
-            BranchPick::CherryPick => vcs.cherry_pick(repo, name.clone(), name),
-        }
-    }
-
-    /// Creates a tag at HEAD on the active repository (annotated when `message` is given).
-    pub(super) fn vcs_create_tag(&mut self, name: String, message: Option<String>) {
-        if let Some(repo) = self.vcs_active_repo_root() {
-            self.vcs.borrow_mut().create_tag(repo, name, message);
-        }
-    }
-
-    /// Deletes a tag of the active repository.
-    pub(super) fn vcs_delete_tag(&mut self, name: String) {
-        if let Some(repo) = self.vcs_active_repo_root() {
-            self.vcs.borrow_mut().delete_tag(repo, name);
         }
     }
 
@@ -413,17 +394,6 @@ impl super::HexApp {
             return true;
         }
         false
-    }
-
-    /// Explicitly requests a real before/after diff tab for `path` (non-blocking).
-    pub(super) fn vcs_open_diff(&mut self, repo: PathBuf, path: PathBuf, staged: bool) {
-        self.vcs_state.pending_diff = Some((repo.clone(), path.clone(), staged));
-        self.vcs.borrow_mut().request_diff(repo, path, staged);
-    }
-
-    /// Explicitly requests opening the 3-way merge conflict editor for `path` (non-blocking).
-    pub(super) fn vcs_open_merge(&mut self, repo: PathBuf, path: PathBuf) {
-        self.vcs.borrow_mut().request_open_merge(repo, path);
     }
 
     /// Closes the active 3-way merge conflict view without saving or modifying any files.
@@ -632,6 +602,9 @@ impl super::HexApp {
     /// Runs a remote, stash, commit or editor-change command. Returns `false` for the merge
     /// editor's own commands, which the caller handles.
     fn vcs_run_git_command(&mut self, id: &str) -> bool {
+        if self.vcs_run_branch_command(id) {
+            return true;
+        }
         match id {
             "vcs.fetch" | "vcs.pull" | "vcs.pull_rebase" | "vcs.push" | "vcs.sync"
             | "vcs.toggle_amend" | "vcs.undo_commit" | "vcs.stash_push" | "vcs.stash_pop" => {
@@ -640,6 +613,7 @@ impl super::HexApp {
                     return true;
                 };
                 let mut vcs = self.vcs.borrow_mut();
+                self.vcs_state.failures_before = Some(vcs.failures());
                 match id {
                     "vcs.fetch" => vcs.fetch(repo),
                     "vcs.pull" => vcs.pull(repo, false),
@@ -985,16 +959,6 @@ impl super::HexApp {
         self.vcs
             .borrow_mut()
             .request_blame(repo, path, text, version);
-    }
-
-    /// Continues a paused merge/rebase/cherry-pick/revert after conflicts are settled.
-    pub(super) fn vcs_continue_operation(&mut self, repo: PathBuf, operation: GitOperation) {
-        self.vcs.borrow_mut().continue_operation(repo, operation);
-    }
-
-    /// Aborts a paused merge/rebase/cherry-pick/revert operation.
-    pub(super) fn vcs_abort_operation(&mut self, repo: PathBuf, operation: GitOperation) {
-        self.vcs.borrow_mut().abort_operation(repo, operation);
     }
 
     fn vcs_apply_diff_when_ready(&mut self) {

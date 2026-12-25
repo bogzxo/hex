@@ -1082,7 +1082,7 @@ impl super::HexApp {
         let revision = preview.icons_revision();
         let pending = preview.icons_pending();
         // The first ones make the margin wider, which waits until no button is held on the code.
-        let fresh = (self.engine_state.side_pictures != Some((tab, revision)) && !self.documents_code_is_held())
+        let fresh = (self.engine_state.side_pictures != Some((tab, revision)) && !self.documents_text_stays())
             .then(|| icons.to_vec());
         drop(icons);
         if let Some(pictures) = fresh {
@@ -1480,7 +1480,10 @@ impl super::HexApp {
         };
         let held = (0..self.editor.tabs().len())
             .filter_map(|at| self.editor.tab(at))
-            .any(|tab| tab.is_dirty() && tab.path().and_then(|open| self.engine_script_name(open)).as_ref() == Some(&name));
+            .any(|tab| {
+                tab.path().and_then(|open| self.engine_script_name(open)).as_ref() == Some(&name)
+                    && self.documents_is_unsaved(tab)
+            });
         if !held && self.engine_state.sent_scripts.get(&name).is_none_or(|sent| sent != text) {
             self.engine_reload_script(&name, text, false);
             self.tools_state.extras.game_heat.reloaded(path, text);

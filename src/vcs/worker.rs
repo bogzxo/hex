@@ -114,6 +114,7 @@ pub enum VcsRequest {
     CreateBranch {
         repo: PathBuf,
         name: String,
+        at: Option<String>,
         generation: u64,
     },
     DeleteBranch {
@@ -277,6 +278,7 @@ pub enum VcsRequest {
         repo: PathBuf,
         name: String,
         message: Option<String>,
+        at: Option<String>,
         generation: u64,
     },
     DeleteTag {
@@ -1190,6 +1192,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
         VcsRequest::CreateBranch {
             repo,
             name,
+            at,
             generation,
         } => {
             let git = GitRepository::new(&repo);
@@ -1202,7 +1205,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 &summary,
                 None,
                 generation,
-                git.create_branch(&name),
+                git.create_branch(&name, at.as_deref()),
             );
         }
         VcsRequest::DeleteBranch {
@@ -1580,16 +1583,8 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
         } => {
             let git = GitRepository::new(&repo);
             let summary = format!("{} finished.", operation.continue_label());
-            finish_action(
-                tx,
-                wake,
-                repo,
-                "git continue",
-                &summary,
-                None,
-                generation,
-                git.continue_operation(operation),
-            );
+            let result = git.continue_operation(operation);
+            finish_branch_work(tx, wake, &git, repo, "git continue", &summary, generation, result);
         }
         VcsRequest::AbortOperation {
             repo,
@@ -1847,11 +1842,13 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             repo,
             name,
             message,
+            at,
             generation,
         } => {
             let git = GitRepository::new(&repo);
-            let summary = format!("Tagged HEAD as {name}.");
-            let result = git.create_tag(&name, message.as_deref());
+            let what = at.as_ref().map_or("HEAD".to_owned(), |hash| hash.chars().take(8).collect());
+            let summary = format!("Tagged {what} as {name}.");
+            let result = git.create_tag(&name, message.as_deref(), at.as_deref());
             finish_action(
                 tx, wake, repo, "git tag", &summary, None, generation, result,
             );
@@ -2071,8 +2068,9 @@ fn finish_branch_work(
 ) {
     if result.is_err() {
         let operation = git.operation();
-        if operation != GitOperation::None {
-            let conflicts = git.conflict_count();
+        // Without a conflict it is something else, which git says itself.
+        let conflicts = git.conflict_count();
+        if operation != GitOperation::None && conflicts > 0 {
             let count = if conflicts == 1 {
                 "1 conflicted file".to_owned()
             } else {

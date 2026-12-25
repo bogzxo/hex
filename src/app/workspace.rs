@@ -689,39 +689,15 @@ impl super::HexApp {
     // -------------------------------------------------------------------------
 
     fn workspace_sync_unsaved_guard(&mut self) {
-        let dirty_count = self
-            .editor
-            .tabs()
-            .iter()
-            .filter(|tab| tab.is_dirty() && tab.path().is_some())
-            .count();
-        if dirty_count == 0 && self.workspace_state.last_dirty_paths.is_empty() {
-            return;
-        }
-        if dirty_count == self.workspace_state.last_dirty_paths.len()
-            && self
-                .editor
-                .tabs()
-                .iter()
-                .filter(|tab| tab.is_dirty())
-                .filter_map(|tab| tab.path())
-                .all(|p| {
-                    self.workspace_state
-                        .last_dirty_paths
-                        .binary_search_by(|cached| cached.as_path().cmp(p))
-                        .is_ok()
-                })
-        {
-            return;
-        }
         let mut dirty_paths: Vec<PathBuf> = self
             .editor
             .tabs()
             .iter()
-            .filter(|tab| tab.is_dirty())
+            .filter(|tab| self.documents_is_unsaved(tab))
             .filter_map(|tab| tab.path().map(Path::to_path_buf))
             .collect();
         dirty_paths.sort();
+        dirty_paths.dedup();
 
         if dirty_paths == self.workspace_state.last_dirty_paths {
             return;
@@ -1280,17 +1256,22 @@ impl super::HexApp {
         });
     }
 
-    fn workspace_refresh_active_search(&mut self) {
+    pub(super) fn workspace_refresh_active_search(&mut self) {
         let roots = self.workspace_folders();
+        // The text of a tab is read from its editor, which has to be back in it. A comparison and
+        // a picture have the name of a file and not its text.
+        self.unmount_active_editor();
         let open_buffers: HashMap<String, String> = self
             .editor
             .tabs()
             .iter()
+            .filter(|t| !t.is_diff() && !t.is_placeholder())
             .filter_map(|t| {
                 let p = t.path()?;
                 Some((p.to_string_lossy().into_owned(), t.document().text()))
             })
             .collect();
+        self.mount_active_editor();
         let srch_id = self.search_panel;
         self.with_sidebar_ui(|pane_ui| {
             let Some(panel) = srch_id.and_then(|id| pane_ui.get_mut::<SearchPanel>(id)) else {

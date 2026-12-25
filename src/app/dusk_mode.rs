@@ -46,35 +46,6 @@ const DUSK_SIDE_MARGIN: f32 = 12.0;
 /// The terminal theme Dusk names in its status bar until the host knows another.
 const DEFAULT_THEME: &str = "solstice_dusk";
 
-/// Built-in Dusk `themes` plugin manifest.
-/// Theme cycling and animation commands are registered natively by `HexApp::dusk_commands()`
-/// so this plugin avoids calling standalone-Dusk `dusk.*` host functions that Hex's
-/// `TerminalPluginHost` does not expose.
-pub(super) const BUILTIN_THEME_PLUGIN_HOR: &str = r#"// The themes and animations plugin (commands registered natively by Hex Dusk).
-#define dusk
-
-let plugin = {
-    name: "Themes",
-    description: "A command for every theme, the next one round, and the animations on and off.",
-    version: "0.2.0",
-    author: "bogz"
-};
-"#;
-
-/// Built-in Dusk `window` plugin manifest.
-/// Window quit, settings, and Quake dropdown commands are registered natively by
-/// `HexApp::dusk_commands()` so this plugin loads cleanly with zero host errors.
-pub(super) const BUILTIN_WINDOW_PLUGIN_HOR: &str = r#"// Dusk's window plugin (commands registered natively by Hex Dusk).
-#define dusk
-
-let plugin = {
-    name: "Window",
-    description: "Dusk's own window, its settings, quitting it, and Quake dropdown.",
-    version: "0.2.0",
-    author: "bogz"
-};
-"#;
-
 /// Per-instance Dusk state held by `HexApp` as `dusk_mode_state`.
 #[derive(Default)]
 pub(super) struct DuskModeState {
@@ -89,8 +60,6 @@ pub(super) struct DuskModeState {
     launch_applied: bool,
     /// `--terminal-cwd` / `--cwd` was handed to the first terminal.
     cwd_applied: bool,
-    /// Built-in Dusk plugins (`themes`, `window`) were materialized/loaded once.
-    builtin_plugins_loaded: bool,
     /// Dawn's rail and the bottom tab strip are hidden.
     chrome_hidden: bool,
     /// What the status bar was last written as, so it is written when it changes.
@@ -258,43 +227,6 @@ impl super::HexApp {
         super::session::rust_hex_data_dir().map(|dir| dir.join("dusk").join("keys.hor"))
     }
 
-    /// Ensures the two built-in Dusk `.hor` plugins (`themes` and `window`) are materialized under
-    /// `<data>/dusk/plugins/` and loaded into the terminal plugin host.
-    pub(super) fn dusk_ensure_builtin_plugins(&mut self) {
-        if self.dusk_mode_state.builtin_plugins_loaded {
-            return;
-        }
-        self.dusk_mode_state.builtin_plugins_loaded = true;
-        let Some(root) = super::session::rust_hex_data_dir().map(|dir| dir.join("dusk")) else {
-            return;
-        };
-        let plugins_dir = root.join("plugins");
-        let themes_dir = plugins_dir.join("themes");
-        let window_dir = plugins_dir.join("window");
-        let _ = std::fs::create_dir_all(&themes_dir);
-        let _ = std::fs::create_dir_all(&window_dir);
-        let themes_file = themes_dir.join("plugin.hor");
-        let stale_themes = std::fs::read_to_string(&themes_file)
-            .map(|s| s.contains("dusk.command(") || s.contains("dusk.themes("))
-            .unwrap_or(true);
-        if stale_themes {
-            let _ = std::fs::write(&themes_file, BUILTIN_THEME_PLUGIN_HOR);
-        }
-        let window_file = window_dir.join("plugin.hor");
-        let stale_window = std::fs::read_to_string(&window_file)
-            .map(|s| s.contains("dusk.command(") || s.contains("dusk.quit("))
-            .unwrap_or(true);
-        if stale_window {
-            let _ = std::fs::write(&window_file, BUILTIN_WINDOW_PLUGIN_HOR);
-        }
-        if let Some(keys) = Self::dusk_keys_file() {
-            self.terminal_with(|term| {
-                term.set_keys_files(vec![keys]);
-            });
-        }
-        self.terminal_load_dusk_builtin_plugins(&plugins_dir);
-    }
-
     /// Toggles the Quake dropdown terminal overlay (`dusk.toggle_quake`).
     pub(super) fn dusk_toggle_quake(&mut self) {
         self.dusk_mode_state.quake_open = !self.dusk_mode_state.quake_open;
@@ -417,8 +349,9 @@ impl super::HexApp {
         self.dock.hide_sidebar();
         self.sync_sidebar_visibility();
         // Shows the terminal (a first tab when there is none, the keyboard in it), then gives it
-        // the whole column. Built-in Dusk plugin files are deferred until after Frame 1.
+        // the whole column.
         self.terminal_show();
+        self.terminal_use_keys();
         self.dock.set_bottom_maximized(true);
         self.dusk_hide_dawn_chrome(true);
         self.shell_set_workspace_mode(WorkspaceMode::Dusk);
@@ -434,6 +367,7 @@ impl super::HexApp {
         self.ensure_dawn_core_mounted();
         self.dusk_mode_state.active = false;
         self.dusk_mode_state.shown_status = None;
+        self.terminal_use_keys();
         if let Some(wb_id) = self.workbench_host
             && let Some(wb) = self.ui.get_mut::<crate::dock::DockWorkbenchHost>(wb_id)
         {
@@ -710,5 +644,31 @@ impl super::HexApp {
         self.dusk_mode_state.shown_status = Some(wanted);
         self.ui.request_redraw();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::shortcut_tests::{app, with_a_file};
+
+    #[test]
+    fn dusk_takes_its_own_keys_over_those_of_the_terminal() {
+        let (mut window, _) = with_a_file("dusk-keys");
+        let hex = app(&mut window);
+        hex.ensure_bottom_mounted();
+        let files = |hex: &mut crate::HexApp| {
+            let files = hex.terminal_with(|term| term.keys_files().to_vec()).expect("a terminal");
+            files.iter().map(|file| file.display().to_string().replace('\\', "/")).collect::<Vec<_>>()
+        };
+        hex.terminal_use_keys();
+        let before = files(hex);
+        assert!(before.len() == 1 && before[0].ends_with("terminal/keys.hor"), "{before:?}");
+        // Without `dusk_enter`, which starts a shell.
+        hex.dusk_mode_state.active = true;
+        hex.terminal_use_keys();
+        let dusk = files(hex);
+        assert!(dusk.len() == 2 && dusk[0] == before[0] && dusk[1].ends_with("dusk/keys.hor"), "{dusk:?}");
+        hex.dusk_leave();
+        assert_eq!(files(hex), before);
     }
 }

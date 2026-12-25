@@ -169,7 +169,7 @@ fn encode_utf16_le_base64(input: &str) -> String {
     out
 }
 
-/// A problem emitted by a terminal build/task matcher or plugin, mirroring C# `HexProblem`.
+/// A problem emitted by a terminal build/task matcher, mirroring C# `HexProblem`.
 /// `line` and `column` are 0-based for editor diagnostics.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TerminalProblem {

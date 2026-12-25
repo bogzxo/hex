@@ -989,12 +989,11 @@ impl super::HexApp {
         // Terminal: the monospace face and a palette from the new theme.
         let term_id = self.terminal_panel;
         let face = self.theme.terminal_font_face();
-        let name = self.theme.terminal_theme_name().to_owned();
         let ui_theme = *self.theme.ui_theme();
         self.with_bottom_ui(|ui| {
             if let Some(term) = term_id.and_then(|id| ui.get_mut::<Terminal>(id)) {
                 term.set_font(face);
-                term.set_theme_named(&name, &ui_theme);
+                term.set_theme(&ui_theme);
             }
         });
 

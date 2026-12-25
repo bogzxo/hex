@@ -25,8 +25,8 @@ mod welcome;
 pub use catalog::{
     AERO_DEFAULT_COLOR, AERO_DEFAULT_INTENSITY, AERO_LEAST_INTENSITY, AERO_MOST_INTENSITY,
     AERO_SWATCHES, AVAILABLE_THEMES, AeroSwatch, FAMILIES, LOADING_COLOR, LookPreset, ThemeFamily,
-    ThemeMode, USUAL_LOOK, USUAL_SKIN, USUAL_TERMINAL_THEME, USUAL_THEME, family_of,
-    find_aero_swatch, is_flush, is_light_variant, is_windows_only_theme, matching_terminal_theme,
+    ThemeMode, USUAL_LOOK, USUAL_SKIN, USUAL_THEME, family_of,
+    find_aero_swatch, is_flush, is_light_variant, is_windows_only_theme,
     platform_themes, resolve_exact, resolve_variant, skin_and_family, theme_title, variant_of,
 };
 pub use frame::{
@@ -86,7 +86,6 @@ pub struct Theme {
     skin_pack: Option<SkinPack>,
     colors: WorkbenchColors,
     typography: Typography,
-    terminal_theme: String,
     terminal_palette: TerminalAnsiPalette,
 }
 
@@ -112,7 +111,6 @@ impl Default for Theme {
             skin_pack: None,
             colors,
             typography: Typography::default(),
-            terminal_theme: USUAL_TERMINAL_THEME.to_owned(),
             terminal_palette,
         }
     }
@@ -398,11 +396,6 @@ impl Theme {
     }
 
     #[must_use]
-    pub fn terminal_theme_name(&self) -> &str {
-        &self.terminal_theme
-    }
-
-    #[must_use]
     pub const fn terminal_palette(&self) -> &TerminalAnsiPalette {
         &self.terminal_palette
     }
@@ -513,7 +506,6 @@ impl Theme {
         self.key = key.to_owned();
         self.title = catalog::theme_title(key).to_owned();
         self.family = catalog::family_of(USUAL_SKIN, key).to_owned();
-        self.terminal_theme = catalog::matching_terminal_theme(USUAL_SKIN, key);
         self.terminal_palette = TerminalAnsiPalette::from_skin_and_theme(Some(&pack), &ui_theme);
         self.colors = WorkbenchColors::from_ui_theme(&ui_theme, Some(&pal), flush);
         self.ui_theme = ui_theme;
