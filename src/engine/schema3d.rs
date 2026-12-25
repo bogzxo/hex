@@ -98,7 +98,7 @@ pub(super) fn field<R>(component: &str, name: &str, read: impl FnOnce(&Field) ->
 /// How the inspector edits a field.
 pub(super) fn editor(kind: PropertyKind) -> Kind {
     match kind {
-        PropertyKind::Float | PropertyKind::Angle | PropertyKind::Int => Kind::Number,
+        PropertyKind::Float | PropertyKind::Angle | PropertyKind::Int | PropertyKind::MaybeFloat | PropertyKind::MaybeInt => Kind::Number,
         PropertyKind::Bool => Kind::Toggle,
         PropertyKind::Text | PropertyKind::Array => Kind::Text,
         PropertyKind::Vec2 => Kind::Pair,
@@ -120,6 +120,7 @@ pub(super) fn choices(component: &str, name: &str) -> Option<&'static [&'static 
 
 fn written(value: &Value, kind: PropertyKind) -> String {
     match value {
+        Value::Null => "null".into(),
         Value::Bool(on) => on.to_string(),
         Value::Number(number) => number.to_string(),
         Value::Measure(number, unit) => format!("{number}{}", unit.ending()),

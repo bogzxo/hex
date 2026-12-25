@@ -151,7 +151,7 @@ A yard has gravel, cobbles and grass on one floor. `Ground3D` lays up to four su
 
 Hex keeps what you paint in a picture in the folder `paint` of the project, and saves it together with the scene. You can also paint it in another program. A floor that also has a `GrassField3D` shows both in the panel, so the grass grows where you want it on the ground you paint.
 
-The player's steps sound like the layer under the foot. `prefabs/player.prefab.hor` has a `Footsteps3D` with the sound of a hard floor, and a `StepSound3D` each for grass, gravel and wood, twice so that they take turns. The **ground** of one says what the thing under the foot is made of. Colliders, materials, blocks and painted layers have the same choice as **made_of**. While that is `auto`, a word in the name of the layer, the thing or its material says it, so a block called `WoodBridge` is of wood. Put your own files in place of those in `audio/steps`, or add another `StepSound3D` for another ground.
+The player's steps sound like the layer under the foot. `prefabs/player.prefab.hor` has a `Footsteps3D` with the sound of a hard floor, and a `StepSound3D` each for grass, gravel and wood, twice so that they take turns. The **made_of** of one is what the thing under the foot has to be made of. Colliders, materials, blocks and painted layers have the same choice. While that is `auto`, a word in the name of the layer, the thing or its material says it, so a block called `WoodBridge` is of wood. Put your own files in place of those in `audio/steps`, or add another `StepSound3D` for another ground.
 
 A script can ask for the layer too. `hit.entity.ground?.under(hit.point)` gives its `name`.
 
