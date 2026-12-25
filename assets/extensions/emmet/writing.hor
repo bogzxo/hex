@@ -1,0 +1,139 @@
+// Makes HTML of an abbreviation.
+namespace Emmet;
+
+/// The most elements that one abbreviation may write, so that `li*100000` ends.
+const MOST = 2000;
+
+/// Stands where the caret could go, in an empty value or element. It is taken out in the end.
+const CARET = "\0";
+
+/// An element of HTML, or only text if it has no `name`.
+struct Element { name: text, words: text?, attributes: list<Attribute> = [], children: list<Element> = [] }
+
+/// The number of an element among those that were made of the same one, from 1.
+struct Turn { number: int, of: int }
+
+struct Style { indent: text, is_jsx: bool, closes: bool }
+
+/// Makes the elements of an abbreviation, with repeated ones, the names that stand for others and those that are left out.
+class Maker() {
+public:
+    var made = 0;
+
+    func elements(nodes: list<Node>, parent: text, turn: Turn?): list<Element> {
+        let all: list<Element> = [];
+        for node in nodes {
+            for i in 0..node.count {
+                // Too many is told by the one who asks.
+                if made > MOST { return all; }
+                let each = node.count > 1 ? Turn { number: i + 1, of: node.count } : turn;
+                for one in once(node, parent, each) { all.push(one); }
+            }
+        }
+        all
+    }
+
+private:
+    func once(node: Node, parent: text, turn: Turn?): list<Element> {
+        made += 1;
+        if node.is_group { return elements(node.children, parent, turn); }
+        if node.is_words { return [Element { name: "", words: numbered(node.words ?? "", turn) }]; }
+        var name = numbered(node.name, turn);
+        if name == "" { name = IMPLIED[parent] ?? (parent in INLINE ? "span" : "div"); }
+        if name == "!!!" { return [Element { name: "", words: "<!DOCTYPE html>" }]; }
+        let snippet = snippet_of(name);
+        if snippet != null { return of_snippet(read(snippet) ?? [], node, parent, turn); }
+
+        let words = node.words;
+        [Element {
+            name: name,
+            words: words == null ? null : numbered(words, turn),
+            attributes: attributes(node, name, turn),
+            children: elements(node.children, name, turn),
+        }]
+    }
+
+    /// What was written at the name of a snippet goes to its first element, and what was inside of it into its deepest.
+    func of_snippet(nodes: list<Node>, node: Node, parent: text, turn: Turn?): list<Element> {
+        let first = nodes.find(one => !one.is_group);
+        if first != null {
+            first.id = node.id ?? first.id;
+            for name in node.classes { first.classes.push(name); }
+            for one in node.attributes { first.attributes.push(one); }
+            let words = node.words;
+            if words != null { first.words = (first.words ?? "") + words; }
+        }
+        if nodes.length > 0 {
+            let deepest = nodes[^1].deepest;
+            for child in node.children { deepest.children.push(child); }
+        }
+        elements(nodes, parent, turn)
+    }
+}
+
+func snippet_of(name: text): text? {
+    if core.text.starts_with(name, "input:") { return $"input[type={INPUTS[name[6..]] ?? name[6..]} name id]"; }
+    SNIPPETS[name]
+}
+
+/// The attributes an element always has, with what was written in their place, and then the others.
+func attributes(node: Node, name: text, turn: Turn?): list<Attribute> {
+    let all: map<text, text> = {};
+    let always = ALWAYS[name];
+    if always != null {
+        for one in core.text.split(always, " ") {
+            let parts = core.text.split(one, "=");
+            all[parts[0]] = parts.length > 1 ? parts[1] : "";
+        }
+    }
+    let id = node.id;
+    if id != null { all["id"] = numbered(id, turn); }
+    if node.classes.length > 0 { all["class"] = numbered(core.text.join(node.classes, " "), turn); }
+    for one in node.attributes {
+        let name = numbered(one.name, turn);
+        // `input:c#x`, where the snippet has an empty `id` and `x` was written.
+        if one.value != "" || !(name in all) { all[name] = numbered(one.value, turn); }
+    }
+    core.map.keys(all).map(name => Attribute { name: name, value: all[name] ?? "" })
+}
+
+/// `$` becomes the number of the element, `$$` with two digits, `$@-` counts down and `$@3` begins with 3.
+func numbered(written: text, turn: Turn?): text {
+    if turn == null { return written; }
+    var (all, at) = ("", 0);
+    for mark in regex.find_all("\\$+(@-?\\d*)?", written) {
+        let sign: text = mark.text;
+        let width: int = regex.find("^\\$+", sign).end;
+        let first = try core.text.int(regex.replace("^\\$+@?-?", sign, "")) else 1;
+        let number = "-" in sign ? first + turn.of - turn.number : first + turn.number - 1;
+        all += written[at..mark.start] + core.text.pad_start($"{number}", width, "0");
+        at = mark.end;
+    }
+    all + written[at..]
+}
+
+/// HTML of elements that stand beside each other. `line` begins a new line at their depth.
+func html(elements: list<Element>, line: text, style: Style): text {
+    let parts = elements.map(one => html_of(one, line, style));
+    core.text.join(parts, elements.all(is_inline) ? "" : line)
+}
+
+func is_inline(one: Element): bool => one.name == "" || one.name in INLINE && one.children.all(is_inline);
+
+func html_of(one: Element, line: text, style: Style): text {
+    if one.name == "" { return one.words ?? ""; }
+    var open = "<" + one.name;
+    for (name, value) in one.attributes.map(each => (each.name, each.value)) {
+        let written = !style.is_jsx ? name : match name { "class" => "className", "for" => "htmlFor", _ => name };
+        open += $" {written}=\"{value == "" ? CARET : value}\"";
+    }
+    if one.name in UNCLOSED { return open + (style.closes ? " />" : ">"); }
+
+    let inside = one.words == null ? one.children : core.list.concat([Element { name: "", words: one.words }], one.children);
+    let close = $"</{one.name}>";
+    if inside.length == 0 { return $"{open}>{CARET}{close}"; }
+    let deeper = line + style.indent;
+    if inside.all(is_inline) { return $"{open}>{html(inside, deeper, style)}{close}"; }
+    let lines = core.text.join(inside.map(each => html_of(each, deeper, style)), deeper);
+    $"{open}>{deeper}{lines}{line}{close}"
+}

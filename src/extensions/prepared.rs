@@ -2,10 +2,13 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use horizon_hidl::Parsed;
 
 use super::manifest::resolve_confined_path;
+use super::own_files::OwnFiles;
+use super::project::{Built, PROJECT_FILE, Refused, build};
 
 /// How many folders deep an extension's files may lie to be read ahead. Others are read when they are included.
 const DEPTH: usize = 4;
@@ -16,15 +19,29 @@ pub struct Prepared {
     /// The texts by their path in the extension's folder, with `/` in it.
     files: HashMap<String, String>,
     parsed: Parsed,
+    /// Of an extension that is a project, or why its folder can't be read.
+    pub(super) project: Option<Result<OfProject, String>>,
+}
+
+/// A project as it was read, and the program that these files make.
+pub(super) struct OfProject {
+    pub files: Arc<OwnFiles>,
+    /// `None` if nobody has compiled it yet.
+    pub built: Option<Result<Built, Refused>>,
 }
 
 impl Prepared {
-    /// Reads every `.hor` of the extension. May take some hundredths of a second, so it isn't for the thread that draws.
+    /// Reads every `.hor` of an extension that comes with Hex. May take some hundredths of a second, so it isn't for
+    /// the thread that draws.
     pub fn read(id: String, folder: &Path) -> Self {
+        if folder.join(PROJECT_FILE).is_file() {
+            return Self::of_project(id, folder, |_| true);
+        }
         let mut it = Self {
             id,
             files: HashMap::new(),
             parsed: Parsed::default(),
+            project: None,
         };
         let mut waiting = vec![(PathBuf::new(), 0)];
         while let Some((within, depth)) = waiting.pop() {
@@ -43,6 +60,26 @@ impl Prepared {
             }
         }
         it
+    }
+
+    /// Reads an extension of the user that was trusted when its files had the checksum `sum`. With another one it isn't
+    /// even compiled.
+    pub fn read_trusted(id: String, folder: &Path, sum: &str) -> Self {
+        Self::of_project(id, folder, |files| files.sum() == sum)
+    }
+
+    /// Exactly the files that somebody was asked about.
+    pub(super) fn of_files(id: String, files: Arc<OwnFiles>) -> Self {
+        let project = Some(Ok(OfProject { files, built: None }));
+        Self { id, files: HashMap::new(), parsed: Parsed::default(), project }
+    }
+
+    fn of_project(id: String, folder: &Path, may_run: impl Fn(&OwnFiles) -> bool) -> Self {
+        let project = OwnFiles::read(folder).map(|files| {
+            let built = may_run(&files).then(|| build(&files));
+            OfProject { files: Arc::new(files), built }
+        });
+        Self { id, files: HashMap::new(), parsed: Parsed::default(), project: Some(project) }
     }
 
     /// A file that can't be read, or that leads out of the folder, is left to the extension's own `include`, which

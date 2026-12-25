@@ -26,6 +26,10 @@ horizon-text = { path = "../horizon/rust/crates/horizon-text" }
 horizon-tooling = { path = "../horizon/rust/crates/horizon-tooling" }
 horizon-ui = { path = "../horizon/rust/crates/horizon-ui", features = ["terminal-hidl"] }
 
+# What a project's file means is decided in one place.
+hidl-runtime = { path = "../hidl/rust/crates/hidl-runtime", features = ["bindings"] }
+hidl-std = { path = "../hidl/rust/crates/hidl-std", default-features = false }
+hidl-compiler = { path = "../hidl/rust/crates/hidl-compiler" }
 hidl-syntax = { path = "../hidl/rust/crates/hidl-syntax" }
 dunce = "1"
 glam = { version = "0.34.3", features = ["bytemuck"] }

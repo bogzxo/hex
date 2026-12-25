@@ -2,9 +2,10 @@
 //!
 //! Direct Rust translation of `Hex.Dawn/Extensions/DawnScene.ExtensionsWindow.cs`:
 //! list with filter tabs and live search, enabled/active/error badges,
-//! enable/disable toggle, workspace-trust / opt-in activation gate, details pane,
+//! enable/disable toggle, trust in single extensions, details pane,
 //! settings schema controls, contributed commands & views, and edit-approval queue.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
 
 use glam::Vec2;
@@ -15,6 +16,7 @@ use horizon_input::{InputEvent, Key, MouseButton, Phase};
 use horizon_ui::theme::{READABLE_CONTRAST, composite, ensure_contrast};
 use horizon_ui::widget::{Cursor, EventCtx, Paint, Widget};
 
+use crate::extensions::trust::Trust;
 use crate::extensions::Extensions;
 use crate::extensions::manifest::{
     CURRENT_HOST_ABI, ExtensionCommandInfo, ExtensionManifestFormat, ExtensionSetting,
@@ -45,16 +47,18 @@ pub enum ExtensionFilter {
     Errors,
     BuiltIn,
     User,
+    Trusted,
 }
 
 impl ExtensionFilter {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::All,
         Self::Enabled,
         Self::Disabled,
         Self::Errors,
         Self::BuiltIn,
         Self::User,
+        Self::Trusted,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -65,6 +69,7 @@ impl ExtensionFilter {
             Self::Errors => "Errors",
             Self::BuiltIn => "Built-in",
             Self::User => "User",
+            Self::Trusted => "Trusted",
         }
     }
 }
@@ -82,6 +87,7 @@ pub struct ExtensionCardSnapshot {
     pub format: ExtensionManifestFormat,
     pub enabled: bool,
     pub active: bool,
+    pub trust: Trust,
     pub failed: Option<String>,
     pub abi_compatible: bool,
     pub host_abi: Option<String>,
@@ -100,6 +106,7 @@ impl ExtensionCardSnapshot {
             ExtensionFilter::Errors => self.failed.is_some() || !self.abi_compatible,
             ExtensionFilter::BuiltIn => self.source == ExtensionSource::BuiltIn,
             ExtensionFilter::User => self.source == ExtensionSource::User,
+            ExtensionFilter::Trusted => self.trust == Trust::Given,
         }
     }
 
@@ -114,15 +121,17 @@ impl ExtensionCardSnapshot {
             || self.author.to_ascii_lowercase().contains(&q)
     }
 
-    fn status_text(&self, workspace_trusted: bool) -> &'static str {
+    fn status_text(&self) -> &'static str {
         if self.failed.is_some() {
             "Failed"
         } else if !self.abi_compatible {
             "ABI Mismatch"
         } else if !self.enabled {
             "Disabled"
-        } else if self.source == ExtensionSource::User && !workspace_trusted {
-            "Trust Required"
+        } else if self.trust == Trust::Missing {
+            "Not trusted"
+        } else if self.trust == Trust::Changed {
+            "Changed, not running"
         } else if self.active {
             "Active"
         } else {
@@ -152,10 +161,13 @@ pub enum ManagerAction {
     Deactivate {
         extension_id: String,
     },
-    TrustAndActivate {
+    /// Shows what the extension may do and asks whether it may run.
+    AskForTrust {
         extension_id: String,
     },
-    SetWorkspaceTrusted(bool),
+    TakeTrustBack {
+        extension_id: String,
+    },
     SetSetting {
         extension_id: String,
         key: String,
@@ -180,7 +192,8 @@ pub struct ExtensionsManagerView {
     cards: Vec<ExtensionCardSnapshot>,
     notices: Vec<ExtensionNotice>,
     pending_edits: Vec<PendingExtensionEdit>,
-    workspace_trusted: bool,
+    /// What a press does where, as it was painted last.
+    hits: RefCell<Vec<(Rect, Hit)>>,
     filter: ExtensionFilter,
     query: String,
     search_focused: bool,
@@ -204,7 +217,7 @@ impl ExtensionsManagerView {
             cards: Vec::new(),
             notices: Vec::new(),
             pending_edits: Vec::new(),
-            workspace_trusted: false,
+            hits: RefCell::default(),
             filter: ExtensionFilter::All,
             query: String::new(),
             search_focused: false,
@@ -226,7 +239,6 @@ impl ExtensionsManagerView {
 
     /// Refreshes card snapshots, trust state, and notices from `registry`.
     pub fn sync_from(&mut self, registry: &Extensions) {
-        self.workspace_trusted = registry.workspace_trusted();
         self.cards = registry
             .list()
             .iter()
@@ -259,6 +271,7 @@ impl ExtensionsManagerView {
                     format: m.format,
                     enabled: rec.enabled,
                     active: rec.is_active(),
+                    trust: rec.trust,
                     failed: rec.failed.clone(),
                     abi_compatible,
                     host_abi,
@@ -366,212 +379,18 @@ impl ExtensionsManagerView {
         }
     }
 
-    fn trust_button_rect(header: Rect) -> Rect {
-        Rect::new(
-            header.right() - PAD - 156.0,
-            header.y + 6.0,
-            156.0,
-            HEADER_H - 12.0,
-        )
+    /// What a press at `pos` does in this part of the window.
+    fn hit(&self, part: Rect, pos: Vec2) -> Option<Hit> {
+        let hits = self.hits.borrow();
+        let found = part.contains(pos).then(|| hits.iter().find(|(rect, _)| rect.contains(pos)));
+        found.flatten().map(|(_, hit)| hit.clone())
     }
+}
 
-    fn filter_rect(filter_row: Rect, index: usize) -> Rect {
-        let count = ExtensionFilter::ALL.len() as f32;
-        let w = (filter_row.width - PAD * 2.0) / count;
-        Rect::new(
-            filter_row.x + PAD + w * index as f32,
-            filter_row.y + 3.0,
-            (w - 3.0).max(24.0),
-            FILTER_H - 6.0,
-        )
-    }
-
-    fn handle_details_click(&mut self, details: Rect, pos: Vec2) -> bool {
-        let Some(selected_id) = self.selected_id.clone() else {
-            return false;
-        };
-        let Some(card) = self.cards.iter().find(|c| c.id == selected_id).cloned() else {
-            return false;
-        };
-
-        let mut y = details.y + PAD - self.detail_scroll;
-        y += 22.0 + 18.0; // title + subtitle
-        if !card.description.is_empty() {
-            y += 22.0;
-        }
-        if card.failed.is_some() {
-            y += 24.0;
-        }
-        if !card.abi_compatible {
-            y += 22.0;
-        }
-
-        // Action row: Enable/Disable + Activate/Trust
-        let action_y = y;
-        let toggle_rect = Rect::new(details.x + PAD, action_y, 88.0, 24.0);
-        if toggle_rect.contains(pos) {
-            self.actions.push(ManagerAction::SetEnabled {
-                extension_id: card.id,
-                enabled: !card.enabled,
-            });
-            return true;
-        }
-        let act_rect = Rect::new(toggle_rect.right() + 8.0, action_y, 128.0, 24.0);
-        if act_rect.contains(pos) {
-            if card.source == ExtensionSource::User && !self.workspace_trusted {
-                self.actions.push(ManagerAction::TrustAndActivate {
-                    extension_id: card.id,
-                });
-            } else if card.active {
-                self.actions.push(ManagerAction::Deactivate {
-                    extension_id: card.id,
-                });
-            } else if card.enabled && card.format == ExtensionManifestFormat::Hidl {
-                self.actions.push(ManagerAction::Activate {
-                    extension_id: card.id,
-                });
-            }
-            return true;
-        }
-        y += 34.0;
-
-        // Settings rows
-        if !card.settings.is_empty() {
-            y += 20.0;
-            for setting in &card.settings {
-                let row_rect = Rect::new(
-                    details.x + PAD,
-                    y,
-                    (details.width - PAD * 2.0).max(60.0),
-                    ROW_H,
-                );
-                if row_rect.contains(pos) {
-                    let current = card.value_for(setting);
-                    match setting.kind {
-                        ExtensionSettingKind::Flag => {
-                            let next = !current.as_bool().unwrap_or(false);
-                            self.actions.push(ManagerAction::SetSetting {
-                                extension_id: card.id.clone(),
-                                key: setting.key.clone(),
-                                value: Value::Bool(next),
-                            });
-                            return true;
-                        }
-                        ExtensionSettingKind::Number => {
-                            let cur = current.as_f64().unwrap_or(setting.least);
-                            let step = if setting.step > 0.0 {
-                                setting.step
-                            } else {
-                                1.0
-                            };
-                            let minus = Rect::new(
-                                row_rect.right() - 62.0,
-                                row_rect.y + 3.0,
-                                26.0,
-                                ROW_H - 6.0,
-                            );
-                            let plus = Rect::new(
-                                row_rect.right() - 30.0,
-                                row_rect.y + 3.0,
-                                26.0,
-                                ROW_H - 6.0,
-                            );
-                            if minus.contains(pos) || plus.contains(pos) {
-                                let raw = if plus.contains(pos) {
-                                    cur + step
-                                } else {
-                                    cur - step
-                                };
-                                let next = setting
-                                    .fitted(&Value::Number(raw))
-                                    .unwrap_or(Value::Number(raw));
-                                self.actions.push(ManagerAction::SetSetting {
-                                    extension_id: card.id.clone(),
-                                    key: setting.key.clone(),
-                                    value: next,
-                                });
-                                return true;
-                            }
-                        }
-                        ExtensionSettingKind::Choice => {
-                            if !setting.choices.is_empty() {
-                                let cur = current.as_str().unwrap_or("");
-                                let idx = setting
-                                    .choices
-                                    .iter()
-                                    .position(|c| c == cur)
-                                    .map(|i| (i + 1) % setting.choices.len())
-                                    .unwrap_or(0);
-                                self.actions.push(ManagerAction::SetSetting {
-                                    extension_id: card.id.clone(),
-                                    key: setting.key.clone(),
-                                    value: Value::String(setting.choices[idx].clone()),
-                                });
-                                return true;
-                            }
-                        }
-                        ExtensionSettingKind::Text | ExtensionSettingKind::Path => {}
-                    }
-                }
-                y += ROW_H + 2.0;
-            }
-            y += 6.0;
-        }
-
-        // Commands
-        if !card.commands.is_empty() {
-            y += 20.0;
-            for cmd in &card.commands {
-                let run_rect = Rect::new(details.right() - PAD - 52.0, y + 2.0, 52.0, 20.0);
-                if run_rect.contains(pos) {
-                    self.actions.push(ManagerAction::RunCommand {
-                        extension_id: card.id.clone(),
-                        command: cmd.name.clone(),
-                    });
-                    return true;
-                }
-                y += 24.0;
-            }
-            y += 6.0;
-        }
-
-        // Views
-        if !card.views.is_empty() {
-            y += 20.0;
-            for view in &card.views {
-                let open_rect = Rect::new(details.right() - PAD - 60.0, y + 2.0, 60.0, 20.0);
-                if open_rect.contains(pos) {
-                    self.actions.push(ManagerAction::OpenView {
-                        extension_id: card.id.clone(),
-                        view_id: view.id.clone(),
-                    });
-                    return true;
-                }
-                y += 24.0;
-            }
-            y += 6.0;
-        }
-
-        // Pending edit approvals
-        if !self.pending_edits.is_empty() {
-            y += 20.0;
-            for edit in &self.pending_edits {
-                let reject_rect = Rect::new(details.right() - PAD - 56.0, y + 2.0, 56.0, 20.0);
-                let approve_rect = Rect::new(reject_rect.x - 62.0, y + 2.0, 58.0, 20.0);
-                if approve_rect.contains(pos) {
-                    self.actions.push(ManagerAction::ApproveEdit(edit.id));
-                    return true;
-                }
-                if reject_rect.contains(pos) {
-                    self.actions.push(ManagerAction::RejectEdit(edit.id));
-                    return true;
-                }
-                y += 24.0;
-            }
-        }
-
-        false
-    }
+#[derive(Clone)]
+enum Hit {
+    Show(ExtensionFilter),
+    Do(ManagerAction),
 }
 
 struct ManagerLayout {
@@ -605,10 +424,7 @@ impl Widget for ExtensionsManagerView {
         if lay.search_row.contains(point) {
             return Some(Cursor::Text);
         }
-        if Self::trust_button_rect(lay.header).contains(point)
-            || lay.filter_row.contains(point)
-            || lay.list.contains(point)
-        {
+        if self.hit(bounds, point).is_some() || lay.list.contains(point) {
             return Some(Cursor::Pointer);
         }
         None
@@ -644,31 +460,8 @@ impl Widget for ExtensionsManagerView {
             ctx.theme.text,
         );
 
-        let trust_rect = Self::trust_button_rect(lay.header);
-        let trust_bg = if self.workspace_trusted {
-            ctx.theme.success.with_alpha(0.22)
-        } else {
-            ctx.theme.surface
-        };
-        let trust_label = if self.workspace_trusted {
-            "Trusted"
-        } else {
-            "Trust User Extensions"
-        };
-        ctx.canvas.rounded_rect(trust_rect, 6.0, trust_bg);
-        ctx.canvas
-            .stroke_rect(trust_rect, 6.0, 1.0, ctx.theme.border);
-        let tm = ctx.font.measure(trust_label, SMALL_PX);
-        ctx.canvas.text(
-            ctx.font,
-            trust_label,
-            Vec2::new(
-                trust_rect.x + (trust_rect.width - tm.x) * 0.5,
-                trust_rect.y + (trust_rect.height - tm.y) * 0.5,
-            ),
-            SMALL_PX,
-            ctx.theme.text,
-        );
+        let mut hits = self.hits.borrow_mut();
+        hits.clear();
 
         // Filter pill tabs (compact rounded 6px pills with 6px gap)
         let pill_gap = 6.0;
@@ -712,6 +505,7 @@ impl Widget for ExtensionsManagerView {
                 12.0,
                 fg,
             );
+            hits.push((r, Hit::Show(*filter)));
             pill_x += pill_w + pill_gap;
         }
 
@@ -849,7 +643,7 @@ impl Widget for ExtensionsManagerView {
                             quiet,
                         );
                     }
-                    let status = card.status_text(self.workspace_trusted);
+                    let status = card.status_text();
                     let status_color = if card.failed.is_some() || !card.abi_compatible {
                         on_card(ctx.theme.danger)
                     } else if card.active {
@@ -931,6 +725,7 @@ impl Widget for ExtensionsManagerView {
             y += 22.0;
 
             let format_label = match card.format {
+                ExtensionManifestFormat::Project => "project.hor",
                 ExtensionManifestFormat::Hidl => "extension.hor",
                 ExtensionManifestFormat::ModuleJson => "module.json (no native load)",
             };
@@ -1017,6 +812,9 @@ impl Widget for ExtensionsManagerView {
             let tlabel = if card.enabled { "Disable" } else { "Enable" };
             let tw = ctx.font.measure(tlabel, SMALL_PX).x;
             let toggle_rect = Rect::new(x, y, (tw + 24.0).max(88.0), 26.0);
+            let id = || card.id.clone();
+            let mut presses = |rect: Rect, action: ManagerAction| hits.push((rect, Hit::Do(action)));
+            presses(toggle_rect, ManagerAction::SetEnabled { extension_id: id(), enabled: !card.enabled });
             canvas.rounded_rect(toggle_rect, 6.0, ctx.theme.elevated);
             canvas.stroke_rect(toggle_rect, 6.0, 1.0, ctx.theme.border);
             canvas.text(
@@ -1031,8 +829,9 @@ impl Widget for ExtensionsManagerView {
                 ctx.theme.text,
             );
 
-            let act_label = if card.source == ExtensionSource::User && !self.workspace_trusted {
-                "Trust & Activate"
+            let asks = matches!(card.trust, Trust::Missing | Trust::Changed);
+            let act_label = if asks {
+                "Trust and Start…"
             } else if card.active {
                 "Deactivate"
             } else if card.format == ExtensionManifestFormat::ModuleJson {
@@ -1042,10 +841,17 @@ impl Widget for ExtensionsManagerView {
             };
             let aw = ctx.font.measure(act_label, SMALL_PX).x;
             let act_rect = Rect::new(toggle_rect.right() + 8.0, y, (aw + 24.0).max(128.0), 26.0);
+            if asks {
+                presses(act_rect, ManagerAction::AskForTrust { extension_id: id() });
+            } else if card.active {
+                presses(act_rect, ManagerAction::Deactivate { extension_id: id() });
+            } else if card.enabled && card.format != ExtensionManifestFormat::ModuleJson {
+                presses(act_rect, ManagerAction::Activate { extension_id: id() });
+            }
             canvas.rounded_rect(
                 act_rect,
                 6.0,
-                if card.enabled && !card.active && card.format == ExtensionManifestFormat::Hidl {
+                if card.enabled && !card.active && card.format != ExtensionManifestFormat::ModuleJson {
                     ctx.theme.accent
                 } else {
                     ctx.theme.surface
@@ -1060,13 +866,42 @@ impl Widget for ExtensionsManagerView {
                     (act_rect.y + (act_rect.height - ctx.font.line_height(SMALL_PX)) * 0.5).round(),
                 ),
                 SMALL_PX,
-                if card.enabled && !card.active && card.format == ExtensionManifestFormat::Hidl {
+                if card.enabled && !card.active && card.format != ExtensionManifestFormat::ModuleJson {
                     ctx.theme.on_accent
                 } else {
                     ctx.theme.text
                 },
             );
             y += 36.0;
+
+            // Trust
+            if card.source == ExtensionSource::User && card.format == ExtensionManifestFormat::Project {
+                let said = match card.trust {
+                    Trust::Given => "You trusted it. It runs until one of its files changes.",
+                    Trust::Changed => "Its files have changed since you trusted it, so it doesn't run.",
+                    _ => "It doesn't run before you say that you trust it.",
+                };
+                canvas.text(ctx.font, said, Vec2::new(x.round(), y.round()), 12.0, ctx.theme.muted);
+                y += 20.0;
+                let folder = card.folder.display().to_string();
+                let folder = trim_to_width(ctx.font, &folder, 12.0, w);
+                canvas.text(ctx.font, &folder, Vec2::new(x.round(), y.round()), 12.0, ctx.theme.muted);
+                y += 22.0;
+                if card.trust != Trust::Missing {
+                    let label = "Take Trust Back";
+                    let tw = ctx.font.measure(label, SMALL_PX).x;
+                    let rect = Rect::new(x, y, (tw + 24.0).max(128.0), 26.0);
+                    presses(rect, ManagerAction::TakeTrustBack { extension_id: id() });
+                    canvas.rounded_rect(rect, 6.0, ctx.theme.surface);
+                    canvas.stroke_rect(rect, 6.0, 1.0, ctx.theme.border);
+                    let at = Vec2::new(
+                        (rect.x + (rect.width - tw) * 0.5).round(),
+                        (rect.y + (rect.height - ctx.font.line_height(SMALL_PX)) * 0.5).round(),
+                    );
+                    canvas.text(ctx.font, label, at, SMALL_PX, ctx.theme.text);
+                    y += 34.0;
+                }
+            }
 
             // Settings schema
             if !card.settings.is_empty() {
@@ -1093,6 +928,19 @@ impl Widget for ExtensionsManagerView {
                         ctx.theme.text,
                     );
                     let val = card.value_for(setting);
+                    let mut sets = |rect: Rect, value: Value| {
+                        let key = setting.key.clone();
+                        presses(rect, ManagerAction::SetSetting { extension_id: id(), key, value });
+                    };
+                    match setting.kind {
+                        ExtensionSettingKind::Flag => sets(row, Value::Bool(!val.as_bool().unwrap_or(false))),
+                        ExtensionSettingKind::Choice if !setting.choices.is_empty() => {
+                            let now = setting.choices.iter().position(|choice| Some(choice.as_str()) == val.as_str());
+                            let next = now.map_or(0, |at| (at + 1) % setting.choices.len());
+                            sets(row, Value::String(setting.choices[next].clone()));
+                        }
+                        _ => {}
+                    }
                     let val_text = match setting.kind {
                         ExtensionSettingKind::Flag => {
                             if val.as_bool().unwrap_or(false) {
@@ -1112,6 +960,12 @@ impl Widget for ExtensionsManagerView {
                     if setting.kind == ExtensionSettingKind::Number {
                         let minus = Rect::new(row.right() - 62.0, row.y + 3.0, 26.0, ROW_H - 6.0);
                         let plus = Rect::new(row.right() - 30.0, row.y + 3.0, 26.0, ROW_H - 6.0);
+                        let now = val.as_f64().unwrap_or(setting.least);
+                        let step = if setting.step > 0.0 { setting.step } else { 1.0 };
+                        for (rect, next) in [(minus, now - step), (plus, now + step)] {
+                            let next = Value::Number(next);
+                            sets(rect, setting.fitted(&next).unwrap_or(next));
+                        }
                         canvas.fill_rect(minus, ctx.theme.elevated);
                         canvas.fill_rect(plus, ctx.theme.elevated);
                         canvas.text(
@@ -1169,6 +1023,7 @@ impl Widget for ExtensionsManagerView {
                         ctx.theme.muted,
                     );
                     let run = Rect::new(lay.details.right() - PAD - 52.0, y + 2.0, 52.0, 20.0);
+                    presses(run, ManagerAction::RunCommand { extension_id: id(), command: cmd.name.clone() });
                     canvas.fill_rect(run, ctx.theme.elevated);
                     canvas.text(
                         ctx.font,
@@ -1201,6 +1056,7 @@ impl Widget for ExtensionsManagerView {
                         ctx.theme.muted,
                     );
                     let open = Rect::new(lay.details.right() - PAD - 60.0, y + 2.0, 60.0, 20.0);
+                    presses(open, ManagerAction::OpenView { extension_id: id(), view_id: view.id.clone() });
                     canvas.fill_rect(open, ctx.theme.elevated);
                     canvas.text(
                         ctx.font,
@@ -1247,6 +1103,8 @@ impl Widget for ExtensionsManagerView {
                     );
                     let reject = Rect::new(lay.details.right() - PAD - 56.0, y + 2.0, 56.0, 20.0);
                     let approve = Rect::new(reject.x - 62.0, y + 2.0, 58.0, 20.0);
+                    presses(approve, ManagerAction::ApproveEdit(edit.id));
+                    presses(reject, ManagerAction::RejectEdit(edit.id));
                     canvas.fill_rect(approve, ctx.theme.accent);
                     canvas.fill_rect(reject, ctx.theme.elevated);
                     canvas.text(
@@ -1301,23 +1159,15 @@ impl Widget for ExtensionsManagerView {
                 let pos = ptr.position;
                 self.search_focused = lay.search_row.contains(pos);
 
-                if Self::trust_button_rect(lay.header).contains(pos) {
-                    self.actions
-                        .push(ManagerAction::SetWorkspaceTrusted(!self.workspace_trusted));
+                let hit = self.hit(lay.filter_row, pos).or_else(|| self.hit(lay.details, pos));
+                if let Some(hit) = hit {
+                    match hit {
+                        Hit::Show(filter) => self.set_filter(filter),
+                        Hit::Do(action) => self.actions.push(action),
+                    }
                     ctx.consume();
                     ctx.redraw();
                     return;
-                }
-
-                if lay.filter_row.contains(pos) {
-                    for (i, filter) in ExtensionFilter::ALL.iter().enumerate() {
-                        if Self::filter_rect(lay.filter_row, i).contains(pos) {
-                            self.set_filter(*filter);
-                            ctx.consume();
-                            ctx.redraw();
-                            return;
-                        }
-                    }
                 }
 
                 if lay.list.contains(pos) {
@@ -1349,11 +1199,6 @@ impl Widget for ExtensionsManagerView {
                     }
                 }
 
-                if lay.details.contains(pos) && self.handle_details_click(lay.details, pos) {
-                    ctx.consume();
-                    ctx.redraw();
-                    return;
-                }
                 ctx.redraw();
             }
             InputEvent::Scroll(scroll) => {

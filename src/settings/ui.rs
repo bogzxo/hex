@@ -593,30 +593,6 @@ pub fn settings_catalog() -> Vec<UiSetting> {
         .group(KEYS),
         // ---- Editor · HIDL ----
         UiSetting::new(
-            "hidl_execution_tier",
-            "Execution Tier",
-            SettingKind::Choice,
-            "Execution backend for HIDL scripts (auto, Cranelift JIT, or bytecode VM).",
-        )
-        .group(HIDL)
-        .choices(["auto", "jit", "vm"]),
-        UiSetting::new(
-            "hidl_timeline_ticks",
-            "Timeline Snapshot Ticks",
-            SettingKind::Whole,
-            "Number of snapshots retained for time-travel debugging.",
-        )
-        .group(HIDL)
-        .range(60.0, 10000.0),
-        UiSetting::new(
-            "hidl_digest_every",
-            "Digest Interval",
-            SettingKind::Whole,
-            "Compute deterministic state digests every N ticks.",
-        )
-        .group(HIDL)
-        .range(1.0, 120.0),
-        UiSetting::new(
             "hidl_fix_on_save",
             "Fix and Resume on Save",
             SettingKind::Flag,

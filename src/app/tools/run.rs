@@ -634,10 +634,9 @@ impl super::super::HexApp {
     }
 
     /// Takes workspace trust back: stops the debug session and the servers that only trust let
-    /// start. The extensions host trust is revoked with it.
+    /// start. Extensions are trusted one by one and not with a workspace.
     pub(super) fn tools_untrust_workspace(&mut self) {
         self.tools.trust_workspace(false);
-        self.extensions.set_workspace_trusted(false);
         self.tools.debug.stop();
         let stopping: Vec<String> = self
             .tools
@@ -772,78 +771,6 @@ impl super::super::HexApp {
 
     /// Writes trust, running servers, HIDL, debug adapters and the selected run target to the
     /// Language Servers output channel. Reads files and PATH only; starts nothing.
-    /// Builds a standalone executable from the active `.hor` file or `project.hor` via the
-    /// embedded HIDL packager (`<hex-ide> hidl build <input> -o <stem>.exe`), requiring zero
-    /// external `hidl.exe`, `cargo.exe`, or `rustc.exe`.
-    pub(super) fn tools_hidl_build_exe(&mut self) {
-        let Some(input) = self
-            .editor
-            .active_path()
-            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("hor")))
-            .map(Path::to_path_buf)
-            .or_else(|| {
-                self.primary_root()
-                    .map(|r| r.join("project.hor"))
-                    .filter(|p| p.is_file())
-            })
-        else {
-            // No `.hor` open yet: the Build Center has a Browse… to pick the target
-            self.hidl_build_open();
-            return;
-        };
-        let Some(hidl_bin) = crate::tools::hidl::resolve_hidl_binary(None) else {
-            self.set_status(
-                "Could not locate standalone hidl executable for HIDL build",
-                true,
-            );
-            return;
-        };
-        let out_dir = input
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        let stem = if input.file_name().is_some_and(|n| n == "project.hor") {
-            out_dir
-                .file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or("app")
-        } else {
-            input.file_stem().and_then(|s| s.to_str()).unwrap_or("app")
-        };
-        let ext = if cfg!(windows) { ".exe" } else { "" };
-        let output = out_dir.join(format!("{stem}{ext}"));
-        let started = std::time::Instant::now();
-        let mut cmd = horizon_tooling::process::hidden(&hidl_bin);
-        cmd.arg("build").arg(&input).arg("-o").arg(&output);
-        cmd.env("HIDL_RUNNER_STUB", &hidl_bin);
-        match cmd.output() {
-            Ok(res) if res.status.success() => {
-                let ms = started.elapsed().as_millis();
-                self.set_status(
-                    format!("Built standalone {} in {ms} ms", output.display()),
-                    false,
-                );
-            }
-            Ok(res) => {
-                let err = String::from_utf8_lossy(&res.stderr).trim().to_owned();
-                self.set_status(
-                    format!(
-                        "HIDL build failed: {}",
-                        if err.is_empty() {
-                            res.status.to_string()
-                        } else {
-                            err
-                        }
-                    ),
-                    true,
-                );
-            }
-            Err(err) => {
-                self.set_status(format!("Failed to run embedded HIDL build: {err}"), true);
-            }
-        }
-    }
-
     pub(super) fn tools_show_status(&mut self) {
         self.tools_refresh_launch_summary();
         let mut lines: Vec<String> = Vec::new();

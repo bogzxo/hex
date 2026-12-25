@@ -18,6 +18,7 @@ use horizon_text::TextPosition;
 use horizon_tooling::{FileChange, LspPosition, LspRange, PositionEncodingKind, TextEdit};
 use horizon_ui::floating_window::WINDOW_CLOSING;
 use horizon_ui::{Action, FloatingWindow, WidgetId, WindowSize};
+use serde_json::json;
 
 use super::documents::{Changed, SheetOutcome};
 use super::shell::WorkspaceMode;
@@ -28,6 +29,7 @@ use crate::engine::moved::{Moved, Names};
 use crate::engine::publish::{self, PublishDialog};
 use crate::engine::runtime::Picked;
 use crate::engine::side_preview::{self, SidePreview};
+use crate::engine::states::BEFORE_LOADING;
 use crate::engine::{EngineWorkspaceView, SaveNews, movement_override, runtime::{Runtime, Trouble}};
 
 /// The most often a dragged number is replayed.
@@ -55,11 +57,12 @@ fn poll_delay(running: bool, shown: bool, paused: bool) -> Option<std::time::Dur
 }
 use crate::engine::runtime::Ribbon;
 use crate::tools::output::{OutputChannelId, OutputStream};
+use crate::script_runs::Place;
 use crate::tools::problems::refused_scripts;
 use crate::tools::ribbon::MarkKind;
 use horizon::bridge::{BridgeControlAction, BridgeMessage, debug};
 use horizon::ui::file_browser::FileDialogRequest;
-use horizon::ui::platform::{PlatformDialogs, SaveChoice};
+use horizon::ui::platform::{ConfirmAlertRequest, PlatformDialogs, SaveChoice};
 
 const ENGINE_CARD_MARGIN: f32 = 8.0;
 /// How long after files were let go the pointer is asked for its place.
@@ -537,6 +540,8 @@ impl super::HexApp {
             // The next tick gives the game the editor's camera, or takes it back, and a jump to
             // code opens what the view queued.
             "engine:eject" | "engine:return" | "engine:jump" => {}
+            "engine:script_runs" => self.script_runs_open(Place::Run),
+            other if self.engine_state_action(other) => {}
             other if other.starts_with("engine:rewind:") => {
                 if let Some(tick) = other
                     .strip_prefix("engine:rewind:")
@@ -584,6 +589,11 @@ impl super::HexApp {
             .child
             .as_ref()
             .map(std::process::Child::id)
+    }
+
+    /// What the running game says of its history.
+    pub(super) fn engine_measured(&self) -> Option<crate::script_runs::Measured> {
+        self.engine_state.runtime.as_ref()?.measured()
     }
 
     pub(super) fn engine_is_paused(&self) -> bool {
@@ -745,6 +755,50 @@ impl super::HexApp {
             .runtime
             .as_ref()
             .is_some_and(Runtime::viewing_past)
+    }
+
+    /// Does what was pressed for a state of the running game, such as `engine:load_state:State 1`.
+    fn engine_state_action(&mut self, action: &str) -> bool {
+        let Some((op, name)) = action.strip_prefix("engine:").and_then(|action| action.split_once(':')) else {
+            return false;
+        };
+        match op {
+            "save_state" | "delete_state" => self.engine_ask_state(op, json!({ "name": name })),
+            // What was going on is never lost by a click on the wrong one.
+            "load_state" => self.engine_load_state(name, Some(BEFORE_LOADING)),
+            _ => return false,
+        }
+        true
+    }
+
+    fn engine_load_state(&mut self, name: &str, keep_as: Option<&str>) {
+        let runtime = self.engine_state.runtime.as_mut();
+        if !runtime.is_some_and(|runtime| runtime.load_state(name, keep_as)) {
+            self.set_status("The game isn't there yet or has ended", true);
+        }
+    }
+
+    /// The game loaded nothing, which may be because it can't keep what is going on. Then the user decides.
+    fn engine_state_not_loaded(&mut self, name: &str, why: String) {
+        let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
+        if !view.is_some_and(|view| view.state_fits(name)) {
+            self.set_status(why, true);
+            return;
+        }
+        let text = format!("{why}\n\nLoad it without keeping the game as it is now? What is going on in it is lost then.");
+        let request = ConfirmAlertRequest::new(format!("\u{201c}{name}\u{201d} was not loaded"), text)
+            .with_labels("Load Anyway", "Cancel")
+            .critical(true);
+        if PlatformDialogs::confirm_alert(&request) {
+            self.engine_load_state(name, None);
+        }
+    }
+
+    fn engine_ask_state(&mut self, op: &str, args: serde_json::Value) {
+        let runtime = self.engine_state.runtime.as_mut();
+        if !runtime.is_some_and(|runtime| runtime.with_state(op, args)) {
+            self.set_status("The game isn't there yet or has ended", true);
+        }
     }
 
     /// Takes the running game back to `tick` of what it recorded.
@@ -1354,6 +1408,9 @@ impl super::HexApp {
             self.set_status("Save the Engine document before publishing", true);
             return;
         }
+        if self.script_runs_refuse() {
+            return;
+        }
         let scene = publish::entry_scene(&root);
         let window = match self.engine_state.publish {
             Some(window) => {
@@ -1561,6 +1618,9 @@ impl super::HexApp {
             return;
         }
         self.engine_state.play_waiting = false;
+        if self.script_runs_refuse() {
+            return;
+        }
         let from_first = self.engine_state.from_first;
         let view = self.engine_state.widget.filter(|_| !from_first);
         let open = view.and_then(|id| self.ui.get::<EngineWorkspaceView>(id)).and_then(EngineWorkspaceView::open_scene);
@@ -2110,6 +2170,20 @@ impl super::HexApp {
         if let Some(ribbon) = sample.as_mut().and_then(|sample| sample.ribbon.take()) {
             self.engine_take_ribbon(ribbon);
         }
+        if let Some((text, refused)) = sample.as_mut().and_then(|sample| sample.told.take()) {
+            self.set_status(text, refused);
+        }
+        if let Some((name, why)) = sample.as_mut().and_then(|sample| sample.not_loaded.take()) {
+            self.engine_state_not_loaded(&name, why);
+        }
+        let view = self.engine_state.widget.and_then(|id| self.ui.get_mut::<EngineWorkspaceView>(id));
+        if let Some((name, new)) = view.and_then(EngineWorkspaceView::take_renamed_state) {
+            if new == BEFORE_LOADING {
+                self.set_status(format!("\u{201c}{new}\u{201d} is written over whenever a state is loaded. Take another name."), true);
+            } else {
+                self.engine_ask_state("rename_state", json!({ "name": name, "newName": new }));
+            }
+        }
         // The editor's gutter and the Engine view both show how hot the lines are.
         if let Some(heat) = sample.as_ref().and_then(|sample| sample.heat.clone()) {
             self.tools_take_game_heat(heat);
@@ -2186,6 +2260,7 @@ impl super::HexApp {
                     || sample.metrics.is_some()
                     || sample.changes.is_some()
                     || sample.history.is_some()
+                    || sample.states.is_some()
                     || !sample.logs.is_empty()
             });
             if let Some(sample) = sample {

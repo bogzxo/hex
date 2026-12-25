@@ -1,0 +1,23 @@
+project {
+    name: "Pretty JSON",
+    namespace: PrettyJson,
+    version: 2.0.0,
+    entry: PrettyJson.main,
+    typing: strict,
+    authors: "bogz",
+    extension: {
+        about: "JSON formatted, minified, its keys sorted, and checked as it is saved.",
+        settings: {
+            trailing_commas: {
+                title: "Trailing commas",
+                about: "The last item of an object or a list may have a comma behind it, as most tools for developers allow. When this is off it is a mistake, as in strict JSON.",
+                default: true,
+            },
+            check_on_save: {
+                title: "Check on save",
+                about: "Checks a .json file each time it is saved and shows in Problems what is wrong with it.",
+                default: true,
+            },
+        },
+    },
+}

@@ -709,11 +709,29 @@ fn the_palette_runs_the_commands_of_the_terminal() {
     run(&mut window, "terminal.split_down");
     assert_eq!(panes(&mut window), Some(2));
     run(&mut window, "terminal.close_pane");
-    assert_eq!(panes(&mut window), Some(1));
+    // It slides shut first.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while panes(&mut window) != Some(1) {
+        assert!(std::time::Instant::now() < end, "it stays open");
+        window.frame();
+    }
     run(&mut window, "terminal.next_tab");
     assert_eq!(app(&mut window).status.message, "There is only this one terminal");
     run(&mut window, "terminal.close_tab");
     assert_eq!(app(&mut window).terminal_with(|terminal| terminal.tab_count()), Some(0));
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+/// The panel at the bottom is only built when it is first shown, long after the folder was opened.
+#[test]
+fn the_first_terminal_starts_in_the_folder_that_is_open() {
+    let (mut window, folder) = with_a_file("terminal-folder");
+    let app = app(&mut window);
+    assert!(app.terminal_panel.is_none(), "it was built before, and this test says nothing");
+    app.terminal_reveal();
+    let start = app.terminal_with(|terminal| terminal.resolve_cwd(None, None)).unwrap();
+    assert_eq!(start.map(std::path::PathBuf::from), Some(folder.join("project")));
     drop(window);
     let _ = fs::remove_dir_all(folder);
 }

@@ -1172,11 +1172,12 @@ pub fn resolve_command_action(
     }
 }
 
-/// Whether `command_id` names an extension command (`ext:`) or view (`ext-view:`).
+/// Whether `command_id` names an extension command (`ext:`), a view (`ext-view:`) or the question whether it may run.
 pub fn is_extension_command_id(command_id: &str) -> bool {
     command_id
         .strip_prefix("ext:")
         .or_else(|| command_id.strip_prefix("ext-view:"))
+        .or_else(|| command_id.strip_prefix(crate::extensions::ASK_FOR_TRUST))
         .is_some_and(|rest| !rest.is_empty())
 }
 

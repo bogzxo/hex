@@ -886,7 +886,7 @@ impl super::HexApp {
 
     /// Runs the layout's code in the preview, if the workspace is trusted and the person says so.
     fn designer_request_trust(&mut self, id: TabId) {
-        let trusted = self.extensions.workspace_trusted() || self.tools.policy.workspace_trusted;
+        let trusted = self.tools.policy.workspace_trusted;
         if !trusted {
             self.set_status(
                 "Trust this workspace before running a layout's code in the preview. The layout stays shown as data.",

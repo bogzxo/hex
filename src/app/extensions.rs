@@ -1,16 +1,23 @@
 //! Hex application integration for extensions inside `HexApp`.
 //!
-//! Coordinates explicit-root extension discovery, workspace-trust gating,
+//! Coordinates explicit-root extension discovery, trust in single extensions,
 //! `ExtensionsManagerView` and `ExtensionContributedView` mounting inside the
 //! center dock UI, lifecycle hook dispatch (`on_open`/`on_save`/`on_change`),
 //! command palette & `ext:`/`ext-view:` routing, per-file diagnostics merging,
 //! notices/title notes, and user-approved editor edit application through
 //! `self.with_editor(...)`.
 //!
-//! No global state, no automatic workspace trust, no native module execution,
+//! No global state, no automatic trust, no native module execution,
 //! and [`ExtensionsState::default`] performs no disk I/O or background work.
 
-use std::collections::HashMap;
+mod asks;
+#[cfg(test)]
+mod host_tests;
+mod trust;
+#[cfg(test)]
+mod trust_tests;
+
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -21,15 +28,17 @@ use horizon::ui::commands::Choice;
 use horizon::ui::{FloatingWindow, WidgetId, WindowSize};
 use horizon_text::{TextDocument, TextEdit, TextPosition};
 
+use super::shell::NoticeSeverity;
 use super::windows::{Mounted, mount_window};
 use crate::bridge::DiagnosticItem;
+use crate::settings::ExtensionSettingsGroup;
 use crate::dock::DockWorkbenchHost;
 use crate::editor::TabId;
 use crate::extensions::{
-    EditorContextSnapshot, ExtensionContributedView, ExtensionEditRequest, ExtensionManifestFormat,
-    ExtensionNotice, ExtensionSource, ExtensionTextPos, ExtensionUiRequest,
-    ExtensionViewContribution, Extensions, ExtensionsManagerView, ManagerAction, Prepared,
-    ViewHostAction, is_missing_capability_note,
+    ASK_FOR_TRUST, EditorContextSnapshot, ExtensionContributedView, ExtensionEditRequest,
+    ExtensionManifestFormat, ExtensionNotice, ExtensionSource, ExtensionTextPos, ExtensionUiRequest,
+    ExtensionViewContribution, Extensions, ExtensionsManagerView, Guarded, ManagerAction, Prepared,
+    TRUST_FILE, Trust, ViewHostAction, is_missing_capability_note,
 };
 
 /// How many messages of the extensions the manager lists, the newest ones.
@@ -44,7 +53,11 @@ pub(super) struct ExtensionsState {
     pub active_view: Option<(String, String)>,
     pub active_view_widget: Option<WidgetId>,
     pub manager_dirty: bool,
-    diagnostics_by_file: HashMap<String, Vec<DiagnosticItem>>,
+    pub(super) dialogs: asks::Dialogs,
+    trust_question: Option<trust::Question>,
+    /// The extensions that are switched off, as the settings and the extensions both had it last. `None` before the
+    /// settings were put on the extensions.
+    switched_off: Option<HashSet<String>>,
     title_notes: HashMap<String, String>,
     /// Which text, and which version of it, the extensions have the lines of.
     snapshot_of: Option<(TabId, u64)>,
@@ -96,26 +109,40 @@ impl super::HexApp {
         std::mem::take(&mut self.extensions_state.pending_clipboard)
     }
 
-    /// Tab was pressed in the code of the file on screen with one caret and nothing selected:
-    /// `true` when an extension's `on_tab(hex, file)` took the key, so the editor must not also
-    /// indent. Call before the editor handles Tab.
-    #[allow(dead_code)] // hooked from app.rs / shell.rs, see the Wave 1 report
+    /// Tab was pressed. Whether an extension took the key, which is then hidden from the text. They are only asked when
+    /// the text has the keyboard and Tab would write an indentation there: not for a completion or a prediction, on the
+    /// places of a snippet, with several carets or with lines selected.
     pub(super) fn extensions_take_tab(&mut self) -> bool {
+        if !self.extensions.listens_to("on_tab") {
+            return false;
+        }
         let Some(path) = self.editor.active_path().map(Path::to_path_buf) else {
             return false;
         };
-        if self
-            .editor
-            .active_tab()
-            .is_some_and(|t| t.is_diff() || t.is_placeholder())
-        {
+        let focus = self.shell_command_context();
+        if !focus.editor_focused || focus.blocks_commands() || focus.popup_open || focus.find_bar_focused {
             return false;
         }
-        if !self.extensions.list().iter().any(|rec| rec.is_active()) {
+        let writes = self.read_active_editor(|tab, editor| {
+            let document = editor.document();
+            !tab.is_diff()
+                && !tab.is_placeholder()
+                && !tab.is_read_only()
+                && !editor.read_only
+                && !editor.has_active_snippet()
+                && editor.prediction_edits().is_none()
+                && editor.services().completions().is_empty()
+                && document.extra_carets().is_empty()
+                && document.selection_start().line == document.selection_end().line
+        });
+        if writes != Some(true) {
             return false;
         }
         self.sync_extensions_snapshot();
         let took = self.extensions.raise_on_tab(Some(&path));
+        if took {
+            self.ui.take_key(Key::Tab);
+        }
         self.drain_extension_effects();
         took
     }
@@ -173,19 +200,33 @@ impl super::HexApp {
     /// `<exe_dir>/Assets/hex/extensions` (or macOS `Contents/Resources/Assets/hex/extensions`),
     /// `<exe_dir>/../hex/assets/extensions`, and `<exe_dir>/../../hex/assets/extensions`.
     pub(super) fn extensions_built_in_root() -> Option<PathBuf> {
-        let exe = std::env::current_exe().ok()?;
-        let folder = exe.parent()?;
+        Self::extensions_built_in_places().into_iter().find(|place| place.is_dir())
+    }
+
+    fn extensions_guarded(profile: Option<&Path>) -> Guarded {
+        let program = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf()));
+        let mut guarded = Guarded::new(profile, program.as_deref());
+        for place in Self::extensions_built_in_places() {
+            guarded.guard(&place);
+        }
+        guarded
+    }
+
+    /// All the places where they would be taken from if they were there.
+    fn extensions_built_in_places() -> Vec<PathBuf> {
+        let exe = std::env::current_exe().unwrap_or_default();
+        let Some(folder) = exe.parent() else { return Vec::new() };
         let in_bundle = folder.file_name().is_some_and(|n| n == "MacOS")
             && folder
                 .parent()
                 .and_then(Path::file_name)
                 .is_some_and(|n| n == "Contents");
         let program = if in_bundle {
-            folder.parent()?.join("Resources")
+            folder.join("..").join("Resources")
         } else {
             folder.to_path_buf()
         };
-        let candidates = [
+        vec![
             program.join("Assets").join("hex").join("extensions"),
             folder
                 .join("..")
@@ -198,36 +239,40 @@ impl super::HexApp {
                 .join("hex")
                 .join("assets")
                 .join("extensions"),
-            PathBuf::from("assets").join("extensions"),
-        ];
-        candidates.into_iter().find(|p| p.is_dir())
-    }
-
-    /// Where the user's own extensions live: `extensions` under the Rust Hex data folder
-    /// (`session::rust_hex_data_dir`: `%LOCALAPPDATA%\HexRust`, `~/Library/Application
-    /// Support/HexRust`, `$XDG_DATA_HOME/hex-rust`, or `HEX_RUST_DATA_DIR`), one folder per extension
-    /// with an `extension.hor` or `module.json`. Never the C# Hex's folders. `None` when the folder
-    /// does not exist: nothing here creates it.
-    pub(super) fn extensions_user_root() -> Option<PathBuf> {
-        let root = super::session::rust_hex_data_dir()?.join("extensions");
-        root.is_dir().then_some(root)
+            // A build of a developer. Not the folder it is started in, whose files nobody has trusted.
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("assets")
+                .join("extensions"),
+        ]
     }
 
     /// Startup discovery from the conventional roots: [`Self::extensions_built_in_root`] and
-    /// [`Self::extensions_user_root`]. Built-in extensions that are enabled start at once; what a
-    /// user folder holds is only listed, inactive and untrusted, until the person approves it
-    /// in the manager (`trust_and_activate`). Reads folders only; runs nothing from them.
+    /// `extensions` in Hex's own folder, which nothing here makes. Built-in extensions that are enabled start at once, and so do
+    /// those of the user that were trusted and are still the same; any other is only listed until
+    /// somebody trusts it in the manager. Nothing is looked for in a project.
     /// Returns how many extensions were found.
     pub(super) fn extensions_startup(&mut self) -> usize {
         let built_in = Self::extensions_built_in_root();
-        let user = Self::extensions_user_root();
+        let data_dir = super::session::rust_hex_data_dir();
+        #[cfg(test)]
+        let data_dir = self.test_data_dir.clone().or(data_dir);
+        let user = data_dir.as_ref().map(|root| root.join("extensions")).filter(|root| root.is_dir());
+        self.extensions.set_kept_root(data_dir.as_ref().map(|root| root.join("extension_files")));
+        self.extensions.set_guarded(Self::extensions_guarded(data_dir.as_deref()));
+        self.extensions_restore();
+        if let Some(folder) = &data_dir
+            && let Some(why) = self.extensions.read_trusted(folder.join(TRUST_FILE))
+        {
+            let text = format!("Hex can't read which of your extensions it may run, so none of them runs. {why}");
+            self.shell_notify(NoticeSeverity::Warning, text, vec![]);
+        }
         self.discover_extensions(built_in.as_deref(), user.as_deref())
     }
 
     /// Discovers extensions from explicitly provided roots only.
     ///
-    /// Built-in enabled HIDL extensions are read and parsed on another thread, and [`Self::extensions_start_next`]
-    /// starts one of them in a frame. User extensions remain unactivated until the workspace is explicitly trusted.
+    /// The enabled ones that come with Hex or are trusted are read and compiled on another thread, and
+    /// [`Self::extensions_start_next`] starts one of them in a frame.
     pub(super) fn discover_extensions(
         &mut self,
         built_in_root: Option<&Path>,
@@ -235,29 +280,39 @@ impl super::HexApp {
     ) -> usize {
         let added = self.extensions.discover_all(built_in_root, user_root);
         let agentic = self.module_enabled(crate::modules::ModuleId::Agentic);
-        let built_in: Vec<(String, PathBuf)> = self
+        let may_start: Vec<(String, PathBuf, Option<String>)> = self
             .extensions
             .list()
             .iter()
             .filter(|rec| {
-                rec.manifest.source == ExtensionSource::BuiltIn
-                    && rec.manifest.format == ExtensionManifestFormat::Hidl
+                let of_the_user = rec.manifest.format == ExtensionManifestFormat::Project && rec.trust == Trust::Given;
+                (rec.manifest.source == ExtensionSource::BuiltIn || of_the_user)
+                    && rec.manifest.format != ExtensionManifestFormat::ModuleJson
+                    && rec.failed.is_none()
                     && rec.enabled
                     && !rec.is_active()
                     // Without the Agentic module there is nothing for an agent system to join. It
                     // stays listed in the manager and can be started from there.
                     && (agentic || !rec.manifest.is_agent_system)
             })
-            .map(|rec| (rec.manifest.id.clone(), rec.manifest.folder.clone()))
+            .map(|rec| {
+                let id = rec.manifest.id.clone();
+                let sum = self.extensions.trusted_sum(&id);
+                (id, rec.manifest.folder.clone(), sum)
+            })
             .collect();
 
-        if !built_in.is_empty() {
+        if !may_start.is_empty() {
             let (ready, starting) = channel();
             let wake = self.tools.debug.waker();
             let read = move || {
-                for (id, folder) in built_in {
+                for (id, folder, sum) in may_start {
+                    let prepared = match sum {
+                        Some(sum) => Prepared::read_trusted(id, &folder, &sum),
+                        None => Prepared::read(id, &folder),
+                    };
                     // Hex was closed.
-                    if ready.send(Prepared::read(id, &folder)).is_err() {
+                    if ready.send(prepared).is_err() {
                         return;
                     }
                     if let Some(wake) = &wake {
@@ -292,15 +347,16 @@ impl super::HexApp {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => {
                 self.extensions_state.starting = None;
+                self.preferences_sync_extension_keys();
                 return;
             }
         };
         self.sync_extensions_snapshot();
-        if let Some(Err(err)) = self.extensions.activate_prepared(&prepared) {
-            self.set_status(
-                format!("Extension '{}' failed to start: {err}", prepared.id()),
-                true,
-            );
+        let id = prepared.id().to_owned();
+        if let Some(Err(err)) = self.extensions.activate_prepared(prepared)
+            && !self.extension_has_changed(&id, &err)
+        {
+            self.set_status(format!("Extension '{id}' failed to start: {err}"), true);
         }
         self.drain_extension_effects();
         self.extensions_state.manager_dirty = true;
@@ -308,6 +364,95 @@ impl super::HexApp {
         if let Some(wake) = self.tools.debug.waker() {
             wake();
         }
+    }
+
+    /// Puts on the extensions what the settings say of them, before any of them starts.
+    fn extensions_restore(&mut self) {
+        let settings = self.settings.borrow();
+        let values = settings.extension_settings.iter();
+        let values = values.map(|(id, values)| (id.clone(), values.clone().into_iter().collect()));
+        self.extensions.restore_settings_values(values.collect());
+        self.extensions.set_disabled_ids(settings.disabled_extensions.iter().cloned());
+        self.extensions_state.switched_off = Some(self.extensions.disabled_ids().into_iter().collect());
+    }
+
+    /// Keeps the settings of the extensions and which of them are switched off the same in the settings and in the
+    /// extensions, whichever of the two was changed.
+    pub(super) fn preferences_sync_extension_settings(&mut self) {
+        let Some(before) = self.extensions_state.switched_off.clone() else { return };
+
+        let lower = |id: &String| id.to_ascii_lowercase();
+        let wanted: HashSet<String> = self.settings.borrow().disabled_extensions.iter().map(lower).collect();
+        if wanted != before {
+            let ids: Vec<String> = wanted.symmetric_difference(&before).cloned().collect();
+            self.sync_extensions_snapshot();
+            for id in ids {
+                // One that can't start says so in the list of extensions, one that isn't installed is only remembered.
+                let _ = self.extensions.set_enabled(&id, !wanted.contains(&id));
+            }
+            self.extensions_state.manager_dirty = true;
+        }
+        let now: HashSet<String> = self.extensions.disabled_ids().into_iter().collect();
+        if now != wanted {
+            self.settings.borrow_mut().disabled_extensions = now.clone();
+            self.session_state.controller.mark_dirty();
+        }
+        self.extensions_state.switched_off = Some(now);
+
+        // What an extension changed itself goes into the settings, anything else comes from there.
+        let theirs = self.extensions.take_new_values();
+        let mut groups = Vec::new();
+        let mut changed = Vec::new();
+        {
+            let mut settings = self.settings.borrow_mut();
+            for entry in self.extensions.list().iter().filter(|entry| entry.enabled) {
+                let manifest = &entry.manifest;
+                // Nothing reads those of the agents, the Agents panel has its own.
+                if manifest.settings.is_empty() || manifest.is_agent_system {
+                    continue;
+                }
+                let kept = settings.extension_settings.keys().find(|id| id.eq_ignore_ascii_case(&manifest.id));
+                let owner = kept.cloned().unwrap_or_else(|| manifest.id.to_ascii_lowercase());
+                for setting in &manifest.settings {
+                    let now = self.extensions.setting_value(&manifest.id, &setting.key);
+                    let now = now.unwrap_or_else(|| setting.default.clone());
+                    let kept = settings.extension_settings.get(&owner).and_then(|values| values.get(&setting.key));
+                    let kept = kept.and_then(|value| setting.fitted(value)).unwrap_or_else(|| setting.default.clone());
+                    if kept == now {
+                        continue;
+                    }
+                    if !theirs.contains(&(manifest.id.clone(), setting.key.clone())) {
+                        changed.push((manifest.id.clone(), setting.key.clone(), kept));
+                        continue;
+                    }
+                    let values = settings.extension_settings.entry(owner.clone()).or_default();
+                    if now == setting.default {
+                        values.remove(&setting.key);
+                    } else {
+                        values.insert(setting.key.clone(), now);
+                    }
+                }
+                groups.push(ExtensionSettingsGroup {
+                    id: manifest.id.clone(),
+                    name: manifest.name.clone(),
+                    settings: manifest.settings.clone(),
+                });
+            }
+        }
+        if !theirs.is_empty() {
+            self.session_state.controller.mark_dirty();
+        }
+        if !changed.is_empty() {
+            self.sync_extensions_snapshot();
+            for (id, name, value) in changed {
+                if let Err(err) = self.extensions.set_setting_value(&id, &name, value) {
+                    self.set_status(err.to_string(), true);
+                }
+            }
+            self.extensions_state.manager_dirty = true;
+            self.drain_extension_effects();
+        }
+        self.preferences_show_extension_settings(groups, !theirs.is_empty());
     }
 
     pub(super) fn open_extensions_manager(&mut self) {
@@ -399,11 +544,15 @@ impl super::HexApp {
 
     /// Snapshots the active editor document (1-based character columns) into extensions.
     pub(super) fn sync_extensions_snapshot(&mut self) {
-        let kept = self.extensions.take_editor_lines();
+        self.extensions.tell_before(self.editor.active_path());
         let kept_of = self.extensions_state.snapshot_of.take();
-        let (snapshot, snapshot_of) = self.with_editor(|ed| {
+        let (kept, kept_of) = match self.extensions.take_editor_lines() {
+            Some(kept) => (kept, kept_of),
+            None => (Arc::default(), None),
+        };
+        let (snapshot, snapshot_of, indent) = self.with_editor(|ed| {
             let Some(tab) = ed.active_tab() else {
-                return (EditorContextSnapshot::default(), None);
+                return (EditorContextSnapshot::default(), None, String::new());
             };
             let doc = tab.document();
             let version = kept_of.and_then(|(id, version)| (id == tab.id()).then_some(version));
@@ -427,8 +576,16 @@ impl super::HexApp {
                 caret,
                 roots: Vec::new(),
             };
-            (snapshot, Some((tab.id(), doc.version())))
+            (snapshot, Some((tab.id(), doc.version())), doc.indent().to_owned())
         });
+        let indent = if snapshot.caret.is_some() {
+            indent
+        } else {
+            let settings = self.settings.borrow();
+            let width = usize::try_from(settings.tab_size).unwrap_or(4).clamp(1, 16);
+            if settings.insert_spaces { " ".repeat(width) } else { "\t".to_owned() }
+        };
+        self.extensions.set_editor_indent(&indent);
         self.extensions_state.snapshot_of = snapshot_of;
         let snapshot = EditorContextSnapshot {
             roots: self.workspace_folders(),
@@ -437,10 +594,18 @@ impl super::HexApp {
         self.extensions.set_editor_snapshot(snapshot);
     }
 
+    /// Whether the extensions are still to be started, or not all of them are.
+    fn extensions_still_start(&self) -> bool {
+        !self.extensions_started || self.extensions_state.starting.is_some()
+    }
+
     pub(super) fn notify_extension_open(&mut self, path: &Path) {
-        // With the next frame: a long file has filled the one it opens in, and they get a copy of it.
-        if self.extensions.listens_to("on_open") {
-            self.extensions_state.opened.push(path.to_path_buf());
+        // With the next frame: a long file has filled the one it opens in, and they get a copy of it. As long as
+        // not all of them run, nobody knows yet whether one listens.
+        if self.extensions_still_start() || self.extensions.listens_to("on_open") {
+            if !self.extensions_state.opened.iter().any(|opened| opened == path) {
+                self.extensions_state.opened.push(path.to_path_buf());
+            }
             self.ui.request_redraw();
         }
     }
@@ -490,6 +655,11 @@ impl super::HexApp {
                 return true;
             }
             self.set_status(format!("Invalid extension view command: {cmd}"), true);
+            return true;
+        }
+
+        if let Some(id) = cmd.strip_prefix(ASK_FOR_TRUST) {
+            self.ask_for_extension_trust(id);
             return true;
         }
 
@@ -624,11 +794,7 @@ impl super::HexApp {
 
     /// Flattened per-file extension diagnostics for merging into `sync_diagnostics()`.
     pub(super) fn extension_diagnostics(&self) -> Vec<DiagnosticItem> {
-        let mut out = Vec::new();
-        for items in self.extensions_state.diagnostics_by_file.values() {
-            out.extend(items.iter().cloned());
-        }
-        out
+        self.extensions.problems().cloned().collect()
     }
 
     /// Drains queued extension actions, notices, diagnostics, edits, and UI requests.
@@ -684,18 +850,8 @@ impl super::HexApp {
         let notices = &mut self.extensions_state.notices;
         notices.drain(..notices.len().saturating_sub(MOST_NOTICES));
 
-        let diag_updates = self.extensions.drain_diagnostics();
-        if !diag_updates.is_empty() {
-            for (path, items) in diag_updates {
-                let key = normalize_diag_key(&path);
-                if items.is_empty() {
-                    self.extensions_state.diagnostics_by_file.remove(&key);
-                } else {
-                    self.extensions_state.diagnostics_by_file.insert(key, items);
-                }
-            }
-            self.diagnostics_dirty = true;
-        }
+        self.diagnostics_dirty |= self.extensions.take_problems_changed();
+        self.extension_asks();
 
         let staged_edits = self.extensions.stage_edits_for_approval();
         if staged_edits > 0 {
@@ -825,13 +981,23 @@ impl super::HexApp {
                     let needs_snapshot = matches!(
                         other,
                         ManagerAction::Activate { .. }
-                            | ManagerAction::TrustAndActivate { .. }
                             | ManagerAction::RunCommand { .. }
                     );
                     if needs_snapshot {
                         self.sync_extensions_snapshot();
                     }
+                    // Switching on one that isn't trusted yet asks for that.
+                    let switched_on = match &other {
+                        ManagerAction::SetEnabled { extension_id, enabled: true }
+                        | ManagerAction::Activate { extension_id } => Some(extension_id.clone()),
+                        _ => None,
+                    };
                     match self.extensions.apply_manager_action(other) {
+                        Err(err) if err.is_about_trust() => {
+                            if let Some(id) = switched_on {
+                                self.ask_for_extension_trust(&id);
+                            }
+                        }
                         Ok(Some(approved)) => self.apply_approved_extension_edit(approved),
                         Ok(None) => {}
                         Err(err) => {
@@ -839,6 +1005,7 @@ impl super::HexApp {
                         }
                     }
                     self.drain_extension_effects();
+                    self.preferences_sync_extension_keys();
                     self.extensions_state.manager_dirty = true;
                 }
             }
@@ -908,9 +1075,9 @@ impl super::HexApp {
         self.handle_extension_widget_actions();
         self.extensions_start_next();
         // Files opened before all of them run are told to them afterwards.
-        let opened = match self.extensions_state.starting {
-            Some(_) => Vec::new(),
-            None => std::mem::take(&mut self.extensions_state.opened),
+        let opened = match self.extensions_still_start() {
+            true => Vec::new(),
+            false => std::mem::take(&mut self.extensions_state.opened),
         };
         for path in opened {
             self.sync_extensions_snapshot();
@@ -927,6 +1094,7 @@ impl super::HexApp {
             self.extensions_state.pending_clipboard.extend(copied);
         }
         self.drain_extension_effects();
+        self.extension_dialogs_go_on();
 
         if let (Some((ext_id, _)), Some(view_id)) = (
             self.extensions_state.active_view.clone(),
@@ -1011,15 +1179,6 @@ fn tab_defines(lines: &[String]) -> Vec<String> {
         }
     }
     defines
-}
-
-fn normalize_diag_key(path: &Path) -> String {
-    let s = path.to_string_lossy();
-    if cfg!(windows) {
-        s.replace('\\', "/").to_ascii_lowercase()
-    } else {
-        s.into_owned()
-    }
 }
 
 /// The lines of `doc` out of `kept`, which are its lines at `version`. After a single edit only the
@@ -1226,6 +1385,31 @@ mod tests {
             "{}",
             status.message
         );
+    }
+
+    /// They wait for a function that this Hex never had, so taking them out takes nothing from anybody.
+    #[test]
+    fn agent_extensions_give_nothing_that_anybody_could_use() {
+        let mut app = started(true);
+        for id in AGENTS {
+            app.extensions.raise_on_open(Path::new("a.rs"));
+            app.extensions.raise_on_save(Path::new("a.rs"));
+            let agent = app.extensions.get(id).unwrap();
+            assert!(agent.commands().is_empty(), "{id}: {:?}", agent.commands());
+            assert!(agent.views().is_empty(), "{id}: {:?}", agent.views());
+            assert!(!app.extensions_state.title_notes.contains_key(id), "{id}");
+            assert!(app.notices_for_extension(id).is_empty(), "{id}: {:?}", app.notices_for_extension(id));
+        }
+        for event in ["on_open", "on_save", "on_change", "on_tab", "on_setting"] {
+            for id in AGENTS {
+                app.extensions.deactivate(id);
+            }
+            let without = app.extensions.listens_to(event);
+            for id in AGENTS {
+                app.extensions.activate(id).unwrap();
+            }
+            assert_eq!(app.extensions.listens_to(event), without, "{event}");
+        }
     }
 
     #[test]

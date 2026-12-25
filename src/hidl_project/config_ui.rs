@@ -1,6 +1,6 @@
 //! `HidlProjectConfigWindow` (`900×640` draggable/resizable floating subwindow) — Visual editor
 //! for `project.hor` with a `190px` left navigation rail, live `Open project.hor Source` (`{ }`)
-//! button, interactive capability toggles, typing/execution radio cards, window defaults, and
+//! button, interactive capability toggles, window defaults, and
 //! live serialized `project.hor` preview.
 
 use std::cell::Cell;
@@ -9,10 +9,11 @@ use glam::Vec2;
 use horizon_core::Rect;
 use horizon_graphics::Font;
 use horizon_input::{Event, InputEvent, MouseButton, Phase};
+use horizon_ui::controls::ButtonFace;
 use horizon_ui::motion::ScrollEase;
 use horizon_ui::{Cursor, EventCtx, Paint, Widget};
 
-use super::model::{ExecutionProfile, HidlProjectManifest, TypingMode, edit_project_hor, serialize_project_hor};
+use super::model::{HidlProjectManifest, edit_project_hor, serialize_project_hor};
 
 pub const CONFIG_WIDTH: f32 = 900.0;
 pub const CONFIG_HEIGHT: f32 = 640.0;
@@ -20,7 +21,7 @@ const RAIL_W: f32 = 190.0;
 
 const SECTIONS: &[&str] = &[
     "General & Identity",
-    "Typing & Execution",
+    "Scripts",
     "Capabilities & Sandbox",
     "Window & Horizon.UI",
     "Assets & Localization",
@@ -32,6 +33,8 @@ const SECTIONS: &[&str] = &[
 pub enum ConfigEvent {
     Close,
     OpenSource,
+    /// Opens the window for how scripts are compiled and run.
+    OpenScripts,
     Save,
 }
 
@@ -98,6 +101,11 @@ impl HidlProjectConfigWindow {
 
     fn source_rect(b: Rect) -> Rect {
         Rect::new(b.x + 10.0, b.bottom() - 46.0, RAIL_W - 20.0, 32.0)
+    }
+
+    /// On the page of the scripts.
+    fn scripts_rect(b: Rect) -> Rect {
+        Rect::new(b.x + RAIL_W + 24.0, b.y + 84.0, 170.0, 32.0)
     }
 
     fn save_rect(b: Rect) -> Rect {
@@ -194,72 +202,13 @@ impl HidlProjectConfigWindow {
                 }
             }
             1 => {
-                c.text(&f, "Typing Mode", Vec2::new(cx, y), 12.0, t.muted);
-                y += 22.0;
-                for mode in TypingMode::ALL {
-                    let card = Rect::new(cx, y, cw, 54.0);
-                    let on = m.typing == mode;
-                    c.rounded_rect(
-                        card,
-                        8.0,
-                        if on {
-                            t.accent.with_alpha(0.14)
-                        } else {
-                            t.background
-                        },
-                    );
-                    c.stroke_rect(card, 8.0, 1.0, if on { t.accent } else { hairline });
-                    c.text(
-                        &fs,
-                        mode.label(),
-                        Vec2::new(card.x + 16.0, card.y + 10.0),
-                        12.5,
-                        if on { t.accent } else { t.text },
-                    );
-                    c.text(
-                        &f,
-                        mode.description(),
-                        Vec2::new(card.x + 16.0, card.y + 30.0),
-                        11.0,
-                        t.muted,
-                    );
-                    y += 64.0;
-                }
-                y += 10.0;
-                c.text(&f, "Execution Profile", Vec2::new(cx, y), 12.0, t.muted);
-                y += 22.0;
-                for prof in ExecutionProfile::ALL {
-                    let card = Rect::new(cx, y, cw, 38.0);
-                    let on = m.profile == prof;
-                    c.rounded_rect(
-                        card,
-                        8.0,
-                        if on {
-                            t.accent.with_alpha(0.14)
-                        } else {
-                            t.background
-                        },
-                    );
-                    c.stroke_rect(card, 8.0, 1.0, if on { t.accent } else { hairline });
-                    c.text(
-                        &f,
-                        prof.label(),
-                        Vec2::new(card.x + 16.0, card.y + 10.0),
-                        12.0,
-                        if on { t.accent } else { t.text },
-                    );
-                    y += 46.0;
-                }
-                c.text(
-                    &f,
-                    &format!(
-                        "Timeline Snapshot Ticks: {}   ·   Digest Every: {} tick(s)",
-                        m.timeline_ticks, m.digest_every
-                    ),
-                    Vec2::new(cx, y + 6.0),
-                    11.5,
-                    t.muted,
-                );
+                let what = "How strict types are, how scripts are compiled, and how far back in time a game can go.";
+                c.text(&f, what, Vec2::new(cx, y), 12.0, t.muted);
+                let rect = Self::scripts_rect(b);
+                ButtonFace::primary_if("How Scripts Run…", true)
+                    .hovered(self.hover.is_some_and(|point| rect.contains(point)))
+                    .px(12.5)
+                    .paint(c, &f, t, rect);
             }
             2 => {
                 let caps = [
@@ -428,16 +377,7 @@ impl Widget for HidlProjectConfigWindow {
         let cw = b.width - RAIL_W - 48.0;
         let mut y = b.y + 50.0;
         if self.section == 1 {
-            y += 22.0;
-            for _ in TypingMode::ALL {
-                hot |= Rect::new(cx, y, cw, 54.0).contains(point);
-                y += 64.0;
-            }
-            y += 32.0;
-            for _ in ExecutionProfile::ALL {
-                hot |= Rect::new(cx, y, cw, 38.0).contains(point);
-                y += 46.0;
-            }
+            hot |= Self::scripts_rect(b).contains(point);
         } else if self.section == 2 {
             for _ in 0..6 {
                 hot |= Rect::new(cx, y, cw, 38.0).contains(point);
@@ -508,26 +448,13 @@ impl Widget for HidlProjectConfigWindow {
                                 self.section = i;
                             }
                         }
-                        // Interactive toggles on Typing & Execution and Capabilities tabs.
+                        // What can be pressed on the pages of the scripts and the capabilities.
                         let cx = b.x + RAIL_W + 24.0;
                         let cw = b.width - RAIL_W - 48.0;
                         let mut y = b.y + 50.0;
                         if self.section == 1 {
-                            y += 22.0;
-                            for mode in TypingMode::ALL {
-                                if Rect::new(cx, y, cw, 54.0).contains(position) {
-                                    self.manifest.typing = mode;
-                                    self.dirty = true;
-                                }
-                                y += 64.0;
-                            }
-                            y += 32.0;
-                            for prof in ExecutionProfile::ALL {
-                                if Rect::new(cx, y, cw, 38.0).contains(position) {
-                                    self.manifest.profile = prof;
-                                    self.dirty = true;
-                                }
-                                y += 46.0;
+                            if Self::scripts_rect(b).contains(position) {
+                                self.events.push(ConfigEvent::OpenScripts);
                             }
                         } else if self.section == 2 {
                             for idx in 0..6 {

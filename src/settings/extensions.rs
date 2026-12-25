@@ -120,10 +120,13 @@ impl ExtensionSettingsSource {
             ExtensionSettingKind::Number | ExtensionSettingKind::Choice => stored
                 .and_then(|value| setting.fitted(&value))
                 .unwrap_or_else(|| setting.default.clone()),
-            ExtensionSettingKind::Flag => Value::Bool(matches!(stored, Some(Value::Bool(true)))),
+            ExtensionSettingKind::Flag => match stored {
+                Some(flag @ Value::Bool(_)) => flag,
+                _ => setting.default.clone(),
+            },
             ExtensionSettingKind::Text | ExtensionSettingKind::Path => match stored {
                 Some(text @ Value::String(_)) => text,
-                _ => Value::String(String::new()),
+                _ => setting.default.clone(),
             },
         }
     }
@@ -221,6 +224,7 @@ mod tests {
             most: 0.0,
             step: 0.0,
             slider: false,
+            is_whole: false,
         }
     }
 

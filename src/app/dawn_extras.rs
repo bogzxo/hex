@@ -124,6 +124,10 @@ impl HexApp {
         self.dawn_state.picker.is_open()
     }
 
+    pub(super) fn dawn_picker_widget(&self) -> Option<horizon_ui::WidgetId> {
+        self.dawn_state.picker.widget()
+    }
+
     /// Whether Zen or Stage Focus Mode has the tab row, the breadcrumbs and the panel strip away.
     pub(super) fn dawn_chrome_hidden(&self) -> bool {
         self.dawn_state.focus.chrome_hidden()

@@ -3,7 +3,7 @@
 //! No thread or subprocess is ever started until the UI submits a request. Results arrive over an
 //! `mpsc` channel and trigger an optional wake callback (`WindowManager::wake`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, OnceLock};
@@ -11,6 +11,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use super::blame::GitBlameLine;
+use super::trust::{self, Asked, Verdict};
 use super::diff::{DiffHunk, DiffText, UnifiedDiff};
 use super::graph::GitGraphRow;
 use super::guard::LeftOut;
@@ -18,7 +19,7 @@ use super::line_diff::{self, StructuralDiff};
 use super::merge::{
     DiskStamp, GitOperation, GitUnmergedFile, MergeRefusal, MergeRefusalKind, MergeSessionData,
 };
-use super::process;
+use super::{guard, process};
 use super::refs::RefsStamp;
 use super::repository::GitRepository;
 use super::stash::GitStashEntry;
@@ -323,16 +324,104 @@ pub enum VcsRequest {
         repo: PathBuf,
         generation: u64,
     },
+    /// What it holds, with the hooks of the project left out.
+    WithoutHooks(Box<VcsRequest>),
     Shutdown,
 }
 
 impl VcsRequest {
+    /// The repository it is for. There is no `_` arm for the same reason as in [`Self::must_finish`].
+    #[must_use]
+    pub fn repo(&self) -> Option<&Path> {
+        match self {
+            Self::RefreshStatus { repo, .. }
+            | Self::LoadBranches { repo, .. }
+            | Self::LoadTags { repo, .. }
+            | Self::LoadHistory { repo, .. }
+            | Self::LoadFileHistory { repo, .. }
+            | Self::LoadDiff { repo, .. }
+            | Self::Stage { repo, .. }
+            | Self::Unstage { repo, .. }
+            | Self::Discard { repo, .. }
+            | Self::Commit { repo, .. }
+            | Self::Amend { repo, .. }
+            | Self::UndoLastCommit { repo, .. }
+            | Self::SwitchBranch { repo, .. }
+            | Self::CreateBranch { repo, .. }
+            | Self::DeleteBranch { repo, .. }
+            | Self::RenameBranch { repo, .. }
+            | Self::LoadBlame { repo, .. }
+            | Self::LoadGraph { repo, .. }
+            | Self::ShowCommit { repo, .. }
+            | Self::LoadStashes { repo, .. }
+            | Self::StashPush { repo, .. }
+            | Self::StashApply { repo, .. }
+            | Self::StashPop { repo, .. }
+            | Self::StashDrop { repo, .. }
+            | Self::StashShow { repo, .. }
+            | Self::StagePatch { repo, .. }
+            | Self::UnstagePatch { repo, .. }
+            | Self::RevertPatch { repo, .. }
+            | Self::OpenMerge { repo, .. }
+            | Self::ContinueOperation { repo, .. }
+            | Self::AbortOperation { repo, .. }
+            | Self::VerifyMergeSave { repo, .. }
+            | Self::StageMergeResolution { repo, .. }
+            | Self::Fetch { repo, .. }
+            | Self::Pull { repo, .. }
+            | Self::Push { repo, .. }
+            | Self::Sync { repo, .. }
+            | Self::StashAndPull { repo, .. }
+            | Self::StashAndSwitch { repo, .. }
+            | Self::MergeBranch { repo, .. }
+            | Self::RebaseOnto { repo, .. }
+            | Self::CreateTag { repo, .. }
+            | Self::DeleteTag { repo, .. }
+            | Self::CherryPick { repo, .. }
+            | Self::RevertCommit { repo, .. }
+            | Self::StageText { repo, .. }
+            | Self::MeasureLines { repo, .. }
+            | Self::LoadRecentMessages { repo, .. }
+            | Self::LoadLastMessage { repo, .. } => Some(repo),
+            Self::WithoutHooks(request) => request.repo(),
+            Self::Discover { .. } | Self::InitRepository { .. } | Self::Shutdown => None,
+        }
+    }
+
+    /// Whether it sends something to a remote.
+    #[must_use]
+    pub fn pushes(&self) -> bool {
+        match self {
+            Self::Push { .. } | Self::Sync { .. } => true,
+            Self::Commit { then, .. } => *then != CommitThen::Nothing,
+            Self::WithoutHooks(request) => request.pushes(),
+            _ => false,
+        }
+    }
+
+    /// What a button says that goes on with it.
+    #[must_use]
+    pub fn doing(&self) -> &'static str {
+        match self {
+            Self::Commit { .. } | Self::Amend { .. } => "Commit",
+            Self::Push { .. } => "Push",
+            Self::Pull { .. } | Self::StashAndPull { .. } => "Pull",
+            Self::Sync { .. } => "Sync",
+            Self::Fetch { .. } => "Fetch",
+            Self::SwitchBranch { .. } | Self::StashAndSwitch { .. } => "Switch",
+            Self::MergeBranch { .. } => "Merge",
+            Self::RebaseOnto { .. } => "Rebase",
+            Self::WithoutHooks(request) => request.doing(),
+            _ => "Go On",
+        }
+    }
+
     /// Whether this changes the repository or its remotes, or was asked for by the user in a way
     /// that must be finished. Such a request always runs to its end, also while Hex closes; the
     /// others only read and are dropped then. There is no `_` arm on purpose: whoever adds a
     /// request decides which it is.
     #[must_use]
-    pub const fn must_finish(&self) -> bool {
+    pub fn must_finish(&self) -> bool {
         match self {
             Self::Discover { .. }
             | Self::RefreshStatus { .. }
@@ -354,6 +443,7 @@ impl VcsRequest {
             | Self::Shutdown => false,
             // The periodic fetch comes round again; one the user asked for is finished.
             Self::Fetch { unattended, .. } => !*unattended,
+            Self::WithoutHooks(request) => request.must_finish(),
             Self::Stage { .. }
             | Self::Unstage { .. }
             | Self::Discard { .. }
@@ -395,6 +485,18 @@ impl VcsRequest {
 #[derive(Debug)]
 pub enum VcsEvent {
     Availability(bool),
+    /// Git isn't started for this repository before the user trusts its settings.
+    NotTrusted {
+        repo: PathBuf,
+        asked: Arc<Asked>,
+    },
+    /// What the user wants would run hooks, or git would go into a repository, that nobody has trusted. The request
+    /// comes back, so that it can go on after the answer.
+    AsksFirst {
+        repo: PathBuf,
+        asked: Vec<Arc<Asked>>,
+        request: Box<VcsRequest>,
+    },
     Discovered {
         roots: Vec<PathBuf>,
         generation: u64,
@@ -711,8 +813,35 @@ fn worker_loop(
             }
         }
         process::cancel_with((!must_finish).then(|| Arc::clone(&closing)));
+        let (req, is_without) = match req {
+            VcsRequest::WithoutHooks(req) => (*req, true),
+            req => (req, false),
+        };
+        let Some(req) = with_trust(req, is_without, &tx, &wake) else { continue };
+        guard::leave_hooks_out(is_without);
         handle_request(req, &tx, &wake);
+        guard::leave_hooks_out(false);
     }
+}
+
+/// Gives the request back if git may run for it, and asks the user otherwise.
+fn with_trust(req: VcsRequest, is_without: bool, tx: &Sender<VcsEvent>, wake: &WakeSlot) -> Option<VcsRequest> {
+    let Some(repo) = req.repo().map(Path::to_path_buf) else { return Some(req) };
+    if let Verdict::Unknown(asked) = trust::look(&repo) {
+        let why = asked.told();
+        emit(tx, wake, VcsEvent::NotTrusted { repo, asked });
+        refuse_merge_request(&req, &why, tx, wake);
+        return None;
+    }
+    if !req.must_finish() || is_without {
+        return Some(req);
+    }
+    let asked = trust::before_writing(&repo, req.pushes(), true);
+    if asked.is_empty() {
+        return Some(req);
+    }
+    emit(tx, wake, VcsEvent::AsksFirst { repo, asked, request: Box::new(req) });
+    None
 }
 
 fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
@@ -968,11 +1097,11 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 (Err(error), _) => Err(error),
                 (Ok(()), CommitThen::Nothing) => Ok(()),
                 (Ok(()), CommitThen::Push) => {
-                    started(tx, wake, &repo, "git push", "Committed. Pushing...");
+                    started(tx, wake, &repo, "git push", &format!("Committed. Pushing...{}", without_submodules(&repo)));
                     require_remote(&git).and_then(|()| git.push(&plan.branch, plan.has_upstream))
                 }
                 (Ok(()), CommitThen::Sync) => {
-                    started(tx, wake, &repo, "git push", "Committed. Syncing...");
+                    started(tx, wake, &repo, "git push", &format!("Committed. Syncing...{}", without_submodules(&repo)));
                     require_remote(&git)
                         .and_then(|()| git.pull(&plan.pull_mode))
                         .and_then(|()| git.push(&plan.branch, plan.has_upstream))
@@ -1574,7 +1703,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             } else {
                 format!("Publishing {}...", plan.branch)
             };
-            started(tx, wake, &repo, "git push", &doing);
+            started(tx, wake, &repo, "git push", &(doing + without_submodules(&repo)));
             let result =
                 require_remote(&git).and_then(|()| git.push(&plan.branch, plan.has_upstream));
             let summary = if plan.has_upstream {
@@ -1592,7 +1721,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             generation,
         } => {
             let git = GitRepository::new(&repo);
-            started(tx, wake, &repo, "git pull, git push", "Syncing...");
+            started(tx, wake, &repo, "git pull, git push", &format!("Syncing...{}", without_submodules(&repo)));
             let result = require_remote(&git)
                 .and_then(|()| git.pull(&plan.pull_mode))
                 .and_then(|()| git.push(&plan.branch, plan.has_upstream));
@@ -1858,7 +1987,8 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             let message = git.last_message();
             emit(tx, wake, VcsEvent::LastMessageLoaded { repo, message });
         }
-        VcsRequest::Shutdown => {}
+        // Taken apart before.
+        VcsRequest::WithoutHooks(_) | VcsRequest::Shutdown => {}
     }
 }
 
@@ -1879,6 +2009,11 @@ fn started(
             text: text.to_owned(),
         },
     );
+}
+
+/// For a push from the palette, where nobody sees the line in Source Control.
+fn without_submodules(repo: &Path) -> &'static str {
+    guard::push_mode(repo).map_or("", |_| " The submodules aren't checked or pushed.")
 }
 
 /// Nothing to fetch from, pull from or push to without a remote.

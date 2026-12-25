@@ -13,6 +13,9 @@ use horizon::bridge::{
 use horizon_ui::LineHeat;
 use serde_json::{Value, json};
 
+use super::states::{GameState, parse_states};
+use crate::script_runs::Measured;
+
 /// One off-thread `thread func` or `par map` task span reported by the runtime profiler.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WorkerTaskSpan {
@@ -28,11 +31,27 @@ pub(crate) struct WorkerTaskSpan {
 }
 
 /// Where the game's time-travel ring is: the tick it shows and the ticks it can go back to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct History {
     pub tick: u64,
     pub oldest: u64,
     pub newest: u64,
+    /// The first tick that came out as another one when it was played again. From then on only the ticks can be shown
+    /// that the game kept as a whole, about one a second.
+    pub differs_at: Option<u64>,
+    /// The first tick after all that was loaded while the game ran. The same goes for the ticks before it.
+    pub exact_from: u64,
+}
+
+impl History {
+    /// How much of the time line, from its left end, has only about one tick a second to show.
+    pub fn share_of_whole_ticks(&self) -> f32 {
+        if self.differs_at.is_some() {
+            return 1.0;
+        }
+        let span = self.newest.saturating_sub(self.oldest).max(1);
+        (self.exact_from.saturating_sub(self.oldest) as f32 / span as f32).min(1.0)
+    }
 }
 
 #[derive(Default)]
@@ -50,6 +69,12 @@ pub(crate) struct Sample {
     pub heat: Option<Vec<(String, LineHeat)>>,
     /// Given when it changed.
     pub history: Option<History>,
+    /// All states of the game that were saved.
+    pub states: Option<Vec<GameState>>,
+    /// What the game says to something the user asked for, and whether it refused.
+    pub told: Option<(String, bool)>,
+    /// A state that wasn't loaded while the present game was to be kept, and why.
+    pub not_loaded: Option<(String, String)>,
     /// What differs now from when the preview was first seen, as the bridge lists it.
     pub changes: Option<Value>,
     /// Which entity of the scene each id of the game is, `None` for one made while it ran.
@@ -126,9 +151,20 @@ enum Ask {
     Replay,
     Pick,
     Ribbon,
+    /// Asked by the user, to do something with a state.
+    State,
+    /// Asked by the user, to load a state.
+    Load,
+    States,
     /// Scripts were sent. How they compiled comes in a message of its own.
     Scripts,
 }
+
+/// How often the states are asked for. Going back or another scene also changes which of them fit.
+const STATES_EVERY: Duration = Duration::from_secs(1);
+
+/// How long the longest time that a tick took for the history is shown. The dear ticks come once in up to five seconds.
+const LONGEST_KEPT: Duration = Duration::from_secs(5);
 
 /// How often the key presses and pinned values are asked for while the game records.
 const RIBBON_EVERY: Duration = Duration::from_millis(250);
@@ -175,12 +211,19 @@ pub(crate) struct Runtime {
     /// Not asked for the tick again before this, after the game said that it keeps none.
     status_due: Instant,
     history: Option<History>,
+    /// What the history takes, nothing while there is none.
+    measured: Option<Measured>,
     /// The game is held by its time-travel ring, which its own resume has to let go.
     rewound: bool,
     /// The time-travel messages not answered yet, oldest first.
     asked: VecDeque<Ask>,
     /// When the entities are asked for next.
     entities_due: Instant,
+    states_due: Instant,
+    /// The longest time a tick took for the history, as the last answers said it.
+    longest: VecDeque<(Instant, f32)>,
+    /// The state that is being loaded while the present game is kept.
+    loading: Option<String>,
     ribbon_due: Instant,
     /// The newest tick whose key presses were told.
     ribbon_after: u64,
@@ -213,9 +256,13 @@ impl Runtime {
             live_due: Instant::now(),
             status_due: Instant::now(),
             history: None,
+            measured: None,
+            longest: VecDeque::new(),
+            loading: None,
             rewound: false,
             asked: VecDeque::with_capacity(64),
             entities_due: Instant::now(),
+            states_due: Instant::now(),
             ribbon_due: Instant::now(),
             ribbon_after: 0,
             pinned: Vec::new(),
@@ -312,6 +359,26 @@ impl Runtime {
         }
     }
 
+    /// Saves, loads, renames or deletes a state of the game. What it says to that comes with a later look.
+    pub fn with_state(&mut self, op: &str, args: Value) -> bool {
+        self.connected && self.travel(op, args, Ask::State) && self.travel("states", Value::Null, Ask::States)
+    }
+
+    /// Loads a state. With `keep_as` the present game becomes the state of that name, or nothing is loaded.
+    pub fn load_state(&mut self, name: &str, keep_as: Option<&str>) -> bool {
+        let mut args = json!({ "name": name });
+        if let Some(keep_as) = keep_as {
+            args["keepAs"] = keep_as.into();
+        }
+        self.loading = keep_as.map(|_| name.to_owned());
+        self.connected && self.travel("load_state", args, Ask::Load) && self.travel("states", Value::Null, Ask::States)
+    }
+
+    /// What the history of the running game takes, when it keeps one.
+    pub const fn measured(&self) -> Option<Measured> {
+        self.measured
+    }
+
     /// The tick and the kept ticks of the running game, when it keeps any.
     pub fn history(&self) -> Option<History> {
         self.history
@@ -342,6 +409,7 @@ impl Runtime {
         self.heat_due = Instant::now();
         let sent = self.travel("rewind_to_tick", json!({ "tick": tick }), Ask::User);
         if sent {
+            self.states_due = Instant::now();
             // Shown at once; the next status corrects it when the game refused.
             self.history = Some(History { tick, ..history });
         }
@@ -481,6 +549,9 @@ impl Runtime {
                 self.pending_step = None;
                 self.checkpoints.clear();
                 self.history = None;
+                self.measured = None;
+                self.longest.clear();
+                self.loading = None;
                 self.rewound = false;
                 self.asked.clear();
                 (self.told, self.trouble) = (0, Trouble::default());
@@ -522,11 +593,25 @@ impl Runtime {
                     sample.paused = Some(state.paused);
                     sample.scene = Some(state.scene_name).filter(|scene| scene.ends_with(".scene.hor"));
                 }
+                // Said without being asked, when a state is ready that a debugger held up.
+                BridgeMessage::TimeTravelState { state, .. } if state["news"] == true => {
+                    sample.states = parse_states(&state).or(sample.states);
+                }
                 BridgeMessage::TimeTravelState { ok, state, error } => {
                     let asked = self.asked.pop_front().unwrap_or(Ask::Quiet);
                     // An older game has no ribbon to tell of; nothing else is held up by it.
                     if asked == Ask::Ribbon && !ok {
                         self.ribbon_due = Instant::now() + HEAT_RETRY;
+                        continue;
+                    }
+                    // An older game knows no states, which nobody has to hear.
+                    if !ok && matches!(asked, Ask::State | Ask::Load | Ask::States) {
+                        let why = error.unwrap_or_else(|| "The game refused it".into());
+                        match self.loading.take_if(|_| asked == Ask::Load) {
+                            Some(name) => sample.not_loaded = Some((name, why)),
+                            None if asked != Ask::States => sample.told = Some((why, true)),
+                            None => {}
+                        }
                         continue;
                     }
                     // It can't take any scripts while it runs, so there is no save to hear more of.
@@ -546,10 +631,15 @@ impl Runtime {
                             sample.entities = Some(parse_entities(&state));
                             sample.rows = Some(parse_rows(&state));
                         }
+                        Ask::States => sample.states = parse_states(&state).or(sample.states),
+                        Ask::State | Ask::Load => sample.told = state["note"].as_str().map(|note| (note.to_owned(), false)),
                         Ask::Replay if ok => sample.replay = Some(parse_trail(&state["after"])),
                         // An older game answers with an error: an empty pick then falls back to the text.
                         Ask::Pick => sample.picked = Some(parse_picked(&state).unwrap_or_default()),
                         _ => {}
+                    }
+                    if let Some(measured) = parse_measured(&state) {
+                        self.measured = measured.map(|now| with_longest(&mut self.longest, now, Instant::now()));
                     }
                     if let Some(history) = parse_history(&state)
                         && self.history != Some(history)
@@ -666,6 +756,10 @@ impl Runtime {
             self.entities_due = Instant::now() + ENTITIES_EVERY;
             self.travel("entities", Value::Null, Ask::Entities);
         }
+        if self.connected && Instant::now() >= self.states_due {
+            self.states_due = Instant::now() + STATES_EVERY;
+            self.travel("states", Value::Null, Ask::States);
+        }
         if let Some(history) = self.history
             && self.connected
             && Instant::now() >= self.ribbon_due
@@ -699,7 +793,38 @@ fn parse_history(state: &Value) -> Option<History> {
         tick,
         oldest: end(0).unwrap_or(tick),
         newest: end(1).unwrap_or(tick),
+        differs_at: status["history"]["differsAt"].as_u64(),
+        exact_from: status["history"]["exactFrom"].as_u64().unwrap_or(0),
     })
+}
+
+/// What the game says of its history in a status, or that it keeps none. Nothing if there is no status in the answer.
+fn parse_measured(state: &Value) -> Option<Option<Measured>> {
+    let status = state.get("status").unwrap_or(state);
+    parse_history(status)?;
+    let history = &status["history"];
+    let number = |name: &str| history[name].as_f64().filter(|number| *number >= 0.0);
+    let measured = || {
+        Some(Measured {
+            bytes: number("bytes")? as u64,
+            limit: number("limitBytes")? as u64,
+            seconds: number("heldSeconds")? as f32,
+            mean_ms: number("meanMs")? as f32,
+            longest_ms: number("longestMs")? as f32,
+        })
+    };
+    Some(measured())
+}
+
+/// `measured` with the longest time of the last seconds, which `known` keeps.
+fn with_longest(known: &mut VecDeque<(Instant, f32)>, measured: Measured, now: Instant) -> Measured {
+    known.retain(|(at, _)| now.duration_since(*at) < LONGEST_KEPT);
+    // Only those can still become the longest that nothing longer came after.
+    while known.back().is_some_and(|(_, ms)| *ms <= measured.longest_ms) {
+        known.pop_back();
+    }
+    known.push_back((now, measured.longest_ms));
+    Measured { longest_ms: known[0].1, ..measured }
 }
 
 /// A `ribbon` answer: `{ "status": {..}, "pressed": [tick], "values": { name: text } }`.
@@ -911,7 +1036,7 @@ mod tests {
                 horizon::bridge::connect_endpoint(&endpoint).expect("the editor listens");
             game.send_json(&json!({ "type": "hello", "protocolVersion": PROTOCOL_VERSION }))
                 .expect("hello");
-            let status = json!({ "tick": 10, "paused": false, "range": [0, 10] });
+            let mut status = json!({ "tick": 10, "paused": false, "range": [0, 10] });
             let mut asked = Vec::new();
             while let Ok(Some(message)) = game.read_message() {
                 let told = message.to_json();
@@ -921,6 +1046,9 @@ mod tests {
                     }
                     continue;
                 };
+                if op == "rewind_to_tick" {
+                    status["tick"] = json!(3);
+                }
                 let state = match op.as_str() {
                     "pick_at" => json!({ "status": status, "picked": {
                         "entityName": "Player",
@@ -932,13 +1060,15 @@ mod tests {
                     "ribbon" => {
                         json!({ "status": status, "pressed": [3], "values": { "hp": "4" } })
                     }
+                    "load_state" => json!({ "status": status, "note": "It writes no saves now" }),
                     _ => json!({ "status": status }),
                 };
+                let is_refused = op == "load_state" && !args["keepAs"].is_null();
                 asked.push(json!({ "op": op, "args": args }));
                 let reply = BridgeMessage::TimeTravelState {
-                    ok: true,
+                    ok: !is_refused,
                     state,
-                    error: None,
+                    error: is_refused.then(|| "It can't be kept".into()),
                 };
                 if game.send(&reply).is_err() {
                     break;
@@ -976,6 +1106,87 @@ mod tests {
             ]
         );
         assert!(parse_rows(&json!({})).is_empty());
+    }
+
+    #[test]
+    fn a_game_says_what_its_history_takes() {
+        let status = json!({ "tick": 900, "paused": false, "range": [300, 900], "history": {
+            "seconds": 30, "heldSeconds": 10.0, "bytes": 1024, "limitBytes": 4096, "ticksPerSecond": 60, "meanMs": 0.5,
+            "longestMs": 2.0, "differsAt": null, "exactFrom": 450,
+        } });
+        let measured = Measured { bytes: 1024, limit: 4096, seconds: 10.0, mean_ms: 0.5, longest_ms: 2.0 };
+        assert_eq!(parse_measured(&status), Some(Some(measured)));
+        assert_eq!(parse_measured(&json!({ "status": status })), Some(Some(measured)));
+        assert_eq!(parse_measured(&json!({ "tick": 9 })), Some(None), "it keeps none");
+        assert_eq!(parse_measured(&json!({ "tick": 9, "range": null, "history": null })), Some(None), "it is off");
+        let begins = json!({ "tick": 0, "range": [0, 0], "history": {
+            "heldSeconds": 0, "bytes": 0, "limitBytes": 4096, "meanMs": 0, "longestMs": 0,
+        } });
+        assert_eq!(parse_measured(&begins), Some(Some(Measured { limit: 4096, ..Measured::default() })), "it has just begun");
+        assert_eq!(parse_measured(&json!({ "lines": [] })), None, "the answer to something else");
+
+        let mut history = parse_history(&status).expect("a history");
+        assert_eq!(history, History { tick: 900, oldest: 300, newest: 900, differs_at: None, exact_from: 450 });
+        assert_eq!(history.share_of_whole_ticks(), 0.25);
+        history.exact_from = 100;
+        assert_eq!(history.share_of_whole_ticks(), 0.0, "that has left the history");
+        history.differs_at = Some(812);
+        assert_eq!(history.share_of_whole_ticks(), 1.0, "no tick can be played again for sure");
+    }
+
+    #[test]
+    fn the_longest_tick_of_the_last_seconds_is_shown() {
+        let (mut known, begin) = (VecDeque::new(), Instant::now());
+        let mut shown = |after: u64, ms: f32| {
+            let measured = Measured { longest_ms: ms, ..Measured::default() };
+            with_longest(&mut known, measured, begin + Duration::from_secs(after)).longest_ms
+        };
+        assert_eq!([(0, 0.2), (1, 3.0), (2, 0.3), (4, 0.2), (5, 0.1)].map(|(at, ms)| shown(at, ms)), [0.2, 3.0, 3.0, 3.0, 3.0]);
+        assert_eq!([(6, 0.1), (7, 0.1), (9, 0.1)].map(|(at, ms)| shown(at, ms)), [0.3, 0.2, 0.1]);
+    }
+
+    /// The game can't keep what is going on, so it loads nothing, until it is asked not to keep it.
+    #[test]
+    fn a_state_that_was_not_loaded_can_be_asked_for_again() {
+        let mut runtime = Runtime::listen().expect("a local port");
+        let game = fake_game(runtime.endpoint().expect("an address"));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let until = |runtime: &mut Runtime, is_it: &dyn Fn(&Sample, &Runtime) -> bool| {
+            while Instant::now() < deadline {
+                let sample = runtime.poll();
+                if is_it(&sample, runtime) {
+                    return sample;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("the game doesn't answer");
+        };
+        until(&mut runtime, &|_, runtime| runtime.history().is_some());
+        assert!(runtime.load_state("State 1", Some("Before loading")));
+        let sample = until(&mut runtime, &|sample, _| sample.not_loaded.is_some() || sample.told.is_some());
+        assert_eq!((sample.not_loaded, sample.told), (Some(("State 1".into(), "It can't be kept".into())), None));
+        assert!(runtime.load_state("State 1", None));
+        let sample = until(&mut runtime, &|sample, _| sample.not_loaded.is_some() || sample.told.is_some());
+        assert_eq!((sample.not_loaded, sample.told), (None, Some(("It writes no saves now".into(), false))));
+        drop(runtime);
+        let _ = game.join();
+    }
+
+    /// It was asked for tick 5 and can only show the whole one before that.
+    #[test]
+    fn the_mark_goes_to_the_tick_the_game_really_shows() {
+        let mut runtime = Runtime::listen().expect("a local port");
+        let game = fake_game(runtime.endpoint().expect("an address"));
+        let (mut shown, mut asked) = (vec![], false);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while shown.last() != Some(&3) && Instant::now() < deadline {
+            shown.extend(runtime.poll().history.map(|history| history.tick));
+            asked = asked || runtime.history().is_some() && runtime.rewind_to_tick(5);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!((shown.last(), runtime.history().map(|history| history.tick)), (Some(&3), Some(3)));
+        drop(runtime);
+        let _ = game.join();
     }
 
     #[test]

@@ -35,6 +35,7 @@ mod scene_tree;
 mod selection;
 pub(crate) mod side_preview;
 mod snap3d;
+pub(crate) mod states;
 pub(crate) mod thumbs;
 mod together;
 mod tools;
@@ -99,6 +100,9 @@ enum Hit {
     Split(usize),
     SceneMenu,
     Scene(usize),
+    /// The states of the running game that can be loaded.
+    StatesMenu,
+    State(usize, states::StateDo),
     SamplesMenu,
     OpenSample(&'static str),
     PipelineMenu,
@@ -408,6 +412,8 @@ enum Edit {
     New,
     /// Which file of a list with all of them.
     File,
+    /// Another name for a state of the running game.
+    State(String),
     Field(usize, Property),
 }
 
@@ -459,6 +465,7 @@ enum Popup {
     Scenes,
     Pipeline,
     Samples,
+    States,
     Create,
     Components,
     Options(Property, Vec<(String, String)>),
@@ -475,6 +482,7 @@ impl Popup {
         match self {
             Self::Scenes => Some(Hit::SceneMenu),
             Self::Samples => Some(Hit::SamplesMenu),
+            Self::States => Some(Hit::StatesMenu),
             Self::Pipeline => Some(Hit::PipelineMenu),
             Self::Views => Some(Hit::View3D(viewport3d::Chip::Views)),
             Self::Arrange => Some(Hit::Arrange(viewport3d::Arrange::Menu)),
@@ -1122,12 +1130,19 @@ impl EngineWorkspaceView {
 
     pub(crate) fn runtime_sample(&mut self, mut sample: runtime::Sample) {
         if let Some(scene) = sample.scene.take() {
+            if self.play.scene.as_deref() != Some(&*scene) {
+                self.play.scene = Some(scene.clone());
+            }
             self.game_is_in(&scene);
         }
         if self.elsewhere.is_some() {
             (sample.entities, sample.replay, sample.changes, sample.picked) = (None, None, None, None);
         }
         if let Some(history) = sample.history {
+            // The game may show an earlier tick than the one it was asked for.
+            if self.play.history.is_some_and(|before| history.tick < before.tick) {
+                self.play.trails.rewind(history.tick);
+            }
             self.play.set_history(history);
         }
         if let Some(places) = sample.entities {
@@ -1145,6 +1160,9 @@ impl EngineWorkspaceView {
         }
         if let Some(heat) = sample.heat {
             self.play.heat = heat;
+        }
+        if let Some(states) = sample.states.take() {
+            self.play.states = states;
         }
         if let Some(rows) = sample.rows {
             self.tree.remote_rows = rows;
@@ -1543,7 +1561,7 @@ impl EngineWorkspaceView {
             .clamp(140.0, 250.0)
             .min(bounds.width * 0.3);
         let scene = Rect::new(x, bounds.y + 5.0, wide, 29.0);
-        let own_menu = matches!(self.popup, Some(Popup::Samples | Popup::Pipeline));
+        let own_menu = matches!(self.popup, Some(Popup::Samples | Popup::Pipeline | Popup::States));
         let hover = self.hover;
         let over = |rect: Rect| hover.is_some_and(|point| rect.contains(point));
         let toggle = |on: bool| if on { Button::On } else { Button::Plain };
@@ -1595,6 +1613,7 @@ impl EngineWorkspaceView {
                 "",
                 ctx.font.measure(first, 13.0).x + 24.0,
             ),
+            ("", "engine:script_runs", "How scripts run, and how far back in time the game can go", "", 28.0),
             (
                 if self.paused { "Resume" } else { "Pause" },
                 "engine:pause",
@@ -1616,6 +1635,8 @@ impl EngineWorkspaceView {
                 "Step back (,): start the game first",
                 46.0,
             ),
+            ("Save State", "engine:save_state", "Keep the game as it is now, to load it again later", "", 84.0),
+            ("Load State", "states", "The states of the game that were saved", "", 84.0),
             (
                 "Eject",
                 "eject",
@@ -1632,7 +1653,8 @@ impl EngineWorkspaceView {
             ),
         ];
         for (name, action, hint, stopped, width) in play {
-            if (action == "keep" && !self.running) || name.is_empty() {
+            let only_playing = matches!(action, "keep" | "states" | "engine:save_state");
+            if (only_playing && !self.running) || (name.is_empty() && action != "engine:script_runs") {
                 continue;
             }
             if x + width > bounds.right() - 100.0 {
@@ -1646,19 +1668,18 @@ impl EngineWorkspaceView {
                 _ if off => Button::Off,
                 "eject" => toggle(self.eject),
                 "keep" => toggle(self.play_keep),
+                "states" => toggle(matches!(self.popup, Some(Popup::States))),
                 _ => Button::Plain,
             };
             let glyph = match action {
                 "engine:run" => Some(("debug-start", "\u{25b6}")),
                 "engine:stop" => Some(("debug-stop", "\u{25a0}")),
+                "engine:script_runs" => Some(("settings-gear", "\u{2699}")),
                 _ => None,
             };
             icon_button(ctx, rect, glyph, name, look, over(rect) && !off);
-            hits.push(Region::new(
-                rect,
-                Hit::Toolbar(action),
-                if off { stopped } else { hint },
-            ));
+            let hit = if action == "states" { Hit::StatesMenu } else { Hit::Toolbar(action) };
+            hits.push(Region::new(rect, hit, if off { stopped } else { hint }));
             x += width + 4.0;
         }
         let render = Rect::new(x + 5.0, scene.y, 152.0, scene.height);
@@ -1872,6 +1893,7 @@ impl EngineWorkspaceView {
                     .map(|(name, value)| (name.clone(), Hit::Choice(property.clone(), value.clone())))
                     .collect()
             }
+            Popup::States => self.state_menu(),
             Popup::Views => self.view_menu(),
             Popup::Arrange => self.arrange_menu(),
             Popup::Prefabs => self
@@ -1918,7 +1940,7 @@ impl EngineWorkspaceView {
             }
             Edit::Tree => find(&Hit::FilterTree),
             Edit::Assets => find(&Hit::AssetSearch),
-            Edit::Component | Edit::New | Edit::File => None,
+            Edit::Component | Edit::New | Edit::File | Edit::State(_) => None,
             Edit::Field(_, property) => {
                 let field = find(&Hit::Property(property.clone()))?;
                 let Some((axis, count)) = editor.axis.as_ref().map(|part| part.0).zip(property.kind.axes()) else {
@@ -1987,6 +2009,7 @@ impl EngineWorkspaceView {
                 Edit::Component => "Find component",
                 Edit::New => "Find what to make",
                 Edit::File => "Find file",
+                Edit::State(_) => "New name of the state",
                 Edit::Field(_, property) => &*property.key,
             };
             let rect = Rect::new(left, top, width, TITLED);
@@ -2042,7 +2065,11 @@ impl EngineWorkspaceView {
                     theme.readable_muted(),
                 );
             });
+            let state = if let Hit::State(at, _) = &hit { Some(*at) } else { None };
             hits.push(Region::new(row, hit, text));
+            if let Some(at) = state {
+                self.paint_state_buttons(ctx, row, at, hits);
+            }
         }
     }
 
@@ -2097,7 +2124,7 @@ impl EngineWorkspaceView {
     /// Something else was pressed. What was typed counts, as after Enter.
     fn leave_edit(&mut self) {
         let Some(editor) = &self.edit else { return };
-        if !editor.all && matches!(editor.kind, Edit::Name(_) | Edit::Field(..)) {
+        if !editor.all && matches!(editor.kind, Edit::Name(_) | Edit::Field(..) | Edit::State(_)) {
             self.edit_text(Some(Key::Enter), None);
         }
         // The reason of what wasn't taken stays in the console, and what was searched for has been found.
@@ -2129,6 +2156,10 @@ impl EngineWorkspaceView {
                             .as_mut()
                             .map_or(Ok(()), |doc| doc.rename(id, &editor.text));
                         self.result(result);
+                    }
+                    Edit::State(name) => {
+                        let new = editor.text.trim().to_owned();
+                        self.play.renamed = (!new.is_empty() && new != name).then_some((name, new));
                     }
                     Edit::Field(..) if editor.differs && editor.text.is_empty() => {}
                     Edit::Field(id, ref property) => {
@@ -2345,6 +2376,7 @@ impl EngineWorkspaceView {
                 "save" => {
                     self.save_aside();
                 }
+                "engine:save_state" => self.save_state(ctx),
                 "zoom" => self.viewport.reset(self.layout(bounds).view),
                 "grid" => self.viewport.grid = !self.viewport.grid,
                 "colliders" => self.viewport.colliders = !self.viewport.colliders,
@@ -2395,6 +2427,13 @@ impl EngineWorkspaceView {
                     _ => Some(Popup::Scenes),
                 };
             }
+            Hit::StatesMenu => {
+                self.popup = match self.popup {
+                    Some(Popup::States) => None,
+                    _ => Some(Popup::States),
+                };
+            }
+            Hit::State(at, what) => self.press_state(at, what, ctx),
             Hit::SamplesMenu => {
                 self.popup = if matches!(self.popup, Some(Popup::Samples)) {
                     None

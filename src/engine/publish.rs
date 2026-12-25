@@ -32,6 +32,8 @@ use horizon::assets3d::CACHE_DIRECTORY;
 use package::{Entries, Files, META};
 use reach::{Inventory, Kind};
 
+use crate::script_runs::file::nameless;
+
 /// A game for a browser with a pack this large is refused, because the page holds all of it in memory.
 const MOST_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
@@ -730,8 +732,11 @@ fn dir_size(path: &Path) -> u64 {
 /// Cooks and packages `options.root`.
 pub(crate) fn publish(options: &Options, emit: &mut dyn FnMut(Event)) -> Result<Report, String> {
     let started = Instant::now();
-    let work = Work::new()?;
     let root = options.root.as_path();
+    if let Some(why) = fs::read_to_string(root.join("project.hor")).ok().as_deref().and_then(nameless) {
+        return Err(why);
+    }
+    let work = Work::new()?;
     let inventory = Inventory::scan(root, &[options.output.clone()])
         .map_err(|e| format!("{}: {e}", root.display()))?;
     emit(Event::Log(format!(
@@ -1133,6 +1138,22 @@ mod tests {
             manifest.stripped_bytes,
             size("assets/sprites/unused_junk.png") + size("prefabs/unused.prefab.hor")
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Playing needs no name, but whoever gets the game sees one.
+    #[test]
+    fn a_game_without_a_name_is_asked_for_one_before_anything_is_made() {
+        let root = project();
+        let manifest = root.join("project.hor");
+        let named = fs::read_to_string(&manifest).unwrap();
+        fs::write(&manifest, named.replace("name: \"Dash\", ", "")).unwrap();
+        let options = options(&root, Target::PackOnly);
+        let refused = publish(&options, &mut |_| panic!("nothing has begun")).unwrap_err();
+        assert!(refused.starts_with("project.hor: ") && refused.contains("no name"), "{refused}");
+        assert!(!options.output.exists());
+        fs::write(&manifest, named).unwrap();
+        publish(&options, &mut |_| {}).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
 

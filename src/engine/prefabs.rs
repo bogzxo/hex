@@ -411,28 +411,30 @@ fn look_at(
     // The offset only decides between those of one order.
     out.z_order = (out.order_in_layer * 1000.0 + out.z_offset.clamp(-499.0, 499.0)).round() as i32;
 
-    // The children of the nearest prefab in the chain that has any come with the instance.
-    if depth + 1 < MAX_PREFAB_DEPTH
-        && let Some(at) = chain.iter().position(|prefab| prefab.entities.len() > 1)
-        && let prefab = &chain[at]
-        && nesting.insert(prefab.path.clone())
-    {
+    if depth + 1 >= MAX_PREFAB_DEPTH || chain.iter().all(|prefab| prefab.entities.len() < 2) {
+        return out;
+    }
+    // The children of every prefab in the chain come with the instance, the nearest first.
+    let below = |(doc, root): (_, usize)| Level { doc, root, gone: removed_below(doc, root) };
+    let levels: Vec<_> = std::iter::once((doc, id)).chain(chain.iter().map(|prefab| (prefab.as_ref(), 0))).map(below).collect();
+    let mut drawn = HashSet::new();
+    for (at, prefab) in chain.iter().enumerate() {
+        if prefab.entities.len() < 2 || !nesting.insert(prefab.path.clone()) {
+            continue;
+        }
         // What stands between that prefab and here can take some of them away.
-        let nearer = chain[..at].iter().filter_map(|prefab| prefab.entities.first()).chain(doc.entities.get(id));
-        let removed: Vec<_> = removed.iter().copied().chain(nearer.flat_map(|node| node.removed_names())).collect();
+        let nearer = levels[..=at].iter().flat_map(|level| &level.gone).map(String::as_str);
+        let removed: Vec<_> = removed.iter().copied().chain(nearer).collect();
         for child in 1..prefab.entities.len() {
             if out.children.len() >= MAX_CHILDREN {
                 break;
             }
-            let path = path_of(prefab, child);
-            let is_gone = |name: &&str| path.strip_prefix(*name).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'));
-            if removed.iter().any(is_gone) {
+            let path = path_of(prefab, 0, child);
+            if removed.iter().any(|name| below_name(&path, name).is_some()) {
                 continue;
             }
-            let inside = |name: &&'_ str| name.strip_prefix(path.as_str()).and_then(|rest| rest.strip_prefix('.')).map(str::to_owned);
-            let below: Vec<String> = removed.iter().filter_map(inside).collect();
-            let below: Vec<_> = below.iter().map(String::as_str).collect();
-            let Some(world) = relative(prefab, child) else {
+            let below: Vec<_> = removed.iter().filter_map(|name| below_name(name, &path)).collect();
+            let Some(world) = placed(&levels, prefab, child) else {
                 continue;
             };
             let mut look = look_at(prefab, child, load, nesting, depth + 1, &below);
@@ -441,7 +443,10 @@ fn look_at(
                 if look.flip_y { -1.0 } else { 1.0 },
             ));
             let world = world * flip;
-            if let Some(asset) = look.asset_path.take().filter(|asset| !asset.is_empty()) {
+            // A nearer prefab can have another picture for the same child.
+            if let Some(asset) = look.asset_path.take().filter(|asset| !asset.is_empty())
+                && drawn.insert(path)
+            {
                 out.children.push(Child {
                     world,
                     size: look.size,
@@ -460,23 +465,101 @@ fn look_at(
                     nested
                 }));
         }
-        out.children.truncate(MAX_CHILDREN);
-        out.children.sort_by_key(|child| {
-            (
-                child.layer.as_deref().map_or(0, default_layer_rank),
-                child.z_order,
-            )
-        });
         nesting.remove(&prefab.path);
     }
+    out.children.truncate(MAX_CHILDREN);
+    out.children.sort_by_key(|child| {
+        (
+            child.layer.as_deref().map_or(0, default_layer_rank),
+            child.z_order,
+        )
+    });
     out
 }
 
-/// The names from the root of a prefab down to entity `id`, such as `Arm.Ring`. The root itself has none.
-fn path_of(prefab: &Document, id: usize) -> String {
-    let node = &prefab.entities[id];
+/// An instance or one of the prefabs behind it, with what it takes away of those farther from the instance.
+struct Level<'a> {
+    doc: &'a Document,
+    root: usize,
+    gone: Vec<String>,
+}
+
+/// The names of all that entity `root` and its children take away of a prefab, from `root` down, such as `Arm.look`. A
+/// child with a prefab of its own takes the place of the whole child.
+fn removed_below(doc: &Document, root: usize) -> Vec<String> {
+    let mut names: Vec<_> = doc.entities[root].removed_names().map(str::to_owned).collect();
+    for id in doc.all_below(root) {
+        let node = &doc.entities[id];
+        if node.base.is_some() || node.removed_names().next().is_some() {
+            let path = path_of(doc, root, id);
+            names.extend(node.removed_names().map(|name| format!("{path}.{name}")));
+            names.extend(node.base.is_some().then_some(path));
+        }
+    }
+    names
+}
+
+/// What is left of `path` below `name`, `Ring.look` of `Arm.Ring.look` below `Arm`. Nothing is left of `name` itself.
+fn below_name<'a>(path: &'a str, name: &str) -> Option<&'a str> {
+    let rest = path.strip_prefix(name)?;
+    if rest.is_empty() { Some(rest) } else { rest.strip_prefix('.') }
+}
+
+/// Where entity `id` of `prefab`, one of the `levels`, is relative to the instance. Each value is that of the nearest level
+/// that says one. None if it or one of its parents is disabled.
+fn placed(levels: &[Level<'_>], prefab: &Document, id: usize) -> Option<Affine2> {
+    let mut world = Affine2::IDENTITY;
+    let mut current = Some(id);
+    while let Some(index) = current.filter(|&index| index != 0) {
+        let path = path_of(prefab, 0, index);
+        let value = |key: &str| {
+            for level in levels {
+                if let Some(value) = said(level.doc, level.root, &path, key, false) {
+                    return Some(value);
+                }
+                if level.gone.iter().any(|name| below_name(&path, name).is_some()) {
+                    return None;
+                }
+            }
+            None
+        };
+        if value("enabled") == Some("false") {
+            return None;
+        }
+        let node = &prefab.entities[index];
+        let mut transform = node.transform(&prefab.source);
+        transform.position = value("at").and_then(vector).unwrap_or(Vec2::ZERO);
+        transform.rotation = value("rotation").and_then(angle).unwrap_or(0.0);
+        transform.scale = value("scale").and_then(vector).unwrap_or(Vec2::ONE);
+        world = transform.affine() * world;
+        current = node.parent;
+    }
+    Some(world)
+}
+
+/// What entity `id` says of `key` of the child at `path` below it, in the child or as `Arm.at`. `is_of_copy` is true for a
+/// child that has a prefab of its own and for what is below that one. What it doesn't say itself, that prefab says.
+fn said<'a>(doc: &'a Document, id: usize, path: &str, key: &str, is_of_copy: bool) -> Option<&'a str> {
+    let node = &doc.entities[id];
+    if path.is_empty() {
+        return if is_of_copy { node.pose(&doc.source, key) } else { field_value(&node.fields, &doc.source, &[key]) };
+    }
+    let is_it = |field: &&Field| {
+        field.name.rsplit_once('.').is_some_and(|(of, last)| of.eq_ignore_ascii_case(path) && last.eq_ignore_ascii_case(key))
+    };
+    if let Some(field) = node.fields.iter().find(is_it) {
+        return Some(&doc.source[field.value.clone()]);
+    }
+    let inside = |child: usize| Some((child, below_name(path, &doc.entities[child].name)?));
+    let (child, rest) = doc.children_of(id).find_map(inside)?;
+    said(doc, child, rest, key, is_of_copy || doc.entities[child].base.is_some())
+}
+
+/// The names from entity `root` down to `id`, such as `Arm.Ring`. The root itself has none.
+fn path_of(doc: &Document, root: usize, id: usize) -> String {
+    let node = &doc.entities[id];
     match node.parent {
-        Some(parent) if parent != 0 => format!("{}.{}", path_of(prefab, parent), node.name),
+        Some(parent) if parent != root => format!("{}.{}", path_of(doc, root, parent), node.name),
         _ => node.name.clone(),
     }
 }

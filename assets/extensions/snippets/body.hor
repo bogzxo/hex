@@ -1,0 +1,48 @@
+namespace Snippets;
+
+/// What a word is written out as. In `body`, `${1:name}` is the first place where Tab goes, with `name` selected in it, `$2` the second
+/// with nothing, and `$0` where it ends. A tab is one step of indentation, and `\$` a dollar.
+struct Snippet { body: text, about: text = "" }
+
+/// Where Tab goes, by how many letters are in front of it.
+struct Place { order: int, at: int, length: int }
+
+struct Body { written: text, places: list<Place> }
+
+/// The text of a snippet and its places in the order Tab goes to them, with `$0` as the last.
+func read_body(body: text, indent: text): Body {
+    let places: list<Place> = [];
+    var (written, at) = ("", 0);
+    for mark in regex.find_all("\\t|\\\\\\$|\\$\\d+|\\$\\{\\d+(:[^}]*)?\\}", body) {
+        let sign: text = mark.text;
+        written += body[at..mark.start];
+        at = mark.end;
+        if sign == "\t" {
+            written += indent;
+        } else if sign == "\\$" {
+            written += "$";
+        } else {
+            let number: text = regex.find("\\d+", sign).text;
+            let order = number == "0" ? 1000000 : core.text.int(number);
+            let colon = core.text.index_of(sign, ":");
+            let inside = colon < 0 ? "" : sign[colon + 1..^1];
+            // A place that is there twice, `${1:i}` in a loop, is written both times, and Tab goes to the first.
+            if !places.any(place => place.order == order) {
+                places.push({ order: order, at: written.length, length: inside.length });
+            }
+            written += inside;
+        }
+    }
+    Body { written: written + body[at..], places: places.sort_by(place => place.order) }
+}
+
+/// Where a place is in the file if the text was put in at `from`, with a margin in front of every line but the first.
+func spot_of(written: text, place: Place, from: hex.Position, margin: int): Spot {
+    let lines = core.text.split(written[..place.at], "\n");
+    let before = lines[^1].length;
+    Spot {
+        line: from.line + lines.length - 1,
+        column: lines.length == 1 ? from.column + before : margin + before + 1,
+        length: place.length,
+    }
+}

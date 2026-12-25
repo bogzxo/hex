@@ -1,0 +1,106 @@
+// The commands for lines work on the lines of the selection, or on the whole file if nothing is selected. A selection that ends
+// at the start of a line leaves that line out. Each is one step to undo.
+namespace TextTools;
+
+/// The lines a command works on, with both ends. The first line of a file is 1.
+struct Lines { first: int, last: int, is_file: bool = false }
+
+@command("Sort lines")
+func sort_lines() { change_lines(sorted); }
+
+@command("Sort lines, ignoring case")
+func sort_lines_ignoring_case() { change_lines(lines => lines.sort_by(line => core.text.lower(line))); }
+
+@command("Reverse lines")
+func reverse_lines() { change_lines(reversed); }
+
+@command("Unique lines")
+func unique_lines() { change_lines(unique); }
+
+@command("Remove blank lines")
+func remove_blank_lines() { change_lines(lines => lines.filter(line => core.text.trim(line) != "")); }
+
+@command("Join lines", shortcut: "Ctrl+Shift+J")
+func join_lines() {
+    let selected = hex.selection();
+    if selected == null { return; }
+    var at = lines_of(selected);
+    if at.is_file {
+        // With nothing selected it is the line of the caret and the one below it.
+        at = Lines { first: selected.caret.line, last: selected.caret.line + 1 };
+    }
+    let lines = hex.lines(at.first, at.last) ?? [];
+    if lines.length > 1 { put_lines(at, lines, [joined(lines)]); }
+}
+
+@command("Align lines on...")
+func align_lines() {
+    let on = await hex.prompt("Align lines", message: "What to line the selected lines up on.", value: "=", button: "Align");
+    if on != null && on != "" { change_lines(lines => aligned(lines, on)); }
+}
+
+func lines_of(selected: hex.Selection): Lines {
+    let (from, to) = (selected.from, selected.to);
+    if from == to { return Lines { first: 1, last: (hex.lines() ?? []).length, is_file: true }; }
+    Lines { first: from.line, last: to.column == 1 && to.line > from.line ? to.line - 1 : to.line }
+}
+
+func change_lines(change: func(list<text>): list<text>) {
+    let selected = hex.selection();
+    if selected == null { return; }
+    let at = lines_of(selected);
+    let lines = hex.lines(at.first, at.last) ?? [];
+    put_lines(at, lines, change(lines));
+}
+
+/// Puts `changed` in place of `lines`, and selects them again if they were selected.
+func put_lines(at: Lines, lines: list<text>, changed: list<text>) {
+    let written = core.text.join(changed, "\n");
+    if written == core.text.join(lines, "\n") {
+        hex.say("nothing to change");
+        return;
+    }
+    let from = hex.Position { line: at.first, column: 1 };
+    hex.replace(from, { line: at.last, column: lines[^1].length + 1 }, written);
+    if !at.is_file && changed.length > 0 {
+        hex.select(from, to: { line: at.first + changed.length - 1, column: changed[^1].length + 1 });
+    }
+}
+
+func sorted(lines: list<text>): list<text> => core.list.sort(lines);
+
+func reversed(lines: list<text>): list<text> => core.list.reverse(lines);
+
+func unique(lines: list<text>): list<text> {
+    let seen: map<text, bool> = {};
+    for line in lines { seen[line] = true; }
+    core.map.keys(seen)
+}
+
+func trim_end(line: text): text => regex.replace("\\s+$", line, "");
+
+/// All lines as one, with a blank between them and without the indents after the first.
+func joined(lines: list<text>): text {
+    var all = trim_end(lines[0]);
+    for line in lines[1..] {
+        let next = core.text.trim(line);
+        if next != "" { all += all == "" ? next : " " + next; }
+    }
+    all
+}
+
+/// Every line that has `on` gets blanks in front of it, so that it stands in the same column everywhere.
+func aligned(lines: list<text>, on: text): list<text> {
+    var widest = 0;
+    for line in lines {
+        let at = core.text.index_of(line, on);
+        if at >= 0 { widest = max(widest, trim_end(line[..at]).length); }
+    }
+    lines.map(line => {
+        let at = core.text.index_of(line, on);
+        if at < 0 { return line; }
+        let before = core.text.pad_end(trim_end(line[..at]), widest);
+        let after = core.text.trim(line[at + on.length..]);
+        after == "" ? $"{before} {on}" : $"{before} {on} {after}"
+    })
+}

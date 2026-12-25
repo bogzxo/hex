@@ -1,0 +1,11 @@
+project {
+    name: "Goodbye, Dolly!",
+    namespace: GoodbyeDolly,
+    version: 2.0.0,
+    entry: GoodbyeDolly.main,
+    typing: strict,
+    authors: "bogz",
+    extension: {
+        about: "A random greeting in the title bar as Hex starts, and a new one every minute.",
+    },
+}

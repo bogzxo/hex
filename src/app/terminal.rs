@@ -200,6 +200,8 @@ impl super::HexApp {
                 term.set_keys_files(vec![keys]);
             }
         });
+        // A folder that was opened before the panel existed has not reached it.
+        self.terminal_sync_workspace();
     }
 
     /// Starts a shell when the user picks the Terminal tab with no existing terminal.
@@ -254,7 +256,7 @@ impl super::HexApp {
             .iter()
             .map(str::to_owned)
             .collect();
-        let trusted = self.extensions.workspace_trusted() || self.tools.policy.workspace_trusted;
+        let trusted = self.tools.policy.workspace_trusted;
         let open_roots = self.workspace_folders();
         let dir = plugins_dir.to_path_buf();
         self.terminal_with(move |term| {
@@ -308,7 +310,7 @@ impl super::HexApp {
             .iter()
             .map(str::to_owned)
             .collect();
-        let trusted = self.extensions.workspace_trusted() || self.tools.policy.workspace_trusted;
+        let trusted = self.tools.policy.workspace_trusted;
         let open_roots = self.workspace_folders();
         self.terminal_with(move |term| {
             let options = TerminalHostOptions {
@@ -798,8 +800,7 @@ impl super::HexApp {
             return false;
         }
 
-        let trusted =
-            consented || self.extensions.workspace_trusted() || self.tools.policy.workspace_trusted;
+        let trusted = consented || self.tools.policy.workspace_trusted;
         if !trusted {
             let request = ConfirmAlertRequest::new(
                 "Run task from an untrusted workspace?",

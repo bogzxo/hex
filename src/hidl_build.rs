@@ -22,18 +22,8 @@ const SMALL_PX: f32 = 12.0;
 /// The compiler's own names behind a plain label, shown while the pointer rests on it.
 fn expert_lines(hit: Hit) -> Option<&'static [&'static str]> {
     Some(match hit {
-        Hit::ProfileInstant => &[
-            "HIDLBUN1 zero-tool bundle (~25 ms)",
-            "Cranelift JIT + VM + Horizon.UI",
-        ],
-        Hit::ProfileAot => &[
-            "Cranelift AOT release (--release)",
-            "SCCP + inline + GuardType elim + native object + SHA256 manifest",
-        ],
         Hit::GateCheck => &["Static check: hidl check"],
         Hit::GateTests => &["Project tests: hidl test"],
-        Hit::GateJit => &["Verify JIT==VM (I1)"],
-        Hit::GateSpans => &["Embed crash replay spans"],
         _ => return None,
     })
 }
@@ -42,21 +32,10 @@ fn hairline(theme: &horizon_ui::Theme) -> Color {
     theme.hairline()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum BuildProfile {
-    /// Zero-tool `HIDLBUN1` standalone `.exe` (~25 ms).
-    #[default]
-    InstantBundle,
-    /// Full MIR optimization + Cranelift native AOT release (`--release`).
-    ProductionAot,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreFlightGates {
     pub static_check: bool,
     pub run_tests: bool,
-    pub verify_jit_vm: bool,
-    pub embed_spans: bool,
 }
 
 impl Default for PreFlightGates {
@@ -64,8 +43,6 @@ impl Default for PreFlightGates {
         Self {
             static_check: true,
             run_tests: false,
-            verify_jit_vm: false,
-            embed_spans: true,
         }
     }
 }
@@ -87,24 +64,8 @@ pub struct BuildStageRow {
 
 impl BuildStageRow {
     pub fn default_stages() -> Vec<Self> {
-        vec![
-            Self {
-                label: "Check & Types".to_owned(),
-                status: StageStatus::Pending,
-            },
-            Self {
-                label: "MIR Optimize".to_owned(),
-                status: StageStatus::Pending,
-            },
-            Self {
-                label: "Cranelift Native Tier".to_owned(),
-                status: StageStatus::Pending,
-            },
-            Self {
-                label: "Bundle & Stamp .exe".to_owned(),
-                status: StageStatus::Pending,
-            },
-        ]
+        let one = |label: &str| Self { label: label.to_owned(), status: StageStatus::Pending };
+        vec![one("Check the scripts"), one("Run the tests"), one("Build the program")]
     }
 }
 
@@ -118,7 +79,8 @@ pub struct BuildArtifact {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BuildCenterEvent {
-    SetProfile(BuildProfile),
+    /// Opens the values for finished builds.
+    OpenSettings,
     ToggleGate(&'static str),
     BrowseTarget,
     StartBuild,
@@ -133,7 +95,8 @@ pub struct BuildCenterSnapshot {
     pub input_path: String,
     pub output_path: String,
     pub runner_label: String,
-    pub profile: BuildProfile,
+    /// How the scripts of the build run, in a few words.
+    pub scripts: String,
     pub gates: PreFlightGates,
     pub building: bool,
     pub stages: Vec<BuildStageRow>,
@@ -147,7 +110,7 @@ impl Default for BuildCenterSnapshot {
             input_path: String::new(),
             output_path: String::new(),
             runner_label: "Self-contained hex-ide.exe runner".to_owned(),
-            profile: BuildProfile::InstantBundle,
+            scripts: String::new(),
             gates: PreFlightGates::default(),
             building: false,
             stages: BuildStageRow::default_stages(),
@@ -159,13 +122,10 @@ impl Default for BuildCenterSnapshot {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Hit {
-    ProfileInstant,
-    ProfileAot,
+    Settings,
     BrowseTarget,
     GateCheck,
     GateTests,
-    GateJit,
-    GateSpans,
     BuildBtn,
     ToggleLog,
     RunBtn,
@@ -274,70 +234,17 @@ impl HidlBuildCenterWindow {
         let inner_w = win.width - PAD * 2.0;
         let mut y = win.y + 16.0;
 
-        // Build Profile cards (2-column)
-        let card_w = (inner_w - 14.0) * 0.5;
-        let profiles = [
-            (
-                BuildProfile::InstantBundle,
-                Hit::ProfileInstant,
-                "zap",
-                "Fast build",
-                "One file, starts in a moment",
-            ),
-            (
-                BuildProfile::ProductionAot,
-                Hit::ProfileAot,
-                "rocket",
-                "Optimised build",
-                "Slower to make, fastest to run",
-            ),
-        ];
-        for (i, (prof, hit, icon, title, sub)) in profiles.into_iter().enumerate() {
-            let r = Rect::new(x + i as f32 * (card_w + 14.0), y, card_w, 72.0);
-            let sel = self.snap.profile == prof;
-            ctx.canvas.rounded_rect(
-                r,
-                8.0,
-                if sel {
-                    theme.accent.with_alpha(0.14)
-                } else if self.hover == Some(hit) {
-                    theme.hover
-                } else {
-                    theme.elevated
-                },
-            );
-            ctx.canvas.stroke_rect(
-                r,
-                8.0,
-                if sel { 1.5 } else { 1.0 },
-                if sel { theme.accent } else { line },
-            );
-            self.draw_icon(
-                ctx,
-                icon,
-                Vec2::new(r.x + 16.0, r.y + 15.0),
-                16.0,
-                if sel { theme.accent } else { theme.muted },
-            );
-            let text_clip = Rect::new(r.x + 16.0, r.y, (r.width - 32.0).max(0.0), r.height);
-            ctx.canvas.clipped(text_clip, |c| {
-                c.text(
-                    &ui_semi,
-                    title,
-                    Vec2::new(r.x + 40.0, r.y + 14.0),
-                    FONT_PX,
-                    theme.text,
-                );
-                c.text(
-                    &ui_font,
-                    sub,
-                    Vec2::new(r.x + 16.0, r.y + 42.0),
-                    SMALL_PX,
-                    theme.muted,
-                );
-            });
-            hits.push((r, hit));
-        }
+        // How the scripts run, with the way to change it.
+        let card = Rect::new(x, y, inner_w, 72.0);
+        ctx.canvas.rounded_rect(card, 8.0, theme.elevated);
+        ctx.canvas.stroke_rect(card, 8.0, 1.0, line);
+        let words = Rect::new(card.x + 16.0, card.y, (card.width - 16.0 - 130.0).max(0.0), card.height);
+        ctx.canvas.clipped(words, |c| {
+            c.text(&ui_semi, "How its scripts run", Vec2::new(words.x, card.y + 14.0), FONT_PX, theme.text);
+            c.text(&ui_font, &self.snap.scripts, Vec2::new(words.x, card.y + 42.0), SMALL_PX, theme.muted);
+        });
+        let change = Rect::new(card.right() - 110.0, card.y + 22.0, 94.0, 28.0);
+        self.draw_button(ctx, change, "Change…", Some("settings-gear"), false, Hit::Settings, &mut hits);
         y += 86.0;
 
         // Target & Output card
@@ -393,7 +300,7 @@ impl HidlBuildCenterWindow {
         );
         y += io_card.height + 14.0;
 
-        // Pre-Flight Gates: the everyday three, then the one under Advanced.
+        // What is done before the build.
         let gate_rows = [
             (
                 "Check for mistakes first",
@@ -405,36 +312,10 @@ impl HidlBuildCenterWindow {
                 self.snap.gates.run_tests,
                 Hit::GateTests,
             ),
-            (
-                "Keep crash details",
-                self.snap.gates.embed_spans,
-                Hit::GateSpans,
-            ),
-            (
-                "Check compiler output",
-                self.snap.gates.verify_jit_vm,
-                Hit::GateJit,
-            ),
         ];
-        const ADVANCED_GAP: f32 = 24.0;
-        ctx.canvas.text(
-            &ui_font,
-            "Advanced",
-            Vec2::new(x, y + 2.0 * 26.0 + 6.0),
-            SMALL_PX,
-            theme.muted,
-        );
         let gw = (inner_w - 24.0) * 0.5;
         for (i, (label, on, hit)) in gate_rows.into_iter().enumerate() {
-            let col = if i < 3 { i % 2 } else { 0 };
-            let row = if i < 3 { i / 2 } else { 2 };
-            let extra = if i < 3 { 0.0 } else { ADVANCED_GAP };
-            let gr = Rect::new(
-                x + col as f32 * (gw + 24.0),
-                y + row as f32 * 26.0 + extra,
-                gw,
-                22.0,
-            );
+            let gr = Rect::new(x + i as f32 * (gw + 24.0), y, gw, 22.0);
             let box_r = Rect::new(gr.x, gr.y + 3.0, 16.0, 16.0);
             ctx.canvas
                 .rounded_rect(box_r, 4.0, if on { theme.accent } else { theme.elevated });
@@ -466,7 +347,7 @@ impl HidlBuildCenterWindow {
             );
             hits.push((gr, hit));
         }
-        y += 62.0 + ADVANCED_GAP;
+        y += 36.0;
 
         // Build CTA row + Stage pipeline
         let build_btn = Rect::new(x + inner_w - 196.0, y, 196.0, 32.0);
@@ -485,17 +366,17 @@ impl HidlBuildCenterWindow {
         );
         ctx.canvas.text(
             &ui_semi,
-            "Pipeline stages",
+            "Steps",
             Vec2::new(x, y + 7.0),
             FONT_PX,
             theme.text,
         );
         y += 40.0;
 
-        let stage_card = Rect::new(x, y, inner_w, 108.0);
+        let stage_card = Rect::new(x, y, inner_w, 14.0 + self.snap.stages.len() as f32 * 23.0);
         ctx.canvas.rounded_rect(stage_card, 8.0, theme.elevated);
         ctx.canvas.stroke_rect(stage_card, 8.0, 1.0, line);
-        for (i, stage) in self.snap.stages.iter().take(4).enumerate() {
+        for (i, stage) in self.snap.stages.iter().enumerate() {
             let ry = stage_card.y + 10.0 + i as f32 * 23.0;
             let (badge, col) = match &stage.status {
                 StageStatus::Pending => ("Pending".to_owned(), theme.muted),
@@ -735,24 +616,13 @@ impl Widget for HidlBuildCenterWindow {
                 Phase::Down if win.contains(ptr.position) => {
                     ctx.consume();
                     match self.hit_at(ptr.position) {
-                        Some(Hit::ProfileInstant) => {
-                            self.events
-                                .push(BuildCenterEvent::SetProfile(BuildProfile::InstantBundle));
-                        }
-                        Some(Hit::ProfileAot) => {
-                            self.events
-                                .push(BuildCenterEvent::SetProfile(BuildProfile::ProductionAot));
-                        }
+                        Some(Hit::Settings) => self.events.push(BuildCenterEvent::OpenSettings),
                         Some(Hit::BrowseTarget) => self.events.push(BuildCenterEvent::BrowseTarget),
                         Some(Hit::GateCheck) => {
                             self.events.push(BuildCenterEvent::ToggleGate("check"))
                         }
                         Some(Hit::GateTests) => {
                             self.events.push(BuildCenterEvent::ToggleGate("tests"))
-                        }
-                        Some(Hit::GateJit) => self.events.push(BuildCenterEvent::ToggleGate("jit")),
-                        Some(Hit::GateSpans) => {
-                            self.events.push(BuildCenterEvent::ToggleGate("spans"))
                         }
                         Some(Hit::BuildBtn) => self.events.push(BuildCenterEvent::StartBuild),
                         Some(Hit::ToggleLog) => self.log_expanded = !self.log_expanded,
@@ -786,74 +656,4 @@ impl Widget for HidlBuildCenterWindow {
             _ => {}
         }
     }
-}
-
-/// Computes a lowercase hex SHA-256 digest in pure Rust (zero external crate deps).
-pub fn sha256_hex(data: &[u8]) -> String {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
-        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
-        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
-        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
-        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-        0xc67178f2,
-    ];
-    let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    let bit_len = (data.len() as u64) * 8;
-    let mut msg = data.to_vec();
-    msg.push(0x80);
-    while (msg.len() % 64) != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-    for chunk in msg.chunks_exact(64) {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap());
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let t1 = hh
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-            hh = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
-        }
-        for (slot, delta) in h.iter_mut().zip([a, b, c, d, e, f, g, hh]) {
-            *slot = slot.wrapping_add(delta);
-        }
-    }
-    let mut out = String::with_capacity(64);
-    for word in h {
-        out.push_str(&format!("{word:08x}"));
-    }
-    out
 }

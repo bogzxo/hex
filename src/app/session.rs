@@ -620,7 +620,7 @@ impl super::HexApp {
         let roots = self.workspace_folders();
         let primary = roots.first().cloned();
         let extra = roots.iter().skip(1).cloned().collect();
-        self.vcs.borrow_mut().attach_workspace(roots);
+        self.vcs_attach(roots);
         self.tools.set_workspace_roots(primary, extra);
         self.terminal_sync_workspace();
         let settings_id = self.settings_panel;
@@ -655,6 +655,7 @@ impl super::HexApp {
         self.session_state.controller.mark_dirty();
         // The workspace's `.hex/settings.hor` may override anything: apply it now, not at the poll.
         self.preferences_refresh();
+        self.script_runs_opened(folder);
     }
 
     /// Call after a document is opened so recents and session dirty state stay current.

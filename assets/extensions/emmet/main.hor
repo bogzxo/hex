@@ -1,0 +1,100 @@
+// HTML written short. An abbreviation before the caret, `ul>li.item$*3>a{Link $}`, becomes the HTML it stands for, on Tab in the
+// files it is switched on for and only if it looks like one, or on Ctrl+Alt+E in any file. Undo puts the abbreviation back.
+//
+//   div#main.wide          an element, an id and classes. Without a name it is a div, or an li in a list, a tr in a table
+//   a[href=# title="Hi"]   attributes with quotes or without, [disabled] is one with nothing in it
+//   p{Some text}           text inside
+//   ul>li                  a child, nav>ul>li is three deep
+//   h1+p                   one beside the other
+//   div>p^h2               ^ goes up a level, ^^ two
+//   li*3                   three of them. $ is the number of each, item$$ is item01, $@- counts down, $@3 begins with 3
+//   (dt+dd)*2              a group, once or several times
+//   ! or html:5            a page to begin with, and link:css, input:email, btn:s and the other names in html.hor
+//
+// The caret goes into the first empty attribute or element. What is written has the indent of the line the abbreviation is in.
+namespace Emmet;
+
+@command("Expand abbreviation", shortcut: "Ctrl+Alt+E")
+func expand_here() {
+    if !expand(from_tab: false) { hex.say("no abbreviation before the caret"); }
+}
+
+func main() {
+    hex.on_tab(() => {
+        let endings = core.text.split(core.text.lower(settings.files), ",").map(ending => core.text.trim(ending));
+        settings.tab && ending_now() in endings && expand(from_tab: true)
+    });
+}
+
+/// The ending of the file on screen in small letters, `".html"`.
+func ending_now(): text => "." + core.text.lower(path.ext(hex.file() ?? ""));
+
+/// Writes out the abbreviation before the caret and says whether there was one.
+func expand(from_tab: bool): bool {
+    let selected = hex.selection();
+    if selected == null || selected.text != "" { return false; }
+    let at = selected.caret;
+    let line = (hex.lines(at.line, at.line) ?? [""])[0];
+    let before = line[..at.column - 1];
+    // Inside of a tag, `<div cla`, Tab is better left to indent.
+    if from_tab && regex.is_match("<[^<>]*$", before) { return false; }
+    let start = start_of(before);
+    let nodes = start == before.length ? null : read(before[start..]);
+    if nodes == null || nodes.length == 0 { return false; }
+    if from_tab && !looks_like_one(before[start..], nodes) { return false; }
+
+    let maker = Maker();
+    let elements = maker.elements(nodes, "", null);
+    if maker.made > MOST {
+        hex.say($"that abbreviation makes more than {MOST} elements, it was left as it is");
+        return true;
+    }
+    let ending = ending_now();
+    let style = Style {
+        indent: hex.indent(),
+        is_jsx: ending in [".jsx", ".tsx"],
+        closes: ending in [".jsx", ".tsx", ".xhtml", ".xml"],
+    };
+    let margin: text = regex.find("^[ \\t]*", line).text;
+    let parts = core.text.split(core.text.replace(html(elements, "\n", style), "\n", "\n" + margin), CARET);
+    let written = core.text.join(parts, "");
+    let caret = parts.length == 1 ? written.length : parts[0].length;
+    hex.replace({ line: at.line, column: start + 1 }, at, written, caret: caret);
+    true
+}
+
+/// Where the abbreviation at the end of `line` begins, its length if there is none.
+func start_of(line: text): int {
+    var (at, braces, brackets) = (line.length, 0, 0);
+    while at > 0 {
+        let sign = line[at - 1];
+        if braces > 0 {
+            if sign == "}" { braces += 1; }
+            if sign == "{" { braces -= 1; }
+        } else if brackets > 0 {
+            if sign == "]" { brackets += 1; }
+            if sign == "[" { brackets -= 1; }
+        } else if sign == "}" {
+            braces = 1;
+        } else if sign == "]" {
+            brackets = 1;
+        } else if !regex.is_match("[\\w:$@!#.>+^*()-]", sign) {
+            break;
+        }
+        at -= 1;
+    }
+    if braces > 0 || brackets > 0 { return line.length; }
+
+    // The end of a tag that was written in front of it, `<p>ul>li` or `<br/>p`, isn't a part of it.
+    if at > 0 && line[at - 1] in "</\"'" || at < line.length && line[at] == ">" {
+        let close = core.text.index_of(line[at..], ">");
+        return close < 0 ? line.length : at + close + 1;
+    }
+    at
+}
+
+/// Whether it is plainly an abbreviation, so that Tab behind a usual word in a sentence is still Tab.
+func looks_like_one(written: text, nodes: list<Node>): bool {
+    if regex.is_match("[>+^*#.\\[{(!:]", written) { return true; }
+    nodes.length == 1 && (nodes[0].name in KNOWN || nodes[0].name in SNIPPETS)
+}

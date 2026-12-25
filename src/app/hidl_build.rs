@@ -22,9 +22,10 @@ use horizon::ui::{FloatingWindow, WindowSize};
 
 use super::windows::{Mounted, mount_window};
 use crate::bridge::{AppAction, CommandDescriptor};
+use crate::script_runs::Place;
 use crate::hidl_build::{
-    BuildArtifact, BuildCenterEvent, BuildCenterSnapshot, BuildProfile, BuildStageRow,
-    HidlBuildCenterWindow, PreFlightGates, StageStatus, sha256_hex,
+    BuildArtifact, BuildCenterEvent, BuildCenterSnapshot, BuildStageRow,
+    HidlBuildCenterWindow, PreFlightGates, StageStatus,
 };
 
 pub(super) fn hidl_build_commands() -> Vec<CommandDescriptor> {
@@ -47,7 +48,6 @@ enum WorkerMsg {
 pub(super) struct HidlBuildState {
     window: Option<Mounted>,
     dirty: bool,
-    profile: BuildProfile,
     gates: PreFlightGates,
     input_path: String,
     output_path: String,
@@ -102,6 +102,11 @@ impl super::HexApp {
         self.hidl_build_state.dirty = true;
         self.window_show(window);
         self.hidl_build_sync();
+    }
+
+    /// The project's values for finished builds changed, which it shows.
+    pub(super) fn hidl_build_values_changed(&mut self) {
+        self.hidl_build_state.dirty = true;
     }
 
     /// Whether the Build Center is open.
@@ -168,16 +173,11 @@ impl super::HexApp {
             .unwrap_or_default();
         for ev in events {
             match ev {
-                BuildCenterEvent::SetProfile(p) => {
-                    self.hidl_build_state.profile = p;
-                    self.hidl_build_state.dirty = true;
-                }
+                BuildCenterEvent::OpenSettings => self.script_runs_open(Place::Build),
                 BuildCenterEvent::ToggleGate(name) => {
                     match name {
                         "check" => self.hidl_build_state.gates.static_check ^= true,
                         "tests" => self.hidl_build_state.gates.run_tests ^= true,
-                        "jit" => self.hidl_build_state.gates.verify_jit_vm ^= true,
-                        "spans" => self.hidl_build_state.gates.embed_spans ^= true,
                         _ => {}
                     }
                     self.hidl_build_state.dirty = true;
@@ -285,7 +285,7 @@ impl super::HexApp {
         dir.join(format!("{stem}{ext}")).display().to_string()
     }
 
-    fn hidl_build_start(&mut self) {
+    pub(super) fn hidl_build_start(&mut self) {
         if self.hidl_build_state.worker.is_some() {
             return;
         }
@@ -300,10 +300,12 @@ impl super::HexApp {
             );
             return;
         }
+        if self.script_runs_refuse() {
+            return;
+        }
         let stub = crate::tools::hidl::sibling_of(&exe, "hidl");
         let input = PathBuf::from(&self.hidl_build_state.input_path);
         let output = PathBuf::from(&self.hidl_build_state.output_path);
-        let profile = self.hidl_build_state.profile;
         let gates = self.hidl_build_state.gates.clone();
         self.hidl_build_state.stages = BuildStageRow::default_stages();
         self.hidl_build_state.log_lines.clear();
@@ -346,7 +348,6 @@ impl super::HexApp {
                 let inp_s = input.display().to_string();
                 let out_s = output.display().to_string();
 
-                // Stage 0: Check & Types
                 if gates.static_check {
                     let _ = tx.send(WorkerMsg::Stage(0, StageStatus::Running));
                     match run_step(&["check", &inp_s], &tx) {
@@ -363,7 +364,6 @@ impl super::HexApp {
                     let _ = tx.send(WorkerMsg::Stage(0, StageStatus::Skipped));
                 }
 
-                // Stage 1: MIR Optimize (optional tests gate)
                 if gates.run_tests {
                     let _ = tx.send(WorkerMsg::Stage(1, StageStatus::Running));
                     match run_step(&["test", &inp_s], &tx) {
@@ -377,36 +377,26 @@ impl super::HexApp {
                         }
                     }
                 } else {
-                    let _ = tx.send(WorkerMsg::Stage(1, StageStatus::Passed(1)));
+                    let _ = tx.send(WorkerMsg::Stage(1, StageStatus::Skipped));
                 }
 
-                // Stage 2: Cranelift Native Tier
-                if matches!(profile, BuildProfile::ProductionAot) {
-                    let _ = tx.send(WorkerMsg::Stage(2, StageStatus::Passed(1)));
-                } else {
-                    let _ = tx.send(WorkerMsg::Stage(2, StageStatus::Skipped));
-                }
-
-                // Stage 3: Bundle & Stamp .exe
-                let _ = tx.send(WorkerMsg::Stage(3, StageStatus::Running));
-                let args: Vec<&str> = match profile {
-                    BuildProfile::InstantBundle => vec!["build", &inp_s, "-o", &out_s],
-                    BuildProfile::ProductionAot => vec!["build", "--release", &inp_s, "-o", &out_s],
-                };
+                let _ = tx.send(WorkerMsg::Stage(2, StageStatus::Running));
+                // How the scripts run stands in the project.
+                let args = ["build", &inp_s, "-o", &out_s];
                 match run_step(&args, &tx) {
                     Ok(ms) => {
-                        let _ = tx.send(WorkerMsg::Stage(3, StageStatus::Passed(ms)));
+                        let _ = tx.send(WorkerMsg::Stage(2, StageStatus::Passed(ms)));
                         let bytes = std::fs::read(&output).unwrap_or_default();
                         let artifact = BuildArtifact {
                             output_path: out_s,
                             size_bytes: bytes.len() as u64,
-                            sha256: sha256_hex(&bytes),
+                            sha256: crate::modules::sha256_hex(&bytes),
                             elapsed_ms: total_start.elapsed().as_millis() as u64,
                         };
                         let _ = tx.send(WorkerMsg::Done(Some(artifact)));
                     }
                     Err(e) => {
-                        let _ = tx.send(WorkerMsg::Stage(3, StageStatus::Failed(e)));
+                        let _ = tx.send(WorkerMsg::Stage(2, StageStatus::Failed(e)));
                         let _ = tx.send(WorkerMsg::Done(None));
                     }
                 }
@@ -428,7 +418,7 @@ impl super::HexApp {
             input_path: self.hidl_build_state.input_path.clone(),
             output_path: self.hidl_build_state.output_path.clone(),
             runner_label,
-            profile: self.hidl_build_state.profile,
+            scripts: self.script_runs_of_builds(),
             gates: self.hidl_build_state.gates.clone(),
             building: self.hidl_build_state.worker.is_some(),
             stages: self.hidl_build_state.stages.clone(),

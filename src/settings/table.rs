@@ -634,13 +634,6 @@ fn build_rows() -> Vec<SettingRow> {
         flag_row!("run_to_terminal", run_to_terminal),
         on_disk_row!("debugger_path", debugger_path),
         flag_row!("debug_just_my_code", debug_just_my_code),
-        choice_row!(
-            "hidl_execution_tier",
-            hidl_execution_tier,
-            ["auto", "jit", "vm"]
-        ),
-        whole_row!("hidl_timeline_ticks", hidl_timeline_ticks, 60.0, 10000.0),
-        whole_row!("hidl_digest_every", hidl_digest_every, 1.0, 120.0),
         flag_row!("hidl_fix_on_save", hidl_fix_on_save),
         flag_row!("hidl_live_values", hidl_live_values),
         SettingRow {

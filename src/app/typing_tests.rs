@@ -335,6 +335,13 @@ fn a_key_changes_the_lines_the_extensions_share_and_copies_none_of_the_others() 
     app.open_file_at(file, None, None);
     window.frame();
     window.frame();
+    // The only one that listens to the keys starts last.
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !window.0.top_scene_mut::<HexApp>().expect("the app").extensions.listens_to("on_change") {
+        assert!(std::time::Instant::now() < end, "no extension listens to the keys");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        window.frame();
+    }
     window.types("a");
 
     // The list of all of them, and the text of a line far from the caret.

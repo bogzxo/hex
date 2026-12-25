@@ -12,6 +12,8 @@ pub mod blame;
 pub mod diff;
 pub mod graph;
 pub mod guard;
+mod harmless;
+mod layout;
 pub mod hidl_structural;
 pub mod line_diff;
 pub mod line_staging;
@@ -24,11 +26,12 @@ pub mod repository;
 pub mod stash;
 pub mod status;
 pub mod stories;
+pub mod trust;
 pub mod view;
 pub mod widget;
 pub mod worker;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -71,6 +74,7 @@ pub use status::{
     GitBranch, GitChange, GitCommitOfFile, GitFileState, GitLogCommit, GitStatus, GitSubmodule,
     GitTag, discover_repositories, find_repository_root, inside_of, path_key, repo_relative,
 };
+pub use trust::Asked;
 pub use view::{
     BlameState, BranchChoice, BranchPick, CommitBoxState, CommitThen, ContextMenuItem,
     DetailPreview, DiffState, Failure, FailureAction, GraphState, HistoryState, Notice,
@@ -128,6 +132,45 @@ pub struct SourceControl {
     fetch_every: f32,
     fetch_in: f32,
     fetching: HashSet<String>,
+    /// What waits for an answer about hooks or submodules, the first one first.
+    questions: VecDeque<Question>,
+}
+
+/// What was asked before something that the user wants done.
+#[derive(Debug)]
+pub struct Question {
+    pub repo: PathBuf,
+    pub asked: Vec<Arc<Asked>>,
+    /// What goes on after the answer. Empty if the user has to start it again.
+    requests: Vec<VcsRequest>,
+}
+
+/// What the user says to a [`Question`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Trust,
+    WithoutHooks,
+    Cancel,
+}
+
+impl Question {
+    #[must_use]
+    pub fn can_be_trusted(&self) -> bool {
+        self.asked.iter().all(|asked| asked.can_be_trusted())
+    }
+
+    /// Whether it is only about the hooks of the repository itself, which can be left out.
+    #[must_use]
+    pub fn can_go_without(&self) -> bool {
+        let is_left_out = |asked: &Arc<Asked>| asked.about == trust::About::Hooks && asked.is_of(&self.repo);
+        !self.requests.is_empty() && self.asked.iter().all(is_left_out)
+    }
+
+    /// What waits for the answer, in one or two words for a button.
+    #[must_use]
+    pub fn doing(&self) -> &'static str {
+        self.requests.first().map_or("Go On", VcsRequest::doing)
+    }
 }
 
 /// How many commits the graph loads.
@@ -207,6 +250,7 @@ impl Default for SourceControl {
             fetch_every: 300.0,
             fetch_in: 300.0,
             fetching: HashSet::new(),
+            questions: VecDeque::new(),
         }
     }
 }
@@ -1761,7 +1805,78 @@ impl SourceControl {
             }
             SourceControlAction::PopLatestStash { repo } => self.pop_latest_stash(repo),
             SourceControlAction::ShowFailureDetails => self.show_failure_details(),
+            SourceControlAction::TrustRepository { repo } => self.trust_repository(repo),
         }
+    }
+
+    /// The user says yes to the settings that the panel shows, and to nothing that has changed since.
+    fn trust_repository(&mut self, repo: PathBuf) {
+        let Some(asked) = self.repo(&repo).and_then(|state| state.asks.clone()) else { return };
+        if let Err(why) = trust::give(&asked) {
+            self.refuse(&format!("Hex can't keep that you trust this repository. {why}"));
+        }
+        self.request_refresh(repo);
+    }
+
+    /// The question to show now, if there is one.
+    #[must_use]
+    pub fn question(&self) -> Option<&Question> {
+        self.questions.front()
+    }
+
+    /// Goes on with what waited for the answer, or gives it up.
+    pub fn answer(&mut self, answer: Answer) {
+        let Some(question) = self.questions.pop_front() else { return };
+        let Question { repo, asked, requests } = question;
+        match answer {
+            Answer::Trust => {
+                let kept = asked.iter().map(|asked| trust::give(asked)).fold(Ok(()), Result::and);
+                if let Err(why) = kept {
+                    self.refuse(&format!("Hex can't keep that you trust this. {why}"));
+                } else if requests.is_empty() {
+                    let text = "It is trusted now. Start it once more.".to_owned();
+                    self.last_notice = Some(Notice { text, is_error: false });
+                }
+                requests.into_iter().for_each(|request| self.worker.send(request));
+            }
+            Answer::WithoutHooks => {
+                for request in requests {
+                    self.worker.send(VcsRequest::WithoutHooks(Box::new(request)));
+                }
+            }
+            Answer::Cancel => {
+                for request in requests {
+                    if let VcsRequest::StageMergeResolution { path, ticket, .. } = request {
+                        let why = "The file is saved but not staged, since you cancelled it.";
+                        let result = Err(MergeRefusal::new(MergeRefusalKind::Git, why));
+                        self.merge_results.push(MergeWorkResult::Staged { repo: repo.clone(), path, ticket, result });
+                    }
+                }
+                self.last_notice = Some(Notice { text: "Cancelled, git did nothing.".to_owned(), is_error: false });
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Asks what has to be asked before something writes in `repo` that doesn't go through the worker. Whether it may
+    /// start now.
+    pub fn may_write(&mut self, repo: &Path) -> bool {
+        let asked = trust::before_writing(repo, false, true);
+        if asked.is_empty() {
+            return true;
+        }
+        self.ask(repo.to_path_buf(), asked, None);
+        false
+    }
+
+    fn ask(&mut self, repo: PathBuf, asked: Vec<Arc<Asked>>, request: Option<VcsRequest>) {
+        // Several clicks behind each other wait for one answer.
+        let is_same = |question: &&mut Question| question.repo == repo && question.asked == asked;
+        match self.questions.iter_mut().find(is_same) {
+            Some(question) => question.requests.extend(request),
+            None => self.questions.push_back(Question { repo, asked, requests: request.into_iter().collect() }),
+        }
+        self.dirty = true;
     }
 
     /// Non-blocking drain of completed background events. Returns `true` if UI state changed.
@@ -1779,6 +1894,30 @@ impl SourceControl {
             VcsEvent::Availability(installed) => {
                 self.available = Some(installed);
                 self.rows_changed();
+                true
+            }
+            VcsEvent::NotTrusted { repo, asked } => {
+                let key = path_key(&repo);
+                self.busy.remove(&key);
+                self.fetching.remove(&key);
+                self.history.loading = false;
+                self.diff.loading = false;
+                self.blame.loading = false;
+                self.graph.loading = false;
+                self.stashes.loading = false;
+                let Some(state) = self.repo_mut(&repo) else { return true };
+                // What was read before may not be true any more, and nothing in it can be done.
+                let new = RepositoryState::new(state.root.clone());
+                let is_news = state.asks.as_ref() != Some(&asked);
+                *state = RepositoryState { asks: Some(asked), status_serial: state.status_serial, ..new };
+                if is_news {
+                    let text = format!("Hex doesn't run git in {} yet. Source Control says why.", state.name());
+                    self.last_notice = Some(Notice { text, is_error: false });
+                }
+                true
+            }
+            VcsEvent::AsksFirst { repo, asked, request } => {
+                self.ask(repo, asked, Some(*request));
                 true
             }
             VcsEvent::Discovered { roots, generation } => {
@@ -1806,12 +1945,15 @@ impl SourceControl {
                 let hides_nothing = self.last_notice.as_ref().is_none_or(|notice| !notice.is_error);
                 if let Some(state) = self.repo_mut(&repo) {
                     state.status = Some(status);
+                    state.asks = None;
                     state.loading = false;
                     state.has_remote = has_remote;
                     state.operation = operation;
                     state.status_serial += 1;
                     let had_merge = state.merge_message.is_some();
                     state.merge_message = merge_message.clone();
+                    state.before_push = left_out.told_of_push();
+                    state.after_switch = left_out.told_of_switch();
                     let told = left_out.told(&state.name(), fetches);
                     // Behind an error it waits for the next status.
                     if told != state.left_out && (hides_nothing || told.is_none()) {
@@ -2461,6 +2603,7 @@ mod tests {
         vcs.attach_workspace(vec![folder.clone()]);
         wait(&mut vcs, "status", |vcs| vcs.repositories().first().is_some_and(|repo| repo.status.is_some()));
 
+        trust::switch_off(true);
         git(&folder, &["config", "filter.x.clean", "cat"]);
         let repo = vcs.repositories()[0].root.clone();
         let looked = |vcs: &mut SourceControl| {
@@ -2485,6 +2628,7 @@ mod tests {
         vcs.last_notice = None;
         looked(&mut vcs);
         assert!(vcs.last_notice().is_none());
+        trust::switch_off(false);
         drop(vcs);
         let _ = std::fs::remove_dir_all(&folder);
     }

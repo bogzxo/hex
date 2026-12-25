@@ -1,0 +1,102 @@
+// A file with JSON, or what is selected of one, formatted, minified, with its keys sorted, or checked. Every number and text stays
+// exactly as it was written, only what is between them changes.
+//
+// The comments that tsconfig.json and the settings of VS Code have are no mistake, but a file with some isn't formatted, because they
+// would be lost. A comma behind a last item is fine as well unless the setting says otherwise, and formatting leaves it out.
+namespace PrettyJson;
+
+/// The most letters it reads, as an extension has a second for what it does.
+const MOST = 500000;
+
+/// What a command works on, the selection or the whole file.
+struct Target { source: text, from: hex.Position, to: hex.Position, is_file: bool }
+
+@command("Format JSON")
+func format() { rewrite({ indent: hex.indent() }); }
+
+@command("Format JSON, keys sorted")
+func format_sorted() { rewrite({ indent: hex.indent(), sorts: true }); }
+
+@command("Minify JSON")
+func minify() { rewrite({ indent: null }); }
+
+@command("Check JSON")
+func check() {
+    let target = target_now();
+    if target == null { return; }
+    let read = Reader(target.source, settings.trailing_commas);
+    read.all();
+    if show_wrong(target, read) { return; }
+    hex.say(read.has_trailing
+        ? "that's JSON, with a comma after a last item that strict JSON wouldn't take"
+        : "that's JSON, and nothing's wrong with it");
+}
+
+func main() {
+    hex.on_save((file) => {
+        let source = settings.check_on_save && core.text.lower(path.ext(file)) == "json" ? hex.read(file) : null;
+        if source == null || source.length > MOST { return; }
+        let read = Reader(source, settings.trailing_commas);
+        read.all();
+        let wrong = read.wrong;
+        if wrong == null {
+            hex.problems(file, []);
+        } else {
+            let at = place_of(source, wrong.at, { line: 1, column: 1 });
+            hex.problems(file, [{ message: wrong.message, line: at.line, column: at.column }]);
+        }
+    });
+}
+
+func target_now(): Target? {
+    let (selected, lines) = (hex.selection(), hex.lines());
+    if selected == null || lines == null { return null; }
+    let target = selected.text != ""
+        ? Target { source: selected.text, from: selected.from, to: selected.to, is_file: false }
+        : Target {
+            source: core.text.join(lines, "\n"),
+            from: { line: 1, column: 1 },
+            to: { line: lines.length, column: lines[^1].length + 1 },
+            is_file: true,
+        };
+    if target.source.length > MOST {
+        hex.say($"that's more than {MOST} characters, too much for an extension");
+        return null;
+    }
+    target
+}
+
+/// Says what is wrong and goes there, if something is.
+func show_wrong(target: Target, read: Reader): bool {
+    let wrong = read.wrong;
+    if wrong == null { return false; }
+    let at = place_of(target.source, wrong.at, target.from);
+    hex.say($"line {at.line}, column {at.column}, {wrong.message}");
+    hex.select(at);
+    true
+}
+
+func rewrite(style: Style) {
+    let target = target_now();
+    if target == null { return; }
+    let read = Reader(target.source, settings.trailing_commas);
+    let node = read.all();
+    if show_wrong(target, read) || node == null { return; }
+    if read.has_comments {
+        hex.say("it has comments in it, which formatting would lose, so it's left as it is");
+        return;
+    }
+    let written = written_out(node, style) + (target.is_file && style.indent != null ? "\n" : "");
+    if written == target.source {
+        hex.say("it was formatted like that already");
+        return;
+    }
+    hex.replace(target.from, target.to, written, caret: 0);
+}
+
+/// The line and the column of a place in a text that begins at `from`.
+func place_of(source: text, at: int, from: hex.Position): hex.Position {
+    let lines = core.text.split(source[..at], "\n");
+    let before = lines[^1].length;
+    hex.Position { line: from.line + lines.length - 1, column: lines.length == 1 ? from.column + before : before + 1 }
+}

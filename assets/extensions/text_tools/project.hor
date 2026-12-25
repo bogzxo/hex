@@ -1,0 +1,10 @@
+project {
+    name: "Text tools",
+    namespace: TextTools,
+    version: 2.0.0,
+    typing: strict,
+    authors: "bogz",
+    extension: {
+        about: "Sort, reverse, unique and join lines, line them up, change the case of a word and wrap a selection.",
+    },
+}
