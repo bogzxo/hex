@@ -10,7 +10,7 @@
 //! - `terminal_handle_file_drop(point, path) -> bool`: call from `file_dropped` before opening
 //!   the file; `true` means a terminal pane took the path (typed at its prompt, quoted for that
 //!   shell). `terminal_file_drag_hover(Some(point), n)` / `(None, 0)` while files are held.
-//! - `terminal_find()` (`terminal.find`), `terminal_find_step(1 | -1)`, `terminal_kill_active()`,
+//! - `terminal_run_command(id)` for the palette, `terminal_find()`, `terminal_kill_active()`,
 //!   `terminal_run_named("next_tab" | "previous_tab" | "rename_tab" | "previous_command" |
 //!   "next_command" | ...)` for menu items and palette entries.
 //! - `terminal_reload_keys()` after the user's terminal `keys.hor` was saved.
@@ -52,6 +52,29 @@ use crate::tools::catalog::locate_on_path;
 use crate::tools::launch::ProgramCall;
 use crate::tools::tasks::{HexTask, TaskGroup, TaskPlan, TaskTerminal, chain_command_line};
 use horizon_terminal::hidl::TerminalHostOptions;
+
+/// What the palette offers for the terminal in front, beside opening and splitting one.
+pub(super) const TERMINAL_COMMANDS: &[(&str, &str)] = &[
+    ("terminal.find", "Terminal: Find..."),
+    ("terminal.find_next", "Terminal: Find Next"),
+    ("terminal.find_previous", "Terminal: Find Previous"),
+    ("terminal.clear", "Terminal: Clear"),
+    ("terminal.split_down", "Terminal: Split Terminal Down"),
+    ("terminal.close_pane", "Terminal: Close Pane"),
+    ("terminal.close_tab", "Terminal: Kill Terminal"),
+    ("terminal.next_tab", "Terminal: Next Terminal"),
+    ("terminal.previous_tab", "Terminal: Previous Terminal"),
+    ("terminal.rename_tab", "Terminal: Rename Terminal..."),
+    ("terminal.toggle_zoom", "Terminal: Toggle Full-Size Pane"),
+    ("terminal.previous_command", "Terminal: Go to Previous Command"),
+    ("terminal.next_command", "Terminal: Go to Next Command"),
+    ("terminal.select_output", "Terminal: Select Output of Last Command"),
+    ("terminal.copy_output", "Terminal: Copy Output of Last Command"),
+    ("terminal.rerun", "Terminal: Run Last Command Again"),
+    ("terminal.history_search", "Terminal: Search History..."),
+    ("terminal.scroll_top", "Terminal: Scroll to Top"),
+    ("terminal.scroll_bottom", "Terminal: Scroll to Bottom"),
+];
 
 /// Largest clipboard payload a terminal (OSC 52 / copy) may hand to the OS clipboard.
 const MAX_CLIPBOARD_BYTES: usize = 1 << 20;
@@ -606,14 +629,33 @@ impl super::HexApp {
         self.terminal_with(Terminal::begin_find);
     }
 
-    /// `terminal.find_next` / `terminal.find_previous`.
-    pub(super) fn terminal_find_step(&mut self, direction: i32) {
-        let found = self
-            .terminal_with(|term| term.find_next(direction))
-            .unwrap_or(false);
-        if !found {
-            self.set_status("Nothing found in the terminal", false);
+    /// Runs an entry of [`TERMINAL_COMMANDS`]. Returns whether `id` was one of them.
+    pub(super) fn terminal_run_command(&mut self, id: &str) -> bool {
+        if !TERMINAL_COMMANDS.iter().any(|(known, _)| *known == id) {
+            return false;
         }
+        let name = id.trim_start_matches("terminal.");
+        if name == "find" {
+            self.terminal_find();
+            return true;
+        }
+        if self.terminal_with(|term| term.active_tab().is_none()).unwrap_or(true) {
+            self.set_status("No terminal is open", false);
+            return true;
+        }
+        self.terminal_show();
+        if !self.terminal_run_named(name) {
+            let said = match name {
+                "find_next" | "find_previous" => "Nothing found in the terminal",
+                "next_tab" | "previous_tab" => "There is only this one terminal",
+                "previous_command" | "next_command" | "select_output" | "copy_output" | "rerun" => {
+                    "No command to go to, or this shell doesn't tell where its commands begin"
+                }
+                _ => "The terminal can't do that now",
+            };
+            self.set_status(said, false);
+        }
+        true
     }
 
     /// Runs a terminal command by its name (`next_tab`, `previous_command`, `rename_tab`, ...),

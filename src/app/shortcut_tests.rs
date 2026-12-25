@@ -689,6 +689,36 @@ fn the_shell_keeps_its_keys_and_the_rest_works_from_the_terminal() {
 }
 
 #[test]
+fn the_palette_runs_the_commands_of_the_terminal() {
+    let (mut window, folder) = with_a_file("terminal-commands");
+    let run = |window: &mut Window, id: &str| {
+        app(window).queue.push(AppAction::RunCommand(id.to_owned()));
+        window.frame();
+        window.frame();
+    };
+    run(&mut window, "terminal.clear");
+    assert_eq!(app(&mut window).status.message, "No terminal is open");
+    assert!(!app(&mut window).bottom_visible, "and none is opened for it");
+
+    run(&mut window, "terminal.find");
+    assert_eq!(app(&mut window).terminal_with(|terminal| terminal.find_open()), Some(true));
+    let panes = |window: &mut Window| {
+        app(window).terminal_with(|terminal| terminal.active_tab().map_or(0, |tab| tab.splits.panes().len()))
+    };
+    assert_eq!(panes(&mut window), Some(1));
+    run(&mut window, "terminal.split_down");
+    assert_eq!(panes(&mut window), Some(2));
+    run(&mut window, "terminal.close_pane");
+    assert_eq!(panes(&mut window), Some(1));
+    run(&mut window, "terminal.next_tab");
+    assert_eq!(app(&mut window).status.message, "There is only this one terminal");
+    run(&mut window, "terminal.close_tab");
+    assert_eq!(app(&mut window).terminal_with(|terminal| terminal.tab_count()), Some(0));
+    drop(window);
+    let _ = fs::remove_dir_all(folder);
+}
+
+#[test]
 fn quick_open_works_from_the_terminal_and_gives_it_back() {
     let (mut window, folder) = with_a_file("terminal-keys");
     let to_the_terminal = |window: &mut Window| {

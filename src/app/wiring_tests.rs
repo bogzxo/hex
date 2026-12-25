@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use horizon::ui::platform::{InjectableDialogs, PlatformDialogs, SaveChoice};
+use horizon::ui::platform::{AppearancePreferences, InjectableDialogs, PlatformDialogs, SaveChoice};
 use horizon_input::InputState;
 
 use crate::HexApp;
@@ -38,6 +38,33 @@ fn started(data: &Path) -> HexApp {
     let mut app = HexApp::new(LaunchOptions::default());
     app.session_startup(Some(data.to_path_buf()), None, None);
     app
+}
+
+#[test]
+fn less_motion_and_transparency_are_as_the_system_asks() {
+    let folder = Folder::new("system-asks");
+    let mut app = started(&folder.path().join("data"));
+    app.settings.borrow_mut().material = "mica".into();
+    app.theme.set_backdrop_active(true);
+    app.preferences_on_focus_changed(true);
+    let glass = app.theme.backdrop_translucent();
+    assert_eq!(glass, cfg!(windows));
+    assert!(!app.ui.appearance().reduce_motion);
+
+    let calm = AppearancePreferences { reduce_motion: true, reduce_transparency: true, ..Default::default() };
+    app.window_focused = true;
+    app.preferences_follow_system(&calm);
+    assert!(app.ui.appearance().reduce_motion && !app.theme.backdrop_translucent());
+    app.preferences_follow_system(&AppearancePreferences::default());
+    assert!(!app.ui.appearance().reduce_motion);
+    assert_eq!(app.theme.backdrop_translucent(), glass);
+
+    // Who has chosen less motion in Hex keeps it, whatever the system says.
+    app.settings.borrow_mut().motion = "reduced".into();
+    app.preferences_refresh();
+    app.preferences_follow_system(&calm);
+    app.preferences_follow_system(&AppearancePreferences::default());
+    assert!(app.ui.appearance().reduce_motion);
 }
 
 #[test]

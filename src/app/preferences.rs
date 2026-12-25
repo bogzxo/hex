@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use horizon::ui::platform::{AppearancePreferences, PlatformAppearance};
 use horizon_graphics::Font;
 use horizon_ui::editor::{CaretStyle, CodeEditor, FastCaret, WhitespaceMode};
 use horizon_ui::settings::{DiskStorage, SettingsStorage};
@@ -383,6 +384,7 @@ impl super::HexApp {
     /// Applies every preference once, after the workbench widgets exist and the session, keys and
     /// settings were loaded (called at the end of [`Self::session_startup`]).
     pub(super) fn preferences_startup(&mut self) {
+        self.preferences_follow_system(&PlatformAppearance::preferences());
         self.preferences_state.started = true;
         self.preferences_state.applied = None;
         self.preferences_state.indented_tabs.clear();
@@ -680,14 +682,11 @@ impl super::HexApp {
 
         // 3. Motion.
         if previous.as_ref().is_none_or(|p| p.motion != next.motion) {
-            let reduced = next.motion == "reduced";
-            let was_reduced = previous.as_ref().is_some_and(|p| p.motion == "reduced");
-            if reduced || was_reduced {
-                let mut appearance = self.ui.appearance();
-                if appearance.reduce_motion != reduced {
-                    appearance.reduce_motion = reduced;
-                    self.ui.set_appearance(appearance);
-                }
+            let reduced = next.motion == "reduced" || self.preferences_state.os_accessibility.reduce_motion;
+            let mut appearance = self.ui.appearance();
+            if appearance.reduce_motion != reduced {
+                appearance.reduce_motion = reduced;
+                self.ui.set_appearance(appearance);
             }
         }
 
@@ -1440,23 +1439,15 @@ impl super::HexApp {
         removed
     }
 
-    /// What the OS overrides of the user's appearance settings, for the notices on the settings
-    /// page and the command palette (Reduce Motion, Reduce Transparency, Increase Contrast).
-    pub(super) fn preferences_os_overrides(&self) -> Vec<appearance::OsOverride> {
-        appearance::os_overrides(
-            &self.settings.borrow(),
-            self.preferences_state.os_accessibility,
-        )
-    }
-
-    /// Tells Hex what the OS asks for (the host reads the platform and calls this when it changes).
-    /// Returns whether it changed.
-    pub(super) fn preferences_set_os_accessibility(
-        &mut self,
-        os: appearance::OsAccessibility,
-    ) -> bool {
+    /// Takes in what the system asks of every program, less motion, less transparency or more contrast.
+    pub(super) fn preferences_follow_system(&mut self, system: &AppearancePreferences) {
+        let os = appearance::OsAccessibility {
+            reduce_motion: system.reduce_motion,
+            reduce_transparency: system.reduce_transparency,
+            increase_contrast: system.increase_contrast,
+        };
         if self.preferences_state.os_accessibility == os {
-            return false;
+            return;
         }
         let prev = self.preferences_state.os_accessibility;
         self.preferences_state.os_accessibility = os;
@@ -1464,9 +1455,12 @@ impl super::HexApp {
             self.preferences_on_focus_changed(self.window_focused);
         }
         if prev.reduce_motion != os.reduce_motion && self.preferences_state.started {
+            // The setting is the same as before, what it comes to isn't.
+            if let Some(applied) = self.preferences_state.applied.as_mut() {
+                applied.motion.clear();
+            }
             self.preferences_apply();
         }
-        true
     }
 
     /// Whether the OS currently asks for reduced transparency.

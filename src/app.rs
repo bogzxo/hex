@@ -2728,6 +2728,7 @@ impl HexApp {
             || self.previews_run_command(cmd)
             || self.designer_run_command(cmd)
             || self.vcs_run_command(cmd)
+            || self.terminal_run_command(cmd)
         {
             return true;
         }
@@ -3595,10 +3596,11 @@ impl HexApp {
             self.preferences_on_focus_changed(focused);
         }
 
-        // The system's light/dark choice is asked about once a second.
+        // What the system says of light and dark, motion and transparency is asked about once a second.
         self.appearance_poll += dt;
         if self.appearance_poll >= 1.0 {
             self.appearance_poll = 0.0;
+            self.preferences_follow_system(&PlatformAppearance::preferences());
             let dark = PlatformAppearance::ui_appearance().dark;
             if self
                 .system_dark
@@ -4082,6 +4084,7 @@ fn host_commands() -> Vec<CommandDescriptor> {
             .iter()
             .map(|&(id, title, category)| make(id, title, category)),
     )
+    .chain(terminal::TERMINAL_COMMANDS.iter().map(|&(id, title)| make(id, title, "Terminal")))
     .collect()
 }
 
