@@ -382,7 +382,7 @@ impl<'a> Index<'a> {
 
 /// The 3D components whose files are cooked, and the fields that name them. Whatever is named anywhere else is read as
 /// it is.
-const COOKED: [&str; 4] = ["NaniteMesh3D", "Material3D", "ParticleEmitter3D", "GroundLayer3D"];
+const COOKED: [&str; 5] = ["NaniteMesh3D", "Material3D", "ParticleEmitter3D", "GroundLayer3D", "PlantKind3D"];
 const COOKED_FIELDS: [&str; 5] = ["asset", "base_color_map", "normal_map", "orm_map", "emissive_map"];
 
 /// How a document or a script names a file.
