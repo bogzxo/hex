@@ -24,6 +24,7 @@ mod guidance;
 mod hex_link;
 mod hidl_build;
 pub(crate) mod hidl_project;
+mod script_runs;
 mod intelligence;
 mod lightness;
 mod live_edit;
@@ -235,6 +236,7 @@ pub struct HexApp {
     hex_link_state: hex_link::HexLinkState,
     hidl_build_state: hidl_build::HidlBuildState,
     hidl_project_state: hidl_project::HidlProjectState,
+    script_runs: script_runs::ScriptRunsState,
     ai_edit_state: ai_edit::AiEditState,
     multibuffer_state: multibuffer::MultibufferState,
     notebooks_state: notebooks::NotebooksState,
@@ -373,6 +375,7 @@ impl HexApp {
         if modules.is_enabled(ModuleId::Hidl) {
             all_commands.extend(hidl_build::hidl_build_commands());
             all_commands.extend(HexApp::hidl_project_commands());
+            all_commands.extend(HexApp::script_runs_commands());
         }
         if modules.is_enabled(ModuleId::LocalAi) {
             all_commands.extend(ai_edit::ai_edit_commands());
@@ -432,6 +435,7 @@ impl HexApp {
             hex_link_state: Default::default(),
             hidl_build_state: Default::default(),
             hidl_project_state: Default::default(),
+            script_runs: Default::default(),
             ai_edit_state: Default::default(),
             multibuffer_state: Default::default(),
             notebooks_state: Default::default(),
@@ -2622,7 +2626,7 @@ impl HexApp {
         if self.subwindows_run_command(cmd) {
             return true;
         }
-        if self.hidl_project_run_command(cmd) || self.hidl_build_handle_command(cmd) {
+        if self.hidl_project_run_command(cmd) || self.hidl_build_handle_command(cmd) || self.script_runs_command(cmd) {
             return true;
         }
         if cmd == "project.new" {
@@ -3674,6 +3678,7 @@ impl HexApp {
         if after_first_frame && self.module_enabled(crate::modules::ModuleId::Hidl) {
             self.hidl_project_tick();
             self.hidl_build_poll();
+            self.script_runs_tick();
         }
         self.documents_tick_sheet(dt);
         self.data_tip_poll();

@@ -20,6 +20,7 @@ use super::shell::WorkspaceMode;
 use super::windows::{Mounted, mount_window};
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::editor::write_atomic;
+use crate::script_runs::Place;
 use crate::hidl_project::{
     ConfigEvent, HidlProjectConfigWindow, HidlProjectManifest, NewHidlProjectWindow, ProjectTemplate, WizardEvent,
     parse_project_hor, scaffold_project,
@@ -310,6 +311,7 @@ impl HexApp {
                             self.queue.push(AppAction::OpenFile(path));
                         }
                     }
+                    ConfigEvent::OpenScripts => self.script_runs_open(Place::Run),
                     ConfigEvent::Save => self.hidl_project_save_config(),
                 }
             }

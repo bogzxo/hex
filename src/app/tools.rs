@@ -349,7 +349,8 @@ impl super::HexApp {
                 true
             }
             "hidl.build_exe" => {
-                self.tools_hidl_build_exe();
+                self.hidl_build_open();
+                self.hidl_build_start();
                 true
             }
             "debug.continue" => {

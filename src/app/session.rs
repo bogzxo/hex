@@ -655,6 +655,7 @@ impl super::HexApp {
         self.session_state.controller.mark_dirty();
         // The workspace's `.hex/settings.hor` may override anything: apply it now, not at the poll.
         self.preferences_refresh();
+        self.script_runs_opened(folder);
     }
 
     /// Call after a document is opened so recents and session dirty state stay current.

@@ -18,6 +18,7 @@ use super::document::{Document, field_value, unquote, vector};
 use super::world3d::Shown;
 use super::pipeline;
 use super::runtime::{History, Picked};
+use super::states::GameState;
 use super::trails::{ARC, Pose, Trails, Tunables};
 use super::{Drag, EngineWorkspaceView, Hit, Region, label, prefabs};
 
@@ -221,6 +222,12 @@ pub(super) struct PlayState {
     pub history: Option<History>,
     /// The ticks counted here for a game that keeps no history.
     samples: u32,
+    /// The states that can be loaded.
+    pub states: Vec<GameState>,
+    /// The name of a state and the new one for it, once.
+    pub renamed: Option<(String, String)>,
+    /// The scene the game is in.
+    pub scene: Option<String>,
     /// The script lines that ran, by the path the game knows each script by.
     pub heat: Vec<(String, LineHeat)>,
     /// A tick to ask the game for, once.
@@ -243,6 +250,7 @@ impl PlayState {
         self.history = None;
         self.samples = 0;
         self.rewind = None;
+        self.renamed = None;
         self.stopped_in = None;
         self.heat.clear();
     }
@@ -254,6 +262,9 @@ impl PlayState {
         self.rewind = None;
         self.stopped_in = None;
         self.heat.clear();
+        // They end with the game.
+        self.states.clear();
+        (self.renamed, self.scene) = (None, None);
     }
 
     /// A script of the entity stopped. Steps within it don't select it again.
@@ -590,6 +601,11 @@ impl EngineWorkspaceView {
             6.0,
             t.accent,
         );
+        // Pressing the line there goes to it. Loading one starts a new history.
+        for (place, _) in self.play.state_marks() {
+            let x = bar.x + bar.width * place;
+            ctx.canvas.rounded_rect(Rect::new(x - 1.5, bar.y - 5.0, 3.0, bar.height + 10.0), 1.5, t.success);
+        }
         label(
             ctx.canvas,
             ctx.font,
@@ -601,7 +617,7 @@ impl EngineWorkspaceView {
         hits.push(Region::new(
             bar.expand(7.0),
             Hit::Timeline,
-            "Drag to rewind the game, its variables with it",
+            "Drag to rewind the game, its variables with it. A green mark is a saved state",
         ));
     }
 

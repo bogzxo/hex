@@ -869,10 +869,7 @@ pub struct HexSettings {
     pub run_to_terminal: bool,
     pub debugger_path: String,
     pub debug_just_my_code: bool,
-    // ---- HIDL Time-Travel & Execution ----
-    pub hidl_execution_tier: String,
-    pub hidl_timeline_ticks: i32,
-    pub hidl_digest_every: i32,
+    // ---- HIDL ----
     pub hidl_fix_on_save: bool,
     pub hidl_live_values: bool,
     pub exception_breakpoints: BTreeMap<String, bool>,
@@ -1156,9 +1153,6 @@ impl Default for HexSettings {
             run_to_terminal: false,
             debugger_path: String::new(),
             debug_just_my_code: true,
-            hidl_execution_tier: "auto".to_owned(),
-            hidl_timeline_ticks: 1200,
-            hidl_digest_every: 1,
             hidl_fix_on_save: true,
             hidl_live_values: true,
             exception_breakpoints: BTreeMap::new(),

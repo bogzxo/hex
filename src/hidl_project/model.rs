@@ -184,46 +184,6 @@ impl TypingMode {
     }
 }
 
-/// Execution profile for HIDL runs and builds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ExecutionProfile {
-    #[default]
-    DebugVm,
-    DevJit,
-    ReleaseAot,
-}
-
-impl ExecutionProfile {
-    pub const ALL: [Self; 3] = [Self::DebugVm, Self::DevJit, Self::ReleaseAot];
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::DebugVm => "debug_vm",
-            Self::DevJit => "dev_jit",
-            Self::ReleaseAot => "release_aot",
-        }
-    }
-
-    #[must_use]
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::DebugVm => "Debug VM + Full Time-Travel",
-            Self::DevJit => "Dev Cranelift JIT",
-            Self::ReleaseAot => "Release Production AOT",
-        }
-    }
-
-    #[must_use]
-    pub fn from_str_name(s: &str) -> Self {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "dev_jit" | "jit" => Self::DevJit,
-            "release_aot" | "aot" | "release" => Self::ReleaseAot,
-            _ => Self::DebugVm,
-        }
-    }
-}
-
 /// Capability sandbox grants written to `project.hor`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capabilities {
@@ -282,9 +242,6 @@ pub struct HidlProjectManifest {
     pub authors: String,
     pub icon: String,
     pub typing: TypingMode,
-    pub profile: ExecutionProfile,
-    pub timeline_ticks: u32,
-    pub digest_every: u32,
     pub capabilities: Capabilities,
     pub window: WindowDefaults,
     pub asset_globs: String,
@@ -302,9 +259,6 @@ impl Default for HidlProjectManifest {
             authors: String::new(),
             icon: String::new(),
             typing: TypingMode::Gradual,
-            profile: ExecutionProfile::DebugVm,
-            timeline_ticks: 1200,
-            digest_every: 1,
             capabilities: Capabilities::default(),
             window: WindowDefaults::default(),
             asset_globs: "assets/**".to_owned(),
@@ -312,6 +266,11 @@ impl Default for HidlProjectManifest {
             theme: "Aero Dark".to_owned(),
         }
     }
+}
+
+/// The text of the value of a field of the project itself.
+pub(crate) fn project_field<'a>(source: &'a str, name: &str) -> Option<&'a str> {
+    fields::get(source, "", name)
 }
 
 /// Reads the fields of a `project.hor` that Hex has a place for into [`HidlProjectManifest`].
@@ -331,9 +290,6 @@ pub fn parse_project_hor(source: &str) -> HidlProjectManifest {
         authors: text("", "authors", usual.authors),
         icon: text("", "icon", usual.icon),
         typing: get("", "typing").map_or(usual.typing, TypingMode::from_str_name),
-        profile: get("", "profile").map_or(usual.profile, ExecutionProfile::from_str_name),
-        timeline_ticks: number("", "timeline_ticks", usual.timeline_ticks).clamp(60, 10_000),
-        digest_every: number("", "digest_every", usual.digest_every).clamp(1, 120),
         capabilities: Capabilities {
             std_core: flag("capabilities", "std_core", caps.std_core),
             std_sys_fs_read: flag("capabilities", "std_sys_fs_read", caps.std_sys_fs_read),
@@ -425,7 +381,7 @@ fn normalize_entry(raw: &str, namespace: &str) -> String {
 
 /// All fields as they stand in the file: the group or nothing, the name and the text of the value. A library has no entry, so that
 /// value is empty.
-fn written(m: &HidlProjectManifest) -> [(&'static str, &'static str, String); 25] {
+fn written(m: &HidlProjectManifest) -> [(&'static str, &'static str, String); 22] {
     let quoted = |text: &str| format!("\"{text}\"");
     let namespace = normalize_namespace(&m.namespace);
     let entry = match m.entry.trim() {
@@ -441,9 +397,6 @@ fn written(m: &HidlProjectManifest) -> [(&'static str, &'static str, String); 25
         ("", "authors", quoted(&m.authors)),
         ("", "icon", quoted(&m.icon)),
         ("", "typing", m.typing.as_str().to_owned()),
-        ("", "profile", m.profile.as_str().to_owned()),
-        ("", "timeline_ticks", m.timeline_ticks.to_string()),
-        ("", "digest_every", m.digest_every.to_string()),
         ("", "theme", quoted(&m.theme)),
         ("", "assets", quoted(&m.asset_globs)),
         ("", "locales", quoted(&m.locale_globs)),
@@ -660,7 +613,6 @@ project {
         // Simulate user edits in HidlProjectConfigWindow.
         manifest.typing = TypingMode::Strict;
         manifest.capabilities.std_sys_fs_read = true;
-        manifest.profile = ExecutionProfile::DevJit;
 
         let saved = edit_project_hor(original, &parse_project_hor(original), &manifest).expect("a whole project");
         assert!(saved.contains("name: \"Starter\","));
@@ -668,7 +620,6 @@ project {
         assert!(saved.contains("version: 0.1.0,"));
         assert!(saved.contains("entry: Starter.main,"));
         assert!(saved.contains("typing: strict,"));
-        assert!(saved.contains("profile: dev_jit,"));
         assert!(!saved.contains("namespace: \"Starter\""));
         assert!(!saved.contains("version: \"0.1.0\""));
         assert!(!saved.contains("entry: \"Starter.main\""));
@@ -696,7 +647,6 @@ project {
         assert_eq!(reloaded.version, manifest.version);
         assert_eq!(reloaded.entry, manifest.entry);
         assert_eq!(reloaded.typing, TypingMode::Strict);
-        assert_eq!(reloaded.profile, ExecutionProfile::DevJit);
         assert!(reloaded.capabilities.std_sys_fs_read);
     }
 

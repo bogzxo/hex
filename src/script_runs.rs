@@ -4,10 +4,13 @@
 //! `project.hor` holds the values in its blocks `run` and `build`, and only those that differ from the usual ones. The
 //! window tells what was changed and shows what the file says.
 
+pub mod file;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 
 use glam::Vec2;
+use hidl_compiler::packages::{Purpose, Settings};
 use horizon_core::Rect;
 use horizon_graphics::{Canvas, Font};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase, ScrollUnit};
@@ -169,21 +172,24 @@ pub struct Row {
     /// Its name in the block, such as `history` or `options.cheats`.
     pub name: Rc<str>,
     pub label: Rc<str>,
-    pub what: &'static str,
+    pub what: Rc<str>,
     /// What it costs, or nothing.
     pub cost: &'static str,
     pub kind: Kind,
     /// What counts without anything in the file.
     pub usual: Value,
     pub value: Value,
+    /// What is wrong with the value in the file.
+    pub wrong: Option<Rc<str>>,
     /// Only shown under "Advanced", unless it differs from the usual value.
     pub is_more: bool,
 }
 
 impl Row {
-    fn new(place: Place, name: &str, label: &str, kind: Kind, usual: Value, what: &'static str, cost: &'static str) -> Self {
-        let (name, label, value) = (name.into(), label.into(), usual.clone());
-        Self { place, name, label, what, cost, kind, usual, value, is_more: false }
+    fn new(place: Place, name: &str, label: &str, kind: Kind, what: &str, cost: &'static str) -> Self {
+        let usual = usual_value(place, name).unwrap_or_else(|| Value::Text("".into()));
+        let (name, label, what, value) = (name.into(), label.into(), what.into(), usual.clone());
+        Self { place, name, label, what, cost, kind, usual, value, wrong: None, is_more: false }
     }
 
     fn is_plain(&self) -> bool {
@@ -196,6 +202,26 @@ pub struct ProjectOption {
     pub name: String,
     pub kind: Kind,
     pub value: Value,
+    /// What the project says of it.
+    pub what: String,
+}
+
+/// What the language takes for a value that the file doesn't have.
+fn usual_value(place: Place, name: &str) -> Option<Value> {
+    let settings = Settings::usual(match place {
+        Place::Run => Purpose::Run,
+        Place::Build => Purpose::Build,
+        Place::Project => return (name == "typing").then(|| word("checked")),
+    });
+    Some(match name {
+        "code" => word(settings.code.name()),
+        "history" => Value::Number(u32::try_from(settings.history.as_secs()).ok()?),
+        "history_memory" => Value::Number(settings.history_memory),
+        "states" => Value::On(settings.states),
+        "debug" => Value::On(settings.debug),
+        "deny_warnings" => Value::On(settings.deny_warnings),
+        _ => return None,
+    })
 }
 
 /// Every value with the usual one in it. The forms are those of `hidl_forms.md`, "How scripts are compiled and run".
@@ -203,28 +229,28 @@ pub fn usual(options: &[ProjectOption]) -> Vec<Row> {
     let code = |place| {
         let kind = Kind::words(&[("machine", "Machine code"), ("interpreted", "Step by step")]);
         let what = "Reading the scripts step by step helps to find out whether a mistake is in the compiler.";
-        let row = Row::new(place, "code", "Scripts run as", kind, word("machine"), what, "Step by step is many times slower");
+        let row = Row::new(place, "code", "Scripts run as", kind, what, "Step by step is many times slower");
         Row { is_more: true, ..row }
     };
-    let on = |place, name, label, what, cost| Row::new(place, name, label, Kind::Switch, Value::On(false), what, cost);
-    let history = |place, seconds| {
+    let on = |place, name, label, what, cost| Row::new(place, name, label, Kind::Switch, what, cost);
+    let history = |place| {
         let kind = Kind::Seconds { most: 600, step: 10 };
         let what = "How far back the time line and Back can go. It ends earlier when its memory is full.";
-        Row::new(place, "history", "Go back in time", kind, Value::Number(seconds), what, "A large scene takes longer for one tick in every second")
+        Row::new(place, "history", "Go back in time", kind, what, "A large scene takes longer for one tick in every second")
     };
     let memory = |place| {
         let kind = Kind::Megabytes { least: 1, most: 65_536, step: 64 };
         let what = "The most memory it takes to go back in time. When it is full, the oldest seconds go.";
-        Row::new(place, "history_memory", "With no more than", kind, Value::Number(256), what, "")
+        Row::new(place, "history_memory", "With no more than", kind, what, "")
     };
-    let states = |place, is_on| Row {
-        usual: Value::On(is_on),
-        ..on(place, "states", "Save and load states", "Whether the state of the game can be saved under a name and loaded again.", "Each one takes memory, a large scene a few MB")
+    let states = |place| {
+        let what = "Whether the state of the game can be saved under a name and loaded again.";
+        on(place, "states", "Save and load states", what, "Each one takes memory, a large scene a few MB")
     };
     let mut rows = vec![
-        history(Place::Run, 30),
+        history(Place::Run),
         memory(Place::Run),
-        states(Place::Run, true),
+        states(Place::Run),
         on(
             Place::Build,
             "debug",
@@ -233,18 +259,16 @@ pub fn usual(options: &[ProjectOption]) -> Vec<Row> {
             "Not meant for players",
         ),
         on(Place::Build, "deny_warnings", "Warnings end the build", "The game is only built when its scripts have no warning left.", ""),
-        history(Place::Build, 0),
+        history(Place::Build),
         memory(Place::Build),
-        states(Place::Build, false),
+        states(Place::Build),
     ];
-    for row in &mut rows {
-        row.value = row.usual.clone();
-    }
     for place in Place::HALVES {
         rows.extend(options.iter().map(|option| {
             let name = format!("options.{}", option.name);
-            let what = "An option of this project. Its usual value is the one that the project says for both.";
-            Row::new(place, &name, &option.name, option.kind.clone(), option.value.clone(), what, "")
+            let what = if option.what.is_empty() { "An option of this project." } else { &option.what };
+            let row = Row::new(place, &name, &option.name, option.kind.clone(), what, "");
+            Row { usual: option.value.clone(), value: option.value.clone(), ..row }
         }));
         rows.push(code(place));
     }
@@ -253,7 +277,6 @@ pub fn usual(options: &[ProjectOption]) -> Vec<Row> {
         "typing",
         "Types",
         Kind::words(&[("loose", "Loose"), ("checked", "Checked"), ("strict", "Strict")]),
-        word("checked"),
         "How exactly the scripts have to say what type a value has. What has a known type runs faster.",
         "",
     ));
@@ -310,6 +333,15 @@ pub fn preset_of(rows: &[Row], place: Place) -> Option<usize> {
     PRESETS.iter().position(|preset| preset.place == place && preset.values.iter().all(|(name, text)| has(name, text)))
 }
 
+/// How a half is run, in one sentence for other places.
+pub fn in_short(rows: &[Row], place: Place) -> String {
+    if let Some(preset) = preset_of(rows, place).map(|at| &PRESETS[at]) {
+        return format!("{}. {}", preset.label, preset.what);
+    }
+    let own = rows.iter().filter(|row| row.place == place && !row.is_plain());
+    format!("Values of your own for {}", own.map(|row| format!("\u{201c}{}\u{201d}", row.label)).collect::<Vec<_>>().join(", "))
+}
+
 /// What a running game says of its history.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Measured {
@@ -340,22 +372,32 @@ impl Measured {
     }
 }
 
-/// Why nothing can be changed. The buttons beside it go to the mistake, and take out what the project doesn't know.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Locked {
+/// Why the project can't be played or built. The buttons beside it mend it or go to the place.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Trouble {
     pub why: String,
     /// The fields that `project.hor` has and no project can have, such as `run.histroy`.
     pub unknown: Vec<String>,
+    /// One of them, and the field it was most likely meant to be.
+    pub better: Option<(String, String)>,
+    /// Whether the file can't be read well enough to change a value in it.
+    pub is_locked: bool,
+    /// The place in the file, both from zero.
+    pub line: usize,
+    pub column: usize,
 }
 
-impl Locked {
-    fn helps(&self) -> impl Iterator<Item = Help> {
-        std::iter::once(Help::OpenFile).chain((!self.unknown.is_empty()).then_some(Help::TakeUnknownOut))
+impl Trouble {
+    pub fn helps(&self) -> impl Iterator<Item = Help> {
+        let rename = self.better.is_some().then_some(Help::Rename);
+        rename.into_iter().chain([Help::OpenFile]).chain((!self.unknown.is_empty()).then_some(Help::TakeUnknownOut))
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Help {
+    /// Gives a field the name it was meant to have.
+    Rename,
     /// Goes to the mistake in `project.hor`.
     OpenFile,
     /// Takes the unknown fields out, with their values.
@@ -363,8 +405,9 @@ pub enum Help {
 }
 
 impl Help {
-    fn label(self, locked: &Locked) -> String {
-        match (self, &locked.unknown[..]) {
+    pub fn label(self, trouble: &Trouble) -> String {
+        match (self, &trouble.unknown[..]) {
+            (Self::Rename, _) => trouble.better.as_ref().map(|(name, near)| format!("Change {name} to {near}")).unwrap_or_default(),
             (Self::OpenFile, _) => "Open project.hor".to_owned(),
             (_, [one]) => format!("Take {one} out"),
             (_, more) => format!("Take these {} fields out", more.len()),
@@ -406,7 +449,7 @@ pub struct ScriptRunsWindow {
     by_keys: bool,
     is_running: bool,
     measured: Option<Measured>,
-    locked: Option<Locked>,
+    trouble: Option<Trouble>,
     helped: Option<Help>,
     changes: Vec<Change>,
     scroll: SmoothScroll,
@@ -436,7 +479,7 @@ impl Default for ScriptRunsWindow {
             by_keys: false,
             is_running: false,
             measured: None,
-            locked: None,
+            trouble: None,
             helped: None,
             changes: vec![],
             scroll: SmoothScroll::new(),
@@ -447,10 +490,10 @@ impl Default for ScriptRunsWindow {
 
 impl ScriptRunsWindow {
     /// What the project's file says.
-    pub fn show(&mut self, rows: Vec<Row>, locked: Option<Locked>) {
+    pub fn show(&mut self, rows: Vec<Row>, trouble: Option<Trouble>) {
         let now = self.rows.get(self.row).map(|row| (row.place, row.name.clone()));
         self.row = rows.iter().position(|row| now == Some((row.place, row.name.clone()))).unwrap_or(0);
-        (self.rows, self.locked) = (rows, locked);
+        (self.rows, self.trouble) = (rows, trouble);
     }
 
     /// Whether a game runs, and what it says of its history. Answers whether that is news.
@@ -469,7 +512,13 @@ impl ScriptRunsWindow {
         std::mem::take(&mut self.changes)
     }
 
-    /// The button that was pressed beside the reason why nothing can be changed.
+    #[cfg(test)]
+    pub(crate) fn test_step(&mut self, name: &str, up: bool) {
+        let at = self.rows.iter().position(|row| *row.name == *name).expect("the row");
+        self.step(at, up);
+    }
+
+    /// The button that was pressed beside what is wrong with the file.
     pub fn take_help(&mut self) -> Option<Help> {
         self.helped.take()
     }
@@ -483,7 +532,11 @@ impl ScriptRunsWindow {
     fn is_open(&self, at: usize) -> bool {
         let row = &self.rows[at];
         let is_off = |other: &Row| other.place == row.place && *other.name == *"history" && other.value == Value::Number(0);
-        self.locked.is_none() && !(*row.name == *"history_memory" && self.rows.iter().any(is_off))
+        !self.is_locked() && !(*row.name == *"history_memory" && self.rows.iter().any(is_off))
+    }
+
+    fn is_locked(&self) -> bool {
+        self.trouble.as_ref().is_some_and(|trouble| trouble.is_locked)
     }
 
     fn shown_in(&self, place: Place) -> impl Iterator<Item = usize> + '_ {
@@ -496,7 +549,7 @@ impl ScriptRunsWindow {
         if !is_open || row.kind == Kind::Text || row.value == value {
             return;
         }
-        row.value = value;
+        (row.value, row.wrong) = (value, None);
         let text = (row.value != row.usual).then(|| row.kind.written(&row.value));
         self.changes.push(Change { place: row.place, name: row.name.clone(), text });
     }
@@ -644,7 +697,7 @@ impl ScriptRunsWindow {
             ButtonFace::new(preset.label, ButtonVariant::Secondary)
                 .selected(chosen == Some(number))
                 .hovered(self.hover == Some(hit))
-                .enabled(self.locked.is_none())
+                .enabled(!self.is_locked())
                 .paint(canvas, &font, theme, rect);
             painted.hits.push((rect, hit));
             x = rect.right() + 6.0;
@@ -662,7 +715,14 @@ impl ScriptRunsWindow {
             self.paint_row(canvas, theme, at_row, area, painted);
             let is_off = *row.name == *"history" && row.value == Value::Number(0);
             let below = if is_off { WITHOUT_HISTORY } else { row.cost };
-            canvas.text(&font, below, Vec2::new(area.x, area.y + 27.0), 11.0, theme.muted);
+            match &row.wrong {
+                Some(wrong) => canvas.clipped(area, |canvas| {
+                    canvas.text(&font, wrong, Vec2::new(area.x, area.y + 27.0), 11.0, theme.danger);
+                }),
+                None => {
+                    canvas.text(&font, below, Vec2::new(area.x, area.y + 27.0), 11.0, theme.muted);
+                }
+            }
             y += ROW;
             if half == Place::Run && *row.name == *"history" && self.is_running {
                 let wanted = if let Value::Number(seconds) = row.value { seconds } else { 0 };
@@ -829,17 +889,17 @@ impl Widget for ScriptRunsWindow {
             self.paint_row(canvas, theme, at, row, &mut painted);
         }
         let row = self.explained();
-        let (what, when) = match &self.locked {
-            Some(locked) => (locked.why.as_str(), ""),
-            None if self.is_running && row.place != Place::Build => (row.what, "It counts from the next start of the game."),
-            None => (row.what, "It is saved in project.hor, for everybody who works on the project."),
+        let (what, when) = match &self.trouble {
+            Some(trouble) => (trouble.why.as_str(), ""),
+            None if self.is_running && row.place != Place::Build => (&*row.what, "It counts from the next start of the game."),
+            None => (&*row.what, "It is saved in project.hor, for everybody who works on the project."),
         };
-        if let Some(locked) = &self.locked {
+        if let Some(trouble) = &self.trouble {
             let mut x = foot.x + PAD;
-            for help in locked.helps() {
-                let label = help.label(locked);
+            for (number, help) in trouble.helps().enumerate() {
+                let label = help.label(trouble);
                 let rect = Rect::new(x, foot.y + 68.0, font.measure(&label, 12.0).x + 20.0, CONTROL);
-                ButtonFace::primary_if(&label, help == Help::OpenFile)
+                ButtonFace::primary_if(&label, number == 0)
                     .hovered(self.hover == Some(Hit::Help(help)))
                     .px(12.0)
                     .paint(canvas, &font, theme, rect);
@@ -847,7 +907,10 @@ impl Widget for ScriptRunsWindow {
                 x = rect.right() + 6.0;
             }
         }
-        canvas.text(&font, what, Vec2::new(foot.x + PAD, foot.y + 46.0), 12.0, theme.text);
+        let line = Rect::new(foot.x + PAD, foot.y + 44.0, foot.width - PAD * 2.0, 20.0);
+        canvas.clipped(line, |canvas| {
+            canvas.text(&font, what, Vec2::new(line.x, foot.y + 46.0), 12.0, theme.text);
+        });
         canvas.text(&font, when, Vec2::new(foot.x + PAD, foot.y + 68.0), 11.5, theme.muted);
         *self.painted.borrow_mut() = painted;
     }
@@ -908,7 +971,7 @@ mod tests {
     }
 
     fn cheats() -> Vec<ProjectOption> {
-        vec![ProjectOption { name: "cheats".into(), kind: Kind::Switch, value: Value::On(false) }]
+        vec![ProjectOption { name: "cheats".into(), kind: Kind::Switch, value: Value::On(false), what: String::new() }]
     }
 
     #[test]
@@ -943,7 +1006,7 @@ mod tests {
         window.press(Hit::Value(cheats, 0));
         assert_eq!(told(&mut window), "Build options.cheats=true");
 
-        window.show(usual(&[]), Some(Locked { why: "`history` is a time".into(), unknown: vec![] }));
+        window.show(usual(&[]), Some(Trouble { is_locked: true, ..Trouble::default() }));
         window.press(Hit::Preset(0));
         window.press(Hit::Value(at(&window, Place::Build, "debug"), 0));
         assert!(!window.type_text("5"));
@@ -1013,12 +1076,15 @@ mod tests {
     #[test]
     fn only_fields_that_no_project_has_can_be_taken_out() {
         let labels = |unknown: &[&str]| {
-            let locked = Locked { why: String::new(), unknown: unknown.iter().map(|name| (*name).to_owned()).collect() };
-            locked.helps().map(|help| help.label(&locked)).collect::<Vec<_>>()
+            let trouble = Trouble { unknown: unknown.iter().map(|name| (*name).to_owned()).collect(), ..Trouble::default() };
+            trouble.helps().map(|help| help.label(&trouble)).collect::<Vec<_>>()
         };
         assert_eq!(labels(&[]), ["Open project.hor"]);
         assert_eq!(labels(&["run.histroy"]), ["Open project.hor", "Take run.histroy out"]);
         assert_eq!(labels(&["a", "b"]), ["Open project.hor", "Take these 2 fields out"]);
+        let better = Some(("run.histroy".to_owned(), "history".to_owned()));
+        let trouble = Trouble { better, ..Trouble::default() };
+        assert_eq!(trouble.helps().next().map(|help| help.label(&trouble)).as_deref(), Some("Change run.histroy to history"));
     }
 
     #[test]
@@ -1047,7 +1113,7 @@ mod tests {
         }
         for row in usual(&cheats()) {
             assert!(font.measure(row.cost, 11.0).x <= column, "{}", row.cost);
-            assert!(font.measure(row.what, 12.0).x <= TWO_COLUMNS - PAD * 2.0, "{}", row.what);
+            assert!(font.measure(&row.what, 12.0).x <= TWO_COLUMNS - PAD * 2.0, "{}", row.what);
             let control = match &row.kind {
                 Kind::Words(words) => words.iter().map(|(_, label)| font.measure(label, 12.0).x + 21.0).sum(),
                 kind if kind.is_number() => 132.0,
