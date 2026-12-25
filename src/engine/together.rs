@@ -463,6 +463,10 @@ impl EngineWorkspaceView {
     /// Writes what a copy changes into its prefab, or only one field of it, and takes it out of the copy, which has it
     /// from the prefab from then on. The copy changes only once the prefab is written. One step back undoes both.
     pub(super) fn apply_changes(&mut self, id: usize, only: Option<&Property>) -> Result<(), String> {
+        if self.is_preview() {
+            // Stopping it takes the step away that could bring the prefab back.
+            return Err("Keep Changes or stop the preview before applying.".into());
+        }
         self.wait_for_bases();
         let chosen = self.chosen();
         let doc = self.document.as_ref().ok_or("No scene")?;
@@ -495,7 +499,7 @@ impl EngineWorkspaceView {
         let doc = self.document.as_mut().ok_or("No scene")?;
         let scene = doc.source.clone();
         let changed = match only {
-            None => doc.revert_copies(&[(id, parts)], &chosen),
+            None => doc.leave_to_prefab(id, parts, &chosen),
             Some(field) if field.component.is_none() && is_place(&field.key) => Ok(chosen),
             Some(field) => doc.take_fields_out(&[(id, field.component, &*field.key)]).map(|()| chosen),
         };

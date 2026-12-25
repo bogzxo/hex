@@ -2257,9 +2257,19 @@ impl Document {
     /// Takes everything out by which copies differ from their prefabs, as one step, so that they follow them again.
     /// Where a copy stands stays its own, and so does what only the copy has. Answers with where the copies are then.
     pub fn revert_copies(&mut self, copies: &[(usize, Rc<Parts>)], chosen: &[usize]) -> Result<Vec<usize>, String> {
+        self.follow(copies, chosen, false)
+    }
+
+    /// As [`revert_copies`](Self::revert_copies) for a copy whose prefab has just got everything from it, so that nothing
+    /// is the copy's own any more but where it stands.
+    pub fn leave_to_prefab(&mut self, copy: usize, parts: Rc<Parts>, chosen: &[usize]) -> Result<Vec<usize>, String> {
+        self.follow(&[(copy, parts)], chosen, true)
+    }
+
+    fn follow(&mut self, copies: &[(usize, Rc<Parts>)], chosen: &[usize], has_all: bool) -> Result<Vec<usize>, String> {
         let (mut ranges, mut lost) = (vec![], vec![]);
         for (id, parts) in copies {
-            self.changes_of(*id, parts, true, &mut ranges, &mut lost);
+            self.changes_of(*id, parts, (true, has_all), &mut ranges, &mut lost);
         }
         // Whoever has gone takes everything below along.
         let mut is_gone = vec![false; self.entities.len()];
@@ -2272,11 +2282,18 @@ impl Document {
     }
 
     /// Finds the places of what a copy changes, and the entities that go as a whole. Whether nothing would be left of
-    /// this entity, and then its own places aren't among them.
-    fn changes_of(&self, id: usize, parts: &Parts, is_copy: bool, ranges: &mut Vec<Range<usize>>, lost: &mut Vec<usize>) -> bool {
+    /// this entity, and then its own places aren't among them. `has_all` says that the prefab has everything already.
+    fn changes_of(
+        &self,
+        id: usize,
+        parts: &Parts,
+        (is_copy, has_all): (bool, bool),
+        ranges: &mut Vec<Range<usize>>,
+        lost: &mut Vec<usize>,
+    ) -> bool {
         let node = &self.entities[id];
         // What the copy has in the place of something needs that gone, and is its own as a whole.
-        let replaced: Vec<_> = node.removed_names().filter(|name| self.is_replaced(id, parts, name)).collect();
+        let replaced: Vec<_> = node.removed_names().filter(|name| !has_all && self.is_replaced(id, parts, name)).collect();
         let mut left = Cow::Borrowed(parts);
         for name in &replaced {
             left.to_mut().take_away(name);
@@ -2293,7 +2310,7 @@ impl Document {
             entries += 1;
             let Some((_, parts)) = of_prefab(child) else { continue };
             // One with a prefab of its own stands in the place of the other.
-            if self.entities[child].base.is_some() || self.changes_of(child, parts, false, ranges, lost) {
+            if self.entities[child].base.is_some() || self.changes_of(child, parts, (false, has_all), ranges, lost) {
                 gone.push(self.entities[child].range.clone());
                 lost.push(child);
             }

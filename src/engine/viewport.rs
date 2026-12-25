@@ -1305,9 +1305,11 @@ impl Viewport {
 /// scale into it, not even one that mirrors.
 fn turn_of(doc: &Document, id: usize, live: Option<&HashMap<usize, Affine2>>) -> f32 {
     let node = &doc.entities[id];
+    let said = node.transform(&doc.source);
     let own = match live.and_then(|live| live.get(&id)) {
-        Some(pose) => pose.to_scale_angle_translation().1,
-        None => node.transform(&doc.source).rotation.to_radians(),
+        // A matrix that mirrors up and down reads as half a turn more.
+        Some(pose) => pose.to_scale_angle_translation().1 - if said.scale.y < 0.0 { PI } else { 0.0 },
+        None => said.rotation.to_radians(),
     };
     own + node.parent.map_or(0.0, |parent| turn_of(doc, parent, live))
 }
@@ -1405,6 +1407,13 @@ mod tests {
         let document = Document::parse("Main.scene.hor".into(), source.into()).unwrap();
         let turn = |id| turn_of(&document, id, None).to_degrees();
         assert!((turn(1) - 50.0).abs() < 1e-3 && turn(2) == 0.0, "{} {}", turn(1), turn(2));
+        // The same places from a running game.
+        let live = (0..3).map(|id| (id, document.entities[id].transform(&document.source).affine())).collect();
+        for id in 0..3 {
+            let live = Vec2::from_angle(turn_of(&document, id, Some(&live)));
+            let said = Vec2::from_angle(turn_of(&document, id, None));
+            assert!(live.distance(said) < 1e-3, "{id} points to {live} and not to {said}");
+        }
     }
 
     #[test]
