@@ -1316,6 +1316,13 @@ impl Widget for SideBySideDiff {
 }
 
 impl SideBySideDiff {
+    /// Ends a drag in one of its texts. What it has reached stays.
+    pub(crate) fn end_drag(&mut self) {
+        for code in [&mut self.left_editor, &mut self.right_editor, &mut self.unified_editor] {
+            code.end_drag();
+        }
+    }
+
     /// `Entity`, then `property  before → after` for each of its changes. Only the rows in view
     /// are drawn.
     fn paint_meaning(&self, ctx: &mut Paint<'_>, body: Rect) {

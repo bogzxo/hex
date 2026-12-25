@@ -11,6 +11,7 @@ use super::HexApp;
 use super::reveal::Feature;
 use super::shortcut_tests::{app, with_a_file};
 use super::typing_tests::Window;
+use crate::tools::debug_ui::TimelineBar;
 
 pub(super) fn pointer(window: &mut Window, phase: Phase, at: Vec2, button: MouseButton) {
     window.0.push_input(InputEvent::Pointer(Pointer::mouse(phase, at, button)));
@@ -385,6 +386,30 @@ fn carried_text_stays_where_it_was_when_the_window_loses_the_focus() {
         assert_eq!(state(&mut window), before, "carried {carried}");
         nothing_follows(&mut window, to, &before, &format!("carried {carried}"));
     }
+    drop(window);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_question_takes_the_pointer_from_the_history_too() {
+    let (mut window, folder) = before_a_row("history-held");
+    (ROWS[2].open)(app(&mut window));
+    for _ in 0..30 {
+        window.frame();
+    }
+    let ribbon = app(&mut window).tools_state.panel_ids.timeline.expect("the ribbon");
+    let area = app(&mut window).read_center_ui(|ui| ui.bounds(ribbon)).flatten().expect("on screen");
+    let held = |window: &mut Window| {
+        app(window).with_center_ui(|ui| ui.get_mut::<TimelineBar>(ribbon).expect("the ribbon").is_held()).expect("a centre")
+    };
+    let on = Vec2::new(area.center().x, area.bottom() - 10.0);
+    pointer(&mut window, Phase::Down, on, MouseButton::Left);
+    assert!(held(&mut window));
+    app(&mut window).documents_show_dirty_sheet("main.rs", "Keep it?");
+    for _ in 0..30 {
+        window.frame();
+    }
+    assert!(!held(&mut window), "it would follow the pointer without a button");
     drop(window);
     let _ = std::fs::remove_dir_all(&folder);
 }

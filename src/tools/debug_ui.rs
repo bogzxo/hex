@@ -800,6 +800,12 @@ impl TimelineBar {
         self.trapped = tools.debug.is_trapped();
     }
 
+    /// Whether the pointer holds a moment of the run.
+    #[cfg(test)]
+    pub fn is_held(&self) -> bool {
+        self.scrub.is_some()
+    }
+
     /// Whether the bar is worth showing: a HIDL session that is stopped, or a game's history.
     pub fn is_relevant(&self) -> bool {
         self.engine || (self.is_hidl && self.stopped)

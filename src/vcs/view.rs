@@ -676,7 +676,8 @@ pub fn build_commit_box(
         return CommitBoxState {
             repo: Some(repo.root.clone()),
             message: draft_message.to_owned(),
-            placeholder: "Reading repository status...".to_owned(),
+            placeholder: if repo.asks.is_some() { "Git doesn't run here yet" } else { "Reading repository status..." }
+                .to_owned(),
             button_label: if amend { "Amend Commit" } else { "Commit" }.to_owned(),
             ready: false,
             smart_commit,

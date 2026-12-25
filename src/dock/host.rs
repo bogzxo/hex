@@ -20,6 +20,8 @@ use horizon_ui::editor::CodeEditor;
 use horizon_ui::lists::TabStripView;
 use horizon_ui::{Action, Cursor, EventCtx, Paint, Theme, Ui, Widget, WidgetId};
 
+use crate::editor::SideBySideDiff;
+
 use super::layout::FocusRegion;
 
 /// Default height of the center document tab strip in logical pixels (`ThemeMetrics::TAB_STRIP_H`).
@@ -1191,19 +1193,27 @@ impl DockWorkbenchHost {
         )
     }
 
+    /// Another window or a question came to the front, or something else that isn't Escape. Nobody said that a number
+    /// that is dragged should go back, so its drag ends before the cancel that everything else in the document gets.
+    fn keep_dragged_number(&mut self) {
+        let Some(center) = self.center_ui.get_mut() else {
+            return;
+        };
+        let Some(held) = center.captured() else {
+            return;
+        };
+        if let Some(code) = center.get_mut::<CodeEditor>(held) {
+            code.end_drag();
+        } else if let Some(diff) = center.get_mut::<SideBySideDiff>(held) {
+            diff.end_drag();
+        }
+    }
+
     fn cancel_and_emit(&mut self, ctx: &mut EventCtx) {
         let had_external = self.external_drag_active || self.dock_host.is_dragging_pane();
         let had_tab = self.tab_drag_active;
-        if self.center_captured && !self.takes_back.get() {
-            // Another window or a question came to the front. Nobody said that a value reached so far should go.
-            let (_, body) = self.center_rects();
-            let lost = Event {
-                time: 0.0,
-                event: InputEvent::Focus(false),
-                modifiers: Default::default(),
-                mouse: self.center_input.mouse,
-            };
-            self.forward_to_center_ui(ctx, body, &lost);
+        if !self.takes_back.get() {
+            self.keep_dragged_number();
         }
         let _ = self.cancel_active_drag();
         ctx.release();
