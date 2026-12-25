@@ -1,7 +1,7 @@
 //! Extensions that are a project of HIDL: what their `project.hor` says about them, and the program that their scripts
 //! become.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use hidl_compiler::bytecode::Program;
@@ -12,6 +12,7 @@ use hidl_compiler::{Module, Profile, Resolution, Site, compile_resolved};
 use hidl_syntax::{data, files};
 use horizon_hidl::Value;
 
+use super::own_files::OwnFiles;
 use super::manifest::{
     ExtensionError, ExtensionManifest, ExtensionManifestFormat, ExtensionSetting, ExtensionSettingKind,
     ExtensionSource,
@@ -22,7 +23,7 @@ pub const PROJECT_FILE: &str = "project.hor";
 
 /// The most scripts an extension may have, and the most bytes in one of them.
 const MOST_FILES: usize = 500;
-const MOST_BYTES: u64 = 4 << 20;
+const MOST_BYTES: usize = 4 << 20;
 
 /// A program that is ready to run, made on another thread than the one that draws.
 pub struct Built {
@@ -135,19 +136,20 @@ fn setting(of: Setting) -> ExtensionSetting {
     it
 }
 
-/// Reads and compiles an extension. That takes some milliseconds, so it isn't for the thread that draws.
-pub fn build(folder: &Path) -> Result<Built, Refused> {
+/// Compiles an extension. That takes some milliseconds, so it isn't for the thread that draws.
+pub fn build(own: &OwnFiles) -> Result<Built, Refused> {
+    let folder = own.folder();
     let refused = |message: String| Refused { message, problems: Vec::new() };
-    let manifest = std::fs::read_to_string(folder.join(PROJECT_FILE)).map_err(|error| refused(error.to_string()))?;
-    let mut scripts = scripts(folder).map_err(refused)?;
-    if let Some(settings) = extension::settings_script(&manifest) {
+    let manifest = own.text(PROJECT_FILE).ok_or_else(|| refused(format!("{PROJECT_FILE} can't be read")))?;
+    let mut scripts = scripts(own).map_err(refused)?;
+    if let Some(settings) = extension::settings_script(manifest) {
         scripts.push((extension::SETTINGS_FILE.to_owned(), settings));
     }
     let modules: Vec<Module<'_>> = scripts.iter().map(|(path, source)| Module { path, source }).collect();
-    let project = Module { path: PROJECT_FILE, source: &manifest };
+    let project = Module { path: PROJECT_FILE, source: manifest };
     let of_manifest = |error: ManifestError| {
         let source = match error.path.as_str() {
-            PROJECT_FILE => manifest.as_str(),
+            PROJECT_FILE => manifest,
             path => scripts.iter().find(|(own, _)| own == path).map_or("", |(_, source)| source),
         };
         let (line, column) = place(source, error.start);
@@ -225,46 +227,22 @@ pub(super) fn place(text: &str, at: usize) -> (usize, usize) {
     (before.matches('\n').count(), before[line..].chars().count())
 }
 
-/// The scripts of the folder by their paths in it. A file that only holds data, as `snippets { … }`, is none of them.
-fn scripts(folder: &Path) -> Result<Vec<(String, String)>, String> {
-    let mut found = Vec::new();
-    let mut waiting = vec![folder.to_path_buf()];
-    while let Some(within) = waiting.pop() {
-        let entries = std::fs::read_dir(&within).map_err(|error| format!("{}: {error}", within.display()))?;
-        for entry in entries.flatten() {
-            let Ok(kind) = entry.file_type() else { continue };
-            let path = entry.path();
-            // A link could lead out of the extension, so none is followed.
-            if kind.is_dir() {
-                if !files::is_left_out(&entry.file_name().to_string_lossy()) {
-                    waiting.push(path);
-                }
-            } else if kind.is_file() && path.extension().is_some_and(|ending| ending == "hor") {
-                found.push(path);
-            }
-        }
-    }
-    let paths: Vec<String> = found.iter().filter_map(|path| relative(folder, path)).collect();
-    let mut own: Vec<&str> = files::scripts(paths.iter().map(String::as_str));
+/// The scripts by their paths in the folder. A file that only holds data, as `snippets { … }`, is none of them.
+fn scripts(folder: &OwnFiles) -> Result<Vec<(String, String)>, String> {
+    let mut own: Vec<&str> = files::scripts(folder.paths().filter(|path| path.ends_with(".hor")));
     own.sort_unstable();
     if own.len() > MOST_FILES {
         return Err(format!("it has more than {MOST_FILES} scripts"));
     }
     let mut scripts = Vec::with_capacity(own.len());
     for path in own {
-        let file: PathBuf = folder.join(path);
-        let told = |error: std::io::Error| format!("{path}: {error}");
-        if std::fs::metadata(&file).map_err(told)?.len() > MOST_BYTES {
+        if folder.bytes(path).is_some_and(|bytes| bytes.len() > MOST_BYTES) {
             return Err(format!("{path} is larger than {} MB", MOST_BYTES >> 20));
         }
-        let text = std::fs::read_to_string(&file).map_err(told)?;
-        if !data::is_data(&hidl_syntax::parse(&text, Default::default()).ast) {
-            scripts.push((path.to_owned(), text));
+        let text = folder.text(path).ok_or_else(|| format!("{path} isn't written in UTF-8"))?;
+        if !data::is_data(&hidl_syntax::parse(text, Default::default()).ast) {
+            scripts.push((path.to_owned(), text.to_owned()));
         }
     }
     Ok(scripts)
-}
-
-fn relative(folder: &Path, path: &Path) -> Option<String> {
-    Some(path.strip_prefix(folder).ok()?.to_str()?.replace('\\', "/"))
 }

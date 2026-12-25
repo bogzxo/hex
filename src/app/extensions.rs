@@ -1,18 +1,21 @@
 //! Hex application integration for extensions inside `HexApp`.
 //!
-//! Coordinates explicit-root extension discovery, workspace-trust gating,
+//! Coordinates explicit-root extension discovery, trust in single extensions,
 //! `ExtensionsManagerView` and `ExtensionContributedView` mounting inside the
 //! center dock UI, lifecycle hook dispatch (`on_open`/`on_save`/`on_change`),
 //! command palette & `ext:`/`ext-view:` routing, per-file diagnostics merging,
 //! notices/title notes, and user-approved editor edit application through
 //! `self.with_editor(...)`.
 //!
-//! No global state, no automatic workspace trust, no native module execution,
+//! No global state, no automatic trust, no native module execution,
 //! and [`ExtensionsState::default`] performs no disk I/O or background work.
 
 mod asks;
 #[cfg(test)]
 mod host_tests;
+mod trust;
+#[cfg(test)]
+mod trust_tests;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -25,16 +28,17 @@ use horizon::ui::commands::Choice;
 use horizon::ui::{FloatingWindow, WidgetId, WindowSize};
 use horizon_text::{TextDocument, TextEdit, TextPosition};
 
+use super::shell::NoticeSeverity;
 use super::windows::{Mounted, mount_window};
 use crate::bridge::DiagnosticItem;
 use crate::settings::ExtensionSettingsGroup;
 use crate::dock::DockWorkbenchHost;
 use crate::editor::TabId;
 use crate::extensions::{
-    EditorContextSnapshot, ExtensionContributedView, ExtensionEditRequest, ExtensionManifestFormat,
-    ExtensionNotice, ExtensionSource, ExtensionTextPos, ExtensionUiRequest,
+    ASK_FOR_TRUST, EditorContextSnapshot, ExtensionContributedView, ExtensionEditRequest,
+    ExtensionManifestFormat, ExtensionNotice, ExtensionSource, ExtensionTextPos, ExtensionUiRequest,
     ExtensionViewContribution, Extensions, ExtensionsManagerView, ManagerAction, Prepared,
-    ViewHostAction, is_missing_capability_note,
+    TRUST_FILE, Trust, ViewHostAction, is_missing_capability_note,
 };
 
 /// How many messages of the extensions the manager lists, the newest ones.
@@ -50,6 +54,7 @@ pub(super) struct ExtensionsState {
     pub active_view_widget: Option<WidgetId>,
     pub manager_dirty: bool,
     pub(super) dialogs: asks::Dialogs,
+    trust_question: Option<trust::Question>,
     /// The extensions that are switched off, as the settings and the extensions both had it last. `None` before the
     /// settings were put on the extensions.
     switched_off: Option<HashSet<String>>,
@@ -228,36 +233,32 @@ impl super::HexApp {
         candidates.into_iter().find(|p| p.is_dir())
     }
 
-    /// Where the user's own extensions live: `extensions` under the Rust Hex data folder
-    /// (`session::rust_hex_data_dir`: `%LOCALAPPDATA%\HexRust`, `~/Library/Application
-    /// Support/HexRust`, `$XDG_DATA_HOME/hex-rust`, or `HEX_RUST_DATA_DIR`), one folder per extension
-    /// with a `project.hor`. Never the C# Hex's folders. `None` when the folder
-    /// does not exist: nothing here creates it.
-    pub(super) fn extensions_user_root() -> Option<PathBuf> {
-        let root = super::session::rust_hex_data_dir()?.join("extensions");
-        root.is_dir().then_some(root)
-    }
-
     /// Startup discovery from the conventional roots: [`Self::extensions_built_in_root`] and
-    /// [`Self::extensions_user_root`]. Built-in extensions that are enabled start at once; what a
-    /// user folder holds is only listed, inactive and untrusted, until the person approves it
-    /// in the manager (`trust_and_activate`). Reads folders only; runs nothing from them.
+    /// `extensions` in Hex's own folder, which nothing here makes. Built-in extensions that are enabled start at once, and so do
+    /// those of the user that were trusted and are still the same; any other is only listed until
+    /// somebody trusts it in the manager. Nothing is looked for in a project.
     /// Returns how many extensions were found.
     pub(super) fn extensions_startup(&mut self) -> usize {
         let built_in = Self::extensions_built_in_root();
-        let user = Self::extensions_user_root();
         let data_dir = super::session::rust_hex_data_dir();
         #[cfg(test)]
         let data_dir = self.test_data_dir.clone().or(data_dir);
-        self.extensions.set_kept_root(data_dir.map(|root| root.join("extension_files")));
+        let user = data_dir.as_ref().map(|root| root.join("extensions")).filter(|root| root.is_dir());
+        self.extensions.set_kept_root(data_dir.as_ref().map(|root| root.join("extension_files")));
         self.extensions_restore();
+        if let Some(folder) = &data_dir
+            && let Some(why) = self.extensions.read_trusted(folder.join(TRUST_FILE))
+        {
+            let text = format!("Hex can't read which of your extensions it may run, so none of them runs. {why}");
+            self.shell_notify(NoticeSeverity::Warning, text, vec![]);
+        }
         self.discover_extensions(built_in.as_deref(), user.as_deref())
     }
 
     /// Discovers extensions from explicitly provided roots only.
     ///
-    /// Built-in enabled HIDL extensions are read and parsed on another thread, and [`Self::extensions_start_next`]
-    /// starts one of them in a frame. User extensions remain unactivated until the workspace is explicitly trusted.
+    /// The enabled ones that come with Hex or are trusted are read and compiled on another thread, and
+    /// [`Self::extensions_start_next`] starts one of them in a frame.
     pub(super) fn discover_extensions(
         &mut self,
         built_in_root: Option<&Path>,
@@ -265,12 +266,13 @@ impl super::HexApp {
     ) -> usize {
         let added = self.extensions.discover_all(built_in_root, user_root);
         let agentic = self.module_enabled(crate::modules::ModuleId::Agentic);
-        let built_in: Vec<(String, PathBuf)> = self
+        let may_start: Vec<(String, PathBuf, Option<String>)> = self
             .extensions
             .list()
             .iter()
             .filter(|rec| {
-                rec.manifest.source == ExtensionSource::BuiltIn
+                let of_the_user = rec.manifest.format == ExtensionManifestFormat::Project && rec.trust == Trust::Given;
+                (rec.manifest.source == ExtensionSource::BuiltIn || of_the_user)
                     && rec.manifest.format != ExtensionManifestFormat::ModuleJson
                     && rec.failed.is_none()
                     && rec.enabled
@@ -279,16 +281,24 @@ impl super::HexApp {
                     // stays listed in the manager and can be started from there.
                     && (agentic || !rec.manifest.is_agent_system)
             })
-            .map(|rec| (rec.manifest.id.clone(), rec.manifest.folder.clone()))
+            .map(|rec| {
+                let id = rec.manifest.id.clone();
+                let sum = self.extensions.trusted_sum(&id);
+                (id, rec.manifest.folder.clone(), sum)
+            })
             .collect();
 
-        if !built_in.is_empty() {
+        if !may_start.is_empty() {
             let (ready, starting) = channel();
             let wake = self.tools.debug.waker();
             let read = move || {
-                for (id, folder) in built_in {
+                for (id, folder, sum) in may_start {
+                    let prepared = match sum {
+                        Some(sum) => Prepared::read_trusted(id, &folder, &sum),
+                        None => Prepared::read(id, &folder),
+                    };
                     // Hex was closed.
-                    if ready.send(Prepared::read(id, &folder)).is_err() {
+                    if ready.send(prepared).is_err() {
                         return;
                     }
                     if let Some(wake) = &wake {
@@ -329,7 +339,9 @@ impl super::HexApp {
         };
         self.sync_extensions_snapshot();
         let id = prepared.id().to_owned();
-        if let Some(Err(err)) = self.extensions.activate_prepared(prepared) {
+        if let Some(Err(err)) = self.extensions.activate_prepared(prepared)
+            && !self.extension_has_changed(&id, &err)
+        {
             self.set_status(format!("Extension '{id}' failed to start: {err}"), true);
         }
         self.drain_extension_effects();
@@ -621,6 +633,11 @@ impl super::HexApp {
                 return true;
             }
             self.set_status(format!("Invalid extension view command: {cmd}"), true);
+            return true;
+        }
+
+        if let Some(id) = cmd.strip_prefix(ASK_FOR_TRUST) {
+            self.ask_for_extension_trust(id);
             return true;
         }
 
@@ -942,13 +959,23 @@ impl super::HexApp {
                     let needs_snapshot = matches!(
                         other,
                         ManagerAction::Activate { .. }
-                            | ManagerAction::TrustAndActivate { .. }
                             | ManagerAction::RunCommand { .. }
                     );
                     if needs_snapshot {
                         self.sync_extensions_snapshot();
                     }
+                    // Switching on one that isn't trusted yet asks for that.
+                    let switched_on = match &other {
+                        ManagerAction::SetEnabled { extension_id, enabled: true }
+                        | ManagerAction::Activate { extension_id } => Some(extension_id.clone()),
+                        _ => None,
+                    };
                     match self.extensions.apply_manager_action(other) {
+                        Err(err) if err.is_about_trust() => {
+                            if let Some(id) = switched_on {
+                                self.ask_for_extension_trust(&id);
+                            }
+                        }
                         Ok(Some(approved)) => self.apply_approved_extension_edit(approved),
                         Ok(None) => {}
                         Err(err) => {
@@ -956,6 +983,7 @@ impl super::HexApp {
                         }
                     }
                     self.drain_extension_effects();
+                    self.preferences_sync_extension_keys();
                     self.extensions_state.manager_dirty = true;
                 }
             }

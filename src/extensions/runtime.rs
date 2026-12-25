@@ -1261,7 +1261,7 @@ fn lexical_clean(path: &Path) -> PathBuf {
 }
 
 /// The real path of the deepest part of `path` that exists, with the rest put back.
-fn canonical_lenient(path: &Path) -> PathBuf {
+pub(super) fn canonical_lenient(path: &Path) -> PathBuf {
     let mut rest = Vec::new();
     let mut at = path.to_path_buf();
     loop {

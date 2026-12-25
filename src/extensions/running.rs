@@ -4,15 +4,19 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use horizon_hidl::Value;
 
 use super::machine::{Answer, Ask, Ended, Event, Machine, SharedScreen, Waits};
-use super::manifest::{ExtensionError, ExtensionManifest, ExtensionManifestFormat};
-use super::project::{Built, PROJECT_FILE, Refused, build, read_manifest};
+use super::manifest::{ExtensionError, ExtensionManifest, ExtensionSource};
+use super::own_files::OwnFiles;
+use super::prepared::OfProject;
+use super::project::{PROJECT_FILE, build, read_manifest};
 use super::runtime::same_file;
 use super::time_limit::TimeLimit;
+use super::trust::Trust;
 use super::{ExtensionNotice, Extensions};
 use crate::bridge::DiagnosticItem;
 
@@ -75,22 +79,33 @@ impl Runs {
 }
 
 impl Extensions {
-    /// Starts the extension `index`, from what another thread compiled or from its folder.
+    /// Starts the extension `index`, from what another thread read of it or from its folder. One of the user only runs
+    /// if these files are the ones that were trusted.
     pub(super) fn start_machine(
         &mut self,
         index: usize,
-        built: Option<Result<Built, Refused>>,
+        read: Option<Result<OfProject, String>>,
     ) -> Result<(), ExtensionError> {
         self.stop(index);
         let entry = &mut self.entries[index];
-        let built = match built {
-            Some(built) => built,
-            None => {
-                // Somebody may have changed it since Hex looked.
-                read_again(&mut entry.manifest)?;
-                build(&entry.manifest.folder)
+        let read = read.unwrap_or_else(|| {
+            let files = OwnFiles::read(&entry.manifest.folder)?;
+            Ok(OfProject { files: Arc::new(files), built: None })
+        });
+        let unreadable = |message| ExtensionError::Runtime { extension: entry.manifest.id.clone(), message };
+        let OfProject { files, built } = read.map_err(unreadable)?;
+        if entry.manifest.source == ExtensionSource::User {
+            let id = entry.manifest.id.clone();
+            if !self.trusted.allows(&files) {
+                let was_trusted = self.trusted.knows(files.folder());
+                entry.trust = if was_trusted { Trust::Changed } else { Trust::Missing };
+                return Err(if was_trusted { ExtensionError::Changed(id) } else { ExtensionError::NotTrusted(id) });
             }
-        };
+            entry.trust = Trust::Given;
+        }
+        // Its settings and its name are those of the files that run, not of the ones that Hex saw first.
+        entry.manifest = manifest_of(&entry.manifest, &files)?;
+        let built = built.unwrap_or_else(|| build(&files));
         if let Some(reason) = &entry.manifest.wrong {
             let path = entry.manifest.manifest_path.clone();
             return Err(ExtensionError::InvalidManifest { path, reason: reason.clone() });
@@ -107,7 +122,7 @@ impl Extensions {
         let values = self.settings_values.get(&id.to_ascii_lowercase()).cloned().unwrap_or_default();
         let kept = self.running.kept_root.as_ref().map(|root| root.join(&id));
         let screen = Rc::clone(&self.running.screen);
-        let started = Machine::start(built, &entry.manifest, &values, kept, screen, &mut self.running.limit);
+        let started = Machine::start(built, &entry.manifest, files, &values, kept, screen, &mut self.running.limit);
         let (machine, wrong) = started.map_err(failed)?;
         self.running.starts += 1;
         self.entries[index].runs = Some(Runs { machine, start: self.running.starts });
@@ -388,12 +403,13 @@ fn notice(id: &str, name: &str, text: String, is_error: bool) -> ExtensionNotice
     }
 }
 
-fn read_again(manifest: &mut ExtensionManifest) -> Result<(), ExtensionError> {
-    debug_assert_eq!(manifest.format, ExtensionManifestFormat::Project);
-    let path = manifest.folder.join(PROJECT_FILE);
-    let text = std::fs::read_to_string(&path).map_err(|source| ExtensionError::Io { path: path.clone(), source })?;
-    let read = read_manifest(&manifest.folder, manifest.source, &text)?;
-    let gone = || ExtensionError::InvalidManifest { path, reason: "it has no 'extension' any more".to_owned() };
-    *manifest = read.ok_or_else(gone)?;
-    Ok(())
+/// What `project.hor` among these files says, for the extension that `known` is about.
+pub(super) fn manifest_of(known: &ExtensionManifest, files: &OwnFiles) -> Result<ExtensionManifest, ExtensionError> {
+    let wrong = |reason: &str| {
+        let path = known.folder.join(PROJECT_FILE);
+        ExtensionError::InvalidManifest { path, reason: reason.to_owned() }
+    };
+    let text = files.text(PROJECT_FILE).ok_or_else(|| wrong("it isn't there or can't be read"))?;
+    let read = read_manifest(&known.folder, known.source, text)?;
+    read.ok_or_else(|| wrong("it has no 'extension' any more"))
 }

@@ -54,7 +54,8 @@ fn made(window: &mut Window, folder: &Path, id: &str, settings: &str, script: &s
     let app = app(window);
     app.extensions.discover_folder(&root, ExtensionSource::User);
     app.sync_extensions_snapshot();
-    let started = app.extensions.trust_and_activate(id).map_err(|error| error.to_string());
+    let look = app.extensions.look_at(id).map_err(|error| error.to_string())?;
+    let started = app.extensions.trust(look).map_err(|error| error.to_string());
     app.drain_extension_effects();
     started
 }

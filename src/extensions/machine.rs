@@ -18,10 +18,11 @@ use hidl_runtime::{Coroutine, CoroutineData, Handle, Heap, Trap, Value as V, Vm}
 use hidl_syntax::data;
 use horizon_hidl::Value;
 
+use super::own_files::OwnFiles;
 use super::manifest::{ExtensionCommandInfo, ExtensionManifest, ExtensionSetting, ExtensionSettingKind};
 use super::project::{Built, ProjectCommand, place};
 use super::runtime::{
-    EditorContextSnapshot, ExtensionTextPos, file_stamp, find_up, path_within, same_file,
+    EditorContextSnapshot, ExtensionTextPos, canonical_lenient, file_stamp, find_up, path_within, same_file,
 };
 use super::time_limit::TimeLimit;
 use crate::bridge::{DiagnosticItem, Severity};
@@ -40,6 +41,8 @@ const LEFT_ALONE: Duration = Duration::from_millis(250);
 const MOST_FAILURES: u32 = 5;
 /// The most asks of one function, so that a loop can't fill the memory.
 const MOST_ASKS: usize = 10_000;
+/// The folders beside Hex's own files that hold what the user writes.
+const OF_THE_USER: [&str; 3] = ["scratchpads", "notes", "first_programs"];
 
 /// The file on screen as the extensions know it. All of them share one copy.
 #[derive(Debug, Clone, Default)]
@@ -129,6 +132,8 @@ struct Timer {
 /// What the functions of `hex.…` reach.
 struct Host {
     folder: PathBuf,
+    /// All that it can read in its own folder.
+    own: Arc<OwnFiles>,
     kept: Option<PathBuf>,
     settings: Vec<(ExtensionSetting, Value)>,
     screen: SharedScreen,
@@ -162,6 +167,7 @@ impl Machine {
     pub fn start(
         built: Built,
         manifest: &ExtensionManifest,
+        own: Arc<OwnFiles>,
         values: &HashMap<String, Value>,
         kept: Option<PathBuf>,
         screen: SharedScreen,
@@ -181,6 +187,7 @@ impl Machine {
         });
         let host = Rc::new(RefCell::new(Host {
             folder: manifest.folder.clone(),
+            own,
             kept,
             settings: settings.collect(),
             screen,
@@ -449,9 +456,32 @@ impl Host {
         let mut roots = screen.snapshot.roots.clone();
         roots.extend(self.kept.clone());
         let picked = self.settings.iter().filter(|(setting, _)| setting.kind == ExtensionSettingKind::Path);
+        // The usual value was picked by whoever wrote the extension and not by the user.
+        let picked = picked.filter(|(setting, value)| *value != setting.default);
         let picked = picked.filter_map(|(_, value)| value.as_str()).filter(|path| !path.trim().is_empty());
         roots.extend(picked.map(PathBuf::from).filter(|path| path.is_absolute()));
-        path_within(&self.folder, &roots, screen.snapshot.file_path.as_deref(), raw).map_err(Error::Failed)
+        let path = path_within(&self.folder, &roots, screen.snapshot.file_path.as_deref(), raw).map_err(Error::Failed)?;
+        if self.is_of_hex(&path) {
+            return Err(Error::Failed(format!("{raw} belongs to Hex itself")));
+        }
+        Ok(path)
+    }
+
+    /// Whether it is one of the files in which Hex keeps what it knows, such as which extensions are trusted, or
+    /// belongs to another extension. That holds too when somebody has opened Hex's own folder.
+    fn is_of_hex(&self, path: &Path) -> bool {
+        let Some(data) = self.kept.as_deref().and_then(|kept| kept.parent()?.parent()) else { return false };
+        let path = canonical_lenient(path);
+        let Ok(within) = path.strip_prefix(canonical_lenient(data)) else { return false };
+        let is_in = |folder: &Path| path.starts_with(canonical_lenient(folder));
+        let is_text_of_the_user = OF_THE_USER.iter().any(|folder| within.starts_with(folder));
+        !(is_text_of_the_user || is_in(&self.folder) || self.kept.as_deref().is_some_and(is_in))
+    }
+
+    /// The path in its own folder, with `/` in it.
+    fn in_own_folder(&self, path: &Path) -> Option<String> {
+        let (path, folder) = (canonical_lenient(path), canonical_lenient(&self.folder));
+        Some(path.strip_prefix(folder).ok()?.to_str()?.replace('\\', "/"))
     }
 
     fn is_on_screen(&self, path: &Path) -> bool {
@@ -463,6 +493,10 @@ impl Host {
         if self.is_on_screen(&path) {
             return Ok(Some(self.screen.borrow().snapshot.lines.join("\n")));
         }
+        // Its own files are read once, together with its program, and are what was trusted.
+        if let Some(own) = self.in_own_folder(&path) {
+            return Ok(self.own.text(&own).map(str::to_owned));
+        }
         Ok(std::fs::read_to_string(path).ok())
     }
 
@@ -473,12 +507,20 @@ impl Host {
             let to = self.screen.borrow().end();
             return self.replace(from, to, content, Some(0));
         }
+        if self.in_own_folder(&path).is_some() {
+            let kept = "an extension can't change its own folder. What it keeps goes into hex.kept_folder()";
+            return Err(Error::Failed(kept.to_owned()));
+        }
         let written = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, content));
         written.map(|()| V::Null).map_err(|error| Error::Failed(format!("{raw} can't be written: {error}")))
     }
 
     fn replace(&mut self, from: ExtensionTextPos, to: ExtensionTextPos, written: &str, caret: Option<usize>) -> Given<V> {
         let written = written.replace("\r\n", "\n").replace('\r', "\n");
+        let on_screen = self.screen.borrow().snapshot.file_path.clone();
+        if on_screen.is_some_and(|path| self.is_of_hex(&path) || self.in_own_folder(&path).is_some()) {
+            return Err(Error::Failed("the file on screen is one that no extension may change".to_owned()));
+        }
         let file = {
             let mut screen = self.screen.borrow_mut();
             if screen.snapshot.caret.is_none() {
@@ -747,6 +789,11 @@ fn install(vm: &mut Vm, host: &Rc<RefCell<Host>>) -> Given<()> {
     })?;
     give("__hex_set_setting", &[("name", "text"), ("value", "dynamic")], |host, _, given| {
         let (name, value) = (text(&given[0])?, kept(&given[1])?);
+        // A path lets the extension reach a file, so only the user picks one.
+        let is_path = |of: &(ExtensionSetting, Value)| of.0.key == name && of.0.kind == ExtensionSettingKind::Path;
+        if host.settings.iter().any(|of| is_path(of) && of.0.default != value && of.1 != value) {
+            return Err(Error::Failed(format!("only the user can pick the path in '{name}'")));
+        }
         // The script reads the new value from now on. Who listens hears of it when this function is done.
         match host.set_setting(&name, &value) {
             Some(false) => Ok(V::Null),

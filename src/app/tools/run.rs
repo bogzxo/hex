@@ -634,10 +634,9 @@ impl super::super::HexApp {
     }
 
     /// Takes workspace trust back: stops the debug session and the servers that only trust let
-    /// start. The extensions host trust is revoked with it.
+    /// start. Extensions are trusted one by one and not with a workspace.
     pub(super) fn tools_untrust_workspace(&mut self) {
         self.tools.trust_workspace(false);
-        self.extensions.set_workspace_trusted(false);
         self.tools.debug.stop();
         let stopping: Vec<String> = self
             .tools

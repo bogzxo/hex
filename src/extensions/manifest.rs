@@ -59,10 +59,21 @@ pub enum ExtensionError {
     InvalidManifest { path: PathBuf, reason: String },
     #[error("extension '{extension}' runtime error: {message}")]
     Runtime { extension: String, message: String },
-    #[error("extension '{0}' requires workspace trust before activation")]
-    UntrustedWorkspace(String),
+    #[error("extension '{0}' isn't trusted yet")]
+    NotTrusted(String),
+    #[error("extension '{0}' has changed since it was trusted")]
+    Changed(String),
+    #[error("extension '{0}' is written for an older version of Hex")]
+    TooOld(String),
     #[error("process launching is disabled in this host")]
     ProcessLaunchDisabled,
+}
+
+impl ExtensionError {
+    /// Whether it doesn't run only because somebody has to say yes first.
+    pub fn is_about_trust(&self) -> bool {
+        matches!(self, Self::NotTrusted(_) | Self::Changed(_))
+    }
 }
 
 /// Supported setting control kinds matching `ExtensionSetting` in C#.

@@ -138,6 +138,9 @@ impl HexApp {
 
     /// Enter, Escape and the buttons of a question. Whether `widget` belongs to one.
     pub(in crate::app) fn extension_dialog_action(&mut self, widget: WidgetId, action: &Action) -> bool {
+        if self.extension_trust_answered(widget, action) {
+            return true;
+        }
         let is_own =
             |shown: &mut Shown| shown.input.is_some_and(|(input, _)| widget == input || widget == shown.widget);
         let Some(shown) = self.extensions_state.dialogs.shown.take_if(is_own) else { return false };

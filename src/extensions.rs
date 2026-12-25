@@ -9,11 +9,13 @@
 mod machine;
 mod manager_view;
 mod manifest;
+mod own_files;
 mod prepared;
 mod project;
 mod running;
 mod runtime;
 mod time_limit;
+mod trust;
 mod view_host;
 
 use std::collections::{HashMap, HashSet};
@@ -36,6 +38,7 @@ pub use self::manifest::{
     ModuleManifestData, discover_in_root, is_agent_system_text, is_legacy_markdown_preview,
     is_newer_version, parse_hidl_manifest, parse_module_manifest, resolve_confined_path,
 };
+pub use self::own_files::OwnFiles;
 pub use self::prepared::Prepared;
 pub use self::project::PROJECT_FILE;
 pub use self::running::Asked;
@@ -43,6 +46,7 @@ pub use self::runtime::{
     EditorContextSnapshot, ExtensionEditRequest, ExtensionMenuItem, ExtensionNotice,
     ExtensionTextPos, ExtensionUiRequest, is_missing_capability_note,
 };
+pub use self::trust::{Look, TRUST_FILE, Trust};
 pub use self::view_host::{
     ApprovedEditQueue, ExtensionContributedView, PendingExtensionEdit, ViewHostAction,
     mount_view_layout, view_matches_document,
@@ -51,12 +55,17 @@ pub use self::view_host::{
 use self::machine::Event;
 use self::running::{Running, Runs};
 use self::runtime::ActiveExtension;
+use self::trust::Trusted;
+
+/// In front of the id of an extension, the command that asks whether it may run.
+pub const ASK_FOR_TRUST: &str = "ext-trust:";
 
 /// One discovered extension entry plus its enablement, runtime status, and error state.
 pub struct ExtensionRecord {
     pub manifest: ExtensionManifest,
     pub enabled: bool,
     pub failed: Option<String>,
+    pub trust: Trust,
     /// Of the older form.
     runtime: Option<ActiveExtension>,
     /// Of one that is a project.
@@ -109,8 +118,7 @@ pub struct Extensions {
     disabled_ids: HashSet<String>,
     settings_values: HashMap<String, HashMap<String, Value>>,
     agentic_enabled: bool,
-    workspace_trusted: bool,
-    require_opt_in: bool,
+    trusted: Trusted,
     running: Running,
     left_side_shown: bool,
     right_side_shown: bool,
@@ -128,8 +136,7 @@ impl Default for Extensions {
             disabled_ids: HashSet::new(),
             settings_values: HashMap::new(),
             agentic_enabled: true,
-            workspace_trusted: false,
-            require_opt_in: true,
+            trusted: Trusted::default(),
             running: Running::default(),
             left_side_shown: true,
             right_side_shown: false,
@@ -175,7 +182,14 @@ impl Extensions {
                 continue;
             }
             let enabled = !self.is_disabled_key(&manifest.id);
+            let trust = match source {
+                ExtensionSource::BuiltIn => Trust::NotNeeded,
+                // Whether its files are still the same is seen when it starts.
+                ExtensionSource::User if self.trusted.knows(&manifest.folder) => Trust::Given,
+                ExtensionSource::User => Trust::Missing,
+            };
             self.entries.push(ExtensionRecord {
+                trust,
                 failed: manifest.wrong.clone(),
                 manifest,
                 enabled,
@@ -223,26 +237,67 @@ impl Extensions {
         self.agentic_enabled = enabled;
     }
 
-    pub fn workspace_trusted(&self) -> bool {
-        self.workspace_trusted
+    /// Reads which extensions of the user may run, from the file in Hex's own folder. Says why if it can't be read, and
+    /// then none may.
+    pub fn read_trusted(&mut self, file: PathBuf) -> Option<String> {
+        let (trusted, wrong) = Trusted::read(file);
+        self.trusted = trusted;
+        self.trusted.forget_missing();
+        wrong
     }
 
-    pub fn set_workspace_trusted(&mut self, trusted: bool) {
-        self.workspace_trusted = trusted;
+    /// The checksum with which an extension of the user was trusted.
+    pub fn trusted_sum(&self, id: &str) -> Option<String> {
+        self.trusted.sum_of(&self.get(id)?.manifest.folder).map(str::to_owned)
     }
 
-    pub fn require_opt_in(&self) -> bool {
-        self.require_opt_in
+    /// Reads an extension of the user for the question whether it may run. Nothing of it is run or compiled.
+    pub fn look_at(&self, id: &str) -> Result<Look, ExtensionError> {
+        let known = &self.get(id).ok_or_else(|| ExtensionError::NotFound(id.to_owned()))?.manifest;
+        if known.format != ExtensionManifestFormat::Project {
+            return Err(ExtensionError::TooOld(known.id.clone()));
+        }
+        let unreadable = |message| ExtensionError::Runtime { extension: known.id.clone(), message };
+        let files = OwnFiles::read(&known.folder).map_err(unreadable)?;
+        let manifest = running::manifest_of(known, &files)?;
+        Ok(Look { manifest, files: Arc::new(files), was_trusted: self.trusted.knows(&known.folder) })
     }
 
-    pub fn set_require_opt_in(&mut self, require: bool) {
-        self.require_opt_in = require;
+    /// Somebody said yes to these files, so they run now and at each start until one of them changes.
+    pub fn trust(&mut self, look: Look) -> Result<(), ExtensionError> {
+        let id = look.manifest.id;
+        let index = self.find_index(&id).ok_or_else(|| ExtensionError::NotFound(id.clone()))?;
+        if let Err(why) = self.trusted.give(&look.files) {
+            self.note(index, format!("It runs now, but Hex will ask again at its next start. {why}"));
+        }
+        self.disabled_ids.remove(&id.to_ascii_lowercase());
+        self.entries[index].enabled = true;
+        self.activate_index(index, Some(Prepared::of_files(id, look.files)))
     }
 
-    /// Explicitly trusts the workspace for user extensions and activates `id`.
-    pub fn trust_and_activate(&mut self, id: &str) -> Result<(), ExtensionError> {
-        self.workspace_trusted = true;
-        self.activate(id)
+    /// The extension stops at once and doesn't start again before somebody is asked anew.
+    pub fn take_trust_back(&mut self, id: &str) -> Result<(), ExtensionError> {
+        let index = self.find_index(id).ok_or_else(|| ExtensionError::NotFound(id.to_owned()))?;
+        self.stop(index);
+        self.approved_edits.clear_for_extension(id);
+        let entry = &mut self.entries[index];
+        entry.failed = None;
+        entry.trust = Trust::Missing;
+        let folder = entry.manifest.folder.clone();
+        if let Err(why) = self.trusted.take_back(&folder) {
+            self.note(index, format!("It is stopped, but Hex couldn't write that down and will start it again. {why}"));
+        }
+        Ok(())
+    }
+
+    fn note(&mut self, index: usize, text: String) {
+        let manifest = &self.entries[index].manifest;
+        self.notices.push(ExtensionNotice::Notify {
+            extension_id: manifest.id.clone(),
+            extension_name: manifest.name.clone(),
+            text,
+            is_error: true,
+        });
     }
 
     pub fn set_disabled_ids(&mut self, ids: impl IntoIterator<Item = String>) {
@@ -396,14 +451,14 @@ impl Extensions {
         self.activate_index(index, None)
     }
 
-    /// Starts a built-in extension from what another thread has read of it. `None` when it isn't to be started any
-    /// more, since somebody switched it off meanwhile or it was started some other way.
+    /// Starts an extension from what another thread has read of it. `None` when it isn't to be started any more, since
+    /// somebody switched it off meanwhile, took the trust in it back, or it was started some other way.
     pub fn activate_prepared(&mut self, prepared: Prepared) -> Option<Result<(), ExtensionError>> {
         let index = self.find_index(&prepared.id)?;
         let entry = &self.entries[index];
         if !entry.enabled
             || entry.is_active()
-            || entry.manifest.source != ExtensionSource::BuiltIn
+            || entry.trust == Trust::Missing
         {
             return None;
         }
@@ -517,12 +572,7 @@ impl Extensions {
     fn note_failure(&mut self, index: usize, err: &ExtensionError) {
         let msg = err.to_string();
         self.entries[index].failed = Some(msg.clone());
-        self.notices.push(ExtensionNotice::Notify {
-            extension_id: self.entries[index].manifest.id.clone(),
-            extension_name: self.entries[index].manifest.name.clone(),
-            text: msg,
-            is_error: true,
-        });
+        self.note(index, msg);
     }
 
     /// Whether [`Self::tick`] has something to do this frame (a timer is due, watched files are
@@ -890,12 +940,13 @@ impl Extensions {
                 self.approved_edits.clear_for_extension(&extension_id);
                 Ok(None)
             }
-            ManagerAction::TrustAndActivate { extension_id } => {
-                self.trust_and_activate(&extension_id)?;
+            // Only the window can ask.
+            ManagerAction::AskForTrust { extension_id } => {
+                self.actions.push(AppAction::RunCommand(format!("{ASK_FOR_TRUST}{extension_id}")));
                 Ok(None)
             }
-            ManagerAction::SetWorkspaceTrusted(trusted) => {
-                self.set_workspace_trusted(trusted);
+            ManagerAction::TakeTrustBack { extension_id } => {
+                self.take_trust_back(&extension_id)?;
                 Ok(None)
             }
             ManagerAction::SetSetting {
@@ -1020,14 +1071,6 @@ impl Extensions {
     ) -> Result<(), ExtensionError> {
         let entry = &mut self.entries[index];
         entry.failed = None;
-        if self.require_opt_in
-            && !self.workspace_trusted
-            && entry.manifest.source == ExtensionSource::User
-        {
-            return Err(ExtensionError::UntrustedWorkspace(
-                entry.manifest.id.clone(),
-            ));
-        }
         if let Some(module) = &entry.manifest.module {
             if !module.is_host_abi_compatible(CURRENT_HOST_ABI) {
                 let err = ExtensionError::InvalidManifest {
@@ -1044,11 +1087,16 @@ impl Extensions {
         }
 
         if entry.manifest.format == ExtensionManifestFormat::Project {
-            let started = self.start_machine(index, prepared.and_then(|prepared| prepared.built));
-            if let Err(err) = &started {
+            let started = self.start_machine(index, prepared.and_then(|prepared| prepared.project));
+            // That somebody has to be asked first is no failure of the extension.
+            if let Err(err) = &started && !err.is_about_trust() {
                 self.entries[index].failed = Some(err.to_string());
             }
             return started;
+        }
+        // It reads its files one by one while it runs, so nobody could say what was trusted.
+        if entry.manifest.source == ExtensionSource::User {
+            return Err(ExtensionError::TooOld(entry.manifest.id.clone()));
         }
 
         let initial_settings = self
