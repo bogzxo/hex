@@ -330,6 +330,8 @@ fn a_file_opened_before_the_extensions_run_is_told_to_them_afterwards() {
     let found = app(&mut window).extension_diagnostics();
     assert_eq!(found.len(), 1, "without a key and without a save, {found:?}");
     assert!(found[0].message.contains("TODO: two") && found[0].path.ends_with("early.txt"), "{found:?}");
+    window.types("FIXME: first ");
+    until(&mut window, |app| app.extension_diagnostics().len() == 2);
     let _ = fs::remove_dir_all(folder);
 }
 

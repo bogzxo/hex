@@ -421,7 +421,7 @@ impl Machine {
                 watched.changed = Some(now);
             }
             if watched.changed.take_if(|at| now.duration_since(*at) >= LEFT_ALONE).is_some() {
-                changed.push((listener.number, watched.path.to_string_lossy().into_owned()));
+                changed.push((listener.number, spoken_path(&watched.path)));
             }
         }
         changed
@@ -951,7 +951,7 @@ fn install(vm: &mut Vm, host: &Rc<RefCell<Host>>) -> Given<()> {
 }
 
 /// Paths have `/` in a script, whatever system it runs on.
-fn spoken_path(path: &Path) -> String {
+pub(super) fn spoken_path(path: &Path) -> String {
     let path = dunce::simplified(path).to_string_lossy();
     if cfg!(windows) { path.replace('\\', "/") } else { path.into_owned() }
 }

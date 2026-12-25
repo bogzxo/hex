@@ -54,7 +54,7 @@ pub use self::view_host::{
     mount_view_layout, view_matches_document,
 };
 
-use self::machine::Event;
+use self::machine::{Event, spoken_path};
 use self::running::{Running, Runs};
 use self::runtime::ActiveExtension;
 use self::trust::Trusted;
@@ -679,7 +679,7 @@ impl Extensions {
     }
 
     pub fn raise_on_open(&mut self, path: &Path) {
-        self.raise_in_machines(Event::Open, &path.to_string_lossy());
+        self.raise_in_machines(Event::Open, &spoken_path(path));
         self.raise_event(
             "on_open",
             &[Value::String(path.to_string_lossy().into_owned())],
@@ -687,7 +687,7 @@ impl Extensions {
     }
 
     pub fn raise_on_save(&mut self, path: &Path) {
-        self.raise_in_machines(Event::Save, &path.to_string_lossy());
+        self.raise_in_machines(Event::Save, &spoken_path(path));
         self.raise_event(
             "on_save",
             &[Value::String(path.to_string_lossy().into_owned())],
