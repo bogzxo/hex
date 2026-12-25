@@ -2559,6 +2559,14 @@ impl MainMenuController {
         );
         self.add(
             "Help/help",
+            "Writing an Extension",
+            "",
+            "book",
+            run("help.extensions"),
+            Rule::Always,
+        );
+        self.add(
+            "Help/help",
             "HIDL Reference...",
             "",
             "book",

@@ -78,4 +78,4 @@ When another program changes a file that is open, Hex shows the new text. If you
 
 ## Next
 
-**Your First 3D Game** in the Help menu goes from an empty folder to a game you can give to somebody.
+**Your First 3D Game** in the Help menu goes from an empty folder to a game you can give to somebody. **Writing an Extension** beside it shows how you give Hex a command of your own.

@@ -43,8 +43,6 @@ use horizon_terminal::split_tree::SplitOrientation;
 const QUAKE_SIDE_MARGIN: f32 = 12.0;
 /// The same for the full-window terminal.
 const DUSK_SIDE_MARGIN: f32 = 12.0;
-/// The terminal theme Dusk names in its status bar until the host knows another.
-const DEFAULT_THEME: &str = "solstice_dusk";
 
 /// Per-instance Dusk state held by `HexApp` as `dusk_mode_state`.
 #[derive(Default)]
@@ -272,11 +270,12 @@ impl super::HexApp {
                 }
             }
             "rename_tab" | "zoom_in" | "zoom_out" | "zoom_reset" | "focus_left" | "focus_right"
-            | "focus_up" | "focus_down" | "theme_next" => {
+            | "focus_up" | "focus_down" => {
                 if !self.terminal_run_named(name) {
                     self.set_status("That terminal command is not available here.", true);
                 }
             }
+            "theme_next" => self.dusk_next_theme(),
             "palette" => self.queue.push(AppAction::ToggleCommandPalette),
             "open_settings" => self.queue.push(AppAction::OpenSettings),
             "keys" | "open_keys" => self
@@ -294,6 +293,14 @@ impl super::HexApp {
             _ => return false,
         }
         true
+    }
+
+    /// The theme of Hex that comes after this one in the list of the settings. The terminal takes its colours from it.
+    fn dusk_next_theme(&mut self) {
+        let themes = crate::theme::platform_themes();
+        let now = themes.iter().position(|(key, _)| key.eq_ignore_ascii_case(self.theme.key()));
+        let next = now.map_or(0, |now| (now + 1) % themes.len());
+        self.preferences_select_theme(themes[next].0);
     }
 
     // ---------------------------------------------------------------------------------------
@@ -598,7 +605,7 @@ impl super::HexApp {
             })
             .unwrap_or_default();
         DuskStatus {
-            theme: look_label(DEFAULT_THEME),
+            theme: look_label(self.theme.title()),
             size: size_text(columns, rows),
             folder: tab_label(&folder),
         }
@@ -649,7 +656,53 @@ impl super::HexApp {
 
 #[cfg(test)]
 mod tests {
+    use crate::bridge::AppAction;
     use crate::app::shortcut_tests::{app, with_a_file};
+
+    #[test]
+    fn next_theme_goes_through_all_themes_and_the_status_bar_names_them() {
+        let (mut window, _) = with_a_file("dusk-theme");
+        let hex = app(&mut window);
+        hex.dusk_mode_state.active = true;
+        let first = hex.theme.key().to_owned();
+        let count = crate::theme::platform_themes().len();
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..count {
+            app(&mut window).dispatch(AppAction::RunCommand("dusk.theme_next".into()));
+            window.frame();
+            let hex = app(&mut window);
+            let title = hex.theme.title().to_owned();
+            assert!(hex.dusk_status().theme.ends_with(&title), "{title}");
+            assert!(seen.insert(hex.theme.key().to_owned()), "{title} came twice");
+        }
+        assert_eq!(app(&mut window).theme.key(), first, "it comes round");
+    }
+
+    #[test]
+    fn dusk_opens_the_settings_and_its_drop_down() {
+        let (mut window, _) = with_a_file("dusk-commands");
+        // Without `dusk_enter`, which starts a shell.
+        app(&mut window).dusk_mode_state.active = true;
+        for open in [true, false] {
+            app(&mut window).dispatch(AppAction::RunCommand("dusk.toggle_quake".into()));
+            window.frame();
+            assert_eq!(app(&mut window).dusk_quake_open(), open);
+        }
+        assert!(!app(&mut window).subwindows_close_settings());
+        app(&mut window).dispatch(AppAction::RunCommand("dusk.open_settings".into()));
+        window.frame();
+        assert!(app(&mut window).dusk_mode_state.active, "the settings are a window over the terminal");
+        assert!(app(&mut window).subwindows_close_settings(), "they were open");
+    }
+
+    #[test]
+    fn dusk_quits_hex() {
+        let (mut window, _) = with_a_file("dusk-quit");
+        app(&mut window).dusk_mode_state.active = true;
+        app(&mut window).dispatch(AppAction::RunCommand("dusk.quit".into()));
+        window.frame();
+        assert!(app(&mut window).should_quit);
+    }
 
     #[test]
     fn dusk_takes_its_own_keys_over_those_of_the_terminal() {

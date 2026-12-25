@@ -26,6 +26,16 @@
 
 mod old_plugins;
 
+/// What a new `keys.hor` of the terminal begins with.
+const KEYS_STARTER: &str = "\
+// Keys over the terminal's own: a command by its name and the key it is on
+// (\"\" for none), written like Ctrl+Shift+T. Delete or change the line below.
+
+let keys = {
+    find: \"Ctrl+F\",
+};
+";
+
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
@@ -218,11 +228,8 @@ impl super::HexApp {
         let folder = self.terminal_user_folder()?;
         let path = folder.join("keys.hor");
         if !path.exists() {
-            const STARTER: &str = "// Keys over the terminal's own: a command by its name and the key it is on\n\
-// (\"\" for none), written like Ctrl+Shift+T. Delete or change the line below.\n\
-\nlet keys = {\n    find: \"Ctrl+F\"\n};\n";
             std::fs::create_dir_all(&folder).ok()?;
-            std::fs::write(&path, STARTER).ok()?;
+            std::fs::write(&path, KEYS_STARTER).ok()?;
         }
         Some(path)
     }
@@ -259,7 +266,9 @@ impl super::HexApp {
         }
         let news = super::session::rust_hex_data_dir().and_then(|data| old_plugins::news(&data));
         if let Some(news) = news {
-            self.shell_notify(super::shell::NoticeSeverity::Warning, news, Vec::new());
+            let guide = AppAction::RunCommand(super::hidl_project::EXTENSIONS_GUIDE.to_owned());
+            let open = super::shell::NoticeAction::new("Writing an Extension", guide);
+            self.shell_notify(super::shell::NoticeSeverity::Warning, news, vec![open]);
         }
     }
 
@@ -2041,5 +2050,21 @@ mod tests {
         assert_eq!(find(hex), "Ctrl+L", "another file was saved");
         hex.terminal_file_saved(&keys);
         assert_eq!(find(hex), "Ctrl+K");
+        // Nothing in the file runs, and one that isn't data leaves the usual keys as they are.
+        hex.terminal_with(|term| term.set_keys_files(vec![]));
+        let usual = find(hex);
+        for (file, line) in [("let keys = {\n    find: \"Ctrl\" + \"+J\",\n};\n", 2), ("let keys = { find: 3 };\n\nfunc main() {}\n", 3)] {
+            std::fs::write(&keys, file).expect("the keys");
+            app(&mut window).terminal_with(|term| term.set_keys_files(vec![keys.clone()]));
+            window.frame();
+            let hex = app(&mut window);
+            assert_eq!(find(hex), usual);
+            let said = &hex.status.message;
+            assert!(said.contains("keys.hor") && said.contains(&format!("line {line}")), "{said}");
+        }
+        std::fs::write(&keys, super::KEYS_STARTER).expect("the keys");
+        app(&mut window).terminal_with(|term| term.set_keys_files(vec![keys.clone()]));
+        assert_eq!(find(app(&mut window)), "Ctrl+F", "what a new file says is taken");
+        crate::hidl_project::model::play_tests::is_in_order(&keys);
     }
 }

@@ -27,10 +27,13 @@ use crate::hidl_project::{
 };
 
 pub(crate) const GUIDE_3D: &str = include_str!("../../docs/guide/first-3d-game.md");
+/// The command that opens the page about extensions.
+pub(super) const EXTENSIONS_GUIDE: &str = "help.extensions";
 /// The guides of the Help menu: the command, the name of the page and its text.
-const GUIDES: [(&str, &str, &str); 2] = [
+const GUIDES: [(&str, &str, &str); 3] = [
     ("help.guide", "Finding Your Way Around Hex", include_str!("../../docs/guide/hex.md")),
     ("help.first_3d_game", "Your First 3D Game", GUIDE_3D),
+    (EXTENSIONS_GUIDE, "Writing an Extension", include_str!("../../../hidl/docs/spec/v1/extensions.md")),
 ];
 
 /// Per-instance host state for HIDL project wizard & visual `project.hor` editor.
@@ -72,6 +75,13 @@ impl HexApp {
                 category: "Help",
                 shortcut: "",
                 action: AppAction::RunCommand("help.first_3d_game".to_owned()),
+            },
+            CommandDescriptor {
+                id: EXTENSIONS_GUIDE,
+                label: "Help: Writing an Extension",
+                category: "Help",
+                shortcut: "",
+                action: AppAction::RunCommand(EXTENSIONS_GUIDE.to_owned()),
             },
         ]
     }

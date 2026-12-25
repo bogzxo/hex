@@ -2734,11 +2734,9 @@ fn load_key_layers(commands: &mut TerminalCommands, files: &[PathBuf]) -> Vec<St
     let texts: Vec<(String, Option<String>)> = files
         .iter()
         .map(|path| {
-            let label = path.file_name().map_or_else(
-                || path.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            );
-            (label, std::fs::read_to_string(path).ok())
+            // With its folder, since the terminal and Dusk each have a file of this name.
+            let name = path.parent().and_then(|folder| path.strip_prefix(folder.parent()?).ok()).unwrap_or(path);
+            (name.display().to_string(), std::fs::read_to_string(path).ok())
         })
         .collect();
     let mac = cfg!(target_os = "macos").then_some(keys::MAC_KEYS_HOR);
