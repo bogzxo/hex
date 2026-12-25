@@ -382,8 +382,13 @@ mod tests {
     /// The files used to have a form that Hex reads as no tasks at all.
     #[test]
     fn what_a_card_writes_is_read_with_all_its_tasks() {
+        let folder = std::env::temp_dir().join(format!("hex-f5-cards-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a temporary folder");
         for card in F5Template::ALL {
             let text = card.tasks_hor();
+            let file = folder.join("tasks.hor");
+            std::fs::write(&file, &text).expect("a file");
+            crate::hidl_project::model::play_tests::is_in_order(&file);
             let read = parse_tasks_hor(&text, Path::new("root")).expect("a file that reads");
             let said: Vec<(&str, &str, &str)> = read
                 .iter()
@@ -397,5 +402,6 @@ mod tests {
                 TaskManager::new().resolve_chain(&read, task).expect("every task it waits for is there");
             }
         }
+        std::fs::remove_dir_all(&folder).expect("own folder");
     }
 }

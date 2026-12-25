@@ -7,7 +7,7 @@ mod fields;
 mod game2d;
 mod game3d;
 #[cfg(test)]
-mod play_tests;
+pub(crate) mod play_tests;
 pub mod samples;
 
 /// Starter project templates shown in the New Project wizard.

@@ -441,3 +441,20 @@ impl HexApp {
         self.ui.request_redraw();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::hidl_project::model::play_tests::{is_in_order, run, said};
+
+    #[test]
+    fn the_first_program_in_hidl_runs() {
+        let folder = std::env::temp_dir().join(format!("hex-first-program-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("a temporary folder");
+        let file = folder.join("hello.hor");
+        std::fs::write(&file, super::starter("hor").expect("a starter")).expect("a file");
+        is_in_order(&file);
+        let program = run("hidl", &["run", &file.display().to_string()]);
+        assert!(program.status.success() && said(&program).contains("Hello, world!"), "{}", said(&program));
+        std::fs::remove_dir_all(&folder).expect("own folder");
+    }
+}

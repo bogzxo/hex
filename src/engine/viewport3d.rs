@@ -1827,6 +1827,8 @@ impl EngineWorkspaceView {
         let place = self.view3d.get_mut().as_ref().map_or(Vec3::ZERO, |view| view.free_place());
         let Some(document) = &mut self.document else { return false };
         let made = document.entities.len();
+        // In a prefab it is below the root.
+        let top = document.place_for(None);
         let result = if what == "Block" {
             let Some((name, shape, size, more, tilt)) = blockout::SHAPES.iter().find(|(known, ..)| *known == name) else {
                 return false;
@@ -1870,7 +1872,7 @@ impl EngineWorkspaceView {
             document.create_group(name, place, seed.children())
         };
         let added = (document.entities.len() > made)
-            .then(|| document.entities.iter().rposition(|node| node.parent.is_none()))
+            .then(|| document.entities.iter().rposition(|node| node.parent == top))
             .flatten();
         self.result(result);
         if added.is_some() {
@@ -1909,9 +1911,10 @@ impl EngineWorkspaceView {
             }
             None => (alone, true),
         };
-        let name = document.free_name(block, name);
+        let under = document.place_for(block);
+        let name = document.free_name(under, name);
         let result = document.create_3d(block, &name, Some((BLOCK, fields)), at, None);
-        let added = document.entities.iter().rposition(|node| node.parent == block && node.name == name);
+        let added = document.entities.iter().rposition(|node| node.parent == under && node.name == name);
         self.result(result);
         if hint {
             let text = "A cut takes its shape out of the block that is its parent. Drag it onto one in the scene tree.";
@@ -2263,9 +2266,10 @@ impl EngineWorkspaceView {
             (Some(kind), None) => kind.trim_end_matches("3D").to_owned(),
             (None, None) => "Entity".to_owned(),
         };
-        let name = document.free_name(parent, &name);
+        let under = document.place_for(parent);
+        let name = document.free_name(under, &name);
         let result = document.create_3d(parent, &name, kind.map(|kind| (kind, "")), place, reference);
-        let added = document.entities.iter().position(|node| node.parent == parent && node.name == name);
+        let added = document.entities.iter().position(|node| node.parent == under && node.name == name);
         self.result(result);
         if added.is_some() {
             self.select(added);

@@ -1,5 +1,7 @@
 //! Retained editor for Horizon scene and prefab documents.
 
+#[cfg(test)]
+mod add_tests;
 mod anim_editor;
 mod assets_dock;
 mod camera3d;

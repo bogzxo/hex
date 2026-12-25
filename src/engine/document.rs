@@ -1718,6 +1718,16 @@ impl Document {
         vec![(at..at, text)]
     }
 
+    /// The entity of a prefab that all others are in. A game takes only a prefab with one entity at the top.
+    fn root_of_prefab(&self) -> Option<usize> {
+        self.entities.iter().position(|node| node.parent.is_none()).filter(|_| self.format.prefab())
+    }
+
+    /// Below what an entity gets that is to be in `parent`. In a prefab nothing stands beside the root.
+    pub fn place_for(&self, parent: Option<usize>) -> Option<usize> {
+        parent.or_else(|| self.root_of_prefab())
+    }
+
     /// A new entity, with a component and its fields, one on each line, or as a copy of a prefab.
     fn create_at(
         &mut self,
@@ -1727,6 +1737,7 @@ impl Document {
         place: Vec<String>,
         reference: Option<(&str, &str)>,
     ) -> Result<(), String> {
+        let parent = self.place_for(parent);
         let prefab = reference.filter(|(key, _)| *key == "prefab").map(|(_, path)| path);
         let mut entries = place;
         if let Some((kind, fields)) = component {
@@ -1750,6 +1761,9 @@ impl Document {
         if self.solid {
             return self.create_3d(parent, name, component, Vec3::ZERO, reference);
         }
+        let above = self.place_for(parent).filter(|_| parent.is_none()).map(|root| self.world(root));
+        let above = above.filter(|above| above.matrix2.determinant().abs() > 1e-5);
+        let position = above.map_or(position, |above| above.inverse().transform_point2(position));
         self.create_at(parent, name, component, vec![format!("at: {}", tuple(position))], reference)
     }
 
@@ -1761,20 +1775,30 @@ impl Document {
         position: Vec3,
         reference: Option<(&str, &str)>,
     ) -> Result<(), String> {
+        let position = if parent.is_none() { self.below_the_root(position) } else { position };
         self.create_at(parent, name, component, vec![format!("at: {}", triple(position))], reference)
+    }
+
+    /// A place of the world as what is new at the top has it, which in a prefab is below the root.
+    fn below_the_root(&self, place: Vec3) -> Vec3 {
+        let above = self.root_of_prefab().map(|root| self.world3(root));
+        let above = above.filter(|above| above.matrix3.determinant().abs() > 1e-9);
+        above.map_or(place, |above| above.inverse().transform_point3(place))
     }
 
     /// A new entity with a component, at the top of the scene and turned by some degrees.
     pub fn create_turned(&mut self, name: &str, component: (&str, &str), at: Vec3, turn: Vec3) -> Result<(), String> {
-        let place = vec![format!("at: {}", triple(at)), format!("rotation: {}", triple(turn))];
+        let place = vec![format!("at: {}", triple(self.below_the_root(at))), format!("rotation: {}", triple(turn))];
         self.create_at(None, name, Some(component), place, None)
     }
 
     /// A new entity of a 3D document with children that are written as at the beginning of a line.
     pub fn create_group(&mut self, name: &str, position: Vec3, children: Vec<String>) -> Result<(), String> {
-        let head = entity_head(&self.free_name(None, name), None);
-        let entries: Vec<_> = std::iter::once(format!("at: {}", triple(position))).chain(children).collect();
-        self.patch(self.insertion(None, &block_text(&head, &entries)), true)
+        let parent = self.root_of_prefab();
+        let head = entity_head(&self.free_name(parent, name), None);
+        let place = format!("at: {}", triple(self.below_the_root(position)));
+        let entries: Vec<_> = std::iter::once(place).chain(children).collect();
+        self.patch(self.insertion(parent, &block_text(&head, &entries)), true)
     }
 
     /// `name`, or with a number behind it when a sibling has it. The world is matched to the text by names.
@@ -1844,6 +1868,9 @@ impl Document {
     }
 
     pub fn delete_all(&mut self, chosen: &[usize]) -> Result<(), String> {
+        if self.root_of_prefab().is_some_and(|root| chosen.contains(&root)) {
+            return Err("The root of a prefab can't be deleted. Delete what is in it, or its file in the Explorer.".into());
+        }
         let removal = |id: usize| self.removal(&self.entities[id].range);
         self.take_out(self.topmost(chosen).into_iter().map(removal).collect())
     }
@@ -1875,6 +1902,9 @@ impl Document {
     /// A copy that is dragged away at once. It becomes a step of undo together with the drag. Answers with the
     /// index of the copy.
     pub fn copy_to_drag(&mut self, index: usize) -> Result<usize, String> {
+        if self.root_of_prefab() == Some(index) {
+            return Err("The root of a prefab can't be duplicated, since a prefab has only one. Duplicate what is in it, or its file in the Explorer.".into());
+        }
         let (parent, count) = (self.entities[index].parent, self.entities.len());
         let name = self.free_name(parent, &self.entities[index].name);
         self.patch(self.insertion(parent, &self.renamed(index, &name)), false)?;
@@ -1901,6 +1931,10 @@ impl Document {
         keep_local: bool,
     ) -> Result<usize, String> {
         let mut now = index;
+        // What is moved out of everything in a prefab is still in its root.
+        let place = if self.root_of_prefab() == Some(index) { parent } else { self.place_for(parent) };
+        let before = before.filter(|before| self.entities[*before].parent == place);
+        let parent = place;
         self.as_one_edit(|document| {
             now = document.put_below(index, parent, before, keep_local)?;
             Ok(())
@@ -1930,6 +1964,8 @@ impl Document {
         let goes = self.topmost(chosen);
         let parent = goes.first().and_then(|id| self.entities[*id].parent);
         let parent = parent.filter(|parent| goes.iter().all(|id| self.entities[*id].parent == Some(*parent)));
+        // The root of a prefab can go into a group, which is the root then. All else stays in the root.
+        let parent = parent.or_else(|| self.root_of_prefab().filter(|root| !goes.contains(root)));
         let above = parent.map_or(Affine3A::IDENTITY, |parent| self.world3(parent));
         if goes.is_empty() || above.matrix3.determinant().abs() < 1e-9 {
             return Err("There is nothing to put into a group".into());
@@ -1955,6 +1991,9 @@ impl Document {
 
     /// Takes everything out of the groups among `chosen`, which are gone then. Answers with where it is now.
     pub fn ungroup(&mut self, chosen: &[usize]) -> Result<Vec<usize>, String> {
+        if self.root_of_prefab().is_some_and(|root| chosen.contains(&root) && self.is_group(root)) {
+            return Err("The root of a prefab can't be ungrouped, since a prefab has one entity that holds all others.".into());
+        }
         let groups = chosen.iter().filter(|id| self.is_group(**id)).map(|id| self.only_path(*id));
         let mut groups = groups.collect::<Result<Vec<_>, _>>()?;
         groups.sort_by_key(Vec::len);
@@ -3269,6 +3308,49 @@ entity Yard {
         assert!(document.world(1).translation.distance(Vec2::new(7.0, 5.0)) < 0.001);
         document.undo();
         assert_eq!(document.entities[0].parent, None);
+    }
+
+    #[test]
+    fn a_prefab_keeps_one_entity_at_the_top() {
+        let source = "prefab 3d\nentity Post {\n    at: (0, 2, 0),\n    entity Arm {\n        at: (1, 0, 0),\n        entity Ring {\n            at: (0, 1, 0),\n        },\n    },\n}\n";
+        let roots = |document: &Document| document.entities.iter().filter(|node| node.parent.is_none()).count();
+        let named = |document: &Document, name: &str| document.entities.iter().position(|node| node.name == name).expect(name);
+        let mut document = doc(source);
+        document.create_3d(None, "Lamp", Some(("OmniLight3D", "")), Vec3::new(3.0, 2.0, 0.0), None).unwrap();
+        document.create_group("Room", Vec3::ZERO, vec!["entity Floor {}".into()]).unwrap();
+        document.create_turned("Plate", ("PrototypeBlock3D", ""), Vec3::ZERO, Vec3::X).unwrap();
+        for (name, place) in [("Lamp", Vec3::new(3.0, 2.0, 0.0)), ("Room", Vec3::ZERO), ("Plate", Vec3::ZERO)] {
+            assert_eq!(document.world3(named(&document, name)).translation, place.into(), "{name} is where it was put");
+        }
+        assert_eq!(roots(&document), 1, "{}", document.source);
+
+        let mut document = doc(source);
+        let (arm, ring) = (named(&document, "Arm"), named(&document, "Ring"));
+        for id in [document.reparent(ring, None, None, false).unwrap(), document.reparent(ring, None, Some(0), false).unwrap()] {
+            assert_eq!(document.entities[id].parent, Some(0));
+        }
+        document.undo();
+        document.undo();
+        assert_eq!(document.source, source);
+        // One of the two is in the other, so only the outer one goes into the group.
+        document.group(&[arm, ring], Vec3::ZERO).unwrap();
+        assert_eq!(roots(&document), 1, "{}", document.source);
+        document.undo();
+        let group = document.group(&[0], Vec3::ZERO).unwrap();
+        assert_eq!(document.entities[group].parent, None, "the group is the root now");
+        assert_eq!(roots(&document), 1, "{}", document.source);
+        let grouped = document.source.clone();
+        assert!(document.ungroup(&[0]).is_err() && document.copy_all(&[0]).is_err() && document.delete_all(&[0]).is_err());
+        assert_eq!(document.source, grouped);
+
+        // A scene has as many as one likes.
+        let mut scene = doc(&source.replace("prefab", "scene"));
+        scene.create_3d(None, "Lamp", None, Vec3::ZERO, None).unwrap();
+        scene.copy_all(&[0]).unwrap();
+        assert_eq!(roots(&scene), 3);
+        let mut flat = doc("prefab 2d\nentity Post {\n    at: (10, 0),\n}\n");
+        flat.create(None, "Lamp", None, Vec2::new(4.0, 5.0), None).unwrap();
+        assert_eq!((flat.entities[1].parent, flat.world(1).translation), (Some(0), Vec2::new(4.0, 5.0)));
     }
 
     #[test]

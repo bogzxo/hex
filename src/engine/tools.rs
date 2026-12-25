@@ -142,9 +142,10 @@ impl EngineWorkspaceView {
             return;
         };
         let before = doc.entities.len();
+        let under = doc.place_for(parent);
         let result = doc.create(parent, &name, kind.map(|kind| (kind, "")), at, Some(reference));
         let added = (doc.entities.len() > before)
-            .then(|| doc.entities.iter().rposition(|node| node.parent == parent))
+            .then(|| doc.entities.iter().rposition(|node| node.parent == under))
             .flatten();
         self.result(result);
         if added.is_some() {

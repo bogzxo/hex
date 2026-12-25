@@ -24,22 +24,27 @@ fn command(program: &str) -> Command {
     command
 }
 
-fn run(program: &str, args: &[&str]) -> Output {
+pub(crate) fn run(program: &str, args: &[&str]) -> Output {
     command(program).args(args).output().expect("it starts")
 }
 
-fn said(output: &Output) -> String {
+pub(crate) fn said(output: &Output) -> String {
     let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
     text(&output.stdout) + &text(&output.stderr)
+}
+
+/// `hidl check` finds nothing in what Hex wrote.
+#[track_caller]
+pub(crate) fn is_in_order(file: &Path) {
+    let check = run("hidl", &["check", &file.display().to_string()]);
+    assert!(check.status.success() && !said(&check).contains("warning"), "{}\n{}", file.display(), said(&check));
 }
 
 /// Checks the project, and plays it if it is a game. Both have to find nothing wrong.
 #[track_caller]
 fn works(root: &Path) {
     let folder = root.display().to_string();
-    let check = run("hidl", &["check", &folder]);
-    let clean = check.status.success() && !said(&check).contains("warning");
-    assert!(clean, "{folder}\n{}", said(&check));
+    is_in_order(root);
     let manifest = fs::read_to_string(root.join("project.hor")).expect("project.hor");
     if manifest.contains("entry_scene:") {
         let game = run(
@@ -58,17 +63,17 @@ fn works(root: &Path) {
     }
 }
 
-struct Made(PathBuf);
+pub(crate) struct Made(PathBuf);
 
 impl Made {
-    fn new(tag: &str) -> Self {
+    pub fn new(tag: &str) -> Self {
         let folder = std::env::temp_dir().join(format!("hex-play-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).expect("a temporary folder");
         Self(folder)
     }
 
-    fn project(&self, template: ProjectTemplate, name: &str, typing: TypingMode) -> PathBuf {
+    pub fn project(&self, template: ProjectTemplate, name: &str, typing: TypingMode) -> PathBuf {
         let made = scaffold_project(template, &self.0, name, "Starter", typing, "Aero Dark");
         made.expect("a project").0
     }
