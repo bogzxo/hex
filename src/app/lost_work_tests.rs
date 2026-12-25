@@ -377,3 +377,56 @@ fn configuring_the_tasks_writes_a_file_once_and_opens_it_after_that() {
     press(&mut open.window, KeyStroke::new(Key::Enter, false, false, false));
     assert_eq!(fs::read_to_string(&file).expect("the file"), mine);
 }
+
+/// The text of a shown tab is in the window, and not in the tab.
+#[test]
+fn changes_in_the_tab_that_is_shown_are_known_everywhere() {
+    let mut open = Open::new("lost-shown");
+    let file = open.file("main.rs");
+    open.text(Some(("one(1)", "only_in_the_window(1)")));
+    let hex = app(&mut open.window);
+    assert!(hex.mounted_tab.is_some(), "it is shown");
+    assert!(hex.documents_is_unsaved(hex.editor.active_tab().expect("a tab")));
+    // The Explorer keeps its hands off a file that has unsaved changes.
+    hex.workspace_on_window_focus();
+    let explorer = hex.explorer_panel.expect("the Explorer");
+    let known = hex.with_sidebar_ui(|ui| {
+        ui.get_mut::<ExplorerPanel>(explorer).map(|panel| panel.workspace().is_file_unsaved(&file))
+    });
+    assert_eq!(known.flatten(), Some(true));
+
+    // Undone, it is as its file again.
+    open.text(Some(("only_in_the_window(1)", "one(1)")));
+    let hex = app(&mut open.window);
+    assert!(!hex.documents_is_unsaved(hex.editor.active_tab().expect("a tab")));
+
+    // The right side of a comparison is typed into as well.
+    let text = fs::read_to_string(&file).expect("the file");
+    open.compare(&file, "before\n");
+    let hex = app(&mut open.window);
+    assert!(!hex.documents_is_unsaved(hex.editor.active_tab().expect("a tab")));
+    open.type_into_the_comparison("typed\n");
+    let hex = app(&mut open.window);
+    assert!(hex.documents_is_unsaved(hex.editor.active_tab().expect("a tab")));
+    assert_eq!(fs::read_to_string(&file).expect("the file"), text);
+}
+
+#[test]
+fn a_search_that_runs_again_finds_what_is_typed_in_the_tab_that_is_shown() {
+    let mut open = Open::new("lost-search");
+    open.do_it(AppAction::OpenFindInFiles);
+    open.text(Some(("one(1)", "only_in_the_window(1)")));
+    let search = app(&mut open.window).search_panel.expect("the search");
+    app(&mut open.window).with_sidebar_ui(|ui| {
+        let panel = ui.get_mut::<crate::search::SearchPanel>(search).expect("the search");
+        panel.state_mut().set_query("only_in_the_window");
+    });
+    app(&mut open.window).workspace_refresh_active_search();
+    assert!(app(&mut open.window).mounted_tab.is_some(), "the text is back in the window");
+    open.until("the text in the window is found", |open| {
+        let found = app(&mut open.window).with_sidebar_ui(|ui| {
+            ui.get_mut::<crate::search::SearchPanel>(search).map(|panel| panel.state().results().len())
+        });
+        found.flatten() == Some(1)
+    });
+}

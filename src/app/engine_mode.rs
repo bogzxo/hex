@@ -1474,7 +1474,10 @@ impl super::HexApp {
         };
         let held = (0..self.editor.tabs().len())
             .filter_map(|at| self.editor.tab(at))
-            .any(|tab| tab.is_dirty() && tab.path().and_then(|open| self.engine_script_name(open)).as_ref() == Some(&name));
+            .any(|tab| {
+                tab.path().and_then(|open| self.engine_script_name(open)).as_ref() == Some(&name)
+                    && self.documents_is_unsaved(tab)
+            });
         if !held && self.engine_state.sent_scripts.get(&name).is_none_or(|sent| sent != text) {
             self.engine_reload_script(&name, text, false);
             self.tools_state.extras.game_heat.reloaded(path, text);

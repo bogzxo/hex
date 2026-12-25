@@ -455,7 +455,7 @@ impl HexApp {
     /// Whether the notebook has changes its file doesn't have.
     fn notebooks_unsaved(&self) -> bool {
         self.notebooks_state.open.as_ref().is_some_and(|open| {
-            open.dirty || self.editor.tab_by_id(open.tab).is_some_and(|(_, tab)| tab.is_dirty())
+            open.dirty || self.editor.tab_by_id(open.tab).is_some_and(|(_, tab)| self.documents_is_unsaved(tab))
         })
     }
 

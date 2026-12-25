@@ -40,8 +40,8 @@ use super::windows::SHEET_Z;
 use crate::bridge::{AppAction, CommandDescriptor};
 use crate::dock::DockWorkbenchHost;
 use crate::editor::{
-    ChangeStep, DiffViewAction, Editor, ExternalChangeKind, PendingClosePrompt, SPLIT_GAP, SaveOutcome, SideBySideDiff,
-    SplitDrag, SplitHandle, TabId,
+    ChangeStep, DiffViewAction, Editor, EditorTab, ExternalChangeKind, PendingClosePrompt, SPLIT_GAP, SaveOutcome,
+    SideBySideDiff, SplitDrag, SplitHandle, TabId,
 };
 use crate::tools::lsp::{LspCompleted, LspRequestKind};
 
@@ -981,6 +981,27 @@ impl super::HexApp {
             let lines = tab.document().lines().to_vec();
             self.tools_on_document_edited(path, lines);
         }
+    }
+
+    /// Whether `tab` has changes that its file doesn't have. A tab that is shown has its text in a
+    /// pane of the window, and asking the tab alone would find nothing there.
+    pub(super) fn documents_is_unsaved(&self, tab: &EditorTab) -> bool {
+        let (id, state) = (Some(tab.id()), &self.documents_state);
+        let slot_if = |shown: Option<TabId>, slot| if shown == id { slot } else { None };
+        let there = if tab.is_diff() {
+            slot_if(state.mounted_diff, state.diff_slot).and_then(|slot| {
+                self.read_center_ui(|ui| ui.get::<SideBySideDiff>(slot).map(SideBySideDiff::is_right_dirty))
+            })
+        } else if tab.is_placeholder() {
+            None
+        } else {
+            slot_if(self.mounted_tab, self.editor_slot)
+                .or_else(|| slot_if(state.mounted_secondary, state.secondary_slot))
+                .and_then(|slot| {
+                    self.read_center_ui(|ui| ui.get::<CodeEditor>(slot).map(|code| tab.is_dirty_in(code)))
+                })
+        };
+        there.flatten().unwrap_or_else(|| tab.is_dirty())
     }
 
     /// The first letter of a change puts the unsaved mark on the tab, and undoing it takes it away.

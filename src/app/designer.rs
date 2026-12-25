@@ -565,7 +565,7 @@ impl super::HexApp {
             0.0
         };
         let clean = match &view {
-            View::Designer { id, .. } => self.editor.tab_by_id(*id).map(|(_, tab)| !tab.is_dirty()),
+            View::Designer { id, .. } => self.editor.tab_by_id(*id).map(|(_, tab)| !self.documents_is_unsaved(tab)),
             View::None => None,
         };
         let outcomes = match self.designer_parts() {
