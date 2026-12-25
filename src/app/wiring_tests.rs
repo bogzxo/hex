@@ -135,8 +135,8 @@ fn a_command_finds_the_project_that_opening_its_folder_did_not_read() {
     app.open_folder(project);
     assert!(app.tools_state.project_summary.is_none());
     app.tools_run_build_task();
-    let said = &app.status_info().message;
-    assert!(said.contains("cargo build"), "{said}");
+    let plan = app.tools_state.pending_task_plan.as_ref().expect("the usual build of such a project");
+    assert!(plan.command_line.contains("cargo build"), "{}", plan.command_line);
 }
 
 #[test]

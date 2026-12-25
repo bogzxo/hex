@@ -523,6 +523,8 @@ entity Stone {
         let at = |name: &&str| entities.iter().position(|node| node.name == **name).unwrap();
         let ids = names.iter().map(at).collect();
         view(&mut shown).choose(ids);
+        // What undo goes back to, as at every click.
+        view(&mut shown).remember_choice();
         shown.frame();
         shown
     }
@@ -604,12 +606,17 @@ entity Stone {
 
     #[test]
     fn a_switch_that_differs_is_turned_on_first() {
-        let source = LAMPS.replace("entity A {\n", "entity A {\n    visible: false,\n");
+        let source = LAMPS.replace("entity A {\n", "entity A {\n    enabled: false,\n");
         let mut shown = chosen(&source, &["A", "B"]);
-        shown.click(shown.field("visible").center());
-        assert_eq!(shown.source().matches("visible: true").count(), 2, "{}", shown.source());
-        shown.click(shown.field("visible").center());
-        assert_eq!(shown.source().matches("visible: false").count(), 2, "{}", shown.source());
+        // Their lamps have a switch of that name as well.
+        let switch = |shown: &Shown| {
+            let own = |hit: &Hit| matches!(hit, Hit::Property(field) if &*field.key == "enabled" && field.component.is_none());
+            shown.area(own).center()
+        };
+        shown.click(switch(&shown));
+        assert_eq!(shown.source().matches("enabled: true").count(), 2, "{}", shown.source());
+        shown.click(switch(&shown));
+        assert_eq!(shown.source().matches("enabled: false").count(), 2, "{}", shown.source());
     }
 
     #[test]
