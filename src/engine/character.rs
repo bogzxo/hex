@@ -1,8 +1,13 @@
 //! Gives a project a player of its own: a copy of the engine's default character with its script, which one can
 //! then change. Nothing that is there already is overwritten.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use hidl_syntax::{ParseOptions, Token, TokenKind, lex};
+
+use crate::hidl_project::model::{project_field, set_project_field};
 
 const PREFAB: &str = include_str!("character/player.prefab.hor");
 const SCRIPT: &str = include_str!("character/PlayerController.hor");
@@ -27,12 +32,8 @@ pub(crate) const STEPS: [(&str, &[u8]); 8] = [
     ("audio/steps/wood1.wav", include_bytes!("character/steps/wood1.wav")),
     ("audio/steps/wood2.wav", include_bytes!("character/steps/wood2.wav")),
 ];
-/// What the script asks a project for.
-const NEEDS: [(&str, &[&str]); 3] = [
-    ("layers", &["world", "actors", "camera_blockers"]),
-    ("tags", &["player"]),
-    ("actions", &["move_x", "move_y", "look_x", "look_y", "sprint", "jump", "crouch", "toggle_view"]),
-];
+/// What the script asks a project for. The actions it reads are the engine's own, and those need no line in a project.
+const NEEDS: [(&str, &[&str]); 2] = [("layers", &["world", "actors", "camera_blockers"]), ("tags", &["player"])];
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Character {
@@ -40,62 +41,98 @@ pub(super) struct Character {
     pub script: PathBuf,
 }
 
-/// The value behind `name:` in a project file, as a place in the text.
-fn value_at(text: &str, name: &str) -> Option<usize> {
-    let mut from = 0;
-    while let Some(at) = text[from..].find(name).map(|at| at + from) {
-        let free = !text[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_');
-        let rest = &text[at + name.len()..];
-        if free && rest.trim_start().starts_with(':') {
-            return Some(at + name.len() + rest.find(':')? + 1);
-        }
-        from = at + name.len();
-    }
-    None
+/// The words of a text without its blanks and comments.
+fn words(text: &str) -> impl Iterator<Item = (Token, &str)> {
+    let tokens = lex(text, ParseOptions::default()).tokens.into_iter();
+    let tokens = tokens.filter(|token| !token.kind.is_trivia() && token.kind != TokenKind::Eof);
+    tokens.filter_map(move |token| token.span.text(text).map(|word| (token, word)))
 }
 
-fn namespace(project: &str) -> &str {
-    let word = value_at(project, "namespace").map_or("", |at| project[at..].trim_start());
-    let end = word.find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).unwrap_or(word.len());
-    if end == 0 { "Game" } else { &word[..end] }
+/// The names in a list such as `[world, actors]`, and where the next one goes. `None` if it is no list.
+fn listed(list: &str) -> Option<(Vec<&str>, usize)> {
+    let mut words = words(list);
+    let (open, _) = words.next().filter(|(_, word)| *word == "[")?;
+    let mut end = open.span.end;
+    let mut names = Vec::new();
+    for (token, word) in words.filter(|(_, word)| !matches!(*word, "," | "]")) {
+        names.push(word.trim_matches('"'));
+        end = token.span.end;
+    }
+    Some((names, end))
 }
 
 /// The project file with every name in it that the character needs. The rest stays as it is.
 fn completed(project: &str) -> Option<String> {
     let mut text = project.to_owned();
     for (list, names) in NEEDS {
-        if let Some(at) = value_at(&text, list) {
-            let open = at + text[at..].find('[')? + 1;
-            let close = open + text[open..].find(']')?;
-            let there: Vec<_> = text[open..close].split(',').map(|name| name.trim().trim_matches('"')).collect();
-            // Blocks stand on the first layer, whatever a project calls it.
-            let has_first = list == "layers" && !there[0].is_empty();
-            let wanted = names.iter().copied().skip(usize::from(has_first));
-            let missing: Vec<_> = wanted.filter(|name| !there.contains(name)).collect();
-            if missing.is_empty() {
-                continue;
-            }
-            let end = open + text[open..close].trim_end().trim_end_matches(',').len();
-            let empty = text[open..end].trim().is_empty();
-            text.replace_range(end..close, &format!("{}{}", if empty { "" } else { ", " }, missing.join(", ")));
-        } else {
-            let end = text.rfind('}')?;
-            let end = text[..end].trim_end().len();
-            let comma = if text[..end].ends_with([',', '{']) { "" } else { "," };
-            text.insert_str(end, &format!("{comma}\n    {list}: [{}],", names.join(", ")));
+        let value = project_field(&text, list).unwrap_or("[]");
+        let (there, end) = listed(value)?;
+        // Blocks stand on the first layer, whatever a project calls it.
+        let has_first = list == "layers" && !there.is_empty();
+        let wanted = names.iter().copied().skip(usize::from(has_first));
+        let missing: Vec<_> = wanted.filter(|name| !there.contains(name)).collect();
+        if missing.is_empty() {
+            continue;
         }
+        let comma = if there.is_empty() { "" } else { ", " };
+        let value = format!("{}{comma}{}{}", &value[..end], missing.join(", "), &value[end..]);
+        text = set_project_field(&text, list, &value)?;
     }
     Some(text)
 }
 
+/// The names that the scripts of a project give to something. All scripts of a namespace share theirs, so a new script
+/// can't have one of them for something of its own.
+fn given_names(root: &Path) -> HashSet<String> {
+    let files = super::listing::Listing::of(root).paths().into_iter();
+    let mut names = HashSet::new();
+    for file in files.filter(|file| file.extension().is_some_and(|end| end == "hor")) {
+        let Ok(text) = fs::read_to_string(file) else { continue };
+        let mut declares = false;
+        for (token, word) in words(&text) {
+            if declares && token.kind == TokenKind::Word {
+                names.insert(word.to_owned());
+            }
+            declares = matches!(word, "behaviour" | "component" | "struct" | "enum" | "func" | "let" | "var" | "const");
+        }
+    }
+    names
+}
+
+/// What a copy of the character is called, and what is in it.
+pub(crate) struct Names {
+    pub prefab: String,
+    pub entity: String,
+    pub script: String,
+    /// The choice of the two views, which the script declares beside its behaviour.
+    pub view: String,
+}
+
+impl Names {
+    /// Those of the first copy, the second one and so on.
+    pub fn of(number: u32) -> Self {
+        let (word, behind) = match number {
+            1 => (String::new(), String::new()),
+            _ => (format!("_{number}"), number.to_string()),
+        };
+        Self {
+            prefab: format!("player{word}"),
+            entity: format!("Player{behind}"),
+            script: format!("PlayerController{behind}"),
+            view: format!("CameraMode{behind}"),
+        }
+    }
+}
+
 /// The prefab and the script of a character, for a project whose blocks stand on the layer `solid`.
-pub(crate) fn texts(namespace: &str, prefab: &str, script: &str, entity: &str, solid: &str) -> (String, String) {
+pub(crate) fn texts(namespace: &str, names: &Names, solid: &str) -> (String, String) {
     let fill = |text: &str| {
         text.replace("{{namespace}}", namespace)
-            .replace("{{prefab}}", prefab)
+            .replace("{{prefab}}", &names.prefab)
             .replace("{{solid}}", solid)
-            .replace("{{script}}", script)
-            .replace("{{entity}}", entity)
+            .replace("{{script}}", &names.script)
+            .replace("{{entity}}", &names.entity)
+            .replace("{{view}}", &names.view)
     };
     (fill(PREFAB), fill(SCRIPT))
 }
@@ -105,25 +142,19 @@ pub(super) fn duplicate(root: &Path) -> Result<Character, String> {
     let manifest = root.join("project.hor");
     let project = fs::read_to_string(&manifest).map_err(|e| format!("{}: {e}", manifest.display()))?;
     let project_after = completed(&project).ok_or("project.hor could not be read")?;
-    let layers = value_at(&project_after, "layers").map_or("", |at| project_after[at..].trim_start());
-    let first = layers.trim_start_matches('[').split([',', ']']).next().unwrap_or_default();
-    let solid = first.trim().trim_matches('"').to_owned();
-    let names = |number: u32| match number {
-        1 => ("player".to_owned(), "PlayerController".to_owned(), "Player".to_owned()),
-        _ => (format!("player_{number}"), format!("PlayerController{number}"), format!("Player{number}")),
+    let layers = project_field(&project_after, "layers").and_then(listed);
+    let solid = layers.and_then(|(names, _)| names.first().copied()).ok_or("project.hor has no layers")?;
+    let given = given_names(root);
+    let prefab_of = |names: &Names| root.join(format!("prefabs/{}.prefab.hor", names.prefab));
+    let script_of = |names: &Names| root.join(format!("scripts/{}.hor", names.script));
+    let is_free = |names: &Names| {
+        let files = [prefab_of(names), script_of(names)];
+        files.iter().all(|file| !file.exists()) && [&names.script, &names.view].iter().all(|name| !given.contains(*name))
     };
-    let (prefab_name, script_name, entity) = (1..1000)
-        .map(names)
-        .find(|(prefab, script, _)| {
-            !root.join(format!("prefabs/{prefab}.prefab.hor")).exists()
-                && !root.join(format!("scripts/{script}.hor")).exists()
-        })
-        .ok_or("There are too many players")?;
-    let (prefab, script) = texts(namespace(&project), &prefab_name, &script_name, &entity, &solid);
-    let made = Character {
-        prefab: root.join(format!("prefabs/{prefab_name}.prefab.hor")),
-        script: root.join(format!("scripts/{script_name}.hor")),
-    };
+    let names = (1..1000).map(Names::of).find(is_free).ok_or("There are too many players")?;
+    let namespace = project_field(&project, "namespace").unwrap_or("Game");
+    let (prefab, script) = texts(namespace, &names, solid);
+    let made = Character { prefab: prefab_of(&names), script: script_of(&names) };
     let write = |path: &Path, text: &[u8]| {
         path.parent().map_or(Ok(()), fs::create_dir_all).map_err(|e| e.to_string())?;
         fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
@@ -173,7 +204,8 @@ mod tests {
         }
         let after = fs::read_to_string(root.join("project.hor")).unwrap();
         assert!(after.contains("layers: [world, props, actors, camera_blockers]"), "{after}");
-        assert!(after.contains("tags: [player]") && after.contains("toggle_view]"), "{after}");
+        assert!(after.contains("tags: [player]"), "{after}");
+        assert!(!after.contains("actions"), "the engine's own actions need no line: {after}");
 
         assert!(copied.contains(FIGURE_PLACE) && fs::read(root.join(FIGURE_PLACE)).unwrap() == FIGURE);
         for (place, file) in STEPS {
@@ -189,6 +221,8 @@ mod tests {
         assert!(second.prefab.ends_with("player_2.prefab.hor"));
         assert!(second.script.ends_with("PlayerController2.hor"));
         assert_eq!(fs::read_to_string(&first.script).unwrap(), "mine now");
+        let text = fs::read_to_string(&second.script).unwrap();
+        assert!(text.contains("enum CameraMode2 {") && text.contains("== CameraMode2.first_person"), "two in a namespace are refused");
         assert_eq!(fs::read_to_string(root.join(FIGURE_PLACE)).unwrap(), "my own");
         assert!(CLIPS.iter().all(|(place, _)| !root.join(place).exists()), "another figure doesn't get the clips of this one");
         assert_eq!(fs::read_to_string(root.join("project.hor")).unwrap(), after);

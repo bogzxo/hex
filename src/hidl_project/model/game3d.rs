@@ -222,7 +222,7 @@ pub(super) fn scaffold(
     typing: TypingMode,
 ) -> Result<(PathBuf, PathBuf), String> {
     let own = |text: &str| text.replace("{{namespace}}", namespace);
-    let (prefab, script) = character::texts(namespace, "player", "PlayerController", "Player", "world");
+    let (prefab, script) = character::texts(namespace, &character::Names::of(1), "world");
     put(root, "project.hor", project_source(name, namespace, typing))?;
     put(root, "prefabs/player.prefab.hor", prefab)?;
     put(root, "scripts/PlayerController.hor", script)?;

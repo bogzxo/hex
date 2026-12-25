@@ -1,7 +1,7 @@
 namespace {{namespace}};
 
 /// Where the camera sits. A choice in the Inspector, because it is an enum.
-enum CameraMode {
+enum {{view}} {
     third_person,
     first_person,
 }
@@ -10,7 +10,7 @@ enum CameraMode {
 /// Walk, sprint, crouch and jump, seen from behind or through the character's own eyes.
 /// The body does the hard part (slopes, stairs, platforms). This script decides what it wants.
 behaviour {{script}}(
-    camera_mode: CameraMode = third_person,
+    camera_mode: {{view}} = third_person,
     @range(1, 12) walk_speed: f32 = 4.5,
     @range(1, 20) sprint_speed: f32 = 7.5,
     @range(1, 8) crouch_speed: f32 = 2.2,
@@ -41,7 +41,7 @@ behaviour {{script}}(
     var clip: text = "idle";
 
     on ready {
-        this.first_person = this.camera_mode == CameraMode.first_person;
+        this.first_person = this.camera_mode == {{view}}.first_person;
         this.yaw = me.transform.rotation.y;
         input.capture_mouse(true);
         this.show_view();
