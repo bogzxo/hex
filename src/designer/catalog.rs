@@ -196,7 +196,17 @@ pub fn default_size(kind: &str) -> (f32, f32) {
 pub fn is_container(kind: &str) -> bool {
     matches!(
         kind,
-        "stack" | "panel" | "grid" | "scroll" | "tabs" | "collapsible" | "window" | "group" | "dock_workspace" | "form"
+        "stack"
+            | "panel"
+            | "grid"
+            | "scroll"
+            | "tabs"
+            | "collapsible"
+            | "window"
+            | "group"
+            | "title_bar"
+            | "dock_workspace"
+            | "form"
     )
 }
 
