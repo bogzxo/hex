@@ -27,7 +27,7 @@ use horizon_ui::{EventCtx, Paint};
 use super::EngineWorkspaceView;
 use super::assets_dock::Category;
 use super::camera3d::{Eye, Flight};
-use super::{blockout, particles3d};
+use super::{blockout, clips, particles3d};
 use super::document::{self, Document, Place3};
 use super::gizmos::Tool;
 use super::models::{Models, News};
@@ -98,6 +98,8 @@ pub(super) enum Chip {
     Paints(Paints),
     /// Between the sliders, where a click is not meant for the scene.
     Panel,
+    /// The panel of a clip that is tried on.
+    Clip(clips::Press),
 }
 
 /// How fine the picture is, as the sliders have it. They follow [`Settings3D`].
@@ -432,6 +434,10 @@ pub(super) struct Viewport3D {
     acting: (Vec<EntityId>, f64, Instant),
     /// The clip a model that landed stands with, and the entity.
     idle: Option<(usize, String)>,
+    /// A clip from another file that is looked at on a figure.
+    trial: Option<clips::Trial>,
+    /// Who shows it, and since when.
+    tries: Option<(EntityId, Instant)>,
 }
 
 /// The wind of the view. It counts its own seconds, so that nothing jumps when it blows again.
@@ -535,6 +541,61 @@ impl Viewport3D {
             wind: Wind { on: true, in_front: true, seconds: 0.0, last: None },
             acting: (vec![], 0.0, Instant::now()),
             idle: None,
+            trial: None,
+            tries: None,
+        }
+    }
+
+    /// The figure of a trial in the world as it is now, which is made anew with each change of the text. It may stand in a
+    /// prefab below the entity.
+    fn figure_of(&self, index: usize, model: &str) -> Option<EntityId> {
+        let has = |id: &EntityId| self.scene.world.get::<NaniteMesh3D>(*id).is_some_and(|mesh| mesh.asset.as_str() == model);
+        self.scene.family(index).into_iter().find(has)
+    }
+
+    /// Whom a dropped clip is for: a figure that is chosen, or the only kind there is in the scene. The entity of the document
+    /// and the model.
+    fn whom_to_try(&self, chosen: &[usize], count: usize) -> Option<(usize, String)> {
+        let world = &self.scene.world;
+        let model = |id: EntityId| world.get::<NaniteMesh3D>(id).map(|mesh| mesh.asset.as_str().to_owned());
+        let moves = |id: &EntityId| world.get::<Animator3D>(*id).is_some();
+        let of = |index: usize| {
+            let family = self.scene.family(index);
+            let figure = family.iter().copied().filter(moves).find_map(model);
+            figure.or_else(|| family.into_iter().find_map(model)).map(|model| (index, model))
+        };
+        if let Some(found) = chosen.iter().copied().find_map(of) {
+            return Some(found);
+        }
+        let mut figures = (0..count).filter_map(|index| {
+            let figure = self.scene.family(index).into_iter().filter(moves).find_map(model);
+            figure.map(|model| (index, model))
+        });
+        let first = figures.next()?;
+        figures.all(|(_, model)| model == first.1).then_some(first)
+    }
+
+    /// Shows the clip of the trial on its figure, and takes it off again from whoever had one before.
+    fn try_on(&mut self, chosen: &[usize]) {
+        // Whoever goes on to something else is through with it.
+        self.trial.take_if(|trial| !trial.is_being_taken() && !chosen.is_empty() && !chosen.contains(&trial.index));
+        let figure = self.trial.as_ref().and_then(|trial| Some((self.figure_of(trial.index, &trial.model)?, trial.shown()?.clone())));
+        let world = &mut self.scene.world;
+        if let Some((before, _)) = self.tries.take_if(|(id, _)| figure.as_ref().is_none_or(|(now, _)| now != id))
+            && let Some(animator) = world.get_mut::<Animator3D>(before)
+        {
+            animator.try_on(None);
+            animator.set_time(0.0);
+        }
+        let Some((id, clip)) = figure else { return };
+        if world.get::<Animator3D>(id).is_none() {
+            // Only the view has it. The document gets one when the clip is taken.
+            world.add(id, Animator3D::default());
+        }
+        let (_, since) = self.tries.get_or_insert_with(|| (id, Instant::now()));
+        if let Some(animator) = world.get_mut::<Animator3D>(id) {
+            animator.try_on(Some(clip));
+            animator.set_time(since.elapsed().as_secs_f32());
         }
     }
 
@@ -604,6 +665,7 @@ impl Viewport3D {
         (self.pick, self.marked) = (None, None);
         (self.dragged, self.dropped, self.landing, self.carried) = (None, None, None, None);
         self.copied = None;
+        self.trial = None;
         self.extractor.mark([]);
         self.let_go();
     }
@@ -635,6 +697,7 @@ impl Viewport3D {
         }
         let chosen = self.marked.as_ref().map_or(vec![], |(chosen, _)| chosen.clone());
         self.act(&chosen);
+        self.try_on(&chosen);
         let extent = (area.size() * frame.scale_factor).round().max(Vec2::ONE).as_uvec2().to_array();
         self.extent = extent;
         let view = ViewRequest3D {
@@ -692,7 +755,7 @@ impl Viewport3D {
     /// In how many seconds another picture is due although nobody does anything.
     fn next_picture(&self) -> Option<f32> {
         let sways = (self.wind.blows() && self.extractor.sways()).then_some(SWAYING);
-        let acts = (!self.acting.0.is_empty()).then_some(ACTING);
+        let acts = (!self.acting.0.is_empty() || self.tries.is_some()).then_some(ACTING);
         acts.or(sways).or(self.extractor.is_loading().then_some(LOADING))
     }
 
@@ -1345,6 +1408,9 @@ impl EngineWorkspaceView {
                 canvas.stroke_rect(frame, 0.0, 1.0, ctx.theme.accent);
             });
         }
+        if let Some(trial) = &view.trial {
+            clips::paint(ctx, area, trial, hits);
+        }
         if view.sliders && panel(area).x > area.x {
             let panel = panel(area);
             let sliders = std::array::from_fn(|which| (view.detail.0[which], view.detail.says(which)));
@@ -1414,6 +1480,13 @@ impl EngineWorkspaceView {
             Chip::Paints(paints) => view.brush.paints = paints,
             Chip::Arrange => self.arrange(Arrange::Menu),
             Chip::Slide(_) | Chip::Brush(_) | Chip::Panel => {}
+            Chip::Clip(press) => {
+                if let Some(trial) = &mut view.trial
+                    && trial.press(press)
+                {
+                    view.trial = None;
+                }
+            }
         }
     }
 
@@ -1475,6 +1548,17 @@ impl EngineWorkspaceView {
                 News::Problem(problem) => problems.push(problem),
             }
             ctx.redraw();
+        }
+        let taken = view.trial.as_mut().and_then(clips::Trial::poll);
+        if view.trial.as_ref().is_some_and(clips::Trial::is_busy) {
+            ctx.redraw_after(LOADING);
+        }
+        if let Some(taken) = taken {
+            let trial = view.trial.take();
+            view.models.changed(&taken.files);
+            self.took_clip(trial, &taken);
+            ctx.redraw();
+            return;
         }
         if view.step(dt) {
             ctx.redraw();
@@ -1584,6 +1668,35 @@ impl EngineWorkspaceView {
     pub(crate) fn window_in_front(&mut self, yes: bool) -> bool {
         let view = self.view3d.get_mut().as_mut();
         view.is_some_and(|view| std::mem::replace(&mut view.wind.in_front, yes) != yes)
+    }
+
+    /// Shows the clips of a file on a figure of the scene.
+    pub(super) fn try_clips(&mut self, file: PathBuf) {
+        let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let chosen = self.chosen();
+        let (Some(document), Some(view)) = (&self.document, self.view3d.get_mut()) else {
+            return self.push_console(format!("{name} holds clips. Open a 3D scene with a figure and drop it there"), true);
+        };
+        match view.whom_to_try(&chosen, document.entities.len()).filter(|_| document.is_3d()) {
+            Some((index, model)) => {
+                let entity = document.entities[index].name.clone();
+                view.trial = Some(clips::Trial::new(&view.root, file, model, index, entity));
+            }
+            None => self.push_console(format!("{name} holds clips. Choose the figure they are for, then drop it again"), true),
+        }
+    }
+
+    /// The clip belongs to the model now. A figure that had none before plays it.
+    fn took_clip(&mut self, trial: Option<clips::Trial>, taken: &clips::Taken) {
+        let Some(trial) = trial else { return };
+        self.push_console(format!("{} has the clip {} now", trial.model, taken.name), false);
+        let Some(document) = &mut self.document else { return };
+        let is_it = |node: &document::Entity| node.name == trial.entity && node.component("NaniteMesh3D").is_some();
+        if document.entities.get(trial.index).is_some_and(|node| is_it(node) && node.component("Animator3D").is_none()) {
+            let clip = document::quoted(&taken.name);
+            let result = document.bring_component(trial.index, "Animator3D", &[("clip", &clip)], true);
+            self.result(result);
+        }
     }
 
     /// These files of the project are others now, or any of them if there are none.
@@ -2301,6 +2414,9 @@ impl EngineWorkspaceView {
                 {
                     // Whatever makes entities, takes them away or chooses others waits until the handle is let go.
                     true
+                } else if *key == Key::Escape && *down && !open && view.trial.is_some() {
+                    view.trial = None;
+                    true
                 } else if *key == Key::Escape && *down && !open && view.sliders {
                     view.sliders = false;
                     true
@@ -2854,6 +2970,44 @@ mod tests {
         assert!(oddly_sized("Bolt", Vec3::splat(0.018)).unwrap().contains("1.8 cm"));
         assert_eq!(oddly_sized("Figure", Vec3::new(0.6, 1.8, 0.4)), None);
         assert_eq!(oddly_sized("Nothing", Vec3::ZERO), None);
+    }
+
+    #[test]
+    fn a_clip_from_another_file_is_seen_on_the_figure_and_leaves_no_trace() {
+        let root = std::env::temp_dir().join(format!("hex-trial-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("models")).unwrap();
+        let file = root.join(super::super::character::FIGURE_PLACE);
+        std::fs::write(&file, super::super::character::FIGURE).unwrap();
+        // Its own clips serve as those of another file.
+        let other = root.join("other.glb");
+        std::fs::write(&other, super::super::character::FIGURE).unwrap();
+        let mut view = view();
+        view.project = Some(root.clone());
+        view.spawn_3d(&file, None, Some(Vec3::ZERO));
+        let index = view.selected().unwrap();
+        let mut seen = Viewport3D::new(&root, Path::new("Test.scene.hor"));
+        let document = view.document.as_mut().unwrap();
+        let before = document.source.clone();
+        seen.scene.read(document);
+        // Nobody is chosen, and there is only one figure. It has no animator yet, so it isn't known as one.
+        assert_eq!(seen.whom_to_try(&[], document.entities.len()), None);
+        let (whom, model) = seen.whom_to_try(&[index], document.entities.len()).unwrap();
+        assert_eq!((whom, &*model), (index, super::super::character::FIGURE_PLACE));
+        seen.trial = Some(clips::Trial::new(&root, other, model.clone(), index, "Figure".into()));
+        let started = Instant::now();
+        while seen.trial.as_mut().is_some_and(|trial| trial.poll().is_none() && trial.is_busy()) {
+            assert!(started.elapsed().as_secs() < 60, "it takes for ever");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(seen.trial.as_ref().unwrap().wrong, None);
+        seen.try_on(&[index]);
+        let id = seen.figure_of(index, &model).unwrap();
+        assert!(seen.scene.world.get::<Animator3D>(id).is_some() && seen.next_picture() == Some(ACTING));
+        // Another entity is chosen, and the clip is gone.
+        seen.try_on(&[index + 1]);
+        assert!(seen.trial.is_none() && seen.tries.is_none());
+        assert_eq!(document.source, before);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

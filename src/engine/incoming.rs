@@ -10,17 +10,29 @@ use glam::Vec2;
 use horizon_core::Rect;
 use horizon_input::Modifiers;
 
-use super::EngineWorkspaceView;
+use super::{EngineWorkspaceView, clips};
 use super::assets_dock::Category;
 
 /// Formats of 3D programs that Hex can't read.
-const FOREIGN: [&str; 9] = ["fbx", "blend", "dae", "3ds", "max", "stl", "ply", "usd", "usdz"];
+const FOREIGN: [&str; 8] = ["blend", "dae", "3ds", "max", "stl", "ply", "usd", "usdz"];
 
 /// What was let go together, and where.
 pub(super) struct Incoming {
-    results: Receiver<Result<PathBuf, String>>,
+    results: Receiver<Result<Arrived, String>>,
     /// Only one alone goes into the scene, several would all stand in the same place.
     place: Option<Vec2>,
+}
+
+enum Arrived {
+    /// It lies in the project now.
+    File(PathBuf),
+    /// It is there for its clips. It stays where it is until somebody takes one of them.
+    Clips(PathBuf),
+}
+
+/// Whether nothing but clips is read from such a file. A `.glb` may have a model or clips in it, or both.
+fn has_only_clips(file: &Path) -> bool {
+    matches!(&*ending(file), "fbx" | "bvh")
 }
 
 fn ending(file: &Path) -> String {
@@ -36,7 +48,7 @@ fn kind_of(file: &Path) -> Option<Category> {
 
 /// Whether it is for [`EngineWorkspaceView::take_files`].
 pub(crate) fn is_for_the_project(file: &Path) -> bool {
-    kind_of(file).is_some() || FOREIGN.contains(&&*ending(file)) || matches!(&*ending(file), "bin" | "mtl")
+    kind_of(file).is_some() || has_only_clips(file) || FOREIGN.contains(&&*ending(file)) || matches!(&*ending(file), "bin" | "mtl")
 }
 
 /// `%20` and the like in the address of a file.
@@ -267,7 +279,7 @@ fn copy(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Copies a file with everything it needs into `home` and says where it is now. One that is there already is taken as
 /// it is, and another one of that name stays.
-fn take_in(home: &Path, file: &Path) -> Result<PathBuf, String> {
+pub(super) fn take_in(home: &Path, file: &Path) -> Result<PathBuf, String> {
     let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let stem = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let beside = companions(file)?;
@@ -308,10 +320,12 @@ impl EngineWorkspaceView {
             .collect();
         files.retain(|file| !brought.contains(file));
         let mut jobs = Vec::new();
+        let mut clips = Vec::new();
         for file in files {
             let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
             match kind_of(&file) {
                 Some(kind) => jobs.push((home(&root, &self.dock.files, kind), file)),
+                None if has_only_clips(&file) => clips.push(file),
                 None if FOREIGN.contains(&&*ending(&file)) => self.push_console(
                     format!("{name} can't be read. Models are .glb, .gltf or .obj, and Blender for example saves .glb"),
                     true,
@@ -319,14 +333,21 @@ impl EngineWorkspaceView {
                 None => self.push_console(format!("{name} belongs to a model. Drop the .gltf or .obj file itself"), true),
             }
         }
-        if jobs.is_empty() {
+        if jobs.is_empty() && clips.is_empty() {
             return;
         }
-        let place = (jobs.len() == 1).then_some(at);
+        let place = (jobs.len() + clips.len() == 1).then_some(at);
         let (send, results) = channel();
         let work = move || {
-            for (home, file) in jobs {
-                let result = if file.starts_with(&root) { Ok(file) } else { take_in(&home, &file) };
+            let clips = clips.into_iter().map(|file| (None, file));
+            for (home, file) in jobs.into_iter().map(|(home, file)| (Some(home), file)).chain(clips) {
+                let result = match home {
+                    // What a `.glb` is for can only be said once it is read.
+                    Some(_) if place.is_some() && clips::is_for_its_clips(&file) => Ok(Arrived::Clips(file)),
+                    Some(home) if !file.starts_with(&root) => take_in(&home, &file).map(Arrived::File),
+                    Some(_) => Ok(Arrived::File(file)),
+                    None => Ok(Arrived::Clips(file)),
+                };
                 if send.send(result).is_err() {
                     return;
                 }
@@ -357,7 +378,12 @@ impl EngineWorkspaceView {
         let any = !arrived.is_empty();
         for (result, place) in arrived {
             match result {
-                Ok(file) => {
+                Ok(Arrived::Clips(file)) if place.is_some() => self.try_clips(file),
+                Ok(Arrived::Clips(file)) => {
+                    let name = file.file_name().unwrap_or_default().to_string_lossy();
+                    self.push_console(format!("{name} holds clips. Drop it by itself to see them on a figure"), true);
+                }
+                Ok(Arrived::File(file)) => {
                     self.push_console(format!("{} is in the project", self.reference(&file)), false);
                     let view = self.layout(bounds).view;
                     let shown = if self.is_3d() { Category::Models } else { Category::Sprites };

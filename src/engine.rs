@@ -3,6 +3,7 @@
 mod anim_editor;
 mod assets_dock;
 mod camera3d;
+mod clips;
 mod color_popover;
 mod conditions;
 mod document;
