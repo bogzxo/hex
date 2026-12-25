@@ -61,6 +61,11 @@ pub(in crate::app) struct PanelIds {
     /// The running game's history the time ribbon was last given.
     engine_range: Option<(u64, u64, u64)>,
     pub(in crate::app) last_timeline_visible: Option<bool>,
+    /// The time ribbon has to come or go once no button is held on the code.
+    timeline_waits: bool,
+    /// The history of a game that a test says is running.
+    #[cfg(test)]
+    pub(in crate::app) test_history: Option<(u64, u64, u64)>,
 }
 
 /// An answer about one file, with whether the file changed after it was asked.
@@ -597,9 +602,12 @@ impl super::super::HexApp {
         } else {
             self.engine_history()
         };
+        #[cfg(test)]
+        let engine_range = engine_range.or(ids.test_history);
+        let held = self.documents_code_is_held();
         let engine_moved = engine_range != ids.engine_range;
         self.tools_state.panel_ids.engine_range = engine_range;
-        let should_sync = dirty || self.tools.debug.is_debugging() || engine_moved;
+        let should_sync = dirty || self.tools.debug.is_debugging() || engine_moved || ids.timeline_waits;
         let mut actions: Vec<AppAction> = Vec::new();
         let sidebar_timeline_visible = self.tools_poll_debug_sidebar(&mut actions);
 
@@ -682,11 +690,14 @@ impl super::super::HexApp {
             {
                 style.position.y = under_crumbs;
             }
-            if let (Some(id), Some(visible)) = (ids.timeline, timeline_visible)
-                && self.tools_state.panel_ids.last_timeline_visible != Some(visible)
-            {
-                center.set_visible(id, visible);
-                self.tools_state.panel_ids.last_timeline_visible = Some(visible);
+            if let (Some(id), Some(visible)) = (ids.timeline, timeline_visible) {
+                let shown = &mut self.tools_state.panel_ids;
+                let changes = shown.last_timeline_visible != Some(visible);
+                shown.timeline_waits = changes && held;
+                if changes && !held {
+                    center.set_visible(id, visible);
+                    shown.last_timeline_visible = Some(visible);
+                }
             }
         }
 

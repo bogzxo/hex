@@ -1,11 +1,14 @@
 //! What the mouse and the trackpad do in the code and in the scenes, sent through the window like the real thing.
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use horizon_core::Vec2;
 use horizon_input::{InputEvent, Modifiers, MouseButton, Phase, Pointer, Scroll};
 use horizon_text::TextPosition;
 
+use super::HexApp;
+use super::reveal::Feature;
 use super::shortcut_tests::{app, with_a_file};
 use super::typing_tests::Window;
 
@@ -70,9 +73,8 @@ fn scrolled(window: &mut Window) -> f32 {
     app(window).with_mounted_editor(|code| code.scroll_pixels()).expect("code")
 }
 
-/// Goes on until a line has stood still for a tenth of a second and the line that says which tools are missing can't
-/// open above it any more. How many frames that takes depends on the computer, since the text glides to its place by the
-/// clock and the tools are looked for on another thread.
+/// Goes on until a line has stood still for a tenth of a second. How many frames that takes depends on the computer,
+/// since the text glides to its place by the clock.
 fn at_rest(window: &mut Window, line: usize) {
     let end = Instant::now() + Duration::from_secs(60);
     let (mut since, mut at) = (Instant::now(), place(window, line, 0));
@@ -81,7 +83,7 @@ fn at_rest(window: &mut Window, line: usize) {
         std::thread::sleep(Duration::from_millis(4));
         window.frame();
         let now = place(window, line, 0);
-        if now != at || app(window).guidance_is_looking() {
+        if now != at {
             (since, at) = (Instant::now(), now);
         }
     }
@@ -145,6 +147,132 @@ fn a_drag_chooses_lines_upwards_as_well_as_downwards() {
                 }
             }
         }
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}
+
+/// Something that opens a row above the code or between its lines by itself.
+struct Row {
+    name: &'static str,
+    /// Makes sure that it isn't there yet.
+    away: fn(&mut HexApp),
+    open: fn(&mut HexApp),
+    is_open: fn(&mut HexApp) -> bool,
+}
+
+const ROWS: [Row; 4] = [
+    Row {
+        name: "tools",
+        away: |hex| hex.guidance_found(Path::new("main.rs"), true),
+        open: |hex| hex.guidance_found(Path::new("main.rs"), false),
+        is_open: |hex| hex.guidance_bar_height() > 0.0,
+    },
+    Row {
+        name: "breadcrumbs",
+        away: |hex| hex.guidance_found(Path::new("main.rs"), true),
+        open: |hex| hex.guidance_reveal(Feature::Breadcrumbs),
+        is_open: |hex| hex.outline_crumbs_height() > 0.0,
+    },
+    Row {
+        name: "history",
+        away: |hex| hex.guidance_found(Path::new("main.rs"), true),
+        open: |hex| hex.tools_state.panel_ids.test_history = Some((1, 100, 50)),
+        is_open: |hex| hex.tools_ribbon_height() > 0.0,
+    },
+    Row {
+        name: "lens",
+        away: |hex| hex.guidance_found(Path::new("main.rs"), true),
+        open: |hex| hex.intelligence_answer_lens(95),
+        is_open: |hex| hex.with_mounted_editor(|code| !code.lenses().is_empty()).expect("code"),
+    },
+];
+
+/// A window with numbered lines, too few for the tools that a long file brings, and with none of the rows open.
+fn before_a_row(row: &Row, what: &str) -> (Window, std::path::PathBuf) {
+    let text: String = (0..190).map(|line| format!("    let a{line:03} = one(1);\n")).collect();
+    let (mut window, folder) = code(&format!("row-{}-{what}", row.name), &text, 1.0, 100);
+    let end = Instant::now() + Duration::from_secs(60);
+    while app(&mut window).guidance_is_looking() {
+        assert!(Instant::now() < end, "Hex still looks for the tools");
+        std::thread::sleep(Duration::from_millis(5));
+        window.frame();
+    }
+    (row.away)(app(&mut window));
+    window.frame();
+    at_rest(&mut window, 100);
+    for other in &ROWS {
+        assert!(!(other.is_open)(app(&mut window)), "{} is open before {}", other.name, row.name);
+    }
+    (window, folder)
+}
+
+/// Opens the row while the button is held and looks for a while that no line moves.
+fn open_while_held(window: &mut Window, row: &Row) {
+    let before = (place(window, 90, 0), place(window, 110, 0));
+    (row.open)(app(window));
+    for _ in 0..30 {
+        window.frame();
+        assert_eq!((place(window, 90, 0), place(window, 110, 0)), before, "{} moved the text", row.name);
+    }
+    assert!(!(row.is_open)(app(window)), "{} waits for the button", row.name);
+}
+
+/// The row comes by itself once the button is up, and then the text does move.
+fn comes_afterwards(window: &mut Window, row: &Row, before: Vec2) {
+    for _ in 0..30 {
+        window.frame();
+    }
+    assert!((row.is_open)(app(window)), "{} never came", row.name);
+    assert!(place(window, 110, 0).y > before.y + 10.0, "{} takes no room", row.name);
+}
+
+#[test]
+fn a_row_that_opens_during_a_drag_waits_until_the_button_is_up() {
+    for row in &ROWS {
+        let (mut window, folder) = before_a_row(row, "choose");
+        let below = place(&mut window, 110, 0);
+        let from = place(&mut window, 100, 8);
+        let (half, to) = (place(&mut window, 97, 8), place(&mut window, 94, 8));
+        pointer(&mut window, Phase::Down, from, MouseButton::Left);
+        move_to(&mut window, from, half);
+        let chosen_at_half = chosen(&mut window);
+        assert_eq!((chosen_at_half.0.line, chosen_at_half.1.line), (100, 97));
+        open_while_held(&mut window, row);
+        assert_eq!(chosen(&mut window), chosen_at_half, "{}", row.name);
+        move_to(&mut window, half, to);
+        let all = chosen(&mut window);
+        assert_eq!((all.0.line, all.1.line), (100, 94), "{}", row.name);
+        pointer(&mut window, Phase::Up, to, MouseButton::Left);
+        comes_afterwards(&mut window, row, below);
+        assert_eq!(chosen(&mut window), all, "{} changes nothing that was chosen", row.name);
+        drop(window);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}
+
+#[test]
+fn carried_text_lands_where_it_is_let_go_when_a_row_opens_on_the_way() {
+    for row in &ROWS {
+        let (mut window, folder) = before_a_row(row, "carry");
+        let below = place(&mut window, 110, 0);
+        let (start, end) = (TextPosition::new(100, 8), TextPosition::new(100, 12));
+        app(&mut window).with_mounted_editor(|code| code.document_mut().select(start, end));
+        window.frame();
+        let (from, to) = (place(&mut window, 100, 10), place(&mut window, 105, 8));
+        pointer(&mut window, Phase::Down, from, MouseButton::Left);
+        move_to(&mut window, from, to);
+        open_while_held(&mut window, row);
+        pointer(&mut window, Phase::Up, to, MouseButton::Left);
+        let lines = |code: &mut horizon_ui::editor::CodeEditor| {
+            [100, 104, 105, 106].map(|line| code.document().line_at(line).to_owned())
+        };
+        let lines = app(&mut window).with_mounted_editor(lines).expect("code");
+        assert_eq!(lines[0], "    let  = one(1);", "{}", row.name);
+        assert_eq!(lines[1], "    let a104 = one(1);", "{}", row.name);
+        assert!(lines[2].contains("a100") && lines[2].ends_with(" = one(1);"), "{}, {}", row.name, lines[2]);
+        assert_eq!(lines[3], "    let a106 = one(1);", "{}", row.name);
+        comes_afterwards(&mut window, row, below);
+        drop(window);
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

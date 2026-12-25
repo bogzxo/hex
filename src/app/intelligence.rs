@@ -2443,8 +2443,21 @@ impl super::HexApp {
         track.lenses_dirty |= changed;
     }
 
+    /// As when the server answers with a lens above a line of the active file.
+    #[cfg(test)]
+    pub(super) fn intelligence_answer_lens(&mut self, line: u32) {
+        let title = "2 references".to_owned();
+        self.tools_state.extras.lenses = Some(super::tools::FileAnswer {
+            path: self.editor.active_path().map(Path::to_path_buf),
+            stale: false,
+            items: vec![horizon_tooling::CodeLens { line, character: 0, title, raw: serde_json::Value::Null }],
+        });
+        self.intelligence_state.extras.lenses_dirty = true;
+    }
+
     fn intelligence_apply_lenses(&mut self, snap: &Snap) {
-        if !self.intelligence_state.extras.lenses_dirty {
+        // A lens takes a row of its own above its line.
+        if !self.intelligence_state.extras.lenses_dirty || self.documents_code_is_held() {
             return;
         }
         self.intelligence_state.extras.lenses_dirty = false;

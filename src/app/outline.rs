@@ -663,6 +663,11 @@ impl HexApp {
     /// the row. `eligible` is whether there is a document to show them for.
     fn outline_sync_crumbs(&mut self, eligible: bool) {
         let possible = eligible && self.outline_crumbs_possible();
+        if possible != self.outline_state.crumbs.shown && self.documents_code_is_held() {
+            // Looked at again in the next frame, until the button is up.
+            self.outline_state.crumb_probe = None;
+            return;
+        }
         if !possible {
             self.outline_show_crumbs(false);
             return;

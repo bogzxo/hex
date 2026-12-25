@@ -284,6 +284,13 @@ impl HexApp {
         self.guidance.readiness.is_busy()
     }
 
+    /// As when the search for the tools of a language ends.
+    #[cfg(test)]
+    pub(super) fn guidance_found(&mut self, file: &Path, helper: bool) {
+        self.guidance.readiness.found(file, helper);
+        self.guidance_refresh_bar();
+    }
+
     /// The height the readiness line takes above the code, nothing while there is no line.
     pub(super) fn guidance_bar_height(&self) -> f32 {
         if self.guidance.bar_shown { BAR_H } else { 0.0 }
@@ -337,7 +344,7 @@ impl HexApp {
     }
 
     /// Shows the bar while there is something to say and the code is on screen, under the
-    /// breadcrumbs and the time ribbon.
+    /// breadcrumbs and the time ribbon. It comes and goes when no button is held on the code.
     fn guidance_place_bar(&mut self) {
         let Some(bar) = self.guidance.bar else {
             return;
@@ -351,6 +358,9 @@ impl HexApp {
             });
         let y = self.outline_crumbs_height() + self.tools_ribbon_height();
         if shown == self.guidance.bar_shown && (!shown || y == self.guidance.bar_y) {
+            return;
+        }
+        if self.documents_code_is_held() {
             return;
         }
         self.guidance.bar_shown = shown;

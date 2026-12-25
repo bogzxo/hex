@@ -264,6 +264,14 @@ impl Readiness {
         !self.probing.is_empty() || self.installing.is_some()
     }
 
+    /// What was found for the language of a file, its runner and maybe what gives suggestions.
+    #[cfg(test)]
+    pub fn found(&mut self, file: &Path, helper: bool) {
+        let language = Language::of_path(file).expect("a language Hex knows");
+        self.reports[language.index()] = Some(Report { runner: Some("1.0".to_owned()), helper });
+        self.line = self.compose();
+    }
+
     /// A click on the bar. `name` is the [`Action::Custom`] it emitted.
     pub fn handle(&mut self, name: &str) -> Option<ReadinessEvent> {
         let line = self.line.as_ref()?;

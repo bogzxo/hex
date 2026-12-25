@@ -680,6 +680,17 @@ impl super::HexApp {
         self.documents_state.diff_slot
     }
 
+    /// Whether the mouse button is held on the code, to choose text or to carry it somewhere. Nothing may open a row
+    /// above or between the lines until it is let go, or the pointer is suddenly over another line.
+    pub(super) fn documents_code_is_held(&self) -> bool {
+        if self.mode_covers_workbench() {
+            return false;
+        }
+        let slots = [self.editor_slot, self.documents_state.secondary_slot, self.documents_state.diff_slot];
+        self.read_center_ui(|ui| ui.captured().is_some_and(|held| slots.contains(&Some(held)) && ui.is_visible(held)))
+            .unwrap_or(false)
+    }
+
     /// The center widget that should hold the keyboard for the active tab, when it is not the
     /// primary editor slot (the diff viewer).
     pub(super) fn documents_focus_target(&self) -> Option<WidgetId> {
