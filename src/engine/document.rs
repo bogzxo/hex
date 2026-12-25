@@ -1,4 +1,3 @@
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -2266,7 +2265,11 @@ impl Document {
     fn follow(&mut self, copies: &[(usize, Rc<Parts>)], chosen: &[usize], has_all: bool) -> Result<Vec<usize>, String> {
         let (mut ranges, mut lost) = (vec![], vec![]);
         for (id, parts) in copies {
-            self.changes_of(*id, parts, (true, has_all), &mut ranges, &mut lost);
+            let mut parts = (**parts).clone();
+            if !has_all {
+                self.keep_replaced(*id, &mut parts);
+            }
+            self.changes_of(*id, &parts, (true, has_all), &mut ranges, &mut lost);
         }
         // Whoever has gone takes everything below along.
         let mut is_gone = vec![false; self.entities.len()];
@@ -2289,13 +2292,8 @@ impl Document {
         lost: &mut Vec<usize>,
     ) -> bool {
         let node = &self.entities[id];
-        // What the copy has in the place of something needs that gone, and is its own as a whole.
+        // What the copy has in the place of something needs that gone.
         let replaced: Vec<_> = node.removed_names().filter(|name| !has_all && self.is_replaced(id, parts, name)).collect();
-        let mut left = Cow::Borrowed(parts);
-        for name in &replaced {
-            left.to_mut().take_away(name);
-        }
-        let parts = &*left;
         let of_prefab = |child: usize| parts.children.iter().find(|(name, _)| *name == self.entities[child].name);
         let stays = |name: &str| is_copy && is_place(name) || self.is_own_value(id, parts, name);
         let removed = node.removed.iter().filter(|(_, name)| !replaced.contains(&&**name)).map(|(range, _)| range.clone());
@@ -2319,6 +2317,23 @@ impl Document {
             ranges.extend(self.removals(&node.block, gone));
         }
         false
+    }
+
+    /// Takes out of `parts` what a copy and its children have something of their own in the place of. That is the copy's as
+    /// a whole, and so is a value for it, wherever it is said.
+    fn keep_replaced(&self, id: usize, parts: &mut Parts) {
+        let replaced: Vec<_> = self.entities[id].removed_names().filter(|name| self.is_replaced(id, parts, name)).collect();
+        for name in replaced {
+            parts.take_away(name);
+        }
+        for child in self.children_of(id) {
+            let node = &self.entities[child];
+            if node.base.is_none()
+                && let Some((_, parts)) = parts.children.iter_mut().find(|(name, _)| *name == node.name)
+            {
+                self.keep_replaced(child, parts);
+            }
+        }
     }
 
     /// Whether a copy that removes `name` has something of its own in that place.
@@ -2850,6 +2865,16 @@ entity Three: prefabs.thing {{}}
         let arm = "    remove Arm,\n    entity Arm {\n        Hitbox2D hand {},\n    },\n    Arm.at: (5, 6),\n";
         assert_eq!(reverted(arm), arm);
         assert_eq!(reverted("    entity Arm {\n        remove hand,\n    },\n"), "");
+
+        // The prefab has a ring in the arm as well, and the value is for the one of the copy.
+        let source = "prefab 2d\n\nentity Post {\n    entity Arm {\n        entity Ring {},\n    },\n}\n";
+        let post = Rc::new(Document::parse("post.prefab.hor".into(), source.into()).unwrap());
+        let post = Rc::new(Parts::of("prefabs.post", &mut |_| Ok(Rc::clone(&post))).unwrap());
+        let ring = "    entity Arm {\n        remove Ring,\n        entity Ring {},\n    },\n    Arm.Ring.at: (3, 4),\n";
+        let mut document = doc(&format!("scene 2d\n\nentity A: prefabs.post {{\n{ring}}}\n"));
+        let before = document.source.clone();
+        document.revert_copies(&[(0, post)], &[0]).unwrap();
+        assert_eq!(document.source, before);
 
         // A value for what is in the arm of the prefab, and one for what only the arm of this copy has.
         let ring = "    entity Arm {\n        entity Ring {},\n    },\n    Arm.Ring.at: (3, 4),\n";

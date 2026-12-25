@@ -1402,6 +1402,31 @@ mod tests {
         assert_eq!(pictures("    entity Arm {\n        entity Ring {\n            remove gold,\n        },\n    },\n"), ["b.png"]);
     }
 
+    /// A variant that says something of a child has the children of its own prefab all the same.
+    #[test]
+    fn a_copy_of_a_variant_shows_the_children_of_both() {
+        let read = |name: &str, text: String| Rc::new(Document::parse(name.into(), text).unwrap());
+        let lamp = read("lamp.prefab.hor", "prefab 2d\n\nentity Lamp {\n    entity Arm {\n        at: (3, 4),\n        Sprite2D hand {\n            asset: \"b.png\",\n        },\n        entity Ring {\n            at: (1, 2),\n            Sprite2D gold {\n                asset: \"c.png\",\n            },\n        },\n    },\n}\n".to_owned());
+        let pictures = |variant: &str, copy: &str| {
+            let variant = read("variant.prefab.hor", format!("prefab 2d\n\nentity V: prefabs.lamp {{\n{variant}}}\n"));
+            let scene = read("Main.scene.hor", format!("scene 2d\n\nentity A: prefabs.variant {{\n{copy}}}\n"));
+            let look = prefabs::look(&scene, 0, &mut |base| Some(Rc::clone(if base.ends_with("lamp") { &lamp } else { &variant })));
+            look.children.into_iter().map(|child| (child.asset, child.world.translation)).collect::<Vec<_>>()
+        };
+        let at = |asset: &str, x: f32, y: f32| (asset.to_owned(), Vec2::new(x, y));
+        assert_eq!(pictures("", ""), [at("b.png", 3.0, 4.0), at("c.png", 4.0, 6.0)]);
+        assert_eq!(pictures("    entity Arm {\n        remove hand,\n    },\n", ""), [at("c.png", 4.0, 6.0)]);
+        assert_eq!(pictures("    entity Arm {\n        entity Ring {\n            enabled: false,\n        },\n    },\n", ""), [at("b.png", 3.0, 4.0)]);
+
+        // What is said nearer counts, wherever it is said.
+        let moved = "    entity Arm {\n        at: (10, 0),\n    },\n";
+        assert_eq!(pictures(moved, ""), [at("b.png", 10.0, 0.0), at("c.png", 11.0, 2.0)]);
+        assert_eq!(pictures(moved, "    Arm.at: (20, 0),\n"), [at("b.png", 20.0, 0.0), at("c.png", 21.0, 2.0)]);
+        let other = "    entity Arm {\n        Sprite2D hand {\n            asset: \"d.png\",\n        },\n    },\n";
+        assert_eq!(pictures(other, ""), [at("d.png", 3.0, 4.0), at("c.png", 4.0, 6.0)], "it is drawn once");
+        assert_eq!(pictures("    remove Arm,\n    entity Arm {},\n", ""), []);
+    }
+
     #[test]
     fn a_light_turns_with_its_parents_and_not_with_a_mirrored_scale() {
         let source = "scene 2d\n\nentity A {\n    scale: (-1, 1),\n    rotation: 20deg,\n    entity B {\n        rotation: 30deg,\n    },\n}\n\nentity C {\n    scale: (1, -1),\n}\n";
