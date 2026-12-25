@@ -1610,13 +1610,13 @@ impl EngineWorkspaceView {
         self.chosen().into_iter().filter(cut).filter_map(|index| view.stand(document, index).block).collect()
     }
 
-    /// What the model of an entity is made of, as the fields of a component, and whether it has pictures of its own.
-    pub(super) fn material_of(&self, id: usize) -> Option<(Vec<(String, String)>, bool)> {
+    /// What the model of an entity is made of, as the fields of a component.
+    pub(super) fn material_of(&self, id: usize) -> Option<Vec<(String, String)>> {
         let document = self.document.as_ref()?;
         let mesh = document.entities.get(id)?.component("NaniteMesh3D")?;
         let asset = document::unquote(document::field_value(&mesh.fields, &document.source, &["asset"])?);
-        let (material, maps) = self.view3d.borrow().as_ref()?.models.material(&asset)?;
-        Some((super::schema3d::changed("Material3D", material), maps))
+        let material = self.view3d.borrow().as_ref()?.models.material(&asset)?;
+        Some(super::schema3d::changed("Material3D", material))
     }
 
     /// Whether the sliders of the detail are open.

@@ -388,7 +388,7 @@ impl EngineWorkspaceView {
         let of = |id: usize| {
             // A model doesn't turn white by it: its own material is what one goes on from.
             let own = (kind == "Material3D").then(|| self.material_of(id)).flatten();
-            own.map_or_else(Vec::new, |(fields, _)| fields)
+            own.unwrap_or_default()
         };
         let writes = self.chosen().into_iter().map(|id| (id, Write::Component(kind.to_owned(), of(id)))).collect();
         if let Some(doc) = &mut self.document {

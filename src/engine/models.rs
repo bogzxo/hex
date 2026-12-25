@@ -138,9 +138,9 @@ impl Models {
         }
     }
 
-    /// The material that the first slot of a model came with, as an entity has it, and whether it has maps of its own,
-    /// which no field can name. `None` until the model is cooked, and for one without.
-    pub fn material(&self, asset: &str) -> Option<(Material3D, bool)> {
+    /// The material that the first slot of a model came with, as an entity has it. No field can name its pictures, so it keeps those
+    /// of the model. `None` until the model is cooked, and for one without.
+    pub fn material(&self, asset: &str) -> Option<Material3D> {
         let library = self.library.lock().unwrap_or_else(PoisonError::into_inner);
         let CookState::Ready(cooked) = library.state(self.models.get(asset)?.ticket)? else { return None };
         let from = cooked.materials.first()?.as_ref()?;
@@ -150,7 +150,8 @@ impl Models {
             if light <= 0.003_130_8 { light * 12.92 } else { 1.055 * light.powf(1.0 / 2.4) - 0.055 }
         };
         let [r, g, b, a] = from.base_color.to_array();
-        let material = Material3D {
+        let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
+        Some(Material3D {
             base_color: [shown(r), shown(g), shown(b), a].into(),
             metallic: from.metallic,
             roughness: from.roughness,
@@ -167,10 +168,9 @@ impl Models {
             translucency: from.translucency,
             unlit: from.unlit,
             uv_scale: from.uv_scale,
+            model_maps: maps.iter().any(Option::is_some),
             ..Material3D::default()
-        };
-        let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
-        Some((material, maps.iter().any(Option::is_some)))
+        })
     }
 
     /// The mesh of a model that physics uses, once it is there.

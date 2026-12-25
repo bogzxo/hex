@@ -1692,6 +1692,9 @@ impl Document {
         let old = ["base_color_map", "normal_map", "orm_map", "emissive_map"];
         let gone = old.iter().filter(|field| fields.iter().any(|known| known.name == **field));
         let gone = gone.filter(|field| maps.iter().all(|(new, _)| new != *field)).map(|field| ((*field).to_owned(), quoted("")));
+        // Neither have those of the model below it.
+        let of_model = fields.iter().any(|known| known.name == "model_maps").then(|| ("model_maps".to_owned(), "false".to_owned()));
+        let gone = gone.chain(of_model);
         let values = gone.chain(maps.iter().map(|(field, path)| ((*field).to_owned(), path.clone()))).collect();
         self.write_fields(index, Some(component), values)
     }
@@ -2611,6 +2614,12 @@ entity Yard {
         assert_eq!(of(&document, "normal_map").as_deref(), Some(""), "the bumps of the mud are gone");
         document.undo();
         assert_eq!(of(&document, "normal_map").as_deref(), Some("mud_n.png"));
+
+        let mut document = doc("scene 3d\n\nentity Wall {\n    at: (0, 0, 0),\n    Material3D material { model_maps: true },\n}\n");
+        document.cover(0, &mud, false).unwrap();
+        let material = document.entities[0].component("Material3D").unwrap();
+        assert_eq!(field_value(&material.fields, &document.source, &["model_maps"]), Some("false"));
+        assert!(field_value(&material.fields, &document.source, &["normal_map"]).is_some());
     }
 
     #[test]

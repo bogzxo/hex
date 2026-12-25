@@ -2260,18 +2260,14 @@ impl EngineWorkspaceView {
         }
     }
 
-    fn write_component(&mut self, id: usize, kind: &str, own: Option<(Vec<(String, String)>, bool)>) {
+    fn write_component(&mut self, id: usize, kind: &str, own: Option<Vec<(String, String)>>) {
         let Some(doc) = &mut self.document else {
             return;
         };
-        if let Some((fields, maps)) = own {
+        if let Some(fields) = own {
             let fields: Vec<_> = fields.iter().map(|(name, value)| (&**name, &**value)).collect();
             let result = doc.add_component_with_fields(id, kind, &fields);
             self.result(result);
-            if maps {
-                let text = "This Material3D replaces the pictures the model came with. Give it maps of its own.";
-                self.push_console(text.into(), false);
-            }
             return;
         }
         if kind == grass3d::KIND {
