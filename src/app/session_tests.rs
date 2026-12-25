@@ -3,8 +3,9 @@
 //! games beside it as in an installed Hex.
 //!
 //! They need both programs of this build:
-//! `cargo build -p hidl-cli` in `hidl/rust` and `cargo build -p horizon --bin horizon-player` in
-//! `horizon/rust`, with the same profile.
+//! `cargo build -p hidl-cli` in `hidl/rust` and
+//! `cargo build -p horizon --features nanite --bin horizon-player` in `horizon/rust`, with the same
+//! profile.
 
 use std::fs;
 use std::io::{BufRead, BufReader};

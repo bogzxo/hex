@@ -21,12 +21,30 @@ entity {{entity}} {
     // name, and two for the same one take turns.
     Footsteps3D steps { audio: "audio/steps/step1.wav" },
     StepSound3D stone { audio: "audio/steps/step2.wav" },
-    StepSound3D grass { ground: "grass", audio: "audio/steps/grass1.wav" },
-    StepSound3D grass_too { ground: "grass", audio: "audio/steps/grass2.wav" },
-    StepSound3D gravel { ground: "gravel", audio: "audio/steps/gravel1.wav" },
-    StepSound3D gravel_too { ground: "gravel", audio: "audio/steps/gravel2.wav" },
-    StepSound3D wood { ground: "wood", audio: "audio/steps/wood1.wav" },
-    StepSound3D wood_too { ground: "wood", audio: "audio/steps/wood2.wav" },
+    StepSound3D grass {
+        ground: "grass",
+        audio: "audio/steps/grass1.wav",
+    },
+    StepSound3D grass_too {
+        ground: "grass",
+        audio: "audio/steps/grass2.wav",
+    },
+    StepSound3D gravel {
+        ground: "gravel",
+        audio: "audio/steps/gravel1.wav",
+    },
+    StepSound3D gravel_too {
+        ground: "gravel",
+        audio: "audio/steps/gravel2.wav",
+    },
+    StepSound3D wood {
+        ground: "wood",
+        audio: "audio/steps/wood1.wav",
+    },
+    StepSound3D wood_too {
+        ground: "wood",
+        audio: "audio/steps/wood2.wav",
+    },
     {{script}} controller {
         camera_mode: third_person,
         walk_speed: 4.5,
@@ -43,7 +61,10 @@ entity {{entity}} {
         // Each foot stands on its own step, and flat on a slope.
         FootPlacement3D feet {},
         // `limp = true` from any script lets it fall, and `false` lets it get up again.
-        Ragdoll3D ragdoll { layer: actors, mass: 60 },
+        Ragdoll3D ragdoll {
+            layer: actors,
+            mass: 60,
+        },
     },
     entity Pivot {
         at: (0, 1.65, 0),
