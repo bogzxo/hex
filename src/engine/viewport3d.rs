@@ -30,6 +30,7 @@ use super::camera3d::{Eye, Flight};
 use super::{blockout, clips, particles3d};
 use super::document::{self, Document, Place3};
 use super::gizmos::Tool;
+use super::markers3d::Sight;
 use super::models::{Models, News};
 use super::gizmos3d::{self, Grip, Pull, Stand};
 use super::grass3d::{self, Brush, Paints};
@@ -41,7 +42,7 @@ use super::selection::{self, Along};
 use super::snap3d::{self, NEAR_CORNER, NEAR_SIDE, Neighbours, Span};
 use super::world3d::{DocumentWorld3D, Light};
 use super::{Button, Hit, Region, icon, icon_button, label, pill};
-pub(super) use arrange::Arrange;
+pub(super) use arrange::{Arrange, shifted};
 
 /// Beside [`GAME_LAYER`](horizon::scene3d::GAME_LAYER), which a scene of Hex itself may have.
 const LAYER: GpuLayer = GpuLayer(1);
@@ -250,6 +251,13 @@ enum Hold {
     SlideBrush(usize, Paints),
     /// Paints grass.
     Brush,
+    /// A marker that is being put down, which turns to the pointer.
+    Mark,
+}
+
+/// Whether something lies over the picture at a point. The picture of a marker is a part of the scene.
+fn is_covered(hits: &[Region], point: Vec2) -> bool {
+    hits.iter().any(|region| !matches!(region.hit, Hit::Mark(_)) && region.area.contains(point))
 }
 
 /// A handle that is dragged, and what for.
@@ -302,7 +310,7 @@ fn figure(key: Key) -> Option<char> {
 }
 
 /// Something let go over the picture, until it is known what is under it.
-struct Dropped {
+pub(super) struct Dropped {
     path: PathBuf,
     ticket: PickTicket,
     /// Where it looked from there.
@@ -914,6 +922,33 @@ impl Viewport3D {
         Stand { at: world.translation.into(), own, axes, block, middle, hole }
     }
 
+    /// Whether a button is held in it.
+    pub(super) fn is_held(&self) -> bool {
+        self.hold.is_some()
+    }
+
+    /// What the pictures of the markers need of it.
+    pub(super) fn sight(&self) -> Sight<'_> {
+        let moves = self.dragged.is_some() || self.followed.is_some();
+        Sight { eye: &self.eye, scene: &self.scene, extractor: &self.extractor, extent: self.extent, moves }
+    }
+
+    /// Everything solid that somebody can stand on or be inside of.
+    pub(super) fn grounds(&self) -> Vec<EntityId> {
+        let mut solids = self.solids();
+        solids.retain(|id| self.carries(*id));
+        solids
+    }
+
+    pub(super) fn has_grounds(&self) -> bool {
+        self.solids().into_iter().any(|id| self.carries(id))
+    }
+
+    /// Whether every model of the scene is there, or known to be broken.
+    pub(super) fn has_its_models(&self) -> bool {
+        !self.models.is_busy()
+    }
+
     /// The pixel of the picture under a point of the window.
     fn pixel(&self, point: Vec2, area: Rect) -> [u32; 2] {
         let share = (point - area.min()) / area.size();
@@ -932,7 +967,7 @@ impl Viewport3D {
     }
 
     /// Where it stands and how it is turned, once it is known what is under it.
-    fn answer(&self, dropped: &Dropped) -> Option<(Vec3, Quat)> {
+    pub(super) fn answer(&self, dropped: &Dropped) -> Option<(Vec3, Quat)> {
         let (at, normal) = match self.extractor.picked(dropped.ticket) {
             PickAnswer::Pending => return None,
             PickAnswer::Hit(hit) => (hit.position, hit.normal),
@@ -980,7 +1015,7 @@ impl Viewport3D {
     }
 
     /// The box round a block or a model, along the world's axes.
-    fn box_of(&self, id: EntityId) -> Option<Span> {
+    pub(super) fn box_of(&self, id: EntityId) -> Option<Span> {
         let world = &self.scene.world;
         let Some(block) = world.get::<PrototypeBlock3D>(id) else { return self.extractor.bounds(id) };
         let place = world.world_matrix(id)?;
@@ -1084,7 +1119,7 @@ impl Viewport3D {
     }
 
     /// The triangles of a block, without what is cut out of it, or of a model, `by` further on in the world.
-    fn triangles(&self, id: EntityId, by: Vec3) -> Vec<[Vec3; 3]> {
+    pub(super) fn triangles(&self, id: EntityId, by: Vec3) -> Vec<[Vec3; 3]> {
         let world = &self.scene.world;
         let Some(place) = world.world_matrix(id) else { return vec![] };
         let of = |positions: &dyn Fn(u32) -> Vec3, indices: &[[u32; 3]]| {
@@ -1286,6 +1321,7 @@ impl EngineWorkspaceView {
             hits.push(Region::new(rect, Hit::Tool(tool), hint));
             x += 29.0;
         }
+        self.paint_mark_button(ctx, Rect::new(x, area.y + 7.0, 26.0, 26.0), hits);
         let grid = view.grid.map_or("No grid".to_owned(), |step| format!("{step} m"));
         let axes = if view.own_axes { "Own axes" } else { "World axes" };
         let shown = VIEWS.iter().find(|(shown, _)| *shown == view.debug).map_or("Finished", |(_, name)| name);
@@ -1315,6 +1351,7 @@ impl EngineWorkspaceView {
             hits.push(Region::new(rect, hit, hint));
             x += width + 4.0;
         }
+        self.paint_marks(ctx, area, &view.sight(), hits);
         if let Some((at, turn)) = view.carried.as_ref().and_then(|carried| carried.spot) {
             let eye = &view.eye;
             ctx.canvas.clipped(area, |canvas| gizmos3d::paint_spot(canvas, ctx.theme, eye, area, at, turn));
@@ -1332,7 +1369,7 @@ impl EngineWorkspaceView {
                 Some(dragged) => Some(dragged.pull.grip),
                 None => self
                     .hover
-                    .filter(|point| area.contains(*point) && !hits.iter().any(|region| region.area.contains(*point)))
+                    .filter(|point| area.contains(*point) && !is_covered(hits, *point))
                     .and_then(|point| gizmos3d::pick(tool, &view.eye, area.size(), &stand, point - area.min())),
             };
             let eye = &view.eye;
@@ -1358,7 +1395,7 @@ impl EngineWorkspaceView {
                     Some(bend) => Some(bend.held),
                     None => self
                         .hover
-                        .filter(|point| area.contains(*point) && !hits.iter().any(|region| region.area.contains(*point)))
+                        .filter(|point| area.contains(*point) && !is_covered(hits, *point))
                         .and_then(|point| line.pick(&view.eye, area.size(), point - area.min())),
                 };
                 ctx.canvas.clipped(area, |canvas| line.paint(canvas, ctx.theme, &view.eye, area, hot));
@@ -1402,7 +1439,7 @@ impl EngineWorkspaceView {
         if let Some(point) = self.hover
             && let Some(paints) = paints
             && area.contains(point)
-            && !hits.iter().any(|region| region.area.contains(point))
+            && !is_covered(hits, point)
         {
             let eye = &view.eye;
             let (mut on_ground, layer) = (false, matches!(paints, Paints::Layer(_)));
@@ -1544,7 +1581,7 @@ impl EngineWorkspaceView {
     }
 
     /// Chooses what was clicked, and opens the menu for it after a right click.
-    fn found_3d(&mut self, ctx: &mut EventCtx, found: Option<usize>, also: bool) {
+    pub(super) fn found_3d(&mut self, ctx: &mut EventCtx, found: Option<usize>, also: bool) {
         ctx.redraw();
         let menu = self.view3d.get_mut().as_mut().and_then(|view| view.menu_at.take());
         if let Some(point) = menu {
@@ -1564,6 +1601,7 @@ impl EngineWorkspaceView {
     }
 
     pub(super) fn tick_3d(&mut self, ctx: &mut EventCtx, dt: f32) {
+        self.tick_marks(ctx);
         let Some(view) = self.view3d.get_mut() else { return };
         let mut problems = std::mem::take(&mut view.scene.problems);
         let mut news = Vec::new();
@@ -2170,7 +2208,7 @@ impl EngineWorkspaceView {
             // Less than that is what the cooked mesh is off by.
             let moved = moved.into_iter().filter(|(_, by)| by.abs() > 3e-3);
             let places: Vec<_> = moved
-                .filter_map(|(index, by)| arrange::shifted(document, index, Vec3::Y * by))
+                .filter_map(|(index, by)| shifted(document, index, Vec3::Y * by))
                 .collect();
             if places.is_empty() { Ok(()) } else { document.set_places(&places, true) }
         });
@@ -2281,7 +2319,11 @@ impl EngineWorkspaceView {
         let selected = self.selected();
         let tool = self.viewport.tool;
         let open = self.popup.is_some() || self.edit.is_some();
-        let bare = |view: &Self, point: Vec2| area.contains(point) && view.hit(point).is_none() && !open;
+        // A picture of a marker is a part of the scene. Only a plain click is for it alone.
+        let is_mark = |hit: &Hit| matches!(hit, Hit::Mark(_));
+        let bare = |view: &Self, point: Vec2| {
+            area.contains(point) && view.hit(point).is_none_or(|hit| is_mark(&hit)) && !open
+        };
         let taken = match &event.event {
             InputEvent::Pointer(p) if p.phase == Phase::Down => {
                 let (bare, hit) = (bare(self, p.position), self.hit(p.position));
@@ -2289,8 +2331,10 @@ impl EngineWorkspaceView {
                 // Alt goes round what is chosen, whatever is under the pointer. After F that is a handle more often
                 // than not.
                 let Modifiers { alt, shift, .. } = event.modifiers;
+                let placing = bare && free && !alt && !self.space && p.button == MouseButton::Left && self.places_marks();
                 let grabbed = bare
                     && free
+                    && !placing
                     && (!alt || shift)
                     && p.button == MouseButton::Left
                     && !self.space
@@ -2298,6 +2342,7 @@ impl EngineWorkspaceView {
                 let painting = bare
                     && free
                     && !grabbed
+                    && !placing
                     && p.button == MouseButton::Left
                     && !self.space
                     && !event.modifiers.alt
@@ -2306,6 +2351,24 @@ impl EngineWorkspaceView {
                 let slides = !open && matches!(hit, Some(Hit::View3D(Chip::Brush(_))));
                 let paints = slides.then(|| self.paints()).flatten();
                 let hand = self.space || tool == super::Tool::Hand;
+                if placing {
+                    let Some(view) = self.view3d.get_mut() else { return false };
+                    let asked = view.ask_place(PathBuf::new(), p.position, area, event.modifiers);
+                    view.hold = Some((Hold::Mark, p.position));
+                    self.begin_mark(asked, p.position);
+                    self.popover = None;
+                    ctx.focus();
+                    ctx.capture();
+                    ctx.consume();
+                    ctx.redraw();
+                    return true;
+                }
+                if p.button == MouseButton::Left
+                    && !(grabbed || painting || alt || shift || hand)
+                    && hit.as_ref().is_some_and(is_mark)
+                {
+                    return false;
+                }
                 let Some(view) = self.view3d.get_mut() else { return false };
                 let hold = match p.button {
                     _ if view.hold.is_some() => return true,
@@ -2358,6 +2421,10 @@ impl EngineWorkspaceView {
                     Hold::Slide(which) => view.slide(which, p.position.x, area),
                     Hold::SlideBrush(which, paints) => view.slide_brush(paints, which, p.position.x, area),
                     Hold::Frame(_) => {}
+                    Hold::Mark => {
+                        let ray = view.ray(p.position, area);
+                        self.turn_mark(p.position, ray);
+                    }
                     Hold::Brush => self.stroke(p.position, area),
                     Hold::Grip => self.pull_3d(p.position, area, event.modifiers.primary(), event.modifiers.shift),
                 }
@@ -2370,14 +2437,20 @@ impl EngineWorkspaceView {
                 }
                 if p.phase == Phase::Up {
                     self.choose_within(p.position, area);
+                    let mark = self.hit(p.position).and_then(|hit| if let Hit::Mark(index) = hit { Some(index) } else { None });
                     // Nothing was looked at or flown to, so it was a click, and what is there gets its menu.
                     if let Some(view) = self.view3d.get_mut()
                         && let Some(at) = view.clicked.take()
                     {
                         view.menu_at = Some(at);
-                        view.pick = Some(view.extractor.pick(0, view.pixel(at, area)));
+                        if mark.is_some() {
+                            self.found_3d(ctx, mark, false);
+                        } else {
+                            view.pick = Some(view.extractor.pick(0, view.pixel(at, area)));
+                        }
                     }
                 }
+                self.let_mark_go(p.phase == Phase::Up);
                 self.release_3d(p.phase == Phase::Up);
                 ctx.release();
                 // What it flew with comes to rest softly.
@@ -2421,6 +2494,7 @@ impl EngineWorkspaceView {
                 ctx.request_smooth();
                 true
             }
+            InputEvent::Key { key, down: true, .. } if self.mark_key(*key, event.modifiers.primary(), open) => true,
             InputEvent::Key { key, down, .. } => {
                 let Some(view) = self.view3d.get_mut() else { return false };
                 // V only means something while a thing is chosen, and letting go of it always counts.

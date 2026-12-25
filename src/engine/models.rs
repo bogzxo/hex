@@ -219,6 +219,11 @@ impl Models {
         self.had.retain(|file, then| written(file) == *then);
     }
 
+    /// Whether a model of the scene is still on its way.
+    pub fn is_busy(&self) -> bool {
+        self.models.values().any(|model| model.waits.is_some())
+    }
+
     /// Takes what is new. Whether something is still on its way.
     pub fn poll(&mut self, news: &mut Vec<News>) -> bool {
         while let Ok((file, picture)) = self.pictures.1.try_recv() {
