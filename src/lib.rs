@@ -21,6 +21,7 @@ pub mod notebooks;
 pub mod palette;
 pub mod preview;
 mod profile;
+pub mod script_runs;
 pub mod search;
 pub mod settings;
 pub mod terminal;
