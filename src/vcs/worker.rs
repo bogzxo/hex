@@ -90,6 +90,8 @@ pub enum VcsRequest {
     Commit {
         repo: PathBuf,
         message: String,
+        /// Staged first, for a commit of everything.
+        paths: Vec<PathBuf>,
         no_verify: bool,
         sign_off: bool,
         then: CommitThen,
@@ -1088,6 +1090,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
         VcsRequest::Commit {
             repo,
             message,
+            paths,
             no_verify,
             sign_off,
             then,
@@ -1095,7 +1098,8 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             generation,
         } => {
             let git = GitRepository::new(&repo);
-            let committed = git.commit(&message, no_verify, sign_off);
+            let staged = if paths.is_empty() { Ok(()) } else { git.stage(&paths) };
+            let committed = staged.and_then(|()| git.commit(&message, no_verify, sign_off));
             let first = message.lines().next().unwrap_or("").trim().to_owned();
             let result = match (committed, &then) {
                 (Err(error), _) => Err(error),
@@ -2242,6 +2246,19 @@ mod tests {
         std::fs::write(folder.join("new"), "mine\n").unwrap();
         let repository = GitRepository::new(&folder);
         (folder, repository, git)
+    }
+
+    #[test]
+    fn a_commit_of_nothing_says_why_and_one_of_all_takes_what_it_counts() {
+        let (folder, repository, git) = with_changes("commit");
+        let said = repository.commit("two", false, false).unwrap_err();
+        assert_eq!(said, "Nothing is staged. Stage the changes to commit first.");
+        let paths = vec![folder.join("a"), folder.join("new")];
+        repository.stage(&paths).and_then(|()| repository.commit("two", false, false)).unwrap();
+        assert_eq!(git(&["status", "--short"]), "");
+        assert_eq!(git(&["show", "--name-only", "--format=%s", "HEAD"]), "two\n\na\nnew");
+        assert_eq!(repository.commit("three", false, false).unwrap_err(), "There are no changes to commit.");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

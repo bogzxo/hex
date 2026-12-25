@@ -271,7 +271,11 @@ impl SourceControlView {
 
     /// Dispatches an explicit user action, intercepting destructive operations for confirmation.
     pub fn trigger_action(&mut self, action: SourceControlAction, ctx: &mut EventCtx) {
-        if let Some((message, confirm_label)) = question_before(&action) {
+        let action = self.controller.borrow().with_all_if_none_staged(action);
+        let settled = matches!(action, SourceControlAction::CommitAll { .. }) && !self.controller.borrow().asks_before_all();
+        if !settled && let Some((message, confirm_label)) = question_before(&action) {
+            // Enter answers it, so it can't go into the message any more.
+            self.focus_target = TextTarget::None;
             self.pending_confirm = Some(PendingConfirm { message, confirm_label, action });
             ctx.redraw();
             return;
@@ -1186,6 +1190,16 @@ impl SourceControlView {
             }
         }
 
+        // Enter says yes to a question that loses nothing. The others take a click.
+        if key == Key::Enter && self.pending_confirm.as_ref().is_some_and(|asked| !asked.loses_work()) {
+            if let Some(asked) = self.pending_confirm.take() {
+                self.controller.borrow_mut().dispatch(asked.action);
+            }
+            ctx.redraw();
+            ctx.consume();
+            return;
+        }
+
         // Ctrl+Alt+Enter or Ctrl+Enter commits from anywhere inside the sidebar.
         if key == Key::Enter && mods.primary() {
             let commit_box = self.controller.borrow().commit_box();
@@ -1904,12 +1918,12 @@ impl Widget for SourceControlView {
             }
         });
 
-        // Confirmation bar (Discard / Drop)
+        // The question before an action
         if let (Some(confirm), Some((bar, ok, cancel))) = (&self.pending_confirm, rects.confirm_bar)
         {
             ctx.canvas.rounded_rect(bar, radius, theme.elevated);
-            ctx.canvas
-                .stroke_rect(bar, radius, 1.0, theme.danger.with_alpha(0.7));
+            let tone = if confirm.loses_work() { theme.danger } else { theme.accent };
+            ctx.canvas.stroke_rect(bar, radius, 1.0, tone.with_alpha(0.7));
             let msg = fit_text(
                 font,
                 &confirm.message,
@@ -1925,7 +1939,7 @@ impl Widget for SourceControlView {
                 caption_px,
                 theme.text,
             );
-            ctx.canvas.rounded_rect(ok, 4.0, theme.danger);
+            ctx.canvas.rounded_rect(ok, 4.0, tone);
             let ow = font.measure(&confirm.confirm_label, caption_px).x;
             draw_text_centered_y(
                 ctx.canvas,
@@ -1934,7 +1948,7 @@ impl Widget for SourceControlView {
                 ok.center().x - ow * 0.5,
                 ok.center().y,
                 caption_px,
-                Color::WHITE,
+                if confirm.loses_work() { Color::WHITE } else { theme.on_accent },
             );
             paint_small_button(
                 ctx.canvas,
@@ -3258,6 +3272,10 @@ fn question_before(action: &SourceControlAction) -> Option<(String, String)> {
         SourceControlAction::DeleteBranch { name, force: true, .. } => {
             (format!("Commits that are only on {name} are lost."), "Delete")
         }
+        SourceControlAction::CommitAll { paths, .. } => {
+            let what = if paths.len() == 1 { "the change".to_owned() } else { format!("all {} changes", paths.len()) };
+            (format!("Nothing is staged. Commit {what}?"), "Commit All")
+        }
         _ => return None,
     };
     Some((message, button.to_owned()))
@@ -3266,7 +3284,71 @@ fn question_before(action: &SourceControlAction) -> Option<(String, String)> {
 #[cfg(test)]
 mod question_tests {
     use super::*;
-    use crate::vcs::GitOperation;
+    use crate::vcs::{GitOperation, SmartCommitMode};
+
+    /// Presses Commit in a repository with two changes and nothing staged, answers with Enter if
+    /// that is asked for, and gives the last subject and what the panel says went wrong.
+    fn commit_all(mode: SmartCommitMode, name: &str) -> (bool, String, Option<String>) {
+        let folder = std::env::temp_dir().join(format!("hex-commit-all-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let git = |arguments: &[&str]| {
+            let done = std::process::Command::new("git").arg("-C").arg(&folder).args(arguments).output().unwrap();
+            assert!(done.status.success(), "{arguments:?}: {}", String::from_utf8_lossy(&done.stderr));
+            String::from_utf8_lossy(&done.stdout).trim_end().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        for (key, value) in [("user.name", "Test"), ("user.email", "test@example.com"), ("core.autocrlf", "false")] {
+            git(&["config", key, value]);
+        }
+        std::fs::write(folder.join("a"), "1").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "one"]);
+        std::fs::write(folder.join("a"), "2").unwrap();
+        std::fs::write(folder.join("new"), "1").unwrap();
+
+        let mut view = SourceControlView::new_owned();
+        let controller = view.controller.clone();
+        let wait = |done: &dyn Fn(&crate::vcs::SourceControl) -> bool| {
+            let start = std::time::Instant::now();
+            while !done(&*controller.borrow()) {
+                assert!(start.elapsed().as_secs() < 30);
+                controller.borrow_mut().tick(0.25);
+                controller.borrow_mut().pump();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        controller.borrow_mut().attach_workspace(vec![folder.clone()]);
+        controller.borrow_mut().set_smart_commit(mode);
+        wait(&|vcs| vcs.commit_box().change_count == 2);
+        let repo = controller.borrow().active_repository().unwrap().to_path_buf();
+        controller.borrow_mut().set_commit_message("two".to_owned());
+
+        let bounds = Rect::new(0.0, 0.0, 400.0, 600.0);
+        let mut ctx = EventCtx::new(bounds, bounds, true, true, false, true, Font::default());
+        view.trigger_action(SourceControlAction::Commit { repo, no_verify: false, sign_off: false }, &mut ctx);
+        let asked = view.pending_confirm.as_ref().map(|asked| asked.message.clone());
+        if let Some(message) = &asked {
+            assert_eq!(message, "Nothing is staged. Commit all 2 changes?");
+            view.handle_key(&mut ctx, Key::Enter, horizon_input::Modifiers::default());
+            assert!(view.pending_confirm.is_none());
+        }
+        wait(&|vcs| vcs.last_notice().is_some());
+        let failed = controller.borrow().last_notice().filter(|notice| notice.is_error).map(|notice| notice.text.clone());
+        let out = (asked.is_some(), git(&["log", "-1", "--format=%s"]), failed);
+        if out.1 == "two" {
+            assert_eq!(git(&["status", "--short"]), "");
+        }
+        let _ = std::fs::remove_dir_all(&folder);
+        out
+    }
+
+    #[test]
+    fn a_commit_with_nothing_staged_asks_takes_all_or_says_why_not() {
+        assert_eq!(commit_all(SmartCommitMode::Ask, "ask"), (true, "two".to_owned(), None));
+        assert_eq!(commit_all(SmartCommitMode::Always, "always"), (false, "two".to_owned(), None));
+        let why = "git commit failed: Nothing is staged. Stage the changes to commit first.";
+        assert_eq!(commit_all(SmartCommitMode::Never, "never"), (false, "one".to_owned(), Some(why.to_owned())));
+    }
 
     #[test]
     fn nothing_that_loses_work_goes_without_a_question() {

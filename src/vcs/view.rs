@@ -180,6 +180,8 @@ pub enum SourceControlAction {
     StashAndSwitch { repo: PathBuf, name: String, remote: bool, brings: bool },
     /// Commit with what is typed in the commit box, then push or sync.
     CommitThen { repo: PathBuf, then: CommitThen, no_verify: bool, sign_off: bool },
+    /// The same with nothing staged: `paths`, every change the button counts, are staged first.
+    CommitAll { repo: PathBuf, paths: Vec<PathBuf>, then: CommitThen, no_verify: bool, sign_off: bool },
     MergeBranch { repo: PathBuf, name: String },
     RebaseOnto { repo: PathBuf, name: String },
     CreateTag { repo: PathBuf, name: String, message: Option<String>, at: Option<String> },
@@ -236,12 +238,20 @@ pub struct ContextMenuItem {
     pub action: SourceControlAction,
 }
 
-/// Pending destructive action awaiting explicit user confirmation.
+/// An action that waits for a yes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingConfirm {
     pub message: String,
     pub confirm_label: String,
     pub action: SourceControlAction,
+}
+
+impl PendingConfirm {
+    /// Whether a yes loses something, which gives the button the color of danger.
+    #[must_use]
+    pub fn loses_work(&self) -> bool {
+        !matches!(self.action, SourceControlAction::CommitAll { .. })
+    }
 }
 
 /// Text preview produced by `git show <hash>` or `git stash show -p`.

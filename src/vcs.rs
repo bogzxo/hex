@@ -582,6 +582,19 @@ impl SourceControl {
         sign_off: bool,
         then: CommitThen,
     ) {
+        self.commit_with(repo, message, Vec::new(), no_verify, sign_off, then);
+    }
+
+    /// The same with `paths` staged first.
+    fn commit_with(
+        &mut self,
+        repo: PathBuf,
+        message: String,
+        paths: Vec<PathBuf>,
+        no_verify: bool,
+        sign_off: bool,
+        then: CommitThen,
+    ) {
         if !self.enabled {
             return;
         }
@@ -594,12 +607,50 @@ impl SourceControl {
         self.worker.send(VcsRequest::Commit {
             repo,
             message,
+            paths,
             no_verify,
             sign_off,
             then,
             plan,
             generation,
         });
+    }
+
+    /// A commit with nothing staged becomes one of every change the button counts, unless the
+    /// setting says never. Git refuses it otherwise.
+    #[must_use]
+    pub fn with_all_if_none_staged(&self, action: SourceControlAction) -> SourceControlAction {
+        let (repo, then, no_verify, sign_off) = match &action {
+            SourceControlAction::Commit { repo, no_verify, sign_off } => {
+                (repo, CommitThen::Nothing, *no_verify, *sign_off)
+            }
+            SourceControlAction::CommitThen { repo, then, no_verify, sign_off } => (repo, *then, *no_verify, *sign_off),
+            _ => return action,
+        };
+        let state = self.repo(repo);
+        let merging = state.is_some_and(|state| state.merge_message.is_some());
+        let Some(status) = state.and_then(|state| state.status.as_ref()) else {
+            return action;
+        };
+        let amends = self.amend && matches!(action, SourceControlAction::Commit { .. });
+        let (staged, changes, conflicts) = view::count_changes(status);
+        let never = self.smart_commit == SmartCommitMode::Never;
+        if never || amends || merging || staged > 0 || changes == 0 || conflicts > 0 {
+            return action;
+        }
+        if self.commit_draft_for(repo).trim().is_empty() {
+            return action;
+        }
+        let changed = status.files.values().filter(|(_, state)| state.unstaged && state.change != GitChange::Ignored);
+        let mut paths: Vec<PathBuf> = changed.map(|(path, _)| path.clone()).collect();
+        paths.sort();
+        SourceControlAction::CommitAll { repo: repo.clone(), paths, then, no_verify, sign_off }
+    }
+
+    /// Whether a commit of everything is asked about first.
+    #[must_use]
+    pub fn asks_before_all(&self) -> bool {
+        self.smart_commit == SmartCommitMode::Ask
     }
 
     pub fn amend(&mut self, repo: PathBuf, message: String) {
@@ -1214,7 +1265,7 @@ impl SourceControl {
 
     fn record_failure(&mut self, repo: &Path, action: &str, error: &str) {
         self.failures += 1;
-        let why = error.lines().next().unwrap_or(error).trim().to_owned();
+        let why = the_reason(error).to_owned();
         let mut actions = Vec::new();
         let stash = error.strip_prefix(repository::IN_THE_STASH).and_then(|rest| rest.strip_prefix("stash@{"));
         let stash: Option<usize> = stash.and_then(|rest| rest.split('}').next()?.parse().ok());
@@ -1718,6 +1769,14 @@ impl SourceControl {
                     self.refuse("Enter a commit message before committing.");
                 } else {
                     self.commit_then(repo, message, no_verify, sign_off, then);
+                }
+            }
+            SourceControlAction::CommitAll { repo, paths, then, no_verify, sign_off } => {
+                let message = self.commit_draft_for(&repo).to_owned();
+                if message.trim().is_empty() {
+                    self.refuse("Enter a commit message before committing.");
+                } else {
+                    self.commit_with(repo, message, paths, no_verify, sign_off, then);
                 }
             }
             SourceControlAction::Amend { repo } => {
@@ -2379,14 +2438,16 @@ impl SourceControl {
                 if generation < self.generation && !never_stale(action) {
                     return false;
                 }
-                let first_line = error.lines().next().unwrap_or(&error).trim();
                 self.last_notice = Some(Notice {
-                    text: format!("{action} failed: {first_line}"),
+                    text: format!("{action} failed: {}", the_reason(&error)),
                     is_error: true,
                 });
                 self.record_failure(&repo, action, &error);
                 if self.last_failure.as_ref().is_some_and(|failure| failure.keeps_a_stash) {
                     self.request_stashes(repo.clone());
+                    self.request_refresh(repo);
+                } else if action.starts_with("git commit") {
+                    // What was staged for it stays staged when a hook says no.
                     self.request_refresh(repo);
                 }
                 self.history.loading = false;
@@ -2627,6 +2688,18 @@ fn local_changes_in_the_way(said: &str) -> bool {
 /// Whether the remote turned a push away for having commits the branch has not.
 fn push_rejected(said: &str) -> bool {
     said.contains("[rejected]") || said.contains("non-fast-forward") || said.contains("fetch first")
+}
+
+/// The line of git's words that says why it failed. Warnings, hints and the address it talks to
+/// come before it.
+fn the_reason(error: &str) -> &str {
+    let lines = || error.lines().map(str::trim).filter(|line| !line.is_empty());
+    let starts = |line: &str, with: &[&str]| with.iter().any(|start| line.starts_with(start));
+    lines()
+        .find(|line| starts(line, &["! ["]))
+        .or_else(|| lines().find(|line| starts(line, &["fatal:", "error:"])))
+        .or_else(|| lines().find(|line| !starts(line, &["warning:", "hint:", "To ", "From "])))
+        .unwrap_or(error.trim())
 }
 
 #[cfg(test)]

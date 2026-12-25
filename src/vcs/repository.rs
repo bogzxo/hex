@@ -591,7 +591,20 @@ impl GitRepository {
             args.push("--signoff");
         }
         let res = process::run(&self.root, &args, Some(message), DEFAULT_TIMEOUT);
-        if res.ok() { Ok(()) } else { Err(res.said()) }
+        if res.ok() { Ok(()) } else { Err(self.why_no_commit(&res)) }
+    }
+
+    /// Git answers a commit with nothing staged with its whole status, which doesn't start with the reason.
+    fn why_no_commit(&self, res: &process::GitResult) -> String {
+        let told = res.error.lines().any(|line| !line.trim().is_empty() && !line.starts_with("warning:"));
+        let run = |arguments: &[&str]| process::run(&self.root, arguments, None, DEFAULT_TIMEOUT);
+        if told || !run(&["diff", "--cached", "--quiet"]).ok() {
+            return res.said();
+        }
+        let status = run(&["status", "--porcelain"]);
+        let clean = status.ok() && status.output.trim().is_empty();
+        if clean { "There are no changes to commit." } else { "Nothing is staged. Stage the changes to commit first." }
+            .to_owned()
     }
 
     /// Amends HEAD with `message` and any currently staged changes.
