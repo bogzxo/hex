@@ -236,14 +236,25 @@ pub struct LeftOut {
     look: Vec<String>,
     fetch: Vec<String>,
     has_submodules: bool,
+    /// How a push would treat the submodules in a terminal.
+    push_mode: Option<&'static str>,
+    /// Whether a switch in a terminal would bring them along.
+    follows: bool,
+}
+
+/// How a push in `folder` would treat the submodules in a terminal, if there are any and somebody has set that.
+pub(super) fn push_mode(folder: &Path) -> Option<&'static str> {
+    folder.join(".gitmodules").is_file().then(|| trust::push_mode(folder)).flatten()
 }
 
 impl LeftOut {
     pub(super) fn of(folder: &Path) -> Self {
         let has_submodules = folder.join(".gitmodules").is_file();
+        let push_mode = push_mode(folder);
+        let follows = has_submodules && trust::recurses(folder);
         // There git runs as in a terminal.
         if trust::look(folder) == Verdict::Trusted {
-            return Self { has_submodules, ..Self::default() };
+            return Self { has_submodules, push_mode, follows, ..Self::default() };
         }
         let look = if mentions(folder, &["fsmonitor", "filter", "external", "textconv", "command"]) {
             let is_program = |key: &str, value: &str| match key {
@@ -257,7 +268,19 @@ impl LeftOut {
             Vec::new()
         };
         let fetch = network_programs(folder).unwrap_or_default();
-        Self { look, fetch, has_submodules }
+        Self { look, fetch, has_submodules, push_mode, follows }
+    }
+
+    /// What to know before a push, with the command that does what Hex leaves out.
+    pub fn told_of_push(&self) -> Option<String> {
+        let mode = self.push_mode?;
+        Some(format!("Push in Hex doesn't check or push the submodules. This does: git push --recurse-submodules={mode}"))
+    }
+
+    /// The same for a switch or a pull. A commit of everything would otherwise take the submodules back unnoticed.
+    pub fn told_of_switch(&self) -> Option<String> {
+        let told = "After a switch or a pull in Hex the submodules stay as they were. This brings them along: git submodule update --recursive";
+        self.follows.then(|| told.to_owned())
     }
 
     /// One line about it, if there is something. `fetches` says whether Hex would fetch by itself.

@@ -1952,6 +1952,8 @@ impl SourceControl {
                     state.status_serial += 1;
                     let had_merge = state.merge_message.is_some();
                     state.merge_message = merge_message.clone();
+                    state.before_push = left_out.told_of_push();
+                    state.after_switch = left_out.told_of_switch();
                     let told = left_out.told(&state.name(), fetches);
                     // Behind an error it waits for the next status.
                     if told != state.left_out && (hides_nothing || told.is_none()) {

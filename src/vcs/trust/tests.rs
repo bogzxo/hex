@@ -760,6 +760,47 @@ fn the_panel_asks_in_place_of_the_changes() {
 }
 
 #[test]
+fn the_panel_says_before_a_push_that_submodules_are_left_out() {
+    let scratch = Scratch::new("alone");
+    let root = scratch.repository("a");
+    git(&root, &["remote", "add", "origin", "https://example.invalid/a.git"]);
+    git(&root, &["config", "submodule.recurse", "false"]);
+    git(&root, &["config", "push.recurseSubmodules", "check"]);
+    assert_eq!(guard::push_mode(&root), None, "there are no submodules");
+    fs::write(root.join(".gitmodules"), "").unwrap();
+    // Git takes the last one that is set.
+    let config = fs::read_to_string(root.join(".git/config")).unwrap();
+    for (last, mode) in [
+        ("", Some("check")),
+        ("[push]\n\trecurseSubmodules = no\n", None),
+        ("[submodule]\n\trecurse = true\n", Some("on-demand")),
+        ("[submodule]\n\trecurse = false\n", None),
+    ] {
+        fs::write(root.join(".git/config"), format!("{config}{last}")).unwrap();
+        assert_eq!(look(&root), Verdict::Harmless);
+        assert_eq!(guard::push_mode(&root), mode, "{last}");
+    }
+    fs::write(root.join(".git/config"), &config).unwrap();
+
+    let mut vcs = SourceControl::new();
+    vcs.attach_workspace(vec![root.clone()]);
+    wait(&mut vcs, "status", |vcs| vcs.repositories().first().is_some_and(|repo| repo.status.is_some()));
+    let told_of = |vcs: &SourceControl, part: &str| {
+        let rows = vcs.rows();
+        rows.iter().filter(|row| row.id.contains(part)).map(|row| row.text.clone()).collect::<Vec<_>>().join(" ")
+    };
+    let told = |vcs: &SourceControl| told_of(vcs, ":push:");
+    assert!(told_of(&vcs, ":switch:").is_empty());
+    assert!(told(&vcs).ends_with("git push --recurse-submodules=check"), "{}", told(&vcs));
+    git(&root, &["config", "push.recurseSubmodules", "no"]);
+    vcs.request_refresh(root.clone());
+    wait(&mut vcs, "status without the line", |vcs| told(vcs).is_empty());
+    git(&root, &["config", "submodule.recurse", "true"]);
+    vcs.request_refresh(root);
+    wait(&mut vcs, "line about a switch", |vcs| told_of(vcs, ":switch:").ends_with("git submodule update --recursive"));
+}
+
+#[test]
 fn a_commit_waits_for_the_answer_about_the_hooks() {
     let scratch = Scratch::new("waits");
     let root = scratch.repository("a");

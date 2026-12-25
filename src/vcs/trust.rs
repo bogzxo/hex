@@ -259,6 +259,19 @@ fn links_in(listed: &[u8]) -> impl Iterator<Item = &[u8]> {
     links.filter_map(|entry| entry.iter().position(|byte| *byte == b'\t').map(|at| &entry[at + 1..]))
 }
 
+/// Whether a switch in a terminal brings the submodules along. In Hex they stay as they are.
+pub(super) fn recurses(folder: &Path) -> bool {
+    !IS_OFF.get() && found(folder, true).is_ok_and(|found| found.recurses)
+}
+
+/// What a push would do with the submodules in a terminal, if that is anything. Hex leaves it out.
+pub(super) fn push_mode(folder: &Path) -> Option<&'static str> {
+    if IS_OFF.get() {
+        return None;
+    }
+    found(folder, true).ok()?.push_mode
+}
+
 /// The hooks that the repository's own settings name.
 pub(super) fn own_hooks(folder: &Path) -> Vec<String> {
     if IS_OFF.get() {
@@ -472,6 +485,10 @@ struct Found {
     addresses: Vec<String>,
     /// The branches whose remote is the repository itself.
     at_home: Vec<String>,
+    /// Whether a switch in a terminal brings the submodules along.
+    recurses: bool,
+    /// What a push would do with the submodules in a terminal, `check` or `on-demand`.
+    push_mode: Option<&'static str>,
 }
 
 impl Found {
@@ -783,7 +800,22 @@ fn judge(place: Place, seen: &Seen, lines: &[Line], taken_in: &[TakenIn]) -> Res
         name.strip_suffix(".remote").or_else(|| name.strip_suffix(".pushremote")).map(str::to_owned)
     });
     let at_home = at_home.collect();
-    Ok(Found { place, shown, keys, sum, hooks_path, own_hooks, addresses, at_home })
+    let recurses = lines.iter().rfind(|line| line.setting.key == "submodule.recurse");
+    let is_no = |value: &str| ["", "false", "no", "off", "0"].iter().any(|no| no.eq_ignore_ascii_case(value));
+    let recurses = recurses.is_some_and(|line| !line.setting.value.as_deref().is_some_and(is_no));
+    // Git takes the last of the two, whichever it is.
+    let push_mode = lines.iter().rev().find_map(|line| {
+        let value = line.setting.value.as_deref();
+        match line.setting.key.as_str() {
+            "push.recursesubmodules" => Some(value.and_then(|value| {
+                ["check", "on-demand", "only"].into_iter().find(|mode| mode.eq_ignore_ascii_case(value))
+            })),
+            "submodule.recurse" => Some((!value.is_some_and(is_no)).then_some("on-demand")),
+            _ => None,
+        }
+    });
+    let push_mode = push_mode.flatten();
+    Ok(Found { place, shown, keys, sum, hooks_path, own_hooks, addresses, at_home, recurses, push_mode })
 }
 
 /// A file that others take in: where it really is, what is in it, and its entries.

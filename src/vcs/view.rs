@@ -611,6 +611,10 @@ pub struct RepositoryState {
     pub status_serial: u64,
     /// What Hex said about programs that the repository's own config names and that it doesn't start.
     pub left_out: Option<String>,
+    /// What to know before a push, for whoever has set that it looks after the submodules.
+    pub before_push: Option<String>,
+    /// The same for a switch or a pull.
+    pub after_switch: Option<String>,
     /// Why Hex runs no git here yet, and what the user can say yes to.
     pub asks: Option<Arc<Asked>>,
 }
@@ -630,6 +634,8 @@ impl RepositoryState {
             operation: GitOperation::None,
             status_serial: 0,
             left_out: None,
+            before_push: None,
+            after_switch: None,
             asks: None,
         }
     }
@@ -935,6 +941,16 @@ fn build_repo_rows(
             actions: Vec::new(),
             children: Vec::new(),
         });
+    }
+
+    let before_push = repo.before_push.as_ref().filter(|_| repo.has_remote);
+    for (part, told) in [("push", before_push), ("switch", repo.after_switch.as_ref())] {
+        for (at, line) in told.map(|told| lines_of(told)).unwrap_or_default().into_iter().enumerate() {
+            let mut row = note_row(&format!("git:{}:{part}:{at}", repo.root.display()), &line);
+            row.tone = RowTone::Warning;
+            row.tooltip = told.cloned().unwrap_or_default();
+            items.push(row);
+        }
     }
 
     if include_commit_row {

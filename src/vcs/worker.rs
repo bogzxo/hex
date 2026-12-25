@@ -1097,11 +1097,11 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
                 (Err(error), _) => Err(error),
                 (Ok(()), CommitThen::Nothing) => Ok(()),
                 (Ok(()), CommitThen::Push) => {
-                    started(tx, wake, &repo, "git push", "Committed. Pushing...");
+                    started(tx, wake, &repo, "git push", &format!("Committed. Pushing...{}", without_submodules(&repo)));
                     require_remote(&git).and_then(|()| git.push(&plan.branch, plan.has_upstream))
                 }
                 (Ok(()), CommitThen::Sync) => {
-                    started(tx, wake, &repo, "git push", "Committed. Syncing...");
+                    started(tx, wake, &repo, "git push", &format!("Committed. Syncing...{}", without_submodules(&repo)));
                     require_remote(&git)
                         .and_then(|()| git.pull(&plan.pull_mode))
                         .and_then(|()| git.push(&plan.branch, plan.has_upstream))
@@ -1703,7 +1703,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             } else {
                 format!("Publishing {}...", plan.branch)
             };
-            started(tx, wake, &repo, "git push", &doing);
+            started(tx, wake, &repo, "git push", &(doing + without_submodules(&repo)));
             let result =
                 require_remote(&git).and_then(|()| git.push(&plan.branch, plan.has_upstream));
             let summary = if plan.has_upstream {
@@ -1721,7 +1721,7 @@ fn handle_request(req: VcsRequest, tx: &Sender<VcsEvent>, wake: &WakeSlot) {
             generation,
         } => {
             let git = GitRepository::new(&repo);
-            started(tx, wake, &repo, "git pull, git push", "Syncing...");
+            started(tx, wake, &repo, "git pull, git push", &format!("Syncing...{}", without_submodules(&repo)));
             let result = require_remote(&git)
                 .and_then(|()| git.pull(&plan.pull_mode))
                 .and_then(|()| git.push(&plan.branch, plan.has_upstream));
@@ -2009,6 +2009,11 @@ fn started(
             text: text.to_owned(),
         },
     );
+}
+
+/// For a push from the palette, where nobody sees the line in Source Control.
+fn without_submodules(repo: &Path) -> &'static str {
+    guard::push_mode(repo).map_or("", |_| " The submodules aren't checked or pushed.")
 }
 
 /// Nothing to fetch from, pull from or push to without a remote.
